@@ -197,8 +197,8 @@ const expireCleanupPointer = "Agents never run expire (operator-scheduled finish
 // which reach neither help nor MCP tools/list. It names the window's override
 // by its bare param name (b.ro3), as make-template's param texts do, so an MCP
 // caller is not told a CLI-only spelling and help does not grow.
-const expireDescription = "Delete finished rows (ended/missing) whose ended_at is older than the retention window (defaults.expire_retention_days; older_than overrides). " +
-	"It reads tmux to decide, deleting a row only if its agent's recorded process is not seen running and tmux shows no session of the agent. " +
+const expireDescription = "Delete ended/missing rows with ended_at before the retention cutoff (defaults.expire_retention_days; older_than overrides). " +
+	"It reads tmux to decide: delete only if the agent's recorded process is not seen running and tmux shows no agent session. " +
 	"It never kills a session or touches transcripts. " + missingNotProofShort + " " +
 	"Finished rows are removed by an operator-scheduled expire at the default retention, run as the same user and in the same tmux environment as the agents; it keeps and reports rows whose session runs or cannot be checked. " +
 	"Agents never run it, least of all with a zero window. " +
@@ -260,10 +260,10 @@ const reuseFinishedDescription = "Opt in to reusing an explicit instance_id whos
 // SR-18.7, SR-18.9; decision-0930b Q4), ending with the live-row sequence.
 const killDescription = "End the agent of a live row's current launch (pending included): " +
 	"kill ends the agent's pane and that launch's labelled session on the row's recorded socket, by tmux id, and succeeds only once the agent process and every other process found in the session's panes are gone; otherwise it returns ErrTmuxKillFailed. kill_sent says whether a kill was sent. " +
-	"With no session of the launch found, an agent process gone or not recorded is success, nothing sent; one running in another session's pane has that pane ended and is checked again. " +
+	"With no launch session found, an agent process gone or unrecorded is success, nothing sent; one running in another session's pane has its pane ended and is rechecked. " +
 	"On a finished row (ended or missing) kill is a no-op success with kill_sent false and no tmux call. " + missingNotProofShort + " " +
 	"kill never changes the row's state: a state read or sweep marks it once its agent process is gone. kill never signals a process itself; one the agent started can outlive a successful kill. " +
-	"On a pending row, before the launch created its session, kill returns kill_sent false and does not stop the launch. kill never ends an earlier launch's session. " +
+	"Before a pending launch creates its session, kill returns kill_sent false; launch continues. kill never ends an earlier launch's session. " +
 	"Success is judged per call: after ErrTmuxKillFailed names a non-agent process outliving the kill, a retried kill checks only the agent process and its success means only that the agent is gone; the named process needs a human (see docs/operator-actions.md). If the row finishes while kill waits and the agent outlives the wait, kill returns ErrTmuxKillFailed; a retried kill is a finished-row no-op. " +
 	"Errors (for kill, GONE is success): ErrTmuxKillFailed (UNAVAILABLE): after a kill the agent process or another process of the session's panes ran past the kill exit wait, or the process cannot be checked and its labelled session remains, or no session or pane of this launch was found while the agent process runs; retry later. ErrTmuxUnresponsive (UNAVAILABLE): tmux did not answer usably, before or after a kill was sent; retry later with backoff. ErrTmuxSessionConflict (CONFLICT, permanent until a human looks): the session found is not this launch's, or tmux holds conflicting labels; no kill was sent (see docs/operator-actions.md). ErrTmuxNotAvailable (ENVIRONMENT): tmux could not be run, its socket is not accessible to this user, or this is not the agent's tmux server; an operator must fix it. A repeated kill right after the last session on its tmux server ends can get ErrTmuxUnresponsive or ErrTmuxNotAvailable while the server exits; wait and check again. None of these errors means that the agent is dead. " +
 	"Run kill as the agents' user in their tmux environment. " + sameEnvConsequences + " " + expireCleanupPointer + " " +
