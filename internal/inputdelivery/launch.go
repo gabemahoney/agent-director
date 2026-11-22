@@ -39,6 +39,14 @@ func SafeArgs(args []string) bool {
 // Prepare provisions fresh native diagnostics for the exact launch. Unsupported
 // binaries still launch and retain the established pane input contract.
 func Prepare(id Identity, command []string, env map[string]string, safe bool, persistence ...Persistence) ([]string, map[string]string, error) {
+	return PrepareWithVersion(id, command, env, safe, nil, persistence...)
+}
+
+// PrepareWithVersion reuses an earlier launch probe when observed is non-nil.
+// An unsuccessful observation is final too: it never permits another probe.
+// Callers must launch observed.Program when resolution succeeded, even when
+// the version is unsupported by native input delivery.
+func PrepareWithVersion(id Identity, command []string, env map[string]string, safe bool, observed *ProgramVersion, persistence ...Persistence) ([]string, map[string]string, error) {
 	if len(command) == 0 {
 		return nil, nil, fmt.Errorf("missing agent command")
 	}
@@ -47,11 +55,12 @@ func Prepare(id Identity, command []string, env map[string]string, safe bool, pe
 	if !safe || (id.Agent != "claude" && id.Agent != "codex") || !inputjournal.ValidID(id.StoreID) || !inputjournal.ValidID(id.Token) {
 		return command, env, nil
 	}
-	program, err := ResolveProgram(command[0], env)
-	if err != nil {
-		return command, env, nil
+	if observed == nil {
+		v := ObserveProgramVersion(command[0], env)
+		observed = &v
 	}
-	version := probeVersion(id.Agent, program, env)
+	program := observed.Program
+	version := nativeVersion(id.Agent, observed.Output)
 	if version == "" {
 		return command, env, nil
 	}
@@ -62,7 +71,7 @@ func Prepare(id Identity, command []string, env map[string]string, safe bool, pe
 	// row, a timestamp, or the caller's zero value.
 	prepareCtx, prepareCancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer prepareCancel()
-	id, err = persistence[0].ReadInputPreparation(prepareCtx, id)
+	id, err := persistence[0].ReadInputPreparation(prepareCtx, id)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -250,19 +259,40 @@ func ProbeCommand(ctx context.Context, program string, args []string, env map[st
 	return command
 }
 
-func probeVersion(agent, program string, env map[string]string) string {
+// ProgramVersion is one bounded observation of the launch executable. Program
+// is absolute when resolution succeeded; Output is the whole trimmed stdout
+// only after a successful probe and cleanup. Empty Output never qualifies.
+type ProgramVersion struct {
+	Program string
+	Output  string
+}
+
+// ObserveProgramVersion resolves and probes once, with the native delivery
+// deadline and output bound. Launch preparation can share this observation
+// with native delivery without repeating a failed or unsupported probe.
+func ObserveProgramVersion(program string, env map[string]string) ProgramVersion {
+	resolved, err := ResolveProgram(program, env)
+	if err != nil {
+		return ProgramVersion{}
+	}
+	observed := ProgramVersion{Program: resolved}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	version := ProbeCommand(ctx, program, []string{"--version"}, env, nil)
+	version := ProbeCommand(ctx, resolved, []string{"--version"}, env, nil)
 	output := ProbeOutput{Limit: 4096}
 	version.Stdout = &output
-	if runErr, cleanupErr := RunProbe(version); runErr == nil && cleanupErr == nil {
-		switch {
-		case agent == "codex" && strings.TrimSpace(output.String()) == "codex-cli 0.159.2":
-			return "0.159.2"
-		case agent == "claude" && strings.TrimSpace(output.String()) == "2.1.280 (Claude Code)":
-			return "2.1.280"
-		}
+	if runErr, cleanupErr := RunProbe(version); runErr == nil && cleanupErr == nil && output.Err() == nil && ctx.Err() == nil {
+		observed.Output = strings.TrimSpace(output.String())
+	}
+	return observed
+}
+
+func nativeVersion(agent, output string) string {
+	switch {
+	case agent == "codex" && output == "codex-cli 0.159.2":
+		return "0.159.2"
+	case agent == "claude" && output == "2.1.280 (Claude Code)":
+		return "2.1.280"
 	}
 	return ""
 }

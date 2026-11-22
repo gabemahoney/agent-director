@@ -172,7 +172,7 @@ func PrepareLaunchFiles(c ComposedLaunch, storeID, token string, lg LaunchFileLo
 }
 
 func prepareLaunchFiles(c ComposedLaunch, storeID, token string, lg LaunchFileLogger, ops launchFileOps) (err error) {
-	if len(c.Files) == 0 {
+	if len(c.Files) == 0 && len(c.Directories) == 0 {
 		return nil
 	}
 	dir, err := LaunchDirectory(storeID, token)
@@ -185,8 +185,14 @@ func prepareLaunchFiles(c ComposedLaunch, storeID, token string, lg LaunchFileLo
 			return launchPreparationError("validate generated path", errors.New("path is not an owned generated file"))
 		}
 	}
+	for _, path := range c.Directories {
+		if filepath.Dir(path) != dir || filepath.Base(path) != codexLogDirectory {
+			return launchPreparationError("validate generated directory", errors.New("path is not an owned generated directory"))
+		}
+	}
 	d, openErr := openLaunchDirectories(storeID, token, true)
 	var created []string
+	var createdDirs []string
 	defer func() {
 		var cleanup []error
 		step := "close directories"
@@ -195,6 +201,10 @@ func prepareLaunchFiles(c ComposedLaunch, storeID, token string, lg LaunchFileLo
 			for _, name := range created {
 				fd := d.fds[len(d.fds)-1]
 				cleanup = append(cleanup, launchFileFailure("remove created file", ops.unlinkat(fd, name, 0)))
+			}
+			for i := len(createdDirs) - 1; i >= 0; i-- {
+				fd := d.fds[len(d.fds)-1]
+				cleanup = append(cleanup, launchFileFailure("remove created child directory", ops.unlinkat(fd, createdDirs[i], unix.AT_REMOVEDIR)))
 			}
 		}
 		cleanup = append(cleanup, d.close(err != nil, ops))
@@ -209,6 +219,27 @@ func prepareLaunchFiles(c ComposedLaunch, storeID, token string, lg LaunchFileLo
 		return launchPreparationError("create private directory", openErr)
 	}
 	fd := d.fds[len(d.fds)-1]
+	for _, path := range c.Directories {
+		name := filepath.Base(path)
+		if err := unix.Mkdirat(fd, name, 0700); err != nil {
+			return launchPreparationError("create private child directory", err)
+		}
+		createdDirs = append(createdDirs, name)
+		child, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return launchPreparationError("open private child directory", err)
+		}
+		modeErr := unix.Fchmod(child, 0700)
+		var st unix.Stat_t
+		statErr := unix.Fstat(child, &st)
+		closeErr := ops.closeDir(child)
+		if err := errors.Join(modeErr, statErr, closeErr); err != nil {
+			return launchPreparationError("prepare private child directory", err)
+		}
+		if st.Uid != uint32(os.Geteuid()) || st.Mode&07777 != 0700 {
+			return launchPreparationError("validate private child directory", &unsafeLaunchDirectoryError{path: path, owner: st.Uid, mode: uint32(st.Mode & 07777), private: true})
+		}
+	}
 	for _, file := range c.Files {
 		name := filepath.Base(file.Path)
 		raw, openErr := unix.Openat(fd, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
@@ -256,7 +287,7 @@ func launchPreparationError(step string, cause error) error {
 }
 
 func generatedLaunchFileNames() []string {
-	names := []string{store.BusySendWakeFile} // a covered Claude Launch's wake endpoint
+	names := []string{store.BusySendWakeFile, codexReadinessFile}
 	for _, p := range paneOnlyAgents {
 		names = append(names, p.files...)
 	}
@@ -306,10 +337,11 @@ func PrepareBusySendWake(storeID, token string) (string, error) {
 	return path, nil
 }
 
-// ReclaimLaunchFiles removes only named, regular, current-user generated files
-// and a then-empty directory. Callers must first establish no-launch or satisfy
-// their existing conditional finish and liveness guards. Never use recursive
-// deletion: native session data in a lane's private directory must survive.
+// ReclaimLaunchFiles removes named, regular, current-user generated files and
+// owned regular files immediately inside the private Codex log folder, then
+// empty directories. Callers must first establish no-launch or satisfy their
+// existing conditional finish and liveness guards. It never recurses: native
+// input evidence and all unrelated launch files must survive.
 func ReclaimLaunchFiles(storeID, token string, lg LaunchFileLogger) {
 	if token == "" {
 		return
@@ -346,8 +378,60 @@ func reclaimLaunchFiles(storeID, token string) (err error) {
 			failures = append(failures, fmt.Errorf("%s retained: %w", name, err))
 		}
 	}
+	path, _ := LaunchDirectory(storeID, token) // already validated by openLaunchDirectories
+	failures = append(failures, reclaimCodexLogs(fd, filepath.Join(path, codexLogDirectory)))
 	if err := unix.Unlinkat(d.fds[len(d.fds)-2], token, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, unix.ENOTEMPTY) && !errors.Is(err, unix.EEXIST) && !errors.Is(err, unix.ENOENT) {
 		failures = append(failures, err)
+	}
+	return errors.Join(failures...)
+}
+
+// reclaimCodexLogs visits one level through a checked directory descriptor.
+// It never removes links, special/foreign entries or nested directories, and
+// does not include their potentially private names in diagnostics.
+func reclaimCodexLogs(parent int, path string) (err error) {
+	fd, err := unix.Openat(parent, codexLogDirectory, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return nil
+	}
+	if err != nil {
+		return launchFileFailure("open Codex log directory", err)
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer func() { err = errors.Join(err, launchFileFailure("close Codex log directory", f.Close())) }()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return launchFileFailure("stat Codex log directory", err)
+	}
+	if st.Uid != uint32(os.Geteuid()) || st.Mode&07777 != 0700 {
+		return launchFileFailure("validate Codex log directory", &unsafeLaunchDirectoryError{path: path, owner: st.Uid, mode: uint32(st.Mode & 07777), private: true})
+	}
+	var failures []error
+	for {
+		names, readErr := f.Readdirnames(128)
+		for _, name := range names {
+			var st unix.Stat_t
+			err := unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW)
+			if errors.Is(err, unix.ENOENT) {
+				continue
+			}
+			if err == nil && (st.Mode&unix.S_IFMT != unix.S_IFREG || st.Uid != uint32(os.Geteuid())) {
+				err = errors.New("entry is not a regular file owned by the current user")
+			}
+			if err == nil {
+				err = unix.Unlinkat(fd, name, 0)
+			}
+			failures = append(failures, launchFileFailure("reclaim Codex log entry", err))
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				failures = append(failures, launchFileFailure("read Codex log directory", readErr))
+			}
+			break
+		}
+	}
+	if err := unix.Unlinkat(parent, codexLogDirectory, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, unix.ENOTEMPTY) && !errors.Is(err, unix.EEXIST) && !errors.Is(err, unix.ENOENT) {
+		failures = append(failures, launchFileFailure("remove Codex log directory", err))
 	}
 	return errors.Join(failures...)
 }

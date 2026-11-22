@@ -14,7 +14,7 @@ import (
 )
 
 func TestPrepareTimedOutProbeStopsLauncherChild(t *testing.T) {
-	assertPrepareStopsProbeChild(t, "\"$PROBE_CHILD\"\n", 3*time.Second, false)
+	assertPrepareStopsProbeChild(t, "printf '%s\\n' 'codex-cli 0.166.0'\n\"$PROBE_CHILD\"\n", 3*time.Second, false)
 }
 
 func TestPrepareExitedProbeStopsLauncherChild(t *testing.T) {
@@ -70,7 +70,13 @@ func assertPrepareStopsProbeChild(t *testing.T, launcher string, limit time.Dura
 		"CLAUDE_CONFIG_DIR": filepath.Join(root, "config"),
 	}
 	started := time.Now()
-	command, _, err := Prepare(id, []string{wrapper}, env, true, &evidencePersistence{})
+	// b.e37: the early shared observation keeps the existing deadline and
+	// process/pipe cleanup; output printed before a timeout cannot qualify.
+	observed := ObserveProgramVersion(wrapper, env)
+	if !supported && observed.Output != "" {
+		t.Fatalf("failed probe retained version output: %q", observed.Output)
+	}
+	command, _, err := PrepareWithVersion(id, []string{wrapper}, env, true, &observed, &evidencePersistence{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -107,6 +107,8 @@ type codexEventEntry struct {
 
 // codexSettingsInput is what CodexSettingsArgs builds a launch's settings from.
 type codexSettingsInput struct {
+	// LogDir is the prepared per-Start log folder, empty when not watched.
+	LogDir string
 	// Exe is the running binary's path (executablePath) and HelpBin the
 	// installed path (helpHookBinPath), used only with InjectHelp.
 	Exe     string
@@ -262,6 +264,9 @@ func CodexSettingsArgs(in codexSettingsInput) []string {
 		if !in.OmitBypass {
 			out = append(out, codexOptBypassHookTrust)
 		}
+	}
+	if in.LogDir != "" {
+		out = append(out, "-c", "log_dir="+tomlQuote(in.LogDir))
 	}
 	if in.QuestionOff {
 		out = append(out, "-c", codexQuestionOffSetting)

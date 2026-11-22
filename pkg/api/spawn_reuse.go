@@ -338,6 +338,7 @@ func reuseChangeAndLaunch(d reuseDeps, r spawn.Resolved, ex reuseExamined) (Spaw
 	if err != nil {
 		return SpawnResult{}, err
 	}
+	r = spawn.ResolveCodexReadiness(r, d.cfg)
 	c, err := spawn.ComposeLaunch(r, d.cfg)
 	if err != nil {
 		return SpawnResult{}, err
@@ -402,7 +403,7 @@ func reuseChangeAndLaunch(d reuseDeps, r spawn.Resolved, ex reuseExamined) (Spaw
 		return res, err
 	}
 	err = launch.outcome(out, req)
-	if ex.lookupGone && spawn.IsPaneOnly(ex.row.Agent) {
+	if ex.lookupGone && (spawn.IsPaneOnly(ex.row.Agent) || ex.row.Agent == store.AgentCodex) {
 		state := tmux.JudgeProcess(d.pc, ex.pre.Agent.Identity)
 		if state == tmux.ProcGone || state == tmux.ProcNone {
 			spawn.ReclaimLaunchFiles(d.storeID, ex.row.Identity.Token, d.lg)

@@ -1697,7 +1697,7 @@ in `init`. The verb registry
 | `internal/resumedelegate` | Shared private format-1 codec and `Resume` function bridge, wired by `pkg/api`; senders and recipients MUST reuse it and the common API selector/runner. See [Covering-version resume](#covering-version-resume). | stdlib only. | `pkg/api`; store/config/tmux initialization; surface-specific selection or transport. |
 | `internal/inputdelivery` | Live input coordination and provider observation behind `Backend`/`Session`; store operations use the neutral `Persistence` contract. | `internal/inputjournal`; `internal/probe`; launch configuration and provider utilities. | SQL; a second persisted protocol or proof parser. |
 | `internal/busysend` | The provider-neutral busy-send inbox coordinator: the `Route` contract (`route.go`) and the finite `Coordinator` invocation (`coordinator.go`) and its forced-wake driver (`force.go`). See [The inbox coordinator](#the-inbox-coordinator) and [The force protocol](#the-force-protocol). | stdlib; `internal/store`. | `pkg/api`; provider, process, tmux or file access; SQL. `internal/store` never imports it. |
-| `internal/config` | Loads, validates, and serves the TOML config at `~/.config/agent-director/config.toml`. Read-only after load. Before validating any value, `Load` refuses a file that sets an old `[defaults]` key (`oldKeyRefusal`; see [Refusal of old names](#refusal-of-old-names)), then a file that sets one key under names differing only in letter case (`db_path` under both `[Store]` and `[store]`), whose value the decoder would otherwise pick at random on each load (`caseVariantRefusal`, b.p8n; see "One spelling per key" under [`[tmux]` timing settings](#tmux-timing-settings)). `LoadTemplate` refuses a spawn template of that shape (`RELAY_MODE` and `relay_mode`) the same way, as `ErrTemplateMalformed`, except that the names of keys in its tables that decode into a Go map (`[extra_env]` and `[labels]`, listed in `templateMapTables`) keep their letter case (b.2u1). **Must use:** a loader that decodes a TOML file into a struct refuses this shape through `caseVariantRefusal`, passing the file's top-level tables that decode into a Go map, never a second copy; keep `templateMapTables` in step with `TemplateFile`'s map fields (`TestTemplateMapTablesMatchTemplateFile` checks it). **Must use:** every "is this key set" check in `internal/config` asks `isDefined`, which matches the table's and key's names regardless of letter case, as the decoder does (by comparing `foldKey` forms), never `toml.MetaData.IsDefined`, which compares names exactly and so misses a key the decoder still read into its field (b.g7h; see "Refuse, never clamp" under [`[tmux]` timing settings](#tmux-timing-settings)). Owns the `[tmux]` timing settings (`config.Tmux`, nine keys: `starting_session_seconds`, `stopping_window_seconds`, `pending_grace_seconds`, `query_timeout_ms`, `action_timeout_ms`, `create_timeout_ms`, `pipe_close_wait_ms`, `sweep_budget_seconds`, `kill_exit_wait_ms`), one named constant per default and per safe minimum, and the pending grace period's minimum rule (`PendingGraceMinimumSeconds`). The pending grace period bounds both the shared active checker's hands-off window for a `pending` row and a SessionStart hook's wait for its launch's identity write, each measured from the launch start (SR-13.4, SR-22.9); it has no maximum. The hook's wait is also capped at 540 s after it began (`sessionStartWaitCap` in `internal/hook`; WD 2026-09-30c), so a grace above 540 s lengthens only the checker's window. Safe minimums: bound 60 s, stopping window 30 s, grace period 30 s or ⌈(create timeout + pipe-close wait) / 1000⌉ + 20 s when larger; the other six keys have none (a value too low fails closed). A missing key or 0 gives the default, except that `pending_grace_seconds` takes its default or its derived minimum, whichever is larger (b.9e1); a negative value, a positive value below a minimum and a non-integer are refused at load (`*config.ConfigError`, surfaced by the CLI as `ErrConfigMalformed`), never clamped. See [`[tmux]` timing settings](#tmux-timing-settings). Also owns `[defaults] expire_retention_days`, `expire`'s default window in whole days: `DefaultExpireRetentionDays` (31), `MaxExpireRetentionDays` (106751, the largest whole number of days a `time.Duration` holds, which is also `older_than`'s day limit in `pkg/api`'s `ParseOlderThan`) and `Defaults.EffectiveExpireRetentionDays()` (the configured value when positive, else 31). A missing key or 0 gives the default; a negative value and one above the maximum are refused at load in the same `*config.ConfigError` as the `[tmux]` refusals, never replaced by the default or capped. **Must use:** read the setting only through `EffectiveExpireRetentionDays` and the day limit only from `MaxExpireRetentionDays` (see [`expire`](#expire)). Also owns `[relay] timeout_seconds`, the relay window in whole seconds: `DefaultRelayTimeoutSeconds` (86400), `MaxRelayTimeoutSeconds` (2147483, `math.MaxInt32 / 1000`: the largest per-hook `timeout` Claude Code honours) and `Relay.EffectiveTimeoutSeconds()`; `[pause] timeout_seconds`, `pause`'s wait in whole seconds: `DefaultPauseTimeoutSeconds` (30), `MaxPauseTimeoutSeconds` (9223372036, the largest whole number of seconds a `time.Duration` holds) and `Pause.EffectiveTimeoutSeconds()`; `[pre_trust] lock_wait_seconds`, a Claude launch's pre-trust's wait for Claude Code's lock on `.claude.json` while another process holds it (a Codex launch takes no lock and ignores the key), in whole seconds: `DefaultPreTrustLockWaitSeconds` (12, just above the lock's 10 s stale limit), `MaxPreTrustLockWaitSeconds` (9223372036, as for `[pause]`) and `PreTrust.EffectiveLockWaitSeconds()`; and `[store] busy_timeout_ms`, how long each store connection waits for a lock another connection holds before its statement fails (SQLite's busy timeout), in whole milliseconds: `DefaultStoreBusyTimeoutMs` (10000), `MaxStoreBusyTimeoutMs` (2147483647, `math.MaxInt32`: SQLite takes a larger busy timeout as 0, and the `sqlite3` shell's `.timeout` truncates one to 32 bits, either of which turns the wait off) and `Store.EffectiveBusyTimeoutMs()`. Each accessor returns the configured value when positive, else the default. The same rule applies: a missing key or 0 gives the default; a negative value and one above the maximum are refused at load in the same `*config.ConfigError` (b.8q2, b.kr4, b.c7f). **Must use:** read each only through its accessor and its limit only from its `Max*` constant (see "Emitted per-hook relay timeout" in the spawn pipeline section, [`pause`](#pause), [Workspace-trust pre-write](#workspace-trust-pre-write) and "Busy timeout" under [`internal/store`](#internalstore)). Also owns `[state] settle_ms` (b.3ie), the settle time of the state `status`, `get` and `list` report, in whole milliseconds: `DefaultStateSettleMs` (0, off), `MaxStateSettleMs` (60000, one minute, far above the recommended 1 to 2 s; a longer one would hide whole turns from every polling caller on the host) and `State.EffectiveSettleMs()` (the configured value when positive, else 0). Unlike the keys above, 0 is the default itself, not its stand-in: a missing key or 0 turns the settle time off. A negative value and one above the maximum are refused at load in the same `*config.ConfigError` ("[state] settle_ms = <value>, outside its range 0 to 60000 milliseconds"), never clamped. Also owns `[state] idle_screen_timeout_seconds`, how long a working Claude or Codex row's sampled pane must stay unchanged before it can display `idle_screen`: `DefaultIdleScreenTimeoutSeconds` (1200), `MaxIdleScreenTimeoutSeconds` (`MaxPauseTimeoutSeconds`, the largest whole number of seconds a `time.Duration` holds, also the per-spawn override's ceiling) and `State.EffectiveIdleScreenTimeoutSeconds()` (the configured value when positive, else 1200); a negative value and one above the maximum are refused at load in the same `*config.ConfigError`, never clamped. `[state] needs_intelligence_timeout_seconds` has no effect: `Load` still refuses it by the same rule against `MaxNeedsIntelligenceTimeoutSeconds`, and `Default()` seeds `DefaultNeedsIntelligenceTimeoutSeconds` (30), so existing files keep loading, but nothing reads it. **Must use:** read the idle-screen timeout only through its accessor and its limit only from its `Max*` constant (see [Displayed State reporting](#displayed-state-reporting)). **Must use:** read the settle time only through `EffectiveSettleMs` and its limit only from `MaxStateSettleMs`; every opener that loads the config (`pkg/api.New` and `runHook`) passes it to the store through `Store.SetSettleMs`, and the Client's `status`, `get` and `list` take it from the loaded config (`settleRead`), so each process uses the value it loaded (see [Settle time (b.3ie)](#settle-time-b3ie)). Also owns `[store] db_path`'s default, `DefaultDbPath` (`~/.config/agent-director/state.db`, which `Default()` seeds), and `Store.EffectiveDbPath()`, the store path every opener uses: `db_path` as `Load` resolved it when non-empty, else `DefaultDbPath` with `~/` joined onto `$HOME`, refused with `expand tilde: …` when `HOME` is unset or empty. It never returns `""` (b.8up). **Must use:** code that opens the configured store (`pkg/api`'s `resolveStorePath` for tiers 2 and 3, and Claude/Codex `runHook`) takes its path from `EffectiveDbPath`, never from `Store.DbPath` directly (see "StorePath three-tier precedence" under [`pkg/api` Client lifecycle](#pkgapi-client-lifecycle)), and every opener that loads the config (`pkg/api.New`, whichever tier gave the path, and `runHook`) passes `EffectiveBusyTimeoutMs` to the store, never `Store.BusyTimeoutMs` (b.c7f). Also owns `[launch]` (`config.Launch`): the executable selectors `claude_path`, `codex_path`, `cursor_path`, `droid_path` and `opencode_path`, plus `droid_rules_path` (`DroidRulesPath`, optional Rule Set File) and `droid_secret_paths_file` (`DroidSecretPathsFile`, required Path List File for Droid launches). Load validates and expands these paths without opening either file. See [Per-agent launch composition](#per-agent-launch-composition) for selection and the checked-data lifecycle. A value is an absolute path or starts with `~/`, which `Load` joins onto `$HOME`; empty is unset. `droid_path` and `opencode_path` also accept bare executable names. `Load` refuses whitespace-only values, other relative paths, `~` alone, `~user/...`, and a `~/` value when `HOME` is unset or empty, as `*config.ConfigError` (surfaced as `ErrConfigMalformed`) naming the key, never a silent default (`launchRefusals`, `launchRefusal`). **Must use:** launch composition takes the Claude program from `spawn`'s `claudeProgram(cfg)` (`claude_path` when set, else `claude` on `PATH`), read at each launch, never from `Launch.ClaudePath` directly or a literal `claude`; and takes the Codex program from `codexProgram(cfg)` (`codexlaunch.go`: `codex_path` when set, as one unchanged argument, else `codex` on the `PATH` of the agents' tmux server), read at each launch for spawn, reuse and resume, never from `Launch.CodexPath` directly or a literal `codex`. Fresh, reused and resumed Cursor composition selects `Launch.CursorPath` (else `agent` on `PATH`) in `composeCursorCommand` (`cursorlaunch.go`); all future Cursor argv construction must reuse that function. Also owns the template file's `agent` key (`TemplateFile.Agent`): `LoadTemplate` refuses a non-empty value rejected by `config.ValidAgent` as `ErrTemplateMalformed`, and non-empty `agent_args` with no `agent` as `ErrTemplateAgentMissing`. `config.ValidAgent` is the one statement of accepted agents (see [The agent: resolution, ownership and checks](#the-agent-resolution-ownership-and-checks)). | stdlib; `github.com/BurntSushi/toml`. | `database/sql`; `internal/store`; `pkg/api`; `cmd/*`. |
+| `internal/config` | Loads, validates, and serves the TOML config at `~/.config/agent-director/config.toml`. Read-only after load. Before validating any value, `Load` refuses a file that sets an old `[defaults]` key (`oldKeyRefusal`; see [Refusal of old names](#refusal-of-old-names)), then a file that sets one key under names differing only in letter case (`db_path` under both `[Store]` and `[store]`), whose value the decoder would otherwise pick at random on each load (`caseVariantRefusal`, b.p8n; see "One spelling per key" under [`[tmux]` timing settings](#tmux-timing-settings)). `LoadTemplate` refuses a spawn template of that shape (`RELAY_MODE` and `relay_mode`) the same way, as `ErrTemplateMalformed`, except that the names of keys in its tables that decode into a Go map (`[extra_env]` and `[labels]`, listed in `templateMapTables`) keep their letter case (b.2u1). **Must use:** a loader that decodes a TOML file into a struct refuses this shape through `caseVariantRefusal`, passing the file's top-level tables that decode into a Go map, never a second copy; keep `templateMapTables` in step with `TemplateFile`'s map fields (`TestTemplateMapTablesMatchTemplateFile` checks it). **Must use:** every "is this key set" check in `internal/config` asks `isDefined`, which matches the table's and key's names regardless of letter case, as the decoder does (by comparing `foldKey` forms), never `toml.MetaData.IsDefined`, which compares names exactly and so misses a key the decoder still read into its field (b.g7h; see "Refuse, never clamp" under [`[tmux]` timing settings](#tmux-timing-settings)). Owns the `[tmux]` timing settings (`config.Tmux`, nine keys: `starting_session_seconds`, `stopping_window_seconds`, `pending_grace_seconds`, `query_timeout_ms`, `action_timeout_ms`, `create_timeout_ms`, `pipe_close_wait_ms`, `sweep_budget_seconds`, `kill_exit_wait_ms`), one named constant per default and per safe minimum, and the pending grace period's minimum rule (`PendingGraceMinimumSeconds`). The pending grace period bounds both the shared active checker's hands-off window for a `pending` row and a SessionStart hook's wait for its launch's identity write, each measured from the launch start (SR-13.4, SR-22.9); it has no maximum. The hook's wait is also capped at 540 s after it began (`sessionStartWaitCap` in `internal/hook`; WD 2026-09-30c), so a grace above 540 s lengthens only the checker's window. Safe minimums: bound 60 s, stopping window 30 s, grace period 30 s or ⌈(create timeout + pipe-close wait) / 1000⌉ + 20 s when larger; the other six keys have none (a value too low fails closed). A missing key or 0 gives the default, except that `pending_grace_seconds` takes its default or its derived minimum, whichever is larger (b.9e1); a negative value, a positive value below a minimum and a non-integer are refused at load (`*config.ConfigError`, surfaced by the CLI as `ErrConfigMalformed`), never clamped. See [`[tmux]` timing settings](#tmux-timing-settings). Also owns `[defaults] expire_retention_days`, `expire`'s default window in whole days: `DefaultExpireRetentionDays` (31), `MaxExpireRetentionDays` (106751, the largest whole number of days a `time.Duration` holds, which is also `older_than`'s day limit in `pkg/api`'s `ParseOlderThan`) and `Defaults.EffectiveExpireRetentionDays()` (the configured value when positive, else 31). A missing key or 0 gives the default; a negative value and one above the maximum are refused at load in the same `*config.ConfigError` as the `[tmux]` refusals, never replaced by the default or capped. **Must use:** read the setting only through `EffectiveExpireRetentionDays` and the day limit only from `MaxExpireRetentionDays` (see [`expire`](#expire)). Also owns `[relay] timeout_seconds`, the relay window in whole seconds: `DefaultRelayTimeoutSeconds` (86400), `MaxRelayTimeoutSeconds` (2147483, `math.MaxInt32 / 1000`: the largest per-hook `timeout` Claude Code honours) and `Relay.EffectiveTimeoutSeconds()`; `[pause] timeout_seconds`, `pause`'s wait in whole seconds: `DefaultPauseTimeoutSeconds` (30), `MaxPauseTimeoutSeconds` (9223372036, the largest whole number of seconds a `time.Duration` holds) and `Pause.EffectiveTimeoutSeconds()`; `[pre_trust] lock_wait_seconds`, a Claude launch's pre-trust's wait for Claude Code's lock on `.claude.json` while another process holds it (a Codex launch takes no lock and ignores the key), in whole seconds: `DefaultPreTrustLockWaitSeconds` (12, just above the lock's 10 s stale limit), `MaxPreTrustLockWaitSeconds` (9223372036, as for `[pause]`) and `PreTrust.EffectiveLockWaitSeconds()`; and `[store] busy_timeout_ms`, how long each store connection waits for a lock another connection holds before its statement fails (SQLite's busy timeout), in whole milliseconds: `DefaultStoreBusyTimeoutMs` (10000), `MaxStoreBusyTimeoutMs` (2147483647, `math.MaxInt32`: SQLite takes a larger busy timeout as 0, and the `sqlite3` shell's `.timeout` truncates one to 32 bits, either of which turns the wait off) and `Store.EffectiveBusyTimeoutMs()`. Each accessor returns the configured value when positive, else the default. The same rule applies: a missing key or 0 gives the default; a negative value and one above the maximum are refused at load in the same `*config.ConfigError` (b.8q2, b.kr4, b.c7f). **Must use:** read each only through its accessor and its limit only from its `Max*` constant (see "Emitted per-hook relay timeout" in the spawn pipeline section, [`pause`](#pause), [Workspace-trust pre-write](#workspace-trust-pre-write) and "Busy timeout" under [`internal/store`](#internalstore)). Also owns `[state] settle_ms` (b.3ie), the settle time of the state `status`, `get` and `list` report, in whole milliseconds: `DefaultStateSettleMs` (0, off), `MaxStateSettleMs` (60000, one minute, far above the recommended 1 to 2 s; a longer one would hide whole turns from every polling caller on the host) and `State.EffectiveSettleMs()` (the configured value when positive, else 0). Unlike the keys above, 0 is the default itself, not its stand-in: a missing key or 0 turns the settle time off. A negative value and one above the maximum are refused at load in the same `*config.ConfigError` ("[state] settle_ms = <value>, outside its range 0 to 60000 milliseconds"), never clamped. Also owns `[state] idle_screen_timeout_seconds`, how long a working Claude or Codex row's sampled pane must stay unchanged before it can display `idle_screen`: `DefaultIdleScreenTimeoutSeconds` (1200), `MaxIdleScreenTimeoutSeconds` (`MaxPauseTimeoutSeconds`, the largest whole number of seconds a `time.Duration` holds, also the per-spawn override's ceiling) and `State.EffectiveIdleScreenTimeoutSeconds()` (the configured value when positive, else 1200); a negative value and one above the maximum are refused at load in the same `*config.ConfigError`, never clamped. `[state] needs_intelligence_timeout_seconds` has no effect: `Load` still refuses it by the same rule against `MaxNeedsIntelligenceTimeoutSeconds`, and `Default()` seeds `DefaultNeedsIntelligenceTimeoutSeconds` (30), so existing files keep loading, but nothing reads it. **Must use:** read the idle-screen timeout only through its accessor and its limit only from its `Max*` constant (see [Displayed State reporting](#displayed-state-reporting)). **Must use:** read the settle time only through `EffectiveSettleMs` and its limit only from `MaxStateSettleMs`; every opener that loads the config (`pkg/api.New` and `runHook`) passes it to the store through `Store.SetSettleMs`, and the Client's `status`, `get` and `list` take it from the loaded config (`settleRead`), so each process uses the value it loaded (see [Settle time (b.3ie)](#settle-time-b3ie)). Also owns `[store] db_path`'s default, `DefaultDbPath` (`~/.config/agent-director/state.db`, which `Default()` seeds), and `Store.EffectiveDbPath()`, the store path every opener uses: `db_path` as `Load` resolved it when non-empty, else `DefaultDbPath` with `~/` joined onto `$HOME`, refused with `expand tilde: …` when `HOME` is unset or empty. It never returns `""` (b.8up). **Must use:** code that opens the configured store (`pkg/api`'s `resolveStorePath` for tiers 2 and 3, and Claude/Codex `runHook`) takes its path from `EffectiveDbPath`, never from `Store.DbPath` directly (see "StorePath three-tier precedence" under [`pkg/api` Client lifecycle](#pkgapi-client-lifecycle)), and every opener that loads the config (`pkg/api.New`, whichever tier gave the path, and `runHook`) passes `EffectiveBusyTimeoutMs` to the store, never `Store.BusyTimeoutMs` (b.c7f). Also owns `[launch]` (`config.Launch`): the executable selectors `claude_path`, `codex_path`, `cursor_path`, `droid_path` and `opencode_path`, plus `droid_rules_path` (`DroidRulesPath`, optional Rule Set File) and `droid_secret_paths_file` (`DroidSecretPathsFile`, required Path List File for Droid launches). Load validates and expands these paths without opening either file. See [Per-agent launch composition](#per-agent-launch-composition) for selection and the checked-data lifecycle. A value is an absolute path or starts with `~/`, which `Load` joins onto `$HOME`; empty is unset. `droid_path` and `opencode_path` also accept bare executable names. `Load` refuses whitespace-only values, other relative paths, `~` alone, `~user/...`, and a `~/` value when `HOME` is unset or empty, as `*config.ConfigError` (surfaced as `ErrConfigMalformed`) naming the key, never a silent default (`launchRefusals`, `launchRefusal`). **Must use:** launch composition takes the Claude program from `spawn`'s `claudeProgram(cfg)` (`claude_path` when set, else `claude` on `PATH`), read at each launch, never from `Launch.ClaudePath` directly or a literal `claude`; Codex spawn, reuse and resume use the [shared program-selection path](#per-agent-launch-composition), never `Launch.CodexPath` directly or an independently chosen literal `codex`. Fresh, reused and resumed Cursor composition selects `Launch.CursorPath` (else `agent` on `PATH`) in `composeCursorCommand` (`cursorlaunch.go`); all future Cursor argv construction must reuse that function. Also owns the template file's `agent` key (`TemplateFile.Agent`): `LoadTemplate` refuses a non-empty value rejected by `config.ValidAgent` as `ErrTemplateMalformed`, and non-empty `agent_args` with no `agent` as `ErrTemplateAgentMissing`. `config.ValidAgent` is the one statement of accepted agents (see [The agent: resolution, ownership and checks](#the-agent-resolution-ownership-and-checks)). | stdlib; `github.com/BurntSushi/toml`. | `database/sql`; `internal/store`; `pkg/api`; `cmd/*`. |
 | `internal/installversion` | Required reusable file-only ready-version reader and durable staging/publication/rollback engine; see [Upgrade-safety pattern](#upgrade-safety-pattern). Runtime helpers and delivery hooks MUST reuse `CaptureExecutable` for [own-image capture](#spawn-side-hook-stability-bue3--sr-18). | stdlib; `internal/layout`; `internal/version`; `golang.org/x/sys/unix` (no-follow filesystem operations and nonblocking flock). | Runtime store/config/client initialization; SQL; agent input or process coordination. |
 | `internal/installfacts` | Pure compiled core/coverage facts shared by runtime and administrator probes; no database open. | `internal/installversion`, `internal/store`, `internal/version`. | Filesystem mutation; client initialization. |
 | `internal/layout` | The one definition of where agent-director keeps its files: `DirRel` (`.config/agent-director`), `Display` (`~/.config/agent-director`), the file and directory names in it (`ConfigFile`, `StoreFile`, `ErrorLogFile`, `TrailFile`, `TemplatesDir`, `BinDir`, `BinaryName`), the `~/` forms of the defaults (`DisplayConfigPath`, `DisplayStorePath`, `DisplayErrorLogPath`, `DisplayTemplatesDir`), `Dir(home)` and `Join(home, ...)`; version-layout names, `VersionID(stamp)` and `VersionDir(root, stamp)`; and, in `old.go`, the presence rules `OldPresent`, `NewPresent`, `OnlyOldPresent` and `StoreExists`, the only code that names the old directory. See [`internal/layout`](#internallayout). **Must use:** every default path in the Go code derives from this package, never a literal `.config/agent-director`; a presence question about the two directories is asked only through `old.go`. | stdlib only. | Every other `internal/` and `pkg/` package (it is a leaf, so each can import it without a cycle). |
@@ -8633,9 +8633,8 @@ agent; do not spell the opt-in, the agent or the folder variable by hand.
 composition (see [Per-agent launch composition](#per-agent-launch-composition)).
 A launch's pane command starts with the agent's program:
 `claudeProgram(cfg)` (`internal/spawn/launch.go`), `[launch] claude_path`
-when set, else `claude` on `PATH`, or `codexProgram(cfg)`
-(`internal/spawn/codexlaunch.go`), `[launch] codex_path` when set, else
-`codex` on `PATH`. Fresh, reused and resumed Cursor launches use `composeCursorCommand`
+when set, else `claude` on `PATH`, or the Codex program selected by the
+composition rules below. Fresh, reused and resumed Cursor launches use `composeCursorCommand`
 (`cursorlaunch.go`) to select `[launch] cursor_path` when set, else `agent` on
 `PATH`, and composes the internal pane gateway rather than a direct CLI.
 Supported spawn, reuse and resume paths read their program at each launch
@@ -8775,27 +8774,79 @@ gateway or lifecycle hooks. Droid's tool-policy Guard supplies no lifecycle
 reports. Capability membership lives in `internal/config` so hook
 guards need no spawn/tmux dependencies; launch adapters live in `internal/spawn`.
 
+Codex spawn and finished-ID reuse, including Claude-to-Codex reuse, call
+`ResolveCodexReadiness` (`internal/spawn/codexreadiness.go`) after argument
+validation and before composition. `ReadCodexArgs` positionals, including
+every word after `--`, mean a Startup Prompt and skip readiness preparation.
+Other agents and resumes do not use this preparation.
+
+**Must use:** `inputdelivery.ObserveProgramVersion` for the single executable
+and version observation, using the shared probe primitives above with a
+two-second deadline and 4096-byte output bound. Its `ProgramVersion` carries
+the resolved executable into the launch and, through
+`CreateRequest.ProgramVersion`, into `inputdelivery.PrepareWithVersion`;
+failed observations also prevent a second probe. The readiness-qualified set
+contains only the whole trimmed successful output `codex-cli 0.166.0`.
+Other or unsuccessful observations record `version_unqualified`. Native
+input's separate 0.159.2 qualification is unchanged.
+
+`CodexReadinessRecord` describes `codex-readiness.json` in
+`ComposedLaunch.Files` for one store ID and launch token: `watched=true`
+requires an empty `reason`; `watched=false` requires a nonempty reason, an
+open string. A watched launch also describes `codex-log/` in
+`ComposedLaunch.Directories` and passes `codexSettingsInput.LogDir` to
+`CodexSettingsArgs`.
+Composition runs no process and writes no file. Its generated environment
+stays separate from saved `ExtraEnv` caller/template intent, so replay cannot
+accumulate directives; the logging rules live in
+[Readiness launch settings](settings.md#readiness-launch-settings).
+
+**Must use:** every readiness consumer (active checks, unavailable-reason
+projection and resume preparation) calls
+`spawn.ReadCodexReadinessRecord(storeID, launchToken)` with the selected row's
+current launch identity. Never add another decoder or fall back to an
+instance ID or earlier token; readiness facts live in files, not SQLite
+readiness columns. Missing directories or records return `found=false`
+without error. Unsafe, unreadable, malformed or contradictory records return
+an error, a zero record and `found=false`, supplying neither watched evidence
+nor a reason. The reader checks ownership and private modes, opens a regular
+file without following links, and bounds the read to 4096 bytes. It creates
+nothing, probes nothing, accesses no store and neither moves state nor types
+input.
+
 **Must use:** prepare generated files through `PrepareLaunchFiles`, after
-composition and before pending insert/reuse reset. The token directory is
-0700 and each regular file is created exclusively at 0600 through
-directory-relative, no-follow operations. There is no launch-file I/O between
-that row write and tmux create. Preparation failure rolls back only this
-attempt's files and empty directories. Ownership/mode refusals identify the
-unsafe component's absolute path, observed UID or mode, and repair so operators
-can fix it; reclaim warnings use the same diagnostic. Other failures retain
+composition and before `insertPending` / `ResetForReuse`. The token directory
+and described `codex-log` child are 0700; each regular file, including the
+readiness record, is created exclusively at 0600 through directory-relative,
+no-follow operations. There is no launch-file I/O between that row write and
+tmux create. Preparation failure launches nothing, writes no row and preserves
+the old reuse row and resources; rollback removes only this attempt's files
+and empty directories, children before parents. Ownership/mode refusals
+identify the unsafe component's absolute path, observed UID or mode, and
+repair so operators can fix it; reclaim warnings use the same diagnostic. Other failures retain
 their causes without printing their paths or values, and incomplete cleanup
 emits a safe warning.
 
 **Must use:** reclaim through `ReclaimLaunchFiles` only after definite no-start
 evidence or the existing conditional finish, process/session and launch-start
-guards. A finished row alone is insufficient. Reuse and expiry remove only
-policy-named, regular, current-user files and then-empty directories, never
-recursively or at the cost of native session data. An uncertain create keeps
-its files. If failed reuse restores the old row, the new token can become
-unreachable to ordinary cleanup; the retained-file warning identifies
+guards. A finished row alone is insufficient. Insert/reset failure and definite
+no-start cleanup target only the attempted token; held-name cleanup follows
+held-name handling. Earlier-token reuse cleanup requires no old session and
+a gone or unrecorded old process; expiry requires its conditional delete to
+apply. Reclamation removes named, regular, current-user generated files,
+including `codex-readiness.json`, and current-user regular files immediately
+inside the checked private `codex-log` folder, then empty directories. It
+never follows links or recurses; nested, special, foreign-owned, unrelated and
+native-input evidence files remain. Unrecognized outer names and nonempty
+directories are retained, allowing older reclaimers to leave unknown
+readiness resources intact. An uncertain create keeps its files, even after
+an unlabelled session was killed. If failed reuse restores the old row, the
+new token can become unreachable to ordinary cleanup; the retained-file warning identifies
 `store_id`, `launch_token`, `row_state` and `owning_path` for
-[operator handoff](experimental.md#retained-launch-files-after-failed-reuse).
-There is no scanner or cleanup timer.
+[operator session inspection](operator-actions.md#inspect-and-end-a-session-by-hand);
+[Droid overlay removal](experimental.md#retained-launch-files-after-failed-reuse)
+has its own procedure. `ReportRetainedLaunchFiles` reports metadata without
+scanning the directory. There is no scanner or cleanup timer.
 
 **Must use:** each adapter's policy owns its caller refusal list and client
 exclusions (`PaneOnlyExcludedEnv`), separately from session unsets, supplied
@@ -8834,9 +8885,15 @@ exclusion are owned by [Cursor environment authority](#cursor-gateway-and-curren
 The Codex composition has these parts. Each is one function or table,
 and the others call it.
 
-- **Program selection.** `codexProgram(cfg)`, as for Claude's
-  `claudeProgram`: `[launch] codex_path` as one unchanged argument, else
-  `codex` found on the pane's `PATH`; read at each launch, never stored.
+- **Program selection.** `codexProgram(cfg)` reads `[launch] codex_path`
+  at each launch, otherwise returns `codex`; the row stores neither.
+  For no-prompt spawn/reuse, the observation above resolves a bare `codex`
+  through explicit resolved `extra_env.PATH`, otherwise agent-director's
+  process `PATH`, searching only absolute directories. The launch uses that
+  absolute executable even when its version probe fails or is unqualified.
+  A configured path needs no PATH lookup. Startup Prompt launches and resumes
+  skip this observation; these and unresolved observations retain
+  `codexProgram`'s result, leaving a bare `codex` to tmux's PATH lookup.
 - **The argument check.** `CheckCodexArgs(args, questionToolOff)` is
   step 5 of spawn's check order (see [The agent: resolution, ownership
   and checks](#the-agent-resolution-ownership-and-checks)) and gives
@@ -11321,7 +11378,7 @@ value but starts a fresh conversation (a new id, or a reuse with
 environment sets it, pre-trust targets `~/.claude.json` and the pane
 takes tmux's environment, except that a fresh Claude Code 2.1.280 launch
 given ordinary delivery's settings gets
-`CLAUDE_CONFIG_DIR=<effective-home>/.claude` from `inputdelivery.Prepare`
+`CLAUDE_CONFIG_DIR=<effective-home>/.claude` from `inputdelivery.PrepareWithVersion`
 (see [Ordinary input delivery](#ordinary-input-delivery)); the launch
 does not set it empty, which would change Claude Code's folder.
 
@@ -11363,7 +11420,7 @@ launch's or row's extra env decides whether to use it with
 the value a claude launch runs under reads the launch's or row's extra
 env: `launchExtraEnv` is the only reader of agent-director's own
 `CLAUDE_CONFIG_DIR` for this, besides the context statuslines
-(`contextsettings.go`) and `inputdelivery.Prepare`, so a resume's launch
+(`contextsettings.go`) and `inputdelivery.PrepareWithVersion`, so a resume's launch
 environment and pre-trust follow its row. No reader derives
 a path from an `extra_env` `HOME`: it is a reserved key (see [Reserved
 `HOME` in `extra_env`](#reserved-home-in-extra_env-bnas)), so do not add
@@ -12217,20 +12274,23 @@ Enter-retry advice. `sendKeysAction` records possible paste delivery as
 
 `ComposeLaunch` sets `CreateRequest.OrdinaryInputSafe` from
 `inputdelivery.SafeArgs`; relaunches do not acquire a fresh-composer contract.
-`CreateAndLabel` calls `inputdelivery.Prepare` before starting tmux. It
-first checks safe fresh-launch arguments and valid store/token identity, then
-resolves and probes the executable with a bounded `--version`. Unsupported
-arguments, identities, unavailable executables and unsupported versions return
-the original command and environment without allocating native state. Only
-Codex 0.159.2 or Claude Code 2.1.280 allocate a fresh launch directory and
-receive native diagnostics; the launched executable is the one probed.
+`CreateAndLabel` calls `inputdelivery.PrepareWithVersion` before starting tmux.
+After checking safe fresh-launch arguments and valid store/token identity,
+it reuses `CreateRequest.ProgramVersion`, including unsuccessful observations;
+only an absent observation calls `ObserveProgramVersion`.
+[Codex's earlier observation](#per-agent-launch-composition) is independent
+of this native gate. Unsupported arguments, identities, executables or
+versions leave the incoming command and environment unchanged without
+allocating native state. Only Codex 0.159.2 or Claude Code 2.1.280 allocate
+a fresh native evidence directory and receive native diagnostics; the
+launched executable is the one observed.
 The safe argument allowlist admits only
 model, permission-mode and effort values, no-alt-screen and
 dangerously-skip-permissions. Claude's config directory must be absolute and
 have no custom `keybindings.json`. Its effective home comes from the launch
 environment when set, otherwise `os.UserHomeDir`; `CLAUDE_CONFIG_DIR` comes
 from the launch environment, then this process's environment, then
-`<effective-home>/.claude` when empty. `Prepare` explicitly forwards both
+`<effective-home>/.claude` when empty. `PrepareWithVersion` explicitly forwards both
 `HOME` and `CLAUDE_CONFIG_DIR` so tmux launches with the inspected configuration.
 The capability probe removes all `AGENT_DIRECTOR_*` variables, `TMUX`,
 `TMUX_PANE` and the `internal/hostenv` host-only keys from both inherited and
@@ -25677,6 +25737,24 @@ its launch gave it, then, when told to, runs AD's own composed SessionStart
 hook command the way Codex runs a hook: through the account's login shell
 (bash or zsh, never `$SHELL`) with `-c` and the payload on stdin.
 
+- **Version and readiness controls:** reuse this shared stand-in for all
+  readiness tests; the script header and `codexSharedBlock` comments are the
+  detailed reference. An exact sole `--version` needs no AD identity and has
+  no launch-side effects. `AD_CODEX_VERSION` replaces the complete version
+  value (default `codex-cli 0.166.0`, followed by a newline; explicit empty
+  stays empty); `AD_CODEX_VERSION_EXIT` selects its status (default 0).
+  The effective last `log_dir` setting before `--`, parsed as TOML from argv,
+  selects `codex-tui.log` for the marker `tui startup initial frame scheduled`.
+  The folder must already exist: the fixture neither creates it nor writes
+  AD's `codex-readiness.json`.
+  `AD_CODEX_READINESS_MODE` defaults to `emit`, before hooks/interaction;
+  `delay` keeps the pane alive until the fresh absolute
+  `AD_CODEX_READINESS_RELEASE_FILE` exists, with a 30-second bound and no
+  marker on timeout; `withhold` continues interactively without a marker;
+  `exit` finishes capture and exits before marker or hooks, including
+  SessionEnd. Other modes ignore the release file; invalid modes fail as
+  fixture configuration errors. Marker work stays in the foreground and
+  preserves the pane PID.
 - The record is the directory `<AD_CODEX_RECORD_DIR>/<instance id>/`: `argv` and
   `env` (NUL-terminated entries), `cwd` and `pid` (written last) are what the
   stand-in records; `hookcmd`, `payload.json` and `go` are what the test hands
@@ -25685,7 +25763,8 @@ hook command the way Codex runs a hook: through the account's login shell
   reports. `codexRecord` reads it: `waitRecorded`, `nulList`, `launch` (the
   recorded argv through `codexfix.Split`), `env`, `pid`, `writePayload`.
   `sessionStartCommand` takes the SessionStart hook command out of a split
-  launch.
+  launch. This capture is test evidence only: `pid` means capture complete,
+  never readiness.
 - `newCodexFix(t)` is the spawn fixture with the built CLI, the record
   directory and the hook run switched on, `CODEX_HOME` unset, a temp `HOME` and
   `SHELL` pointing at `/bin/false`. `onPath` puts a program first on `PATH`,

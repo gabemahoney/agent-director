@@ -60,6 +60,8 @@ type ComposedLaunch struct {
 	PreTrust PreTrustOutcome
 	// Files contains only nonsecret, AD-generated launch files.
 	Files []LaunchFile
+	// Directories are private, empty generated children of the Launch Directory.
+	Directories []string
 }
 
 // ComposeLaunch composes the launch of r, a resolved, validated and
@@ -103,6 +105,8 @@ func ComposeLaunch(r Resolved, cfg config.Config) (ComposedLaunch, error) {
 	}
 	var command []string
 	var files []LaunchFile
+	var directories []string
+	var version *inputdelivery.ProgramVersion
 	var carried PreTrustOutcome
 	if p, ok := paneOnlyAgents[r.Agent]; ok {
 		var err error
@@ -128,6 +132,14 @@ func ComposeLaunch(r Resolved, cfg config.Config) (ComposedLaunch, error) {
 		if err != nil {
 			return ComposedLaunch{}, err
 		}
+		files, directories, err = codexReadinessFiles(r)
+		if err != nil {
+			return ComposedLaunch{}, err
+		}
+		if r.codexReadiness != nil {
+			v := r.codexReadiness.version
+			version = &v
+		}
 	} else {
 		r.BusySendCovered = store.BusySendCoverageForAgent(r.Agent) == store.BusySendCovered
 		settings, err := synthesizeSettings(r, cfg)
@@ -138,15 +150,26 @@ func ComposeLaunch(r Resolved, cfg config.Config) (ComposedLaunch, error) {
 		command = append(command, r.AgentArgs...)
 	}
 
+	env := composeEnv(r)
+	if r.codexReadiness != nil && r.codexReadiness.record.Watched {
+		if rustLog, explicit := r.ExtraEnv["RUST_LOG"]; explicit {
+			if rustLog != "" {
+				rustLog += ","
+			}
+			env["RUST_LOG"] = rustLog + codexReadinessDirective
+		}
+	}
 	return ComposedLaunch{
-		PreTrust: carried,
-		Files:    files,
+		PreTrust:    carried,
+		Files:       files,
+		Directories: directories,
 		Create: CreateRequest{
 			Agent:             r.Agent,
 			OrdinaryInputSafe: !IsPaneOnly(r.Agent) && inputdelivery.SafeArgs(r.AgentArgs),
+			ProgramVersion:    version,
 			Name:              r.TmuxSessionName,
 			CWD:               r.CWD,
-			Env:               composeEnv(r),
+			Env:               env,
 			ExcludeEnv:        PaneOnlyExcludedEnv(r.Agent),
 			UnsetEnv:          slices.Clone(paneOnlyAgents[r.Agent].unsetEnv),
 			ForwardEnv:        slices.Clone(paneOnlyAgents[r.Agent].forwardEnv),

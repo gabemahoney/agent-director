@@ -63,6 +63,41 @@ It writes nothing in the Codex folder, project `.codex/` or spawn's cwd.
   [pre-trust](#pre-trust-for-codex) is `ok`. Folder trust replaces any
   `projects` table in the caller's launch arguments.
 
+### Readiness launch settings
+
+Codex spawns and finished-ID reuses, including Claude-to-Codex reuse, receive
+readiness logging settings when Codex reports `codex-cli 0.166.0` and the
+launch has no startup prompt. Any operand in `agent_args`, including a word
+after `--`, counts as a startup prompt. Resumes and other agents do not
+receive these settings.
+
+`-c log_dir` points to
+`~/.config/agent-director/launch/<store_id>/<launch_token>/codex-log/`, under
+agent-director's `HOME`, even with a custom database or `CODEX_HOME`.
+It relocates both Codex's plaintext `codex-tui.log` and its logs database.
+The setting follows [Codex's layers](#codexs-layers); no Codex configuration
+file is rewritten.
+
+agent-director appends `codex_tui::app::startup=info` to `RUST_LOG` only when
+the resolved call/template `extra_env` explicitly supplies that key. Other
+directives are preserved; an explicit empty value becomes just that directive.
+If the key is absent, agent-director sets no readiness `RUST_LOG` and does not
+copy an inherited value.
+
+The readiness record, `codex-readiness.json`, sits beside `codex-log/`.
+A no-prompt spawn or reuse with an unqualified version gets the record only.
+Before launch, agent-director prepares the record at 0600 and the launch and
+log folders at 0700.
+
+Eligible expiry and reuse reclaim these resources, as do held-name and
+definite no-start failures under the launch cleanup guards. Cleanup removes
+the record and current-user regular files immediately inside `codex-log/`,
+then empty folders. Links, nested content, foreign-owned or special entries
+and unrelated files survive. Uncertain launches can retain resources; use
+[operator session inspection](operator-actions.md#inspect-and-end-a-session-by-hand)
+to establish which launch still runs. Native-input evidence below has its
+own retention policy.
+
 ### Ordinary delivery launch settings
 
 A fresh launch using the arguments supported by

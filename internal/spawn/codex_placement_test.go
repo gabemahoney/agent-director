@@ -2,12 +2,55 @@ package spawn
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
 )
+
+// b.e37: the managed log_dir must round-trip through Codex's TOML reader
+// and win over caller settings, without treating words after -- as settings.
+func TestCodexReadinessLogPlacement(t *testing.T) {
+	t.Setenv("HOME", filepath.Join(t.TempDir(), `sp ace/it's"a\home`))
+	withStubExe(t, codexTestExe)
+	for _, sh := range codexArgShapes {
+		t.Run(sh.name, func(t *testing.T) {
+			before := slices.Concat(sh.before, []string{"-c", `log_dir="/caller"`})
+			args := slices.Concat(before, sh.after)
+			in := codexIn{args: args, cwd: "/work/proj", readiness: &codexReadinessPreparation{record: CodexReadinessRecord{Watched: true}}}
+			// Supply preparation directly: the classifier's prompt decisions
+			// are covered separately; here even a prompt remains pure data.
+			c, err := ComposeLaunch(codexResolved(in), codexConfig(false, false, 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := codexOut{c.Create.Command, c.Create.Env, c.PreTrust, 1}
+			l := codexfix.Split(t, out.argv)
+			var logs []codexfix.Item
+			for _, item := range l.Items {
+				if !item.AfterDashDash && item.Override != nil && item.Override.Key == "log_dir" {
+					logs = append(logs, item)
+				}
+			}
+			dir, err := LaunchDirectory("store", "token")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := filepath.Join(dir, "codex-log")
+			if len(logs) != 2 || logs[0].Override.Value != "/caller" || logs[1].Override.ParseErr != nil || logs[1].Override.Value != want || logs[1].Index < out.start+len(before) {
+				t.Fatalf("log settings=%+v; want caller then %q before --", logs, want)
+			}
+			if !slices.Equal(c.Directories, []string{want}) || len(c.Files) != 1 || c.Files[0].Path != filepath.Join(dir, "codex-readiness.json") {
+				t.Fatalf("launch resource placement: %+v %+v", c.Directories, c.Files)
+			}
+			if !slices.Equal(tailFrom(out.argv, sh.after), sh.after) || !slices.Equal(args, slices.Concat(before, sh.after)) {
+				t.Fatalf("prompt or input arguments changed: %q, %q", tailFrom(out.argv, sh.after), args)
+			}
+		})
+	}
+}
 
 // Where AD's settings stand among the caller's Codex arguments, which of them
 // it does not repeat, and the order of a resume (SR-5.1, SR-5.2, SR-7.4, RN-13,
@@ -27,6 +70,7 @@ var codexArgShapes = []struct {
 	{"images kept together", []string{"-i", "/img/a.png", "/img/b.png", "--model", "o3"}, []string{"--", "look"}},
 	{"prompt holds our flags", []string{"--model", "o3"}, []string{"--", "--no-daemon", "--enable", "write_stdin_approval", "--dangerously-bypass-hook-trust"}},
 	{"lone dashes", nil, []string{"--"}},
+	{"prompt holds log setting", nil, []string{"--", "-c", `log_dir="/prompt"`}},
 }
 
 // TestCodexSettingsStandAfterPassThroughArguments: for a spawn and a resume,

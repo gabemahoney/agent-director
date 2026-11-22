@@ -17,6 +17,7 @@ import (
 	_ "modernc.org/sqlite" // the store file driver, for agePendingLaunch
 
 	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
@@ -481,6 +482,127 @@ func TestCodexLaunchRecordsTheLaunch(t *testing.T) {
 	}
 	if slices.Contains(rec.nulList(t, "argv"), "--settings") {
 		t.Errorf("the Codex launch carries Claude's --settings: %q", rec.nulList(t, "argv"))
+	}
+}
+
+// b.e37: preparation must reach the real pane command. Capture completion
+// precedes the delayed marker; only releasing its barrier permits emission.
+func TestCodexReadinessLaunchFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, versionExit string
+		quotedPath              bool
+	}{
+		{name: "PATH default emission"},
+		{name: "configured executable and quoted log folder", mode: "delay", quotedPath: true},
+		{name: "failed matching version is unwatched", versionExit: "7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCodexFix(t)
+			standIn := program(t, "codex", codexStubScript)
+			if tc.quotedPath {
+				f.useCodexPath(t, standIn)
+				home := filepath.Join(t.TempDir(), "home space 'quote\" and \\slash")
+				if err := os.Mkdir(home, 0700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("HOME", home)
+			} else {
+				onPath(t, standIn)
+			}
+			t.Setenv("AD_CODEX_VERSION", "codex-cli 0.166.0")
+			t.Setenv("AD_CODEX_VERSION_EXIT", tc.versionExit)
+			release := filepath.Join(t.TempDir(), "release")
+			if _, err := os.Stat(release); !os.IsNotExist(err) {
+				t.Fatalf("barrier already exists: %v", err)
+			}
+			extra := map[string]string{"RUST_LOG": "warn"}
+			if tc.mode != "" {
+				extra["AD_CODEX_READINESS_MODE"] = tc.mode
+				extra["AD_CODEX_READINESS_RELEASE_FILE"] = release
+			}
+			s := f.mustLaunchWith(t, api.SpawnParams{InstanceID: newInstanceID("readiness"), Agent: "codex", ExtraEnv: extra})
+			panePID := waitPaneRuns(t, s, standIn)
+			rec := codexRecordOf(f.root, s.ID)
+			rec.waitRecorded(t)
+			if rec.pid(t) != panePID {
+				t.Fatalf("capture pid %d, pane pid %d", rec.pid(t), panePID)
+			}
+			entries, err := os.ReadDir(f.root)
+			if err != nil || len(entries) != 1 || entries[0].Name() != s.ID {
+				t.Fatalf("version probe left launch capture: %v, %v", entries, err)
+			}
+			dir, err := spawn.LaunchDirectory(f.storeID(t), fmt.Sprint(s.Row.LaunchToken))
+			if err != nil {
+				t.Fatal(err)
+			}
+			watched := tc.versionExit == ""
+			wantRecord := `{"watched":true,"reason":""}`
+			if !watched {
+				wantRecord = `{"watched":false,"reason":"version_unqualified"}`
+			}
+			recordPath := filepath.Join(dir, "codex-readiness.json")
+			raw, err := os.ReadFile(recordPath)
+			if err != nil || string(raw) != wantRecord {
+				t.Fatalf("prepared record = %q, %v; want %s", raw, err, wantRecord)
+			}
+			for path, mode := range map[string]os.FileMode{dir: os.ModeDir | 0700, recordPath: 0600} {
+				info, err := os.Lstat(path)
+				if err != nil || info.Mode() != mode {
+					t.Fatalf("%s mode: %v, %v; want %v", path, info, err, mode)
+				}
+			}
+			logDir := filepath.Join(dir, "codex-log")
+			var selected any
+			for _, item := range rec.launch(t).Items {
+				if !item.AfterDashDash && item.Override != nil && item.Override.Key == "log_dir" {
+					if item.Override.ParseErr != nil {
+						t.Fatal(item.Override.ParseErr)
+					}
+					selected = item.Override.Value
+				}
+			}
+			wantRust := "warn"
+			if watched {
+				wantRust += ",codex_tui::app::startup=info"
+			}
+			if got, ok := rec.env(t, "RUST_LOG"); !ok || got != wantRust {
+				t.Fatalf("RUST_LOG = %q, %t; want %q", got, ok, wantRust)
+			}
+			if !watched {
+				if selected != nil {
+					t.Fatalf("failed version selected log_dir: %v", selected)
+				}
+				if _, err := os.Stat(logDir); !os.IsNotExist(err) {
+					t.Fatalf("unwatched log folder: %v", err)
+				}
+				return
+			}
+			if selected != logDir {
+				t.Fatalf("launched log_dir = %v; want %q", selected, logDir)
+			}
+			if info, err := os.Lstat(logDir); err != nil || info.Mode() != os.ModeDir|0700 {
+				t.Fatalf("private log folder: %v, %v", info, err)
+			}
+			logPath := filepath.Join(logDir, "codex-tui.log")
+			if tc.mode == "delay" {
+				if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+					t.Fatalf("marker before release: %v", err)
+				}
+				if rec.has("hook.exit") {
+					t.Fatal("hook ran before release")
+				}
+				if err := os.WriteFile(release, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waitFor(t, "marker in the prepared log folder", func() bool {
+				data, err := os.ReadFile(logPath)
+				return err == nil && string(data) == "tui startup initial frame scheduled\n"
+			}, func() string { data, err := os.ReadFile(logPath); return fmt.Sprintf("log %q: %v", data, err) })
+			if after, err := os.ReadFile(recordPath); err != nil || string(after) != wantRecord {
+				t.Fatalf("launch changed prepared record: %q, %v", after, err)
+			}
+		})
 	}
 }
 

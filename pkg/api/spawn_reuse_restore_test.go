@@ -31,7 +31,7 @@ import (
 
 func TestPaneOnlyLaunchFailureFiles(t *testing.T) {
 	// Serial: each case owns HOME for its per-launch files.
-	for _, agent := range []string{"droid"} {
+	for _, agent := range []string{"droid", "codex"} {
 		for _, reuse := range []bool{false, true} {
 			for _, tc := range []struct {
 				name   string
@@ -42,10 +42,12 @@ func TestPaneOnlyLaunchFailureFiles(t *testing.T) {
 				{"unavailable", tmuxfix.Script{Failure: tmux.FailUnavailable}, api.ErrTmuxNotAvailable, false},
 				{"no server", tmuxfix.Script{Failure: tmux.FailNoServer}, api.ErrTmuxSessionCreate, false},
 				{"duplicate without holder", tmuxfix.Script{Failure: tmux.FailDuplicate}, api.ErrTmuxSessionCreate, false},
+				{"held name", tmuxfix.Script{Failure: tmux.FailDuplicate}, api.ErrTmuxSessionConflict, false},
 				{"lost reply", tmuxfix.Script{Failure: tmux.FailUnrecognized, Applied: true}, nil, true},
 				{"timeout", tmuxfix.Script{Failure: tmux.FailTimeout, Applied: true}, api.ErrTmuxUnresponsive, true},
 				{"unparseable reply", tmuxfix.Script{Failure: tmux.FailUnrecognized, ExitStatus: 1, HadStdout: true, Applied: true}, api.ErrTmuxUnresponsive, true},
 				{"unlabelled ended", tmuxfix.Script{Failure: tmux.FailLabel}, api.ErrTmuxSessionCreate, true},
+				{"unlabelled kill failed", tmuxfix.Script{Failure: tmux.FailLabel}, api.ErrTmuxSessionCreate, true},
 			} {
 				name := agent + "/spawn/" + tc.name
 				if reuse {
@@ -55,16 +57,30 @@ func TestPaneOnlyLaunchFailureFiles(t *testing.T) {
 					t.Setenv("HOME", t.TempDir())
 					e := newReuseEnv(t)
 					c, logs := e.paneOnlyClient(t, agent)
-					p := api.SpawnParams{Agent: agent, CWD: t.TempDir(), AgentArgs: []string{"--model", "model"}}
+					p := api.SpawnParams{Agent: agent, InstanceID: "files-" + uuid.NewString()[:8], CWD: t.TempDir(), AgentArgs: []string{"--model", "model"}}
 					oldPath := ""
 					if reuse {
 						r := e.seedReusable(t, agentGone, reuseRowSpec{Age: time.Hour, Bare: true, Opts: agentRowOpts(agent)})
-						p.InstanceID, p.ReuseFinished = r.ID, true
-						oldPath = seedLaneOverlay(t, e.storeID, r.Token)
+						p = reuseParams(t, r, reuseRequest{Args: p.AgentArgs})
+						p.Agent = agent
+						oldPath = seedLaneResources(t, agent, e.storeID, r.Token)
 					}
 					e.rec.Script(tmuxfix.AnySocket, tc.script, tmux.CallCreate)
+					e.rec.AfterCall(tmux.CallCreate, func(call tmuxfix.SocketCall, _ error) {
+						path := filepath.Join(os.Getenv("HOME"), ".config", "agent-director", "launch", e.storeID, call.Token, laneResourceName(agent))
+						if agent == "codex" {
+							assertReadiness(t, e.storeID, call.Token, "watched")
+						}
+						seedLaneContents(t, agent, path)
+						if tc.name == "held name" {
+							e.seedHolder(t, killRow{ID: p.InstanceID, Name: call.Target, Socket: call.Socket, StoreID: e.storeID}, holderForeign)
+						}
+					})
 					if tc.script.Failure == tmux.FailLabel {
 						e.rec.Script(tmuxfix.AnySocket, tmuxfix.Script{Failure: tmux.FailUnrecognized, ExitStatus: 1}, tmux.CallSetLabel)
+					}
+					if tc.name == "unlabelled kill failed" {
+						e.rec.Script(tmuxfix.AnySocket, tmuxfix.Script{Failure: tmux.FailUnrecognized, ExitStatus: 1}, tmux.CallKillSession)
 					}
 					_, err := c.Spawn(p)
 					if tc.want == nil && err != nil || tc.want != nil && !errors.Is(err, tc.want) {
@@ -74,18 +90,21 @@ func TestPaneOnlyLaunchFailureFiles(t *testing.T) {
 					if len(calls) != 1 {
 						t.Fatalf("creates=%+v", calls)
 					}
-					path := filepath.Join(os.Getenv("HOME"), ".config", "agent-director", "launch", e.storeID, calls[0].Token, "droid-settings.json")
-					assertLaneOverlay(t, path, tc.retain)
+					path := filepath.Join(os.Getenv("HOME"), ".config", "agent-director", "launch", e.storeID, calls[0].Token, laneResourceName(agent))
+					assertLaneResources(t, agent, path, tc.retain)
 					if oldPath != "" {
-						assertLaneOverlay(t, oldPath, false)
+						assertLaneResources(t, agent, oldPath, false)
 					}
 					if reuse && tc.want != nil && tc.want != api.ErrTmuxUnresponsive {
-						if row := e.columns(t, p.InstanceID); row.State != store.StateEnded {
+						if row := e.columns(t, p.InstanceID); row.State != store.StateEnded || row.LaunchToken == calls[0].Token {
 							t.Fatalf("failed reuse not restored: %+v", row)
 						}
-						if tc.retain && (!strings.Contains(logs.String(), "launch_token=\""+calls[0].Token+"\"") || !strings.Contains(logs.String(), "row_state=\"ended\"")) {
+						if tc.retain && (!strings.Contains(logs.String(), "launch_token=\""+calls[0].Token+"\"") || !strings.Contains(logs.String(), "store_id=\""+e.storeID+"\"") || !strings.Contains(logs.String(), "row_state=\"ended\"")) {
 							t.Fatalf("unreachable retained-token diagnostic=%q", logs.String())
 						}
+					}
+					if strings.Contains(logs.String(), "private retained content") {
+						t.Fatal("cleanup diagnostic leaked log content")
 					}
 				})
 			}

@@ -25,7 +25,7 @@ import (
 
 func TestPaneOnlyExpireReclaimGuards(t *testing.T) {
 	// Serial: each case owns HOME for its per-launch files.
-	for _, agent := range []string{"droid"} {
+	for _, agent := range []string{"droid", "codex"} {
 		for _, mode := range []string{"applied", "changed", "absent", "store error", "alive", "ours", "leftover", "cant tell", "reclaim failure"} {
 			t.Run(agent+"/"+mode, func(t *testing.T) {
 				t.Setenv("HOME", t.TempDir())
@@ -36,7 +36,7 @@ func TestPaneOnlyExpireReclaimGuards(t *testing.T) {
 					a = agentAlive
 				}
 				r := e.seedFinished(t, time.Hour, a)
-				path := seedLaneOverlay(t, e.storeID, r.Token)
+				path := seedLaneResources(t, agent, e.storeID, r.Token)
 				w := e.expireStore()
 				switch mode {
 				case "changed":
@@ -65,7 +65,7 @@ func TestPaneOnlyExpireReclaimGuards(t *testing.T) {
 				if (res.Count == 1) != deleted {
 					t.Fatalf("Expire=%+v", res)
 				}
-				assertLaneOverlay(t, path, mode != "applied")
+				assertLaneResources(t, agent, path, mode != "applied")
 				if deleted {
 					assertRowGone(t, e, r.ID)
 				}

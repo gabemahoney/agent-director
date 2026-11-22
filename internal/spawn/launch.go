@@ -136,6 +136,7 @@ func Launch(s *store.Store, t LaunchTmux, pc tmux.ProcChecker, r Resolved, minte
 	if err != nil {
 		return "", "", err
 	}
+	r = ResolveCodexReadiness(r, cfg)
 	c, err := ComposeLaunch(r, cfg)
 	if err != nil {
 		return "", "", err

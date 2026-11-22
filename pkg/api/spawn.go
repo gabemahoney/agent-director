@@ -173,7 +173,7 @@ func runSpawnWithReuseStore(s *store.Store, collisions spawn.CollisionChecker, r
 	var held *spawn.HeldNameError
 	if errors.As(err, &held) {
 		err := spawnHeldName(s, t, pc, now, lg, held)
-		if spawn.IsPaneOnly(r.Agent) {
+		if spawn.IsPaneOnly(r.Agent) || r.Agent == store.AgentCodex {
 			spawn.ReclaimLaunchFiles(s.StoreID(), held.Token, lg)
 		}
 		return SpawnResult{}, err
