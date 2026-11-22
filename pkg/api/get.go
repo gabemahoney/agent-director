@@ -159,6 +159,9 @@ type SpawnRow struct {
 	// with millisecond precision. Present only on a pending row; nil (and
 	// omitted from JSON) otherwise (SR-22.2).
 	LaunchStartedAt *time.Time `json:"launch_started_at,omitempty"`
+	// ReadinessUnavailable explains why the current raw-pending Codex Start
+	// cannot be watched; omitted without a current record reason. It grants no authority.
+	ReadinessUnavailable string `json:"readiness_unavailable,omitempty"`
 	// LivenessUnverifiedSince is the RFC3339 timestamp of the first check that
 	// noted this live row (left it unverified, or noted it unreported,
 	// b.kdf); it is kept while later checks change LivenessNote, unreported
@@ -509,6 +512,7 @@ func getSettled(s GetStore, v RelayView, settle store.SettleRead, instanceID str
 		UnprovenRequests:        []PermissionRequestInfo{},
 		PriorSessions:           []PriorSession{},
 	}
+	out.ReadinessUnavailable = readinessUnavailable(s, row)
 	out.ProcessLiveness, out.Confirmations = mainFields(s, row, settle)
 	observation, err := busySendObservationOf(s, row)
 	if err != nil {

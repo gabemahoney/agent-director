@@ -155,6 +155,7 @@ func cmdSeedSpawn(args []string, stdout, stderr io.Writer) int {
 		id                 = fs.String("id", "", "instance_id (UUID); auto-generated if empty")
 		relayMode          = fs.String("relay-mode", "off", "relay_mode value (on|off); defaults to off")
 		sessionID          = fs.String("session-id", "", "session_id; non-empty enables resume pre-flight")
+		readinessFixture   = fs.String("readiness-fixture", "", "prepare readiness through the shared stand-in: mismatch, failed, watched or prompt")
 		contextFixture     = fs.String("context-fixture", "", "named sanitized context fixture; seeds its agent, session and transcript")
 		contextWriterPID   = fs.Int("context-writer-pid", 0, "live test-owned process retained by the caller for fresh Codex context")
 		writerPID          = fs.Int("writer-pid", 0, "live caller process for ordinary read-surface fixtures")
@@ -267,6 +268,12 @@ func cmdSeedSpawn(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		printError(stderr, err)
 		return 1
+	}
+	if *readinessFixture != "" {
+		if _, err := apitest.PrepareCodexReadiness(*storePath, instanceID, *readinessFixture); err != nil {
+			printError(stderr, err)
+			return 1
+		}
 	}
 	if *wakePath != "" {
 		if err := apitest.SeedBusySendRoute(*storePath, instanceID, "claude_hooks", *wakePath); err != nil {

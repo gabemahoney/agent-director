@@ -145,6 +145,10 @@ support and behaviour.
 
 `StatusResult`, `GetResult` and each `ListRow` carry:
 
+- Optional `readiness_unavailable?: string`, a reason for the current
+  raw-pending Codex Start; omitted without a record reason. See the
+  [startup contract](../../docs/caller-contract.md#pending-rows-and-startup-screens)
+  for its meaning and handoff action.
 - `family_state: "working" | "waiting"`; see
   [Family state](../../docs/usage.md#family-state) and
   [Family reporting limits](../../docs/caller-contract.md#family-reporting-limits).

@@ -1,0 +1,47 @@
+package manifest_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/gabemahoney/agent-director/pkg/api/manifest"
+)
+
+func TestReadinessUnavailableField(t *testing.T) {
+	var description string
+	for _, name := range []string{"status", "get"} {
+		verb, _ := manifest.Lookup(name)
+		found := false
+		for _, f := range verb.ResultFields {
+			if f.Name != "readiness_unavailable" {
+				continue
+			}
+			found = true
+			// An empty Go string is omitted on the wire, not serialized as null.
+			if f.Type != "string?" || f.Nullable || !f.AllowEmpty || f.AllowedValues != nil {
+				t.Fatalf("%s field = %+v", name, f)
+			}
+			if description == "" {
+				description = f.Description
+			} else if description != f.Description {
+				t.Fatal("inconsistent descriptions")
+			}
+		}
+		if !found {
+			t.Fatalf("%s lacks readiness_unavailable", name)
+		}
+	}
+	for _, phrase := range []string{"raw-pending Codex Start", "version_unqualified", "unsuccessful version probe", "Omitted", "stops waiting for waiting", "person or an LLM", "authorizes nothing"} {
+		if !strings.Contains(description, phrase) {
+			t.Fatalf("description lacks %q", phrase)
+		}
+	}
+	for _, name := range []string{"list", "get-many"} {
+		verb, _ := manifest.Lookup(name)
+		for _, f := range verb.ResultFields {
+			if f.Name == "spawns" && !strings.Contains(f.Description, description) {
+				t.Fatalf("%s lacks nested readiness description", name)
+			}
+		}
+	}
+}

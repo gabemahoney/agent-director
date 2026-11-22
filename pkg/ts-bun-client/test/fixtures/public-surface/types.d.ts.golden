@@ -363,6 +363,10 @@ export interface ListRow {
      * set, a row that left raw pending can still read pending without it for up to settle_ms.
      */
     launch_started_at?: string | null;
+    /** Current raw-pending Codex Start cannot be watched; version_unqualified includes probe failure.
+     * Omitted without a current record reason. Grants no authority; see
+     * docs/caller-contract.md#pending-rows-and-startup-screens for handoff. */
+    readiness_unavailable?: string;
     /**
      * RFC3339 timestamp of the first check that noted this live row (left it
      * unverified, or noted it `unreported`); kept while later checks change
@@ -722,6 +726,10 @@ export interface StatusResult {
      * set, a row that left raw pending can still read pending without it for up to settle_ms.
      */
     launch_started_at?: string | null;
+    /** Current raw-pending Codex Start cannot be watched; version_unqualified includes probe failure.
+     * Omitted without a current record reason. Grants no authority; see
+     * docs/caller-contract.md#pending-rows-and-startup-screens for handoff. */
+    readiness_unavailable?: string;
     /** A covered row's published Agent Defaults; omitted for an uncovered row. */
     agent_defaults?: AgentDefaults;
     /** A covered row's delivery block; omitted for an uncovered row. */
@@ -871,6 +879,10 @@ export interface GetResult {
      * set, a row that left raw pending can still read pending without it for up to settle_ms.
      */
     launch_started_at?: string | null;
+    /** Current raw-pending Codex Start cannot be watched; version_unqualified includes probe failure.
+     * Omitted without a current record reason. Grants no authority; see
+     * docs/caller-contract.md#pending-rows-and-startup-screens for handoff. */
+    readiness_unavailable?: string;
     /**
      * RFC3339 timestamp of the first check that noted this live row (left it
      * unverified, or noted it `unreported`); kept while later checks change

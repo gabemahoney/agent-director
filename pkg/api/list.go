@@ -120,6 +120,9 @@ type ListRow struct {
 	// with millisecond precision. Present only on a pending row; nil (and
 	// omitted from JSON) otherwise (SR-22.2).
 	LaunchStartedAt *time.Time `json:"launch_started_at,omitempty"`
+	// ReadinessUnavailable explains why the current raw-pending Codex Start
+	// cannot be watched; omitted without a current record reason. It grants no authority.
+	ReadinessUnavailable string `json:"readiness_unavailable,omitempty"`
 	// LivenessUnverifiedSince is, as SpawnRow.LivenessUnverifiedSince, the
 	// RFC3339 timestamp of the first check that noted this live row (left it
 	// unverified, or noted it unreported, b.kdf), kept while later checks
@@ -373,6 +376,7 @@ func listFiltered(s ListStore, v RelayView, filters ListFilters) (ListResult, er
 			}
 		}
 		row := listRow(r, reported, display)
+		row.ReadinessUnavailable = readinessUnavailable(s, r)
 		row.ProcessLiveness, row.Confirmations = mainFields(s, r, filters.Settle)
 		if r.State == store.StateCheckPermission && judged != nil {
 			row.PermissionRequests = judgedOpenInfos(judged, j)

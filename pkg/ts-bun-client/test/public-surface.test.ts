@@ -479,3 +479,11 @@ test("public-surface: delivery_capabilities declares force and Confirm From Tran
     ["ForceStateCapability", /\boutcome\s*:\s*"handed_over"\s*\|\s*"pending"\s*\|\s*"refused"\s*;/],
   ] as const) expect(interfaceBody(types, iface), iface).toMatch(shape);
 });
+
+
+test.each(["StatusResult", "GetResult", "ListRow"])(
+  "public-surface: %s carries an optional non-null readiness reason",
+  (iface) => {
+    expect(interfaceBody(typesGolden(), iface)).toMatch(/\breadiness_unavailable\?\s*:\s*string\s*;/);
+  }
+);

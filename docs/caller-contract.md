@@ -1119,6 +1119,21 @@ a timer-based transition; a live row can still be noted `unreported` under
 the existing recovery rules. See
 [operator diagnosis](operator-actions.md#a-codex-row-stays-pending-or-goes-missing-for-another-reason).
 
+`status`, `get`, each `list` row and each `get-many` entry can carry
+`readiness_unavailable: "version_unqualified"`: the current raw-`pending`
+Codex Start cannot be watched because its version did not qualify, including
+an unsuccessful version probe. A caller unable to read panes stops waiting
+for `waiting` and hands the row to a person or an LLM. The field grants no
+input or permission authority; use the startup-screen rules above and the
+[operator check](operator-actions.md#a-codex-row-stays-pending-or-goes-missing-for-another-reason).
+
+The field is omitted for a watched Start, any Start without a readiness
+record (including Startup Prompt Starts, older Starts and resumes), other
+agents, and rows that have left raw `pending`, even while settling still
+reports `pending`. Absence supplies no reason. It is distinct from
+`unreported`: a watched Start with missed readiness evidence can still be
+noted `unreported`.
+
 If an `allow_pending` prompt is sent before the marker, a subsequent read can
 briefly show readiness `waiting` before that prompt's turn starts. Further
 text still reaches Codex's input box in that interval; `waiting` does not

@@ -27964,6 +27964,20 @@ guarded write adds its cases the same way. The note write's and clear's
 store errors are covered through `pkg/api`'s fake store, not injected in
 the store.
 
+### Readiness unavailable projection
+
+`pkg/api/readiness_unavailable.go` shares the status/get/list projection;
+get-many inherits get. Consumers must reuse it with the checked row's raw
+state and current token/store identity. It gates before file I/O and reads
+only through `spawn.ReadCodexReadinessRecord`; missing or invalid records
+supply no reason. It stores nothing and grants no command authority.
+
+`apitest.PrepareCodexReadiness` reuses the shared stand-in's version controls
+and production resolution/composition/file preparation without encoding a
+record. Surface tests must reuse it (and `SeedReadinessSurface` for the
+shared mixed rows); the TypeScript seed helper exposes `--readiness-fixture`.
+The test-owned HOME and current store/token keep these files isolated.
+
 ### Codex readiness API fixture (reusable test fixture)
 
 `pkg/api/codex_readiness_fixture_test.go` extends `codexSpec`/`killEnv` with

@@ -898,14 +898,23 @@ against a folder you accept that in.
   program the launch runs is not there, so the pane ends and the row goes
   `missing`; or it is older than the minimum in
   [Requirements](install.md#requirements) and does not understand the launch's
-  settings, so its pane shows an error or the agent never reports. Check the
-  path the launch uses (`[launch] codex_path`, else `codex` on the PATH of the
-  agents' tmux server) and its version:
+  settings, so its pane shows an error or the agent never reports.
+  `readiness_unavailable: version_unqualified` means readiness qualification
+  failed, including an unsuccessful version probe; more waiting does not
+  qualify this launch. Check the exact path the launch uses
+  (`[launch] codex_path`, else `codex` on the PATH of the agents' tmux server),
+  with the intended account and Codex folder:
 
   ```sh
   command -v codex
-  codex --version
+  CODEX_HOME='<intended Codex folder>' '<launch executable>' --version
   ```
+
+  Keep the selected runtime's existing login and intended `CODEX_HOME`; omit
+  that assignment only for a deliberate default-folder login. Compare the
+  version with [Readiness launch settings](settings.md#readiness-launch-settings).
+  The check does not change this launch's qualification; inspect its owned
+  pane before answering any startup choice.
 
   Fix: install Codex at the minimum version, or set `[launch] codex_path` to
   the native program (see [Requirements](install.md#requirements)); a program
