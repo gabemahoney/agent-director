@@ -78,6 +78,9 @@ const (
 	// TmuxCallPaneTerminal is tmux.CallPaneTerminal: the read of a pane's
 	// terminal device by pane id (PaneTerminalTmux).
 	TmuxCallPaneTerminal = tmux.CallPaneTerminal
+	// TmuxCallEnvironment is tmux.CallEnvironment: the launch environment
+	// and options read without mutation.
+	TmuxCallEnvironment = tmux.CallEnvironment
 )
 
 // The failure kinds a *TmuxCallError carries (SR-2.3, SR-2.5), re-declared

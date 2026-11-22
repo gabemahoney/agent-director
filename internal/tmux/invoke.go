@@ -179,7 +179,7 @@ func clientEnv(environ []string) []string {
 // timeoutFor returns the call's class timeout (SR-13.1).
 func (c *Client) timeoutFor(call Call) time.Duration {
 	switch call {
-	case CallLookup, CallListPanes:
+	case CallLookup, CallListPanes, CallEnvironment:
 		return c.timeouts.Query
 	case CallCreate:
 		return c.timeouts.Create

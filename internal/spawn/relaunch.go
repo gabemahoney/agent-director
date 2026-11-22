@@ -140,9 +140,7 @@ func ComposeRelaunch(in RelaunchInput, cfg config.Config) (ComposedRelaunch, err
 			carried = PreTrustSkipped
 		}
 	} else if r.Agent == store.AgentCodex {
-		r.AgentArgs = ExtractResumeArgs(r.Agent, r.AgentArgs).Args
-		read := ReadCodexArgs(r.AgentArgs)
-		r.AgentArgs = withoutOperands(r.AgentArgs, read.Positionals, read.DoubleDash)
+		r.AgentArgs = CodexRelaunchArgs(r.AgentArgs)
 		carried = CodexPreTrust(r.ExtraEnv, in.Row.NoPreTrust)
 		var err error
 		command, err = composeCodexResumeCommand(in.SessionID, r.AgentArgs, r.CWD, carried, cfg)
@@ -175,6 +173,15 @@ func ComposeRelaunch(in RelaunchInput, cfg config.Config) (ComposedRelaunch, err
 		},
 		PreTrust: carried,
 	}, nil
+}
+
+// CodexRelaunchArgs returns the options ComposeRelaunch actually replays, with
+// selectors and startup operands removed from a copy. Resume preflights must
+// reuse it so they inspect the same arguments that will reach Codex.
+func CodexRelaunchArgs(args []string) []string {
+	args = ExtractResumeArgs(store.AgentCodex, args).Args
+	read := ReadCodexArgs(args)
+	return withoutOperands(args, read.Positionals, read.DoubleDash)
 }
 
 // withoutOperands is a copy of args without the operands a reader found: its

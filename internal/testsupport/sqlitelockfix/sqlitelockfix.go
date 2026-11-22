@@ -6,8 +6,9 @@
 // This is a reusable LEAF test-support package (docs/architecture.md, storefix
 // seeders): it imports nothing from agent-director, so the store's own tests
 // and pkg/api's import it with no cycle. Tests that need a read-blocking
-// SQLite lock MUST use HoldExclusive; reopening the store and observing its
-// statements stay with each test.
+// SQLite lock MUST use HoldExclusive for agent-director stores or
+// HoldExclusiveQuery for provider stores without store_meta. Reopening the
+// store and observing its statements stay with each test.
 package sqlitelockfix
 
 import (
@@ -26,6 +27,15 @@ import (
 // lock.
 func HoldExclusive(t testing.TB, path string) (release func()) {
 	t.Helper()
+	return HoldExclusiveQuery(t, path, "SELECT count(*) FROM store_meta")
+}
+
+// HoldExclusiveQuery is HoldExclusive for a provider fixture with no
+// store_meta table. read must be a single read returning one integer, for
+// example SELECT count(*) FROM thread_goals. Reuse this real lock owner for
+// provider-store contention; callers close other connections first.
+func HoldExclusiveQuery(t testing.TB, path, read string) (release func()) {
+	t.Helper()
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatalf("open the lock holder: %v", err)
@@ -35,7 +45,7 @@ func HoldExclusive(t testing.TB, path string) (release func()) {
 	var n int
 	if err = db.QueryRow("PRAGMA locking_mode=EXCLUSIVE").Scan(&mode); err == nil {
 		if _, err = db.Exec("BEGIN EXCLUSIVE"); err == nil {
-			err = db.QueryRow("SELECT count(*) FROM store_meta").Scan(&n)
+			err = db.QueryRow(read).Scan(&n)
 		}
 	}
 	if err != nil {
