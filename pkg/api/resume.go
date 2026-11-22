@@ -288,7 +288,8 @@ type resumeDeps struct {
 	parent  string
 	// defaults are the call's Agent Default overrides, staged by the move
 	// with the candidate Launch (busySendResumeMover).
-	defaults store.BusySendDefaultsChoice
+	defaults  store.BusySendDefaultsChoice
+	codexGoal func(spawn.CodexGoalEnvironment, spawn.CodexGoalInput) spawn.CodexGoalResult
 }
 
 // launchOnto returns resume's launch after its move applied (finishedLaunch,
@@ -445,7 +446,7 @@ func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, 
 	} else {
 		call = resumeCall{who: callerIdentity(), parent: spawn.ParentIDFromEnv()}
 	}
-	d := resumeDeps{s: s, t: t, pc: pc, cfg: cfg, storeID: storeID, now: now, lg: lg, who: call.who, parent: call.parent, defaults: resumeDefaultsChoice(params)}
+	d := resumeDeps{s: s, t: t, pc: pc, cfg: cfg, storeID: storeID, now: now, lg: lg, who: call.who, parent: call.parent, defaults: resumeDefaultsChoice(params), codexGoal: call.codexGoal}
 
 	if err := checkSendMode("resume", params.SendMode); err != nil {
 		return ResumeResult{}, err
@@ -733,12 +734,14 @@ func formatJsonlAttempts(attempts []jsonlAttempt) string {
 //     (resumeBusySendExit): every owned process of its Launches checked gone
 //     by identity, else ErrSpawnNotResumable with nothing written.
 //  4. A new launch token (a failure → ErrInternal, nothing written), then
-//     the environment, settings and argv (spawn.ComposeRelaunch, for the row's
+//     Codex executable/version and goal observation (ResolveCodexResumeReadiness),
+//     then the environment, settings and argv (spawn.ComposeRelaunch, for the row's
 //     agent), filtering stored session selectors and Claude print mode plus
 //     orphaned cloud controls and dropping the saved prompt, all before the
 //     move, so a failure writes nothing. Checks the composed exec size and NUL
-//     representation, including Cursor's store path, before pre-trust or the
-//     move: a refusal is ErrTmuxSessionCreate with the saved row unchanged.
+//     representation, including Cursor's store path, then prepares the new
+//     readiness files before pre-trust or the move. A preparation failure is
+//     ErrTmuxSessionCreate with the saved row unchanged and no launch.
 //  5. Pre-trust (spawn.RunPreTrust, SR-8.1 step 4, SR-22.6): after every check
 //     above that can refuse without a write and immediately before the move,
 //     for the row's cwd and extra env, off when the row records the opt-out of
@@ -778,8 +781,9 @@ func formatJsonlAttempts(attempts []jsonlAttempt) string {
 //     uncertainty, guarded restoration on creation failure and owner release.
 //     finishedLaunch.heldName owns the duplicate-session re-lookup and outcome.
 //
-// On success the row stays pending until the resumed agent's first
-// SessionStart hook moves it and rotates its session_id.
+// A watched Codex Start can reach waiting through the shared Readiness Move
+// before its first SessionStart. That real hook records the retained session's
+// facts without archiving an unchanged session or inventing startup provenance.
 func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, error) {
 	if err := unusableNameError(row.TmuxSessionName); err != nil {
 		return ResumeResult{}, fmt.Errorf("resume: %w", err)
@@ -820,14 +824,17 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 	if err != nil {
 		return ResumeResult{}, err
 	}
-	composed, err := spawn.ComposeRelaunch(spawn.RelaunchInput{
+	in := spawn.RelaunchInput{
 		Row:              row,
 		SessionID:        sessionID,
 		Socket:           socket,
 		Token:            token,
 		StoreID:          d.storeID,
 		BusySendCoverage: coverage,
-	}, d.cfg)
+	}
+	goalEnv, _ := d.t.(spawn.CodexGoalEnvironment)
+	in = spawn.ResolveCodexResumeReadiness(in, d.cfg, goalEnv, d.codexGoal)
+	composed, err := spawn.ComposeRelaunch(in, d.cfg)
 	if err != nil {
 		return ResumeResult{}, err
 	}
@@ -846,6 +853,11 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 	}
 	if err := spawn.CheckCreateSize(req, d.t); err != nil {
 		return ResumeResult{}, fmt.Errorf("%w: %w", tmux.ErrTmuxSessionCreate, err)
+	}
+	if err := spawn.PrepareLaunchFiles(spawn.ComposedLaunch{
+		Files: composed.Files, Directories: composed.Directories,
+	}, d.storeID, token, d.lg); err != nil {
+		return ResumeResult{}, err
 	}
 
 	// A failure never fails the launch; the outcome goes into the result.
@@ -866,6 +878,9 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 	}
 	res, movedVersion, err := move(id, row.Snapshot, d.now().UnixMilli(), token, socket, parent, owner)
 	if err := resumeMoveError(id, res, err); err != nil {
+		if len(composed.Files) > 0 {
+			spawn.ReclaimLaunchFiles(d.storeID, token, d.lg)
+		}
 		return ResumeResult{}, err
 	}
 
@@ -877,7 +892,38 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 		"session_id":  row.SessionID,
 		"source":      nameHeldSourceResume,
 	})
-	if err := d.launchOnto(row, pre.Reasons, movedVersion, owner).outcome(out, req); err != nil {
+	launch := d.launchOnto(row, pre.Reasons, movedVersion, owner)
+	restore := launch.restoreWrite
+	retainedState := ""
+	launch.restoreWrite = func() (CondResult, error) {
+		res, err := restore()
+		if err == nil {
+			switch res {
+			case CondApplied:
+				retainedState = row.State
+			case CondAbsent:
+				retainedState = "absent"
+			case CondChanged:
+				retainedState = "changed"
+			}
+		}
+		return res, err
+	}
+	err = launch.outcome(out, req)
+	if row.Agent == store.AgentCodex && lookup.Verdict == tmux.Gone {
+		state := tmux.JudgeProcess(d.pc, agentProcess(row, row.Identity).Identity)
+		if state == tmux.ProcGone || state == tmux.ProcNone {
+			spawn.ReclaimCodexReadinessFiles(d.storeID, row.Identity.Token, d.lg)
+		}
+	}
+	if err != nil {
+		if len(composed.Files) > 0 {
+			if out.DefinitelyNotStarted() {
+				spawn.ReclaimLaunchFiles(d.storeID, token, d.lg)
+			} else if retainedState != "" {
+				spawn.ReportRetainedLaunchFiles(d.storeID, token, retainedState, d.lg)
+			}
+		}
 		return ResumeResult{}, err
 	}
 	return ResumeResult{InstanceID: id, PreTrust: string(preTrust)}, nil
@@ -1089,9 +1135,13 @@ func launchInProgressError(row Spawn) error {
 // returns ErrTmuxSessionCreate without changing the row. Otherwise, before
 // creating the session, Resume moves the row to pending in one conditional
 // write, keeping its session id and history and writing the
-// parent id (the caller's AGENT_DIRECTOR_INSTANCE_ID). The row stays pending
-// until the agent reports in (its SessionStart hook), then becomes
-// waiting. If the launch fails other than by timing out, Resume restores the
+// parent id (the caller's AGENT_DIRECTOR_INSTANCE_ID). A watched Codex Start
+// can reach waiting on its own log evidence before First Input and SessionStart,
+// without new session/transcript/provenance facts or typing. Otherwise the
+// agent reports in to become waiting (Cursor: its first verified prompt).
+// A plain First Input continues the retained conversation; see
+// docs/caller-contract.md#pending-rows-and-startup-screens.
+// If the launch fails other than by timing out, Resume restores the
 // row to its prior ended or missing state; if the restore cannot be applied,
 // the error says so. The session-creating call is bounded by the create
 // timeout. If it times out, Resume returns ErrTmuxUnresponsive (UNAVAILABLE,

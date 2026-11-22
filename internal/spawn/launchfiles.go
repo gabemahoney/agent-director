@@ -352,6 +352,23 @@ func ReclaimLaunchFiles(storeID, token string, lg LaunchFileLogger) {
 }
 
 func reclaimLaunchFiles(storeID, token string) (err error) {
+	return reclaimSelectedLaunchFiles(storeID, token, generatedLaunchFileNames())
+}
+
+// ReclaimCodexReadinessFiles reclaims only the previous Start's readiness
+// record and log folder through the shared traversal. Resume calls it after
+// an applied move and create outcome, only with no old session and a gone or
+// unrecorded old process. Wake, settings and native evidence remain untouched.
+func ReclaimCodexReadinessFiles(storeID, token string, lg LaunchFileLogger) {
+	if token == "" {
+		return
+	}
+	if err := reclaimSelectedLaunchFiles(storeID, token, []string{codexReadinessFile}); err != nil {
+		launchFileWarning(lg, "WARN: launch file reclaim: store_id=%q launch_token=%q: %v", storeID, token, err)
+	}
+}
+
+func reclaimSelectedLaunchFiles(storeID, token string, names []string) (err error) {
 	d, err := openLaunchDirectories(storeID, token, false)
 	defer func() { err = errors.Join(err, d.close(false, defaultLaunchFileOps())) }()
 	if errors.Is(err, unix.ENOENT) {
@@ -362,7 +379,7 @@ func reclaimLaunchFiles(storeID, token string) (err error) {
 	}
 	fd := d.fds[len(d.fds)-1]
 	var failures []error
-	for _, name := range generatedLaunchFileNames() {
+	for _, name := range names {
 		var st unix.Stat_t
 		err := unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW)
 		if errors.Is(err, unix.ENOENT) {
@@ -456,5 +473,5 @@ func ReportRetainedLaunchFiles(storeID, token, rowState string, lg LaunchFileLog
 		launchFileWarning(lg, "WARN: retained launch files: store_id=%q launch_token=%q step=%q", storeID, token, "resolve directory")
 		return
 	}
-	launchFileWarning(lg, "WARN: retained launch files may be unreachable after failed reuse: store_id=%q launch_token=%q row_state=%q owning_path=%q", storeID, token, rowState, path)
+	launchFileWarning(lg, "WARN: retained launch files may be unreachable after failed launch: store_id=%q launch_token=%q row_state=%q owning_path=%q", storeID, token, rowState, path)
 }

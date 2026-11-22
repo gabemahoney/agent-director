@@ -14,6 +14,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
@@ -344,6 +346,82 @@ func TestResumeHeldRetryFollowsRestore(t *testing.T) {
 				assertResumeEvents(t, sc.before.mark, r.ID, "ad.resume.moved_to_pending", "ad.resume.restored", "ad.launch.name_held")
 			})
 		}
+	}
+}
+
+// b.e37, TRt2-1: duplicate-create cleanup waits for held-name handling and
+// depends on definite no-start evidence, even when restoration fails.
+func TestResumeHeldCodexReadinessCleanup(t *testing.T) {
+	// Serial: it owns HOME for real launch files and the Codex stand-in.
+	for _, outcome := range []apitest.RestoreOutcome{apitest.RestoreApplied, apitest.RestoreStoreError} {
+		name := "restored"
+		if outcome == apitest.RestoreStoreError {
+			name = "restore failed"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			e := newKillEnv(t)
+			r := e.seedHeldResumable(t, rlkSettled(e), agentGone,
+				codexRowOpts(apitest.WithNoPreTrust(), apitest.WithExtraEnv(map[string]string{"CODEX_HOME": t.TempDir()}))...)
+			old := seedResumeReadinessResources(t, e.storeID, r.Token)
+			sc := e.arrangeHeld(t, r, heldSpec{Holder: holderOtherStore})
+			w := &hookedResumeStore{st: e.st}
+			if outcome == apitest.RestoreStoreError {
+				w.failRestore(nil)
+			}
+			lookups, restored := 0, false
+			assertPrepared := func() {
+				t.Helper()
+				if w.moveToken == "" || w.moveToken == r.Token {
+					t.Fatal("duplicate-create did not follow a new-token move")
+				}
+				assertReadiness(t, e.storeID, w.moveToken, "watched")
+				assertResumeReadinessResources(t, old, true)
+			}
+			e.rec.AfterCall(tmux.CallLookup, func(tmuxfix.SocketCall, error) {
+				lookups++
+				if sc.Placed {
+					assertPrepared()
+				} else if w.moveToken != "" {
+					t.Fatal("move preceded the Gone prelookup")
+				}
+			})
+			w.afterRestore(func() {
+				if lookups != 2 {
+					t.Fatal("restore preceded the held-name re-lookup")
+				}
+				restored = true
+				assertPrepared()
+			})
+			cfg := config.Default()
+			cfg.Tmux, cfg.Launch.CodexPath = e.cfg, codexReadinessStandIn(t)
+			_, err := api.ResumeWithCodexGoal(w, e.rec, e.pc, cfg, e.storeID, e.clock.Now, nil,
+				api.ResumeParams{InstanceID: r.ID}, func(spawn.CodexGoalEnvironment, spawn.CodexGoalInput) spawn.CodexGoalResult {
+					return spawn.CodexGoalResult{}
+				})
+			assertOneSentinel(t, err, api.ErrTmuxSessionConflict)
+			if !sc.Placed || lookups != 2 || !restored {
+				t.Fatal("duplicate-create did not complete re-lookup and restoration handling")
+			}
+			assertReadiness(t, e.storeID, w.moveToken, "absent")
+			assertResumeReadinessResources(t, old, false)
+			e.assertHolderUntouched(t, sc)
+			p := apitest.HeldName{Name: r.Name, SessionID: sc.Holder().ID, Restore: apitest.ResumeRestore{Outcome: outcome}}
+			var storeErr any
+			if outcome == apitest.RestoreApplied {
+				p.Restore.PriorState = store.StateEnded
+				e.assertHeldRestored(t, sc)
+			} else {
+				storeErr = errInjectedStore.Error()
+				row, readErr := e.st.GetSpawn(r.ID)
+				if readErr != nil || row.State != store.StatePending || row.Identity.Token != w.moveToken {
+					t.Fatalf("failed restore changed pending attempt: %+v, %v", row, readErr)
+				}
+			}
+			apitest.AssertDescription(t, err.Error(), apitest.DescHeldOtherStore(p, e.storeID), rhdForbid(e, sc)...)
+			rstAssertRestoredTrail(t, r.ID, outcome == apitest.RestoreApplied, "ErrTmuxSessionConflict", storeErr)
+			assertResumeEvents(t, sc.before.mark, r.ID, "ad.resume.moved_to_pending", "ad.resume.restored", "ad.launch.name_held")
+		})
 	}
 }
 

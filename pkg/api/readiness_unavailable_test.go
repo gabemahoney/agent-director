@@ -95,7 +95,7 @@ func assertUnavailable(t *testing.T, value any, state, reason string) {
 
 func TestReadinessUnavailableOmissions(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"mismatch", "failed", "watched", "waiting", "working", "ask_user", "check_permission", "ended", "missing", "claude", "cursor", "droid", "no-token", "resume", "old-token", "other-store", "malformed", "settling"} {
+	for _, name := range []string{"mismatch", "failed", "resume-goal", "watched", "resume-watched", "waiting", "working", "ask_user", "check_permission", "ended", "missing", "claude", "cursor", "droid", "no-token", "legacy-resume", "old-token", "other-store", "malformed", "settling"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := newKillEnv(t)
@@ -108,15 +108,17 @@ func TestReadinessUnavailableOmissions(t *testing.T) {
 				opts = append(opts, apitest.WithAgent(name))
 			case "no-token":
 				opts = append(opts, apitest.WithNoLaunchToken(), apitest.WithPID(apitest.TestPanePID), apitest.WithProcStarttime(apitest.LinuxProcStarttime))
-			case "resume":
-				opts = append(opts, apitest.WithSessionHistory(apitest.SessionHistorySeed{SessionID: "prior"}))
 			case "settling":
 				state = "waiting"
 				opts = append(opts, apitest.WithSettle("pending", e.clock.Now().UnixMilli()))
 			}
+			resumed := name == "resume-goal" || name == "resume-watched" || name == "legacy-resume" || name == "old-token" || name == "waiting" || name == "settling"
+			if resumed {
+				opts = append(opts, apitest.WithSessionHistory(apitest.SessionHistorySeed{SessionID: "prior"}))
+			}
 			spec := readinessSpec(e, opts...)
 			spec.State = state
-			if name == "resume" {
+			if resumed {
 				spec.SessionID = "resumed-session"
 			}
 			if name == "no-token" {
@@ -124,11 +126,13 @@ func TestReadinessUnavailableOmissions(t *testing.T) {
 			}
 			r := e.seedRow(t, spec)
 			dir := ""
-			if name != "resume" && name != "no-token" {
+			if name != "legacy-resume" && name != "no-token" {
 				var err error
 				mode := "mismatch"
-				if name == "failed" || name == "watched" {
+				if name == "failed" || name == "watched" || name == "resume-watched" {
 					mode = name
+				} else if resumed {
+					mode = "resume-goal"
 				}
 				dir, err = apitest.PrepareCodexReadiness(e.dbPath, r.ID, mode)
 				if err != nil {
@@ -171,6 +175,8 @@ func TestReadinessUnavailableOmissions(t *testing.T) {
 				reason := ""
 				if name == "mismatch" || name == "failed" {
 					reason = "version_unqualified"
+				} else if name == "resume-goal" {
+					reason = "resume_goal"
 				}
 				assertUnavailable(t, got, reported, reason)
 			}

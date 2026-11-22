@@ -29,6 +29,8 @@ type resumeCall struct {
 	who      caller
 	parent   string
 	delegate func(ResumeParams, string) (ResumeResult, error)
+	// Optional per-call goal seam; nil uses the production check.
+	codexGoal func(spawn.CodexGoalEnvironment, spawn.CodexGoalInput) spawn.CodexGoalResult
 }
 
 // The runner seam replaces only the child transport, never the selector or
@@ -72,7 +74,10 @@ func resumeDelegateBudget(cfg config.Config) time.Duration {
 	}
 	phase := max(sum(q, c, a, a, w, w, w, w), sum(q, c, q, w, w, w))
 	busy := time.Duration(cfg.Store.EffectiveBusyTimeoutMs()) * time.Millisecond
-	return sum(phase, time.Duration(cfg.PreTrust.EffectiveLockWaitSeconds())*time.Second,
+	// Two goal-environment queries with pipe waits; three seconds covers the
+	// shared two-second version probe and its 200 ms pipe-close allowance.
+	readiness := sum(q, q, w, w, 3*time.Second)
+	return sum(phase, readiness, time.Duration(cfg.PreTrust.EffectiveLockWaitSeconds())*time.Second,
 		busy, busy, busy, busy, busy, busy, busy, busy, busy, busy, busy, busy, time.Second)
 }
 

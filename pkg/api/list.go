@@ -72,7 +72,8 @@ type ListRow struct {
 	// reuse or resume) is in progress and the agent has not reported in yet
 	// (its SessionStart hook); it may be loading or waiting at a startup
 	// prompt. A resumed pending row keeps its session id and history.
-	// Watched Codex spawn/reuse without a Startup Prompt can reach waiting on
+	// Watched Codex Starts (spawn/reuse without a Startup Prompt, or resume)
+	// can reach waiting on
 	// readiness before SessionStart; this supplies no session/transcript/provenance.
 	// See docs/caller-contract.md#pending-rows-and-startup-screens.
 	State string `json:"state"`

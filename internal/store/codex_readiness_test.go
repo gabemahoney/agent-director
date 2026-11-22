@@ -413,6 +413,154 @@ func TestCodexReadinessFirstHook(t *testing.T) {
 	}
 }
 
+// Resume keeps the life and conversation but publishes a new Start through
+// the same move and identity writers used after a successful create.
+func publishReadinessResume(t *testing.T, f *v5Store, r moveRow) store.Spawn {
+	t.Helper()
+	result, version, err := f.move(r, r.examined.ParentID)
+	if err != nil || result != store.CondApplied {
+		t.Fatalf("resume move=%v %v; want applied", result, err)
+	}
+	identity, err := apitest.ContextWriter(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := f.s.RecordLaunchIdentity(r.id, version, moveToken, identity); err != nil || result != store.CondApplied {
+		t.Fatalf("resume identity=%v %v; want applied", result, err)
+	}
+	return rvExamine(t, f, r.id)
+}
+
+// b.e37 SR-7.3: a real finish/resume, in either ordering, must not let an
+// earlier Start's readiness authorize the retained session's new Start.
+func TestCodexReadinessResumePublication(t *testing.T) {
+	for _, first := range []bool{false, true} {
+		name := "resume before readiness"
+		if first {
+			name = "readiness before resume"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newV5Store(t)
+			r := seedMoveRow(t, f, moveSpec{state: store.StatePending, noEndReport: true, opts: []apitest.SpawnOption{
+				apitest.WithNoEndedAt(),
+				apitest.WithDisplayObservation(storedIdleScreen),
+			}})
+			old := stampEvidence(t, f, r.id)
+			sample := readinessSample(old)
+			var resumed store.Spawn
+			var before, ancestor map[string]any
+			var mark int
+			ran := false
+			finishAndResume := func() {
+				ran = true
+				gate := hgGate("SessionEnd", hgAgentParent(t, f, r.id), old.SessionID)
+				if outcome, applied, err := f.s.ApplyHookEndReport(r.id, gate, gate.Event, old.JSONLPath, true); err != nil || outcome != store.UpsertUpdated || !applied.Applied {
+					t.Fatalf("end report=%v %+v %v", outcome, applied, err)
+				}
+				ended := rvExamine(t, f, r.id)
+				if ended.EndReportedAtMillis == 0 {
+					t.Fatal("SessionEnd did not record the old Start's end")
+				}
+				if _, result, err := f.s.MarkEndedIfSameLife(r.id, ended.Snapshot); err != nil || result != store.CondApplied {
+					t.Fatalf("end transition=%v %v", result, err)
+				}
+				r.examined = rvExamine(t, f, r.id)
+				resumed = publishReadinessResume(t, f, r)
+				before, ancestor, mark = hgRawRow(t, f, r.id), hgRawRow(t, f, old.ParentID), store.TrailMark(t)
+			}
+			if first {
+				if applied, err := f.s.MarkCodexReadySample(sample, 0); err != nil || !applied {
+					t.Fatalf("old readiness=%v %v; want applied", applied, err)
+				}
+				if ready := rvExamine(t, f, r.id); ready.State != store.StateWaiting || ready.StateConfirmation(store.SettleRead{}).Source != store.EvidenceAgentLog {
+					t.Fatalf("old readiness did not establish waiting with log evidence: %+v", ready)
+				}
+				finishAndResume()
+			} else {
+				store.SetHookBeforeUpdateForTest(f.s, func() {
+					store.SetHookBeforeUpdateForTest(f.s, nil)
+					finishAndResume()
+				})
+				t.Cleanup(func() { store.SetHookBeforeUpdateForTest(f.s, nil) })
+			}
+			if applied, err := f.s.MarkCodexReadySample(sample, 0); err != nil || applied {
+				t.Fatalf("old readiness crossed resume publication: applied=%v err=%v", applied, err)
+			}
+			if !ran {
+				t.Fatal("finish/resume interleaving never ran")
+			}
+			assertReadinessUnchanged(t, f, r.id, old.ParentID, before, ancestor, mark)
+			if resumed.State != store.StatePending || resumed.Identity.Token != moveToken || resumed.Identity.Token == old.Identity.Token ||
+				resumed.LifeNumber != old.LifeNumber || resumed.SessionID != old.SessionID || resumed.JSONLPath != old.JSONLPath ||
+				(resumed.Identity.PanePID == old.Identity.PanePID && resumed.Identity.PaneStarttime == old.Identity.PaneStarttime) ||
+				resumed.EndReportedAtMillis != 0 || resumed.CodexStartup != nil ||
+				resumed.LaunchStartedAtMillis != moveLaunchMillis || !reflect.DeepEqual(f.historyAllLives(r.id), r.history) {
+				t.Fatalf("resume failed to publish a distinct pending Start with the retained conversation: %+v", resumed)
+			}
+			if confirmation := resumed.StateConfirmation(store.SettleRead{}); confirmation.Status != store.ConfirmationConfirmed || confirmation.Source != store.EvidenceCallerCommand {
+				t.Fatalf("resume inherited old readiness evidence: %+v", confirmation)
+			}
+			if applied, err := f.s.MarkCodexReadySample(readinessSample(resumed), 0); err != nil || !applied {
+				t.Fatalf("current Start readiness=%v %v; want applied", applied, err)
+			}
+			ready := rvExamine(t, f, r.id)
+			if ready.State != store.StateWaiting || ready.StateConfirmation(store.SettleRead{}).Source != store.EvidenceAgentLog ||
+				ready.Identity != resumed.Identity || ready.SessionID != old.SessionID || ready.JSONLPath != old.JSONLPath ||
+				!ready.LastSeenAt.Equal(resumed.LastSeenAt) || ready.CodexStartup != nil || !reflect.DeepEqual(f.historyAllLives(r.id), r.history) {
+				t.Fatalf("current readiness changed retained hook facts or lacked its own evidence: %+v", ready)
+			}
+		})
+	}
+}
+
+// b.e37 SR-2.4: readiness waiting must still admit the first real SessionStart
+// of a resumed conversation, without archiving it or claiming fresh startup.
+func TestCodexReadinessResumedFirstHook(t *testing.T) {
+	f := newV5Store(t)
+	r := seedMoveRow(t, f, moveSpec{opts: []apitest.SpawnOption{apitest.WithLastSeenAt(time.Unix(946684800, 0))}})
+	resumed := publishReadinessResume(t, f, r)
+	if resumed.SessionID == "" || resumed.JSONLPath == "" || len(r.history) == 0 || !resumed.LastSeenAt.Equal(r.examined.LastSeenAt) {
+		t.Fatal("resume fixture lost retained session, transcript, history or last-seen facts")
+	}
+	if applied, err := f.s.MarkCodexReadySample(readinessSample(resumed), 0); err != nil || !applied {
+		t.Fatalf("resumed readiness=%v %v; want applied", applied, err)
+	}
+	ready := rvExamine(t, f, r.id)
+	if ready.State != store.StateWaiting || ready.SessionID != resumed.SessionID || ready.JSONLPath != resumed.JSONLPath ||
+		!ready.LastSeenAt.Equal(resumed.LastSeenAt) || ready.CodexStartup != nil || !reflect.DeepEqual(f.historyAllLives(r.id), r.history) {
+		t.Fatalf("readiness manufactured retained-session hook facts: %+v", ready)
+	}
+	path := filepath.Join(t.TempDir(), "resumed-rollout.jsonl")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	gate := hgGate("SessionStart", hgAgentParent(t, f, r.id), resumed.SessionID)
+	gate.SessionStart, gate.Examined = true, ready.Snapshot
+	mark := store.TrailMark(t)
+	if applied, changed, err := f.s.RecordSessionStartIdentity(r.id, gate, path, true); err != nil || changed || !applied.Applied {
+		t.Fatalf("first resumed SessionStart=%+v changed=%v err=%v", applied, changed, err)
+	}
+	after := rvExamine(t, f, r.id)
+	if after.State != store.StateWaiting || after.SessionID != resumed.SessionID || after.JSONLPath != path ||
+		after.PID != gate.ParentPID || after.ProcStarttime != gate.ParentStart || after.Identity != resumed.Identity ||
+		!after.LastSeenAt.After(ready.LastSeenAt) || after.RowVersion != ready.RowVersion+1 || after.LifeNumber != resumed.LifeNumber ||
+		after.EndReportedAtMillis != 0 || after.CodexStartup != nil || after.ContextEvidence().FreshCodexWriter() {
+		t.Fatalf("first resumed SessionStart did not record exactly the current hook's facts: %+v", after)
+	}
+	if history := f.historyAllLives(r.id); !reflect.DeepEqual(history, r.history) {
+		t.Errorf("unchanged resumed session was archived: before=%+v after=%+v", r.history, history)
+	}
+	for _, event := range []string{"ad.session.archived", "ad.session.archive_failed"} {
+		if lines := store.TrailEventsSince(t, mark, event, r.id); len(lines) != 0 {
+			t.Errorf("unchanged resumed session emitted %s: %v", event, lines)
+		}
+	}
+	lines := store.TrailEventsSince(t, mark, "ad.spawn.state_transition", r.id)
+	if len(lines) != 1 || lines[0]["triggering_event_name"] != "SessionStart" || lines[0]["prior_state"] != "waiting" || lines[0]["new_state"] != "waiting" {
+		t.Errorf("first resumed hook transition=%v; want one waiting-to-waiting SessionStart", lines)
+	}
+}
+
 func TestCodexReadinessWriteOutcomes(t *testing.T) {
 	for _, cut := range []string{"busy", "canceled", "deadline", "failed update", "failed family refresh", "failed commit", "lost commit acknowledgement"} {
 		t.Run(cut, func(t *testing.T) {

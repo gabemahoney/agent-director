@@ -124,11 +124,10 @@ func composeCodexCommand(r Resolved, preTrust PreTrustOutcome, cfg config.Config
 // wins over stored arguments that turn the tool on. ComposeRelaunch first
 // extracts parsed session selectors and their owned values and drops the
 // saved prompt; this composer adds no spawn validation.
-func composeCodexResumeCommand(sessionID string, args []string, cwd string, preTrust PreTrustOutcome, cfg config.Config) ([]string, error) {
-	block, err := codexSettingsBlock(args, cwd, preTrust, cfg, "")
+func composeCodexResumeCommand(sessionID string, r Resolved, preTrust PreTrustOutcome, cfg config.Config) ([]string, error) {
+	command, err := composeCodexCommand(r, preTrust, cfg)
 	if err != nil {
 		return nil, err
 	}
-	cmd := []string{codexProgram(cfg), "resume", sessionID}
-	return append(cmd, codexArgvTail(args, block)...), nil
+	return append([]string{command[0], "resume", sessionID}, command[1:]...), nil
 }

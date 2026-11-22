@@ -44,6 +44,11 @@ func ResolveCodexReadiness(r Resolved, cfg config.Config) Resolved {
 	if r.Agent != store.AgentCodex || len(ReadCodexArgs(r.AgentArgs).Positionals) != 0 {
 		return r
 	}
+	r.codexReadiness = observeCodexReadiness(r, cfg)
+	return r
+}
+
+func observeCodexReadiness(r Resolved, cfg config.Config) *codexReadinessPreparation {
 	// Use the launch's BASH_ENV policy too: a shell wrapper's version probe
 	// must not source an ambient startup file that its actual launch suppresses.
 	v := inputdelivery.ObserveProgramVersion(codexProgram(cfg), composeEnv(r))
@@ -53,8 +58,53 @@ func ResolveCodexReadiness(r Resolved, cfg config.Config) Resolved {
 	case "codex-cli 0.166.0":
 		record = CodexReadinessRecord{Watched: true}
 	}
-	r.codexReadiness = &codexReadinessPreparation{version: v, record: record}
-	return r
+	return &codexReadinessPreparation{version: v, record: record}
+}
+
+// ResolveCodexResumeReadiness prepares every Codex resume, which never replays
+// its saved Startup Prompt. It observes the executable once before checking
+// the goal, carrying even a failed observation into composition and create.
+// A nil check uses the production component; the per-call seam lets callers
+// exercise orchestration without duplicating the goal-store test matrix.
+func ResolveCodexResumeReadiness(in RelaunchInput, cfg config.Config, client CodexGoalEnvironment, check func(CodexGoalEnvironment, CodexGoalInput) CodexGoalResult) RelaunchInput {
+	in.codexReadiness = nil
+	if in.Row.Agent != store.AgentCodex {
+		return in
+	}
+	r := relaunchResolved(in)
+	p := observeCodexReadiness(r, cfg)
+	if p.record.Watched {
+		if check == nil {
+			check = CheckCodexResumeGoal
+		}
+		goal := check(client, CodexGoalInput{
+			ExtraEnv:       in.Row.ExtraEnv,
+			Args:           CodexRelaunchArgs(in.Row.AgentArgs),
+			CWD:            in.Row.CWD,
+			SessionID:      in.SessionID,
+			TranscriptPath: in.Row.JSONLPath,
+			Socket:         in.Socket,
+			ClientEnv:      os.Environ(),
+		})
+		if goal.Reason != "" {
+			p.record = CodexReadinessRecord{Reason: "resume_goal"}
+		}
+	}
+	in.codexReadiness = p
+	return in
+}
+
+// codexReadinessEnv adds only generated per-Start settings to a fresh env map;
+// saved caller intent must never accumulate this directive across resumes.
+func codexReadinessEnv(r Resolved, env map[string]string) {
+	if r.codexReadiness != nil && r.codexReadiness.record.Watched {
+		if rustLog, explicit := r.ExtraEnv["RUST_LOG"]; explicit {
+			if rustLog != "" {
+				rustLog += ","
+			}
+			env["RUST_LOG"] = rustLog + codexReadinessDirective
+		}
+	}
 }
 
 func codexReadinessFiles(r Resolved) ([]LaunchFile, []string, error) {

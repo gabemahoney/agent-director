@@ -197,11 +197,11 @@ const expireCleanupPointer = "Agents never run expire (operator-scheduled finish
 // which reach neither help nor MCP tools/list. It names the window's override
 // by its bare param name (b.ro3), as make-template's param texts do, so an MCP
 // caller is not told a CLI-only spelling and help does not grow.
-const expireDescription = "Delete ended/missing rows with ended_at before the retention cutoff (defaults.expire_retention_days; older_than overrides). " +
-	"It reads tmux to decide: delete only if the agent's recorded process is not seen running and tmux shows no agent session. " +
+const expireDescription = "Delete ended/missing rows older by ended_at than defaults.expire_retention_days (older_than overrides). " +
+	"It reads tmux to decide: delete only if no recorded agent process is seen running and tmux shows no agent session. " +
 	"It never kills a session or touches transcripts. " + missingNotProofShort + " " +
 	"Finished rows are removed by an operator-scheduled expire at the default retention, run as the same user and in the same tmux environment as the agents; it keeps and reports rows whose session runs or cannot be checked. " +
-	"Agents never run it, least of all with a zero window. " +
+	"Agents never run it (even with a zero window). " +
 	"A run as another user, as root or against another tmux server can wrongly delete rows."
 
 // sameEnvConsequences is SR-18.7's two consequences of the same-user,
@@ -260,7 +260,7 @@ const reuseFinishedDescription = "Opt in to reusing an explicit instance_id whos
 // SR-18.7, SR-18.9; decision-0930b Q4), ending with the live-row sequence.
 const killDescription = "End the agent of a live row's current launch (pending included): " +
 	"kill ends the agent's pane and that launch's labelled session on the row's recorded socket, by tmux id, and succeeds only once the agent process and every other process found in the session's panes are gone; otherwise it returns ErrTmuxKillFailed. kill_sent says whether a kill was sent. " +
-	"With no launch session found, an agent process gone or unrecorded is success, nothing sent; one running in another session's pane has its pane ended and is rechecked. " +
+	"No launch session: gone/unrecorded agent process succeeds, nothing sent; if running in another session's pane, end that pane and recheck. " +
 	"On a finished row (ended or missing) kill is a no-op success with kill_sent false and no tmux call. " + missingNotProofShort + " " +
 	"kill never changes the row's state: a state read or sweep marks it once its agent process is gone. kill never signals a process itself; one the agent started can outlive a successful kill. " +
 	"Before a pending launch creates its session, kill returns kill_sent false; launch continues. kill never ends an earlier launch's session. " +
@@ -280,10 +280,10 @@ const killDescription = "End the agent of a live row's current launch (pending i
 // carries the filter's part, for MCP tools/list.
 const settledStateText = "With [state] settle_ms set in config.toml (whole milliseconds from 0 to 60000, 0 or unset is off; a value outside that range is refused, never capped), state is the settled state: a hook-written state or readiness move shows only once it has held that long, and the last settled state shows meanwhile, so a change that reverts sooner never shows; ended, missing and other command-written states (spawn, resume, sweep/find-missing) show at once. Nothing marks a state as late, and the setting covers every caller on the host. A turn shorter than settle_ms never shows (a waiting agent that replies sooner reads waiting throughout), so keep it at 1000 to 2000. While an exit from a Displayed State settles, status, get, get-many and list retain its displayed_state, and status, get and get-many its committed since and state-specific detail; list has no detail. family_state settles independently. Fields such as state_changed_at and permission_requests follow the live state. Commands (send-keys, decide, pause, resume, kill, sweep/find-missing, expire, spawn) keep raw-state guards: a refusal can name a state status does not show yet."
 
-const readinessUnavailableText = "A current raw-pending Codex Start cannot be watched; version_unqualified includes an unsuccessful version probe. Omitted without a current Start record reason, including watched Starts, no-record Starts and resumes, other agents and rows that have left raw pending even during settling. A caller unable to read panes stops waiting for waiting and hands the row to a person or an LLM. The field authorizes nothing. See docs/caller-contract.md#pending-rows-and-startup-screens."
+const readinessUnavailableText = "A current raw-pending Codex Start cannot be watched. version_unqualified includes an unsuccessful version probe. resume_goal: a qualified resume has a paused, blocked or usage_limited goal, or cannot rule one out: unknown location (including a custom SQLite home), missing/unopenable/busy store, another schema or undecodable row. An unreadable launch-socket server environment, including no running server on the first resume after a host restart, also gives resume_goal. Open string. Omitted without a current Start record reason, including watched/no-record Starts, other agents and rows that have left raw pending even during settling. A caller unable to read panes stops waiting for waiting and hands the row to a person or an LLM. The field authorizes nothing. See docs/caller-contract.md#pending-rows-and-startup-screens."
 
-// codexReadinessText qualifies spawn/reuse without changing resume's contract.
-const codexReadinessText = "Watched Codex spawn/reuse without a Startup Prompt, including Claude-to-Codex reuse, can reach waiting on readiness evidence at an eligible status/get/get-many/list/sweep before First Input and SessionStart. This supplies no session id, transcript or startup provenance; real hooks supply them. See docs/caller-contract.md#pending-rows-and-startup-screens."
+// codexReadinessText describes the readiness exception for watched Codex Starts.
+const codexReadinessText = "Watched Codex Starts (spawn/reuse without a Startup Prompt, including Claude-to-Codex reuse, or resume) can reach waiting on readiness evidence at an eligible status/get/get-many/list/sweep before First Input and SessionStart. This supplies no session id, transcript or startup provenance; real hooks supply them. See docs/caller-contract.md#pending-rows-and-startup-screens."
 
 // launchStartLiveSentence ends the launch_started_at texts of status and get
 // and list's spawns text (b.3ie): the field follows the row's live state, so
@@ -454,7 +454,7 @@ var lookupField = FieldDef{Name: "lookup", Type: "string", Description: "found, 
 var Verbs = []VerbDef{
 	{
 		Name:        "help",
-		Description: "JSON verbs for SessionStart/SessionEnd reason=compact hooks. Aliases: --help, -h.",
+		Description: "JSON verbs: SessionStart/SessionEnd reason=compact hooks. --help, -h.",
 		Callable:    false,
 		HandleFree:  false,
 		Params:      []ParamDef{},
@@ -669,7 +669,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "status",
-		Description: "State: pending/waiting/working/ask_user/check_permission/ended/missing; displayed_state idle_screen: unchanged working pane. pending: launch (spawn/reuse/resume) underway; no SessionStart hook yet; may be loading or at a startup prompt; resumed keeps session id/history. Codex spawn/reuse readiness: see spawn.",
+		Description: "State: pending/waiting/working/ask_user/check_permission/ended/missing; displayed_state idle_screen: unchanged working pane. pending: launch (spawn/reuse/resume) underway; no SessionStart hook yet; may be loading or at a startup prompt; resumed keeps session id/history. Codex readiness: see spawn/resume.",
 		Callable:    true,
 		HandleFree:  false,
 		Params: []ParamDef{
@@ -726,7 +726,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "get",
-		Description: "Check identity, state, session, tmux socket.",
+		Description: "Identity/state/session/tmux socket.",
 		Callable:    true,
 		HandleFree:  false,
 		Params: []ParamDef{
@@ -1237,9 +1237,9 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name: "resume",
-		Description: "Resume latest ended/missing: saved args/env/cwd/transcript; new tmux. Cursor: native-history loss fails async, no fallback. No prompt/input/readiness/decisions/proof replay. " + missingNotProofShort + " Cwd best-effort pre-trust unless the row's latest spawn set no_pre_trust; pre-trust failure never fails the resume. Returns the instance_id and pre_trust (ok, skipped or failed). Moves the row to pending, keeping its session id and history; stays pending until the agent reports in, then waiting (Cursor: first verified prompt). Post-move non-timeout failure restores the row's prior ended or missing state if applied; errors reported. Lost tmux reply: success; no restore/retry. ErrTmuxNotAvailable ENVIRONMENT; ErrTmuxSessionCreate LAUNCH FAILURE (preflight: row untouched). Timeout: ErrTmuxUnresponsive (UNAVAILABLE, transient); the session may have been created and the row stays pending; do not retry until get shows the row ended or missing. Pre-move unchanged: ErrTmuxSessionConflict, human; ErrTmuxUnresponsive (starting/stopping), retry. Held create: restore/refuse. A pending row (a launch in progress): ErrSpawnNotResumable. Cursor: keep row/session/transcript/artifacts. " +
-			"Fresh: follow kill; survivors: STOP, human (docs/operator-actions.md#inspect-and-end-a-session-by-hand); spawn agent=cursor, project cwd, omit instance_id, same HOME, supported extra_env/template intent. None: personal login/no custom dirs; dirs don't isolate accounts. Unavailable intent/needs protected data: STOP, human; no saved-env edit/drop credential intent. Saved credential/bad-dir: ErrReservedEnvKey pre-mutation. " +
-			"No delegate reply: ErrInternal, Launch may exist; get, no retry. ErrInternal: control-character id/unusable recorded name (see kill); record failure, no tmux/launch.",
+		Description: "Resume latest ended/missing: saved args/env/cwd/transcript; new tmux. Cursor: async history loss fails; no fallback. No prompt/input/readiness/decisions/proof replay. " + missingNotProofShort + " Cwd best-effort pre-trust unless the row's latest spawn set no_pre_trust; pre-trust failure never fails the resume. Returns instance_id and pre_trust (ok, skipped or failed). Moves the row to pending, keeping its session id and history; waiting on report-in (Cursor: verified first prompt) or watched Codex logs before First Input/SessionStart. Plain First Input continues; no new session facts/typing: docs/caller-contract.md#pending-rows-and-startup-screens. Non-timeout failure restores the row's prior ended or missing state if applied; errors reported. Lost tmux reply: success; no restore/retry. ErrTmuxNotAvailable ENVIRONMENT; ErrTmuxSessionCreate LAUNCH FAILURE (preflight unchanged). Timeout: ErrTmuxUnresponsive UNAVAILABLE/transient; the session may have been created and the row stays pending; do not retry until get shows the row ended or missing. Pre-move unchanged: ErrTmuxSessionConflict, human; ErrTmuxUnresponsive (starting/stopping), retry. Held create: restore/refuse. A pending row (a launch in progress): ErrSpawnNotResumable. Cursor: keep row/session/transcript/artifacts. " +
+			"Fresh: follow kill; survivors: STOP, human (docs/operator-actions.md#inspect-and-end-a-session-by-hand); spawn agent=cursor, project cwd, omit instance_id, same HOME, supported extra_env/template intent. None: personal login/default dirs; dirs don't isolate accounts. Unavailable intent/needs protected data: STOP, human; no saved-env edit/drop credential intent. Saved credential/bad-dir: ErrReservedEnvKey pre-mutation. " +
+			"No delegate reply: ErrInternal, possible Launch; get, no retry. ErrInternal: control-character id/unusable recorded name (see kill); log failure, no tmux/launch.",
 		Callable:   true,
 		HandleFree: false,
 		Params: append([]ParamDef{
@@ -1518,7 +1518,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "list-subagents",
-		Description: "Agent's subagent records; tracked status.",
+		Description: "Its subagent records; tracked status.",
 		Callable:    true,
 		HandleFree:  false,
 		Params: []ParamDef{
@@ -1596,7 +1596,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "version",
-		Description: "JSON: {version, commit, config_dir}. Aliases: --version, -v.",
+		Description: "JSON: {version, commit, config_dir}. --version, -v.",
 		Callable:    true,
 		HandleFree:  true,
 		Params:      []ParamDef{},

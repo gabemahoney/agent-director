@@ -68,8 +68,10 @@ It writes nothing in the Codex folder, project `.codex/` or spawn's cwd.
 Codex spawns and finished-ID reuses, including Claude-to-Codex reuse, receive
 readiness logging settings when Codex reports `codex-cli 0.166.0` and the
 launch has no startup prompt. Any operand in `agent_args`, including a word
-after `--`, counts as a startup prompt. Resumes and other agents do not
-receive these settings.
+after `--`, counts as a startup prompt. A resume drops that saved prompt and
+receives these settings when the same version qualifies and the
+[goal check](caller-contract.md#pending-rows-and-startup-screens) passes.
+Other agents do not receive them.
 
 `-c log_dir` points to
 `~/.config/agent-director/launch/<store_id>/<launch_token>/codex-log/`, under
@@ -79,19 +81,26 @@ The setting follows [Codex's layers](#codexs-layers); no Codex configuration
 file is rewritten.
 
 agent-director appends `codex_tui::app::startup=info` to `RUST_LOG` only when
-the resolved call/template `extra_env` explicitly supplies that key. Other
-directives are preserved; an explicit empty value becomes just that directive.
+the resolved call/template `extra_env` (the saved map on resume) explicitly
+supplies that key. Other directives are preserved; an explicit empty value becomes just that directive.
 If the key is absent, agent-director sets no readiness `RUST_LOG` and does not
-copy an inherited value.
+copy an inherited value. Generated settings never enter the saved map, so
+directives do not accumulate across resumes.
 
 The readiness record, `codex-readiness.json`, sits beside `codex-log/`.
-A no-prompt spawn or reuse with an unqualified version gets the record only.
+A no-prompt spawn or reuse with an unqualified version, and a resume with
+`version_unqualified` or `resume_goal`, gets the record only, with no readiness
+log folder. Each watched Start has a new log folder.
 Before launch, agent-director prepares the record at 0600 and the launch and
 log folders at 0700.
 
 Eligible expiry and reuse reclaim these resources, as do held-name and
-definite no-start failures under the launch cleanup guards. Cleanup removes
-the record and current-user regular files immediately inside `codex-log/`,
+definite no-start failures under the launch cleanup guards. A resume also
+reclaims only the previous Start's readiness resources after its move and
+launch outcome handling, once no old session remains and the old process is
+gone or unrecorded. Wake, settings and native-input files are retained. See
+[launch-file lifecycle](architecture.md#per-agent-launch-composition).
+Cleanup removes the record and current-user regular files immediately inside `codex-log/`,
 then empty folders. Links, nested content, foreign-owned or special entries
 and unrelated files survive. Uncertain launches can retain resources; use
 [operator session inspection](operator-actions.md#inspect-and-end-a-session-by-hand)

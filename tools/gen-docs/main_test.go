@@ -61,7 +61,7 @@ func TestGenerate_References(t *testing.T) {
 		}
 	}
 	if len(help.ResultFields) == 0 || !strings.Contains(stateText, "has not reported in") ||
-		!strings.Contains(stateText, "Watched Codex spawn/reuse without a Startup Prompt") ||
+		!strings.Contains(stateText, "Watched Codex Starts (spawn/reuse without a Startup Prompt") ||
 		!strings.Contains(stateText, "docs/caller-contract.md#pending-rows-and-startup-screens") {
 		t.Fatalf("preconditions: help has %d result fields; status state text %q", len(help.ResultFields), stateText)
 	}

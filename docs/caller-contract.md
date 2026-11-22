@@ -1103,8 +1103,8 @@ non-delivery nor exit.
 
 ## Pending rows and startup screens
 
-Codex startup readiness applies to spawns and finished-ID reuses qualified
-by the [readiness launch settings](settings.md#readiness-launch-settings).
+Codex startup readiness applies to spawns, finished-ID reuses and resumes
+qualified by the [readiness launch settings](settings.md#readiness-launch-settings).
 An eligible state read or sweep can move the current launch from `pending`
 to `waiting` when its log contains the readiness marker and its recorded
 pane process is alive at its recorded start time. A prior end report or
@@ -1116,24 +1116,42 @@ choice. Wait for loading; a person or LLM must inspect and answer choices.
 Once the screen clears and readiness is observed, the launch can read `waiting` without a
 prompt. A **Startup Prompt** is prompt text in the resolved launch arguments,
 including a template's arguments. It takes the usual hook-driven path,
-without a readiness move before its turn. Codex resumes also keep that path.
+without a readiness move before its turn. Resume drops the saved Startup Prompt.
 Missing or withheld readiness evidence never produces guessed `waiting` or
 a timer-based transition; a live row can still be noted `unreported` under
 the existing recovery rules. See
 [operator diagnosis](operator-actions.md#a-codex-row-stays-pending-or-goes-missing-for-another-reason).
 
 `status`, `get`, each `list` row and each `get-many` entry can carry
-`readiness_unavailable: "version_unqualified"`: the current raw-`pending`
-Codex Start cannot be watched because its version did not qualify, including
-an unsuccessful version probe. A caller unable to read panes stops waiting
-for `waiting` and hands the row to a person or an LLM. The field grants no
-input or permission authority; use the startup-screen rules above and the
+`readiness_unavailable`, an open string giving the current raw-`pending`
+Codex Start's reason for not being watched:
+
+- `version_unqualified`: the version did not qualify, including an unsuccessful
+  version probe. This takes precedence on resume; no goal check runs.
+- `resume_goal`: a qualified resume has a `paused`, `blocked` or `usage_limited`
+  goal, or cannot rule one out. This includes an unknown goal location, a
+  missing, unopenable or busy store, an incompatible schema or an undecodable row.
+
+Location is uncertain with a custom SQLite home: nonblank `CODEX_SQLITE_HOME`,
+`sqlite_home` in arguments or readable configuration, or a selected profile.
+It is also uncertain when the saved transcript lies outside the resolved
+Codex home's `sessions` folder or the launch server's environment cannot be
+read. A launch socket with no running tmux server gives `resume_goal`,
+including the first resume after a host restart. The check starts no server
+to change that result. No goal row, or a passing status such as `active`,
+permits watching; it does not immediately make the row `waiting`.
+
+A caller unable to read panes stops waiting for `waiting` on
+`readiness_unavailable` and hands the row to a person or an LLM. The field
+grants no input, permission or relaunch authority; `resume_goal` alone is
+no reason to type or start another launch. Use the startup-screen rules and
+[live-row sequence](#caller-contract) or the
 [operator check](operator-actions.md#a-codex-row-stays-pending-or-goes-missing-for-another-reason).
 
-The field is omitted for a watched Start, any Start without a readiness
-record (including Startup Prompt Starts, older Starts and resumes), other
+The field is omitted for a watched Start, any Start without a usable readiness
+record (including Startup Prompt Starts and older Starts), other
 agents, and rows that have left raw `pending`, even while settling still
-reports `pending`. Absence supplies no reason. It is distinct from
+reports `pending`. Absence supplies no reason or authority. It is distinct from
 `unreported`: a watched Start with missed readiness evidence can still be
 noted `unreported`.
 
@@ -1143,10 +1161,18 @@ text still reaches Codex's input box in that interval; `waiting` does not
 prove the earlier prompt finished. Send results keep their
 [original pending or waiting path](#ordinary-text-submission).
 
-**Hooks-browser limit.** When pre-trust is not `ok`, a person choosing
-"Review hooks" can open a view where text and Enter act on that view even
-though the row reads `waiting`. The person who opened it must close it
-before callers send. agent-director neither detects nor closes that view.
+**Named Limits.** The row can read `waiting` with another view open:
+
+- When pre-trust is not `ok`, a person choosing "Review hooks" can open
+  Codex's hooks browser, where text and Enter act on that view.
+- Another live Codex process outside this row writing the resumed conversation
+  can leave this launch in a read-only view.
+- Another process can change a goal between the check and Codex reading it. Cloud or
+  platform-managed settings agent-director cannot read can also keep the
+  goal elsewhere while an old store remains in the resolved Codex home.
+
+agent-director neither detects nor prevents these cases. A person who opened
+a pane view must close it before callers send.
 
 A pending row noted `unreported` has an alive agent with no applied hook
 since launch. Read its pane before acting. A Covered Agent accepts ordinary

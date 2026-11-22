@@ -151,14 +151,7 @@ func ComposeLaunch(r Resolved, cfg config.Config) (ComposedLaunch, error) {
 	}
 
 	env := composeEnv(r)
-	if r.codexReadiness != nil && r.codexReadiness.record.Watched {
-		if rustLog, explicit := r.ExtraEnv["RUST_LOG"]; explicit {
-			if rustLog != "" {
-				rustLog += ","
-			}
-			env["RUST_LOG"] = rustLog + codexReadinessDirective
-		}
-	}
+	codexReadinessEnv(r, env)
 	return ComposedLaunch{
 		PreTrust:    carried,
 		Files:       files,

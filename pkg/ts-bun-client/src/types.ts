@@ -327,8 +327,9 @@ export interface ListRow {
    * pending means a launch (spawn, reuse or resume) is in progress and the agent has not
    * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
    * prompt. A resumed pending row keeps its session id and history.
-   * Watched Codex spawn/reuse without a Startup Prompt can reach waiting before
-   * SessionStart on readiness, with no session/transcript/provenance supplied.
+   * Watched Codex Starts (spawn/reuse without a Startup Prompt, or resume) can reach
+   * waiting before First Input and SessionStart on current-Start log evidence,
+   * with no new session/transcript/provenance supplied.
    * See docs/caller-contract.md#pending-rows-and-startup-screens.
    *
    * With `[state] settle_ms` set in the CLI's config.toml (whole milliseconds; 0 or unset is
@@ -393,7 +394,12 @@ export interface ListRow {
    */
   launch_started_at?: string | null;
   /** Current raw-pending Codex Start cannot be watched; version_unqualified includes probe failure.
-   * Omitted without a current record reason. Grants no authority; see
+   * resume_goal: a qualified resume has a paused, blocked or usage_limited goal, or cannot
+   * rule one out: unknown location (including a custom SQLite home), missing/unopenable/busy
+   * store, another schema or undecodable row. Unreadable launch-socket server environment
+   * also gives resume_goal, including no server on the first resume after a host restart.
+   * Open string; omitted without a current record reason or after raw pending, even during
+   * settling. Grants no authority; see
    * docs/caller-contract.md#pending-rows-and-startup-screens for handoff. */
   readiness_unavailable?: string;
   /**
@@ -748,8 +754,9 @@ export interface StatusResult {
    * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
    * prompt. A resumed pending row keeps its session id and history; a caller tells it
    * from a fresh one by its non-empty `session_id`, shown by `get`.
-   * Watched Codex spawn/reuse without a Startup Prompt can reach waiting before
-   * SessionStart on readiness, with no session/transcript/provenance supplied.
+   * Watched Codex Starts (spawn/reuse without a Startup Prompt, or resume) can reach
+   * waiting before First Input and SessionStart on current-Start log evidence,
+   * with no new session/transcript/provenance supplied.
    * See docs/caller-contract.md#pending-rows-and-startup-screens.
    *
    * With `[state] settle_ms` set in the CLI's config.toml (whole milliseconds; 0 or unset is
@@ -782,7 +789,12 @@ export interface StatusResult {
    */
   launch_started_at?: string | null;
   /** Current raw-pending Codex Start cannot be watched; version_unqualified includes probe failure.
-   * Omitted without a current record reason. Grants no authority; see
+   * resume_goal: a qualified resume has a paused, blocked or usage_limited goal, or cannot
+   * rule one out: unknown location (including a custom SQLite home), missing/unopenable/busy
+   * store, another schema or undecodable row. Unreadable launch-socket server environment
+   * also gives resume_goal, including no server on the first resume after a host restart.
+   * Open string; omitted without a current record reason or after raw pending, even during
+   * settling. Grants no authority; see
    * docs/caller-contract.md#pending-rows-and-startup-screens for handoff. */
   readiness_unavailable?: string;
   /** A covered row's published Agent Defaults; omitted for an uncovered row. */
@@ -863,8 +875,9 @@ export interface GetResult {
    * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
    * prompt. A resumed pending row keeps its session id and history; a non-empty
    * `session_id` tells it from a fresh one.
-   * Watched Codex spawn/reuse without a Startup Prompt can reach waiting before
-   * SessionStart on readiness, with no session/transcript/provenance supplied.
+   * Watched Codex Starts (spawn/reuse without a Startup Prompt, or resume) can reach
+   * waiting before First Input and SessionStart on current-Start log evidence,
+   * with no new session/transcript/provenance supplied.
    * See docs/caller-contract.md#pending-rows-and-startup-screens.
    *
    * With `[state] settle_ms` set in the CLI's config.toml (whole milliseconds; 0 or unset is
@@ -939,7 +952,12 @@ export interface GetResult {
    */
   launch_started_at?: string | null;
   /** Current raw-pending Codex Start cannot be watched; version_unqualified includes probe failure.
-   * Omitted without a current record reason. Grants no authority; see
+   * resume_goal: a qualified resume has a paused, blocked or usage_limited goal, or cannot
+   * rule one out: unknown location (including a custom SQLite home), missing/unopenable/busy
+   * store, another schema or undecodable row. Unreadable launch-socket server environment
+   * also gives resume_goal, including no server on the first resume after a host restart.
+   * Open string; omitted without a current record reason or after raw pending, even during
+   * settling. Grants no authority; see
    * docs/caller-contract.md#pending-rows-and-startup-screens for handoff. */
   readiness_unavailable?: string;
   /**
@@ -1439,9 +1457,12 @@ export interface ResumeParams extends AgentDefaultParams {
  * option's next word counts) is never replayed. Altered Claude short clusters
  * are re-encoded only when needed to preserve their original parsed meaning;
  * otherwise their order and spelling survive. Stored agent_args are unchanged.
- * Resume moved the row to `pending`, keeping
- * its session id and history, until the agent reports in (Cursor: verified first prompt),
- * then `waiting`.
+ * Resume moved the row to `pending`, keeping its session id and history. A watched
+ * Codex Start can reach `waiting` on its log evidence before First Input/SessionStart;
+ * otherwise waiting follows report-in (Cursor: verified first prompt). Readiness adds
+ * no session/transcript/provenance facts or typing; real hooks record session facts.
+ * A plain First Input continues the retained conversation. See
+ * docs/caller-contract.md#pending-rows-and-startup-screens.
  * Cursor loads the latest saved session asynchronously with no fresh fallback;
  * returning does not confirm runtime, load or requested mode success.
  */

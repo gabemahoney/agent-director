@@ -903,7 +903,8 @@ against a folder you accept that in.
   failed, including an unsuccessful version probe; more waiting does not
   qualify this launch. Select the executable using the
   [`[launch] codex_path` rule](configuration.md#keys). For a no-prompt spawn
-  or finished-ID reuse, substitute that rule's selected PATH in this lookup:
+  or finished-ID reuse, and for every resume, substitute that rule's selected
+  PATH in this lookup:
 
   ```sh
   /bin/sh -c '
@@ -918,7 +919,7 @@ against a folder you accept that in.
   ' sh '<lookup PATH>'
   ```
 
-  For Startup Prompt launches and resumes, use
+  For Startup Prompt launches, use
   `PATH='<tmux server PATH>' /bin/sh -c 'command -v codex'` instead.
   If `codex_path` is set, skip the lookup and use its configured executable.
   Check the selected executable with the intended account and Codex folder:
