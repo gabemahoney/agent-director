@@ -169,7 +169,10 @@ on CLI, MCP and the Go and TypeScript clients:
   working agent that reads `waiting` for a moment reads `working` throughout.
 - **Own state at once.** `ended` and `missing`, and a state a command or
   recovery check sets (`spawn`, `resume`, a state read or `sweep`),
-  show at once. A row that its own agent moves
+  show at once, except Cursor request admission and
+  [Codex startup readiness](caller-contract.md#pending-rows-and-startup-screens),
+  which settle like hooks. A raw readiness move to `waiting` can therefore
+  still report `pending` for T. A row that its own agent moves
   out of `missing` or `ended` waits like any other change: it reads
   `missing` or `ended` for T, then the new state.
 - **Short turns are invisible.** A settled `waiting` agent that gets a
@@ -249,7 +252,7 @@ Whole integers, never below the safe minimum.
 |---|---|---|---|---|
 | `starting_session_seconds` | s | 300 | **60** | Until a session is this old, it counts as "still starting, retry later", not a conflict. |
 | `stopping_window_seconds` | s | 90 | **30** | How long after an agent ends it counts as "still stopping, retry later". |
-| `pending_grace_seconds` | s | 60 or more | **30** or more | How long shared recovery skips a new launch's live-agent checks (an exact Cursor gateway loss is still judged), and how long its SessionStart hook waits for the launch to be recorded (at most 540 s). No maximum. |
+| `pending_grace_seconds` | s | 60 or more | **30** or more | How long shared recovery skips a new launch's ordinary liveness checks (exact Cursor gateway loss and qualified [Codex startup readiness](caller-contract.md#pending-rows-and-startup-screens) remain eligible), and how long its SessionStart hook waits for the launch to be recorded (at most 540 s). No maximum. |
 | `query_timeout_ms` | ms | 1500 | none | Each tmux lookup and pane listing. |
 | `action_timeout_ms` | ms | 2000 | none | Each tmux kill, key send, pane capture and pane terminal read. |
 | `create_timeout_ms` | ms | 5000 | none | The tmux call that creates a session. |

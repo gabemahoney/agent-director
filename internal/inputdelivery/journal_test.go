@@ -1,7 +1,10 @@
 package inputdelivery
 
 import (
+	"bytes"
+	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -45,7 +48,7 @@ func TestReadyRequiresFreshSupportedLaunch(t *testing.T) {
 	for _, agent := range []string{"claude", "codex"} {
 		modes := []string{"ready", "missing marker", "missing file", "unsafe launch", "unsupported version", "other token", "other socket", "other cwd", "other instance"}
 		if agent == "codex" {
-			modes = append(modes, "unpinned keymap")
+			modes = append(modes, "unpinned keymap", "readiness-only version", "symlink", "directory", "fifo", "unreadable")
 		}
 		for _, mode := range modes {
 			t.Run(agent+"/"+mode, func(t *testing.T) {
@@ -68,6 +71,10 @@ func TestReadyRequiresFreshSupportedLaunch(t *testing.T) {
 					s.manifest.Safe = false
 				case "unsupported version":
 					s.manifest.Version = ""
+				case "readiness-only version":
+					// b.e37: watching 0.166.0 must not enable native input,
+					// even when its log contains the shared readiness marker.
+					s.manifest.Version = nativeVersion(agent, "codex-cli 0.166.0")
 				case "other token":
 					id.Token = "fedcba9876543210"
 				case "other socket":
@@ -77,16 +84,71 @@ func TestReadyRequiresFreshSupportedLaunch(t *testing.T) {
 				case "other instance":
 					id.InstanceID = "other"
 				}
-				if mode != "missing file" {
-					writeEvidence(t, filepath.Join(s.dir, file), []byte(marker))
+				path := filepath.Join(s.dir, file)
+				switch mode {
+				case "missing file":
+				case "symlink":
+					target := filepath.Join(t.TempDir(), "ready.log")
+					writeEvidence(t, target, []byte(marker))
+					if err := os.Symlink(target, path); err != nil {
+						t.Fatal(err)
+					}
+				case "directory":
+					if err := os.Mkdir(path, 0700); err != nil {
+						t.Fatal(err)
+					}
+				case "fifo":
+					// No writer: the evidence reader must refuse without blocking.
+					if err := syscall.Mkfifo(path, 0600); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					writeEvidence(t, path, []byte(marker))
+					if mode == "unreadable" {
+						if os.Geteuid() == 0 {
+							t.Skip("root bypasses file read permissions; run as the sandbox user")
+						}
+						if err := os.Chmod(path, 0000); err != nil {
+							t.Fatal(err)
+						}
+					}
 				}
 				got, err := s.Ready(id)
 				wantErr := mode != "ready" && mode != "missing marker" && mode != "missing file"
 				if got != (mode == "ready") || (err != nil) != wantErr {
-					t.Fatalf("ready=%v err=%v", got, err)
+					t.Fatalf("ready=%v err=%v; want ready=%v error=%v", got, err, mode == "ready", wantErr)
 				}
 			})
 		}
+	}
+}
+
+func TestCodexReadyReadBound(t *testing.T) {
+	t.Parallel()
+	// b.e37: the extracted reader keeps the native 8 MiB boundary. These
+	// cases exercise the helper's caller-supplied path without a native launch.
+	const limit = 8 << 20
+	const marker = "tui startup initial frame scheduled"
+	for _, tt := range []struct {
+		name   string
+		size   int
+		offset int
+		ready  bool
+	}{
+		{"marker ends at bound", limit, limit - len(marker), true},
+		{"oversized with early marker", limit + 1, 0, false},
+		{"marker beyond bound", limit + len(marker), limit, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			data := bytes.Repeat([]byte{'x'}, tt.size)
+			copy(data[tt.offset:], marker)
+			path := filepath.Join(t.TempDir(), "supplied.log")
+			writeEvidence(t, path, data)
+			ready, err := CodexReady(path)
+			if ready != tt.ready || (err != nil) != (tt.size > limit) {
+				t.Fatalf("ready=%v err=%v; size=%d marker offset=%d, want ready=%v error=%v", ready, err, tt.size, tt.offset, tt.ready, tt.size > limit)
+			}
+		})
 	}
 }
 

@@ -139,14 +139,17 @@ matches the filter; it neither refills limit slots nor adds newly matching rows.
 Invalid filters are refused before checks. Reading a parent does not check
 hidden children; [family reporting](#family-reporting-limits) uses stored facts.
 
-Checks can reconcile process or gateway loss, missed Codex turn endings,
-stale permission state, display observations, newly available transcripts
+Checks can reconcile Codex startup readiness, process or gateway loss,
+missed Codex turn endings, stale permission state, display observations, newly available transcripts
 and late exact input proof; a check of the agent process also records
 [`process_liveness`](#confirmations). Each runs only with applicable evidence and
 available capabilities. Finished rows skip liveness, turn, permission,
 display and transcript checks; late exact input proof remains eligible.
-Pending grace and a live launch owner protect an unfinished launch, except
-from [exact Cursor gateway loss](#cursor-operation-boundaries).
+Pending grace and a live launch owner protect an unfinished launch from
+ordinary liveness checks. Qualified [Codex startup readiness](#pending-rows-and-startup-screens)
+can still move it to `waiting`; missing readiness evidence leaves those
+protections intact. [Exact Cursor gateway loss](#cursor-operation-boundaries)
+can still mark its launch missing.
 
 Work is bounded per call (per ID for [`get-many`](#reading-many-agents)),
 and writes recheck the sampled identity. A stale sample, unavailable provider or unconfirmed commit is not
@@ -1013,7 +1016,7 @@ recorded as `working` stays `working`. Cursor always reports `unknown`, reason
 | --- | --- |
 | `status` | `confirmed`, `not_confirmed`, `unknown` or `pending` (below). |
 | `confirmed_at` | When evidence first confirmed this exact returned value in its current continuous stay for the row's current launch, RFC3339 UTC with millisecond precision; `null` when none is known. |
-| `source` | That evidence's kind, `null` exactly when `confirmed_at` is: `agent_event`, `caller_command`, `process`, `tmux`, `pane`, `transcript` or `store` (a durable agent-director record or intent, never provider receipt). |
+| `source` | That evidence's kind, `null` exactly when `confirmed_at` is: `agent_event`, `agent_log` (the agent's own log), `caller_command`, `process`, `tmux`, `pane`, `transcript` or `store` (a durable agent-director record or intent, never provider receipt). |
 | `checked_at` | The latest attempt to confirm the field, an unsuccessful one included; `null` when none is known. Reading stored values never advances it. |
 | `reason` | `null` when `confirmed`; otherwise `no_evidence`, `unreadable`, `busy`, `stale_observation`, `deadline`, `operation_pending`, `pending_grace`, `unsupported` or `commit_unconfirmed`. Errors keep their own detailed causes. |
 
@@ -1041,9 +1044,9 @@ cannot establish the exact value and owner leaves an unknown record.
 What confirms each field:
 
 - **State.** Only the event or command that set the value, or a check that
-  established it independently (a gone process, a Codex turn's end found in
-  its rollout). A record belongs to one value in one continuous stay of the
-  current launch; a later stay, launch or value never inherits it.
+  established it independently (Codex startup readiness, a gone process or a
+  Codex turn's end found in its rollout). A record belongs to one value in one
+  continuous stay of the current launch; a later stay, launch or value never inherits it.
   A same-value report keeps an existing record, so a long `working` turn
   keeps the time it was reported; where the value has no record yet (as on a
   row from before confirmations existed), the row's own same-value event may
@@ -1097,6 +1100,36 @@ non-delivery nor exit.
 
 ## Pending rows and startup screens
 
+Codex startup readiness applies to spawns and finished-ID reuses qualified
+by the [readiness launch settings](settings.md#readiness-launch-settings).
+An eligible state read or sweep can move the current launch from `pending`
+to `waiting` when its log contains the readiness marker and its recorded
+pane process is alive at its recorded start time. A prior end report or
+provenance conflict prevents the move. It uses normal state settling and
+clears an `unreported` note; [session facts still come from hooks](hooks.md#the-session).
+
+A **Startup Screen** can show loading or a trust, sign-in, update or notice
+choice. Wait for loading; a person or LLM must inspect and answer choices.
+Once the screen clears and readiness is observed, the launch can read `waiting` without a
+prompt. A **Startup Prompt** is prompt text in the resolved launch arguments,
+including a template's arguments. It takes the usual hook-driven path,
+without a readiness move before its turn. Codex resumes also keep that path.
+Missing or withheld readiness evidence never produces guessed `waiting` or
+a timer-based transition; a live row can still be noted `unreported` under
+the existing recovery rules. See
+[operator diagnosis](operator-actions.md#a-codex-row-stays-pending-or-goes-missing-for-another-reason).
+
+If an `allow_pending` prompt is sent before the marker, a subsequent read can
+briefly show readiness `waiting` before that prompt's turn starts. Further
+text still reaches Codex's input box in that interval; `waiting` does not
+prove the earlier prompt finished. Send results keep their
+[original pending or waiting path](#ordinary-text-submission).
+
+**Hooks-browser limit.** When pre-trust is not `ok`, a person choosing
+"Review hooks" can open a view where text and Enter act on that view even
+though the row reads `waiting`. The person who opened it must close it
+before callers send. agent-director neither detects nor closes that view.
+
 A pending row noted `unreported` has an alive agent with no applied hook
 since launch. Read its pane before acting. A Covered Agent accepts ordinary
 Messages while pending and holds them `agent_starting`; `allow_pending` changes
@@ -1118,8 +1151,10 @@ A first SessionStart can wait up to `pending_grace_seconds` (at most 540 s)
 for the launch to record its pane; Claude's first response waits for it.
 A caller whose store differs from the one its pane's hooks use (an alternate
 `HOME`, `--home` or `--store-path` on a shared tmux server) gets no error:
-the row stays `pending`, noted `unreported` while the agent runs, and goes
-`missing` once it exits. A shared tmux server started with an alternate
+hooks do not update the caller's row. Without startup readiness it stays
+`pending`, noted `unreported` while the agent runs; readiness can leave it
+`waiting` without session facts. Recovery marks it `missing` once it exits
+without an end report. A shared tmux server started with an alternate
 `HOME` sends every later spawn's hooks to that store. Use a
 [separate tmux server](permissions.md#one-spawn-under-another-home-or-store).
 
@@ -1363,7 +1398,8 @@ only while it shows `idle_screen`.
   [failed attempt](#confirmations). A later eligible check can try again.
 - **Clearing.** When its pane changes or cannot be sampled, or the agent
   moves on, the row keeps `displayed_state` until the exit candidate settles
-  and a check commits the exit. `ended`, `missing` and a state a command sets
+  and a check commits the exit. `ended`, `missing` and
+  [immediate command state changes](configuration.md#settle-time-state)
   show at once. A shown `idle_screen` also ends at once on any Codex turn
   start or ownership change, including a `waiting` row retaining it.
 - **Trail.** Each entry and exit appends one
@@ -1446,6 +1482,13 @@ Without that activity it returns `ErrSubmissionUnconfirmed` with
 `keys_sent: true`, `submission_confirmed: false` and `row_state`, without
 an `outcome`. Read the pane and state instead of resending. Other fallback
 success returns `{}`; Cursor's verdict is described below.
+
+The path is chosen from the state the send first reads. A Codex send that
+first reads readiness `waiting` uses the waiting fallback path without
+`allow_pending`: one paste and one Enter, returning `{}` without waiting
+for hook confirmation. An `allow_pending` send that first reads `pending`
+keeps the pending path and its result if readiness moves the row before
+input admission. That move permits no unrelated change of input authority.
 
 Codex fallback accepts literal TAB and LF inside the paste. Codex may trim
 trailing whitespace, including TAB, before submission. It refuses invalid
@@ -1571,6 +1614,10 @@ atomic submission guarantee. When admission is uncertain, inspect the pane,
 blindly resending. Minimum gateway version: see [Upgrade](install.md#upgrade).
 
 ## Manual input ownership
+
+Once Codex reads readiness `waiting`, `no_enter` text followed by empty text
+(Enter only) or `key: "Enter"` needs no `allow_pending`. The
+[hooks-browser limit](#pending-rows-and-startup-screens) still applies.
 
 For an agent busy send does not cover, empty text (Enter only), `no_enter`,
 `key`, pane-hash sends and permission pane answers remain separate manual

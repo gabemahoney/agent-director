@@ -193,9 +193,15 @@ Recovery of `waiting` is not proof that a permission dialog is gone; see
 ### The session
 
 Codex sends its first `SessionStart` at the first prompt, not when the screen
-opens. Until then the spawn stays `pending`. A `source: "compact"`
-SessionStart can also arrive mid-turn: it refreshes session information and
-keeps the active state shown above.
+opens. A fresh or reused row can already be `waiting` from
+[startup readiness](caller-contract.md#pending-rows-and-startup-screens),
+with no session ID, transcript or startup provenance. The first real
+`SessionStart` supplies those facts under the normal hook rules; a transcript
+path is recorded only when its file exists. Readiness fires no hook and does
+not update `last_seen_at`.
+
+A `source: "compact"` SessionStart can also arrive mid-turn: it refreshes
+session information and keeps the active state shown above.
 
 `/clear`, `/new`, `/fork` and `/resume` start another session in the same
 process. Its identity is recorded at the next prompt. Until then, including

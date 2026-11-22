@@ -846,24 +846,54 @@ jq -c 'select(.event == "ad.hook.pane_is_grandparent") | {ts, instance_id, pane_
 The `advice` in the second record follows the row's agent. Fix it per
 [Requirements](install.md#requirements): point the agent's `[launch]` path
 (`claude_path` or `codex_path`) at the native program, or at a wrapper that
-`exec`s it. Then end and relaunch each `pending` row as in the previous item.
+`exec`s it. Then end and relaunch each affected live row as in the previous item.
 
 ## A Codex row stays `pending` or goes `missing` for another reason
 
-A Codex agent reports in at its first prompt, not at its start, so a fresh
-Codex row is `pending` until then; this is not a fault. These causes leave a row
-`pending` past the pending grace period, noted `unreported` (the agent runs
-but no hook reported), or `missing` (the agent's process is
-gone). The `pid_mismatch` cause has its own item above. Look at the pane
-first, read-only, as step 3 of "Inspect and end a session by hand" does: Codex
-usually says what it refuses. Whatever the cause, end and relaunch each
-`pending` row as the [caller contract](caller-contract.md) says once fixed.
+A qualified fresh or reused Codex launch can reach `waiting` before its first
+prompt; see [startup readiness](caller-contract.md#pending-rows-and-startup-screens).
+Without readiness or report-in, a live row can stay `pending` past grace,
+noted `unreported`; a process that exits without an end report can go
+`missing`. The `pid_mismatch` cause has its own item above. Inspect the row's
+own pane first, or attach read-only using step 3 of
+[Inspect and end a session by hand](#inspect-and-end-a-session-by-hand):
+
+```sh
+agent-director get --instance-id '<id>'
+agent-director read-pane --instance-id '<id>' --n-lines 80
+```
+
+`read-pane` targets the row's recorded pane. For the tmux commands below, use
+that row's `tmux_socket`; identify its session ID from `tmux_session_name`
+and verify ownership with steps 1–2 of the linked inspection procedure.
+Inspection alone requires no relaunch.
+When a fix requires one, follow the [live-row sequence](caller-contract.md)
+before starting a replacement.
 
 Every command below that runs Codex (`codex --version` or any other) writes
 Codex's own files, such as `tmp/arg0/...`, into the Codex folder it runs
 against: the default `~/.codex`, or the folder `CODEX_HOME` names. Run it
 against a folder you accept that in.
 
+- **A Startup Screen needs attention.** Wait for loading to finish; inspect
+  and answer trust, sign-in, update or notice choices as the
+  [startup contract](caller-contract.md#pending-rows-and-startup-screens) says.
+  After the screen clears, check `status` again.
+- **Inherited `RUST_LOG` suppresses readiness logging.** A tmux server's
+  global environment, or its session environment refreshed through
+  `update-environment`, can supply a filter that omits the startup module.
+  The live row can remain `pending`/`unreported`. Inspect only that variable:
+
+  ```sh
+  tmux -u -S '<tmux_socket>' show-environment -g RUST_LOG
+  tmux -u -S '<tmux_socket>' show-environment -t '<session id>' RUST_LOG
+  ```
+
+  These are current tmux defaults; they do not establish what the running
+  pane inherited. Changing them does not change that process's logging.
+  For a replacement launch, explicitly supply `extra_env.RUST_LOG` as
+  [Readiness launch settings](settings.md#readiness-launch-settings) describes,
+  using the live-row sequence above to stop the old launch first.
 - **`codex` or `codex_path` is missing, too old, or does not qualify.** The
   program the launch runs is not there, so the pane ends and the row goes
   `missing`; or it is older than the minimum in
@@ -898,8 +928,9 @@ against a folder you accept that in.
   folder](multi-account.md#setting-up-a-group-folder) says, or spawn with an
   absolute `CODEX_HOME` outside the system temp folder.
 - **A Codex config turns hooks off or allows managed hooks only.** Codex then
-  runs none of agent-director's hooks, so the row never reports in: it stays
-  `pending`, noted `unreported`, while the agent works at its prompt. The
+  runs none of agent-director's hooks, so the row never reports in: without
+  readiness it stays `pending`, noted `unreported`; with readiness it can
+  read `waiting` without session facts or later turn updates. The
   layers that can do it are the default or group folder's `config.toml`, the
   project's `.codex/` and `/etc/codex`. Look in each for a `hooks` setting
   (`<folder>` is `~/.codex` or the group folder):
@@ -919,9 +950,10 @@ against a folder you accept that in.
   agent-director's own hooks. With pre-trust `ok` the launch's bypass of the
   hook review covers them and nothing shows. With `pre_trust` `skipped` (the
   spawn or the row set `no_pre_trust`) or `failed`, the pane shows Codex's hook
-  review naming agent-director's hooks, and the row stays `pending`, noted
-  `unreported`. Check the `pre_trust` of the spawn's result (`get` shows
-  `no_pre_trust`) and the pane. Fix: relaunch with pre-trust on (an absolute
+  review naming agent-director's hooks. Apply the
+  [hooks-browser limit](caller-contract.md#pending-rows-and-startup-screens)
+  even if readiness makes the row `waiting`. Check the spawn result's
+  `pre_trust` (`get` shows `no_pre_trust`) and the pane. Fix: relaunch with pre-trust on (an absolute
   `CODEX_HOME`, no `no_pre_trust`), or answer the review in the pane yourself
   by trusting the hooks.
 

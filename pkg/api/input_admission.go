@@ -68,9 +68,9 @@ func (r *keysRun) admitInput(ctx context.Context, session InputDeliverySession, 
 }
 
 // Only optional adoption, liveness metadata and the initial same-process
-// report-in may change during preparation. That report-in is a fresh launch's
-// first session id, or a resumed pending Claude launch's first process report
-// after resume cleared its process identity; that SessionStart may keep or
+// report-in or Codex Readiness Move may change during preparation. Report-in
+// is a fresh launch's first session id, or a resumed pending Claude launch's
+// first process report after resume cleared its process identity; that SessionStart may keep or
 // rotate the saved session id, and the store archives a rotated one to session
 // history. Otherwise a session, permission interval, turn, launch or target is
 // never replaced. Compare the remaining row too so newly added authority
@@ -95,6 +95,38 @@ func (r *keysRun) sameInputPreparation(current Spawn) bool {
 		expected.SessionID != "" && current.SessionID != "" &&
 		expected.PID == 0 && expected.ProcStarttime == "" && current.PID != 0
 	initialReport := (expected.SessionID == "" && current.SessionID != "") || resumedReport
+	readiness := expected.Agent == store.AgentCodex && expected.State == store.StatePending &&
+		current.State == store.StateWaiting && expected.SessionID == current.SessionID
+	if readiness {
+		id := r.adoption.Identity
+		if expected.Identity != id || current.Identity != id || id.Token == "" || id.PaneID == "" ||
+			id.PanePID <= 0 || id.PaneStarttime == "" || current.PID != id.PanePID || current.ProcStarttime != id.PaneStarttime ||
+			(expected.PID != 0 && expected.PID != current.PID) ||
+			(expected.ProcStarttime != "" && expected.ProcStarttime != current.ProcStarttime) ||
+			expected.EndReportedAtMillis != 0 || expected.LivenessNote == "provenance_conflict" ||
+			current.RowVersion <= expected.RowVersion {
+			return false
+		}
+		// Accept only the move's companion changes. Session, transcript,
+		// provenance, hook time and all other authority still compare below;
+		// the log's confirmation record grants no input authority.
+		// The move consumes one version advance. Further advances must pass
+		// the existing liveness-only allowance below; readiness's own
+		// unreported clear cannot stand in for another metadata write.
+		expected.RowVersion++
+		expected.Snapshot.RowVersion++
+		if expected.LivenessNote == "unreported" {
+			expected.LivenessNote, expected.LivenessUnverifiedSince = "", ""
+		}
+		expected.State = store.StateWaiting
+		expected.PermissionEpoch++
+		expected.ObservationVersion++
+		expected.StateChangedMillis = current.StateChangedMillis
+		expected.PID, expected.Snapshot.PID = id.PanePID, id.PanePID
+		expected.ProcStarttime, expected.Snapshot.ProcStarttime = id.PaneStarttime, id.PaneStarttime
+		expected.LaunchStartedAtMillis, expected.IdleSince = 0, ""
+		expected.DisplayObservation = "" // a pending row has no committed display
+	}
 	if current.RowVersion != expected.RowVersion && !initialReport {
 		if (expected.State != store.StatePending && expected.State != store.StateWaiting) ||
 			(current.LivenessNote == expected.LivenessNote && current.LivenessUnverifiedSince == expected.LivenessUnverifiedSince) {

@@ -3283,7 +3283,8 @@ guard reads. The writes and the derivation live in
 - **Settling writes** of a non-terminal value V (`ApplyHookTransitionResult`'s
   transitions, both statements of `ApplyHookWaitingIfWorking`,
   `RecordSessionStartIdentity` and `InsertRelayRequest`), plus authenticated
-  gateway admission through `InsertCursorRequest`, use `hookWriteStateSet`
+  gateway admission through `InsertCursorRequest` and Codex startup readiness
+  through `MarkCodexReadySample`, use `hookWriteStateSet`
   (which selects `hookStateSet` for a non-terminal value), with the writing
   process's settle time (`Store.settleMs`, set by `SetSettleMs`). SET sees the row as it was before the statement,
   so the statement alone decides: V equal to the raw state changes none of
@@ -3340,7 +3341,8 @@ guard reads. The writes and the derivation live in
   the column separately or derives the time from `last_seen_at`.
 - **Must use:** every statement that writes `spawns.state` writes both
   settle columns in that same statement, through `hookWriteStateSet` (a
-  hook's write or authenticated Cursor request admission) or
+  hook's write, authenticated Cursor request admission or Codex startup
+  readiness, whose `hookWriteStateEvidenceSet` delegates to it) or
   `immediateStateSet` / `immediateSettleSet` (every other state write), never
   from a Go-side read of the row (a duplicate hook would
   restart the clock) and never with a Go clock (the statement takes
@@ -3563,7 +3565,8 @@ still the one it read, so it knows the row has not changed since. As built:
   `RecordSessionStartIdentity`, `SetParentID`, `HealJsonlPath`,
   `HealProvisionalTranscript`, the held Codex prompt's `codexHeldTurnSQL`,
   and the sampled `EndCodexTurnSample` (see [The agent-aware hook
-  classifier](#the-agent-aware-hook-classifier)). Cursor's authenticated
+  classifier](#the-agent-aware-hook-classifier)) and `MarkCodexReadySample`
+  (see [Shared active checks](#shared-active-checks)). Cursor's authenticated
   `InsertCursorRequest`, the `proveCursorTool` UPDATE reached by
   `CommitCursorProof` / `ProveCursorToolRan` / `ProveCursorToolFailed` when it
   moves `check_permission` to `working`, and `RotateCursorSession`'s guarded
@@ -3682,9 +3685,9 @@ still the one it read, so it knows the row has not changed since. As built:
   timeout, an identity write that did not apply or failed, or a restore
   that did not apply or failed. Without it, a launch run by a long-lived
   process (the MCP server, a Go caller of `pkg/api`) would hold its row for
-  as long as that process lives, and no shared active check would judge it.
+  as long as that process lives, and ordinary liveness would not judge it.
   Residual: a release that fails on all three tries leaves that hold in
-  place, so the row is not judged until its owner process exits (for
+  place, so ordinary liveness does not judge it until its owner process exits (for
   `agent-director serve`, the end of its Claude session).
   `RestoreAfterFailedResume` does not touch the three columns, so a resume
   whose restore applied leaves its own owner on the restored `ended` or
@@ -4266,8 +4269,9 @@ The public contract is in the
   statement's clock and the writer's source: `caller_command`
   (`InsertPending`, `ResetForReuse`, `MoveToPending`), `agent_event` (hooks
   through `hookWriteStateEvidenceSet`, Cursor gateway transitions),
-  `transcript` (`EndCodexTurnSample`), `process` (process-proven marks and
-  ends, Cursor terminal marks), `tmux` (tmux-evidence marks, `EndHeldLaunch`)
+  `agent_log` (`MarkCodexReadySample`), `transcript` (`EndCodexTurnSample`),
+  `process` (process-proven marks and ends, Cursor terminal marks),
+  `tmux` (tmux-evidence marks, `EndHeldLaunch`)
   or `store` (the `check_permission` repair). An empty source stores NULL
   (`Store.MarkMissingIfSameLife`). `stateEvidenceSet` /
   `currentStateEvidenceSet` keep an applicable record when the value does not
@@ -5674,6 +5678,35 @@ no history.
 
 The checker reuses the following adapters and guarded stores:
 
+- `checkReadiness` (`pkg/api/codex_readiness.go`, adapter `codex_readiness`)
+  and `Store.MarkCodexReadySample` (`internal/store/codex_readiness.go`) are
+  the single Codex startup readiness path. Later readiness consumers MUST
+  reuse this adapter and guarded move. It runs before pending-grace and
+  launch-owner protection; failure leaves ordinary liveness protected.
+  Eligibility requires raw Codex `pending`, no end report or
+  `provenance_conflict`, a watched current-launch record read through
+  [the shared record reader](#per-agent-launch-composition), a recorded pane
+  identity from launch or adoption, and positive evidence from
+  `inputdelivery.CodexReady` on that launch's `codex-log/codex-tui.log`.
+  `tmux.JudgeProcess` must then find that exact pane PID alive at its recorded
+  start time; descendants, screen text and elapsed time supply no evidence.
+  Retain one `CodexReadinessSample` across these observations. The writer
+  revalidates its row snapshot, life, full launch identity, observation version,
+  permission epoch, pending state and absence of end/conflict in one UPDATE.
+  With zero lock wait, its bounded transaction sets `waiting` using
+  `hookWriteStateEvidenceSet` and first-SessionStart settling, advances row,
+  observation and permission versions, records the verified PID/start time,
+  clears launch start and idle, and clears only an `unreported` note and time.
+  Family refresh and display exits commit with the move. Session, transcript,
+  startup provenance and `last_seen_at` remain untouched; the first real
+  `SessionStart` accepts a waiting row with no session and supplies its hook
+  facts normally. A confirmed commit supplies `agent_log` state evidence and
+  the readiness [state-transition event](#ad-event-namespace); a rejected,
+  failed or unconfirmed write supplies no successful transition. These are
+  additive values, with no schema change. After success, refresh only the
+  selected row and bind subsequent `RecoveryWrites` to the refreshed sample;
+  a changed launch ends the pass. The check never waits for a marker, types,
+  starts a turn or runs between invocations.
 - `findMissingRun`, `RecoveryWrites` and one `tmux.Sweep` for exact process,
   pending-grace, launch-owner and owned-session/pane checks. Lookup and pane
   listing are shared per socket with the existing stop rule and time budget;
@@ -5685,8 +5718,8 @@ The checker reuses the following adapters and guarded stores:
 - `CodexTurnSamples` / `EndCodexTurnSample` and
   `ProvisionalTranscriptsFor` / `HealProvisionalTranscript` for selected turn
   completion and newly available Claude transcripts. Pending grace skips
-  live-agent checks, except exact Cursor gateway loss, but still permits
-  eligible transcript healing.
+  ordinary live-agent checks, except exact Cursor gateway loss; startup
+  readiness above and eligible transcript healing remain available.
 - `activePermissionReader`, `repairCheckPermissionRow` /
   `RepairCheckPermissionSample`, and `observeDisplay` with
   `ObserveNeedsIntelligenceOutcome` / `ObserveIdleScreenOutcome`. Samples bind
@@ -6398,8 +6431,8 @@ records a verified deliberate exit as `ended` without an end report. The detaile
 above own these differences.
 
 A Spawn's lifecycle is tracked in the `state` column of `spawns`. Every
-state value comes from the SRD §5.1 enum; transitions are driven either
-by hook events (SRD §5.2) or by direct verb action (`pause`, `resume`,
+state value comes from the SRD §5.1 enum; transitions are driven by hook
+events (SRD §5.2), shared recovery checks or direct verb action (`pause`, `resume`,
 `spawn` with the reuse opt-in, `expire`, and the operator tool's
 `delete`). Every hook transition below is one that the hook
 gate applied: a hook moves a row only when it comes from the row's own
@@ -6410,10 +6443,10 @@ row judges; with `[state] settle_ms` set, `status`, `get` and `list`
 report the settled state derived from it (see
 [Settle time (b.3ie)](#settle-time-b3ie)).
 
-`pending` has one meaning (SRD SR-22.1): a launch (spawn, reuse or
-resume) is in progress and the agent has not reported in yet (its
-SessionStart; Codex sends it at its first prompt, so a Codex row stays
-`pending` until one). It may be loading or waiting at a startup prompt.
+`pending` means a launch (spawn, reuse or resume) is in progress. Report-in
+ends it; a watched Codex spawn or reuse without a Startup Prompt can also
+reach `waiting` through [startup readiness](#shared-active-checks), before
+its first prompt and SessionStart. It may be loading or at a Startup Screen.
 A resumed row in `pending` keeps its session id and history; a caller
 tells it from a fresh one by its non-empty `session_id`. While a
 row is `pending` it carries its launch start, `launch_started_at`.
@@ -6424,7 +6457,7 @@ pending  ──spawn() inserts the row, then launches its tmux session
   ▼   SessionStart hook fires (one that arrives before the launch's
   │   identity write first waits for it, at most until the launch start
   │   plus the pending grace period or 540 s after it began waiting,
-  │   whichever comes first)
+  │   whichever comes first); or watched Codex startup readiness
 waiting  ◄─── Stop; from working, or from a relayed check_permission none of
   │           whose requests holds it, the main agent's idle-prompt
   │           Notification (which records idle_since)
@@ -6477,9 +6510,8 @@ pending   (past its pending grace period, not held by its launch's owner)
   │   pending, a note other than provenance_conflict and the snapshot the
   │   sweep read, so a hook that wrote first wins; launch_started_at kept
   ▼
-pending   (liveness_note unreported: read the pane, then type with
-           allow_pending; the agent's next hook clears the note, SessionStart
-           moving the row to waiting, UserPromptSubmit to working)
+pending   (liveness_note unreported: follow the caller startup contract;
+           a later readiness move or applied hook clears unreported)
 
 ended / missing
   │
@@ -6503,6 +6535,8 @@ pending   (no session id; same agent keeps life/history, switch: life + 1)
   │
   ├──► SessionStart hook fires (the new launch's agent reports in, only
   │    under the hook gate, from the launch's own pane) ──► waiting
+  │
+  ├──► watched Codex startup readiness ──► waiting (no session yet)
   │
   ├──► the launch fails other than by timing out: the restore, applied
   │    only at the reset's row_version ──► the prior ended / missing,
@@ -6637,7 +6671,8 @@ a spawn's insert (`InsertPending`), reuse's reset (`ResetForReuse`, see
 [Reuse of a finished id](#reuse-of-a-finished-id)) and `resume`'s move
 (`MoveToPending`, see [Resume](#verb-pkgapiresumego)). It is ended by
 every write that sets another state: the agent's report-in (the first
-SessionStart hook, to `waiting`), another of the agent's hooks' state
+SessionStart hook, to `waiting`), the guarded Codex readiness move (to
+`waiting`), another of the agent's hooks' state
 transitions (`ApplyHookTransition`), shared recovery's mark (to
 `missing`), a plain spawn's end write after
 "duplicate session" (`EndHeldLaunch`, to `ended`), a failed resume's
@@ -6650,8 +6685,8 @@ restore that does not apply or fails. Such a launch writes only the
 release of its hold on the row (`ReleaseLaunchOwner`), so `find-missing`
 judges the row once its grace period has passed.
 
-A row that stays `pending` while its agent runs (its SessionStart hook
-killed or failed before its write, or ignored as `no_pane_recorded`, or
+A row without positive startup readiness that stays `pending` while its
+agent runs (its SessionStart hook killed or failed before its write, or ignored as `no_pane_recorded`, or
 its agent held at a Claude Code startup screen shown before any hook
 runs) is reported by a [shared active check](#shared-active-checks), never
 moved by it: the check leaves the row `pending` and writes the liveness note
@@ -7136,7 +7171,8 @@ headroom (b.c7f, b.146; see "Busy timeout" under
 SessionStart killed before it writes its result or its
 `no_pane_recorded`, with no trail record, and so can any other death of
 the hook (OOM, a crash, an overloaded host). Correctness comes from the
-report, not timing: the row is left `pending` while the agent runs, and
+report or qualified startup readiness, not timing: without either, the row
+is left `pending` while the agent runs, and
 a shared active check notes it `unreported` (the row stays `pending`) once
 it is past its pending grace period and no longer held by its launch's
 owner: on a state read of the row, or within `pending_grace_seconds` plus
@@ -7235,7 +7271,9 @@ build those fields elsewhere.
 that runs Claude Code as a child instead of exec-ing it (a `codex` that is
 npm's node launcher or a wrapper that does not `exec` is the same case)
 makes the pane process the launcher, so SR-22.9 refuses every hook of the agent with
-`pid_mismatch` and the row stays `pending`. A hook run through a shell
+`pid_mismatch`; the hooks never report in. Startup readiness can still move
+a qualified Codex row to `waiting`, without hook-derived session or turn
+facts. A hook run through a shell
 instead of in exec form has the same structure; the two are not told
 apart. Only for a SessionStart refused with `pid_mismatch` whose one row
 read found the row `pending` does `emitIgnored`, after writing
@@ -7304,13 +7342,14 @@ adopts its pane by `@ad_pane` (SR-3.6: `kill`, and `send-keys` with
 once the row is past its pending grace period, through `adoptInSweep`;
 `read-pane` uses the pane for its call only and writes nothing). Its SessionStart waits to the bound and, unless the
 pane is adopted meanwhile, is ignored as `no_pane_recorded`, so after a
-later adoption an idle agent's row stays `pending` until the agent's
-next hook; a shared active check, past the grace period, notes it
+later adoption an idle agent's row stays `pending` until a qualified Codex
+readiness check or the agent's next hook. Without either, a shared active
+check past the grace period notes it
 `unreported` so a caller that reads the pane can act on it (the lost-reply
 residual; b.kdf). The SessionStart wait bounds the
 race with the identity write by the pending grace period and by the
 540 s cap, so an identity write slower than that period, or than 540 s,
-leaves the row `pending` the same way (residual (ii); TLA+
+without startup readiness leaves the row `pending` the same way (residual (ii); TLA+
 `ci_H_Lrep_slow`), until the agent's next hook, noted `unreported` by
 a shared active check meanwhile. The wait ends at the earlier of its grace bound and 540 s
 after it began, before the `"timeout": 600` its hook entry states,
@@ -7318,9 +7357,9 @@ whatever the grace or a clock step does (WD 2026-09-30c); the hook's store
 writes around the wait can still outlast that timeout and get it killed
 with no record (see "The cap and the hook timeout" above). With a grace
 above 540 s, SessionStart stops waiting at 540 s while `find-missing`
-still counts the row as inside its grace period; the row stays `pending`
-until the agent's next hook (noted `unreported` by a shared active check
-once the grace period has passed), as in residual (ii), with its
+still counts the row as inside its grace period; without qualified startup
+readiness the row stays `pending` until the agent's next hook (noted
+`unreported` by a shared active check once grace has passed), as in residual (ii), with its
 `no_pane_recorded` record. A launch
 start later than the hook's clock (a wall-clock step back, or clocks
 that disagree) likewise keeps `find-missing` counting the row as inside
@@ -7800,7 +7839,8 @@ integer milliseconds, a nil pointer for `NULL`) and no internal column.
 
 ### Settle time (b.3ie)
 
-**The rule.** `[state] settle_ms`, the settle time T (whole milliseconds,
+**The rule.** [`[state] settle_ms`](configuration.md#settle-time-state),
+the settle time T (whole milliseconds,
 0 to `config.MaxStateSettleMs`, 60000; 0 or a missing key is off), applies
 to the `state` that `status`, `get` and `list` report on every surface
 (CLI, MCP, the TypeScript client through the CLI, the Go `Client`):
@@ -7819,15 +7859,16 @@ to the `state` that `status`, `get` and `list` report on every surface
   reads A, then C once C has held for T from the B→C change.
 - **At once.** A raw `ended` or `missing` reports at once, a hook's
   included, so a dead agent never reads as alive for T. So does every
-  command state change outside authenticated Cursor request admission:
+  command state change outside authenticated Cursor request admission
+  and Codex startup readiness:
   `InsertPending` (spawn), `EndHeldLaunch`
   (spawn's held name), shared recovery's mark and its `check_permission`
   repair, `MoveToPending` and `RestoreAfterFailedResume` (`resume`),
   `ResetForReuse` and `RestoreAfterFailedReuse` (spawn with the reuse
   opt-in). Such a value becomes the last settled value at once: a caller
   that has just run `resume` reads `pending`, never `ended` for another T.
-  `InsertCursorRequest` instead uses the settling-write category described
-  under [Settle time](#settle-time-b3ie).
+  `InsertCursorRequest` and `MarkCodexReadySample` instead use settling writes;
+  see the [caller timing rule](configuration.md#settle-time-state).
 - **Hooks out of a terminal state settle.** For Claude/Codex the hook gate checks only the
   hook's parent process, and a row keeps its pane through `find-missing`'s
   mark and the ended transition, and gets it back from resume's restore, so
@@ -8489,7 +8530,7 @@ so each stage can be tested in isolation against synthesized input.
         │       ad.launch.name_held. See "Launch identity".
         ▼
    instance_id, pre_trust, optional dropped_args
-   (state stays `pending` until SessionStart fires)
+   (state starts `pending`; report-in or qualified Codex readiness ends it)
 ```
 
 The verb returns once the create answers; it never waits for the agent
@@ -10561,7 +10602,8 @@ waits for it until the launch start plus the pending grace period or
 gate](#hooks-move-a-row-only-for-its-own-agent)), so when this write
 lands before that, the agent's first hook still applies. With a grace
 above 540 s, a write landing after the cap but inside the grace period
-leaves the row `pending` until the agent's next hook.
+leaves the row `pending` until a qualified Codex readiness check or the
+agent's next hook.
 
 The write is `spawn.RecordLaunchIdentity(w, pc, lg, id, launchVersion,
 token, reply)` (`internal/spawn/launch.go`), over the one-method
@@ -10888,7 +10930,8 @@ run; the error says so. A plain spawn's recorded socket comes from the
 caller's tmux environment (`TMUX`, `TMUX_TMPDIR`), so a caller with a
 different environment launches on a different server. For Claude/Codex, a caller whose
 store is not the one the server's `HOME` names launches an agent whose
-hooks write to that other store, so its row stays `pending` (see
+hooks write to that other store, so its row receives no session or turn
+reports. Without startup readiness it stays `pending` (see
 [Reserved `HOME` in `extra_env`](#reserved-home-in-extra_env-bnas), b.3en).
 Cursor routes its gateway and hooks to the actual opened store path.
 
@@ -11953,8 +11996,9 @@ one of `waiting`, `working`, `ask_user`,
 `allow_pending`. Passive reconciliation of an existing native request runs
 after the state, relay and dialog guards; finished rows cannot return proof.
 `pending` is refused the same way unless `allow_pending`
-is set. The agent's first SessionStart hook moves `pending` to `waiting`,
-after which the row is reachable without the flag. A `pending` row noted
+is set. The first SessionStart or the
+[Codex readiness move](#shared-active-checks) makes it `waiting`, after
+which the row is reachable without the flag. A `pending` row noted
 `unreported` (b.kdf; see [`find-missing`](#find-missing))
 is still `pending`: the note does not relax the guard, and `send-keys`
 refuses it without `allow_pending` like any other `pending` row. For such
@@ -12137,6 +12181,12 @@ returns `ErrSubmissionUnconfirmed` with `KeysSent=true`,
 absent. The two-second observation uses at most twenty 100 ms sleeps. It never
 resends text or Enter.
 
+The send retains the path it first sampled: readiness `waiting` takes the
+existing waiting fallback with one paste, one Enter and empty success, without
+hook confirmation; a pending-origin `allow_pending` send racing readiness
+keeps the pending observation and result above. Manual `no_enter` followed by
+Enter-only or `key: Enter` also needs no `allow_pending` once waiting.
+
 **Must use:** ordinary Claude fallback read as `pending` goes through
 `sendKeysRun.waitTerminalRaw` in `pkg/api/sendkeys_terminal.go` and the optional
 `PaneTerminalTmux` capability. The wait runs after target lookup and the initial
@@ -12318,8 +12368,16 @@ BurntSushi/toml; an unreadable or malformed file or keymap/Vim settings at any
 nested `tui` table disable native capability because managed settings can outrank CLI
 overrides. Codex's `CODEX_HOME` is forwarded only from `extra_env`; otherwise
 the tmux server's environment and Codex's home default apply, independently
-of this process's config. Its fresh `codex-tui.log` must contain
-`tui startup initial frame scheduled`. Claude gets a generated native session
+of this process's config. **Must reuse:** `inputdelivery.CodexReady(logPath)`
+in `internal/inputdelivery/codex_readiness.go` owns the single
+`tui startup initial frame scheduled` definition and 8 MiB bounded,
+no-follow regular-file reader.
+Both `nativeSession.Ready` and recovery readiness MUST call it; never add
+another marker parser. Missing logs return false; unsafe, unreadable or
+oversized logs return an error and no positive evidence. It classifies no
+launch, probes no process, writes no store and sends no input. Sharing the
+reader does not grant native delivery capability to a readiness-watched
+launch. Claude gets a generated native session
 UUID, `--debug-file <launch-dir>/claude-debug.log` and `-d hooks`; its marker
 is `Terminal capabilities:`. The SQLite launch record retains agent/version, creation time, cwd, socket,
 token, instance, safe status, `KeymapPinned` and Claude's exact transcript path. These are pinned diagnostic observations, not documented ready
@@ -12399,7 +12457,14 @@ read errors or newly appearing native authority refuse. An empty native journal
 retains its exact snapshot and defers first binding to `Admit`.
 `keysRun.admitInput` makes one final bounded row read after target discovery
 and the pending-Claude wait, accepting only the same launch/target, this call's successful adoption, liveness
-metadata or an initial same-process report-in. Adoption's pane reset is accepted
+metadata, an initial same-process report-in or the exact Codex readiness move.
+`sameInputPreparation` accepts readiness only on the same launch and recorded
+pane with the verified PID/start time, unchanged session and no prior end
+report/conflict. It consumes the move's version advance and companion changes,
+including its own `unreported` clear; additional advances must pass the
+existing liveness-metadata allowance. All other raw authority fields still
+compare, so an unexplained revision or unrelated change refuses admission;
+confirmation evidence grants no input authority. Adoption's pane reset is accepted
 only with its exact observation-version advance; a later observation still
 refuses admission. A resumed pending Claude launch's
 first SessionStart may keep or rotate its saved session ID only when the expected
@@ -18321,7 +18386,7 @@ agent-aware hook classifier](#the-agent-aware-hook-classifier)) calls.
 | `ad.hook.fired` | `ad_hook` | One per `agent-director hook` invocation — records the hook payload and caller identity (SR-A-2.1, Epic 1) |
 | `ad.hook.ignored` | `ad_hook` | Exactly one per state-tracking hook SR-22.9 did not apply (see [Hooks move a row only for its own agent](#hooks-move-a-row-only-for-its-own-agent)); never for the owned `FileChanged` or `PostToolBatch` ([The Claude route](#the-claude-route)). Fail-open: a trail-write failure changes nothing and the hook still exits 0. Emitted by `emitIgnored` (`internal/hook/gate.go`) on the hook path and by `emitNoExecForm` (`internal/hook/noexec.go`, called from `cmd/agent-director`'s no-verb run through `hook.HandleNoExecForm`); both build the fields with `ignoredFields`. Carries `instance_id`, `hook_event`, `reason` (one of four: `pid_mismatch`: the hook's parent process, with its start time, is not the row's recorded pane process; `no_pane_recorded`: the row records no pane, for a SessionStart only after its bounded wait for the launch's identity write; `subagent_event`: a SessionStart or SessionEnd whose payload carries a non-empty `agent_id`, decided before any write; `no_exec_form`: a no-verb run given a hook payload on stdin, from a Claude Code that does not run exec-form hooks, written with no store access, so `row_session_id` and `row_pane_pid` are always null and `instance_id` is null when the environment has none or an invalid one), `parent_pid`, `parent_command` (the parent's command name from `probe.CommandNameReader`, read only for this record; null when unreadable), `hook_session_id` (null when the payload gives none), `row_session_id` and `row_pane_pid` (from one read of the row; null when the row records none or the read fails). On the hook path, not written for a hook whose id has no row (`subagent_event` included), or for a SessionStart that lost to a changed row twice; `no_exec_form` reads no row and is always written. No `ad.hook.fired` accompanies a `no_exec_form` record. Never another row's id or any session-environment content (SR-14, SR-15) |
 | `ad.hook.pane_is_grandparent` | `ad_hook` | One per SessionStart refused with `pid_mismatch` on a `pending` row whose pane process is the hook's grandparent (b.9n6, b.zde; see "Pane is the hook's grandparent" in [Hooks move a row only for its own agent](#hooks-move-a-row-only-for-its-own-agent)), written by `emitPaneIsGrandparent` (`internal/hook/gate.go`) right after that hook's `ad.hook.ignored`; not once-only. Carries `instance_id`, `pane_pid` (the row's pane process), `pane_command` (its command name; null when unreadable), `parent_pid` and `parent_command` (the `ad.hook.ignored` record's values), `advice` and `source`. The event name is the contract and claims only that structure; `advice` is supplementary English naming both causes (a launcher that does not exec, a hook run through a shell), chosen by the row's agent: a Claude row's also names `[launch] claude_path`, a Codex row's names the `codex` program, the launcher case and `[launch] codex_path`. Fail-open; it changes nothing else. Never another row's id or any session-environment content (SR-14, SR-15) |
-| `ad.spawn.state_transition` | `ad_spawn_store` | One per applied hook write, including same-state and soft-refresh writes, per authenticated `InsertCursorRequest` admission after COMMIT (prior state to `check_permission`, `PermissionRequest`, `soft_refresh=false`), per Cursor tool proof that moves its row after COMMIT (`CommitCursorProof` through `proveCursorTool`, only while a prompt turn is open and no rotation is under way, and never for a request whose retained decision is deny: `check_permission` to `working`, `PostToolUse`, or `PostToolUseFailure` for validated failed MCP invocation (`Ran=false`), `soft_refresh=false`; no `ad.hook.fired` accompanies it), and per sampled Codex turn end after COMMIT (`EndCodexTurnSample`, from a selected read or `find-missing`: `working` to `waiting`, `task_complete`, `soft_refresh=false`, plus `cause` `codex_rollout_task_complete`, the one record of this event that carries `cause`; see "The Codex turn" under [The agent-aware hook classifier](#the-agent-aware-hook-classifier)). Ignored hooks and failed admissions emit none. Ack/timeout writes do not change state. Spawn insert, terminal liveness moves, resume and reuse keep their own event contracts. |
+| `ad.spawn.state_transition` | `ad_spawn_store` | One per applied hook write, including same-state and soft-refresh writes, per authenticated `InsertCursorRequest` admission after COMMIT (prior state to `check_permission`, `PermissionRequest`, `soft_refresh=false`), per Cursor tool proof that moves its row after COMMIT (`CommitCursorProof` through `proveCursorTool`, only while a prompt turn is open and no rotation is under way, and never for a request whose retained decision is deny: `check_permission` to `working`, `PostToolUse`, or `PostToolUseFailure` for validated failed MCP invocation (`Ran=false`), `soft_refresh=false`; no `ad.hook.fired` accompanies it), per sampled Codex turn end after COMMIT (`EndCodexTurnSample`, from a selected read or `find-missing`: `working` to `waiting`, `task_complete`, `soft_refresh=false`, plus `cause` `codex_rollout_task_complete`; see "The Codex turn" under [The agent-aware hook classifier](#the-agent-aware-hook-classifier)), and per confirmed Codex readiness commit (`MarkCodexReadySample`: `pending` to `waiting`, `triggering_event_name=codex_ready`, `cause=codex_tui_readiness_marker`, `soft_refresh=false`, no hook event; see [Shared active checks](#shared-active-checks)). Ignored hooks, failed admissions and unconfirmed readiness commits emit none. Ack/timeout writes do not change state. Spawn insert, terminal liveness moves, resume and reuse keep their own event contracts. |
 | `ad.row_mutation.committed` | `ad_store` | After COMMIT, one per request insert and established decision mutation, with final persisted request id/token/tool/decision/reason. `writer_process` uses the closed `WriterProcess*` set: `hook`, `cursor_host`, `decide`, `find_missing`, `send_keys`, `record_pane_answer`, `resume`. Actual gateway admission, timeout, native claim and exact-tool proof use `cursor_host`; genuine hook paths retain `hook`. Cursor native/proof writes reuse `emitDecisionCommitted`; complete duplicate proof performs no UPDATE or event. Pure acknowledgement of an existing verdict, hook-gone/attempt/intent/release writes, nonmatch, errors and rollback emit no mutation event. Trail failure after COMMIT is fail-open and cannot undo the mutation. No raw ACP params or execution output is logged. |
 | `ad.decide.called` | `ad_decide` | One per `Client.Decide` call past the closed, empty-ID and capability checks, on every return path. The CLI also emits for its flag-validation refusals, including an empty ID; direct package-level `Decide` calls emit none. Carries an `outcome` field set to the canonical err_name (or `ok`). Recognized failure outcomes include the no-op refusals `ErrAlreadyDecided` and `ErrRelayFallenBack` (a fallen-back refusal is a recognized outcome, not `ErrInternal`), `ErrStoreBusy` (a `max_wait_ms` bound reached before the verdict was recorded) and `ErrInvalidFlags` (a negative `max_wait_ms`); a successful call is `ok` whether its `delivery` is `delivered` or `not_confirmed` (SR-A-2.4, Epic 4) |
 | `ad.find_missing.tick` | `ad_find_missing` / `ad_recovery` | Written by shared recovery adapters (also reused by Codex `pause`) only for a guarded write that applied (see [Degraded-mode reconciliation + cron user](#degraded-mode-reconciliation--cron-user)); fail-open. The event name is retained. Source selection must reuse `Store.WithRecoveryTickSource` for close-out ticks and `recoveryTickTrail` for API ticks, with the defaults in [Shared active checks](#shared-active-checks). Every tick carries `instance_id`, `prior_state`, `new_state`, `reconciliation_reason` and `source`. **Codex-move ticks** (`markEndedSameLife`, `pkg/api/find_missing_writes.go`): exactly one per applied move of a Codex row to `ended`, made by a shared active check or by `pause`, `prior_state` the row's state before the move, `new_state` `ended`, `reconciliation_reason` `proc_absent`, source chosen by the invoking path above and no extra field; the move's close-out ticks and denies are as a mark's. **Mark ticks** (`markMissingSameLife`, `pkg/api/find_missing_writes.go`): exactly one per applied mark, `prior_state` the row's state before the mark and `new_state` `missing`, with `reconciliation_reason` one of `proc_absent` (the agent process, from the SessionStart identity or the pane identity, recorded or adopted, is gone; no extra field), `tmux_absent` (the lookup found no session of the row's current launch and no session holds the recorded name, or an Ours row that records no pane has no pane carrying its launch token; plus `lookup_outcome`, the lookup's outcome token: `gone`, `leftover` or `ours`) or `tmux_name_held` (as `tmux_absent`, but a session holds the recorded name; plus `lookup_outcome` and `tmux_session_name`, the recorded name). **Close-out ticks** (`MarkMissingIfSameLife` and `MarkEndedIfSameLife`, `internal/store/find_missing_writes.go`, through `emitOrphanCloseoutTick` in `internal/store/recovery.go`): one `permission_orphan_closeout` per permission request the mark's transaction closed (each request still awaiting an answer: denied when undecided, or only closed when decided but unacked), written once it commits, in request-id order, each after that request's `ad.row_mutation.committed` when the mark denied it, and all before the mark's own tick, carrying `request_token`, `prior_state` and `new_state` null. **Note ticks** (`writeLivenessNote`, and `writeUnreportedNote` for the `unreported` note of a live `pending` row, b.kdf; both through `emitNoteTick`): `prior_state` and `new_state` null, `reconciliation_reason` the note (`probe_eacces`, `process_not_seen_session_present`, `process_not_seen_tmux_unchecked`, `tmux_server_changed`, `provenance_conflict`, `unreported`, or one of the unusable-recorded-name notes `tmux_session_name_empty`, `tmux_session_name_control_char` and `tmux_session_name_rewritten`, which carry no extra field), at most one per applied note write, and only when the row goes from no note to a note or enters `provenance_conflict` from no note or another note. So the `unreported` note ticks once, reason `unreported`, when it is written onto a row with no note, and not when it replaces another note; it writes no state, so it never has a state tick, and a check that finds the row already noted `unreported` writes and ticks nothing. No tick for a clear, for a note equal to the one the sweep read, for any other change of note, or for a write that found the row changed or absent or failed in the store (SR-11.4, SR-11.6, SR-14). A mark is a check's judgement on available evidence, not proof that the agent has exited (SR-18.2). **Repair ticks** (`repairCheckPermissionRow`, `pkg/api/find_missing_repair.go`; b.146 rule 9): exactly one per applied repair of a relayed row left in `check_permission`, `prior_state` `check_permission`, `new_state` the state written (`waiting` or `working`) and `reconciliation_reason` `stale_check_permission`, with no extra field. There is no global-refusal tick. (SR-A-2.5) |
@@ -18346,7 +18411,7 @@ The `source` field identifies which emitter wrote the line:
 | Value | Emitter |
 |-------|---------|
 | `ad_hook` | `internal/hook/handler.go` — the hook ingestion handler (`ad.hook.fired`); `internal/hook/gate.go` — `ad.hook.ignored` on the hook path (`emitIgnored`) and `ad.hook.pane_is_grandparent` (`emitPaneIsGrandparent`); `internal/hook/noexec.go` — `ad.hook.ignored` `no_exec_form` (`emitNoExecForm`), called from the no-verb run in `cmd/agent-director/noverb.go` |
-| `ad_spawn_store` | `internal/store/cursor_permission.go` — authenticated Cursor admission and a tool proof's move to `working` (`ad.spawn.state_transition`); `internal/store/codex_turn.go` — the sampled Codex turn end (`ad.spawn.state_transition`, `EndCodexTurnSample`); `internal/store/hook_writes.go` — the gated hook writes (`ad.spawn.state_transition`, and SessionStart's `ad.session.archived` / `ad.session.archive_failed`); `internal/store/session_history.go` — `ad.session.jsonl_healed` (also for the Codex hook heal) |
+| `ad_spawn_store` | `internal/store/cursor_permission.go` — authenticated Cursor admission and a tool proof's move to `working` (`ad.spawn.state_transition`); `internal/store/codex_turn.go` — the sampled Codex turn end (`ad.spawn.state_transition`, `EndCodexTurnSample`); `internal/store/codex_readiness.go` — the sampled readiness move (`ad.spawn.state_transition`, `MarkCodexReadySample`); `internal/store/hook_writes.go` — the gated hook writes (`ad.spawn.state_transition`, and SessionStart's `ad.session.archived` / `ad.session.archive_failed`); `internal/store/session_history.go` — `ad.session.jsonl_healed` (also for the Codex hook heal) |
 | `ad_store` | `internal/store/permission.go` — shared permission mutation emitter and writer constants; `internal/store/cursor_permission.go` — gateway admission, timeout, native and proof mutations |
 | `ad_decide` | `pkg/api/decide.go` and `cmd/agent-director/spawn_cmd.go` — decide verb |
 | `ad_find_missing` | Shared active recovery: `pkg/api/find_missing_writes.go` — sweep/find-missing mark, Codex-move and note ticks (`markMissingSameLife`, `markEndedSameLife`, `writeLivenessNote`, `writeUnreportedNote`); `internal/store/find_missing_writes.go` — sweep/find-missing `permission_orphan_closeout` ticks of the requests its mark or Codex move closed (`MarkMissingIfSameLife`, `MarkEndedIfSameLife`, after its commit, through `emitOrphanCloseoutTick` in `internal/store/recovery.go`); `pkg/api/find_missing_lookup.go` — the `ad.launch.name_held` record through `emitNameHeld` (`emitRowNameHeld`); `pkg/api/find_missing.go` — the `ad.provenance.disagree` records through `pkg/api/provenance_disagree.go` (`emitDisagree`) |
@@ -19270,7 +19335,8 @@ within the row's current life.
 differences. The session id is the payload's `session_id`, not a path's
 basename, and the transcript path is the payload's path (Codex's rollout
 file), kept verbatim. Codex sends its first `SessionStart` at the first prompt,
-not at start-up, so a Codex row stays `pending` until then; Codex's rollout
+not at start-up; [startup readiness](#shared-active-checks) may already have
+made a fresh or reused row `waiting` without a session. Codex's rollout
 file exists and is not empty by then in every kind, so the conditional
 `jsonl_path` write below records it. `/clear`, `/new`, `/fork` and `/resume`
 start another session in the same process and Codex names it in a
@@ -19739,7 +19805,8 @@ own evidence**: a row it cannot decide is left live and surfaced as
 unverified, and never blocks another row.
 
 **Per-row evidence model (SR-11.1, SR-11.3).** A live row's liveness comes
-only from its agent process, read by the
+only from its agent process, after the separate
+[startup readiness check](#shared-active-checks). It is read by the
 [start-time reader](#start-time-reader-procchecker-starttimego). The agent
 process is picked by `tmux.SelectAgentProcess` from the row's SessionStart
 identity (`pid`, `proc_starttime`) and its recorded pane identity
@@ -19917,8 +19984,10 @@ a deliberate signal exit without an end report. The recovery path is:
   bounded completion without an end report.
 
 **The `unreported` note of a live `pending` row (b.kdf, b.146 rule 10).**
-A `pending` row whose agent runs past the pending grace period has had no
-hook apply since its launch. Either its SessionStart hook never wrote
+A `pending` row whose agent runs past the pending grace period has had
+neither an applied hook nor a successful readiness move since its launch.
+Missing or withheld Codex readiness evidence falls back to this handling.
+Either its SessionStart hook never wrote
 (killed at its timeout after a long store wait, see "The cap and the hook
 timeout" under
 [Hooks move a row only for its own agent](#hooks-move-a-row-only-for-its-own-agent);
@@ -19987,11 +20056,12 @@ and result lists are unchanged.
 row past its grace period whose launch owner is provably alive
 (`spawn.LaunchOwnerAlive`: the owner's pid namespace equals this
 process's, and the owner's pid is alive with its recorded start time) is
-excluded from live-agent checks like one inside its grace period: no
-liveness write, tick or tmux call, in neither list. A Cursor row's recorded
-gateway is still sampled first; only its exact loss overrides either
-protection (see "Cursor rows" above). Eligible transcript healing still
-runs through [Shared active checks](#shared-active-checks). So a `spawn` or
+excluded from ordinary live-agent checks like one inside its grace period:
+no liveness write, tick or tmux call, in neither list. The earlier
+Codex readiness check can end pending; a Cursor row's recorded gateway is
+also sampled first, and only its exact loss overrides liveness protection
+(see "Cursor rows" above). These exceptions and eligible transcript healing
+use [Shared active checks](#shared-active-checks). So a `spawn` or
 `resume` stalled past the grace period is neither marked `missing` (after
 which it would start an agent no row tracks) nor noted `unreported` under
 it. A row with no owner recorded (from before schema v6, a launch that
@@ -20002,7 +20072,7 @@ grace period alone, as before. A launch's hold ends when the launch does
 (see "v6 columns" under [`internal/store`](#internalstore)), so a
 long-lived process that ran it (the MCP server, a Go caller) does not hold
 the row, unless the release of that hold failed on all of its three tries,
-when the row is not judged until the process exits. A `spawn` killed after
+when ordinary liveness does not judge the row until the process exits. A `spawn` killed after
 sending its create leaves its labelled session, which a check adopts as
 for a lost reply.
 
@@ -20068,7 +20138,9 @@ step). The evidence model, notes, guard and marking order are in
    providers without `RecoveryRows` retain only their live-identity and
    provisional-transcript capabilities, as described under
    [shared active checks](#shared-active-checks).
-2. A `pending` row inside the pending grace period receives no live-agent checks
+2. Startup readiness runs first, as described in
+   [Shared active checks](#shared-active-checks). A row it leaves `pending`
+   inside the pending grace period receives no ordinary live-agent checks
    (SR-11.2; `store.InsidePendingGrace`). Its age is the sweep's clock minus
    its launch start, and it is inside while that age is below the setting;
    a launch start in the future counts as inside. The row gets no liveness
@@ -20168,8 +20240,8 @@ no note), and is reported in `unverified_ids`. Such a row gets no tmux
 call, no socket resolution (`sweepSockets.forRow` is not called), no
 lookup and no pane listing, so it neither triggers nor meets the
 per-socket stop and spends none of the budget, and it writes no
-`ad.provenance.disagree`. The order is: the pending grace period (a
-`pending` row is checked only once past it), then the process (alive or
+`ad.provenance.disagree`. Ordinary liveness runs after the readiness and
+gateway checks and pending protection, then checks the process (alive or
 gone still decides the row), then the unusable name, then the lookup. The
 row is never marked from tmux evidence; removing it is a human's decision
 (docs/operator-actions.md).
@@ -20959,8 +21031,9 @@ adds it here.
   raw-state changes up to the settle time late; nothing marks them as late.
   [Displayed States](#displayed-state-reporting) instead settle through
   successful observations. Verbs act on the live state. `ended` and `missing`,
-  and a state a command wrote, report at once; a hook's move out of `missing`
-  or `ended` settles (see [Settle time (b.3ie)](#settle-time-b3ie)).
+  and command state changes other than Cursor request admission or Codex
+  startup readiness, report at once; a hook's move out of `missing` or
+  `ended` settles (see [settle timing](configuration.md#settle-time-state)).
 - `read-pane` changes nothing: no keys, no session created, killed or
   renamed, no store write (`row_version` and the snapshot are unchanged)
   and no trail event. Its results are the lookup classes of the row's own
@@ -20984,16 +21057,16 @@ adds it here.
   or `pipe_close_wait_ms` can lengthen it past 60 s, to its derived
   minimum (see [`[tmux]` timing settings](#tmux-timing-settings)), so a
   caller waiting out the grace period takes it from the operator, never
-  from the default alone. `find-missing` never judges a `pending` row inside
+  from the default alone. Ordinary liveness never judges a `pending` row inside
   it: the row is left as it is and is in neither result list, so a caller
   waiting on a launch reads a `pending` row inside its grace period as
   "wait and check again later", never as a reason to escalate. A `pending`
   row with no launch start counts as past the grace period. Nor does it
   judge a `pending` row, however old, while the `spawn` or `resume` that
   began its launch is still running in the sweep's pid namespace and holds
-  the row (b.kdf); a launch ends its hold when it ends. Only an exact
-  Cursor gateway loss overrides either protection (see "Cursor rows" under
-  [Degraded-mode reconciliation + cron user](#degraded-mode-reconciliation--cron-user)). The sweeps'
+  the row (b.kdf); a launch ends its hold when it ends. Codex startup
+  readiness runs before either protection; only exact Cursor gateway loss
+  overrides them for liveness (see [Shared active checks](#shared-active-checks)). The sweeps'
   per-run tmux time budget is 15 s by default and configurable
   (`sweep_budget_seconds`): once a `find-missing` run has spent it waiting
   on tmux, the run makes no more tmux calls, and every row still needing a
@@ -21027,8 +21100,8 @@ adds it here.
   a human ends it (docs/operator-actions.md).
 - So `find-missing` heals a launch that never reports in and has no
   session: past the grace period its row is marked `missing`. It reports,
-  and never moves, a launch whose agent runs but no hook has reported
-  since its launch (its SessionStart hook killed or failed, or the agent
+  and never moves, a launch without positive readiness whose agent runs but
+  no hook has reported since launch (its SessionStart hook killed or failed, or the agent
   held at a Claude Code startup screen): past the grace period, with the
   launch no longer running, the row stays `pending` and gets
   `liveness_note` `unreported`, within the grace period plus one
@@ -21561,21 +21634,23 @@ the section that describes it in detail.
     work is not reflected in the row;
   - a row whose create reply was lost takes no hook, and stays `pending`,
     until `kill`, `send-keys` or a shared active check adopts its
-    pane by `@ad_pane`; after the adoption an idle agent's row stays `pending`
-    until the agent's next hook, and past the grace period a check
+    pane by `@ad_pane`; after adoption it stays `pending` until a qualified
+    Codex readiness check or the agent's next hook. Past grace a check
     notes it `unreported` for a caller that reads the pane;
   - a SessionStart that arrives before its launch's identity write waits
     for it, bounded by the pending grace period, so only an identity write
     slower than that period leaves a row `pending` the same way. The wait
     also ends 540 s after it began, so with a grace period above 540 s the
     hook stops waiting while `find-missing` still counts the row as inside
-    its grace period; the row stays `pending` until the agent's next hook
+    its grace period; without startup readiness the row stays `pending`
+    until the agent's next hook
     (noted `unreported` by a check past the grace period), with its
     `no_pane_recorded` record;
   - a SessionStart hook killed before its write (a long store wait under a
     raised `busy_timeout_ms`, capped at math.MaxInt32 ms but not at the hook's remaining time, or any other death) or
-    otherwise lost leaves its agent's row `pending` until the agent's next
-    hook; a check notes it `unreported` on a state read of the row, or
+    otherwise lost leaves its agent's row `pending` unless startup readiness
+    or a later hook moves it; a check notes a remaining pending row `unreported`
+    on a state read of the row, or
     within the pending grace period plus one `find-missing` period, and the
     caller reads the pane
     and answers with `allow_pending`; recovery from `pending`, stale states and gone
@@ -27339,10 +27414,10 @@ never its own phrases.
     `sweep`, while `find-missing` has a short compatibility pointer.
 
     - `DescFindMissingGrace()`: `sweep`'s pending grace statement
-      (a pending row is not judged inside the pending grace period,
+      (ordinary liveness does not judge a pending row inside the pending grace period,
       measured from its launch start; the default from
       `config.DefaultPendingGraceSeconds`; a resume's launch included; an
-      exact Cursor gateway loss overrides it).
+      exact Cursor gateway loss overrides it; readiness runs before it).
       Check it with `AssertAgentTextCase` on `FindMissingOwnText`.
     - `FindMissingOwnText(text)`: the part of the canonical `sweep` description
       before `LiveRowPointer`, so a check covers its own sentences only. It
@@ -27888,6 +27963,16 @@ versioning test: `row_version_find_missing_test.go` appends them to
 guarded write adds its cases the same way. The note write's and clear's
 store errors are covered through `pkg/api`'s fake store, not injected in
 the store.
+
+### Codex readiness API fixture (reusable test fixture)
+
+`pkg/api/codex_readiness_fixture_test.go` extends `codexSpec`/`killEnv` with
+`readinessSpec`, `prepareReadiness`, `writeReadinessMarker` and `readinessHook`.
+API recovery, send/admission and pre-input pause tests MUST reuse them. They
+prepare current-launch private files through the production launch-file
+preparer/reader, retain the existing SQLite/process/tmux/clock fixtures, and
+use the real hook handler for first-session/provenance behavior. Publish the
+marker at the causal readiness point; add no second record decoder or row factory.
 
 ### pkg/api pre-trust fixture (package-internal test fixture)
 

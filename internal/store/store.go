@@ -144,8 +144,8 @@ type Store struct {
 	// ApplyHookTransitionResult calls it after its Go-side read of the prior
 	// state and before its UPDATE, so a test can write the row in that window
 	// (b.3ie) and prove the UPDATE decides the same-value test and the settle
-	// base itself, never from that read. Set only by this package's tests,
-	// on their own Store and before the call; a hook that writes through the
+	// base itself, never from that read. MarkCodexReadySample also calls it
+	// before its guarded transaction. Set only by tests on their own Store and before the call; a hook that writes through the
 	// same Store must clear it first or it runs again on the inner call.
 	hookBeforeUpdateForTest func()
 }

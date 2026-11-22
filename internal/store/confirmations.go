@@ -58,6 +58,7 @@ const (
 // agent-director record or intent, never provider receipt.
 const (
 	EvidenceAgentEvent    = "agent_event"
+	EvidenceAgentLog      = "agent_log"
 	EvidenceCallerCommand = "caller_command"
 	EvidenceProcess       = "process"
 	EvidenceTmux          = "tmux"
@@ -88,7 +89,7 @@ const (
 
 func validEvidenceSource(s string) bool {
 	switch s {
-	case EvidenceAgentEvent, EvidenceCallerCommand, EvidenceProcess, EvidenceTmux, EvidencePane, EvidenceTranscript, EvidenceStore:
+	case EvidenceAgentEvent, EvidenceAgentLog, EvidenceCallerCommand, EvidenceProcess, EvidenceTmux, EvidencePane, EvidenceTranscript, EvidenceStore:
 		return true
 	}
 	return false

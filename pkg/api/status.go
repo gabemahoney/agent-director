@@ -36,6 +36,9 @@ type StatusResult struct {
 	// loading or waiting at a startup prompt. A resumed pending row keeps its
 	// session id and history; a caller tells it from a fresh one by its
 	// non-empty session_id, shown by [Client.Get].
+	// Watched Codex spawn/reuse without a Startup Prompt can reach waiting on
+	// readiness before SessionStart; this supplies no session/transcript/provenance.
+	// See docs/caller-contract.md#pending-rows-and-startup-screens.
 	State string `json:"state"`
 	// FailureReason is, as SpawnRow's, the sanitized Cursor failure for the
 	// reported state, or null. Claude and Codex do not record reasons yet.

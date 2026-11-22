@@ -771,6 +771,9 @@ func (r *sendKeysRun) run(params SendKeysParams) (resultErr error) {
 
 // sendPrepared shares manual transport and ownership checks with native agents.
 func (r *sendKeysRun) sendPrepared(plan sendKeysPlan, params SendKeysParams) error {
+	// Retain the path first sampled, including when admission accepts a
+	// concurrent Readiness Move. Pending-origin sends keep their hook check;
+	// waiting-origin sends keep today's empty manual success result.
 	row := r.row
 	if plan.enter {
 		// A literal retry after a text call with Enter would type the text
@@ -812,8 +815,8 @@ func (r *sendKeysRun) send(plan sendKeysPlan, params SendKeysParams) error {
 		}
 	}
 	// Pending Claude readiness precedes admission: Admit freezes the row
-	// guard, and the initial same-process SessionStart report-in is the only
-	// row change admission accepts (sameInputPreparation).
+	// guard. Admission accepts initial same-process report-in or the exact
+	// Codex Readiness Move (sameInputPreparation).
 	if r.terminal != nil {
 		if err := r.waitTerminalRaw(paneID, params); err != nil {
 			return err

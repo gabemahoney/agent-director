@@ -318,16 +318,15 @@ func (s *nativeSession) Ready(id Identity) (bool, error) {
 	if !s.Supports(id) {
 		return false, fmt.Errorf("unsupported or non-fresh ordinary composer launch")
 	}
-	name, marker := "claude-debug.log", "Terminal capabilities:"
 	if id.Agent == "codex" {
-		name, marker = "codex-tui.log", "tui startup initial frame scheduled"
+		return CodexReady(filepath.Join(s.dir, "codex-tui.log"))
 	}
-	data, err := readBounded(filepath.Join(s.dir, name), 8<<20)
+	data, err := readBounded(filepath.Join(s.dir, "claude-debug.log"), 8<<20)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return strings.Contains(string(data), marker), nil
+	return strings.Contains(string(data), "Terminal capabilities:"), nil
 }

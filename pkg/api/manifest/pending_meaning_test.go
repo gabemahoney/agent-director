@@ -36,6 +36,10 @@ var launchInProgress = []string{
 	"in progress",
 	"has not reported in",
 	"resumed pending row keeps its session id and history",
+	"watched codex spawn/reuse without a startup prompt",
+	"before first input and sessionstart",
+	"supplies no session id, transcript or startup provenance",
+	"docs/caller-contract.md#pending-rows-and-startup-screens",
 }
 
 // pendingSites lists every manifest site that states the meaning of pending;
@@ -47,6 +51,7 @@ var pendingSites = []pendingSite{
 		"no sessionstart hook yet",
 		"may be loading or at a startup prompt",
 		"resumed keeps session id/history",
+		"codex spawn/reuse readiness: see spawn",
 	}},
 	{name: "status state", verb: "status", result: "state", require: launchInProgress},
 	{name: "get state", verb: "get", result: "state", require: launchInProgress},
@@ -55,12 +60,15 @@ var pendingSites = []pendingSite{
 		"a launch (spawn, reuse or resume) in progress",
 		"has not reported in",
 		"resumed pending row keeps its session id and history",
+		"watched codex spawn/reuse without a startup prompt",
+		"docs/caller-contract.md#pending-rows-and-startup-screens",
 	}},
 	{
-		name:    "spawn description",
-		verb:    "spawn",
-		require: []string{"the row is pending from its insert until the agent reports in"},
-		mustNot: []string{"state moves from pending to waiting on the first sessionstart hook"},
+		name: "spawn description",
+		verb: "spawn",
+		require: []string{"starts pending", "waiting follows report-in or watched codex spawn/reuse readiness without a startup prompt",
+			"readiness supplies no session/transcript/provenance", "docs/caller-contract.md#pending-rows-and-startup-screens"},
+		mustNot: []string{"state moves from pending to waiting on the first sessionstart hook", "the row is pending from its insert until the agent reports in"},
 	},
 	{name: "resume description", verb: "resume", require: []string{
 		"moves the row to pending, keeping its session id and history",

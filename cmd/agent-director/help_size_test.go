@@ -80,7 +80,11 @@ import "testing"
 // lowering it to 14660 (free downward step).
 // On 2026-11-21 b.y7g describes busy Codex signal pause while trimming the
 // end-report wording, lowering it to 14657 (free downward step).
-const helpStdoutBytes = 14657
+// On 2026-11-22 b.e37 qualifies Codex spawn/reuse readiness and trims
+// repeated description words, lowering it to 14654 (free downward step).
+// Repair 2 restores the pinned retry advice and trims read-pane wording,
+// lowering it to the measured 14648 (free downward step).
+const helpStdoutBytes = 14648
 
 // helpHardCap is the user's hard cap on `agent-director help` stdout, in
 // bytes. Help stdout must stay at or under it, with no slack.

@@ -82,6 +82,9 @@ type SpawnRow struct {
 	// in yet (its SessionStart hook); it may be loading or waiting at a
 	// startup prompt. A resumed pending row keeps its session id and history;
 	// a non-empty SessionID tells it from a fresh one.
+	// Watched Codex spawn/reuse without a Startup Prompt can reach waiting on
+	// readiness before SessionStart; this supplies no session/transcript/provenance.
+	// See docs/caller-contract.md#pending-rows-and-startup-screens.
 	State string `json:"state"`
 	// FailureReason is the sanitized Cursor failure for the reported state's
 	// current interval, or null. Waiting records a failed turn; missing records

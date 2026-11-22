@@ -63,7 +63,7 @@ func manifestTextCases() []textCase {
 		{verb: "find-missing", field: "unverified_ids", c: apitest.DescFindMissingField(apitest.FindMissingUnverifiedIDs)},
 		{verb: "sweep", own: true, c: apitest.DescCase{Name: "recovery coverage beyond liveness, current-state error wording",
 			Require: []string{"One bounded pass of status/get/list recovery checks on a fixed all-agent snapshot: liveness, " +
-				"missed Codex turn ends, stale check_permission, display, provisional transcripts, late input proof.",
+				"Codex readiness and missed turn ends, stale check_permission, display, provisional transcripts, late input proof.",
 				"ErrProbeUnsupported: never returned."},
 			MustNot: []string{"no longer returned"}}},
 		{verb: "sweep", own: true, c: tokens("Codex end report, dead process",
@@ -81,8 +81,8 @@ func manifestTextCases() []textCase {
 		{verb: "spawn", c: apitest.DescSpawnHeldName()},
 		{verb: "spawn", c: tokens("tmux error classes", "ErrTmuxSessionCreate (LAUNCH FAILURE)", "ErrTmuxNotAvailable (ENVIRONMENT)")},
 		{verb: "spawn", c: tokens("pre-check ErrInternal", "ErrInternal", "collision pre-check", "read the store")},
-		{verb: "spawn", c: tokens("reuse ErrInternal triggers", "ErrInternal, nothing created or changed",
-			"a reuse's archive of the previous session", "or its change failed", "a busy store included")},
+		{verb: "spawn", c: tokens("reuse ErrInternal triggers", "ErrInternal, nothing changed",
+			"reuse's archive of the previous session or change failed", "busy store included")},
 		{verb: "spawn", param: "tmux_session_name", c: apitest.DescSpawnSessionNameParam()},
 		{verb: "spawn", param: "tmux_session_name", c: tokens("rejects dollar and backslash", `'$'`, `'\'`)},
 		{verb: "spawn", param: "instance_id", c: tokens("rejects control characters", "control character", "ErrInvalidFlags")},
@@ -177,7 +177,7 @@ func manifestTextCases() []textCase {
 			Require: []string{"permissions." + p + " entries, one per array element (on the CLI, a repeatable flag)"}, Forbid: []string{"Repeated"}}})
 	}
 	for _, verb := range []string{"spawn", "resume"} {
-		cases = append(cases, textCase{verb: verb, c: tokens("names pre_trust", "Returns the instance_id and pre_trust", "ok, skipped or failed")})
+		cases = append(cases, textCase{verb: verb, c: tokens("names pre_trust", "Returns", "instance_id and pre_trust", "ok, skipped or failed")})
 	}
 	for _, s := range []struct{ verb, field string }{{"status", "state"}, {"get", "state"}, {"list", "spawns"}} {
 		cases = append(cases, textCase{verb: s.verb, field: s.field, c: apitest.DescMissingNotProof()})

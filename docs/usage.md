@@ -54,20 +54,23 @@ hooks or typing setting; an option is refused even after the `--`. The full list
 
 ## Spawn states
 
-A row is `pending` while its launch is in progress and its agent has not
-reported in; it becomes `waiting` once it does. If the agent runs but never
-reports in, the shared recovery checks can note it `unreported` (see
-[Maintenance](maintenance.md)).
+A row starts `pending` while its launch is in progress. It becomes `waiting`
+on report-in or, for a qualified Codex 0.166.0 launch, startup readiness.
+A fresh Codex spawn or finished-ID reuse, including Claude-to-Codex reuse,
+with no Startup Prompt can reach `waiting` on the first eligible `status`,
+`get`, `get-many`, `list` or `sweep` after readiness evidence appears. These
+checks type nothing, start no turn, never wait for the marker and do nothing
+between calls.
 
-A Codex agent reports in at its first prompt, not when its screen opens, so
-its row stays `pending` until someone prompts it. Until then `pause` and
-`send-keys` without `allow_pending` (`--allow-pending` on the CLI) are
-refused on uncovered agents (once the agent has exited with an end
-report, `pause` ends the row instead; see the
-[caller contract](caller-contract.md#when-a-codex-agent-exits)). Pass the first prompt in the `spawn`
-arguments, or read the pane with `read-pane` and then type with
-`allow_pending` (see
-[Ordinary text submission](caller-contract.md#ordinary-text-submission)).
+Once `waiting`, ordinary first input needs neither `allow_pending` nor pane
+inspection, subject to the
+[startup contract and hooks-browser limit](caller-contract.md#pending-rows-and-startup-screens).
+A Startup Prompt supplied in launch arguments and a Codex `resume` keep
+their hook-driven report-in at the first prompt. Session identity and
+transcript availability are separate from readiness; see
+[The session](hooks.md#the-session). For a row that stays `pending`, follow
+the linked startup contract.
+
 After the first prompt the row moves with Codex's own events: a turn's
 prompt and tools read `working`, its end (`Stop`, or Esc) reads `waiting`,
 and a permission request reads `check_permission`. A turn that ends in an
@@ -88,7 +91,9 @@ agent may wait at the prompt. What the mark is for each agent, and what the
 reported `pre_trust` outcome means, is in
 [Settings](settings.md#pre-trust-for-codex).
 
-`state` is always the agent's own state. Beside it, `displayed_state` reads
+`state` follows the agent's reports and the
+[bounded recovery checks](caller-contract.md#bounded-recovery-on-state-reads),
+including Codex startup readiness above. Beside it, `displayed_state` reads
 `idle_screen` while a `working` Claude or Codex agent's pane looks the same
 on successive checks for the
 [configured time](configuration.md#idle-screen-timeout-state); `state` stays

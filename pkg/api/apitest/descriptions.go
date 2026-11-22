@@ -522,8 +522,8 @@ func DescSpawnLaunchTimeoutRule() DescCase {
 	return DescCase{
 		Name: "spawn manifest, launch-timeout rule",
 		Require: []string{
-			"bounded by the create timeout", "ErrTmuxUnresponsive", sessionMayExist,
-			"row stays pending", launchRetryRule, "would start a second agent", spawnManifestReuseRetry,
+			"Create timeout:", "ErrTmuxUnresponsive", "session may have been created",
+			"row stays pending", launchRetryRule, "since a retry without an explicit id would start a second agent", spawnManifestReuseRetry,
 		},
 		MustNot: append([]string{"retry later"}, unresponsiveMustNot...),
 	}

@@ -19,8 +19,8 @@ import (
 // only.
 
 // DescFindMissingGrace is find-missing's pending grace statement as its
-// manifest description states it (SR-18.9, SR-11.2): a pending row is not
-// judged inside the pending grace period (pending_grace_seconds, its default
+// manifest description states it (SR-18.9, SR-11.2): ordinary liveness is
+// protected inside the pending grace period (pending_grace_seconds, its default
 // config.DefaultPendingGraceSeconds), measured from its launch start rather
 // than its started_at, and a pending row can be a resume's launch; except that
 // neither protection holds a Cursor row whose exact gateway is gone (b.x9o,
@@ -30,7 +30,7 @@ func DescFindMissingGrace() DescCase {
 	return DescCase{
 		Name: "find-missing manifest, pending grace statement",
 		Require: []string{
-			"Pending launches are protected while launching or within",
+			"Liveness protects pending launches while launching or within",
 			fmt.Sprintf("pending_grace_seconds (default %d s)", config.DefaultPendingGraceSeconds),
 			"of launch start, not started_at",
 			"an unreadable start is judged at once",

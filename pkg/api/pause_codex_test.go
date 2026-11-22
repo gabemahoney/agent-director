@@ -18,13 +18,55 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/sqlitelockfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/sqliteobserve"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// b.e37: before First Input, readiness supplies no session or transcript.
+// /exit's SessionEnd supplies both while Codex is still alive; only exit ends it.
+func TestPauseCodexReadinessBeforeFirstInput(t *testing.T) {
+	// Serial: it changes the pause wait's process-wide poll knobs.
+	e := newKillEnv(t)
+	r := e.seedRow(t, readinessSpec(e))
+	writeReadinessMarker(t, prepareReadiness(t, r))
+	got, err := api.Get(e.st, api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
+	if err != nil || got.State != "waiting" {
+		t.Fatalf("readiness=%+v %v", got, err)
+	}
+	session := uuid.NewString()
+	path := codexfix.TempRolloutPath(t, session, true)
+	e.onceAfter(t, callEnterKey, "pre-input SessionEnd", func() (bool, string) {
+		readinessHook(t, e, r, "SessionEnd", session, path)
+		row := readinessRow(t, e, r.ID)
+		if row.State != "waiting" || row.SessionID != session || row.JSONLPath != path || row.EndReportedAtMillis == 0 {
+			t.Fatalf("SessionEnd before exit=%+v", row)
+		}
+		return true, ""
+	})
+	slept := pauSleeps(t, time.Millisecond, false, func(n int) {
+		if n == 1 {
+			e.pc.Set(r.AgentPID, procfix.Gone())
+		}
+	})
+	if _, err := e.pause(pauseParams(r)); err != nil {
+		t.Fatal(err)
+	}
+	if len(*slept) != 1 {
+		t.Fatalf("waits=%v; want one wait for process exit", *slept)
+	}
+	after := readinessRow(t, e, r.ID)
+	if after.State != "ended" || after.SessionID != session || after.JSONLPath != path || after.CodexStartup != nil {
+		t.Fatalf("pre-input pause=%+v", after)
+	}
+	e.assertExitDeliveredTimes(t, r.Socket, r.Spawn.Identity.PaneID, codexClearPresses)
+}
 
 // pcxAssertNoCallEvent fails when a trail record after mark for id is a pause or send-keys call event.
 func pcxAssertNoCallEvent(t *testing.T, mark int, id string) {

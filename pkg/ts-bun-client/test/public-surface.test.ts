@@ -407,7 +407,7 @@ test("public-surface: Confirmations holds exactly three records of exactly five 
   const union = (name: string) => golden.match(new RegExp(`export type ${name} = ([^;]+);`))?.[1].replace(/\s+/g, " ").trim();
   expect(union("ProcessLiveness")).toBe(`"alive" | "exited" | "unknown"`);
   expect(union("ConfirmationStatus")).toBe(`"confirmed" | "not_confirmed" | "unknown" | "pending"`);
-  expect(union("ConfirmationSource")).toBe(`"agent_event" | "caller_command" | "process" | "tmux" | "pane" | "transcript" | "store"`);
+  expect(union("ConfirmationSource")).toBe(`"agent_event" | "agent_log" | "caller_command" | "process" | "tmux" | "pane" | "transcript" | "store"`);
   expect(union("ConfirmationReason")).toBe(`"no_evidence" | "unreadable" | "busy" | "stale_observation" | "deadline" | "operation_pending" | "pending_grace" | "unsupported" | "commit_unconfirmed"`);
 });
 

@@ -390,7 +390,7 @@ func checkActiveRows(ctx context.Context, source any, view RelayView, settle sto
 		missing: emptySweepResult(), delivery: delivery}
 	for _, row := range rows {
 		checked := &activeCheckedRow{row: row, display: row.CommittedDisplay(), displayEvidence: row.DisplayEvidence}
-		for _, adapter := range []string{"liveness", "cursor_gateway", "codex_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback", "native_proof"} {
+		for _, adapter := range []string{"liveness", "cursor_gateway", "codex_readiness", "codex_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback", "native_proof"} {
 			checked.record(activeCheckOutcome{Adapter: adapter, Result: "unattempted"})
 		}
 		r.rows = append(r.rows, checked)
@@ -515,18 +515,22 @@ func (r *activeReadStore) refreshRow(checked *activeCheckedRow) bool {
 func (r *activeReadStore) checkRow(checked *activeCheckedRow, live *findMissingRun) {
 	row := checked.row
 	if r.view.provisionalOnly[row.InstanceID] {
-		checked.inapplicable("liveness", "cursor_gateway", "codex_turn", "permission_read", "permission_repair", "display", "permission_fallback", "native_proof")
+		checked.inapplicable("liveness", "cursor_gateway", "codex_readiness", "codex_turn", "permission_read", "permission_repair", "display", "permission_fallback", "native_proof")
 		r.checkTranscript(checked)
 		return
 	}
 	if !store.IsLiveState(row.State) {
 		// Each adapter a finished row admits none of is recorded on its own.
-		for _, adapter := range []string{"liveness", "cursor_gateway", "codex_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback"} {
+		for _, adapter := range []string{"liveness", "cursor_gateway", "codex_readiness", "codex_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback"} {
 			checked.record(activeCheckOutcome{Adapter: adapter, Result: "inapplicable"})
 		}
 		checked.proofRow = &row
 		return
 	}
+	if !r.checkReadiness(checked) {
+		return
+	}
+	row = checked.row
 	// The exact gateway is sampled once, before the pending-launch protection:
 	// only its exact loss outranks that protection (SR-3.3), and the same
 	// sample then serves the checks below. Its outcome is recorded only once
@@ -584,8 +588,12 @@ func (r *activeReadStore) checkRow(checked *activeCheckedRow, live *findMissingR
 	}
 	if live != nil {
 		// The probe examines this row; a refresh after the liveness write may
-		// read a later one.
+		// read a later one. Readiness may already have committed; recovery's
+		// guards must retain the projection sampled for this next check.
 		examined := checked.row
+		if bounded, ok := r.source.(*store.Store); ok {
+			live.s = bounded.RecoveryWrites(examined)
+		}
 		var result findMissingRow
 		switch cursorProcess {
 		case "alive":
