@@ -901,12 +901,29 @@ against a folder you accept that in.
   settings, so its pane shows an error or the agent never reports.
   `readiness_unavailable: version_unqualified` means readiness qualification
   failed, including an unsuccessful version probe; more waiting does not
-  qualify this launch. Check the exact path the launch uses
-  (`[launch] codex_path`, else `codex` on the PATH of the agents' tmux server),
-  with the intended account and Codex folder:
+  qualify this launch. Select the executable using the
+  [`[launch] codex_path` rule](configuration.md#keys). For a no-prompt spawn
+  or finished-ID reuse, substitute that rule's selected PATH in this lookup:
 
   ```sh
-  command -v codex
+  /bin/sh -c '
+    IFS=:; set -f
+    for d in $1; do
+      case "$d" in
+        /*) if [ -f "$d/codex" ] && [ -x "$d/codex" ]; then
+              printf "%s\n" "$d/codex"; break
+            fi ;;
+      esac
+    done
+  ' sh '<lookup PATH>'
+  ```
+
+  For Startup Prompt launches and resumes, use
+  `PATH='<tmux server PATH>' /bin/sh -c 'command -v codex'` instead.
+  If `codex_path` is set, skip the lookup and use its configured executable.
+  Check the selected executable with the intended account and Codex folder:
+
+  ```sh
   CODEX_HOME='<intended Codex folder>' '<launch executable>' --version
   ```
 
