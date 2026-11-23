@@ -918,6 +918,9 @@ On uncovered Codex in `working`, `check_permission` or `ask_user`, plain
 `pause` sends an identity-checked SIGTERM and keeps the session for `resume`; see
 [busy Codex pause](caller-contract.md#keyless-pause-of-busy-uncovered-codex).
 On uncovered `waiting` agents, `pause` asks the agent to exit. All keep the row.
+This includes a Codex row that reads `waiting` from readiness before its First
+Input: it can be paused and resumed. See
+[Codex exit handling](caller-contract.md#when-a-codex-agent-exits).
 `resume` relaunches
 it under the same id with the last agent's latest reported session, so the
 conversation carries on if that agent can reopen it. `resume` accepts no

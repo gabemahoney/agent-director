@@ -1713,6 +1713,12 @@ failure or when no path is recorded, recomputes the current session's path
 from the row's cwd and config directory. Codex tries only its current recorded
 path. The refusals write and launch nothing.
 
+A fresh Codex Start terminated before First Input without an end report can
+become `missing` with no session and give `ErrNoSessionId`. Readiness alone
+supplies no conversation to resume. After checking exit and survivors as in
+[Codex exit handling](#when-a-codex-agent-exits), use the same-ID reuse below
+to start fresh.
+
 Claude recomputes under the row's saved absolute `CLAUDE_CONFIG_DIR`, else
 `~/.claude`; a relative, `~`-prefixed or blank selection is not used, so
 only a still-valid recorded `jsonl_path` finds that transcript. A row saved
@@ -2358,12 +2364,18 @@ state reads can make the same guarded move through
 - A busy uncovered row uses [keyless pause](#keyless-pause-of-busy-uncovered-codex),
   including when its agent already exited without an end report.
 - A waiting agent exits after the `/exit` and `pause` returns success with the row
-  `ended`.
+  `ended`, including before First Input on a readiness-waiting row. That
+  `SessionEnd` records the saved empty conversation for a fresh Start, or
+  retains the resumed conversation. A later `resume` continues that session.
 - A remaining live row whose agent already exited with an end report, pending included,
   returns success having sent nothing, and the row is `ended`.
 - On the waiting keys path, a gone agent with no end report, or one that
   cannot be judged, gets `ErrTmuxSendKeys` or `ErrPauseTimeout`.
   [Shared recovery](#bounded-recovery-on-state-reads) then settles the row.
+
+For a fresh Start with no end report, follow
+[Transcript recovery](#transcript-recovery). `missing` alone is not proof of
+exit; retain the [exit and survivor checks](#caller-contract).
 
 If a waiting Codex row has a draft exceeding 64 lines, `pause` submits the
 rest of the draft and the `/exit` to the agent as a prompt, the row goes
