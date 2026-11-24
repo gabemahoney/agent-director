@@ -1311,8 +1311,9 @@ a Displayed State, a report beside its state, in `displayed_state`:
 - `needs_intelligence`: an unknown prompt on the agent's screen, one that is
   not a permission request agent-director knows about. The name is defined,
   but nothing detects such prompts yet, so no row shows it. A permission
-  request never does: its row stays `check_permission` however long the
-  request waits.
+  request never does: no timer moves it to `needs_intelligence`. Monitor
+  [Outstanding Prompts](permissions.md#outstanding-prompts) even when the
+  row has left `check_permission`.
 
 Test `displayed_state`, never `state`, for `idle_screen` or
 `needs_intelligence`: `state` never holds either. `displayed_state` needs
@@ -2506,6 +2507,23 @@ pane and answer it, or relaunch with an absolute path.
 
 ## Permission relay
 
+Discover [Outstanding Prompts](permissions.md#outstanding-prompts) in
+`outstanding_prompts` on `get` or each found `get-many` row. Select the
+intended entry by its content, then use its `request.request_token` with
+`get-permission` and `decide`, or the existing pane-answer procedures below.
+Keep tracking known tokens with `get-permission` after they leave the array.
+Neither presence nor `kind: open` grants response authority; an
+`answered_may_still_show` entry is not automatically answerable again.
+All eligibility, refusal, pane-hash and uncertain-input rules below still apply.
+
+Each field is read on its own and is true as of its own reading.
+[`get-many` reads IDs sequentially](#reading-many-agents). A failed read
+fails the call; an error or its empty failure result is never an all-clear.
+A missing `outstanding_prompts` field means an earlier release, never
+"no prompt". Require the serving binary to be **0.20.0 or later**: check
+CLI `agent-director version`, MCP `version`, TypeScript `binaryVersion`,
+or Go `Client.Version`.
+
 A Covered Agent accepts ordinary Messages while permission or dialog boundaries
 are unsafe and holds them; it never types an answer. `decide` keeps its own
 authority and lifetime rules. For Claude pane answers use
@@ -2543,9 +2561,10 @@ A request identified as a Claude or Codex subagent's remains eligible for
 or a later main turn starts. It must remain open and unproven under the same
 launch, life and session, with a live relay hook and its original time limit.
 A verdict recorded before the state change can still be acknowledged afterward;
-an unanswered request can still receive the hook's timeout deny. Follow its
-token with `get-permission`. Presence in `unproven_requests`, a delivery value
-or `hook_alive` alone does not establish response eligibility.
+an unanswered request can still receive the hook's timeout deny. Discover it
+through `outstanding_prompts` and follow its token with `get-permission`.
+Presence in `unproven_requests`, a delivery value or `hook_alive` alone
+does not establish response eligibility.
 
 Every Cursor relay reply, including timeout denial, requires its own durable
 acknowledgement. Failed or missing acknowledgement means no relay answer is
@@ -2772,17 +2791,18 @@ On Cursor the gateway can still refuse the prompt with `gateway_refused`; follow
 [Cursor input outcomes](#cursor-input-outcomes). Never pass
 `--expect-pane-sha256` from an automatic flow.
 
-Known Codex limit: after a relay allow, the row usually continues working,
-but the request stays unproven until the turn ends. Only `turn_end` or
-`agent_gone` proves a Codex request gone; its hooks give no earlier proof.
-Until then, plain `send-keys` gets `ErrDialogMaybeOpen`. The inspected way
-through is unusable while Codex is working: its status line
-(`Working (Ns • esc to interrupt)`, with elapsed time and a spinner) changes
-every second. The hash is stale before a person or an LLM can send it, so
-the send gets `ErrPaneChanged`. Wait for the turn end (`waiting` or its
-`turn_end` proof), then send. A `waiting` state recovered after an error
-does not prove requests gone; see
-[A Codex turn that ends in an error](#a-codex-turn-that-ends-in-an-error).
+Known Codex limit: after a relay allow, the row usually continues working.
+A turn end can prove eligible main-agent requests gone under
+[The dialog hold](permissions.md#the-dialog-hold). A `waiting` state never
+substitutes for the request's proof, including
+[one recovered after an error](#a-codex-turn-that-ends-in-an-error).
+While a request remains unproven, plain `send-keys` gets `ErrDialogMaybeOpen`.
+The inspected way through is unusable while Codex is working: its status
+line (`Working (Ns • esc to interrupt)`, with elapsed time and a spinner)
+changes every second. The hash is stale before a person or an LLM can send
+it, so the send gets `ErrPaneChanged`. For requests that remain unproven,
+including Native Subagent requests after a main turn ends, follow
+[inspected input past the hold](#inspected-input-past-a-dialog-hold).
 To stop a busy Codex agent without waiting for its turn, use
 [keyless pause](#keyless-pause-of-busy-uncovered-codex).
 

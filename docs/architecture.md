@@ -7901,12 +7901,14 @@ A Displayed State changes none of this: it is never read by a guard.
 
 - Permission requests are never delayed: `get`'s and `list`'s
   `permission_requests` (listed while the raw state is `check_permission`)
-  and `get`'s `unproven_requests` (listed while the raw state is neither
-  `ended` nor `missing`) follow the raw state, and `get-permission` and the
+  and `get`'s `unproven_requests` and `outstanding_prompts` (listed while
+  the raw state is neither `ended` nor `missing`) follow the raw state.
+  `get-many` reuses `get`'s complete read for each ID. `get-permission` and the
   relay's delivery states never read the settled state, so a caller learns
   of a permission request at once. The settle time changes neither when
-  the lists are shown nor which requests they hold: `unproven_requests` is
-  every request that holds the dialog (`PermissionRow.HoldsDialog`): not
+  the arrays are shown nor which requests they hold: `unproven_requests`
+  and `outstanding_prompts` cover every request that holds the dialog
+  (`PermissionRow.HoldsDialog`): not
   proven gone by the agent-specific proof rules of
   [The dialog hold](#the-dialog-hold-step-2c), including "Proofs by agent"
   (a `turn_end` proof covers only requests recorded before the second its
@@ -7915,11 +7917,12 @@ A Displayed State changes none of this: it is never read by a guard.
   `missing` (see **Hooks out of a terminal state settle** above), with an
   open request in `permission_requests`, or `check_permission` with `[]`,
   and a row its agent moved out of `ended` or `missing` can read `ended` or
-  `missing` with requests in `unproven_requests`, also for up to T. And
-  since a request proven gone no
-  longer holds the row (b.omt), the raw state can leave `check_permission`
+  `missing` with requests in `unproven_requests` and `outstanding_prompts`,
+  also for up to T. The shared projection is defined under
+  [Readers never wait](#readers-never-wait-problem-4). A proven-gone request
+  no longer holds the row (b.omt), so the raw state can leave `check_permission`
   while such a request still awaits an answer; the row can then read
-  `check_permission` for up to T with that request in neither list
+  `check_permission` for up to T with that request in none of the arrays
   (`get-permission` still reads it). Retained
   [Displayed States](#displayed-state-reporting) follow their observation rule.
 - `launch_started_at` follows the raw state: a row whose agent has reported
@@ -16159,7 +16162,8 @@ when uncheckable, the hook uses the time cutoff above. The
 Pre-v7 rows retain the
 [time-derived delivery rules](#requests-recorded-before-v7), even when closed. A
 closed request is omitted from the `permission_requests` lists of `get` and `list`;
-`get-permission` reads it by its token. For `get.unproven_requests`, see
+`get-permission` reads it by its token. For `get.unproven_requests` and
+`get.outstanding_prompts`, see
 [The dialog hold](#the-dialog-hold-step-2c).
 
 `relayJudge.delivery` fills a `RequestDelivery` (`delivery`, `confirm_by`,
@@ -16167,7 +16171,8 @@ closed request is omitted from the `permission_requests` lists of `get` and `lis
 `tool_use_id`, `pane_answer`, `pane_as`, and step 2c's `proven_gone_at`,
 `proven_gone_how` and `unproven_since`), which `decide`'s result,
 `get-permission`'s result, every element of `get`'s and `list`'s
-`permission_requests` and of `get`'s `unproven_requests`, and the
+`permission_requests`, of `get`'s `unproven_requests` and of each
+`outstanding_prompts` entry's nested `request` (also through `get-many`), and the
 `err_details` of `ErrRelayFallenBack` and `ErrDialogMaybeOpen` embed; the
 manifest describes them once (`deliveryFactFields`,
 `permissionRequestsDescription`). `unprovenSince` is the one derivation of
@@ -16384,15 +16389,34 @@ rows carry `permission_requests` as `get` does. Selected reads use the bounded
 `activePermissionReader`; their display observation and response share
 `readJudgedRequests`. A listed raw `check_permission` row projects actual
 open requests through `judgedOpenInfos`, preserving narrow-provider fallbacks.
-`get` (also each `get-many` read) reads a row in any state but `ended` and `missing` and projects both lists
-(`judgedSpawnInfos`), oldest first (`created_at`, then request id), each
-request judged once:
-`permission_requests`, the requests that still await an answer
-(`PermissionRow.AwaitsAnswer`, the Go form of `awaitingAnswerSQL`), only
-while the row is in `check_permission`; and `unproven_requests`, those
-holding the dialog (`PermissionRow.HoldsDialog`). Its requests from either
-list join the same one `recordGone` by the rule above. With no wait left, the
-zero-wait write still takes a free connection.
+`get` (also each `get-many` read) uses one Judged Request Set
+(`readJudgedRequests`) for a row whose raw state is neither `ended` nor
+`missing`. In one pass, `judgedSpawnInfos` projects three arrays, oldest
+first (`created_at`, then request id), with each request judged once:
+
+- `permission_requests`: requests still awaiting an answer
+  (`PermissionRow.AwaitsAnswer`, the Go form of `awaitingAnswerSQL`), shown
+  only while the raw state is `check_permission`.
+- `unproven_requests`: requests holding the dialog (`PermissionRow.HoldsDialog`).
+- `outstanding_prompts`: the same dialog-holding requests, mapped by
+  `outstandingPromptOf` to `OutstandingPrompt`. `AwaitsAnswer` gives kind
+  `open`; otherwise it is `answered_may_still_show`. The mapping supplies
+  the opaque prompt identity, nullable recorded Native Subagent ID, tool
+  fields, recorded time and full nested `PermissionRequestInfo`.
+
+All three arrays are non-nil, including empty failure results; raw terminal
+rows have no own prompts. `GetMany` reuses `Get`'s complete read per ID and
+returns no rows on failure. A failed Judged Request Set read fails the call.
+Every nested `request` equals its same-row `unproven_requests` element in
+full and in order, including `hook_gone_at` recorded by this call. Prompts
+point into the preallocated unproven slice, so `goneSlotsOf` and the existing
+`recordGone` update both through the same delivery slot; appends cannot
+move that slice's backing array. Requests from the projections join the
+same fallback attempt by the rule above. This projection adds no read,
+hook judgement, store capability, write, schema change or lock wait.
+**Must use:** later prompt projections reuse `outstandingPromptOf` rather
+than rebuilding identity, kind, attribution or request facts. With no wait
+left, the zero-wait write still takes a free connection.
 
 The active checker retains judged requests for response assembly and
 invalidates them when refreshed row/permission identity changes. Requests first
@@ -16424,8 +16448,10 @@ no state for a hook that would move it to `working` (it clears
 (b.at1): `PreToolUse(AskUserQuestion)` moves the row to `ask_user`, and
 `Stop` to `waiting`, with that request still open. `get` and `list` then
 give `[]` in `permission_requests` (filled only while the raw state is
-`check_permission`), so a caller follows a tracked request with
-`get-permission`. Holding `ask_user` too would hide the agent's question
+`check_permission`). `get` and `get-many` still expose it in
+`outstanding_prompts` through the
+[shared projection](#readers-never-wait-problem-4); `get-permission` follows
+its known token. Holding `ask_user` too would hide the agent's question
 from callers. A request holds the row while it still awaits an answer
 (`awaitingAnswerSQL`) and the agent has not proven its dialog gone
 (`proven_gone_at` NULL): `holdsRowSQL`
@@ -16531,8 +16557,9 @@ Residuals, accepted:
   is the turn end.
 - **An allow.** With no `tool_ran` proof (Claude's and Codex's requests
   carry no `tool_use_id`; b.wbs), a request allowed at the pane outside
-  agent-director holds the row's moves to `working` until the turn ends,
-  not until its tool runs.
+  agent-director holds the row's moves to `working` until an answer record
+  or [dialog proof](#the-dialog-hold-step-2c) releases it. Tool execution
+  alone supplies no such proof.
 - **The hook's start second.** A `turn_end` proof covers only requests
   created before the second its hook process started (see "The `turn_end`
   ordering rule" under "The dialog hold" below). A request recorded in the
@@ -16638,8 +16665,8 @@ as for the mark's deny. The Codex move's deny reads the same way, since its
 reason is `ended`. After a resume, a closed request no longer awaits an
 answer: it is omitted from `get` and `list`'s `permission_requests` and
 supplies no awaiting-answer hold on working transitions or repair. Its
-independent dialog hold and visibility in `get.unproven_requests` follow
-[The dialog hold](#the-dialog-hold-step-2c).
+independent dialog hold and visibility in `get.unproven_requests` and
+`get.outstanding_prompts` follow [The dialog hold](#the-dialog-hold-step-2c).
 
 These writes, and reuse's reset, also close the row's running
 subagent entries and claimable launches in that transaction (see
@@ -16931,10 +16958,12 @@ docs/engineering-guide.md).
   its `delivery` and `pane_answer`, since when its record reads closed (or
   that it still awaits an answer), how many others hold the dialog, and that
   nothing was sent; it never says a dialog is on screen.
-- **The report.** `get`'s `unproven_requests` (see "Readers never wait"
-  above) and `proven_gone_at`, `proven_gone_how` and `unproven_since` on
-  every `RequestDelivery`: a request that reads `delivered` or closed at
-  the pane but stays unproven tells a caller to look at the pane.
+- **The report.** `get` and `get-many` expose `unproven_requests` and
+  `outstanding_prompts` through the
+  [shared projection](#readers-never-wait-problem-4), with `proven_gone_at`,
+  `proven_gone_how` and `unproven_since` on every `RequestDelivery`.
+  A request that reads `delivered` or closed at the pane but stays unproven
+  tells a caller to look at the pane; its presence grants no response authority.
 **Must use:** every `ErrDialogMaybeOpen` is built by
 `dialogMaybeOpenError`; whether a request holds the dialog hold is
 `PermissionRow.HoldsDialog` (through `spawnRequests.unproven` and
@@ -17008,9 +17037,9 @@ error is new.
 - **A verdict Codex ignores.** A zsh `.zshenv`, or a file named by a
   caller-set `BASH_ENV`, that prints to stdout before Codex reads the hook's
   answer makes Codex ignore the verdict and draw its own dialog, while the
-  request reads `delivered`. The request stays unproven until the turn ends,
-  so the dialog hold keeps plain keys off the dialog (the same gap as a hook
-  that acks and dies). agent-director launches Codex with `BASH_ENV` empty
+  request reads `delivered`. Until the agent supplies
+  [dialog proof](#the-dialog-hold-step-2c), the hold keeps plain keys off
+  the dialog (the same gap as a hook that acks and dies). agent-director launches Codex with `BASH_ENV` empty
   (see hooks.md, "The shell between Codex and the hook").
 - **The `/review` thread.** Its tool and prompt hooks carry no `agent_id`;
   they write `working` through the ordinary hold, open no request and prove
@@ -17216,7 +17245,8 @@ reserve; this repair imposes no shorter bound on those retained holds.
     the move to `working`'s own UPDATE, `noRequestHoldsRowSQL`, both in
     `internal/store/hook_writes.go`; b.36h), which leaves a proven request
     out (b.omt). `PermissionRequestsForSpawn`:
-    every request of the Spawn (`get`'s one read for both of its lists,
+    every request of the Spawn
+    ([get/get-many's shared request projections](#readers-never-wait-problem-4),
     `list`'s for a `check_permission` row, the send-keys guard, `record-pane-answer`, `decide`'s pre-v7 path and
     its `err_details`, `find-missing`'s repair);
     `PermissionRequestsForSpawnWithin` is
@@ -17261,9 +17291,11 @@ reserve; this repair imposes no shorter bound on those retained holds.
   `sender`, `process`), `deliveryOf`, `unprovenSince`, `RequestDelivery`,
   the `Delivery*` constants, `readOneJudged` / `readManyJudged`,
   `recordGone`, `readJudgedRequests` with `judgedOpenInfos` (`list`) and
-  `judgedSpawnInfos` (`get`), `openRequestInfos`,
-  `RelayHookGone` (see "The liveness verdict", "Derived delivery" and
-  "The dialog hold" above).
+  `judgedSpawnInfos` (`get`/`get-many`), `outstandingPromptOf`,
+  `openRequestInfos`, `RelayHookGone` (see "The liveness verdict", "Derived
+  delivery" and "The dialog hold" above). Later prompt projections must
+  reuse `outstandingPromptOf`, as
+  [Readers never wait](#readers-never-wait-problem-4) requires.
 
 - **`pkg/api/sendkeys_relay.go`** — rule 7, step 2c's dialog hold and the
   facts `send-keys`, `pause`, `record-pane-answer` and `decide` share:
@@ -18035,22 +18067,23 @@ The AD code paths that satisfy this invariant:
 ### Get-permission verb (closed-row audit)
 
 `get-permission` is the closed-row audit counterpart to `agent-director get`.
-Both verbs read `permission_requests` rows; they partition the surface by
-liveness, not by overlap:
+Both verbs read `permission_requests` rows; the row projections and token
+lookup overlap:
 
 - `get` projects only the requests that still await an answer for a
   Spawn in `check_permission` as `SpawnRow.PermissionRequests`, each with
   its `decision`, `decision_reason` and delivery facts. It is Spawn-scoped
   and never surfaces closed requests there. `list` carries the same per
-  row. `get` alone also projects, as `SpawnRow.UnprovenRequests`, every
-  request of a Spawn not `ended` or `missing` that no hook has proven
-  gone, closed in agent-director's records or not (see "The dialog hold"
-  above).
+  row. `get` and each `get-many` row also project
+  `SpawnRow.UnprovenRequests` and `SpawnRow.OutstandingPrompts` from the
+  same Judged Request Set for a raw live row, as
+  [Readers never wait](#readers-never-wait-problem-4) defines. Closed
+  requests remain in those arrays until dialog proof releases them.
 - `get-permission` returns **one row in any state** — open, decided,
   acked, closed — selected by `request_token` alone, with its delivery
   facts. The token UUIDv4 is globally selective per SR-3.5, so no
   `instance_id` is supplied; a caller who holds the token
-  (typically captured at decide time from `get`'s plural projection) can
+  (including one discovered through `outstanding_prompts`) can
   resolve the row without prior knowledge of the owning Spawn, and keeps
   following it after the Spawn leaves `check_permission`.
 
@@ -21398,8 +21431,9 @@ the section that describes it in detail.
     drawn (more than 2 s after its relay hook was found gone) each leave a
     dialog while the record reads closed. Since step 2c the request stays
     unproven, so a plain `send-keys` without a pane hash is held
-    (`ErrDialogMaybeOpen`) and `get` lists it in `unproven_requests` until
-    someone looks; a caller that passes a hash without looking re-opens
+    (`ErrDialogMaybeOpen`); `get` and `get-many` expose it through the
+    [shared prompt projection](#readers-never-wait-problem-4) until proven
+    gone. A caller that passes a hash without looking re-opens
     the window;
   - volatile bytes in the captured lines (a spinner, a clock) make the
     hash check refuse, which is safe; the caller picks `n_lines`;
@@ -21493,8 +21527,8 @@ the section that describes it in detail.
     answer is no longer in `get`'s or `list`'s `permission_requests`
     (listed only while the row's live state is `check_permission`, which
     `state` can still read for up to `[state] settle_ms`) nor in `get`'s
-    `unproven_requests`; `get-permission` still reads it, and a plain
-    `send-keys` refused on its account (`ErrRelayFallenBack` once it has
+    `unproven_requests` or `outstanding_prompts`; `get-permission` still
+    reads it, and a plain `send-keys` refused on its account (`ErrRelayFallenBack` once it has
     fallen back) names it.
 - **Accepted risks.**
   - A re-bound or different tmux server gives Can't tell

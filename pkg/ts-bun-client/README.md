@@ -172,6 +172,29 @@ Commands judge live state, which may differ from the reported state.
 
 ### getMany
 
+Only `get`'s `GetResult` and each found `getMany` row carry the required
+`outstanding_prompts: OutstandingPrompt[]`, always an array.
+`OutstandingPrompt` is exported from the package root and types module:
+
+| Field | Type and meaning |
+|---|---|
+| `prompt_id` | `string`; opaque identity, stable across reads, for equality comparisons only. |
+| `kind` | `"open" \| "answered_may_still_show"`. |
+| `subagent_id` | `string \| null`; reported Native Subagent ID. |
+| `tool_name` | `string`; supplied tool name. |
+| `tool_input` | `string`; raw JSON text, not a nested object. |
+| `requested_at` | `string`; RFC3339 time when recorded. |
+| `request` | `PermissionRequestInfo \| null`; currently always the full relay-on request. |
+
+Entries are oldest first by `requested_at`, then the nested `request_id`
+for ties. Each nested `request` equals the matching element of the same
+row's `unproven_requests`, including delivery facts and `hook_gone_at`.
+Empty means no known counted prompt. Failed calls reject; see
+[Outstanding Prompts](../../docs/permissions.md#outstanding-prompts) for
+meanings and coverage, and the
+[caller contract](../../docs/caller-contract.md#permission-relay) for
+answering, minimum serving-binary version and failed reads.
+
 `get` and each found `getMany` row expose `busy_send`; covered rows also
 include `agent_defaults`, `delivery` and `delivery_capabilities`. `status`
 has defaults and delivery facts; `list` has defaults. Reads deliver nothing.
@@ -467,8 +490,11 @@ and has no default; it must be nonnegative and at most your deadline minus 1 s.
 The [caller contract](../../docs/caller-contract.md#permission-relay) owns
 confirmation, timing, refusal and closed-request handling.
 
-`get` and each `list` row expose still-unanswered `permission_requests`.
-Use `getPermission` to follow a request by token after it leaves those lists.
+Discover prompts through `get` or `getMany`'s `outstanding_prompts` and use
+the selected entry's `request.request_token`. `permission_requests` on
+`get`, `getMany` and `list` remains limited to unanswered requests while
+the raw state is `check_permission`. Use `getPermission` to follow known
+tokens after they leave those lists. Prompt presence grants no response authority.
 Cursor uses the same fields for permissions and blocking plans, with
 `hook_alive: null`; see [Cursor permissions](../../docs/permissions.md#cursor-spawns).
 

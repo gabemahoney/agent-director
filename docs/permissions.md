@@ -184,6 +184,40 @@ Claude Code's permission engine, including the per-spawn `permissions` block.
 Do not let untrusted callers spawn agents through agent-director if they
 must not be able to use this flag.
 
+## Outstanding Prompts
+
+`outstanding_prompts` on `get` and each found `get-many` row lists that
+agent's recorded relay-on Permission Prompts, including its Native
+Subagents' prompts, until agent evidence proves them gone. It shows them
+regardless of the reported state, without a settle delay. Agents that have
+actually ended or been marked `missing` have no own prompts; a settled
+state alone does not establish that.
+
+| `kind` | Meaning |
+|---|---|
+| `open` | Still awaiting an answer in agent-director's records. An `intent` pane answer or an unrecorded outside answer leaves it open; for requests with a recorded settle instant, so does a verdict without acknowledgement. |
+| `answered_may_still_show` | No longer awaiting an answer in the records. Relay acknowledgement and completed pane answers change the kind without establishing agent receipt, execution or disappearance. |
+
+Requests with no recorded settle instant keep their
+[time-derived rules](#requests-with-no-recorded-settle-instant).
+Either kind leaves the array when the agent proves the prompt gone. The
+[dialog-proof rules](#the-dialog-hold) define main-turn eligibility and
+Claude `SubagentStop`, including its cutoff. A Codex Native Subagent's
+prompt remains until its Codex agent ends. Presence and kind grant no
+authority to answer; follow the [caller procedure](caller-contract.md#permission-relay).
+
+The array covers only known, counted prompts:
+
+- A hook that never reaches agent-director gives no entry: every Droid
+  and OpenCode prompt, a missing or failed hook, and an agent launched
+  outside agent-director.
+- `subagent_id: null` means no Native Subagent ID was reported; it does
+  not establish main-agent origin.
+- Cursor coverage is not claimed.
+- Relay-off prompts are not counted yet.
+
+An empty array means no known counted prompt, not a clear screen.
+
 ## Relay mode
 
 Launch with `relay_mode` `on` (`--relay-mode=on`) to answer permission
@@ -191,8 +225,10 @@ requests through agent-director. Relay mode stays fixed for the launch.
 The default and override are in [Configuration](configuration.md#keys).
 
 Each request has its own token and moves the row to `check_permission`.
-Inspect `get` or `list` for `permission_requests`, then read the intended
-request before deciding:
+Discover [Outstanding Prompts](#outstanding-prompts) through `get` or
+`get-many`, even after the main turn ends. `permission_requests` on `get`
+and `list` shows unanswered requests only while the raw state is
+`check_permission`. Read the intended request before deciding:
 
 ```sh
 agent-director get-permission --request-token <token>
@@ -211,8 +247,9 @@ at most that deadline minus one second. Without it, store waits use
 changes and all refusals, follow
 [Permission relay](caller-contract.md#permission-relay).
 
-For Claude and Codex, only the row's own agent is relayed, not a nested
-agent process or teammate pane. See [Hooks](hooks.md).
+For Claude and Codex, the row's own agent and its Native Subagents are
+relayed, not an independent nested agent process or teammate pane. See
+[Hooks](hooks.md).
 
 Timeout defaults, ranges, overrides and the Claude/Codex decision window
 are in [The relay hook's time limit](configuration.md#the-relay-hooks-time-limit).
@@ -330,14 +367,15 @@ depends on the relay hook:
 use time-derived delivery.
 
 **Which requests readers show.** `get`, `get-many` and `list` include
-requests still awaiting an answer in `permission_requests` when the row
-reads `check_permission`. A row can leave that state with a request still
-open, so track each known token with `get-permission`. `get` and `get-many`,
-not `list`, also include `unproven_requests`: requests holding the dialog
-on a live row, including ones whose records already read answered.
+requests still awaiting an answer in `permission_requests` when the raw
+state is `check_permission`. `get` and `get-many`, not `list`, also include
+`unproven_requests`: requests holding the dialog on a live row, including
+ones whose records already read answered. Discover prompts after a main
+turn ends through [Outstanding Prompts](#outstanding-prompts); follow each
+known token with `get-permission`.
 
-**The row after the last answer.** An unanswered, unproven request holds
-moves to `working`. Once none holds, a later agent report moves the row.
+**The row after the last answer.** An unanswered, unproven request blocks
+a move to `working`. Once none holds, a later agent report moves the row.
 For Cursor, matching proof of an allowed invocation can move it to `working`
 only while the prompt turn is open and no rotation is under way. Late
 proof does not replay a turn-end report. State and recovery details are
@@ -365,8 +403,9 @@ For decisions, retained holds and recovery, follow the
 ### Unanswered permission requests
 
 No timer moves a known waiting permission request to `needs_intelligence`.
-Use `check_permission` and the request fields, not a needs-intelligence
-timeout, to monitor it. See
+Monitor [Outstanding Prompts](#outstanding-prompts), including after the
+row leaves `check_permission`; keep following known tokens with
+`get-permission`. See
 [Needs-intelligence and idle-screen rows](caller-contract.md#needs-intelligence-and-idle-screen-rows).
 
 ### Send-keys interaction

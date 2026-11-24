@@ -240,6 +240,30 @@ in [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-
 
 ### GetMany
 
+Only `Get`'s `SpawnRow` and each found `GetMany` row carry
+`OutstandingPrompts []OutstandingPrompt` (JSON `outstanding_prompts`),
+always an array. Entries are oldest first by `RequestedAt`, then the nested
+request's `RequestID` for ties. `OutstandingPrompt` has these exported fields:
+
+| Go field | JSON key | Type and meaning |
+|---|---|---|
+| `PromptID` | `prompt_id` | `string`; opaque identity, stable across reads, for equality comparisons only. |
+| `Kind` | `kind` | `string`: `open` or `answered_may_still_show`. |
+| `SubagentID` | `subagent_id` | `*string`; reported Native Subagent ID, nil encodes as null. |
+| `ToolName` | `tool_name` | `string`; supplied tool name. |
+| `ToolInput` | `tool_input` | `string`; raw JSON text, not a nested object. |
+| `RequestedAt` | `requested_at` | `time.Time`; when recorded, encoded as RFC3339. |
+| `Request` | `request` | `*PermissionRequestInfo`; nullable, currently always the full relay-on request. |
+
+Each nested `Request` equals the matching element of the same row's
+`UnprovenRequests`, including delivery facts and `HookGoneAt`. Empty means
+no known counted prompt. A failed `Get` returns an empty array with its
+error; a failed `GetMany` has no rows (`Spawns` and `NotFound` are empty).
+See [Outstanding Prompts](../../docs/permissions.md#outstanding-prompts)
+for meanings and coverage, and the
+[caller contract](../../docs/caller-contract.md#permission-relay) for
+answering, minimum serving-binary version and failed reads.
+
 `Get` and each found `GetMany` row expose `BusySend`; covered rows also have
 `AgentDefaults`, `Delivery` and `DeliveryCapabilities`. `Status` has defaults
 and delivery facts; `List` has defaults. Reads deliver nothing. See
