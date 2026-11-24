@@ -118,6 +118,7 @@ export type { ClientOptions, Logger } from "./types.js";
 export type {
   VerbSummary,
   PermissionRequestInfo,
+  OutstandingPrompt,
   ListRow,
   Delivery,
   RequestDelivery,

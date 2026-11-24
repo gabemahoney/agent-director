@@ -9,8 +9,11 @@ package hook_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +21,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/hook"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
+	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
@@ -204,3 +208,151 @@ func TestSubagentMainStopSkipsEntryTransaction(t *testing.T) {
 }
 
 var _ hook.HookStore = orderStore{}
+
+// CSCB b.92q / b.5to: a Native Subagent's prompt outlives the main turn.
+// Claude's SubagentStop proves it gone; Codex keeps it until the agent ends.
+func TestOutstandingPromptSubagentRelayLifecycle(t *testing.T) {
+	// Serial: hook fixtures share the package's trail destination.
+	for _, agent := range []string{store.AgentClaude, store.AgentCodex} {
+		t.Run(agent, func(t *testing.T) {
+			id := "outstanding-subagent-" + agent
+			st, dbPath := cxRelayRow(t, id, agent, store.StateWorking)
+			parent := cxRelayParent(t, st, id, agent)
+			hc := relayHC(id, parent, 10*time.Second)
+			hc.Agent = agent
+			// No process checker: this case observes hook lifecycle facts, not
+			// liveness recovery of the fixture's synthetic pane process.
+			view := api.RelayView{Now: hc.Now, Window: time.Hour}
+			subagent, stopFixture := subAgentID, "stop.json"
+			requestPayload := payloadWith(t, "permission-request.json", map[string]any{"agent_id": subagent})
+			substopPayload := payloadWith(t, "subagent-stop.json", map[string]any{"agent_id": subagent})
+			if agent == store.AgentCodex {
+				subagent, stopFixture = cxSubagentID, "codex/interrupt.json"
+				requestPayload = readPayloadFixture(t, "codex/permission-request-subagent.json")
+				substopPayload = readPayloadFixture(t, "codex/subagent-stop.json")
+			}
+			mainStopPayload := readPayloadFixture(t, stopFixture)
+			var main struct {
+				SessionID string `json:"session_id"`
+			}
+			if err := json.Unmarshal(mainStopPayload, &main); err != nil || main.SessionID == "" {
+				t.Fatalf("main hook session = %q, %v; want a parent session", main.SessionID, err)
+			}
+			// The subagent hook cannot adopt its parent's session. Record that
+			// session before admission so the main Stop cannot replace its owner.
+			apitest.SeedSessionID(t, dbPath, id, main.SessionID)
+			// A main request shares the lifecycle: the main turn must remove only it.
+			storefix.SeedRelayRequest(t, st, id, store.RelayRequest{RequestToken: storefix.TestRequestTokenB,
+				ToolName: "Bash", ToolInput: `{}`, Hook: relayHookSelf, SettledAt: hc.Now().Add(time.Hour)})
+			var request store.PermissionRow
+			assertPrompt := func(state, kind string) {
+				t.Helper()
+				row, err := api.Get(st, view, id)
+				if err != nil || row.State != state {
+					t.Fatalf("Get = state %q, %v; want %q", row.State, err, state)
+				}
+				encoded, err := json.Marshal(row)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var wire map[string]json.RawMessage
+				if err := json.Unmarshal(encoded, &wire); err != nil {
+					t.Fatal(err)
+				}
+				var prompts []map[string]any
+				if err := json.Unmarshal(wire["outstanding_prompts"], &prompts); err != nil || prompts == nil {
+					t.Fatalf("outstanding_prompts = %s, %v; want a non-null array", wire["outstanding_prompts"], err)
+				}
+				if kind == "" {
+					if len(prompts) != 0 || len(row.UnprovenRequests) != 0 {
+						t.Fatalf("after proof: outstanding = %v, unproven = %v; want []", prompts, row.UnprovenRequests)
+					}
+					return
+				}
+				if len(prompts) != 1 || len(row.UnprovenRequests) != 1 || row.UnprovenRequests[0].RequestToken != request.RequestToken {
+					t.Fatalf("outstanding = %v, unproven = %v; want only subagent request %s", prompts, row.UnprovenRequests, request.RequestToken)
+				}
+				wantBytes, err := json.Marshal(map[string]any{
+					"prompt_id": fmt.Sprintf("on:%d", request.RequestID), "kind": kind, "subagent_id": subagent,
+					"tool_name": request.ToolName, "tool_input": request.ToolInput, "requested_at": request.CreatedAt,
+					"request": row.UnprovenRequests[0],
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var want map[string]any
+				if err := json.Unmarshal(wantBytes, &want); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(prompts[0], want) {
+					t.Errorf("outstanding = %v; want %v", prompts[0], want)
+				}
+				if len(row.PermissionRequests) != 0 {
+					t.Errorf("waiting permission_requests = %+v; want []", row.PermissionRequests)
+				}
+			}
+			fire := func(payload []byte) {
+				t.Helper()
+				hookClock(t, hc).Advance(time.Second)
+				next := hookConfig(envWith(id), parent)
+				next.Clock, next.Now, next.Start = hc.Clock, hc.Now, hc.Now()
+				next.RelayHookGone = func(store.PermissionRow) bool { return false }
+				if out, _ := fireRelay(t, st, next, string(payload)); out != "" {
+					t.Fatalf("lifecycle hook stdout = %q; want empty", out)
+				}
+			}
+			atSleep(t, hc, 1, func() {
+				rows, err := st.PermissionRequestsForSpawn(id)
+				if err != nil || len(rows) != 2 {
+					t.Fatalf("PermissionRequestsForSpawn = %+v, %v; want main and subagent requests", rows, err)
+				}
+				for _, pr := range rows {
+					if pr.AgentID == subagent {
+						request = pr
+					}
+				}
+				if request.RequestToken == "" {
+					t.Fatal("relay hook lost the reported subagent ID")
+				}
+				// Strictly later than the requests' whole-second timestamps.
+				hookClock(t, hc).Advance(request.CreatedAt.Add(2 * time.Second).Sub(hc.Now()))
+				fire(mainStopPayload)
+				assertPrompt(store.StateWaiting, "open")
+				if row := mustGetSpawn(t, st, id); row.SessionID != request.OwnerSessionID || row.SessionID != main.SessionID {
+					t.Fatalf("parent session %q, request owner %q; want the admitted parent %q", row.SessionID, request.OwnerSessionID, main.SessionID)
+				}
+				if ok, err := st.DecideRelayRequest(id, request.RequestToken, "allow", "", store.WriterProcessDecide, time.Time{}, store.DefaultLockWait); err != nil || !ok {
+					t.Fatalf("decide subagent = %v, %v", ok, err)
+				}
+			})
+			if out, _ := fireRelay(t, st, hc, string(requestPayload)); out != hook.EncodeDecision(hook.EventNamePermissionRequest, "allow", "")+"\n" {
+				t.Fatalf("relay stdout = %q; want the allow envelope", out)
+			}
+			pr, err := st.GetPermissionRequest(id, request.RequestToken)
+			if err != nil || pr.DeliveredAt.IsZero() {
+				t.Fatalf("relay acknowledgement = %+v, %v", pr, err)
+			}
+			assertPrompt(store.StateWaiting, "answered_may_still_show")
+			fire(substopPayload)
+			if agent == store.AgentClaude {
+				assertPrompt(store.StateWaiting, "")
+			} else {
+				assertPrompt(store.StateWaiting, "answered_may_still_show")
+				fire(mainStopPayload)
+				assertPrompt(store.StateWaiting, "answered_may_still_show")
+			}
+			if a := apitest.ApplyAgentHook(t, dbPath, id, "SessionEnd", "", apitest.HookAgent(agent)); !a.Applied {
+				t.Fatalf("SessionEnd = %+v; want applied", a)
+			}
+			if agent == store.AgentCodex {
+				// The report alone does not prove exit. Model the observed exit
+				// through the same guarded terminal writer as the caller uses.
+				assertPrompt(store.StateWaiting, "answered_may_still_show")
+				if _, result, err := st.MarkEndedIfSameLife(id, mustGetSpawn(t, st, id).Snapshot); err != nil || result != store.CondApplied {
+					t.Fatalf("agent exit = %v, %v; want ended", result, err)
+				}
+			}
+			assertPrompt(store.StateEnded, "")
+		})
+	}
+}

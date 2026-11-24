@@ -794,6 +794,14 @@
           "allowed_values": null
         },
         {
+          "name": "outstanding_prompts",
+          "type": "[]object",
+          "description": "The row's own permission prompts that may still be on screen; currently relay-on requests only. Always a non-null array, oldest first by requested_at then request_id, mapping exactly to unproven_requests. Raw ended and missing rows have []; eligibility follows raw state without any delay from [state] settle_ms. Each element: prompt_id (string) — opaque identity stable across reads; kind (string) — open while the request awaits an answer, otherwise answered_may_still_show until proven gone; subagent_id (string or null) — reported Native Subagent ID, null when none was reported, without implying main-agent origin; tool_name (string) — supplied tool name; tool_input (string) — raw JSON text, not a nested object; requested_at (timestamp) — when the request was recorded; request (object or null) — the full request, identical in every field to the corresponding unproven_requests entry, including delivery facts and hook_gone_at. Currently request is always present; nullable for future prompt sources without a relay-on request.",
+          "nullable": false,
+          "allow_empty": true,
+          "allowed_values": null
+        },
+        {
           "name": "transcript_status",
           "type": "string",
           "description": "Derived operator-facing summary of the current session's transcript state: 'present' (jsonl_path recorded), 'never_written' (session id but NULL jsonl_path and prior_sessions is empty — nothing was ever written in the current life), 'rotated' (NULL jsonl_path but prior_sessions is non-empty — the current life has history under a different session id), or 'no_session' (no session_id yet). Session history belongs to a life; 'never_written' and 'rotated' are decided on the same entries prior_sessions lists. Same-agent reuse retains the history; an agent switch or switch back starts a new life with no history. A failed reuse's applied restore returns the pre-reuse life.",
@@ -841,7 +849,7 @@
         {
           "name": "spawns",
           "type": "[]object",
-          "description": "For each id with a record, in the order given, exactly the row get returns; see get's result fields. Never null; [] when none are found.",
+          "description": "For each id with a record, in the order given, exactly the row get returns, including its outstanding_prompts array with kinds open and answered_may_still_show and full nested requests identical to unproven_requests; see get's result fields. Never null; [] when none are found.",
           "nullable": false,
           "allow_empty": true,
           "allowed_values": null

@@ -15,7 +15,8 @@ import (
 // one that holds the dialog (not proven gone, b.146 step 2c, less a Cursor
 // request of an earlier launch; PermissionRow.HoldsDialog), open or closed in
 // agent-director's own records, in `get`'s unproven_requests (a row in any
-// state but ended and missing); and the request an err_details names (the
+// state but ended and missing) and outstanding_prompts' nested request; and
+// the request an err_details names (the
 // base of RelayFallenBackDetails and DialogMaybeOpenDetails). ToolInput is
 // the raw JSON string from the DB column — callers parse it themselves; the
 // verb MUST NOT re-encode it as a nested object. The embedded RequestDelivery
@@ -47,6 +48,30 @@ type PermissionRequestInfo struct {
 	// none is recorded.
 	DecisionReason *string `json:"decision_reason"`
 	RequestDelivery
+}
+
+// OutstandingPrompt is one permission prompt that may still be on the row's
+// screen. Currently it projects a relay-on request that holds the dialog;
+// an answer in agent-director's records does not prove the prompt gone.
+type OutstandingPrompt struct {
+	// PromptID is the prompt's opaque identity, stable across reads.
+	PromptID string `json:"prompt_id"`
+	// Kind is "open" while the request awaits an answer, otherwise
+	// "answered_may_still_show" until agent evidence proves it gone.
+	Kind string `json:"kind"`
+	// SubagentID is the reported Native Subagent ID, or null when none was
+	// reported. Null does not establish that the main agent raised it.
+	SubagentID *string `json:"subagent_id"`
+	// ToolName is the supplied tool name.
+	ToolName string `json:"tool_name"`
+	// ToolInput is the tool's raw JSON text, not a nested JSON object.
+	ToolInput string `json:"tool_input"`
+	// RequestedAt is when the request was recorded, as an RFC3339 timestamp.
+	RequestedAt time.Time `json:"requested_at"`
+	// Request is the full relay-on request, identical to its unproven_requests
+	// entry, including delivery facts. Nullable for future prompt sources
+	// without a relay-on request; currently always present.
+	Request *PermissionRequestInfo `json:"request"`
 }
 
 // SpawnRow is the JSON-friendly projection of store.Spawn. Field names
@@ -206,6 +231,12 @@ type SpawnRow struct {
 	// row has since started a newer launch (PermissionRow.HoldsDialog).
 	// Always a non-nil slice (encodes as [] when empty).
 	UnprovenRequests []PermissionRequestInfo `json:"unproven_requests"`
+	// OutstandingPrompts lists the row's own relay-on prompts that may still
+	// show, oldest first (requested_at, then request_id). It maps exactly to
+	// UnprovenRequests with the full request nested in each entry. Eligibility
+	// follows raw state, without settling: ended and missing have none.
+	// Always a non-nil array, including on failure (encodes as [], never null).
+	OutstandingPrompts []OutstandingPrompt `json:"outstanding_prompts"`
 	// TranscriptStatus is a derived, operator-facing summary of the current
 	// session's transcript state (b.v2c AC8). Session history belongs to a
 	// life; "never_written" and "rotated" are decided on the visible history
@@ -358,7 +389,7 @@ func deriveTranscriptStatus(sessionID, jsonlPath string, historyLen int) string 
 
 // emptySpawnRow is the SpawnRow every failure of Get and (c *Client).Get
 // returns: every field is zero except AgentArgs, Labels, PermissionRequests,
-// UnprovenRequests and PriorSessions, which are non-nil and empty, as SpawnRow
+// UnprovenRequests, OutstandingPrompts and PriorSessions, which are non-nil and empty, as SpawnRow
 // documents, so the result encodes them as [] and {} rather than null (b.4nt).
 // It builds a fresh value on each call, so no two results share a slice or
 // map.
@@ -368,6 +399,7 @@ func emptySpawnRow() SpawnRow {
 		Labels:             map[string]string{},
 		PermissionRequests: []PermissionRequestInfo{},
 		UnprovenRequests:   []PermissionRequestInfo{},
+		OutstandingPrompts: []OutstandingPrompt{},
 		PriorSessions:      []PriorSession{},
 	}
 }
@@ -378,14 +410,14 @@ func emptySpawnRow() SpawnRow {
 // Every failure (the row read's ErrSpawnNotFound or other error, the
 // session-history read's, the permission-request read's, and ErrClientClosed
 // from (c *Client).Get) returns emptySpawnRow: AgentArgs, Labels,
-// PermissionRequests, UnprovenRequests and PriorSessions non-nil and empty,
+// PermissionRequests, UnprovenRequests, OutstandingPrompts and PriorSessions non-nil and empty,
 // every other field zero (b.4nt).
 //
 // On a row in any state but ended and missing, every permission request of
 // the row is read once (PermissionRequestsForSpawn), by the check-before-read
 // rule (b.146 rule 5): read, judge each request's relay hook process, read
 // again, so a hook that acked and exited between a read and its check is
-// never reported fallen back. Both request lists are projected from that one
+// never reported fallen back. All request projections come from that one
 // read, each request with its delivery facts (b.146 rule 15) judged through
 // v, oldest first:
 //
@@ -398,8 +430,13 @@ func emptySpawnRow() SpawnRow {
 //   - UnprovenRequests: every request Claude Code has not proven gone (b.146
 //     step 2c), closed in agent-director's records or not, less a Cursor
 //     request of an earlier launch.
+//   - OutstandingPrompts: the same requests as UnprovenRequests, with opaque
+//     prompt identities, recorded nullable subagent IDs and kind "open" while
+//     awaiting an answer, otherwise "answered_may_still_show". Each nested
+//     request is identical to the corresponding UnprovenRequests entry.
 //
-// On an ended or missing row nothing is read and both are empty. Get is a
+// Eligibility follows raw state without settling. On an ended or missing row
+// no requests are read and all three arrays are empty and non-nil. Get is a
 // reading verb and never waits for the store's write lock (b.146 problem 4):
 // it writes hook_gone_at on the requests of either list it found fallen back,
 // in one write, only if the lock is free at that moment, and otherwise
@@ -504,6 +541,7 @@ func getSettled(s GetStore, v RelayView, settle store.SettleRead, instanceID str
 		LivenessNote:            nullableString(row.LivenessNote),
 		PermissionRequests:      []PermissionRequestInfo{},
 		UnprovenRequests:        []PermissionRequestInfo{},
+		OutstandingPrompts:      []OutstandingPrompt{},
 		PriorSessions:           []PriorSession{},
 	}
 	out.ProcessLiveness, out.Confirmations = mainFields(s, row, settle)
@@ -553,11 +591,12 @@ func getSettled(s GetStore, v RelayView, settle store.SettleRead, instanceID str
 		if err != nil {
 			return emptySpawnRow(), err
 		}
-		open, unproven := judgedSpawnInfos(judged, j, row)
+		open, unproven, prompts := judgedSpawnInfos(judged, j, row)
 		if row.State == store.StateCheckPermission {
 			out.PermissionRequests = open
 		}
 		out.UnprovenRequests = unproven
+		out.OutstandingPrompts = prompts
 	}
 	now := j.now()
 	slots := goneSlotsOf(nil, out.PermissionRequests, row.Agent, row.RelayMode, now)
@@ -590,6 +629,11 @@ func getSettled(s GetStore, v RelayView, settle store.SettleRead, instanceID str
 // proven gone, closed in agent-director's records or not (a Cursor request of
 // an earlier launch excepted), each with the same facts; while one is listed,
 // a plain send-keys without a pane hash, and pause, are refused. On a
+// raw live row outstanding_prompts maps those unproven_requests to prompts
+// with opaque identities, nullable reported subagent IDs and kind open or
+// answered_may_still_show. Each nests the identical full request. This array
+// is never null, including on failures, and follows raw state without settling;
+// raw ended and missing rows carry []. On a
 // pending row it also carries launch_started_at, when the agent's launch
 // began. When the row records one, it carries tmux_socket, the tmux socket
 // the row's latest launch uses, in any state. prior_sessions and

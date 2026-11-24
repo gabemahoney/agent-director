@@ -236,6 +236,24 @@ export interface PermissionRequestInfo extends RequestDelivery {
     /** The recorded verdict's decision_reason; null when none is recorded. */
     decision_reason: string | null;
 }
+/** One of the row's own permission prompts that may still be on screen. */
+export interface OutstandingPrompt {
+    /** Opaque prompt identity, stable across reads. */
+    prompt_id: string;
+    /** Open while awaiting an answer; an answered prompt may still show until proven gone. */
+    kind: "open" | "answered_may_still_show";
+    /** Reported Native Subagent ID, or null when none was reported; null does not imply main-agent origin. */
+    subagent_id: string | null;
+    /** Supplied tool name. */
+    tool_name: string;
+    /** Raw JSON text of the tool input, not a nested object. */
+    tool_input: string;
+    /** RFC3339 timestamp when the request was recorded. */
+    requested_at: string;
+    /** Full relay-on request, identical to its unproven_requests entry. Currently always present;
+     * nullable for future prompt sources without a relay-on request. */
+    request: PermissionRequestInfo | null;
+}
 /**
  * Whether `idle_screen` can apply to a row's agent: `"available"` for Claude and Codex,
  * `"unavailable"` for Cursor and pane-only agents. A capability outcome, never a state.
@@ -909,6 +927,12 @@ export interface GetResult {
      * `[state] settle_ms`, so with it set it can disagree with `state` for up to settle_ms.
      */
     unproven_requests: PermissionRequestInfo[];
+    /**
+     * The row's own relay-on prompts that may still show, in the same order as
+     * `unproven_requests`, each nesting the identical full request. Always an array,
+     * never null. Follows raw state without settling; raw ended and missing rows have `[]`.
+     */
+    outstanding_prompts: OutstandingPrompt[];
 }
 /** The ids whose full rows are requested, in order. */
 export interface GetManyParams {

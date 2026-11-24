@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"reflect"
 	"runtime"
 	"sort"
 	"testing"
@@ -258,6 +259,140 @@ func TestReaderJudgesTheHookBeforeItsRecord(t *testing.T) {
 	}
 }
 
+// Decode the public JSON so these regressions also compile against b.5to's
+// pre-feature baseline and fail on the missing field, rather than a type error.
+func assertOutstandingRequestCopies(t *testing.T, row api.SpawnRow) []map[string]any {
+	t.Helper()
+	wire := paJSON(t, row)
+	prompts, ok := wire["outstanding_prompts"].([]any)
+	if !ok {
+		t.Fatalf("outstanding_prompts must be an array: %s", jsonOf(t, row))
+	}
+	unproven := wire["unproven_requests"].([]any)
+	if len(prompts) != len(unproven) {
+		t.Fatalf("outstanding/unproven lengths = %d/%d", len(prompts), len(unproven))
+	}
+	out := make([]map[string]any, len(prompts))
+	for i, value := range prompts {
+		prompt, ok := value.(map[string]any)
+		if !ok || !reflect.DeepEqual(prompt["request"], unproven[i]) {
+			t.Fatalf("prompt %d request differs from its unproven request: %v / %v", i, value, unproven[i])
+		}
+		for _, open := range wire["permission_requests"].([]any) {
+			if open.(map[string]any)["request_id"] == unproven[i].(map[string]any)["request_id"] && !reflect.DeepEqual(open, prompt["request"]) {
+				t.Fatalf("prompt %d request differs from its permission request: %v / %v", i, prompt["request"], open)
+			}
+		}
+		out[i] = prompt
+	}
+	return out
+}
+
+// b.5to: three distinct requests expose timestamp ordering, equal-time ID
+// ordering and delivery-slot aliasing on the call that first records hook loss.
+func TestOutstandingPromptsShareFirstFallback(t *testing.T) {
+	t.Parallel()
+	e := newRelayEnvAgent(t, relayEnvHook, store.AgentCodex)
+	e.now = e.now.Truncate(time.Second)
+	specs := []struct {
+		token, tool, input, subagent string
+		created                      time.Time
+	}{
+		{storefix.TestRequestTokenA, "Bash", `{"cmd":"ls"}`, "", e.now.Add(-time.Minute)},
+		{storefix.TestRequestTokenB, "Read", "{\n  \"path\": \"one\"\n}", paSubagentID, e.now.Add(-2 * time.Minute)},
+		{storefix.TestRequestTokenC, "Write", `{"path":"two","content":"three"}`, "other-subagent", e.now.Add(-2 * time.Minute)},
+	}
+	seeds := make([]store.PermissionRow, len(specs))
+	for i, spec := range specs {
+		if i > 0 {
+			storefix.SeedRelayRequest(t, e.s, e.id, store.RelayRequest{RequestToken: spec.token, ToolName: spec.tool,
+				ToolInput: spec.input, AgentID: spec.subagent, Hook: relayEnvHook, SettledAt: e.settled})
+		}
+		pr, err := e.s.GetPermissionRequest(e.id, spec.token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := apitest.SetPermissionFacts(e.dbPath, pr.RequestID, apitest.PermissionTimes(spec.created, spec.created, e.settled, time.Time{}, time.Time{}, "")); err != nil {
+			t.Fatal(err)
+		}
+		seeds[i] = pr
+	}
+	e.pc.Set(relayEnvHook.PID, procfix.Gone())
+	attempts, elapsed, committed := apitest.RepeatUntilCommitted(func() bool {
+		row, err := api.Get(e.s, e.view(), e.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prompts := assertOutstandingRequestCopies(t, row)
+		if len(prompts) != 3 || len(row.PermissionRequests) != 3 {
+			t.Fatalf("requests = %+v; prompts = %v; want three open requests", row.PermissionRequests, prompts)
+		}
+		allStored := true
+		for slot, index := range []int{1, 2, 0} {
+			spec, seed := specs[index], seeds[index]
+			info := row.UnprovenRequests[slot]
+			stored, err := e.s.GetPermissionRequest(e.id, spec.token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored.HookGoneAt.IsZero() {
+				allStored = false
+			} else if !stored.HookGoneAt.Equal(e.now) || info.HookGoneAt == nil || !info.HookGoneAt.Equal(stored.HookGoneAt) {
+				t.Fatalf("first fallback: stored=%v public=%v; want %v", stored.HookGoneAt, info.HookGoneAt, e.now)
+			}
+			if info.RequestID != seed.RequestID || info.RequestToken != spec.token || info.ToolName != spec.tool || info.ToolInput != spec.input ||
+				!info.RequestedAt.Equal(spec.created) || info.Decision != nil || info.Delivery != api.DeliveryFallenBack || aliveIs(info.HookAlive) != "false" {
+				t.Fatalf("request %d = %+v; want seed %+v", slot, info, spec)
+			}
+			var subagent any
+			if spec.subagent != "" {
+				subagent = spec.subagent
+			}
+			want := map[string]any{"prompt_id": fmt.Sprintf("on:%d", seed.RequestID), "kind": "open", "subagent_id": subagent,
+				"tool_name": spec.tool, "tool_input": spec.input, "requested_at": spec.created.Format(time.RFC3339Nano), "request": paJSON(t, info)}
+			if !reflect.DeepEqual(prompts[slot], want) {
+				t.Fatalf("prompt %d = %v; want %v", slot, prompts[slot], want)
+			}
+		}
+		return allStored
+	})
+	if !committed {
+		t.Fatalf("fallback never committed in %d attempts over %s", attempts, elapsed)
+	}
+}
+
+// b.5to: the hook acknowledges between the initial and final samples. Every
+// public projection must describe the acknowledged request from that call.
+func TestOutstandingPromptsAckBetweenSamples(t *testing.T) {
+	t.Parallel()
+	e := newRelayEnvAgent(t, relayEnvHook, store.AgentCodex)
+	if ok, err := e.s.DecidePermissionRequest(e.id, storefix.TestRequestTokenA, "allow", "", store.WriterProcessDecide); err != nil || !ok {
+		t.Fatalf("decide = %v, %v", ok, err)
+	}
+	acked := false
+	s := &readLeaseStore{observationReader: e.s, afterFirst: func() error {
+		_, _, ok, err := e.s.AckRelayDecision(e.id, storefix.TestRequestTokenA, e.now, store.DefaultLockWait, nil)
+		if err != nil || !ok {
+			return fmt.Errorf("ack = %v, %v", ok, err)
+		}
+		acked = true
+		e.pc.Set(relayEnvHook.PID, procfix.Gone())
+		return nil
+	}}
+	row, err := api.Get(s, e.view(), e.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompts := assertOutstandingRequestCopies(t, row)
+	if !acked || len(row.PermissionRequests) != 0 || len(prompts) != 1 || prompts[0]["kind"] != "answered_may_still_show" {
+		t.Fatalf("ack=%v permissions=%+v prompts=%v", acked, row.PermissionRequests, prompts)
+	}
+	info := row.UnprovenRequests[0]
+	if info.Decision == nil || *info.Decision != "allow" || info.Delivery != api.DeliveryDelivered || info.HookGoneAt != nil || !e.request(t).DeliveredAt.Equal(e.now) {
+		t.Fatalf("acknowledged request = %+v; want delivered allow with no hook_gone_at", info)
+	}
+}
+
 // TestReadersNeverWaitForTheWriteLock (b.146 problem 4 and the b.146
 // property): with another process holding the write lock and the store's
 // busy timeout at its largest, get-permission, get and list return at once
@@ -281,6 +416,10 @@ func TestReadersNeverWaitForTheWriteLock(t *testing.T) {
 			row, err := api.Get(slow, e.view(), e.id)
 			if err != nil || len(row.PermissionRequests) != 1 {
 				t.Fatalf("Get = %+v, %v", row.PermissionRequests, err)
+			}
+			prompts := assertOutstandingRequestCopies(t, row)
+			if len(prompts) != 1 || prompts[0]["kind"] != "open" || prompts[0]["subagent_id"] != nil || row.UnprovenRequests[0].HookGoneAt != nil {
+				t.Fatalf("held-lock prompts = %v; want one open request without hook_gone_at", prompts)
 			}
 			return row.PermissionRequests[0].HookGoneAt, row.PermissionRequests[0].Delivery
 		},
@@ -311,12 +450,17 @@ func TestReadersNeverWaitForTheWriteLock(t *testing.T) {
 	first := e.now
 	trace := &hookGoneTrace{Store: slow}
 	started := time.Now()
-	if got := e.getPermission(t, trace).HookGoneAt; got == nil || !got.Equal(first) {
+	var got *time.Time
+	attempts, elapsed, committed := apitest.RepeatUntilCommitted(func() bool {
+		got = e.getPermission(t, trace).HookGoneAt
+		return got != nil && got.Equal(first)
+	})
+	if !committed {
 		publicElapsed := time.Since(started)
 		hookGoneFailureDiagnostics(t, e.dbPath, trace)
 		t.Logf("first free public read elapsed=%v; RecordHookGone calls=%d at=%v maxWait=%v requestIDs=%v stored=%v elapsed=%v error=(%T) %v; GOMAXPROCS=%d NumCPU=%d",
 			publicElapsed, trace.calls, trace.at, trace.maxWait, trace.requestIDs, trace.stored, trace.elapsed, trace.err, trace.err, runtime.GOMAXPROCS(0), runtime.NumCPU())
-		t.Errorf("get-permission with the lock free: hook_gone_at = %v; want %v recorded", got, first)
+		t.Errorf("get-permission with the lock free: hook_gone_at = %v after %d attempts over %s; want %v recorded", got, attempts, elapsed, first)
 	}
 	e.now = e.now.Add(time.Minute)
 	if fromGet, fromList := e.listed(t); fromGet == nil || fromList == nil || fromGet.HookGoneAt == nil ||

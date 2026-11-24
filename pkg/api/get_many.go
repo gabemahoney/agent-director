@@ -23,7 +23,10 @@ func emptyGetManyResult() GetManyResult {
 
 // GetMany returns get's full row for each given id, in order, and lists ids
 // without a record in NotFound. It validates the whole list before reading
-// any agent; the Id Cap comes from the Client's loaded config. Every failure
+// any agent. Each found row includes get's always-array outstanding_prompts,
+// with identical nested unproven requests and kinds open or
+// answered_may_still_show, following raw state without settling. It validates
+// against the Id Cap from the Client's loaded config. Every failure
 // returns both lists non-nil and empty. A read failure other than not found
 // stops the call, leaving earlier reads' writes in place.
 //

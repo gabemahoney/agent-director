@@ -525,6 +525,7 @@ func TestFieldShapes(t *testing.T) {
 		{"get", "", "liveness_unverified_since", shape{"timestamp?", true, false, nil}},
 		{"get", "", "liveness_note", shape{"string?", true, false, nil}},
 		{"get", "", "tmux_socket", shape{"string?", true, false, nil}},
+		{"get", "", "outstanding_prompts", shape{"[]object", false, true, nil}},
 		{"status", "", "launch_started_at", shape{"timestamp?", true, false, nil}},
 		{"status", "", "displayed_state", shape{"string?", true, false, []string{"idle_screen", "needs_intelligence"}}},
 		{"get", "", "displayed_state", shape{"string?", true, false, []string{"idle_screen", "needs_intelligence"}}},

@@ -6,7 +6,8 @@
 
 import { test, expect } from "bun:test";
 import * as ad from "../src/index.js";
-import type { VersionResult, SpawnParams, MakeTemplateParams, StatusResult, GetResult, ListRow, DecideResult, PermissionRequestInfo, Delivery } from "../src/types.js";
+import type { VersionResult, SpawnParams, MakeTemplateParams, StatusResult, GetResult, GetManyResult, ListRow, DecideResult, PermissionRequestInfo, OutstandingPrompt, Delivery } from "../src/types.js";
+import type { OutstandingPrompt as RootOutstandingPrompt } from "../src/index.js";
 import type { SweepParams, SweepResult, SweepCheck, FindMissingParams, FindMissingResult, DialogMaybeOpenDetails, ProvenGoneHow, IdleScreenAvailability } from "../src/index.js";
 import type { SendKeysResult, ResumeParams, PauseParams, GetForceResult, GetDeliveryResult, ForceResult, ForceOutcome, ForceReason, DeliveryResult, CantSendDetails, SendAcceptedForceFailedDetails } from "../src/index.js";
 import type { AgentDefaults, DeliveryFacts, DeliveryCapabilities, DeliveryModeLimits, ForceCapability, ForceStateCapability, ConfirmFromTranscriptsCapability } from "../src/index.js";
@@ -111,6 +112,43 @@ function _assertUnprovenTypes(get: GetResult, row: ListRow, info: PermissionRequ
   void _state;
 }
 void _assertUnprovenTypes;
+
+// Typecheck (b.5to, SR-5.1/2, SR-8.1): both exports carry the seven required fields;
+// get and every get-many row require an array, including when there are no prompts.
+function _assertOutstandingPromptTypes(prompt: OutstandingPrompt, root: RootOutstandingPrompt, info: PermissionRequestInfo,
+  get: GetResult, many: GetManyResult): void {
+  const fromRoot: OutstandingPrompt = root;
+  const fromTypes: RootOutstandingPrompt = prompt;
+  const fields: [string, "open" | "answered_may_still_show", string | null, string, string, string, PermissionRequestInfo | null] =
+    [prompt.prompt_id, prompt.kind, prompt.subagent_id, prompt.tool_name, prompt.tool_input, prompt.requested_at, prompt.request];
+  const open: OutstandingPrompt = { prompt_id: "prompt", kind: "open", subagent_id: "worker", tool_name: "Bash",
+    tool_input: '{"command":"pwd"}', requested_at: "2026-11-23T12:00:00Z", request: info };
+  const answered: RootOutstandingPrompt = { ...open, kind: "answered_may_still_show", subagent_id: null, request: null };
+  const arrays: OutstandingPrompt[][] = [get.outstanding_prompts, many.spawns[0]!.outstanding_prompts];
+  const empty: GetResult["outstanding_prompts"] = [];
+  const populated: GetManyResult["spawns"][number]["outstanding_prompts"] = [open, answered];
+  // @ts-expect-error — invented kinds are not part of the public union
+  const badKind: OutstandingPrompt["kind"] = "answered";
+  // @ts-expect-error — subagent_id may be null
+  const assumedSubagent: string = prompt.subagent_id;
+  // @ts-expect-error — request may be null
+  const assumedRequest: PermissionRequestInfo = prompt.request;
+  // @ts-expect-error — tool_input is raw JSON text, never a parsed object
+  const parsedInput: OutstandingPrompt["tool_input"] = { command: "pwd" };
+  // @ts-expect-error — requested_at is a wire timestamp string
+  const numericTime: OutstandingPrompt["requested_at"] = 0;
+  // @ts-expect-error — get requires outstanding_prompts, even when empty
+  const omittedGet: GetResult = {} as Omit<GetResult, "outstanding_prompts">;
+  // @ts-expect-error — each get-many row requires outstanding_prompts too
+  const omittedMany: GetManyResult["spawns"][number] = {} as Omit<GetManyResult["spawns"][number], "outstanding_prompts">;
+  // @ts-expect-error — get's array is never null
+  const nullGet: GetResult["outstanding_prompts"] = null;
+  // @ts-expect-error — get-many's array is never null
+  const nullMany: GetManyResult["spawns"][number]["outstanding_prompts"] = null;
+  void [fromRoot, fromTypes, fields, arrays, empty, populated, badKind, assumedSubagent, assumedRequest,
+    parsedInput, numericTime, omittedGet, omittedMany, nullGet, nullMany];
+}
+void _assertOutstandingPromptTypes;
 
 // Typecheck (SR-1.1, SR-2.1): agent is an optional string input on spawn and make-template and a required
 // string on get's and list's rows; tsc reports an unused directive if any of these changes.
