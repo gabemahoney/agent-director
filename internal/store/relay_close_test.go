@@ -12,6 +12,7 @@ package store
 // ahead. Seeds: relay_writes_test.go's relay row.
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -548,6 +549,163 @@ func TestClosedRequestHoldsNothingAfterResume(t *testing.T) {
 					a.do(t, s)
 				})
 			}
+		}
+	}
+}
+
+// b.5to: every terminal route owns the off-record delete in its transaction;
+// a later same-launch agent report must never resurrect those records.
+func TestRelayOffStoreTerminal(t *testing.T) {
+	for _, route := range []string{"SessionEnd", "missing", "ended", "keyless"} {
+		for _, outcome := range []string{"apply", "delete-fails", "stale", "absent-row", "absent-table"} {
+			t.Run(route+"/"+outcome, func(t *testing.T) {
+				s, path := newRelayRow(t, "off", StateWorking)
+				if route == "ended" {
+					makeRelayRowCodex(t, s, false)
+				}
+				addOtherRelayRow(t, s)
+				var other offRecord
+				if outcome != "absent-table" {
+					a := recordOff(t, s, relayID, "")
+					recordOff(t, s, relayID, "child")
+					mustExec(t, s.db, `UPDATE relay_off_prompts SET launch_token = NULL WHERE record_id = ?`, a.id)
+					other = recordOff(t, s, otherRelayID, "")
+				}
+				insertRelay(t, s, mainReq(tokenA))
+				if route == "ended" {
+					var records []offRecord
+					if outcome != "absent-table" {
+						records = offRecords(t, s, relayID)
+					}
+					if _, applied, err := s.ApplyHookEndReport(relayID, agentGate("SessionEnd", ""), "SessionEnd", "", false); err != nil || !applied.Applied {
+						t.Fatalf("Codex end report = %+v, %v", applied, err)
+					}
+					if row := mustGetSpawn(t, s, relayID); row.State != StateCheckPermission || row.EndReportedAtMillis == 0 {
+						t.Fatalf("Codex report ended the row: %+v", row)
+					}
+					if outcome != "absent-table" {
+						wantOffRecords(t, s, relayID, records...)
+					}
+				}
+				row := mustGetSpawn(t, s, relayID)
+				pub, err := s.GetBusySendPublishedLaunch(relayID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				id, gate := relayID, agentGate("SessionEnd", "")
+				if outcome == "stale" {
+					row.Snapshot.RowVersion--
+					row.Identity.PanePID++
+					gate = foreignGate("SessionEnd", "")
+				}
+				if outcome == "absent-row" {
+					id, row.InstanceID = "absent", "absent"
+				}
+				if outcome == "delete-fails" {
+					mustExec(t, s.db, `CREATE TRIGGER off_terminal_failure BEFORE DELETE ON relay_off_prompts BEGIN SELECT RAISE(ABORT, 'off terminal failed'); END`)
+				}
+				before, mark := dbDump(t, path), TrailMark(t)
+				applied := false
+				switch route {
+				case "SessionEnd":
+					var result HookApplied
+					_, result, err = s.ApplyHookTransitionResult(id, gate, StateEnded, false, "SessionEnd", "", false)
+					applied = result.Applied
+				case "missing", "ended":
+					var result CondResult
+					if route == "missing" {
+						_, result, err = s.MarkMissingIfSameLife(id, row.Snapshot)
+					} else {
+						_, result, err = s.MarkEndedIfSameLife(id, row.Snapshot)
+					}
+					applied = result == CondApplied
+				case "keyless":
+					var result CondResult
+					exit := ProcessExit{PID: row.Identity.PanePID, Start: row.Identity.PaneStarttime, AtMillis: proofAt.UnixMilli()}
+					_, result, err = s.MarkKeylessPauseEndedWithin(context.Background(), row, pub, exit, time.Second)
+					applied = result == CondApplied
+				}
+				want := outcome == "apply" || outcome == "absent-table"
+				wantErr := outcome == "delete-fails" || outcome == "stale" && route == "keyless"
+				if applied != want || (err != nil) != wantErr {
+					t.Fatalf("terminal applied=%v, err=%v; want %v, error=%v", applied, err, want, wantErr)
+				}
+				if !want {
+					if !reflect.DeepEqual(dbDump(t, path), before) {
+						t.Error("refused/failed terminal changed row/closeout/records")
+					}
+					for _, line := range readStoreTrailLines(t)[mark:] {
+						if line["instance_id"] == relayID {
+							t.Errorf("failed terminal emitted %v", line["event"])
+						}
+					}
+					return
+				}
+				if outcome == "absent-table" {
+					wantOffAbsent(t, s)
+				} else {
+					wantOffRecords(t, s, relayID)
+					wantOffRecords(t, s, otherRelayID, other)
+				}
+				if got := mustRequest(t, s, tokenA); !got.Closed() || got.ProvenGoneHow != ProvenGoneAgentGone {
+					t.Errorf("terminal did not retain relay closeout: %+v", got)
+				}
+				if err := agentHook(s, relayID, StateWorking, false, "PreToolUse"); err != nil {
+					t.Fatal(err)
+				}
+				if revived := mustGetSpawn(t, s, relayID); revived.State != StateWorking || revived.Identity.Token != row.Identity.Token {
+					t.Fatalf("same-launch revival = %+v", revived)
+				}
+				if outcome != "absent-table" {
+					wantOffRecords(t, s, relayID)
+				}
+			})
+		}
+	}
+}
+
+// b.5to: old terminal writers leave physical records. Resume/reuse retain
+// them; only a later real record cleans earlier launches, scoped to its owner.
+func TestRelayOffStoreRelaunch(t *testing.T) {
+	for _, route := range []string{"resume", "reuse"} {
+		for _, oldNull := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/old-null=%v", route, oldNull), func(t *testing.T) {
+				s, path := newRelayRow(t, "off", StateWorking)
+				old := recordOff(t, s, relayID, "")
+				if oldNull {
+					mustExec(t, s.db, `UPDATE relay_off_prompts SET launch_token = NULL WHERE record_id = ?`, old.id)
+					old.launch = sql.NullString{}
+				}
+				addOtherRelayRow(t, s)
+				other := recordOff(t, s, otherRelayID, "")
+				endRelayRowUnclosed(t, path)
+				if route == "resume" {
+					resumeRelayRow(t, s)
+				} else {
+					_, version := trailReset(t, s, relayID)
+					if err := recordPaneAt(s, relayID, version, trailReuseToken); err != nil {
+						t.Fatal(err)
+					}
+					if err := agentSessionStart(s, relayID, "reused", "", false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				wantOffRecords(t, s, relayID, old)
+				if n, err := s.ProveRelayOffPromptsGone(relayID, agentGate("Stop", ""), turnEndProof()); n != 0 || err != nil {
+					t.Fatalf("old-only proof = %d, %v; want no match", n, err)
+				}
+				wantOffRecords(t, s, relayID, old)
+				if !oldNull {
+					// Also exercise non-NULL old -> NULL current cleanup.
+					mustExec(t, s.db, `UPDATE spawns SET launch_token = NULL WHERE instance_id = ?`, relayID)
+				}
+				current := recordOff(t, s, relayID, "")
+				if current.id <= old.id || current.launch == old.launch {
+					t.Errorf("relaunch identities old=%+v, current=%+v", old, current)
+				}
+				wantOffRecords(t, s, relayID, current)
+				wantOffRecords(t, s, otherRelayID, other)
+			})
 		}
 	}
 }

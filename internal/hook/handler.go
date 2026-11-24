@@ -40,6 +40,22 @@ type outcomeTransitioner interface {
 	ApplyHookTransitionResult(instanceID string, gate store.HookGate, newState string, softRefresh bool, triggeringEventName, jsonlPath string, jsonlPresent bool) (store.UpsertOutcome, store.HookApplied, error)
 }
 
+// relayOffRecorder adds prompt recording to the ordinary transition's existing
+// transaction. Production always takes it; narrow HookStore doubles retain
+// their ordinary transition fallback.
+type relayOffRecorder interface {
+	ApplyRelayOffPermission(instanceID string, gate store.HookGate, prompt store.RelayOffPrompt, jsonlPath string, jsonlPresent bool) (store.UpsertOutcome, store.HookApplied, error)
+}
+
+// relayOffProver deletes observational prompts without touching relay requests.
+// A narrow double without it proves nothing.
+type relayOffProver interface {
+	ProveRelayOffPromptsGone(instanceID string, gate store.HookGate, proof store.RequestProof) (int64, error)
+}
+
+var _ relayOffRecorder = (*store.Store)(nil)
+var _ relayOffProver = (*store.Store)(nil)
+
 // toolRanCloser is an optional extension of HookStore for the PostToolUse
 // close of a request whose tool ran (b.146 rule 13). *store.Store satisfies
 // it; a test double that does not closes nothing.
@@ -265,10 +281,12 @@ func (hc HandleConfig) self() store.ProcessIdentity {
 // that write is logged, so no_pane_recorded is written for SessionStart only
 // after its bounded wait (recordSessionStart). Only
 // SessionStart waits, a subagent's never does, and the wait makes no tmux
-// call. Every other event but a relayed PermissionRequest (whose write is
-// runRelay's) is one gated ApplyHookTransitionResult with the payload's
+// call. Ordinary events use one gated ApplyHookTransitionResult with the payload's
 // session id, transcript path and its presence on disk; the session id is
-// recorded, never a gate. The main agent's idle-prompt Notification is
+// recorded, never a gate. A relayed PermissionRequest uses runRelay; an
+// unrelayed Claude/Codex PermissionRequest uses ApplyRelayOffPermission to
+// add its record to the same ordinary state transaction. The main agent's
+// idle-prompt Notification is
 // ApplyHookWaitingIfWorking instead, with the same gate and records: a row
 // working, or relayed and in check_permission with no permission request that
 // holds it (one that still awaits an answer and is not proven gone; b.omt),
@@ -288,6 +306,9 @@ func (hc HandleConfig) self() store.ProcessIdentity {
 // (ClassifyResult.ToolRan is never true for one): Codex's permission requests
 // carry no tool_use_id. Nor do Claude's, so a Claude PostToolUse matches none
 // either (b.wbs).
+// Without the relay, the same Claude/Codex turn-end predicates delete their
+// current-launch relay-off records before the state write, through the shared
+// conservative proof cuts. No tool-run proof applies to those records.
 //
 // The agent (HandleConfig.Agent, the verb's --agent): its raw value is
 // validated once ad.hook.fired is armed (ResolveAgent); an invalid one is a
@@ -682,6 +703,8 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 	default:
 		if relayActive {
 			proveRequestsGone(st, hc, start, instanceID, gate, res, logger)
+		} else if res.Agent == store.AgentClaude || res.Agent == store.AgentCodex {
+			proveRelayOffPromptsGone(st, start, instanceID, gate, res, logger)
 		}
 		if relayActive && res.ToolRan() {
 			closeToolRan(st, hc, instanceID, gate, res.ToolUseID, logger)
@@ -698,6 +721,18 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 			// state and sets end_reported_at; a store without it falls
 			// through to the soft refresh.
 			upsertOutcome, applied, wrote, err = applyEndReport(st, instanceID, gate, res, transcriptPath, jsonlPresent)
+		}
+		if !wrote && err == nil && !relayActive && res.EventName == EventNamePermissionRequest &&
+			(res.Agent == store.AgentClaude || res.Agent == store.AgentCodex) {
+			if recorder, ok := st.(relayOffRecorder); ok {
+				pp, decodeErr := readPermissionPayload(raw)
+				if decodeErr != nil {
+					logf(logger, "hook: unmarshal permission payload (instance=%s): %v", instanceID, decodeErr)
+				}
+				prompt := store.RelayOffPrompt{ToolName: pp.ToolName, ToolInput: string(pp.ToolInput), AgentID: res.AgentID}
+				upsertOutcome, applied, err = recorder.ApplyRelayOffPermission(instanceID, gate, prompt, transcriptPath, jsonlPresent)
+				wrote = true
+			}
 		}
 		if !wrote && err == nil {
 			upsertOutcome, applied, err = applyOrdinaryHook(st, instanceID, gate, res, transcriptPath, jsonlPresent)
@@ -742,7 +777,9 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 }
 
 // applyOrdinaryHook is Handle's gated write of every event but SessionStart
-// and a relayed PermissionRequest, with ad.hook.fired's upsert_outcome. The
+// and a PermissionRequest recorded by either source, with ad.hook.fired's
+// upsert_outcome. Narrow stores without relay-off recording also use it for
+// their ordinary PermissionRequest. The
 // main agent's idle-prompt Notification (res.WaitingIfWorking) is
 // ApplyHookWaitingIfWorking: a row working, or relayed and in
 // check_permission with no permission request that holds it (one that still
@@ -912,6 +949,28 @@ func proveRequestsGone(st HookStore, hc HandleConfig, start time.Time, instanceI
 	}
 	if n > 0 {
 		logf(logger, "hook: %d request(s) of %s proven gone (%s, event=%s)", n, instanceID, proof.How, res.EventName)
+	}
+}
+
+// proveRelayOffPromptsGone runs at the same before-state-write point as relay
+// proof, using the same classification predicates and hook-start time. It has
+// no tool-run proof or response authority. Store failures are fail-open: log,
+// leave the records and continue the hook's own state/lifecycle write.
+func proveRelayOffPromptsGone(st HookStore, start time.Time, instanceID string, gate store.HookGate, res ClassifyResult, logger *log.Logger) {
+	proof := store.RequestProof{How: store.ProvenGoneTurnEnd, RecordedBefore: start}
+	switch {
+	case res.TurnEnded():
+	case res.SubagentStopped():
+		proof.AgentID = res.AgentID
+	default:
+		return
+	}
+	p, ok := st.(relayOffProver)
+	if !ok {
+		return
+	}
+	if _, err := p.ProveRelayOffPromptsGone(instanceID, gate, proof); err != nil {
+		logf(logger, "hook: prove relay-off prompts gone (instance=%s, event=%s): %v", instanceID, res.EventName, err)
 	}
 }
 

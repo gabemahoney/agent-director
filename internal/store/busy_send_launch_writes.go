@@ -474,6 +474,14 @@ func publishBusySendReportedLaunch(ctx context.Context, conn busySendLaunchSQL, 
 // execBusySendEstablished preserves a lifecycle write's original guards and
 // publishes its candidate in the same transaction, only when that write lands.
 func (s *Store) execBusySendEstablished(instanceID, query string, args ...any) (sql.Result, error) {
+	return s.execBusySendEstablishedThen(instanceID, query, nil, args...)
+}
+
+// execBusySendEstablishedThen is the shared lifecycle transaction. after runs
+// only after the guarded write applies and must use conn alone. Its failure
+// rolls back the write, candidate publication and inImmediateTx's family and
+// display work together. Ordinary writes use execBusySendEstablished.
+func (s *Store) execBusySendEstablishedThen(instanceID, query string, after func(context.Context, *sql.Conn) error, args ...any) (sql.Result, error) {
 	var result sql.Result
 	err := s.inImmediateTx(instanceID, func(ctx context.Context, conn *sql.Conn) error {
 		var err error
@@ -487,6 +495,11 @@ func (s *Store) execBusySendEstablished(instanceID, query string, args ...any) (
 		}
 		if n == 0 {
 			return errFamilyWriteNotApplied
+		}
+		if after != nil {
+			if err := after(ctx, conn); err != nil {
+				return err
+			}
 		}
 		return publishBusySendReportedLaunch(ctx, conn, instanceID)
 	})

@@ -425,6 +425,9 @@ func terminalMarkOnConn(ctx context.Context, conn *sql.Conn, storeID, errPrefix,
 	if err != nil {
 		return "", 0, nil, fmt.Errorf("%s: close permission requests: %w", errPrefix, err)
 	}
+	if err := deleteRelayOffPrompts(ctx, conn, instanceID); err != nil {
+		return "", 0, nil, fmt.Errorf("%s: delete relay-off prompts: %w", errPrefix, err)
+	}
 	if err := closeSubagentsAgentGone(connQuerier{ctx: ctx, conn: conn}, instanceID, at); err != nil {
 		return "", 0, nil, fmt.Errorf("%s: %w", errPrefix, err)
 	}

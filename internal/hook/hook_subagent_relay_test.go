@@ -9,6 +9,7 @@ package hook_test
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,57 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// offPrompt is a local read assertion, not a seed: every record below is
+// created by Handle. An absent feature table means no recorded prompts.
+type offPrompt struct {
+	ID               int64
+	Launch, Agent    sql.NullString
+	Tool, Input      string
+	MainTurnEligible bool
+	Created          time.Time
+}
+
+func readOffPrompts(t *testing.T, path, id string) []offPrompt {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var exists bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'relay_off_prompts')`).Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	if !exists {
+		return nil
+	}
+	rows, err := db.Query(`SELECT record_id, launch_token, agent_id, tool_name, tool_input,
+ main_turn_end_eligible, created_at FROM relay_off_prompts WHERE instance_id = ? ORDER BY record_id`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var records []offPrompt
+	for rows.Next() {
+		var p offPrompt
+		if err := rows.Scan(&p.ID, &p.Launch, &p.Agent, &p.Tool, &p.Input, &p.MainTurnEligible, &p.Created); err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, p)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return records
+}
+
+func assertOffPrompts(t *testing.T, path, id string, want []offPrompt) {
+	t.Helper()
+	if got := readOffPrompts(t, path, id); !reflect.DeepEqual(got, want) {
+		t.Fatalf("relay-off records = %+v; want %+v", got, want)
+	}
+}
 
 // The store calls the order test tells apart.
 const (
@@ -354,5 +406,300 @@ func TestOutstandingPromptSubagentRelayLifecycle(t *testing.T) {
 			}
 			assertPrompt(store.StateEnded, "")
 		})
+	}
+}
+
+// b.5to: real main and child hooks record distinct, launch-owned raw payloads.
+// Main proof leaves both children's prompts; only Claude's child end proves its own.
+func TestRelayOffPromptLifecycle(t *testing.T) {
+	// Serial: hook fixtures share the package's trail destination.
+	for _, agent := range []string{store.AgentClaude, store.AgentCodex} {
+		t.Run(agent, func(t *testing.T) {
+			id := "off-lifecycle-" + agent
+			st, path := seedAgentRow(t, id, store.StateWorking, apitest.WithAgent(agent), apitest.WithRelayMode("off"))
+			parent := cxRelayParent(t, st, id, agent)
+			hc := hookConfig(envHook(id, "off"), parent)
+			request, stop, post, substop, end := "permission-request.json", "stop.json", "post-tool-use.json", "subagent-stop.json", "session-end-prompt-input-exit.json"
+			child := subAgentID
+			if agent == store.AgentCodex {
+				request, stop, post, substop, end = "codex/permission-request-subagent.json", "codex/interrupt.json", "codex/post-tool-use-bash.json", "codex/subagent-stop.json", "codex/session-end-other.json"
+				child = cxSubagentID
+			}
+			mainSession := payloadSessionID(t, readPayloadFixture(t, "stop.json"))
+			transcript := writeTranscript(t, mainSession)
+			// Adopt the parent's actual path before any child can report its own.
+			fire := func(payload []byte) {
+				t.Helper()
+				if out := ssgHandleWith(t, st, hc, string(payload), newSilentLogger()); out != "" {
+					t.Fatalf("relay-off stdout = %q; want empty", out)
+				}
+			}
+			const rawInput = `{"large":9007199254740993,"path":"a\u002fb","items":[null,true,1.20e+3]}`
+			fire(payloadWith(t, request, map[string]any{"agent_id": nil, "session_id": mainSession,
+				"transcript_path": transcript, "tool_input": json.RawMessage(rawInput)}))
+			owner := mustGetSpawn(t, st, id)
+			if owner.SessionID != mainSession || owner.JSONLPath != transcript || owner.State != store.StateCheckPermission {
+				t.Fatalf("main request ownership/state = %+v", owner)
+			}
+			fire(payloadWith(t, request, map[string]any{"agent_id": child, "session_id": "child-session", "tool_input": nil}))
+			fire(payloadWith(t, request, map[string]any{"agent_id": "another-child", "tool_input": json.RawMessage(rawInput)}))
+			records := readOffPrompts(t, path, id)
+			if len(records) != 3 {
+				t.Fatalf("recorded prompts = %d; want 3 distinct real hooks", len(records))
+			}
+			for i, p := range records {
+				wantAgent := []string{"", child, "another-child"}[i]
+				wantInput := rawInput
+				if i == 1 {
+					wantInput = "null"
+				}
+				if p.ID <= 0 || (i > 0 && p.ID <= records[i-1].ID) || p.Launch != (sql.NullString{String: owner.Identity.Token, Valid: true}) ||
+					p.Agent != (sql.NullString{String: wantAgent, Valid: i != 0}) || p.Tool != "Bash" || p.Input != wantInput || p.MainTurnEligible != (i == 0) || p.Created.IsZero() {
+					t.Fatalf("record %d = %+v; want exact payload, origin and current launch", i, p)
+				}
+			}
+			if row := mustGetSpawn(t, st, id); row.SessionID != owner.SessionID || row.JSONLPath != owner.JSONLPath {
+				t.Fatalf("child replaced parent session/path: %+v", row)
+			}
+			assertNoRequests(t, st, id)
+			// Advance the hook's clock beyond every real SQLite creation second.
+			hc.Start = records[2].Created.Add(2 * time.Second)
+			hookClock(t, hc).Advance(hc.Start.Sub(hc.Now()))
+			fire(readPayloadFixture(t, post))
+			assertOffPrompts(t, path, id, records)
+			var calls []string
+			observed := offProofStore{orderStore: orderStore{Store: st, calls: &calls}}
+			if out := ssgHandleWith(t, observed, hc, string(readPayloadFixture(t, stop)), newSilentLogger()); out != "" {
+				t.Fatalf("turn-end stdout = %q; want empty", out)
+			}
+			if len(calls) < 2 || calls[0] != callProve || calls[1] != callRowWrite {
+				t.Fatalf("relay-off proof/state order = %v; want proof before row write", calls)
+			}
+			assertOffPrompts(t, path, id, records[1:])
+			if row := mustGetSpawn(t, st, id); row.State != store.StateWaiting {
+				t.Fatalf("main turn state = %q; want waiting despite child prompts", row.State)
+			}
+			fire(payloadWith(t, substop, map[string]any{"agent_id": child}))
+			remaining := records[1:]
+			if agent == store.AgentClaude {
+				remaining = records[2:]
+			}
+			assertOffPrompts(t, path, id, remaining)
+			fire(readPayloadFixture(t, end))
+			if agent == store.AgentCodex {
+				assertOffPrompts(t, path, id, remaining)
+				row := mustGetSpawn(t, st, id)
+				if row.State != store.StateWaiting || row.EndReportedAtMillis <= 0 {
+					t.Fatalf("Codex end report = %+v; want waiting with an end report", row)
+				}
+				if _, result, err := st.MarkEndedIfSameLife(id, row.Snapshot); err != nil || result != store.CondApplied {
+					t.Fatalf("agent exit = %v, %v; want applied", result, err)
+				}
+			}
+			assertOffPrompts(t, path, id, nil)
+			assertNoRequests(t, st, id)
+		})
+	}
+}
+
+// b.5to: the receipt time, not the later clock read, bounds a delayed proof.
+func TestRelayOffProofUsesHookStart(t *testing.T) {
+	st, path := seedAgentRow(t, "off-start-cut", store.StateWorking)
+	hc := hookConfig(envHook("off-start-cut", ""), agentParent(t, st, "off-start-cut"))
+	ssgHandleWith(t, st, hc, string(readPayloadFixture(t, "permission-request.json")), newSilentLogger())
+	records := readOffPrompts(t, path, "off-start-cut")
+	if len(records) != 1 {
+		t.Fatalf("recorded prompts = %d; want 1", len(records))
+	}
+	hc.Start = records[0].Created.Add(999 * time.Millisecond)
+	hookClock(t, hc).Advance(records[0].Created.Add(time.Hour).Sub(hc.Now()))
+	ssgHandleWith(t, st, hc, string(readPayloadFixture(t, "stop.json")), newSilentLogger())
+	assertOffPrompts(t, path, "off-start-cut", records)
+	hc.Start = records[0].Created.Add(time.Second)
+	ssgHandleWith(t, st, hc, string(notificationPayload(t, "idle_prompt", "")), newSilentLogger())
+	assertOffPrompts(t, path, "off-start-cut", nil)
+}
+
+type offProofStore struct {
+	orderStore
+	proofErr error
+}
+
+func (o offProofStore) ProveRelayOffPromptsGone(id string, gate store.HookGate, proof store.RequestProof) (int64, error) {
+	o.note(callProve)
+	if o.proofErr != nil {
+		return 0, o.proofErr
+	}
+	return o.Store.ProveRelayOffPromptsGone(id, gate, proof)
+}
+
+type offRecordFailure struct{ *store.Store }
+
+func (offRecordFailure) ApplyRelayOffPermission(string, store.HookGate, store.RelayOffPrompt, string, bool) (store.UpsertOutcome, store.HookApplied, error) {
+	return store.UpsertError, store.HookApplied{}, errors.New("record failed")
+}
+
+// b.5to: a failed record emits no successful transition; a failed proof still
+// lets the ordinary Stop apply. Both stay fail-open with empty stdout.
+func TestRelayOffFailuresStayFailOpen(t *testing.T) {
+	const id = "off-fail-open"
+	st, path := seedAgentRow(t, id, store.StateWorking)
+	hc := hookConfig(envHook(id, "off"), agentParent(t, st, id))
+	prior := mustGetSpawn(t, st, id)
+	before := len(readTrailLines(t, trailFile()))
+	var logs bytes.Buffer
+	out := ssgHandleWith(t, offRecordFailure{st}, hc, string(readPayloadFixture(t, "permission-request.json")), log.New(&logs, "", 0))
+	if out != "" || logs.String() != "hook: apply transition (instance=off-fail-open, event=PermissionRequest): record failed\n" {
+		t.Fatalf("record failure stdout/log = %q/%q", out, logs.String())
+	}
+	assertRowUnchanged(t, st, id, prior)
+	assertOffPrompts(t, path, id, nil)
+	assertStr(t, hookFiredAt(t, before), "upsert_outcome", string(store.UpsertError))
+	if transitions := linesAfter(t, before, "ad.spawn.state_transition", id); len(transitions) != 0 {
+		t.Fatalf("failed record transitions = %v; want none", transitions)
+	}
+	ssgHandleWith(t, st, hc, string(readPayloadFixture(t, "permission-request.json")), newSilentLogger())
+	records := readOffPrompts(t, path, id)
+	if len(records) != 1 {
+		t.Fatalf("recorded prompts = %d; want 1", len(records))
+	}
+	hc.Start = records[0].Created.Add(time.Second)
+	var calls []string
+	broken := offProofStore{orderStore: orderStore{Store: st, calls: &calls}, proofErr: errors.New("proof failed")}
+	logs.Reset()
+	before = len(readTrailLines(t, trailFile()))
+	out = ssgHandleWith(t, broken, hc, string(readPayloadFixture(t, "stop.json")), log.New(&logs, "", 0))
+	if out != "" || logs.String() != "hook: prove relay-off prompts gone (instance=off-fail-open, event=Stop): proof failed\n" {
+		t.Fatalf("proof failure stdout/log = %q/%q", out, logs.String())
+	}
+	assertOffPrompts(t, path, id, records)
+	if row := mustGetSpawn(t, st, id); row.State != store.StateWaiting || !reflect.DeepEqual(calls, []string{callProve, callRowWrite}) {
+		t.Fatalf("failed proof continuation: state %q, calls %v; want waiting after proof then write", row.State, calls)
+	}
+	assertStr(t, hookFiredAt(t, before), "upsert_outcome", string(store.UpsertUpdated))
+	assertNoRequests(t, st, id)
+}
+
+// b.5to: the environment selects the relay route; stored ownership excludes
+// unsupported agents even when their inherited hook claims Claude or Codex.
+func TestRelayOffRecordingRoutes(t *testing.T) {
+	cases := []struct {
+		name, storedAgent, hookAgent, storedRelay, envRelay string
+		wantOff                                             int
+	}{
+		{"Claude absent environment", "claude", "claude", "on", "", 1},
+		{"Codex off environment", "codex", "codex", "on", "off", 1},
+		{"Claude relayed", "claude", "claude", "off", "on", 0},
+		{"Codex relayed", "codex", "codex", "off", "on", 0},
+		{"Cursor hook", "cursor", "cursor", "off", "off", 0},
+		{"Cursor claiming Claude", "cursor", "claude", "off", "off", 0},
+		{"Cursor claiming Codex", "cursor", "codex", "off", "off", 0},
+		{"Droid claiming Claude", "droid", "claude", "off", "off", 0},
+		{"OpenCode claiming Codex", "opencode", "codex", "off", "off", 0},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id := fmt.Sprintf("off-route-%d", i)
+			st, path := seedAgentRow(t, id, store.StateWorking, apitest.WithAgent(tc.storedAgent), apitest.WithRelayMode(tc.storedRelay))
+			hc := relayHC(id, cxRelayParent(t, st, id, tc.hookAgent), 10*time.Second)
+			hc.Agent, hc.Env = tc.hookAgent, envHook(id, tc.envRelay)
+			fixture := "permission-request.json"
+			if tc.hookAgent == store.AgentCodex {
+				fixture = "codex/permission-request-bash.json"
+			}
+			wantOut := ""
+			if tc.envRelay == "on" {
+				atSleep(t, hc, 1, func() { decideOnly(t, st, id, "allow") })
+				wantOut = hook.EncodeDecision(hook.EventNamePermissionRequest, "allow", "") + "\n"
+			}
+			out, _ := fireRelay(t, st, hc, string(readPayloadFixture(t, fixture)))
+			if out != wantOut {
+				t.Fatalf("route stdout = %q; want %q", out, wantOut)
+			}
+			if got := readOffPrompts(t, path, id); len(got) != tc.wantOff {
+				t.Fatalf("route records = %+v; want %d", got, tc.wantOff)
+			}
+			if tc.envRelay == "on" {
+				if pr := onlyRequest(t, st, id); pr.Decision != "allow" || pr.DeliveredAt.IsZero() {
+					t.Fatalf("relay request = %+v; want the unchanged acknowledged allow", pr)
+				}
+			} else {
+				assertNoRequests(t, st, id)
+			}
+		})
+	}
+}
+
+// b.5to: compare the atomic path with the existing optional ordinary outcome
+// capability, on identically seeded stores and the same hook clock.
+func TestRelayOffRecordingPreservesOrdinaryWrite(t *testing.T) {
+	type ordinary interface {
+		hook.HookStore
+		ApplyHookTransitionResult(string, store.HookGate, string, bool, string, string, bool) (store.UpsertOutcome, store.HookApplied, error)
+	}
+	const id, session = "off-ordinary", "off-parent-session"
+	transcript := writeTranscript(t, session)
+	payload := payloadWith(t, "permission-request.json", map[string]any{"session_id": session, "transcript_path": transcript})
+	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+	var wantColumns apitest.SpawnColumns
+	var wantTrail []map[string]any
+	for _, atomic := range []bool{false, true} {
+		st, path := seedAgentRow(t, id, store.StateMissing, gatePane(""), apitest.WithStartedAt(now),
+			apitest.WithEndedAt(now), apitest.WithLastSeenAt(now), apitest.WithLaunchStartedAt(now.UnixMilli()),
+			apitest.WithLivenessNote("unreported"), apitest.WithLivenessUnverifiedSince("2026-11-24 12:00:00"))
+		hc := hookConfig(envHook(id, "off"), agentParent(t, st, id))
+		hc.Start, hc.Now = now, func() time.Time { return now }
+		var target hook.HookStore = struct{ ordinary }{st}
+		if atomic {
+			target = st
+		}
+		before := len(readTrailLines(t, trailFile()))
+		from := time.Now().UTC().Truncate(time.Second)
+		out := ssgHandleWith(t, target, hc, string(payload), newSilentLogger())
+		to := time.Now().UTC().Truncate(time.Second)
+		if out != "" {
+			t.Fatalf("ordinary stdout = %q; want empty", out)
+		}
+		columns, err := apitest.ReadSpawnColumns(path, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// SQLite owns CURRENT_TIMESTAMP, independently of HandleConfig.Now.
+		// Check its write interval before normalizing that sole raw clock field.
+		seen, err := time.Parse("2006-01-02 15:04:05", fmt.Sprint(columns.LastSeenAt))
+		if err != nil || seen.Before(from) || seen.After(to) {
+			t.Fatalf("last_seen_at = %v, %v; want the write's timestamp", columns.LastSeenAt, err)
+		}
+		columns.LastSeenAt = nil
+		fired := hookFiredAt(t, before)
+		for key, value := range map[string]string{"source": "ad_hook", "instance_id": id, "event_name": "PermissionRequest",
+			"tool_name": "Bash", "session_id": session, "relay_mode": "off", "upsert_outcome": string(store.UpsertUpdated)} {
+			assertStr(t, fired, key, value)
+		}
+		assertNull(t, fired, "request_token")
+		assertNoToolInput(t, fired)
+		if !reflect.DeepEqual(fired["matcher"], []any{"*"}) {
+			t.Fatalf("matcher = %v; want [*]", fired["matcher"])
+		}
+		transitions := linesAfter(t, before, "ad.spawn.state_transition", id)
+		if len(transitions) != 1 {
+			t.Fatalf("ordinary transitions = %v; want one", transitions)
+		}
+		trail := []map[string]any{fired, transitions[0]}
+		for _, line := range trail {
+			delete(line, "ts")
+		}
+		if atomic {
+			if !reflect.DeepEqual(columns, wantColumns) || !reflect.DeepEqual(trail, wantTrail) {
+				t.Fatalf("atomic/ordinary effects differ:\ncolumns %+v\nwant %+v\ntrail %v\nwant %v", columns, wantColumns, trail, wantTrail)
+			}
+			if records := readOffPrompts(t, path, id); len(records) != 1 {
+				t.Fatalf("atomic records = %v; want one", records)
+			}
+		} else {
+			wantColumns, wantTrail = columns, trail
+			assertOffPrompts(t, path, id, nil)
+		}
+		assertNoRequests(t, st, id)
 	}
 }
