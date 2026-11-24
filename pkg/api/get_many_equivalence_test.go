@@ -104,6 +104,15 @@ func TestGetManyEqualsSequentialGet(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// b.5to: an off owner and its ancestor travel through the same independent
+	// seed copies as the on requests; no prompt field is normalized away.
+	off := familySeedOffPrompt(t, e.s, e.dbPath, "claude-working", "OffRead", ` { "path" : "a\\b", "n":9007199254740993 } `, "", e.now.Add(-time.Minute))
+	if err := seedAgentState(e.s, e.dbPath, "claude-working", store.StateWorking); err != nil {
+		t.Fatal(err)
+	}
+	if err := apitest.SeedParentChild(e.dbPath, "claude-check_permission", "claude-working"); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := apitest.SeedBusySendCoverage(e.dbPath, "codex-ended", store.BusySendCovered, store.BusySendCovered); err != nil {
 		t.Fatal(err)
@@ -201,8 +210,19 @@ func TestGetManyEqualsSequentialGet(t *testing.T) {
 			return "fallback clock"
 		}
 		for _, row := range rows {
-			prompts := assertOutstandingRequestCopies(t, row)
+			on := row
+			on.OutstandingPrompts = []api.OutstandingPrompt{}
+			for _, prompt := range row.OutstandingPrompts {
+				if prompt.Request != nil {
+					on.OutstandingPrompts = append(on.OutstandingPrompts, prompt)
+				}
+			}
+			prompts := assertOutstandingRequestCopies(t, on)
 			switch row.InstanceID {
+			case "claude-working":
+				if !reflect.DeepEqual(row.OutstandingPrompts, []api.OutstandingPrompt{off}) {
+					t.Fatalf("equivalence off owner lost prompt: %s", jsonOf(t, row))
+				}
 			case "claude-check_permission":
 				if len(prompts) != 1 || row.UnprovenRequests[0].HookGoneAt == nil || !row.UnprovenRequests[0].HookGoneAt.Equal(pr[0].HookGoneAt) {
 					t.Fatalf("fallback committed without matching nested request: %s", jsonOf(t, row))
@@ -320,8 +340,13 @@ func TestGetManyEqualsSequentialGet(t *testing.T) {
 		foundDescendant := false
 		for _, row := range rows {
 			if row.InstanceID == "claude-check_permission" {
+				foundOff := false
 				for _, prompt := range row.FamilyOutstandingPrompts {
 					foundDescendant = foundDescendant || prompt.InstanceID != row.InstanceID
+					foundOff = foundOff || prompt.InstanceID == "claude-working" && reflect.DeepEqual(prompt.OutstandingPrompt, off)
+				}
+				if !foundOff {
+					t.Fatalf("side %d: ancestor lost relay-off descendant", side)
 				}
 			}
 		}

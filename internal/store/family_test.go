@@ -2,6 +2,8 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"reflect"
 	"sort"
 	"testing"
@@ -14,13 +16,23 @@ import (
 
 // assertFamilyPromptReads checks the complete relation, including duplicates,
 // against explicit membership; detail is independently read by request token.
-func assertFamilyPromptReads(t *testing.T, f *v5Store, want map[string][]store.PermissionRow) {
+func assertFamilyPromptReads(t *testing.T, f *v5Store, want map[string][]store.PermissionRow, off ...map[string][]store.FamilyRelayOffRecord) {
 	t.Helper()
+	wantOff := map[string][]store.FamilyRelayOffRecord{}
+	if len(off) != 0 {
+		wantOff = off[0]
+	}
 	wantCounts := map[store.FamilyPromptReach]int{}
 	for target, requests := range want {
 		for _, pr := range requests {
 			wantCounts[store.FamilyPromptReach{Source: "on", RecordID: pr.RequestID, InstanceID: pr.InstanceID,
 				RequestedAt: pr.CreatedAt, ReachedInstanceID: target}]++
+		}
+	}
+	for target, records := range wantOff {
+		for _, r := range records {
+			wantCounts[store.FamilyPromptReach{Source: "off", RecordID: r.RecordID, InstanceID: r.InstanceID,
+				RequestedAt: r.CreatedAt, ReachedInstanceID: target}]++
 		}
 	}
 	// The deadline is a hang guard for recursive cycles, not a speed assertion.
@@ -39,33 +51,79 @@ func assertFamilyPromptReads(t *testing.T, f *v5Store, want map[string][]store.P
 	}
 	fullCounts := map[store.FamilyPromptReach]int{}
 	for target, requests := range want {
-		t.Run(target, func(t *testing.T) {
-			ordered := append([]store.PermissionRow{}, requests...)
-			sort.Slice(ordered, func(i, j int) bool {
-				a, b := ordered[i], ordered[j]
-				if !a.CreatedAt.Equal(b.CreatedAt) {
-					return a.CreatedAt.Before(b.CreatedAt)
-				}
-				if a.InstanceID != b.InstanceID {
-					return a.InstanceID < b.InstanceID
-				}
-				return a.RequestID < b.RequestID
-			})
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			full, err := f.s.WithContext(ctx).ReadFamilyPrompts(target, store.DefaultLockWait)
-			if err != nil || !reflect.DeepEqual(full.Requests, ordered) {
-				t.Errorf("full = %+v, %v; want complete ordered requests %+v", full.Requests, err, ordered)
+		ordered := append([]store.PermissionRow{}, requests...)
+		sort.Slice(ordered, func(i, j int) bool {
+			a, b := ordered[i], ordered[j]
+			if !a.CreatedAt.Equal(b.CreatedAt) {
+				return a.CreatedAt.Before(b.CreatedAt)
 			}
-			for _, pr := range full.Requests {
-				fullCounts[store.FamilyPromptReach{Source: "on", RecordID: pr.RequestID, InstanceID: pr.InstanceID,
-					RequestedAt: pr.CreatedAt, ReachedInstanceID: target}]++
+			if a.InstanceID != b.InstanceID {
+				return a.InstanceID < b.InstanceID
 			}
+			return a.RequestID < b.RequestID
 		})
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		full, err := f.s.WithContext(ctx).ReadFamilyPrompts(target, store.DefaultLockWait)
+		if err != nil || !reflect.DeepEqual(full.Requests, ordered) {
+			t.Errorf("full = %+v, %v; want complete ordered requests %+v", full.Requests, err, ordered)
+		}
+		orderedOff := append([]store.FamilyRelayOffRecord{}, wantOff[target]...)
+		sort.Slice(orderedOff, func(i, j int) bool {
+			a, b := orderedOff[i], orderedOff[j]
+			if !a.CreatedAt.Equal(b.CreatedAt) {
+				return a.CreatedAt.Before(b.CreatedAt)
+			}
+			if a.InstanceID != b.InstanceID {
+				return a.InstanceID < b.InstanceID
+			}
+			return a.RecordID < b.RecordID
+		})
+		if !reflect.DeepEqual(full.RelayOffRecords, orderedOff) {
+			t.Errorf("full relay-off records = %+v; want %+v", full.RelayOffRecords, orderedOff)
+		}
+		for _, r := range full.RelayOffRecords {
+			fullCounts[store.FamilyPromptReach{Source: "off", RecordID: r.RecordID, InstanceID: r.InstanceID,
+				RequestedAt: r.CreatedAt, ReachedInstanceID: target}]++
+		}
+		for _, pr := range full.Requests {
+			fullCounts[store.FamilyPromptReach{Source: "on", RecordID: pr.RequestID, InstanceID: pr.InstanceID,
+				RequestedAt: pr.CreatedAt, ReachedInstanceID: target}]++
+		}
 	}
 	if !reflect.DeepEqual(fullCounts, gotCounts) {
 		t.Errorf("full/count relation differs: full %+v; counts %+v", fullCounts, gotCounts)
 	}
+}
+
+// recordFamilyOff follows Task A's real gated record pattern. Only generated
+// identity/time are read independently; payload expectations come from the input.
+func recordFamilyOff(t *testing.T, f *v5Store, owner, child string) store.FamilyRelayOffRecord {
+	t.Helper()
+	p := store.RelayOffPrompt{ToolName: "Read", ToolInput: " {\"path\": \"a b\", \"n\":9007199254740993}\n", AgentID: child}
+	err := storefix.WithSeedPane(f.path, owner, func(g store.HookGate) error {
+		g.Event = "PermissionRequest"
+		_, applied, err := f.s.ApplyRelayOffPermission(owner, g, p, "", false)
+		if err == nil && !applied.Applied {
+			return fmt.Errorf("relay-off record not applied: %+v", applied)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := store.FamilyRelayOffRecord{InstanceID: owner, ToolName: p.ToolName, ToolInput: p.ToolInput,
+		AgentID: sql.NullString{String: child, Valid: child != ""}}
+	db, err := sql.Open("sqlite", f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.QueryRow(`SELECT record_id, created_at FROM relay_off_prompts WHERE instance_id = ? ORDER BY record_id DESC LIMIT 1`, owner).
+		Scan(&r.RecordID, &r.CreatedAt); err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
 
 // b.5to: family membership is raw-live ownership plus current ancestry,
@@ -112,12 +170,12 @@ func TestFamilyPromptMembershipAndPayload(t *testing.T) {
 		created     time.Time
 		opts        []apitest.PermissionOption
 	}{
+		{"root", "root", at.Add(-time.Second), nil},
 		{"leaf9", "z-leaf", at, []apitest.PermissionOption{rich, apitest.PermissionToken(storefix.TestRequestTokenA),
 			apitest.PermissionOwner(goodToken, 12), apitest.PermissionDecision("allow", store.DecisionReasonOperator),
 			apitest.PermissionDelivered(at.Add(4 * time.Second)), apitest.PermissionAnswer(store.PaneAnswerIntent),
 			apitest.PermissionClosed(at.Add(5 * time.Second))}},
 		{"leaf10", "z-leaf", at, nil},
-		{"root", "root", at.Add(-time.Second), nil},
 		{"child", "a-child", at, nil},
 		{"later", "z-leaf", at.Add(time.Second), nil},
 		{"deep", "deep", at, nil},
@@ -144,12 +202,24 @@ func TestFamilyPromptMembershipAndPayload(t *testing.T) {
 		}
 		rows[req.name] = pr
 	}
+	offRoot := recordFamilyOff(t, f, "root", "")
+	offLeaf := recordFamilyOff(t, f, "z-leaf", "native-child")
+	offLeaf2 := recordFamilyOff(t, f, "z-leaf", "")
+	offDeep := recordFamilyOff(t, f, "deep", "unlisted-child")
+	offOther := recordFamilyOff(t, f, "other", "")
+	if offRoot.RecordID != rows["root"].RequestID {
+		t.Fatal("fixture needs independently colliding on/off numeric IDs")
+	}
 	assertFamilyPromptReads(t, f, map[string][]store.PermissionRow{
 		"root":    {rows["root"], rows["child"], rows["leaf9"], rows["leaf10"], rows["later"], rows["deep"]},
 		"a-child": {rows["child"], rows["leaf9"], rows["leaf10"], rows["later"]},
 		"z-leaf":  {rows["leaf9"], rows["leaf10"], rows["later"]},
 		"ended":   {rows["deep"]}, "missing": {rows["deep"]}, "deep": {rows["deep"]},
 		"other": {rows["other"]}, "empty": {}, "absent": {},
+	}, map[string][]store.FamilyRelayOffRecord{
+		"root": {offRoot, offLeaf, offLeaf2, offDeep}, "a-child": {offLeaf, offLeaf2},
+		"z-leaf": {offLeaf, offLeaf2}, "ended": {offDeep}, "missing": {offDeep}, "deep": {offDeep},
+		"other": {offOther},
 	})
 }
 
@@ -249,6 +319,7 @@ func TestFamilyPromptCycles(t *testing.T) {
 				}
 			}
 			want := map[string][]store.PermissionRow{outside: {}}
+			wantOff := map[string][]store.FamilyRelayOffRecord{}
 			for _, owner := range append(append([]string{}, ids...), ids[0], outside) {
 				seed, err := apitest.SeedPermissionRequest(f.path, owner, "Read")
 				if err != nil {
@@ -262,11 +333,13 @@ func TestFamilyPromptCycles(t *testing.T) {
 				if owner == outside {
 					targets = []string{outside}
 				}
+				r := recordFamilyOff(t, f, owner, "cycle-child")
 				for _, target := range targets {
+					wantOff[target] = append(wantOff[target], r)
 					want[target] = append(want[target], pr)
 				}
 			}
-			assertFamilyPromptReads(t, f, want)
+			assertFamilyPromptReads(t, f, want, wantOff)
 		})
 	}
 }

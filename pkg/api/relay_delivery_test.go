@@ -416,6 +416,7 @@ type familyBoundaryStore struct {
 	*narrowRecoveryStore
 	familyErr    error
 	beforeFamily func()
+	afterFamily  func()
 }
 
 func (s *familyBoundaryStore) ReadFamilyPromptCounts(wait time.Duration) ([]store.FamilyPromptReach, error) {
@@ -434,7 +435,13 @@ func (s *familyBoundaryStore) ReadFamilyPrompts(id string, wait time.Duration) (
 		s.beforeFamily = nil
 		before()
 	}
-	return s.s.ReadFamilyPrompts(id, wait)
+	rows, err := s.s.ReadFamilyPrompts(id, wait)
+	if err == nil && s.afterFamily != nil {
+		after := s.afterFamily
+		s.afterFamily = nil
+		after()
+	}
+	return rows, err
 }
 
 // b.5to: the later Family reading must not replace the captured own reading,
@@ -471,6 +478,73 @@ func TestFamilyPromptsReadAfterOwnRequests(t *testing.T) {
 	}
 }
 
+// b.5to: mixed read/judge/read must use the final off container for both
+// own and Family prompts, while own relay-on facts retain their earlier JRS.
+func TestFamilyPromptsUseFinalRelayOffContainer(t *testing.T) {
+	t.Parallel()
+	e := newRelayEnv(t, relayEnvHook)
+	offPermission(t, e.s, e.dbPath, e.id, true)
+	s := &familyBoundaryStore{narrowRecoveryStore: &narrowRecoveryStore{s: e.s}, afterFamily: func() {
+		if err := storefix.WithSeedPane(e.dbPath, e.id, func(gate store.HookGate) error {
+			gate.Event = "SubagentStop"
+			n, err := e.s.ProveRelayOffPromptsGone(e.id, gate, store.RequestProof{
+				How: store.ProvenGoneTurnEnd, AgentID: paSubagentID, RecordedBefore: time.Now().Add(time.Second),
+			})
+			if err != nil || n != 1 {
+				return fmt.Errorf("replace off proof = %d, %v; want one deleted record", n, err)
+			}
+			gate.Event = "PermissionRequest"
+			_, applied, err := e.s.ApplyRelayOffPermission(e.id, gate, store.RelayOffPrompt{
+				ToolName: "Write", ToolInput: `{"path":"final","n":9007199254740993}`, AgentID: "final-child",
+			}, "", false)
+			if err == nil && !applied.Applied {
+				return fmt.Errorf("replacement permission not applied: %+v", applied)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := e.s.DecidePermissionRequest(e.id, storefix.TestRequestTokenA, "allow", "", store.WriterProcessDecide); err != nil || !ok {
+			t.Fatalf("decide = %v, %v", ok, err)
+		}
+		if _, _, ok, err := e.s.AckRelayDecision(e.id, storefix.TestRequestTokenA, e.now, store.DefaultLockWait, nil); err != nil || !ok {
+			t.Fatalf("ack = %v, %v", ok, err)
+		}
+	}}
+	row, err := api.Get(s, e.view(), e.id)
+	if err != nil || len(row.OutstandingPrompts) != 2 || len(row.FamilyOutstandingPrompts) != 2 ||
+		len(row.UnprovenRequests) != 1 || len(row.PermissionRequests) != 1 {
+		t.Fatalf("mixed final reading = %+v, %v; want two prompts and the earlier request", row, err)
+	}
+	var ownOff, familyOff *api.OutstandingPrompt
+	for i := range row.OutstandingPrompts {
+		prompt := &row.OutstandingPrompts[i]
+		if prompt.Request == nil {
+			ownOff = prompt
+		} else if prompt.Kind != "open" || !reflect.DeepEqual(*prompt.Request, row.UnprovenRequests[0]) ||
+			prompt.Request.Decision != nil || prompt.Request.Delivery != api.DeliveryNotConfirmed {
+			t.Fatalf("mixed own request lost earlier JRS: %+v", prompt)
+		}
+	}
+	for i := range row.FamilyOutstandingPrompts {
+		prompt := &row.FamilyOutstandingPrompts[i]
+		if prompt.InstanceID != e.id {
+			t.Fatalf("mixed Family owner = %q; want %q", prompt.InstanceID, e.id)
+		}
+		if prompt.Request == nil {
+			familyOff = &prompt.OutstandingPrompt
+		} else if prompt.Kind != "answered_may_still_show" || prompt.Request.Decision == nil ||
+			*prompt.Request.Decision != "allow" || prompt.Request.Delivery != api.DeliveryDelivered {
+			t.Fatalf("mixed Family request lost later judgment: %+v", prompt)
+		}
+	}
+	if ownOff == nil || familyOff == nil || !reflect.DeepEqual(ownOff, familyOff) ||
+		ownOff.ToolName != "Write" || ownOff.ToolInput != `{"path":"final","n":9007199254740993}` ||
+		ownOff.SubagentID == nil || *ownOff.SubagentID != "final-child" || ownOff.Kind != "open" {
+		t.Fatalf("final off container = own %+v, Family %+v; want only the replacement Write prompt in both", ownOff, familyOff)
+	}
+}
+
 // b.5to: non-busy Family read failures retain each verb's original empty envelope.
 func TestFamilyPromptReadFailures(t *testing.T) {
 	t.Parallel()
@@ -487,130 +561,190 @@ func TestFamilyPromptReadFailures(t *testing.T) {
 	}
 }
 
-// b.5to D4: a native Family read retaining this Client's only connection
-// leaves its Family unknown, preserving every earlier field and later sibling;
-// following the read-again advice restores the populated Family result.
+// b.5to D4/D6: a native Family read retaining this Client's only connection
+// preserves the earlier envelope except for the documented unknown fields;
+// following the read-again advice restores the populated result.
 func TestFamilyPromptsBusyPreserveEarlierResults(t *testing.T) {
 	t.Parallel()
-	for _, verb := range []string{"get", "get-many", "list"} {
-		t.Run(verb, func(t *testing.T) {
-			t.Parallel()
-			p := newCodexPAEnv(t)
-			p.pc.Set(relayEnvHook.PID, procfix.Alive(relayEnvHook.Starttime))
-			sibling := p.seedRow(t, killRowSpec{State: store.StateCheckPermission, RelayOn: true, Opts: agentRowOpts(store.AgentCodex)})
-			storefix.SeedRelayRequest(t, p.st, sibling.ID, store.RelayRequest{RequestToken: storefix.TestRequestTokenB,
-				ToolName: "Read", ToolInput: `{"path":"sibling"}`, Hook: relayEnvHook, SettledAt: p.now.Add(time.Hour)})
-			cfg := filepath.Join(t.TempDir(), "config.toml")
-			// The next entry's settle clock is a boundary before its row read.
-			apitest.WriteKeysConfig(t, cfg, apitest.ConfigKeys{StateSettleMs: 1})
-			c, _, err := p.clientFor(t, cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			api.SetSelfPIDNSForTest(c, func() (string, bool) { return relayNS, true })
-			read := func() (map[string]any, error) {
+	for _, tc := range []struct {
+		name, agent string
+		relayOn     bool
+		off         bool
+	}{
+		{"claude-off", store.AgentClaude, false, true},
+		{"codex-off", store.AgentCodex, false, true},
+		{"codex-on", store.AgentCodex, true, false},
+		{"cursor-off", store.AgentCursor, false, false},
+		{"droid-off", store.AgentDroid, false, false},
+	} {
+		for _, verb := range []string{"get", "get-many", "list"} {
+			t.Run(tc.name+"/"+verb, func(t *testing.T) {
+				t.Parallel()
+				p := newKillEnv(t)
+				now := p.clock.Now()
+				p.pc.Set(relayEnvHook.PID, procfix.Alive(relayEnvHook.Starttime))
+				opts := agentRowOpts(tc.agent, apitest.WithSessionHistory(apitest.SessionHistorySeed{
+					SessionID: "earlier", JSONLPath: "/previous", RecordedAt: now.Add(-time.Hour),
+				}))
+				spec := killRowSpec{State: store.StateCheckPermission, RelayOn: tc.relayOn, Opts: opts}
+				if tc.agent == store.AgentCursor {
+					spec.SessionID = "synthetic-pane-session"
+				}
+				r := p.seedRow(t, spec)
+				wantCount := 0
+				if tc.agent != store.AgentDroid {
+					storefix.SeedRelayRequest(t, p.st, r.ID, store.RelayRequest{RequestToken: storefix.TestRequestTokenA,
+						ToolName: "Bash", ToolInput: `{"command":"ls"}`, Hook: relayEnvHook, SettledAt: now.Add(time.Hour)})
+					wantCount++
+				}
+				if tc.off {
+					offPermission(t, p.st, p.dbPath, r.ID, true)
+					wantCount++
+					if tc.agent == store.AgentClaude {
+						if a := storefix.ApplyAgentHook(t, p.st, r.ID, "Stop", ""); !a.Applied {
+							t.Fatalf("Stop = %+v", a)
+						}
+					}
+				}
+				sibling := p.seedRow(t, killRowSpec{State: store.StateCheckPermission, RelayOn: true, Opts: agentRowOpts(store.AgentCodex)})
+				storefix.SeedRelayRequest(t, p.st, sibling.ID, store.RelayRequest{RequestToken: storefix.TestRequestTokenB,
+					ToolName: "Read", ToolInput: `{"path":"sibling"}`, Hook: relayEnvHook, SettledAt: now.Add(time.Hour)})
+				cfg := filepath.Join(t.TempDir(), "config.toml")
+				// The next entry's settle clock is a boundary before its row read.
+				apitest.WriteKeysConfig(t, cfg, apitest.ConfigKeys{StateSettleMs: 1})
+				c, _, err := p.clientFor(t, cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				api.SetSelfPIDNSForTest(c, func() (string, bool) { return relayNS, true })
+				read := func() (map[string]any, error) {
+					switch verb {
+					case "get":
+						row, err := c.Get(r.ID)
+						return paJSON(t, row), err
+					case "get-many":
+						rows, err := c.GetMany([]string{r.ID, sibling.ID})
+						return paJSON(t, rows), err
+					default:
+						rows, err := c.List(api.ListParams{})
+						return paJSON(t, rows), err
+					}
+				}
+				baseline, err := read()
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := paJSON(t, baseline) // Keep the uncontended result unmodified for the retry.
+				if verb == "get" {
+					if len(want["outstanding_prompts"].([]any)) != wantCount || len(want["family_outstanding_prompts"].([]any)) != wantCount {
+						t.Fatalf("expected %d own and Family prompts: %v", wantCount, want)
+					}
+					want["family_outstanding_prompts"] = nil
+					if tc.off {
+						want["outstanding_prompts"] = nil
+					}
+				} else {
+					rows := want["spawns"].([]any)
+					if len(rows) != 2 {
+						t.Fatalf("expected two rows: %v", want)
+					}
+					for i, value := range rows {
+						row := value.(map[string]any)
+						count := 1
+						if row["instance_id"] == r.ID {
+							count = wantCount
+						}
+						if verb == "list" {
+							if row["prompt_marker"].(map[string]any)["count"] != float64(count) {
+								t.Fatalf("expected marker count %d: %v", count, row)
+							}
+							row["prompt_marker"] = nil
+						} else {
+							if len(row["outstanding_prompts"].([]any)) != count || len(row["family_outstanding_prompts"].([]any)) != count {
+								t.Fatalf("expected %d own and Family prompts: %v", count, row)
+							}
+							if i == 0 {
+								row["family_outstanding_prompts"] = nil
+								if tc.off {
+									row["outstanding_prompts"] = nil
+								}
+							}
+						}
+					}
+				}
+				reached, free := make(chan struct{}), make(chan struct{})
+				var once sync.Once
+				release := func() { once.Do(func() { close(free) }) }
+				t.Cleanup(release)
+				var parked atomic.Bool
+				stop, err := api.ObserveClientSQLiteForTest(c, func(d driver.Driver) driver.Driver {
+					return sqliteobserve.Wrap(d, sqliteobserve.Hooks{Before: func(_ context.Context, q string) error {
+						if strings.HasPrefix(q, "WITH RECURSIVE family_prompt_source(") && parked.CompareAndSwap(false, true) {
+							close(reached)
+							<-free
+						}
+						return nil
+					}})
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					release()
+					if err := stop(context.Background()); err != nil {
+						t.Error(err)
+					}
+				}()
+				// No clock runs inside the parked query. The next caller clock is
+				// after its bounded read returned busy; free cleanup before a sibling.
+				api.SetClockForTest(c, func() time.Time {
+					select {
+					case <-reached:
+						release()
+						if err := api.WaitClientStoreForTest(c, r.ID, 10*time.Second); err != nil {
+							t.Errorf("release Family connection: %v", err)
+						}
+					default:
+					}
+					return now
+				})
+				var got map[string]any
+				readUnderLease(t, reached, release, func() { got, err = read() })
+				if err == nil && verb != "list" {
+					row := got
+					if verb == "get-many" {
+						rows, ok := got["spawns"].([]any)
+						if !ok || len(rows) != 2 {
+							t.Fatalf("busy GetMany lost its rows: %v", got)
+						}
+						row = rows[0].(map[string]any)
+					}
+					if unknown := row["outstanding_prompts"] == nil; unknown != tc.off {
+						t.Errorf("busy own unknown = %v; want %v for stored %s relay_on=%v", unknown, tc.off, tc.agent, tc.relayOn)
+					}
+				}
+				if err != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("busy Family %s = %v, %v; want D4/D6 unknown fields only: %v", verb, got, err, want)
+				}
 				switch verb {
 				case "get":
-					row, err := c.Get(p.r.ID)
-					return paJSON(t, row), err
+					adviceAssertManifest(t, verb, "outstanding_prompts", "unknown, read the row again, never an all-clear")
+					adviceAssertManifest(t, verb, "family_outstanding_prompts", "unknown, read the row again")
 				case "get-many":
-					rows, err := c.GetMany([]string{p.r.ID, sibling.ID})
-					return paJSON(t, rows), err
-				default:
-					rows, err := c.List(api.ListParams{})
-					return paJSON(t, rows), err
+					adviceAssertManifest(t, verb, "spawns", "unknown: read that row again")
+				case "list":
+					adviceAssertManifest(t, verb, "spawns", "unknown: read again")
 				}
-			}
-			baseline, err := read()
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := paJSON(t, baseline) // Keep the uncontended result unmodified for the retry.
-			if verb == "get" {
-				if len(want["outstanding_prompts"].([]any)) != 1 || len(want["family_outstanding_prompts"].([]any)) != 1 {
-					t.Fatalf("expected nonempty own and Family prompts: %v", want)
-				}
-				want["family_outstanding_prompts"] = nil
-			} else {
-				rows := want["spawns"].([]any)
-				if len(rows) != 2 {
-					t.Fatalf("expected two rows: %v", want)
-				}
-				for i, value := range rows {
-					row := value.(map[string]any)
-					if verb == "list" {
-						if row["prompt_marker"].(map[string]any)["count"] != float64(1) {
-							t.Fatalf("expected nonempty marker: %v", row)
-						}
-						row["prompt_marker"] = nil
-					} else {
-						if len(row["outstanding_prompts"].([]any)) != 1 || len(row["family_outstanding_prompts"].([]any)) != 1 {
-							t.Fatalf("expected nonempty own and Family prompts: %v", row)
-						}
-						if i == 0 {
-							row["family_outstanding_prompts"] = nil
-						}
-					}
-				}
-			}
-			reached, free := make(chan struct{}), make(chan struct{})
-			var once sync.Once
-			release := func() { once.Do(func() { close(free) }) }
-			t.Cleanup(release)
-			var parked atomic.Bool
-			stop, err := api.ObserveClientSQLiteForTest(c, func(d driver.Driver) driver.Driver {
-				return sqliteobserve.Wrap(d, sqliteobserve.Hooks{Before: func(_ context.Context, q string) error {
-					if strings.HasPrefix(q, "WITH RECURSIVE family_prompt_source(") && parked.CompareAndSwap(false, true) {
-						close(reached)
-						<-free
-					}
-					return nil
-				}})
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() {
 				release()
-				if err := stop(context.Background()); err != nil {
-					t.Error(err)
+				if err := api.WaitClientStoreForTest(c, r.ID, 10*time.Second); err != nil {
+					t.Fatalf("join released Family read: %v", err)
 				}
-			}()
-			// No clock runs inside the parked query. The next caller clock is
-			// after its bounded read returned busy; free cleanup before a sibling.
-			api.SetClockForTest(c, func() time.Time {
-				select {
-				case <-reached:
-					release()
-					if err := api.WaitClientStoreForTest(c, p.r.ID, 10*time.Second); err != nil {
-						t.Errorf("release Family connection: %v", err)
-					}
-				default:
+				got, err = read()
+				if err != nil || !reflect.DeepEqual(got, baseline) {
+					t.Errorf("read-again Family %s = %v, %v; want populated uncontended result: %v", verb, got, err, baseline)
 				}
-				return p.now
 			})
-			var got map[string]any
-			readUnderLease(t, reached, release, func() { got, err = read() })
-			if err != nil || !reflect.DeepEqual(got, want) {
-				t.Errorf("busy Family %s = %v, %v; want only Family null: %v", verb, got, err, want)
-			}
-			switch verb {
-			case "get":
-				adviceAssertManifest(t, verb, "family_outstanding_prompts", "unknown, read the row again")
-			case "get-many":
-				adviceAssertManifest(t, verb, "spawns", "unknown: read that row again")
-			case "list":
-				adviceAssertManifest(t, verb, "spawns", "unknown: read again")
-			}
-			release()
-			if err := api.WaitClientStoreForTest(c, p.r.ID, 10*time.Second); err != nil {
-				t.Fatalf("join released Family read: %v", err)
-			}
-			got, err = read()
-			if err != nil || !reflect.DeepEqual(got, baseline) {
-				t.Errorf("read-again Family %s = %v, %v; want populated uncontended result: %v", verb, got, err, baseline)
-			}
-		})
+		}
 	}
 }
 

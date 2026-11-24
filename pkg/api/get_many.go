@@ -23,9 +23,9 @@ func emptyGetManyResult() GetManyResult {
 
 // GetMany returns get's full row for each given id, in order, and lists ids
 // without a record in NotFound. It validates the whole list before reading
-// any agent. Each found row includes get's always-array outstanding_prompts,
-// with identical nested unproven requests and kinds open or
-// answered_may_still_show, following raw state without settling. It validates
+// any agent. Each found row includes get's outstanding_prompts, with identical
+// nested unproven relay-on requests and open relay-off records with request
+// null, following raw state without settling. It validates
 // against the Id Cap from the Client's loaded config. Every failure
 // returns both lists non-nil and empty. A read failure other than not found
 // stops the call, leaving earlier reads' writes in place.
@@ -36,10 +36,12 @@ func emptyGetManyResult() GetManyResult {
 // Each entry also takes get's separate, later full Family Read after its own
 // request fallback attempt, through terminal targets as well as live ones.
 // family_outstanding_prompts is an array ordered by requested_at,
-// owner instance_id and record order, preserving stored hook_gone_at without
-// another write. Own prompts retain their earlier reading. A busy Family Read
-// leaves only that entry's Family array null (unknown: read again), preserving
-// its other fields and every other entry. Other Family errors and all JRS
+// owner instance_id, on before off, then numeric source ID, preserving stored
+// hook_gone_at without another write. Own relay-on prompts retain their earlier
+// reading; own off records come from that entry's final Family read. A busy
+// Family Read leaves that entry's Family array null and also its own array null
+// exactly for a stored relay-off Claude/Codex row (unknown: read again),
+// preserving earlier row/request fields and every other entry. Other Family errors and all JRS
 // errors return the original error and no rows, including earlier results.
 // A socket that stopped answering a lookup or pane listing for one id is
 // not asked again for later ids in the call. A capture timeout stops nothing;

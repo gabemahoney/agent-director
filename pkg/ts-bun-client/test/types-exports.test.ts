@@ -114,7 +114,7 @@ function _assertUnprovenTypes(get: GetResult, row: ListRow, info: PermissionRequ
 void _assertUnprovenTypes;
 
 // Typecheck (b.5to, SR-5.1/2, SR-8.1): both exports carry the seven required fields;
-// get and every get-many row require an array, including when there are no prompts.
+// get and every get-many row require an array or explicit null when unknown.
 function _assertOutstandingPromptTypes(prompt: OutstandingPrompt, root: RootOutstandingPrompt, info: PermissionRequestInfo,
   get: GetResult, many: GetManyResult): void {
   const fromRoot: OutstandingPrompt = root;
@@ -124,9 +124,15 @@ function _assertOutstandingPromptTypes(prompt: OutstandingPrompt, root: RootOuts
   const open: OutstandingPrompt = { prompt_id: "prompt", kind: "open", subagent_id: "worker", tool_name: "Bash",
     tool_input: '{"command":"pwd"}', requested_at: "2026-11-23T12:00:00Z", request: info };
   const answered: RootOutstandingPrompt = { ...open, kind: "answered_may_still_show", subagent_id: null, request: null };
-  const arrays: OutstandingPrompt[][] = [get.outstanding_prompts, many.spawns[0]!.outstanding_prompts];
+  const off: RootOutstandingPrompt = { ...open, request: null };
+  const offMain: OutstandingPrompt = { ...off, subagent_id: null };
+  const arrays: (OutstandingPrompt[] | null)[] = [get.outstanding_prompts, many.spawns[0]!.outstanding_prompts];
   const empty: GetResult["outstanding_prompts"] = [];
-  const populated: GetManyResult["spawns"][number]["outstanding_prompts"] = [open, answered];
+  const populated: GetManyResult["spawns"][number]["outstanding_prompts"] = [open, answered, off, offMain];
+  // @ts-expect-error — null describes the whole unknown array, never an element
+  const nullGetElement: GetResult["outstanding_prompts"] = [null];
+  // @ts-expect-error — get-many inherits the same non-null prompt elements
+  const nullManyElement: GetManyResult["spawns"][number]["outstanding_prompts"] = [null];
   // @ts-expect-error — invented kinds are not part of the public union
   const badKind: OutstandingPrompt["kind"] = "answered";
   // @ts-expect-error — subagent_id may be null
@@ -141,14 +147,39 @@ function _assertOutstandingPromptTypes(prompt: OutstandingPrompt, root: RootOuts
   const omittedGet: GetResult = {} as Omit<GetResult, "outstanding_prompts">;
   // @ts-expect-error — each get-many row requires outstanding_prompts too
   const omittedMany: GetManyResult["spawns"][number] = {} as Omit<GetManyResult["spawns"][number], "outstanding_prompts">;
-  // @ts-expect-error — get's array is never null
+  // D6: a busy Family Read on a stored relay-off Claude/Codex row is unknown.
   const nullGet: GetResult["outstanding_prompts"] = null;
-  // @ts-expect-error — get-many's array is never null
   const nullMany: GetManyResult["spawns"][number]["outstanding_prompts"] = null;
+  // @ts-expect-error — unknown is explicit null, never an omitted/undefined field
+  const undefinedGet: GetResult["outstanding_prompts"] = undefined;
+  // @ts-expect-error — each get-many entry also requires the field
+  const undefinedMany: GetManyResult["spawns"][number]["outstanding_prompts"] = undefined;
   void [fromRoot, fromTypes, fields, arrays, empty, populated, badKind, assumedSubagent, assumedRequest,
-    parsedInput, numericTime, omittedGet, omittedMany, nullGet, nullMany];
+    parsedInput, numericTime, omittedGet, omittedMany, nullGet, nullMany, undefinedGet, undefinedMany,
+    nullGetElement, nullManyElement];
 }
 void _assertOutstandingPromptTypes;
+
+// Typecheck (b.5to, D6): callers must narrow the unknown own array before using it.
+function _assertOwnPromptNarrowing(get: GetResult, many: GetManyResult): void {
+  // @ts-expect-error — get's own array can be unknown
+  get.outstanding_prompts.map(prompt => prompt.tool_name);
+  // @ts-expect-error — every get-many row can independently be unknown
+  many.spawns[0]!.outstanding_prompts.map(prompt => prompt.tool_name);
+  if (get.outstanding_prompts !== null) {
+    const prompts: RootOutstandingPrompt[] = get.outstanding_prompts;
+    const names: string[] = get.outstanding_prompts.map(prompt => prompt.tool_name);
+    void [prompts, names];
+  }
+  for (const row of many.spawns) {
+    if (row.outstanding_prompts === null) continue;
+    const prompts: OutstandingPrompt[] = row.outstanding_prompts;
+    const tokens: (string | null)[] = row.outstanding_prompts.map(prompt =>
+      prompt.request === null ? null : prompt.request.request_token);
+    void [prompts, tokens];
+  }
+}
+void _assertOwnPromptNarrowing;
 
 // Typecheck (b.5to, SR-6.2/6.7, SR-8.1): both marker exports require a count and
 // owner array; list rows require a marker field, nullable when the Family is busy.
@@ -185,9 +216,11 @@ function _assertFamilyPromptTypes(family: FamilyPrompt, root: RootFamilyPrompt, 
   const inherited: OutstandingPrompt = family;
   const owner: string = family.instance_id;
   const flat: FamilyPrompt = { ...prompt, instance_id: "owner" };
+  const off: RootFamilyPrompt = { ...flat, kind: "open", subagent_id: "worker", request: null };
+  const offMain: FamilyPrompt = { ...off, subagent_id: null };
   const arrays: (FamilyPrompt[] | null)[] = [get.family_outstanding_prompts, many.spawns[0]!.family_outstanding_prompts];
   const empty: GetResult["family_outstanding_prompts"] = [];
-  const populated: GetManyResult["spawns"][number]["family_outstanding_prompts"] = [flat];
+  const populated: GetManyResult["spawns"][number]["family_outstanding_prompts"] = [flat, off, offMain];
   // @ts-expect-error — the owner's instance_id is required beside the prompt fields
   const noOwner: FamilyPrompt = prompt;
   // @ts-expect-error — owner identity is a string

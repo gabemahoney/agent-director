@@ -44,6 +44,10 @@ func TestFamilyPromptRetainedHistoryTiming(t *testing.T) {
 		wantIDs = append(wantIDs, request.RequestID)
 	}
 	slices.Sort(wantIDs)
+	var wantOff []FamilyRelayOffRecord
+	for _, child := range []string{"", "timing-child"} {
+		wantOff = append(wantOff, familyOffDetail(recordOff(t, s, owner, child)))
+	}
 	setupElapsed = time.Since(started)
 	for _, retained := range []int{1000, 1001} {
 		if retained == 1001 {
@@ -61,6 +65,9 @@ func TestFamilyPromptRetainedHistoryTiming(t *testing.T) {
 		if outstanding != 2 {
 			t.Fatalf("unproven requests = %d; want 2", outstanding)
 		}
+		if n := len(offRecords(t, s, owner)); n != 2 {
+			t.Fatalf("relay-off records = %d; want 2", n)
+		}
 		var spawns int
 		if err := s.db.QueryRow(`SELECT COUNT(*) FROM spawns`).Scan(&spawns); err != nil {
 			t.Fatal(err)
@@ -72,14 +79,20 @@ func TestFamilyPromptRetainedHistoryTiming(t *testing.T) {
 		readStarted := time.Now()
 		counts, err := s.ReadFamilyPromptCounts(DefaultLockWait)
 		elapsed := time.Since(readStarted)
-		t.Logf("FAMILY_PROMPT_TIMING method=ReadFamilyPromptCounts retained=%d spawns=%d outstanding=%d elapsed=%s", retained, spawns, outstanding, elapsed)
+		t.Logf("FAMILY_PROMPT_TIMING method=ReadFamilyPromptCounts retained=%d spawns=%d outstanding_on=%d outstanding_off=%d elapsed=%s", retained, spawns, outstanding, len(wantOff), elapsed)
 		if err != nil {
 			t.Fatalf("ReadFamilyPromptCounts at %d requests: %v", retained, err)
 		}
-		var countIDs []int64
+		var countIDs, offIDs []int64
 		for _, reach := range counts {
 			if reach.ReachedInstanceID == root {
-				countIDs = append(countIDs, reach.RecordID)
+				if reach.Source == "on" {
+					countIDs = append(countIDs, reach.RecordID)
+				} else if reach.Source == "off" {
+					offIDs = append(offIDs, reach.RecordID)
+				} else {
+					t.Errorf("unexpected prompt source %q", reach.Source)
+				}
 			}
 		}
 		slices.Sort(countIDs)
@@ -87,12 +100,20 @@ func TestFamilyPromptRetainedHistoryTiming(t *testing.T) {
 			t.Errorf("ReadFamilyPromptCounts at %d requests: IDs = %v; want %v", retained, countIDs, wantIDs)
 		}
 
+		slices.Sort(offIDs)
+		if !slices.Equal(offIDs, []int64{wantOff[0].RecordID, wantOff[1].RecordID}) {
+			t.Errorf("ReadFamilyPromptCounts at %d requests: off IDs = %v; want %+v", retained, offIDs, wantOff)
+		}
+
 		readStarted = time.Now()
 		full, err := s.ReadFamilyPrompts(root, DefaultLockWait)
 		elapsed = time.Since(readStarted)
-		t.Logf("FAMILY_PROMPT_TIMING method=ReadFamilyPrompts retained=%d spawns=%d outstanding=%d elapsed=%s", retained, spawns, outstanding, elapsed)
+		t.Logf("FAMILY_PROMPT_TIMING method=ReadFamilyPrompts retained=%d spawns=%d outstanding_on=%d outstanding_off=%d elapsed=%s", retained, spawns, outstanding, len(wantOff), elapsed)
 		if err != nil {
 			t.Fatalf("ReadFamilyPrompts at %d requests: %v", retained, err)
+		}
+		if !slices.Equal(full.RelayOffRecords, wantOff) {
+			t.Errorf("ReadFamilyPrompts at %d requests: off records = %+v; want %+v", retained, full.RelayOffRecords, wantOff)
 		}
 		var fullIDs []int64
 		for _, request := range full.Requests {

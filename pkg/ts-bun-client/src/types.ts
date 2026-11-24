@@ -248,11 +248,12 @@ export interface PermissionRequestInfo extends RequestDelivery {
   decision_reason: string | null;
 }
 
-/** One of the row's own permission prompts that may still be on screen. */
+/** A relay-on request or relay-off record of a permission prompt that may still show. */
 export interface OutstandingPrompt {
   /** Opaque prompt identity, stable across reads. */
   prompt_id: string;
-  /** Open while awaiting an answer; an answered prompt may still show until proven gone. */
+  /** Relay-on: open while awaiting an answer, otherwise answered_may_still_show until proven gone.
+   * Relay-off: open until proven gone, even if already answered at the pane. */
   kind: "open" | "answered_may_still_show";
   /** Reported Native Subagent ID, or null when none was reported; null does not imply main-agent origin. */
   subagent_id: string | null;
@@ -260,14 +261,14 @@ export interface OutstandingPrompt {
   tool_name: string;
   /** Raw JSON text of the tool input, not a nested object. */
   tool_input: string;
-  /** RFC3339 timestamp when the request was recorded. */
+  /** RFC3339 timestamp when the prompt was recorded. */
   requested_at: string;
-  /** Full relay-on request, identical to its unproven_requests entry. Currently always present;
-   * nullable for future prompt sources without a relay-on request. */
+  /** Full relay-on request, identical to its unproven_requests entry. Relay-off entries have
+   * null with no request_token: read the owner's pane to answer them. */
   request: PermissionRequestInfo | null;
 }
 
-/** Distinct outstanding relay-on prompts in the whole stored Family, including own prompts
+/** Distinct outstanding relay-on and relay-off prompts in the whole stored Family, including own prompts
  * and live descendants through terminal intermediates. Raw ended/missing owners contribute none. */
 export interface PromptMarker {
   /** Number of distinct prompts, not owners. Zero means no counted prompt. */
@@ -276,7 +277,7 @@ export interface PromptMarker {
   owner_ids: string[];
 }
 
-/** An outstanding relay-on prompt attributed to its owning row, with the same opaque identity,
+/** An outstanding prompt of either source attributed to its owning row, with the same opaque identity,
  * kinds and nullable attribution/request meanings as OutstandingPrompt. */
 export interface FamilyPrompt extends OutstandingPrompt {
   /** The prompt's owner, which may differ from the row whose Family is being read. */
@@ -1011,19 +1012,27 @@ export interface GetResult {
    */
   unproven_requests: PermissionRequestInfo[];
   /**
-   * The row's own relay-on prompts that may still show, in the same order as
-   * `unproven_requests`, each nesting the identical full request. Always an array,
-   * never null. Follows raw state without settling; raw ended and missing rows have `[]`.
+   * The row's own relay-on and relay-off prompts, ordered by requested_at, relay-on before
+   * relay-off, then numeric record order within each source (a deterministic tie-break,
+   * not inter-source chronology). Own relay-on entries nest the identical unproven_requests
+   * facts from the earlier reading; own off entries come from this call's final Family Read
+   * and stay open with request null. Raw ended/missing owners contribute none, without settling.
+   * Null only on a busy Family Read for a Claude Code or Codex row whose stored relay_mode
+   * is off: unknown, read the row again, never an all-clear. Other rows retain their earlier
+   * own arrays. Otherwise an array, [] when no known prompt. Required even when null.
    */
-  outstanding_prompts: OutstandingPrompt[];
+  outstanding_prompts: OutstandingPrompt[] | null;
   /**
-   * Own and descendant relay-on prompts once each, ordered by requested_at, owner instance_id,
-   * then record order. Raw-live owners contribute through ended/missing intermediates; a
+   * Own and descendant prompts of both sources once each, ordered by requested_at, owner
+   * instance_id, relay-on before relay-off, then numeric source record order. Raw-live owners
+   * contribute through ended/missing intermediates; a
    * terminal row can still have live descendants. [] means no prompt. Null means the Family
-   * could not be read because the store was busy: unknown, read again. Other fields, including
-   * own outstanding_prompts, keep their earlier reading.
+   * could not be read because the store was busy: unknown, read again, never an all-clear.
+   * Earlier row/request fields stay as read; own outstanding_prompts is also null exactly for
+   * a stored relay-off Claude Code/Codex row. Other rows keep their earlier own arrays.
    * A separate, later read/judge/read follows the own-request fallback attempt and preserves
-   * stored hook_gone_at without writing. Own prompts retain their earlier reading.
+   * stored hook_gone_at without writing. Own relay-on prompts retain their earlier reading;
+   * own off prompts use this Family reading. Relay-off entries are open with request null.
    */
   family_outstanding_prompts: FamilyPrompt[] | null;
 }

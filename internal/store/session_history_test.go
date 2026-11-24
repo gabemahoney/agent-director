@@ -353,6 +353,12 @@ func TestGetHistoryAcquisitionRejectsReusedLaunch(t *testing.T) {
 			if held && !tc.reuse && got.FamilyOutstandingPrompts != nil {
 				t.Errorf("Family during held refresh=%+v; want null", got.FamilyOutstandingPrompts)
 			}
+			// b.5to D6 applies to stored relay-off Claude rows even when
+			// terminal. A failed acquisition still uses the empty failure
+			// envelope checked below, with allocated arrays rather than nulls.
+			if held && !tc.reuse && got.OutstandingPrompts != nil {
+				t.Errorf("terminal relay-off own prompts during held refresh=%+v; want null", got.OutstandingPrompts)
+			}
 			if held && tc.reuse {
 				if !(errors.Is(err, store.ErrStoreBusy) || store.RecoverySampleChanged(err)) || !reflect.DeepEqual(got, empty) {
 					t.Fatalf("unvalidated acquisition returned mixed row/history: %+v %v; want empty stale/busy failure", got, err)

@@ -61,6 +61,11 @@ func TestDisplayCommittedExitReportedDuringCleanup(t *testing.T) {
 				case "get":
 					r, err := api.Get(s, view, id)
 					familyUnknown = r.FamilyOutstandingPrompts == nil
+					// b.5to D6: this fixture is stored relay-on, so its own
+					// known-empty array survives the busy Family read (D4).
+					if err == nil && (r.OutstandingPrompts == nil || len(r.OutstandingPrompts) != 0) {
+						t.Errorf("relay-on own prompts during cleanup=%+v; want non-null []", r.OutstandingPrompts)
+					}
 					wantHistory := []api.PriorSession{{SessionID: "earlier", JSONLPath: "/previous", RecordedAt: "2023-11-14T22:13:20Z"}}
 					if err == nil && !reflect.DeepEqual(r.PriorSessions, wantHistory) {
 						t.Errorf("history during cleanup=%+v; want %+v", r.PriorSessions, wantHistory)

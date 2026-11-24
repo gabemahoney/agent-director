@@ -52,13 +52,14 @@ type PermissionRequestInfo struct {
 }
 
 // OutstandingPrompt is one permission prompt that may still be on the row's
-// screen. Currently it projects a relay-on request that holds the dialog;
-// an answer in agent-director's records does not prove the prompt gone.
+// screen: a relay-on request that holds the dialog or a current-launch relay-off
+// record. An answer in agent-director's records does not prove the prompt gone.
 type OutstandingPrompt struct {
 	// PromptID is the prompt's opaque identity, stable across reads.
 	PromptID string `json:"prompt_id"`
 	// Kind is "open" while the request awaits an answer, otherwise
-	// "answered_may_still_show" until agent evidence proves it gone.
+	// "answered_may_still_show" until agent evidence proves it gone. A relay-off
+	// record stays "open" until proven gone, even if answered at the pane.
 	Kind string `json:"kind"`
 	// SubagentID is the reported Native Subagent ID, or null when none was
 	// reported. Null does not establish that the main agent raised it.
@@ -67,12 +68,12 @@ type OutstandingPrompt struct {
 	ToolName string `json:"tool_name"`
 	// ToolInput is the tool's raw JSON text, not a nested JSON object.
 	ToolInput string `json:"tool_input"`
-	// RequestedAt is when the request was recorded, as an RFC3339 timestamp.
+	// RequestedAt is when the prompt was recorded, as an RFC3339 timestamp.
 	RequestedAt time.Time `json:"requested_at"`
 	// Request is the full relay-on request, including delivery facts. An own
 	// prompt's request equals its unproven_requests entry; a Family entry's
-	// later read preserves the hook_gone_at stored then. Nullable for future sources
-	// without a relay-on request; currently always present.
+	// later read preserves the hook_gone_at stored then. A relay-off prompt has
+	// Request nil (JSON null), no request token and needs its pane read to answer.
 	Request *PermissionRequestInfo `json:"request"`
 }
 
@@ -233,21 +234,23 @@ type SpawnRow struct {
 	// row has since started a newer launch (PermissionRow.HoldsDialog).
 	// Always a non-nil slice (encodes as [] when empty).
 	UnprovenRequests []PermissionRequestInfo `json:"unproven_requests"`
-	// OutstandingPrompts lists the row's own relay-on prompts that may still
-	// show, oldest first (requested_at, then request_id). It maps exactly to
-	// UnprovenRequests with the full request nested in each entry. Eligibility
-	// follows raw state, without settling: ended and missing have none.
-	// Non-nil on *store.Store success and every failure (encodes as [] when
-	// empty); nil on custom-store success without the optional Family Read.
+	// OutstandingPrompts lists the row's own relay-on and relay-off prompts,
+	// ordered by requested_at, source (on before off), then numeric record ID.
+	// Relay-on nested requests equal UnprovenRequests; relay-off entries come
+	// from this call's later Family Read and have Request nil. Raw ended/missing
+	// owners have none. A busy Family Read makes this nil (unknown: read again)
+	// exactly for a stored relay-off Claude/Codex row. Otherwise non-nil on
+	// *store.Store success and every failure ([] when empty); nil on custom-store
+	// success without the optional Family Read.
 	OutstandingPrompts []OutstandingPrompt `json:"outstanding_prompts"`
-	// FamilyOutstandingPrompts lists the Family's relay-on prompts once each,
-	// ordered by requested_at, owner instance_id, then numeric request_id.
+	// FamilyOutstandingPrompts lists both sources once each, ordered by
+	// requested_at, owner instance_id, source (on before off), then numeric ID.
 	// Raw-live owners contribute their own prompts and reach ancestors through
 	// ended or missing intermediates. A separate, later read follows the own
 	// Judged Request Set and fallback attempt; it writes no hook_gone_at and
-	// never waits for a write lock. Own prompts retain their earlier reading.
-	// Nil (null) on a busy Family Read means unknown: read again; own fields
-	// stay as read. Nil also on custom-store success without the capability.
+	// never waits for a write lock. Own relay-on prompts retain their earlier
+	// reading. Nil on a busy Family Read means unknown: read again; earlier
+	// row/request fields stay as read. Nil also on unsupported custom stores.
 	// Otherwise non-nil, including on every failure ([] when empty).
 	FamilyOutstandingPrompts []FamilyPrompt `json:"family_outstanding_prompts"`
 	// TranscriptStatus is a derived, operator-facing summary of the current
@@ -449,11 +452,14 @@ func emptySpawnRow() SpawnRow {
 //   - OutstandingPrompts: the same requests as UnprovenRequests, with opaque
 //     prompt identities, recorded nullable subagent IDs and kind "open" while
 //     awaiting an answer, otherwise "answered_may_still_show". Each nested
-//     request is identical to the corresponding UnprovenRequests entry.
+//     request is identical to the corresponding UnprovenRequests entry, merged
+//     with this call's later Family Read's own relay-off records (open, Request
+//     nil). Ordering is requested_at, on before off, then numeric source ID.
 //
 // Eligibility follows raw state without settling. On an ended or missing row
 // no own requests are read. PermissionRequests and UnprovenRequests are empty
-// and non-nil; OutstandingPrompts is too when the Family Read is supported. Get is a
+// and non-nil; OutstandingPrompts is too after a successful supported Family
+// Read. Get is a
 // reading verb and never waits for the store's write lock (b.146 problem 4):
 // it writes hook_gone_at on the requests of either list it found fallen back,
 // in one write, only if the lock is free at that moment, and otherwise
@@ -464,11 +470,12 @@ func emptySpawnRow() SpawnRow {
 // terminal targets and stores that do not observe displays. Raw-live descendants
 // can contribute through terminal intermediates. It uses the same judge/clock,
 // writes nothing, never waits for a write lock and reports hook_gone_at as stored.
-// Entries are ordered by requested_at, owner instance_id and numeric request_id.
-// Own prompts keep their earlier reading. A successful custom-store call without
+// Entries are ordered by requested_at, owner instance_id, on before off, then
+// numeric source ID. Own relay-on prompts keep their earlier reading. A custom-store call without
 // the capability leaves both prompt arrays nil (null), regardless of state;
-// a busy Family Read also leaves only FamilyOutstandingPrompts nil (unknown:
-// read again), keeping the row, requests and own prompts as already read.
+// a busy Family Read leaves FamilyOutstandingPrompts nil (unknown: read again).
+// It also makes OutstandingPrompts nil exactly for stored relay-off Claude/Codex
+// rows, including terminal rows. Earlier row/request fields remain as read.
 // Other Family Read errors and all JRS read errors still fail the whole call.
 //
 // PriorSessions and TranscriptStatus cover the visible history only.
@@ -638,10 +645,17 @@ func getSettled(s GetStore, v RelayView, settle store.SettleRead, instanceID str
 	if hasFamily {
 		var familyErr error
 		out.FamilyOutstandingPrompts, familyErr = readFamilyPromptInfos(familyReader, j, instanceID)
-		// A busy Family read leaves only the summary unknown; own fields
-		// retain their earlier reading. Every other read error still fails.
-		if familyErr != nil && !errors.Is(familyErr, store.ErrStoreBusy) {
+		// D4 retains earlier row/request fields. D6 also makes own prompts
+		// unknown for stored relay-off Claude/Codex rows, whose off records
+		// are available only from this Family reading, even on terminal rows.
+		if errors.Is(familyErr, store.ErrStoreBusy) {
+			if row.RelayMode == "off" && (row.Agent == store.AgentClaude || row.Agent == store.AgentCodex) {
+				out.OutstandingPrompts = nil
+			}
+		} else if familyErr != nil {
 			return emptySpawnRow(), familyErr
+		} else {
+			out.OutstandingPrompts = mergeOwnRelayOffPrompts(out.OutstandingPrompts, out.FamilyOutstandingPrompts, instanceID)
 		}
 	}
 
@@ -672,18 +686,19 @@ func getSettled(s GetStore, v RelayView, settle store.SettleRead, instanceID str
 // proven gone, closed in agent-director's records or not (a Cursor request of
 // an earlier launch excepted), each with the same facts; while one is listed,
 // a plain send-keys without a pane hash, and pause, are refused. On a
-// raw live row outstanding_prompts maps those unproven_requests to prompts
-// with opaque identities, nullable reported subagent IDs and kind open or
-// answered_may_still_show. Each nests the identical full request. This array
-// is never null on the Client or on failures and follows raw state without
-// settling; raw ended and missing rows carry []. family_outstanding_prompts
+// raw live row outstanding_prompts merges those relay-on requests with its own
+// relay-off records from the later Family reading. Each has an opaque identity,
+// nullable reported subagent ID and kind open or answered_may_still_show.
+// Relay-on entries nest the identical full request; off entries stay open with
+// request null. Raw ended and missing owners contribute none. family_outstanding_prompts
 // includes own and descendant prompts from raw-live owners, through terminal
-// intermediates, ordered by requested_at, owner instance_id and numeric
-// request_id. Its separate later read/judge/read follows the own fallback
+// intermediates, ordered by requested_at, owner instance_id, on before off,
+// then numeric source ID. Its later read/judge/read follows the own fallback
 // attempt, writes nothing and preserves hook_gone_at as stored then; own
-// prompts retain their earlier reading. Own prompts stay non-null on the Client;
-// a busy Family Read leaves only family_outstanding_prompts null (unknown: read
-// again), preserving earlier row/request fields. Both arrays are non-null on
+// relay-on prompts retain their earlier reading. A busy Family Read leaves
+// family_outstanding_prompts null and also outstanding_prompts null exactly on
+// stored relay-off Claude/Codex rows (unknown: read again), preserving earlier
+// row/request fields. Both arrays are non-null on
 // failures; package-level Get leaves both nil on custom-store success without
 // the Family Read. Other Family errors and all JRS errors fail the call. On a
 // pending row it also carries launch_started_at, when the agent's launch

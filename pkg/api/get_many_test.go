@@ -103,6 +103,15 @@ func TestGetManyFamilyDiscovery(t *testing.T) {
 			OutstandingPrompt: api.OutstandingPrompt{PromptID: fmt.Sprintf("on:%d", pr.RequestID), Kind: kind,
 				SubagentID: &native, ToolName: spec.tool, ToolInput: spec.input, RequestedAt: created, Request: &request}})
 	}
+	// One off record per Family sits beside retained actionable on requests.
+	// The bot-only list still discovers descendants it did not return.
+	for i, child := range []string{"child-claude", "child-codex"} {
+		p := familySeedOffPrompt(t, e.s, e.dbPath, child, "OffRead", "{\n \"path\": \"λ\\tfile\"\n}", "off-native-"+child, e.now.Add(-time.Minute))
+		want[bots[i]] = append(want[bots[i]], api.FamilyPrompt{InstanceID: child, OutstandingPrompt: p})
+		if err := seedAgentState(e.s, e.dbPath, child, store.StateWaiting); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// paneEnv supplies the fakes and clock; this local client needs a cap that
 	// ConfigKeys does not expose. Load it through the same public constructor.
 	cfg := filepath.Join(t.TempDir(), "config.toml")
@@ -147,6 +156,14 @@ func TestGetManyFamilyDiscovery(t *testing.T) {
 		}
 		owners := []string{}
 		for _, prompt := range row.FamilyOutstandingPrompts {
+			if prompt.Request != nil {
+				request, err := c.GetPermission(api.GetPermissionParams{RequestToken: prompt.Request.RequestToken})
+				if err != nil || request.RequestID != prompt.Request.RequestID || request.RequestToken != prompt.Request.RequestToken || request.ToolInput != prompt.ToolInput {
+					t.Fatalf("discovered on token no longer addresses its owner: %+v, %v", request, err)
+				}
+			} else if wire := paJSON(t, prompt); wire["request"] != nil || len(wire) != 8 {
+				t.Fatalf("discovered off prompt fabricated request facts: %s", jsonOf(t, prompt))
+			}
 			if !slices.Contains(owners, prompt.InstanceID) {
 				owners = append(owners, prompt.InstanceID)
 			}

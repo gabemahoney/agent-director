@@ -1,6 +1,9 @@
 package api_test
 
 import (
+	"bytes"
+	"context"
+	"database/sql"
 	"fmt"
 	"path/filepath"
 	"reflect"
@@ -9,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/hook"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
@@ -16,6 +20,41 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// familySeedOffPrompt uses Task A's gated writer and observes its identity;
+// only the timestamp is aged, as in A's record fixture. Session owners must
+// already be installed before a reported subagent is recorded.
+func familySeedOffPrompt(t *testing.T, s *store.Store, path, owner, tool, input, subagent string, at time.Time) api.OutstandingPrompt {
+	t.Helper()
+	err := storefix.WithSeedPane(path, owner, func(gate store.HookGate) error {
+		_, applied, err := s.ApplyRelayOffPermission(owner, gate, store.RelayOffPrompt{ToolName: tool, ToolInput: input, AgentID: subagent}, "", false)
+		if err == nil && !applied.Applied {
+			return fmt.Errorf("relay-off record refused: %+v", applied)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var id int64
+	if err := raw.QueryRow(`SELECT max(record_id) FROM relay_off_prompts WHERE instance_id = ?`, owner).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE relay_off_prompts SET created_at = ? WHERE record_id = ?`, at.UTC().Format("2006-01-02 15:04:05"), id); err != nil {
+		t.Fatal(err)
+	}
+	var child *string
+	if subagent != "" {
+		child = &subagent
+	}
+	return api.OutstandingPrompt{PromptID: fmt.Sprintf("off:%d", id), Kind: "open", SubagentID: child,
+		ToolName: tool, ToolInput: input, RequestedAt: at.UTC().Truncate(time.Second)}
+}
 
 // retainedDisplayFamily links a waiting grandparent and parent above an
 // owned-pane member before it enters idle_screen, the only Displayed State a
@@ -845,13 +884,14 @@ func TestFamilyPromptProjectionsAndFilters(t *testing.T) {
 		owner, token, tool, input, subagent, kind string
 		id                                        int64
 		at                                        time.Time
+		off                                       *api.OutstandingPrompt
 	}
 	ancestor := e.request(t)
 	if err := apitest.SetPermissionFacts(e.dbPath, ancestor.RequestID,
 		apitest.PermissionTimes(created.Add(time.Second), created, e.settled, time.Time{}, time.Time{}, "")); err != nil {
 		t.Fatal(err)
 	}
-	facts := []promptFact{{e.id, ancestor.RequestToken, "Bash", `{"cmd":"ls"}`, "", "open", ancestor.RequestID, created.Add(time.Second)}}
+	facts := []promptFact{{e.id, ancestor.RequestToken, "Bash", `{"cmd":"ls"}`, "", "open", ancestor.RequestID, created.Add(time.Second), nil}}
 	// Session ownership is already installed on a-leaf before this child request.
 	const nativeInput = "{\n  \"path\": \"a\\tb\", \"text\": \"λ\"\n}"
 	storefix.SeedRelayRequest(t, e.s, "a-leaf", store.RelayRequest{RequestToken: storefix.TestRequestTokenB,
@@ -873,7 +913,7 @@ func TestFamilyPromptProjectionsAndFilters(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	facts = append(facts, promptFact{"a-leaf", native.RequestToken, "Read", nativeInput, "untracked-native-child", "open", native.RequestID, created})
+	facts = append(facts, promptFact{"a-leaf", native.RequestToken, "Read", nativeInput, "untracked-native-child", "open", native.RequestID, created, nil})
 	for i := 0; i < 8; i++ {
 		// Two selected requests straddle record 9: lexical ID ordering is wrong.
 		opts := []apitest.PermissionOption{apitest.PermissionTimes(created, created, e.settled, time.Time{}, time.Time{}, "")}
@@ -892,7 +932,7 @@ func TestFamilyPromptProjectionsAndFilters(t *testing.T) {
 			if i == 7 {
 				kind = "answered_may_still_show"
 			}
-			facts = append(facts, promptFact{"z-peer", seed.RequestToken, fmt.Sprintf("Tool-%d", i), "{}", "", kind, seed.RequestID, created})
+			facts = append(facts, promptFact{"z-peer", seed.RequestToken, fmt.Sprintf("Tool-%d", i), "{}", "", kind, seed.RequestID, created, nil})
 		}
 	}
 	for _, edge := range [][2]string{{"missing-root", e.id}, {e.id, "ended-middle"}, {"ended-middle", "waiting-parent"},
@@ -901,23 +941,49 @@ func TestFamilyPromptProjectionsAndFilters(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Expected identities come from the writes, ordered independently of the
-	// Family output: tied owners, tied numeric records, then the later ancestor.
-	ordered := []promptFact{facts[1], facts[2], facts[3], facts[0]}
+	// Independent counters collide; tied owners must sort before source, and
+	// each source's insertion order must stay numeric beyond record 9.
+	offFacts := []promptFact{}
+	addOff := func(owner, child string, at time.Time) {
+		p := familySeedOffPrompt(t, e.s, e.dbPath, owner, "OffRead", nativeInput, child, at)
+		offFacts = append(offFacts, promptFact{owner: owner, tool: p.ToolName, input: p.ToolInput,
+			subagent: child, kind: "open", at: p.RequestedAt, off: &p})
+	}
+	addOff("a-leaf", "off-child", created)
+	addOff("a-leaf", "", created) // nearby unproven record must survive the proof
+	for i := 0; i < 10; i++ {
+		addOff("z-peer", "codex-native", created)
+	}
+	addOff(e.id, "", created.Add(time.Second))
+	addOff("other-family", "", created) // no relay-on requests: full read has nothing to judge
+	for _, id := range []string{"a-leaf", "z-peer", "other-family"} {
+		if err := seedAgentState(e.s, e.dbPath, id, store.StateWaiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Expected order is explicit, independent of the projection's comparator.
+	ordered := []promptFact{facts[1], offFacts[0], offFacts[1], facts[2], facts[3]}
+	ordered = append(ordered, offFacts[2:12]...)
+	ordered = append(ordered, facts[0], offFacts[12], offFacts[13])
+	all := make([]int, len(ordered)-1)
+	for i := range all {
+		all[i] = i
+	}
 	wantIndexes := map[string][]int{
-		"missing-root": {0, 1, 2, 3}, e.id: {0, 1, 2, 3}, "ended-middle": {0},
-		"waiting-parent": {0}, "a-leaf": {0}, "z-peer": {1, 2},
-		"prompt-free": {}, "other-family": {}, "droid": {}, "opencode": {},
+		"missing-root": all, e.id: all, "ended-middle": {0, 1, 2},
+		"waiting-parent": {0, 1, 2}, "a-leaf": {0, 1, 2}, "z-peer": {3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14},
+		"prompt-free": {}, "other-family": {17}, "droid": {}, "opencode": {},
 	}
 	wantMarkers := map[string]*api.PromptMarker{
-		"missing-root":   {Count: 4, OwnerIDs: []string{"a-leaf", "z-peer", e.id}},
-		e.id:             {Count: 4, OwnerIDs: []string{"a-leaf", "z-peer", e.id}},
-		"ended-middle":   {Count: 1, OwnerIDs: []string{"a-leaf"}},
-		"waiting-parent": {Count: 1, OwnerIDs: []string{"a-leaf"}},
-		"a-leaf":         {Count: 1, OwnerIDs: []string{"a-leaf"}},
-		"z-peer":         {Count: 2, OwnerIDs: []string{"z-peer"}},
+		"missing-root":   {Count: 17, OwnerIDs: []string{"a-leaf", "z-peer", e.id}},
+		e.id:             {Count: 17, OwnerIDs: []string{"a-leaf", "z-peer", e.id}},
+		"ended-middle":   {Count: 3, OwnerIDs: []string{"a-leaf"}},
+		"waiting-parent": {Count: 3, OwnerIDs: []string{"a-leaf"}},
+		"a-leaf":         {Count: 3, OwnerIDs: []string{"a-leaf"}},
+		"z-peer":         {Count: 12, OwnerIDs: []string{"z-peer"}},
+		"other-family":   {Count: 1, OwnerIDs: []string{"other-family"}},
 	}
-	for _, id := range []string{"prompt-free", "other-family", "droid", "opencode"} {
+	for _, id := range []string{"prompt-free", "droid", "opencode"} {
 		wantMarkers[id] = &api.PromptMarker{OwnerIDs: []string{}}
 	}
 	listed, err := api.List(e.s, e.view(), api.ListParams{})
@@ -929,12 +995,25 @@ func TestFamilyPromptProjectionsAndFilters(t *testing.T) {
 	}
 	baseline := map[string]api.ListRow{}
 	owners := map[string]api.SpawnRow{}
-	for _, id := range []string{e.id, "a-leaf", "z-peer"} {
+	for _, id := range []string{e.id, "a-leaf", "z-peer", "other-family"} {
 		row, err := api.Get(e.s, e.view(), id)
 		if err != nil {
 			t.Fatal(err)
 		}
 		owners[id] = row
+		// Filter only off prompts before applying the existing on-only oracle.
+		on := row
+		on.OutstandingPrompts = []api.OutstandingPrompt{}
+		for _, prompt := range row.OutstandingPrompts {
+			if prompt.Request != nil {
+				j := len(on.OutstandingPrompts)
+				if j >= len(row.UnprovenRequests) || prompt.Request != &row.UnprovenRequests[j] {
+					t.Fatalf("%s merged prompt lost its stable own request pointer", id)
+				}
+				on.OutstandingPrompts = append(on.OutstandingPrompts, prompt)
+			}
+		}
+		assertOutstandingRequestCopies(t, on)
 	}
 	for _, row := range listed.Spawns {
 		baseline[row.InstanceID] = row
@@ -959,12 +1038,25 @@ func TestFamilyPromptProjectionsAndFilters(t *testing.T) {
 			owner := owners[fact.owner]
 			var own *api.OutstandingPrompt
 			for j := range owner.OutstandingPrompts {
-				if owner.OutstandingPrompts[j].Request.RequestID == fact.id {
+				p := &owner.OutstandingPrompts[j]
+				if fact.off != nil && p.PromptID == fact.off.PromptID || fact.off == nil && p.Request != nil && p.Request.RequestID == fact.id {
 					own = &owner.OutstandingPrompts[j]
 				}
 			}
 			if own == nil {
 				t.Fatalf("owner %s missing request %d", fact.owner, fact.id)
+			}
+			if !slices.Contains(seenOwners, prompt.InstanceID) {
+				seenOwners = append(seenOwners, prompt.InstanceID)
+			}
+			if fact.off != nil {
+				want := map[string]any{"instance_id": fact.owner, "prompt_id": fact.off.PromptID,
+					"kind": "open", "subagent_id": subagent, "tool_name": fact.tool, "tool_input": fact.input,
+					"requested_at": fact.at.Format(time.RFC3339Nano), "request": nil}
+				if !reflect.DeepEqual(paJSON(t, prompt), want) || !reflect.DeepEqual(*own, *fact.off) {
+					t.Fatalf("%s off projection[%d]=%s own=%s; want %v", row.InstanceID, i, jsonOf(t, prompt), jsonOf(t, own), want)
+				}
+				continue
 			}
 			request := paJSON(t, *own.Request)
 			wantPrompt := map[string]any{"instance_id": fact.owner, "prompt_id": fmt.Sprintf("on:%d", fact.id),
@@ -1008,7 +1100,20 @@ func TestFamilyPromptProjectionsAndFilters(t *testing.T) {
 		} else if row.InstanceID == "z-peer" {
 			ownCount = 2
 		}
-		if got.OutstandingPrompts == nil || len(got.OutstandingPrompts) != ownCount || len(got.UnprovenRequests) != ownCount ||
+		offCount := 0
+		wantOwn := []api.OutstandingPrompt{}
+		for _, prompt := range got.FamilyOutstandingPrompts {
+			if prompt.InstanceID == got.InstanceID {
+				wantOwn = append(wantOwn, prompt.OutstandingPrompt)
+				if prompt.Request == nil {
+					offCount++
+				}
+			}
+		}
+		if !reflect.DeepEqual(got.OutstandingPrompts, wantOwn) {
+			t.Fatalf("%s own mixed order=%s; want %s", row.InstanceID, jsonOf(t, got.OutstandingPrompts), jsonOf(t, wantOwn))
+		}
+		if got.OutstandingPrompts == nil || len(got.OutstandingPrompts) != ownCount+offCount || len(got.UnprovenRequests) != ownCount ||
 			len(got.PermissionRequests) != permissionCount || len(row.PermissionRequests) != permissionCount {
 			t.Fatalf("%s own prompt/request arrays changed: get=%+v list=%+v", row.InstanceID, got, row)
 		}
@@ -1067,13 +1172,74 @@ func TestFamilyPromptProjectionsAndFilters(t *testing.T) {
 	for _, family := range []string{store.StateWorking, store.StateWaiting} {
 		status, got, row := clientReported(t, c, "waiting-parent")
 		if status.State != store.StateWaiting || status.DisplayedState != "" || status.FamilyState != family || got.FamilyState != family || row.FamilyState != family ||
-			!reflect.DeepEqual(row.PromptMarker, wantMarkers["waiting-parent"]) || len(got.FamilyOutstandingPrompts) != 1 || got.FamilyOutstandingPrompts[0].Request.RequestToken != native.RequestToken {
+			!reflect.DeepEqual(row.PromptMarker, wantMarkers["waiting-parent"]) || len(got.FamilyOutstandingPrompts) != 3 || got.FamilyOutstandingPrompts[0].Request.RequestToken != native.RequestToken ||
+			!reflect.DeepEqual(got.FamilyOutstandingPrompts[1].OutstandingPrompt, *offFacts[0].off) || !reflect.DeepEqual(got.FamilyOutstandingPrompts[2].OutstandingPrompt, *offFacts[1].off) {
 			t.Fatalf("settled %s changed prompt/state facts: %+v %+v %+v", family, status, got, row)
 		}
 		clock.Advance(time.Duration(settleMax) * time.Millisecond)
 	}
 	if after := readFamilyHistories(t, e.dbPath, []string{"waiting-parent", "a-leaf"}); !reflect.DeepEqual(after, before) {
 		t.Fatalf("prompt reads changed independent family histories: before=%+v after=%+v", before, after)
+	}
+	proofBefore := map[string]api.SpawnRow{}
+	for id := range wantIndexes {
+		row, err := api.Get(e.s, e.view(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proofBefore[id] = row
+	}
+	// One real proving hook removes just this Native Subagent's record from
+	// every projection. The adjacent main record and all on requests survive.
+	if err := storefix.WithSeedPane(e.dbPath, "a-leaf", func(gate store.HookGate) error {
+		payload := []byte(`{"hook_event_name":"SubagentStop","session_id":"family-session","agent_id":"off-child"}`)
+		var stdout, stderr bytes.Buffer
+		p := paneParent{pid: gate.ParentPID, start: gate.ParentStart}
+		err := hook.Handle(context.Background(), bytes.NewReader(payload), &stdout, e.s, hook.HandleConfig{
+			Env: func(key string) string {
+				if key == "AGENT_DIRECTOR_INSTANCE_ID" {
+					return "a-leaf"
+				}
+				return ""
+			},
+			ParentPID: func() int { return p.pid }, ParentProc: p,
+			Start: e.now.Add(time.Second), Now: func() time.Time { return e.now.Add(time.Second) }, Stderr: &stderr,
+		}, nil)
+		if stdout.Len() != 0 || stderr.Len() != 0 {
+			t.Fatalf("proving hook stdout=%q stderr=%q", stdout.String(), stderr.String())
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	removed := offFacts[0].off.PromptID
+	afterProof, err := api.List(e.s, e.view(), api.ListParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proofMarkers := map[string]*api.PromptMarker{}
+	for _, row := range afterProof.Spawns {
+		proofMarkers[row.InstanceID] = row.PromptMarker
+	}
+	for id, before := range proofBefore {
+		got, err := api.Get(e.s, e.view(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantFamily := slices.DeleteFunc(slices.Clone(before.FamilyOutstandingPrompts), func(p api.FamilyPrompt) bool { return p.PromptID == removed })
+		wantOwn := slices.DeleteFunc(slices.Clone(before.OutstandingPrompts), func(p api.OutstandingPrompt) bool { return p.PromptID == removed })
+		if !reflect.DeepEqual(got.FamilyOutstandingPrompts, wantFamily) || !reflect.DeepEqual(got.OutstandingPrompts, wantOwn) {
+			t.Fatalf("proof left wrong projections for %s: family=%s want=%s own=%s wantOwn=%s", id, jsonOf(t, got.FamilyOutstandingPrompts), jsonOf(t, wantFamily), jsonOf(t, got.OutstandingPrompts), jsonOf(t, wantOwn))
+		}
+		wantOwners := []string{}
+		for _, prompt := range wantFamily {
+			if !slices.Contains(wantOwners, prompt.InstanceID) {
+				wantOwners = append(wantOwners, prompt.InstanceID)
+			}
+		}
+		if !reflect.DeepEqual(proofMarkers[id], &api.PromptMarker{Count: len(wantFamily), OwnerIDs: wantOwners}) {
+			t.Fatalf("proof left wrong marker for %s: %+v", id, proofMarkers[id])
+		}
 	}
 }
 
