@@ -1,6 +1,9 @@
 package store_test
 
 import (
+	"context"
+	"reflect"
+	"sort"
 	"testing"
 	"time"
 
@@ -8,6 +11,269 @@ import (
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// assertFamilyPromptReads checks the complete relation, including duplicates,
+// against explicit membership; detail is independently read by request token.
+func assertFamilyPromptReads(t *testing.T, f *v5Store, want map[string][]store.PermissionRow) {
+	t.Helper()
+	wantCounts := map[store.FamilyPromptReach]int{}
+	for target, requests := range want {
+		for _, pr := range requests {
+			wantCounts[store.FamilyPromptReach{Source: "on", RecordID: pr.RequestID, InstanceID: pr.InstanceID,
+				RequestedAt: pr.CreatedAt, ReachedInstanceID: target}]++
+		}
+	}
+	// The deadline is a hang guard for recursive cycles, not a speed assertion.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	counts, err := f.s.WithContext(ctx).ReadFamilyPromptCounts(store.DefaultLockWait)
+	cancel()
+	if err != nil || counts == nil {
+		t.Errorf("counts = %v, %v; want a non-nil successful read", counts, err)
+	}
+	gotCounts := map[store.FamilyPromptReach]int{}
+	for _, reach := range counts {
+		gotCounts[reach]++
+	}
+	if !reflect.DeepEqual(gotCounts, wantCounts) {
+		t.Errorf("prompt/reached pairs = %+v; want %+v", gotCounts, wantCounts)
+	}
+	fullCounts := map[store.FamilyPromptReach]int{}
+	for target, requests := range want {
+		t.Run(target, func(t *testing.T) {
+			ordered := append([]store.PermissionRow{}, requests...)
+			sort.Slice(ordered, func(i, j int) bool {
+				a, b := ordered[i], ordered[j]
+				if !a.CreatedAt.Equal(b.CreatedAt) {
+					return a.CreatedAt.Before(b.CreatedAt)
+				}
+				if a.InstanceID != b.InstanceID {
+					return a.InstanceID < b.InstanceID
+				}
+				return a.RequestID < b.RequestID
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			full, err := f.s.WithContext(ctx).ReadFamilyPrompts(target, store.DefaultLockWait)
+			if err != nil || !reflect.DeepEqual(full.Requests, ordered) {
+				t.Errorf("full = %+v, %v; want complete ordered requests %+v", full.Requests, err, ordered)
+			}
+			for _, pr := range full.Requests {
+				fullCounts[store.FamilyPromptReach{Source: "on", RecordID: pr.RequestID, InstanceID: pr.InstanceID,
+					RequestedAt: pr.CreatedAt, ReachedInstanceID: target}]++
+			}
+		})
+	}
+	if !reflect.DeepEqual(fullCounts, gotCounts) {
+		t.Errorf("full/count relation differs: full %+v; counts %+v", fullCounts, gotCounts)
+	}
+}
+
+// b.5to: family membership is raw-live ownership plus current ancestry,
+// independent of display/settling, with complete payload and total order.
+func TestFamilyPromptMembershipAndPayload(t *testing.T) {
+	f := newV5Store(t)
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	for _, row := range []struct{ id, state string }{
+		{"root", store.StateWaiting}, {"a-child", store.StateWorking}, {"z-leaf", store.StateAskUser},
+		{"ended", store.StateEnded}, {"missing", store.StateMissing}, {"deep", store.StateWaiting},
+		{"other", store.StateWaiting}, {"empty", store.StateWaiting},
+	} {
+		if _, err := apitest.SeedSpawn(f.path, row.id, row.state, "/tmp", "on", "session-"+row.id, false,
+			withToken(goodToken), apitest.WithSettle(store.StateEnded, at.UnixMilli()),
+			apitest.WithDisplayObservation(storedNeedsIntelligence)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, link := range [][2]string{{"root", "a-child"}, {"a-child", "z-leaf"},
+		{"root", "ended"}, {"ended", "missing"}, {"missing", "deep"}} {
+		if err := apitest.SeedParentChild(f.path, link[0], link[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := apitest.SetFamilyHistory(f.path, "root", store.StateWaiting, store.StateWorking, at.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	// IDs 9 and 10 share an owner and time: lexical record ordering is wrong.
+	rich := func(m map[string]any) {
+		m["tool_input"] = " {\"path\": \"a b\", \"nested\": [1, true]}\n"
+		m["tool_use_id"], m["agent_id"] = "tool-family", "unrecorded-native-child"
+		m["main_turn_end_eligible"] = 0
+		m["hook_pid"], m["hook_starttime"], m["hook_pidns"] = 4321, "777", "pid:[4026531836]"
+		m["decided_at"] = at.Add(time.Second).Format("2006-01-02 15:04:05")
+		m["attempted_decision"], m["attempted_at"] = "deny", at.Add(2*time.Second).UnixMilli()
+		m["pane_as"], m["pane_sender_pid"], m["pane_sender_starttime"] = "allow", 5678, "888"
+		m["pane_sender_pidns"], m["pane_intent_at"] = "pid:[4026531836]", at.Add(3*time.Second).UnixMilli()
+		m["decision_origin"], m["response_state"] = store.DecisionOriginCaller, store.ResponseRelayIssued
+		m["owner_life_number"], m["owner_session_id"], m["owner_cursor_connection"] = 7, "previous-session", "recorded-connection"
+	}
+	rows := map[string]store.PermissionRow{}
+	for _, req := range []struct {
+		name, owner string
+		created     time.Time
+		opts        []apitest.PermissionOption
+	}{
+		{"leaf9", "z-leaf", at, []apitest.PermissionOption{rich, apitest.PermissionToken(storefix.TestRequestTokenA),
+			apitest.PermissionOwner(goodToken, 12), apitest.PermissionDecision("allow", store.DecisionReasonOperator),
+			apitest.PermissionDelivered(at.Add(4 * time.Second)), apitest.PermissionAnswer(store.PaneAnswerIntent),
+			apitest.PermissionClosed(at.Add(5 * time.Second))}},
+		{"leaf10", "z-leaf", at, nil},
+		{"root", "root", at.Add(-time.Second), nil},
+		{"child", "a-child", at, nil},
+		{"later", "z-leaf", at.Add(time.Second), nil},
+		{"deep", "deep", at, nil},
+		{"ended", "ended", at, nil},
+		{"missing", "missing", at, nil},
+		{"other", "other", at, nil},
+	} {
+		opts := append([]apitest.PermissionOption{apitest.PermissionTimes(req.created, at, at.Add(time.Minute),
+			at.Add(6*time.Second), at.Add(6*time.Second), store.FallbackProcess)}, req.opts...)
+		seed, err := apitest.SeedPermissionRequest(f.path, req.owner, "Read", opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if req.name == "leaf9" {
+			// Change the key separately: all other option updates address
+			// the original key, and their map iteration order is unspecified.
+			if err := apitest.SetPermissionFacts(f.path, seed.RequestID, func(m map[string]any) { m["request_id"] = int64(9) }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pr, err := f.s.GetPermissionRequest(req.owner, seed.RequestToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows[req.name] = pr
+	}
+	assertFamilyPromptReads(t, f, map[string][]store.PermissionRow{
+		"root":    {rows["root"], rows["child"], rows["leaf9"], rows["leaf10"], rows["later"], rows["deep"]},
+		"a-child": {rows["child"], rows["leaf9"], rows["leaf10"], rows["later"]},
+		"z-leaf":  {rows["leaf9"], rows["leaf10"], rows["later"]},
+		"ended":   {rows["deep"]}, "missing": {rows["deep"]}, "deep": {rows["deep"]},
+		"other": {rows["other"]}, "empty": {}, "absent": {},
+	})
+}
+
+// b.5to: answer/delivery facts do not prove a dialog gone, and Cursor's
+// earlier-launch exclusion uses each actual owner's token and agent.
+func TestFamilyPromptSelection(t *testing.T) {
+	f := newV5Store(t)
+	root := f.seed(store.StateWaiting, "selection-root")
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	const earlier = "fedcba9876543210"
+	want := map[string][]store.PermissionRow{root: {}}
+	for _, tc := range []struct {
+		name, agent, current, owner, relay string
+		facts                              []apitest.PermissionOption
+		selected                           bool
+	}{
+		{"proven", store.AgentClaude, goodToken, goodToken, "on", []apitest.PermissionOption{apitest.PermissionProof(at)}, false},
+		{"acknowledged", store.AgentClaude, goodToken, goodToken, "on", []apitest.PermissionOption{
+			apitest.PermissionDecision("allow", store.DecisionReasonOperator), apitest.PermissionDelivered(at)}, true},
+		{"pane sent", store.AgentClaude, goodToken, goodToken, "on", []apitest.PermissionOption{apitest.PermissionAnswer(store.PaneAnswerSent)}, true},
+		{"pane outside", store.AgentClaude, goodToken, goodToken, "on", []apitest.PermissionOption{apitest.PermissionAnswer(store.PaneAnswerOutside)}, true},
+		{"pane tool ran unproven", store.AgentClaude, goodToken, goodToken, "on", []apitest.PermissionOption{apitest.PermissionAnswer(store.PaneAnswerToolRan)}, true},
+		{"closed unproven", store.AgentClaude, goodToken, goodToken, "on", []apitest.PermissionOption{apitest.PermissionClosed(at)}, true},
+		{"cursor earlier", store.AgentCursor, goodToken, earlier, "on", nil, false},
+		{"cursor current", store.AgentCursor, goodToken, goodToken, "on", nil, true},
+		{"cursor owner NULL", store.AgentCursor, goodToken, "", "on", nil, true},
+		{"cursor owner empty", store.AgentCursor, goodToken, "", "on", []apitest.PermissionOption{
+			func(m map[string]any) { m["owner_launch_token"] = "" }}, true},
+		{"cursor current NULL", store.AgentCursor, "", earlier, "on", nil, true},
+		{"codex mismatch relay off", store.AgentCodex, goodToken, earlier, "off", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := f.seed(store.StateWaiting, "selection-session", apitest.WithAgent(tc.agent),
+				withToken(tc.current), apitest.WithRelayMode(tc.relay))
+			if err := apitest.SeedParentChild(f.path, root, id); err != nil {
+				t.Fatal(err)
+			}
+			opts := append([]apitest.PermissionOption{apitest.PermissionOwner(tc.owner, 4),
+				apitest.PermissionTimes(at, at, at.Add(time.Minute), time.Time{}, time.Time{}, "")}, tc.facts...)
+			seedOwner := id
+			if tc.current == "" {
+				// A historical request survives missing launch metadata. The
+				// current Cursor hook gate cannot admit a request without it.
+				seedOwner = root
+			}
+			seed, err := apitest.SeedPermissionRequest(f.path, seedOwner, "Bash", opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if seedOwner != id {
+				if err := apitest.SetPermissionFacts(f.path, seed.RequestID, func(m map[string]any) { m["instance_id"] = id }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pr, err := f.s.GetPermissionRequest(id, seed.RequestToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner, err := f.s.GetSpawn(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pr.HoldsDialog(owner.Agent, owner.Identity.Token) != tc.selected {
+				t.Fatalf("HoldsDialog(%+v, %+v) disagrees with independent expectation %v", pr, owner, tc.selected)
+			}
+			want[id] = []store.PermissionRow{}
+			if tc.selected {
+				want[id] = append(want[id], pr)
+				want[root] = append(want[root], pr)
+			}
+		})
+	}
+	assertFamilyPromptReads(t, f, want)
+}
+
+// b.5to: each owner has its own visited set; cycles neither hang nor leak
+// prompts to another family, and multiple requests remain distinct.
+func TestFamilyPromptCycles(t *testing.T) {
+	for _, size := range []int{1, 3} {
+		name := "self"
+		if size > 1 {
+			name = "three rows"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newV5Store(t)
+			outside := f.seed(store.StateWaiting, "outside")
+			ids := make([]string, size)
+			for i := range ids {
+				ids[i] = f.seed(store.StateWaiting, "cycle")
+			}
+			for i, id := range ids {
+				// SeedParentChild's extra settled-tree initialization uses
+				// UNION ALL and cannot seed cycles. The store writer itself
+				// refreshes the family with a cycle-safe UNION walk.
+				if err := f.s.SetParentID(id, ids[(i+1)%size]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := map[string][]store.PermissionRow{outside: {}}
+			for _, owner := range append(append([]string{}, ids...), ids[0], outside) {
+				seed, err := apitest.SeedPermissionRequest(f.path, owner, "Read")
+				if err != nil {
+					t.Fatal(err)
+				}
+				pr, err := f.s.GetPermissionRequest(owner, seed.RequestToken)
+				if err != nil {
+					t.Fatal(err)
+				}
+				targets := ids
+				if owner == outside {
+					targets = []string{outside}
+				}
+				for _, target := range targets {
+					want[target] = append(want[target], pr)
+				}
+			}
+			assertFamilyPromptReads(t, f, want)
+		})
+	}
+}
+
+func TestFamilyPromptEmptyStore(t *testing.T) {
+	assertFamilyPromptReads(t, newV5Store(t), map[string][]store.PermissionRow{"absent": {}})
+}
 
 func familyAt(t *testing.T, f *v5Store, id string, ms, now int64, want string) {
 	t.Helper()
