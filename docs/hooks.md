@@ -339,6 +339,12 @@ With `relay_mode=on`, permission requests go to the orchestrator.
 fields, concurrent requests and retention. Requests with no recorded settle
 instant follow [time-derived delivery](permissions.md#requests-with-no-recorded-settle-instant).
 
+With relay off, Claude Code and Codex `PermissionRequest` reports are
+recorded with the ordinary `check_permission` report. Relayed requests
+create no relay-off record; neither do Cursor, Droid or OpenCode reports.
+See [Outstanding Prompts](permissions.md#outstanding-prompts) for coverage
+and recording limits.
+
 ### Fail-closed boundary
 
 For relay guarantees and caller handling of uncertain delivery, see
@@ -359,6 +365,15 @@ See [A request of a finished spawn is closed](permissions.md#a-request-of-a-fini
 
 ### Hooks that prove a request's dialog gone
 
-The [dialog hold](permissions.md#the-dialog-hold) defines which agent reports
-prove a dialog gone. A recorded decision or delivery acknowledgement alone
-does not prove it.
+For tokenless Claude/Codex relay-off prompts, main `Stop`, main idle-prompt `Notification`, and
+Codex main `Interrupt` prove only eligible main-agent prompts recorded
+strictly before the hook's start second. Same-second prompts survive.
+These reports do not prove Native Subagent prompts gone. Claude
+`SubagentStop` proves only that subagent's older prompts gone; Codex
+`SubagentStop` proves none. Tool-run reports prove no relay-off prompt gone.
+
+The launch's actual end removes its prompts. Codex `SessionEnd` alone is
+an end report, not proof that the row ended. State reporting is separate
+from prompt proof: `waiting` alone proves nothing about remaining prompts.
+The [dialog hold](permissions.md#the-dialog-hold) defines proofs for recorded requests.
+A recorded decision or delivery acknowledgement alone proves no dialog gone.

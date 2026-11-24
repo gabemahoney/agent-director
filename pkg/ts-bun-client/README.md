@@ -173,7 +173,7 @@ Commands judge live state, which may differ from the reported state.
 ### getMany
 
 Only `get`'s `GetResult` and each found `getMany` row carry the required
-`outstanding_prompts: OutstandingPrompt[]`, always an array.
+`outstanding_prompts: OutstandingPrompt[] | null`.
 `OutstandingPrompt` is exported from the package root and types module:
 
 | Field | Type and meaning |
@@ -184,26 +184,28 @@ Only `get`'s `GetResult` and each found `getMany` row carry the required
 | `tool_name` | `string`; supplied tool name. |
 | `tool_input` | `string`; raw JSON text, not a nested object. |
 | `requested_at` | `string`; RFC3339 time when recorded. |
-| `request` | `PermissionRequestInfo \| null`; currently always the full relay-on request. |
+| `request` | `PermissionRequestInfo \| null`; the full recorded request with its token, null for tokenless Claude/Codex relay-off prompts. |
 
-Entries are oldest first by `requested_at`, then the nested `request_id`
-for ties. Each nested `request` equals the matching element of the same
-row's `unproven_requests`, including delivery facts and `hook_gone_at`.
+Entries are oldest first by `requested_at`, then entries with a `request`
+before tokenless entries, then record order within each group, for determinism
+rather than chronology. Each own nested `request` equals the matching
+element of the same row's `unproven_requests`, including delivery facts
+and `hook_gone_at`.
 Those rows also carry required
 `family_outstanding_prompts: FamilyPrompt[] | null`. `FamilyPrompt`, exported
 from the root and types module, extends the shape above with owning
 `instance_id: string`. Entries are ordered by `requested_at`, owner ID,
-then numeric request ID. The summary is a later reading than own prompts
-and can differ; it reports stored `hook_gone_at` without recording fallback
-for descendants.
+then the same record-order tie-break as own prompts. The summary is a later
+reading than own prompts with recorded requests and can differ; its nested requests report
+stored `hook_gone_at` without recording fallback for descendants. Own
+tokenless entries come from this full Family reading and stay `open` with
+no request token.
 
-A busy Family Read leaves the summary null: the Family could not be read
-just then; read again. Own `outstanding_prompts` stays as read. An empty
-array means no known counted prompt. Other read failures reject; see
+An empty array means no known counted prompt; null means unknown. See
 [Outstanding Prompts](../../docs/permissions.md#outstanding-prompts) for
 meanings and coverage, and the
 [caller contract](../../docs/caller-contract.md#permission-relay) for
-answering, minimum serving-binary version and failed reads.
+answering, minimum serving-binary version, busy-read behavior and failed reads.
 
 `get` and each found `getMany` row expose `busy_send`; covered rows also
 include `agent_defaults`, `delivery` and `delivery_capabilities`. `status`
@@ -512,9 +514,10 @@ The [caller contract](../../docs/caller-contract.md#permission-relay) owns
 confirmation, timing, refusal and closed-request handling.
 
 Discover prompts through `list` markers and `getMany` summaries, or own
-`outstanding_prompts`. Use the selected entry's `request.request_token`
+`outstanding_prompts`. For entries with a non-null `request`, use `request.request_token`
 and the summary entry's owning `instance_id` (the containing row's ID for
-own prompts) wherever required; follow the
+own prompts) wherever required. Tokenless Claude/Codex relay-off entries have `request: null` and
+need the owner's pane inspected; follow the
 [caller procedure](../../docs/caller-contract.md#permission-relay).
 `permission_requests` on `get`, `getMany` and `list` remains limited to unanswered requests while
 the raw state is `check_permission`. Use `getPermission` to follow known

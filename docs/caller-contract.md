@@ -908,7 +908,8 @@ On `ErrTooManyIds`, split the IDs across calls of at most `err_details.id_cap` I
 The result is not a single snapshot: agents and their Family Summaries are
 read one after another, so `family_state` and summaries can disagree between
 members of one family within a result. A busy Family Read leaves that entry's
-summary null without discarding other entries; see [Permission relay](#permission-relay)
+summary null, and its own `outstanding_prompts` null for stored-relay-off
+Claude Code/Codex, without discarding other entries; see [Permission relay](#permission-relay)
 for prompt discovery with `list` followed by `get-many`.
 A large result may reach an MCP caller's model as a file.
 
@@ -2519,9 +2520,10 @@ on those row IDs. Split IDs above `[get_many] id_cap` as
 [Reading many agents](#reading-many-agents) specifies. A null marker is
 unknown; read again rather than treating it as zero.
 
-Select the intended relay-on entry from `family_outstanding_prompts` by its
-content. Use its nested `request.request_token` with `get-permission` and
-`decide`, or the existing pane-answer procedures below, and its owning
+Select the intended entry with a non-null `request` from
+`family_outstanding_prompts` by its content. Use its nested
+`request.request_token` with `get-permission` and, when eligible, `decide`,
+or the existing pane-answer procedures below, and its owning
 `instance_id` wherever a command requires one. No separate `get` of each
 owner is required. Own `outstanding_prompts` on `get` or a found `get-many`
 row remains another discovery route.
@@ -2530,22 +2532,35 @@ Neither presence nor `kind: open` grants response authority; an
 `answered_may_still_show` entry is not automatically answerable again.
 All eligibility, refusal, pane-hash and uncertain-input rules below still apply.
 
+For a tokenless Claude/Codex relay-off entry (`request: null`), select its
+owning `instance_id`, read that owner's pane and choose an answer for that exact screen. Follow
+the covered-Claude/direct-tmux or uncovered/inspected-input procedure below.
+There is no token for `decide`, `get-permission`, a token-specific pane
+answer or `record-pane-answer`. A stale open record may show no dialog at
+inspection; its presence grants no answer authority or additional input hold.
+
 Each field is read on its own and is true as of its own reading. Where own
-prompts and the Family Summary disagree, the summary is the later reading;
-membership, kind or delivery facts can change between them. `list` and the
+prompts with recorded requests and the Family Summary disagree, the summary
+is the later reading; membership, kind or delivery facts can change between them. `list` and the
 later `get-many` are separate readings, and
 [`get-many` reads IDs sequentially](#reading-many-agents).
+Own tokenless entries come from this call's full Family Read; they do not
+come from the earlier own-request reading. Each own nested request
+equals the matching same-row `unproven_requests` entry.
 
-A summary entry records nothing and reports the request's stored
-`hook_gone_at`. A descendant's fallen-back request can keep that field null
+A summary entry with a non-null `request` records nothing and reports that
+request's stored `hook_gone_at`. A descendant's fallen-back request can keep that field null
 until its owner is read, or if the existing nonwaiting write cannot commit;
 reading an ancestor does not record it.
 
 A busy Family Read returns null for `prompt_marker` or
 `family_outstanding_prompts`: agent-director couldn't read the Family just
-then; read again. Earlier row and request fields, including own
-`outstanding_prompts`, stand. Any other Family Read error, and every own
-request read error, fails the call with its existing empty result; neither
+then; read again. For Claude Code or Codex with stored `relay_mode: off`,
+own `outstanding_prompts` is also null in that busy case. Every other row
+keeps its own reading; earlier row and request fields stand. The
+[Go API](../pkg/api/README.md#status) also describes unknown fields for
+custom stores without Family Read support. Any other Family Read error,
+and every own request read error, fails the call with its existing empty result; neither
 an error nor null is an all-clear. A missing `prompt_marker`,
 `outstanding_prompts` or `family_outstanding_prompts` field means an earlier
 release, never "no prompt". Require the serving binary to be **0.20.0 or later**: check
@@ -2785,9 +2800,10 @@ On relay-off rows, the API does not guard `send-keys` against an open
 permission prompt: keys can reach the prompt and answer it. Cursor's gateway
 still checks prompt admission; see [Cursor input outcomes](#cursor-input-outcomes).
 Discover [Outstanding Prompts](permissions.md#outstanding-prompts) as above;
-state alone never proves a prompt gone. Before sending input to the pane,
-have a person or an LLM read it and send with that read's `pane_sha256` as
-`--expect-pane-sha256`.
+state alone never proves a prompt gone. For covered Claude, inspect and use
+[direct tmux](permissions.md#answering-at-the-pane). For an uncovered row,
+have a person or an LLM read the pane and send with that read's `pane_sha256`
+as `--expect-pane-sha256`, following [inspected input](#inspected-input-past-a-dialog-hold).
 
 On relay-on rows, after a permission request, a plain `send-keys` without
 `--expect-pane-sha256` is refused with `ErrDialogMaybeOpen` until the agent's
@@ -2868,6 +2884,10 @@ idle-prompt Notification, Codex's `Stop` or `Interrupt`) and for a Claude
 subagent's `SubagentStop`, which covers only that subagent's requests. A
 request recorded in that second, even just before the turn ended, stays
 unproven and holds until a later proof.
+
+Tokenless Claude/Codex relay-off prompts follow the [hook proof rules](hooks.md#hooks-that-prove-a-requests-dialog-gone)
+too, but their records add no input hold. A lost proof can leave an open
+record after the pane was answered; inspect its owner's pane before acting.
 
 A shared recovery check repairs a relay-on Claude or Codex row left in
 `check_permission` once no request holds it. A Claude row goes to `waiting`

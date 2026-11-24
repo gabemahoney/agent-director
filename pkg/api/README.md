@@ -241,9 +241,8 @@ store interfaces and function signatures do not require it. Successful
 package-level reads through a custom store without it return nil/JSON null
 for `ListRow.PromptMarker`, `SpawnRow.OutstandingPrompts` and
 `SpawnRow.FamilyOutstandingPrompts`, meaning unknown. Normal `Client` reads
-return a marker object and prompt arrays, including empty values, except
-that a busy Family Read leaves only the marker or Family Summary nil:
-the Family could not be read just then; read again. Own prompts stay as read.
+return a marker object and prompt arrays, including empty values, subject to
+the [busy-read rules](../../docs/caller-contract.md#permission-relay).
 Other Family Read errors and all own request read errors fail the call.
 Failed `Get` returns both prompt arrays as `[]`; failed `GetMany` has empty
 `Spawns` and `NotFound`; failed `List` has no rows.
@@ -254,8 +253,9 @@ Failed `Get` returns both prompt arrays as `[]`; failed `GetMany` has empty
 
 Only `Get`'s `SpawnRow` and each found `GetMany` row carry
 `OutstandingPrompts []OutstandingPrompt` (JSON `outstanding_prompts`),
-an array when the store supports the capability above. Entries are oldest
-first by `RequestedAt`, then the nested request's `RequestID` for ties.
+an array except under the unknown-field rules above. Entries are oldest
+first by `RequestedAt`, then entries with a `Request` before tokenless entries,
+then record order within each group, for determinism rather than chronology.
 `OutstandingPrompt` has these exported fields:
 
 | Go field | JSON key | Type and meaning |
@@ -266,19 +266,21 @@ first by `RequestedAt`, then the nested request's `RequestID` for ties.
 | `ToolName` | `tool_name` | `string`; supplied tool name. |
 | `ToolInput` | `tool_input` | `string`; raw JSON text, not a nested object. |
 | `RequestedAt` | `requested_at` | `time.Time`; when recorded, encoded as RFC3339. |
-| `Request` | `request` | `*PermissionRequestInfo`; nullable, currently always the full relay-on request. |
+| `Request` | `request` | `*PermissionRequestInfo`; the full recorded request with its token, nil/JSON null for tokenless Claude/Codex relay-off prompts. |
 
-Each nested `Request` equals the matching element of the same row's
+Each own nested `Request` equals the matching element of the same row's
 `UnprovenRequests` from that same reading, including delivery facts and
 `HookGoneAt`.
 
 Those rows also carry `FamilyOutstandingPrompts []FamilyPrompt` (JSON
 `family_outstanding_prompts`). `FamilyPrompt` embeds `OutstandingPrompt`
 with all fields above and adds `InstanceID string` (JSON `instance_id`), the
-prompt's owner. Entries are ordered by `RequestedAt`, owner ID, then numeric
-request ID. This summary is read after own prompts and can differ from them;
-its nested request reports stored `HookGoneAt` without recording fallback
-for descendants. An empty array means no known counted prompt; nil means
+prompt's owner. Entries are ordered by `RequestedAt`, owner ID, then the
+same record-order tie-break as own prompts. This summary is read after own
+prompts with recorded requests and can differ from them; its nested request
+reports stored `HookGoneAt` without recording fallback for descendants.
+Own tokenless entries come from this full Family reading and stay `open`
+with no request token. An empty array means no known counted prompt; nil means
 unknown under the capability and busy-read rules above. Neither `Get` nor
 `GetMany` gains a marker; `Status` gains neither field.
 See [Outstanding Prompts](../../docs/permissions.md#outstanding-prompts)
