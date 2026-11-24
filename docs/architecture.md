@@ -5625,7 +5625,9 @@ and applies its limit once. `Sweep` / `Client.Sweep` and their retained
 selects all agents through `RecoveryRows(nil, settle)`. `activeRefresh` only
 projects already-selected IDs: it never reapplies filters, fills limit slots or
 probes hidden descendants.
-Family fields use the consistent stored projection, with unconfirmed freshness.
+`family_state` uses the consistent stored projection, with unconfirmed freshness.
+Prompt Markers and Family Summaries use the separate
+[Family Read](#family-reporting).
 
 **Must reuse for get-many:** `Client.GetMany` calls Get's complete one-ID read,
 `getSettled`, once per ID in order, with a fresh `relayView()` and settle read
@@ -7899,6 +7901,10 @@ A Displayed State changes none of this: it is never read by a guard.
 
 **Not settled (accepted).**
 
+- `prompt_marker` and `family_outstanding_prompts` are independent of own-state
+  and family-state settling. Their [Family Read](#family-reporting) selects
+  raw-live owners and dialog-holding requests; reported `waiting` never
+  proves a prompt gone, including a Native Subagent prompt after a main turn.
 - Permission requests are never delayed: `get`'s and `list`'s
   `permission_requests` (listed while the raw state is `check_permission`)
   and `get`'s `unproven_requests` and `outstanding_prompts` (listed while
@@ -8032,7 +8038,7 @@ terminal exclusions. Depth and ordinary own-state settling add no delay;
 short reversals remain invisible. History survives client and process
 restarts, so the next read after T needs no intervening polling or timer.
 Clock and configuration-change semantics match own-state settling.
-Family projection adds no writer lock, write, settle wait or liveness probe.
+`family_state` projection adds no writer lock, write, settle wait or liveness probe.
 
 **Families from the observation's commit.** `ObserveNeedsIntelligenceOutcome`
 and `ObserveIdleScreenOutcome` return, with the committed display, the family of the
@@ -8057,18 +8063,88 @@ Own-state and family settling use the invocation's original clock.
 Cursor's guarded projection and row-local failure handling follow the
 [shared checker](#shared-active-checks). A projected `missing` own state does
 not remove a member from its
-stored family until the terminal write commits. Ancestor own-state and
-permission fields remain local to the ancestor; descendant `ask_user` or
-`check_permission` affects only the binary family aggregate. A stored live
+stored family until the terminal write commits. For `family_state`, ancestor
+own-state and permission fields remain local; descendant `ask_user` or
+`check_permission` contributes to the binary activity aggregate. A stored live
 working row continues to contribute until detection or state changes say
-otherwise. Family freshness is unconfirmed, with no extra marker and no
+otherwise. `family_state` freshness is unconfirmed, with no freshness marker or
 confirmation record: selected checks do not establish the state of hidden
 members, and a parent's confirmed `state`, `process_liveness` and
 `displayed_state` records do not confirm its family. Nothing derives a family
 from process or display confirmation evidence, so record-only writes refresh none; a terminal
-move's evidence commits with its family refresh. Family waiting is no
-task-success or action-safety
-guarantee, including while settling briefly retains waiting after work begins.
+move's evidence commits with its family refresh. `family_state: waiting`
+proves neither task success, action safety nor absence of prompts, even
+without settling: Native Subagent prompts can outlive the owner's main turn.
+
+**Reusable Family Read (must reuse).** Future Family prompt reads must use
+`internal/store/family_prompts.go`'s `familyPromptReadSQL`, composed of
+`familyPromptSourceSQL` and `familyPromptWalkSQL`. The source selects relay-on
+requests that satisfy `PermissionRow.HoldsDialog` and belong to a raw-live
+owner (neither `ended` nor `missing`); Cursor uses the owner's launch token through
+the shared `cursorHoldsDialogForSQL`. It does not filter by relay mode,
+awaiting-answer status, displayed/settled state or native-subagent tracking.
+The walk starts once per selected owner and follows stored `parent_id` links
+upward, owner included, through rows in any state. Recursive `UNION` on
+`(owner_id, reached_id)` stops repeated pairs and cycles; dangling parents
+stop the walk. Terminal owners contribute nothing themselves but can receive
+live descendants' prompts.
+
+`ReadFamilyPromptCounts` supplies identity, owner, recorded time and reached
+row, without tool/request detail or hook judgement. `ReadFamilyPrompts`
+restricts reached pairs to one target before loading complete `PermissionRow`s
+through `permissionColumns` and `queryPermissionRows`, ordered by `created_at`,
+owner ID and numeric request ID. Both share selection and walk. Each underlying
+read uses `readWithin`'s leased connection/context and one data SELECT in its
+implicit SQLite read transaction: fixed statement count, no per-row query,
+write, write-lock wait or new schema/index. They may scan state/parent links
+and all retained relay-on requests, beyond `permission_request_cap` (0 disables
+retention capping), without truncation or a cost bound proportional only to
+outstanding prompts. Retries take fresh snapshots and errors return no partial
+results.
+
+`pkg/api/family_prompts.go` owns the optional `familyPromptReader` capability
+and shared projections. Reuse `familyPromptReaderOf`, which asserts on the
+underlying Active Check `source`, following `busySendDefaultsReader`;
+`*store.Store` support is compile-time checked. Public `GetStore`/`ListStore`
+interfaces and verb signatures stay unchanged. Unsupported custom stores
+return successful nil/JSON null for `prompt_marker`, `outstanding_prompts`
+and `family_outstanding_prompts`, meaning unknown, even on terminal rows.
+
+`readPromptMarkers` takes one whole-store counting read after every projected
+Judged Request Set of a nonempty `list`, including `cursorListFallbacks`, and
+before `run.finish`. It attaches markers after final Cursor row replacements.
+Empty selections need no read. It counts distinct `(Source, RecordID)` pairs
+per target and orders unique owners by their oldest counted time, then ID.
+Filters/limits select targets without narrowing their Families.
+
+`readFamilyPromptInfos` performs a fresh full operation after Get's own Judged
+Request Set and existing `recordGone` attempt, including terminal rows and
+the non-observing-store path. It reuses the call's judge/clock through
+`readManyJudged`: read, judge each hook once, read again and project the final
+container; an empty first read needs no second read. A request first seen in
+the second read keeps the can't-tell verdict. Reuse `permissionRequestInfo`
+and `outstandingPromptOf` for the exported `FamilyPrompt` (embedded prompt
+plus owning `InstanceID`); fixed backing storage keeps request pointers stable.
+GetMany reuses this Get path sequentially once per found ID.
+
+Every underlying read passes `readerLockWait` (0). The store has one pooled
+connection, which an earlier write's cleanup can still hold; only a Family
+Read error matching `ErrStoreBusy` becomes an unknown null marker/summary,
+preserving earlier row/request/own-prompt results and normal finalization.
+Read again; null never means no prompt. Other Family errors and every own
+Judged Request Set error fail the call with its existing empty result (both
+prompt arrays `[]` for Get; no rows for List/GetMany). Supported successful
+empty readings allocate zero markers and empty arrays.
+
+Family projection never joins `goneSlotsOf`/`recordGone`, never writes and
+reports stored `hook_gone_at`, which can remain null until an owner read or
+when its nonwaiting write cannot commit. Each field is true as of its own
+reading: the summary is later than own prompts and can disagree in membership,
+kind or delivery; list and later get-many, and each get-many entry, are separate
+readings. State, display and family settling remain independent. The caller
+procedure and coverage limits live in
+[Permission relay](caller-contract.md#permission-relay) and
+[Outstanding Prompts](permissions.md#outstanding-prompts).
 
 ### Displayed State reporting
 
@@ -8078,11 +8154,12 @@ in `state` and never reported in place of it: `status`, `get` and every
 `displayed_state`. `idle_screen` qualifies on a raw `working` Claude or
 Codex row whose sampled pane fingerprint stayed the same for its timeout.
 `needs_intelligence` stays a defined name for an unknown prompt inferred on
-the agent's screen, but no read enters it: a permission request agent-director
-knows about never yields a Displayed State, so its row reads
-`check_permission` however long it waits, and unknown-prompt inference is
-separate future work. Displayed States are report-only and computed on
-demand by the selected `status`, `get`, `list` and `find-missing` checks;
+the agent's screen, but no read enters it: recorded permission prompts never
+become `needs_intelligence`. A Native Subagent prompt can remain after its
+owner leaves `check_permission`; use the
+[prompt projections](#readers-never-wait-problem-4), never state as proof.
+Unknown-prompt inference is separate future work. Displayed States are report-only
+and computed on demand by the selected `status`, `get`, `list` and `find-missing` checks;
 AD runs no background process or timer for them. Display detection interprets
 neither pane text nor agent logs. `confirmations.displayed_state` reports the
 stored evidence of the exact display returned, including no Displayed State;
@@ -16172,7 +16249,8 @@ closed request is omitted from the `permission_requests` lists of `get` and `lis
 `proven_gone_how` and `unproven_since`), which `decide`'s result,
 `get-permission`'s result, every element of `get`'s and `list`'s
 `permission_requests`, of `get`'s `unproven_requests` and of each
-`outstanding_prompts` entry's nested `request` (also through `get-many`), and the
+`outstanding_prompts` or `family_outstanding_prompts` entry's nested `request`
+(also through `get-many`), and the
 `err_details` of `ErrRelayFallenBack` and `ErrDialogMaybeOpen` embed; the
 manifest describes them once (`deliveryFactFields`,
 `permissionRequestsDescription`). `unprovenSince` is the one derivation of
@@ -16365,8 +16443,8 @@ durability. The CLI's `--max-wait-ms` (`optionalInt64Value`, so an absent flag i
 
 ### Readers never wait (problem 4)
 
-`get`, `get-many`, `list` and `get-permission` judge every request they return
-through the Client's `relayView()`. Their relay-delivery write is one
+`get`, `get-many`, `list` and `get-permission` judge requests through the
+Client's `relayView()`. Own-request relay-delivery writes make one
 eligible attempt per request through `recordGone`, with a lock wait of 0
 (`readerLockWait`): `RecordPermissionFallbacks` stores `hook_gone_at` with
 the request's first [fallback clock](#displayed-state-reporting), or, on a store
@@ -16404,7 +16482,10 @@ first (`created_at`, then request id), with each request judged once:
   the opaque prompt identity, nullable recorded Native Subagent ID, tool
   fields, recorded time and full nested `PermissionRequestInfo`.
 
-All three arrays are non-nil, including empty failure results; raw terminal
+`permission_requests` and `unproven_requests` are non-nil; own
+`outstanding_prompts` is non-nil with Family capability support (including
+when the later Family Read is busy), and nil on unsupported custom-store
+success. Empty Get failure results have all arrays non-nil; raw terminal
 rows have no own prompts. `GetMany` reuses `Get`'s complete read per ID and
 returns no rows on failure. A failed Judged Request Set read fails the call.
 Every nested `request` equals its same-row `unproven_requests` element in
@@ -16412,11 +16493,17 @@ full and in order, including `hook_gone_at` recorded by this call. Prompts
 point into the preallocated unproven slice, so `goneSlotsOf` and the existing
 `recordGone` update both through the same delivery slot; appends cannot
 move that slice's backing array. Requests from the projections join the
-same fallback attempt by the rule above. This projection adds no read,
+same fallback attempt by the rule above. This own projection adds no read,
 hook judgement, store capability, write, schema change or lock wait.
 **Must use:** later prompt projections reuse `outstandingPromptOf` rather
 than rebuilding identity, kind, attribution or request facts. With no wait
 left, the zero-wait write still takes a free connection.
+
+The separate [Family Read](#family-reporting) supplies list markers and
+Get/GetMany summaries through an optional capability. Its later full
+read/judge/read projects nested requests without adding them to this fallback
+write; summary `hook_gone_at` stays as stored. Its busy-null and custom-store
+rules do not weaken own request read errors.
 
 The active checker retains judged requests for response assembly and
 invalidates them when refreshed row/permission identity changes. Requests first
@@ -18083,7 +18170,7 @@ lookup overlap:
   acked, closed — selected by `request_token` alone, with its delivery
   facts. The token UUIDv4 is globally selective per SR-3.5, so no
   `instance_id` is supplied; a caller who holds the token
-  (including one discovered through `outstanding_prompts`) can
+  (including one discovered through `outstanding_prompts` or a Family Summary) can
   resolve the row without prior knowledge of the owning Spawn, and keeps
   following it after the Spawn leaves `check_permission`.
 

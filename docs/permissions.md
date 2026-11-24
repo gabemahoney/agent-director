@@ -218,6 +218,36 @@ The array covers only known, counted prompts:
 
 An empty array means no known counted prompt, not a clear screen.
 
+Each `list` row adds only a `prompt_marker`: `count` counts distinct
+Outstanding Prompts in its Family, and `owner_ids` lists each owning agent
+once, ordered by its oldest counted prompt's `requested_at`, then owner ID.
+It carries no prompt detail. Filters and limit select returned rows without
+reducing their Families: `--parent X` selects direct children, each with
+its own marker; `--state check_permission` remains a state/display filter.
+
+A Family includes the row and all descendants through stored parent links,
+including below retained `ended` or `missing` intermediates. An actually
+ended or missing owner contributes no own prompts; its live descendants
+can still populate its marker and summary. Reported state alone proves
+neither membership nor disappearance of a prompt.
+
+`get` and each found `get-many` row also carry `family_outstanding_prompts`,
+the Family Summary. Each prompt appears once, with its owning `instance_id`
+beside the existing prompt fields. Entries are ordered by `requested_at`,
+owner ID, then request record order. The kinds, attribution, proof and
+coverage rules above apply to both own prompts and Family prompts.
+
+A zero marker (`count: 0`, `owner_ids: []`) or empty summary means only no
+known counted prompt. A null marker or summary means agent-director couldn't
+read the Family just then; read again. Own `outstanding_prompts` stays as
+read. Neither null nor an empty value proves a clear screen.
+
+A marker agrees with a later summary only if no prompt or parent link
+changes between readings. Prompts can be recorded or Proven Gone, and
+Families can change as agents expire, resume or are reused. For the two-call
+discovery procedure and per-field reading rules, see
+[Permission relay](caller-contract.md#permission-relay).
+
 ## Relay mode
 
 Launch with `relay_mode` `on` (`--relay-mode=on`) to answer permission
@@ -225,9 +255,9 @@ requests through agent-director. Relay mode stays fixed for the launch.
 The default and override are in [Configuration](configuration.md#keys).
 
 Each request has its own token and moves the row to `check_permission`.
-Discover [Outstanding Prompts](#outstanding-prompts) through `get` or
-`get-many`, even after the main turn ends. `permission_requests` on `get`
-and `list` shows unanswered requests only while the raw state is
+Discover [Outstanding Prompts](#outstanding-prompts) through `list` markers
+and `get-many` summaries, or an agent's `get`, even after the main turn ends.
+`permission_requests` on `get` and `list` shows unanswered requests only while the raw state is
 `check_permission`. Read the intended request before deciding:
 
 ```sh

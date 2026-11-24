@@ -189,7 +189,17 @@ Only `get`'s `GetResult` and each found `getMany` row carry the required
 Entries are oldest first by `requested_at`, then the nested `request_id`
 for ties. Each nested `request` equals the matching element of the same
 row's `unproven_requests`, including delivery facts and `hook_gone_at`.
-Empty means no known counted prompt. Failed calls reject; see
+Those rows also carry required
+`family_outstanding_prompts: FamilyPrompt[] | null`. `FamilyPrompt`, exported
+from the root and types module, extends the shape above with owning
+`instance_id: string`. Entries are ordered by `requested_at`, owner ID,
+then numeric request ID. The summary is a later reading than own prompts
+and can differ; it reports stored `hook_gone_at` without recording fallback
+for descendants.
+
+A busy Family Read leaves the summary null: the Family could not be read
+just then; read again. Own `outstanding_prompts` stays as read. An empty
+array means no known counted prompt. Other read failures reject; see
 [Outstanding Prompts](../../docs/permissions.md#outstanding-prompts) for
 meanings and coverage, and the
 [caller contract](../../docs/caller-contract.md#permission-relay) for
@@ -243,6 +253,17 @@ values, before any `limit`, so `["working"]` keeps a working row that shows
 The result keeps those IDs even if refreshed values no longer match; it does
 not refill slots or add newly matching rows. Recovery and family freshness
 follow the [caller contract](../../docs/caller-contract.md#bounded-recovery-on-state-reads).
+
+Each row carries required `prompt_marker: PromptMarker | null`.
+`PromptMarker` is exported from the root and types module, with
+`count: number` and `owner_ids: string[]`. It counts distinct Family prompts,
+listing each owner once by its oldest counted `requested_at`, then owner ID.
+The empty marker has count 0 and `[]` owners; null means the Family Read was
+busy, so read again. Filters and limit do not shrink returned rows' Families.
+The marker carries no prompt detail; list adds no full prompt arrays. Use the
+[two-call procedure](../../docs/caller-contract.md#permission-relay) for
+summaries. Neither `get` nor `getMany` gains the marker; `status` gains
+neither prompt field.
 
 ### listSubagents
 
@@ -490,9 +511,12 @@ and has no default; it must be nonnegative and at most your deadline minus 1 s.
 The [caller contract](../../docs/caller-contract.md#permission-relay) owns
 confirmation, timing, refusal and closed-request handling.
 
-Discover prompts through `get` or `getMany`'s `outstanding_prompts` and use
-the selected entry's `request.request_token`. `permission_requests` on
-`get`, `getMany` and `list` remains limited to unanswered requests while
+Discover prompts through `list` markers and `getMany` summaries, or own
+`outstanding_prompts`. Use the selected entry's `request.request_token`
+and the summary entry's owning `instance_id` (the containing row's ID for
+own prompts) wherever required; follow the
+[caller procedure](../../docs/caller-contract.md#permission-relay).
+`permission_requests` on `get`, `getMany` and `list` remains limited to unanswered requests while
 the raw state is `check_permission`. Use `getPermission` to follow known
 tokens after they leave those lists. Prompt presence grants no response authority.
 Cursor uses the same fields for permissions and blocking plans, with

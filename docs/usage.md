@@ -204,9 +204,12 @@ hidden by list filters or limits, using their stored contributions without
 checking those hidden members. Resume, reuse and deletion follow the
 stored relationships; deleted connecting rows are not reconstructed. Native
 helpers and subagent records are separate from AD child spawns and do not
-participate. Permissions remain per agent: a descendant's request affects
-the family value without appearing as the ancestor's state or permission
-details. See [reporting limits](caller-contract.md#family-reporting-limits)
+participate. Each agent's `state` and own-request fields (`permission_requests`,
+`unproven_requests` and `outstanding_prompts`) remain local to that agent.
+`family_state` reports activity; `waiting` never proves no prompt remains.
+For a descendant's prompt detail, use the
+[Family Summary](permissions.md#outstanding-prompts).
+See [reporting limits](caller-contract.md#family-reporting-limits)
 before acting on a family value.
 
 ## Fresh Cursor use

@@ -905,8 +905,11 @@ then one with more IDs than [`[get_many] id_cap`](configuration.md#keys)
 Empty and repeated IDs are named by their 1-based positions, never their text.
 On `ErrTooManyIds`, split the IDs across calls of at most `err_details.id_cap` IDs.
 
-The result is not a single snapshot: agents are read one after another, so
-`family_state` can disagree between members of one family within a result.
+The result is not a single snapshot: agents and their Family Summaries are
+read one after another, so `family_state` and summaries can disagree between
+members of one family within a result. A busy Family Read leaves that entry's
+summary null without discarding other entries; see [Permission relay](#permission-relay)
+for prompt discovery with `list` followed by `get-many`.
 A large result may reach an MCP caller's model as a file.
 
 Call time grows with the number of IDs and with slow tmux calls. A tmux
@@ -1216,12 +1219,14 @@ Callers own any policy for compaction, replacement or unknown readings.
 
 Use [`family_state`](usage.md#family-state) as a report of currently stored
 family activity. `waiting` means neither task success nor permission or
-readiness to take an action. With [settling](configuration.md#settle-time-state),
+readiness to take an action, and never proves no prompt remains, even with
+settling off: a Native Subagent prompt can outlive its owner's main turn.
+With [settling](configuration.md#settle-time-state),
 a family change in either direction, including to `waiting` after the last
 working member stops, shows only after it has held for `settle_ms` (up to
 60 s); until then the previous settled value shows.
 
-Family freshness is unconfirmed: the value is a consistent stored projection,
+`family_state` freshness is unconfirmed: the value is a consistent stored projection,
 not evidence that every member was checked. It has no
 [confirmation](#confirmations) record, and the row's own confirmed records
 say nothing about its descendants. A stopped agent still recorded
@@ -1229,15 +1234,16 @@ as `working` keeps the raw family working until an existing detector or
 state change records otherwise. A hook payload over 1 MiB is dropped whole,
 so its state or subagent report is lost; a missing report is not proof that
 work ended. Cursor's existing per-agent read projection
-can show `missing` before its terminal write succeeds; family reporting
+can show `missing` before its terminal write succeeds; `family_state`
 continues to use stored states until that write commits.
 
-Inspect each agent's own state and requests for permission handling and
-follow each verb's existing preconditions. An ancestor's family value
-does not forward a descendant's permission details. Existing read failures
-remain errors; never treat a failed read as `waiting` or invent a third
-family value. Reading a family value adds no wait for settling or writer
-lock acquisition.
+An ancestor's `family_state` forwards no permission details. Use the
+independent Prompt Marker and Family Summary for
+[Family prompt discovery](permissions.md#outstanding-prompts), following the
+[Permission relay procedure](#permission-relay) and each verb's existing
+preconditions. Neither field changes `family_state` or its confirmation rules.
+Never treat a failed read as `waiting` or invent a third family state.
+Reading `family_state` adds no wait for settling or writer lock acquisition.
 
 ## A Codex turn that ends in an error
 
@@ -2507,20 +2513,42 @@ pane and answer it, or relaunch with an absolute path.
 
 ## Permission relay
 
-Discover [Outstanding Prompts](permissions.md#outstanding-prompts) in
-`outstanding_prompts` on `get` or each found `get-many` row. Select the
-intended entry by its content, then use its `request.request_token` with
-`get-permission` and `decide`, or the existing pane-answer procedures below.
+Discover [Outstanding Prompts](permissions.md#outstanding-prompts) with `list`,
+select rows whose `prompt_marker.count` is positive, then run one `get-many`
+on those row IDs. Split IDs above `[get_many] id_cap` as
+[Reading many agents](#reading-many-agents) specifies. A null marker is
+unknown; read again rather than treating it as zero.
+
+Select the intended relay-on entry from `family_outstanding_prompts` by its
+content. Use its nested `request.request_token` with `get-permission` and
+`decide`, or the existing pane-answer procedures below, and its owning
+`instance_id` wherever a command requires one. No separate `get` of each
+owner is required. Own `outstanding_prompts` on `get` or a found `get-many`
+row remains another discovery route.
 Keep tracking known tokens with `get-permission` after they leave the array.
 Neither presence nor `kind: open` grants response authority; an
 `answered_may_still_show` entry is not automatically answerable again.
 All eligibility, refusal, pane-hash and uncertain-input rules below still apply.
 
-Each field is read on its own and is true as of its own reading.
-[`get-many` reads IDs sequentially](#reading-many-agents). A failed read
-fails the call; an error or its empty failure result is never an all-clear.
-A missing `outstanding_prompts` field means an earlier release, never
-"no prompt". Require the serving binary to be **0.20.0 or later**: check
+Each field is read on its own and is true as of its own reading. Where own
+prompts and the Family Summary disagree, the summary is the later reading;
+membership, kind or delivery facts can change between them. `list` and the
+later `get-many` are separate readings, and
+[`get-many` reads IDs sequentially](#reading-many-agents).
+
+A summary entry records nothing and reports the request's stored
+`hook_gone_at`. A descendant's fallen-back request can keep that field null
+until its owner is read, or if the existing nonwaiting write cannot commit;
+reading an ancestor does not record it.
+
+A busy Family Read returns null for `prompt_marker` or
+`family_outstanding_prompts`: agent-director couldn't read the Family just
+then; read again. Earlier row and request fields, including own
+`outstanding_prompts`, stand. Any other Family Read error, and every own
+request read error, fails the call with its existing empty result; neither
+an error nor null is an all-clear. A missing `prompt_marker`,
+`outstanding_prompts` or `family_outstanding_prompts` field means an earlier
+release, never "no prompt". Require the serving binary to be **0.20.0 or later**: check
 CLI `agent-director version`, MCP `version`, TypeScript `binaryVersion`,
 or Go `Client.Version`.
 
