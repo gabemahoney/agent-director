@@ -365,8 +365,8 @@ func TestLifecycleWritesIgnoreUnreadableDisplayMetadata(t *testing.T) {
 // b.zpv: no read enters needs_intelligence, so one an earlier release stored
 // ends at the first read that observes the row, at once rather than over
 // settle_ms, with its exit record, in the commit that starts the open
-// request's clock. The request keeps the row check_permission, and later
-// reads, however late, have nothing to write.
+// request's clock. Reads retain this seeded row's check_permission state;
+// later reads, however late, have nothing to write.
 func TestStoredNeedsIntelligenceEndsAtFirstRead(t *testing.T) {
 	s, path, id, samples, now, _ := displayedRow(t, store.StateNeedsIntelligence)
 	settle := store.SettleRead{SettleMs: 60000, NowMs: now.UnixMilli()}

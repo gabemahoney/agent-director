@@ -427,7 +427,7 @@ cursor)
          VALUES('cursor-asks','check_permission','check_permission',0,'/tmp','cursor','on','ts-cursor-asks','1111111111111111',7,$$,'$writer_start')"
     sql "INSERT INTO permission_requests(instance_id,request_token,tool_name,tool_input,created_at,settled_at,owner_launch_token,owner_permission_epoch,admitted_at,fallback_at,fallback_basis)
          VALUES('cursor-asks','aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa','Bash','{}','2019-12-31 23:59:00',$old,'1111111111111111',7,$((old - 1000)),$old,'deadline')"
-    # b.zpv: fallen back since 2020, the request keeps its row check_permission.
+    # b.zpv: reads retain this seeded check_permission row; no later hook runs.
     last="$(read_row status cursor-asks)"
     jq -e --argjson k "$status_plain" '.state == "check_permission" and .failure_reason == null and .idle_screen_availability == "unavailable" and keys == $k' <<<"$last" >/dev/null ||
         fail "Cursor permission: $last"

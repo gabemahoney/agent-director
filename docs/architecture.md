@@ -4505,7 +4505,7 @@ client reports it. An owned main-agent Claude `UserPromptSubmit` (no
 `agent_id`, a session id; `HookGate.ClaudeTurnStart`, set by `claudeTurnGate`)
 advances it by one in the same statement as its applied write
 (`claudeTurnStartSet` in `gatedHookUpdate`) or its permission-held write
-(`claudeHeldTurnSQL`, which keeps `check_permission`), on a Claude row whose
+(`claudeHeldTurnSQL`, which preserves the current state), on a Claude row whose
 recorded session is the hook's or that records none
 (`busy_send_turns.go`). Nothing else advances it; Codex turns are not counted.
 A hand-over captures it, an ordinary issue commit refuses a changed one (a

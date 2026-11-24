@@ -186,7 +186,7 @@ func manifestTextCases() []textCase {
 	// state filter matches state or displayed_state.
 	for _, s := range []struct{ verb, field string }{{"status", "state"}, {"get", "state"}, {"list", "spawns"}} {
 		cases = append(cases, textCase{verb: s.verb, field: s.field, c: tokens("no permission timer",
-			"A permission request never shows needs_intelligence, however long it waits: its row stays check_permission")})
+			"A permission request never shows needs_intelligence. Find open prompts through Outstanding Prompts in docs/permissions.md.")})
 	}
 	cases = append(cases, textCase{verb: "list", param: "state", c: apitest.DescCase{Name: "state or displayed_state",
 		Require: []string{"A row matches when its state or its displayed_state is one of the values", "Applied before limit."},

@@ -358,7 +358,8 @@ export interface ListRow {
   /**
    * Current lifecycle state (pending/waiting/working/ask_user/check_permission/ended/missing),
    * never a Displayed State: `displayed_state` carries that beside it. A permission request
-   * keeps its row check_permission however long it waits.
+   * never shows needs_intelligence. Find open prompts through Outstanding Prompts
+   * in docs/permissions.md.
    * pending means a launch (spawn, reuse or resume) is in progress and the agent has not
    * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
    * prompt. A resumed pending row keeps its session id and history.
@@ -771,7 +772,8 @@ export interface StatusResult {
   /**
    * Current lifecycle state (pending/waiting/working/ask_user/check_permission/ended/missing),
    * never a Displayed State: `displayed_state` carries that beside it. A permission request
-   * keeps its row check_permission however long it waits.
+   * never shows needs_intelligence. Find open prompts through Outstanding Prompts
+   * in docs/permissions.md.
    * pending means a launch (spawn, reuse or resume) is in progress and the agent has not
    * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
    * prompt. A resumed pending row keeps its session id and history; a caller tells it
@@ -879,7 +881,8 @@ export interface GetResult {
   /**
    * Current lifecycle state (pending/waiting/working/ask_user/check_permission/ended/missing),
    * never a Displayed State: `displayed_state` carries that beside it. A permission request
-   * keeps its row check_permission however long it waits.
+   * never shows needs_intelligence. Find open prompts through Outstanding Prompts
+   * in docs/permissions.md.
    * pending means a launch (spawn, reuse or resume) is in progress and the agent has not
    * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
    * prompt. A resumed pending row keeps its session id and history; a non-empty

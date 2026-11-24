@@ -2784,9 +2784,10 @@ after `ErrNoOpenPermissionRequest`, do not answer it at the pane.
 On relay-off rows, the API does not guard `send-keys` against an open
 permission prompt: keys can reach the prompt and answer it. Cursor's gateway
 still checks prompt admission; see [Cursor input outcomes](#cursor-input-outcomes).
-Before sending, check that the row is not in
-`check_permission`, or have a person or an LLM read the pane and send with
-that read's `pane_sha256` as `--expect-pane-sha256`.
+Discover [Outstanding Prompts](permissions.md#outstanding-prompts) as above;
+state alone never proves a prompt gone. Before sending input to the pane,
+have a person or an LLM read it and send with that read's `pane_sha256` as
+`--expect-pane-sha256`.
 
 On relay-on rows, after a permission request, a plain `send-keys` without
 `--expect-pane-sha256` is refused with `ErrDialogMaybeOpen` until the agent's

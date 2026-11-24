@@ -69,7 +69,8 @@ func (s *Store) ApplyHookTransition(instanceID string, gate HookGate, newState s
 // requests, and not acked and not answered at the pane, or, recorded before
 // schema v7, undecided; and Claude Code has not proven its dialog gone,
 // b.omt), the transition is held and the state is not written; the Spawn
-// stays at check_permission until no request holds it. A request proven gone
+// keeps its current state for that working transition. Other target states
+// can still apply while a request holds it. A request proven gone
 // (proven_gone_at set: its tool ran, its agent's turn ended after it, or its
 // agent is gone; b.146 step 2c) does not hold it, though it may still await
 // an answer in agent-director's records (one a person answered at the pane).
@@ -652,7 +653,7 @@ func (s *Store) holdWorkingTransition(instanceID string, gate HookGate, triggeri
 // owned main-agent Claude UserPromptSubmit's write (claudeHeldTurnSQL)
 // advances the Turn Start counter in that same statement, even when
 // idle_since is already NULL, so a turn started under a permission hold is
-// still counted; its state stays check_permission. The
+// still counted; its current state is unchanged. The
 // no-op ad.spawn.state_transition (prior == new ==
 // the state the gate read saw, soft_refresh false, SR-A-2.2) and
 // UpsertNoChange with an applied result; a missing row or a gate that does

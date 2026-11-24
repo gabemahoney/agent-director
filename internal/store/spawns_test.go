@@ -206,9 +206,9 @@ func TestHookTransitionTrailLine(t *testing.T) {
 	}
 }
 
-// TestStateMachineMultiRowRetention pins SR-5.1/SR-5.2: a row with several
-// open requests stays check_permission, with a no-op transition line, until
-// the last is decided; then the working transition applies.
+// TestStateMachineMultiRowRetention pins SR-5.1/SR-5.2: open requests hold
+// working transitions from check_permission, with a no-op transition line,
+// until the last is decided; then the working transition applies.
 func TestStateMachineMultiRowRetention(t *testing.T) {
 	s, _ := openTempStore(t)
 	const id = "sm-multi-row"

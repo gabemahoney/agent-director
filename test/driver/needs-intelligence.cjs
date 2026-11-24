@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Fallen-back permission requests in the Docker harness (needs-intelligence
 // Epic), against the shipped binary. b.zpv: a known permission request never
-// shows needs_intelligence, however long it waits, on every agent with the
-// relay on and on Cursor with it off: public reads report check_permission
-// with no displayed_state, list --state check_permission lists the row, a
+// shows needs_intelligence. These seeded rows have no later lifecycle hooks,
+// so public reads retain check_permission with no displayed_state,
+// list --state check_permission lists the row, a
 // read still establishes and persists the request's fallback clock, and the
 // send-keys/decide guards still refuse. Busy Codex pause ends its owned process
 // keylessly (b.y7g); Cursor pause still refuses.

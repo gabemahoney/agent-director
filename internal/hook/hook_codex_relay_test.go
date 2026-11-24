@@ -312,7 +312,8 @@ func TestCodexHookProvesRequestsGone(t *testing.T) {
 // carrying a tool_use_id proves no request gone and closes none, whether the
 // request has a null tool_use_id or the same one, is the main agent's or a
 // subagent's, or has fallen back (its relay hook gone, answered at the pane
-// outside agent-director): it stays open and holds the row in check_permission.
+// outside agent-director): it stays open, and this PostToolUse leaves the
+// seeded check_permission state unchanged.
 func TestCodexPostToolUseClosesNothing(t *testing.T) {
 	const useID = "call_fixture_1" // post-tool-use-bash.json's tool_use_id
 	cases := []struct {
