@@ -39,10 +39,12 @@ func TestGetManyEqualsSequentialGet(t *testing.T) {
 			} // Cursor has no answerable ask_user state.
 			id := agent + "-" + state
 			relay := "off"
+			session := ""
 			if agent == store.AgentCodex && (state == store.StateWaiting || state == store.StateCheckPermission) {
 				relay = "on"
+				session = "session-" + id
 			}
-			_, err := apitest.SeedSpawn(e.dbPath, id, state, "/tmp", relay, "", false, apitest.WithAgent(agent), apitest.WithNoPane(), apitest.WithPID(writer.PanePID), apitest.WithProcStarttime(writer.PaneStarttime))
+			_, err := apitest.SeedSpawn(e.dbPath, id, state, "/tmp", relay, session, false, apitest.WithAgent(agent), apitest.WithNoPane(), apitest.WithPID(writer.PanePID), apitest.WithProcStarttime(writer.PaneStarttime))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -92,6 +94,14 @@ func TestGetManyEqualsSequentialGet(t *testing.T) {
 			if _, _, ok, err := e.s.AckRelayDecision(id, storefix.TestRequestTokenB, e.now, store.DefaultLockWait, nil); err != nil || !ok {
 				t.Fatalf("ack = %v, %v", ok, err)
 			}
+		}
+	}
+
+	// Read this ancestor's own fallback before either descendant on both
+	// sides. Their live hooks leave Family request histories stable thereafter.
+	for _, child := range []string{"codex-waiting", "codex-check_permission"} {
+		if err := apitest.SeedParentChild(e.dbPath, "claude-check_permission", child); err != nil {
+			t.Fatal(err)
 		}
 	}
 
@@ -305,6 +315,19 @@ func TestGetManyEqualsSequentialGet(t *testing.T) {
 	}
 	if len(got.Spawns) != len(want.Spawns) || !reflect.DeepEqual(got.NotFound, want.NotFound) {
 		t.Fatalf("found lengths %d/%d; not_found %v/%v", len(got.Spawns), len(want.Spawns), got.NotFound, want.NotFound)
+	}
+	for side, rows := range [][]api.SpawnRow{want.Spawns, got.Spawns} {
+		foundDescendant := false
+		for _, row := range rows {
+			if row.InstanceID == "claude-check_permission" {
+				for _, prompt := range row.FamilyOutstandingPrompts {
+					foundDescendant = foundDescendant || prompt.InstanceID != row.InstanceID
+				}
+			}
+		}
+		if !foundDescendant {
+			t.Fatalf("side %d: ancestor Family Summary contains no descendant prompt", side)
+		}
 	}
 	for i, row := range got.Spawns {
 		var fields []string

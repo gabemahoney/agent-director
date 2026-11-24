@@ -350,6 +350,9 @@ func TestGetHistoryAcquisitionRejectsReusedLaunch(t *testing.T) {
 			if s.selections < 2 {
 				t.Fatalf("final refresh not attempted: %d selections", s.selections)
 			}
+			if held && !tc.reuse && got.FamilyOutstandingPrompts != nil {
+				t.Errorf("Family during held refresh=%+v; want null", got.FamilyOutstandingPrompts)
+			}
 			if held && tc.reuse {
 				if !(errors.Is(err, store.ErrStoreBusy) || store.RecoverySampleChanged(err)) || !reflect.DeepEqual(got, empty) {
 					t.Fatalf("unvalidated acquisition returned mixed row/history: %+v %v; want empty stale/busy failure", got, err)

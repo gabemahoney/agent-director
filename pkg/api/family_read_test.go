@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -801,6 +802,278 @@ func TestFamilyMembershipAndReadScope(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// b.5to: one stored Family supplies exact projections, agreement and filtered
+// reads; Native Subagent attribution does not require a tracked subagent row.
+func TestFamilyPromptProjectionsAndFilters(t *testing.T) {
+	t.Parallel()
+	e := newRelayEnvAgent(t, relayEnvHook, store.AgentClaude)
+	e.now = e.now.Truncate(time.Second)
+	live, err := apitest.ReadSurfaceProcessOptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	states := map[string]string{e.id: store.StateCheckPermission}
+	for _, spec := range []struct{ id, state, agent string }{
+		{"missing-root", store.StateMissing, store.AgentClaude},
+		{"ended-middle", store.StateEnded, store.AgentClaude},
+		{"waiting-parent", store.StateWaiting, store.AgentClaude},
+		{"a-leaf", store.StateWaiting, store.AgentClaude},
+		{"z-peer", store.StateWaiting, store.AgentCodex},
+		{"prompt-free", store.StateWaiting, store.AgentClaude},
+		{"other-family", store.StateWaiting, store.AgentClaude},
+		{"droid", store.StateWaiting, store.AgentDroid},
+		{"opencode", store.StateWaiting, store.AgentOpenCode},
+	} {
+		if _, err := apitest.SeedSpawn(e.dbPath, spec.id, spec.state, "/family/"+spec.id, "on", "family-session", false,
+			apitest.WithAgent(spec.agent), apitest.WithRawLabels(fmt.Sprintf(`{"family":%q}`, spec.id)), apitest.WithNoPane(), live[0], live[1]); err != nil {
+			t.Fatal(err)
+		}
+		states[spec.id] = spec.state
+	}
+	// The fake also recognizes the real test process used by SeedSpawn; Active
+	// Checks must not turn these synthetic live members into missing rows.
+	leaf, err := e.s.GetSpawn("a-leaf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.pc.Set(leaf.PID, procfix.Alive(leaf.ProcStarttime))
+	created := e.now.Add(-time.Minute)
+	type promptFact struct {
+		owner, token, tool, input, subagent, kind string
+		id                                        int64
+		at                                        time.Time
+	}
+	ancestor := e.request(t)
+	if err := apitest.SetPermissionFacts(e.dbPath, ancestor.RequestID,
+		apitest.PermissionTimes(created.Add(time.Second), created, e.settled, time.Time{}, time.Time{}, "")); err != nil {
+		t.Fatal(err)
+	}
+	facts := []promptFact{{e.id, ancestor.RequestToken, "Bash", `{"cmd":"ls"}`, "", "open", ancestor.RequestID, created.Add(time.Second)}}
+	// Session ownership is already installed on a-leaf before this child request.
+	const nativeInput = "{\n  \"path\": \"a\\tb\", \"text\": \"λ\"\n}"
+	storefix.SeedRelayRequest(t, e.s, "a-leaf", store.RelayRequest{RequestToken: storefix.TestRequestTokenB,
+		ToolName: "Read", ToolInput: nativeInput, AgentID: "untracked-native-child", Hook: relayEnvHook, SettledAt: e.settled})
+	native, err := e.s.GetPermissionRequest("a-leaf", storefix.TestRequestTokenB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := apitest.SetPermissionFacts(e.dbPath, native.RequestID,
+		apitest.PermissionTimes(created, created, e.settled, time.Time{}, time.Time{}, "")); err != nil {
+		t.Fatal(err)
+	}
+	// A later main turn end does not prove a Native Subagent's dialog gone.
+	if err := storefix.WithSeedPane(e.dbPath, "a-leaf", func(store.HookGate) error {
+		if applied := storefix.ApplyAgentHook(t, e.s, "a-leaf", "Stop", "family-session"); !applied.Applied {
+			return fmt.Errorf("leaf Stop=%+v", applied)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	facts = append(facts, promptFact{"a-leaf", native.RequestToken, "Read", nativeInput, "untracked-native-child", "open", native.RequestID, created})
+	for i := 0; i < 8; i++ {
+		// Two selected requests straddle record 9: lexical ID ordering is wrong.
+		opts := []apitest.PermissionOption{apitest.PermissionTimes(created, created, e.settled, time.Time{}, time.Time{}, "")}
+		if i > 0 && i < 7 {
+			opts = append(opts, apitest.PermissionProof(e.now))
+		}
+		if i == 7 {
+			opts = append(opts, apitest.PermissionDecision("deny", "reviewed"), apitest.PermissionDelivered(e.now))
+		}
+		seed, err := apitest.SeedPermissionRequest(e.dbPath, "z-peer", fmt.Sprintf("Tool-%d", i), opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 || i == 7 {
+			kind := "open"
+			if i == 7 {
+				kind = "answered_may_still_show"
+			}
+			facts = append(facts, promptFact{"z-peer", seed.RequestToken, fmt.Sprintf("Tool-%d", i), "{}", "", kind, seed.RequestID, created})
+		}
+	}
+	for _, edge := range [][2]string{{"missing-root", e.id}, {e.id, "ended-middle"}, {"ended-middle", "waiting-parent"},
+		{"waiting-parent", "a-leaf"}, {e.id, "z-peer"}, {e.id, "prompt-free"}} {
+		if err := apitest.SeedParentChild(e.dbPath, edge[0], edge[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Expected identities come from the writes, ordered independently of the
+	// Family output: tied owners, tied numeric records, then the later ancestor.
+	ordered := []promptFact{facts[1], facts[2], facts[3], facts[0]}
+	wantIndexes := map[string][]int{
+		"missing-root": {0, 1, 2, 3}, e.id: {0, 1, 2, 3}, "ended-middle": {0},
+		"waiting-parent": {0}, "a-leaf": {0}, "z-peer": {1, 2},
+		"prompt-free": {}, "other-family": {}, "droid": {}, "opencode": {},
+	}
+	wantMarkers := map[string]*api.PromptMarker{
+		"missing-root":   {Count: 4, OwnerIDs: []string{"a-leaf", "z-peer", e.id}},
+		e.id:             {Count: 4, OwnerIDs: []string{"a-leaf", "z-peer", e.id}},
+		"ended-middle":   {Count: 1, OwnerIDs: []string{"a-leaf"}},
+		"waiting-parent": {Count: 1, OwnerIDs: []string{"a-leaf"}},
+		"a-leaf":         {Count: 1, OwnerIDs: []string{"a-leaf"}},
+		"z-peer":         {Count: 2, OwnerIDs: []string{"z-peer"}},
+	}
+	for _, id := range []string{"prompt-free", "other-family", "droid", "opencode"} {
+		wantMarkers[id] = &api.PromptMarker{OwnerIDs: []string{}}
+	}
+	listed, err := api.List(e.s, e.view(), api.ListParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Spawns) != len(wantIndexes) {
+		t.Fatalf("unfiltered row count=%d; want %d", len(listed.Spawns), len(wantIndexes))
+	}
+	baseline := map[string]api.ListRow{}
+	owners := map[string]api.SpawnRow{}
+	for _, id := range []string{e.id, "a-leaf", "z-peer"} {
+		row, err := api.Get(e.s, e.view(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owners[id] = row
+	}
+	for _, row := range listed.Spawns {
+		baseline[row.InstanceID] = row
+		if !reflect.DeepEqual(row.PromptMarker, wantMarkers[row.InstanceID]) {
+			t.Fatalf("%s marker=%+v; want %+v", row.InstanceID, row.PromptMarker, wantMarkers[row.InstanceID])
+		}
+		got, err := api.Get(e.s, e.view(), row.InstanceID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := wantIndexes[row.InstanceID]
+		if got.FamilyOutstandingPrompts == nil || len(got.FamilyOutstandingPrompts) != len(want) {
+			t.Fatalf("%s summary=%+v; want %d allocated entries", row.InstanceID, got.FamilyOutstandingPrompts, len(want))
+		}
+		seenOwners := []string{}
+		for i, index := range want {
+			fact, prompt := ordered[index], got.FamilyOutstandingPrompts[i]
+			var subagent any
+			if fact.subagent != "" {
+				subagent = fact.subagent
+			}
+			owner := owners[fact.owner]
+			var own *api.OutstandingPrompt
+			for j := range owner.OutstandingPrompts {
+				if owner.OutstandingPrompts[j].Request.RequestID == fact.id {
+					own = &owner.OutstandingPrompts[j]
+				}
+			}
+			if own == nil {
+				t.Fatalf("owner %s missing request %d", fact.owner, fact.id)
+			}
+			request := paJSON(t, *own.Request)
+			wantPrompt := map[string]any{"instance_id": fact.owner, "prompt_id": fmt.Sprintf("on:%d", fact.id),
+				"kind": fact.kind, "subagent_id": subagent, "tool_name": fact.tool, "tool_input": fact.input,
+				"requested_at": fact.at.Format(time.RFC3339Nano), "request": request}
+			if !reflect.DeepEqual(paJSON(t, prompt), wantPrompt) {
+				t.Fatalf("%s summary[%d]=%s; want %v", row.InstanceID, i, jsonOf(t, prompt), wantPrompt)
+			}
+			if prompt.Request.RequestToken != fact.token || !reflect.DeepEqual(paJSON(t, prompt.OutstandingPrompt), paJSON(t, *own)) {
+				t.Fatalf("%s request %d changed owner prompt/token", row.InstanceID, fact.id)
+			}
+			var unproven *api.PermissionRequestInfo
+			for j := range owner.UnprovenRequests {
+				if owner.UnprovenRequests[j].RequestID == fact.id {
+					unproven = &owner.UnprovenRequests[j]
+				}
+			}
+			if unproven == nil || !reflect.DeepEqual(paJSON(t, *prompt.Request), paJSON(t, *unproven)) {
+				t.Fatalf("%s request %d differs from owner's complete unproven entry", row.InstanceID, fact.id)
+			}
+			if !slices.Contains(seenOwners, prompt.InstanceID) {
+				seenOwners = append(seenOwners, prompt.InstanceID)
+			}
+		}
+		if row.PromptMarker.Count != len(got.FamilyOutstandingPrompts) || !slices.Equal(row.PromptMarker.OwnerIDs, seenOwners) {
+			t.Fatalf("%s marker/summary disagree: %+v / %+v", row.InstanceID, row.PromptMarker, got.FamilyOutstandingPrompts)
+		}
+		wantFamily := store.StateWaiting
+		if row.InstanceID == e.id || row.InstanceID == "missing-root" {
+			wantFamily = store.StateWorking
+		}
+		if got.State != states[row.InstanceID] || row.State != got.State || got.DisplayedState != "" || row.DisplayedState != "" ||
+			got.FamilyState != wantFamily || row.FamilyState != wantFamily {
+			t.Fatalf("%s old state/display/family changed: get=%+v list=%+v", row.InstanceID, got, row)
+		}
+		ownCount, permissionCount := 0, 0
+		if row.InstanceID == e.id {
+			ownCount, permissionCount = 1, 1
+		} else if row.InstanceID == "a-leaf" {
+			ownCount = 1
+		} else if row.InstanceID == "z-peer" {
+			ownCount = 2
+		}
+		if got.OutstandingPrompts == nil || len(got.OutstandingPrompts) != ownCount || len(got.UnprovenRequests) != ownCount ||
+			len(got.PermissionRequests) != permissionCount || len(row.PermissionRequests) != permissionCount {
+			t.Fatalf("%s own prompt/request arrays changed: get=%+v list=%+v", row.InstanceID, got, row)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		params api.ListParams
+		ids    []string
+	}{
+		{"state", api.ListParams{State: []string{store.StateMissing}}, []string{"missing-root"}},
+		{"label", api.ListParams{Labels: []string{"family=ended-middle"}}, []string{"ended-middle"}},
+		{"parent", api.ListParams{Parent: e.id}, []string{"ended-middle", "prompt-free", "z-peer"}},
+		{"cwd", api.ListParams{Cwd: "/family/waiting-parent"}, []string{"waiting-parent"}},
+		{"tmux session", api.ListParams{TmuxSessionName: "ts-ended-middle"}, []string{"ended-middle"}},
+		{"limit", api.ListParams{Limit: 1}, []string{"waiting-parent"}},
+		{"check permission", api.ListParams{State: []string{store.StateCheckPermission}}, []string{e.id}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var source api.ListStore = e.s
+			if tc.name == "limit" {
+				order := []string{"waiting-parent"}
+				for id := range states {
+					if id != "waiting-parent" {
+						order = append(order, id)
+					}
+				}
+				source = orderedFamilyStore{e.s, order}
+			}
+			got, err := api.List(source, e.view(), tc.params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids := []string{}
+			for _, row := range got.Spawns {
+				ids = append(ids, row.InstanceID)
+				if !reflect.DeepEqual(row, baseline[row.InstanceID]) {
+					t.Fatalf("filter changed %s marker or existing fields: %+v / %+v", row.InstanceID, row, baseline[row.InstanceID])
+				}
+			}
+			slices.Sort(ids)
+			if !slices.Equal(ids, tc.ids) {
+				t.Fatalf("filtered IDs=%v; want %v", ids, tc.ids)
+			}
+		})
+	}
+	// Independent family history can still report working on a raw waiting
+	// ancestor; neither the pending interval nor its expiry changes prompts.
+	clock := tmuxfix.NewClock(e.now)
+	if err := apitest.SetFamilyHistory(e.dbPath, "waiting-parent", store.StateWaiting, store.StateWorking, clock.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	before := readFamilyHistories(t, e.dbPath, []string{"waiting-parent", "a-leaf"})
+	c := settleClientFor(t, e.dbPath, settleMax, tmuxfix.NewRecorder(), clock.Now)
+	api.SetProcCheckerForTest(c, e.pc)
+	api.SetSelfPIDNSForTest(c, func() (string, bool) { return e.ns, true })
+	for _, family := range []string{store.StateWorking, store.StateWaiting} {
+		status, got, row := clientReported(t, c, "waiting-parent")
+		if status.State != store.StateWaiting || status.DisplayedState != "" || status.FamilyState != family || got.FamilyState != family || row.FamilyState != family ||
+			!reflect.DeepEqual(row.PromptMarker, wantMarkers["waiting-parent"]) || len(got.FamilyOutstandingPrompts) != 1 || got.FamilyOutstandingPrompts[0].Request.RequestToken != native.RequestToken {
+			t.Fatalf("settled %s changed prompt/state facts: %+v %+v %+v", family, status, got, row)
+		}
+		clock.Advance(time.Duration(settleMax) * time.Millisecond)
+	}
+	if after := readFamilyHistories(t, e.dbPath, []string{"waiting-parent", "a-leaf"}); !reflect.DeepEqual(after, before) {
+		t.Fatalf("prompt reads changed independent family histories: before=%+v after=%+v", before, after)
 	}
 }
 

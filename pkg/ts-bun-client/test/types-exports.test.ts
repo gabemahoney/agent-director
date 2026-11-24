@@ -6,8 +6,8 @@
 
 import { test, expect } from "bun:test";
 import * as ad from "../src/index.js";
-import type { VersionResult, SpawnParams, MakeTemplateParams, StatusResult, GetResult, GetManyResult, ListRow, DecideResult, PermissionRequestInfo, OutstandingPrompt, Delivery } from "../src/types.js";
-import type { OutstandingPrompt as RootOutstandingPrompt } from "../src/index.js";
+import type { VersionResult, SpawnParams, MakeTemplateParams, StatusResult, GetResult, GetManyResult, ListRow, DecideResult, PermissionRequestInfo, OutstandingPrompt, PromptMarker, FamilyPrompt, Delivery } from "../src/types.js";
+import type { OutstandingPrompt as RootOutstandingPrompt, PromptMarker as RootPromptMarker, FamilyPrompt as RootFamilyPrompt } from "../src/index.js";
 import type { SweepParams, SweepResult, SweepCheck, FindMissingParams, FindMissingResult, DialogMaybeOpenDetails, ProvenGoneHow, IdleScreenAvailability } from "../src/index.js";
 import type { SendKeysResult, ResumeParams, PauseParams, GetForceResult, GetDeliveryResult, ForceResult, ForceOutcome, ForceReason, DeliveryResult, CantSendDetails, SendAcceptedForceFailedDetails } from "../src/index.js";
 import type { AgentDefaults, DeliveryFacts, DeliveryCapabilities, DeliveryModeLimits, ForceCapability, ForceStateCapability, ConfirmFromTranscriptsCapability } from "../src/index.js";
@@ -149,6 +149,63 @@ function _assertOutstandingPromptTypes(prompt: OutstandingPrompt, root: RootOuts
     parsedInput, numericTime, omittedGet, omittedMany, nullGet, nullMany];
 }
 void _assertOutstandingPromptTypes;
+
+// Typecheck (b.5to, SR-6.2/6.7, SR-8.1): both marker exports require a count and
+// owner array; list rows require a marker field, nullable when the Family is busy.
+function _assertPromptMarkerTypes(marker: PromptMarker, root: RootPromptMarker, row: ListRow): void {
+  const fromRoot: PromptMarker = root;
+  const fromTypes: RootPromptMarker = marker;
+  const fields: [number, string[]] = [marker.count, marker.owner_ids];
+  const listed: PromptMarker | null = row.prompt_marker;
+  const zero: ListRow["prompt_marker"] = { count: 0, owner_ids: [] };
+  // @ts-expect-error — count is required
+  const noCount: PromptMarker = { owner_ids: [] };
+  // @ts-expect-error — owner_ids is required, even when empty
+  const noOwners: PromptMarker = { count: 0 };
+  // @ts-expect-error — count is a number
+  const badCount: PromptMarker["count"] = "1";
+  // @ts-expect-error — owner_ids contains string instance IDs
+  const badOwners: PromptMarker["owner_ids"] = [1];
+  // @ts-expect-error — owner_ids is never null
+  const nullOwners: PromptMarker["owner_ids"] = null;
+  // @ts-expect-error — every list row requires its marker
+  const omitted: ListRow = {} as Omit<ListRow, "prompt_marker">;
+  // A busy Family is unknown; the required marker field accepts null.
+  const nullMarker: ListRow["prompt_marker"] = null;
+  void [fromRoot, fromTypes, fields, listed, zero, noCount, noOwners, badCount, badOwners, nullOwners, omitted, nullMarker];
+}
+void _assertPromptMarkerTypes;
+
+// Typecheck (b.5to, SR-6.3/6.7, SR-8.1): Family entries extend the existing prompt
+// shape at the same level; get and get-many require nullable Family fields.
+function _assertFamilyPromptTypes(family: FamilyPrompt, root: RootFamilyPrompt, prompt: OutstandingPrompt,
+  get: GetResult, many: GetManyResult): void {
+  const fromRoot: FamilyPrompt = root;
+  const fromTypes: RootFamilyPrompt = family;
+  const inherited: OutstandingPrompt = family;
+  const owner: string = family.instance_id;
+  const flat: FamilyPrompt = { ...prompt, instance_id: "owner" };
+  const arrays: (FamilyPrompt[] | null)[] = [get.family_outstanding_prompts, many.spawns[0]!.family_outstanding_prompts];
+  const empty: GetResult["family_outstanding_prompts"] = [];
+  const populated: GetManyResult["spawns"][number]["family_outstanding_prompts"] = [flat];
+  // @ts-expect-error — the owner's instance_id is required beside the prompt fields
+  const noOwner: FamilyPrompt = prompt;
+  // @ts-expect-error — owner identity is a string
+  const badOwner: FamilyPrompt["instance_id"] = 1;
+  // @ts-expect-error — owner identity is never null
+  const nullOwner: FamilyPrompt["instance_id"] = null;
+  // @ts-expect-error — get requires its Family array, even when empty
+  const omittedGet: GetResult = {} as Omit<GetResult, "family_outstanding_prompts">;
+  // @ts-expect-error — every get-many row requires its Family array too
+  const omittedMany: GetManyResult["spawns"][number] = {} as Omit<GetManyResult["spawns"][number], "family_outstanding_prompts">;
+  // A busy Family is unknown on get.
+  const nullGet: GetResult["family_outstanding_prompts"] = null;
+  // Each get-many entry can independently have an unknown busy Family.
+  const nullMany: GetManyResult["spawns"][number]["family_outstanding_prompts"] = null;
+  void [fromRoot, fromTypes, inherited, owner, arrays, empty, populated, noOwner, badOwner, nullOwner,
+    omittedGet, omittedMany, nullGet, nullMany];
+}
+void _assertFamilyPromptTypes;
 
 // Typecheck (SR-1.1, SR-2.1): agent is an optional string input on spawn and make-template and a required
 // string on get's and list's rows; tsc reports an unused directive if any of these changes.

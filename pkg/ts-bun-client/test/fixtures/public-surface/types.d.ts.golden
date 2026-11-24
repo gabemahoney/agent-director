@@ -254,6 +254,20 @@ export interface OutstandingPrompt {
      * nullable for future prompt sources without a relay-on request. */
     request: PermissionRequestInfo | null;
 }
+/** Distinct outstanding relay-on prompts in the whole stored Family, including own prompts
+ * and live descendants through terminal intermediates. Raw ended/missing owners contribute none. */
+export interface PromptMarker {
+    /** Number of distinct prompts, not owners. Zero means no counted prompt. */
+    count: number;
+    /** Each owner once, ordered by its oldest counted prompt then instance_id; [] when count is zero. */
+    owner_ids: string[];
+}
+/** An outstanding relay-on prompt attributed to its owning row, with the same opaque identity,
+ * kinds and nullable attribution/request meanings as OutstandingPrompt. */
+export interface FamilyPrompt extends OutstandingPrompt {
+    /** The prompt's owner, which may differ from the row whose Family is being read. */
+    instance_id: string;
+}
 /**
  * Whether `idle_screen` can apply to a row's agent: `"available"` for Claude and Codex,
  * `"unavailable"` for Cursor and pane-only agents. A capability outcome, never a state.
@@ -417,6 +431,10 @@ export interface ListRow {
      * `displayed_state`).
      */
     permission_requests: PermissionRequestInfo[];
+    /** Whole-Family marker, independent of filters and limit, from one later counting read
+     * after all projected request reads. Always present; {count: 0, owner_ids: []} means empty.
+     * Null means the Family could not be read because the store was busy: unknown, read again. */
+    prompt_marker: PromptMarker | null;
     /** A covered row's published Agent Defaults; omitted for an uncovered row. */
     agent_defaults?: AgentDefaults;
 }
@@ -933,6 +951,16 @@ export interface GetResult {
      * never null. Follows raw state without settling; raw ended and missing rows have `[]`.
      */
     outstanding_prompts: OutstandingPrompt[];
+    /**
+     * Own and descendant relay-on prompts once each, ordered by requested_at, owner instance_id,
+     * then record order. Raw-live owners contribute through ended/missing intermediates; a
+     * terminal row can still have live descendants. [] means no prompt. Null means the Family
+     * could not be read because the store was busy: unknown, read again. Other fields, including
+     * own outstanding_prompts, keep their earlier reading.
+     * A separate, later read/judge/read follows the own-request fallback attempt and preserves
+     * stored hook_gone_at without writing. Own prompts retain their earlier reading.
+     */
+    family_outstanding_prompts: FamilyPrompt[] | null;
 }
 /** The ids whose full rows are requested, in order. */
 export interface GetManyParams {

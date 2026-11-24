@@ -33,6 +33,14 @@ func emptyGetManyResult() GetManyResult {
 // GetMany never waits for the store's write lock or for a state to settle.
 // Agents are read one after another, each through get's own read, so they
 // are not one snapshot: family_state can disagree within one result.
+// Each entry also takes get's separate, later full Family Read after its own
+// request fallback attempt, through terminal targets as well as live ones.
+// family_outstanding_prompts is an array ordered by requested_at,
+// owner instance_id and record order, preserving stored hook_gone_at without
+// another write. Own prompts retain their earlier reading. A busy Family Read
+// leaves only that entry's Family array null (unknown: read again), preserving
+// its other fields and every other entry. Other Family errors and all JRS
+// errors return the original error and no rows, including earlier results.
 // A socket that stopped answering a lookup or pane listing for one id is
 // not asked again for later ids in the call. A capture timeout stops nothing;
 // each id keeps its own budget and held answers.

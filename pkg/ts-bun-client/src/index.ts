@@ -119,6 +119,8 @@ export type {
   VerbSummary,
   PermissionRequestInfo,
   OutstandingPrompt,
+  PromptMarker,
+  FamilyPrompt,
   ListRow,
   Delivery,
   RequestDelivery,

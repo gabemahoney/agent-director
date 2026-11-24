@@ -24,7 +24,7 @@ const realState: Record<string, string> = {
   "ordinary-cursor": "working",
 };
 const LIST_KEYS = ["agent", "confirmations", "cwd", "family_state", "idle_screen_availability", "instance_id", "labels", "last_seen_at",
-  "permission_requests", "process_liveness", "relay_mode", "started_at", "state", "state_changed_at", "tmux_session_name"];
+  "permission_requests", "process_liveness", "prompt_marker", "relay_mode", "started_at", "state", "state_changed_at", "tmux_session_name"];
 /** Every status result's main-field keys beside context and family_state. */
 const MAIN_KEYS = ["confirmations", "context", "failure_reason", "family_state", "process_liveness"];
 /** The busy-send blocks a covered (claude) row adds: status's Agent Defaults and delivery facts, list's Agent Defaults (SR-5.6). */

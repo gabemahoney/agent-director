@@ -15,7 +15,8 @@ import (
 // one that holds the dialog (not proven gone, b.146 step 2c, less a Cursor
 // request of an earlier launch; PermissionRow.HoldsDialog), open or closed in
 // agent-director's own records, in `get`'s unproven_requests (a row in any
-// state but ended and missing) and outstanding_prompts' nested request; and
+// state but ended and missing), outstanding_prompts' nested request and each
+// family_outstanding_prompts entry's nested request; and
 // the request an err_details names (the
 // base of RelayFallenBackDetails and DialogMaybeOpenDetails). ToolInput is
 // the raw JSON string from the DB column — callers parse it themselves; the
@@ -68,8 +69,9 @@ type OutstandingPrompt struct {
 	ToolInput string `json:"tool_input"`
 	// RequestedAt is when the request was recorded, as an RFC3339 timestamp.
 	RequestedAt time.Time `json:"requested_at"`
-	// Request is the full relay-on request, identical to its unproven_requests
-	// entry, including delivery facts. Nullable for future prompt sources
+	// Request is the full relay-on request, including delivery facts. An own
+	// prompt's request equals its unproven_requests entry; a Family entry's
+	// later read preserves the hook_gone_at stored then. Nullable for future sources
 	// without a relay-on request; currently always present.
 	Request *PermissionRequestInfo `json:"request"`
 }
@@ -235,8 +237,19 @@ type SpawnRow struct {
 	// show, oldest first (requested_at, then request_id). It maps exactly to
 	// UnprovenRequests with the full request nested in each entry. Eligibility
 	// follows raw state, without settling: ended and missing have none.
-	// Always a non-nil array, including on failure (encodes as [], never null).
+	// Non-nil on *store.Store success and every failure (encodes as [] when
+	// empty); nil on custom-store success without the optional Family Read.
 	OutstandingPrompts []OutstandingPrompt `json:"outstanding_prompts"`
+	// FamilyOutstandingPrompts lists the Family's relay-on prompts once each,
+	// ordered by requested_at, owner instance_id, then numeric request_id.
+	// Raw-live owners contribute their own prompts and reach ancestors through
+	// ended or missing intermediates. A separate, later read follows the own
+	// Judged Request Set and fallback attempt; it writes no hook_gone_at and
+	// never waits for a write lock. Own prompts retain their earlier reading.
+	// Nil (null) on a busy Family Read means unknown: read again; own fields
+	// stay as read. Nil also on custom-store success without the capability.
+	// Otherwise non-nil, including on every failure ([] when empty).
+	FamilyOutstandingPrompts []FamilyPrompt `json:"family_outstanding_prompts"`
 	// TranscriptStatus is a derived, operator-facing summary of the current
 	// session's transcript state (b.v2c AC8). Session history belongs to a
 	// life; "never_written" and "rotated" are decided on the visible history
@@ -389,18 +402,20 @@ func deriveTranscriptStatus(sessionID, jsonlPath string, historyLen int) string 
 
 // emptySpawnRow is the SpawnRow every failure of Get and (c *Client).Get
 // returns: every field is zero except AgentArgs, Labels, PermissionRequests,
-// UnprovenRequests, OutstandingPrompts and PriorSessions, which are non-nil and empty, as SpawnRow
+// UnprovenRequests, OutstandingPrompts, FamilyOutstandingPrompts and PriorSessions,
+// which are non-nil and empty, as SpawnRow
 // documents, so the result encodes them as [] and {} rather than null (b.4nt).
 // It builds a fresh value on each call, so no two results share a slice or
 // map.
 func emptySpawnRow() SpawnRow {
 	return SpawnRow{
-		AgentArgs:          []string{},
-		Labels:             map[string]string{},
-		PermissionRequests: []PermissionRequestInfo{},
-		UnprovenRequests:   []PermissionRequestInfo{},
-		OutstandingPrompts: []OutstandingPrompt{},
-		PriorSessions:      []PriorSession{},
+		AgentArgs:                []string{},
+		Labels:                   map[string]string{},
+		PermissionRequests:       []PermissionRequestInfo{},
+		UnprovenRequests:         []PermissionRequestInfo{},
+		OutstandingPrompts:       []OutstandingPrompt{},
+		FamilyOutstandingPrompts: []FamilyPrompt{},
+		PriorSessions:            []PriorSession{},
 	}
 }
 
@@ -410,7 +425,8 @@ func emptySpawnRow() SpawnRow {
 // Every failure (the row read's ErrSpawnNotFound or other error, the
 // session-history read's, the permission-request read's, and ErrClientClosed
 // from (c *Client).Get) returns emptySpawnRow: AgentArgs, Labels,
-// PermissionRequests, UnprovenRequests, OutstandingPrompts and PriorSessions non-nil and empty,
+// PermissionRequests, UnprovenRequests, OutstandingPrompts,
+// FamilyOutstandingPrompts and PriorSessions non-nil and empty,
 // every other field zero (b.4nt).
 //
 // On a row in any state but ended and missing, every permission request of
@@ -436,11 +452,24 @@ func emptySpawnRow() SpawnRow {
 //     request is identical to the corresponding UnprovenRequests entry.
 //
 // Eligibility follows raw state without settling. On an ended or missing row
-// no requests are read and all three arrays are empty and non-nil. Get is a
+// no own requests are read. PermissionRequests and UnprovenRequests are empty
+// and non-nil; OutstandingPrompts is too when the Family Read is supported. Get is a
 // reading verb and never waits for the store's write lock (b.146 problem 4):
 // it writes hook_gone_at on the requests of either list it found fallen back,
 // in one write, only if the lock is free at that moment, and otherwise
 // reports them with hook_gone_at as stored.
+//
+// With the optional Family Read, FamilyOutstandingPrompts comes from a separate
+// later read/judge/read operation after that own fallback attempt, including on
+// terminal targets and stores that do not observe displays. Raw-live descendants
+// can contribute through terminal intermediates. It uses the same judge/clock,
+// writes nothing, never waits for a write lock and reports hook_gone_at as stored.
+// Entries are ordered by requested_at, owner instance_id and numeric request_id.
+// Own prompts keep their earlier reading. A successful custom-store call without
+// the capability leaves both prompt arrays nil (null), regardless of state;
+// a busy Family Read also leaves only FamilyOutstandingPrompts nil (unknown:
+// read again), keeping the row, requests and own prompts as already read.
+// Other Family Read errors and all JRS read errors still fail the whole call.
 //
 // PriorSessions and TranscriptStatus cover the visible history only.
 // Session history belongs to a life: Get reads the entries of the life of
@@ -541,7 +570,6 @@ func getSettled(s GetStore, v RelayView, settle store.SettleRead, instanceID str
 		LivenessNote:            nullableString(row.LivenessNote),
 		PermissionRequests:      []PermissionRequestInfo{},
 		UnprovenRequests:        []PermissionRequestInfo{},
-		OutstandingPrompts:      []OutstandingPrompt{},
 		PriorSessions:           []PriorSession{},
 	}
 	out.ProcessLiveness, out.Confirmations = mainFields(s, row, settle)
@@ -585,6 +613,10 @@ func getSettled(s GetStore, v RelayView, settle store.SettleRead, instanceID str
 	// debounced (b.3ie), so the settled state can be any state, even ended or
 	// missing, while the raw check_permission shows its open requests.
 	j := newRelayJudge(v)
+	familyReader, hasFamily := familyPromptReaderOf(s)
+	if hasFamily {
+		out.OutstandingPrompts = []OutstandingPrompt{}
+	}
 	var judged *judgedRequestSet
 	if !finishedState(row.State) {
 		judged, err = readJudgedRequests(s.PermissionRequestsForSpawn, j, instanceID)
@@ -596,11 +628,22 @@ func getSettled(s GetStore, v RelayView, settle store.SettleRead, instanceID str
 			out.PermissionRequests = open
 		}
 		out.UnprovenRequests = unproven
-		out.OutstandingPrompts = prompts
+		if hasFamily {
+			out.OutstandingPrompts = prompts
+		}
 	}
 	now := j.now()
 	slots := goneSlotsOf(nil, out.PermissionRequests, row.Agent, row.RelayMode, now)
 	attempted, err := recordGone(s, now, readerLockWait, goneSlotsOf(slots, out.UnprovenRequests, row.Agent, row.RelayMode, now))
+	if hasFamily {
+		var familyErr error
+		out.FamilyOutstandingPrompts, familyErr = readFamilyPromptInfos(familyReader, j, instanceID)
+		// A busy Family read leaves only the summary unknown; own fields
+		// retain their earlier reading. Every other read error still fails.
+		if familyErr != nil && !errors.Is(familyErr, store.ErrStoreBusy) {
+			return emptySpawnRow(), familyErr
+		}
+	}
 
 	// A store that does not observe permissions keeps the state computed
 	// above, with no state detail, as list does.
@@ -632,8 +675,17 @@ func getSettled(s GetStore, v RelayView, settle store.SettleRead, instanceID str
 // raw live row outstanding_prompts maps those unproven_requests to prompts
 // with opaque identities, nullable reported subagent IDs and kind open or
 // answered_may_still_show. Each nests the identical full request. This array
-// is never null, including on failures, and follows raw state without settling;
-// raw ended and missing rows carry []. On a
+// is never null on the Client or on failures and follows raw state without
+// settling; raw ended and missing rows carry []. family_outstanding_prompts
+// includes own and descendant prompts from raw-live owners, through terminal
+// intermediates, ordered by requested_at, owner instance_id and numeric
+// request_id. Its separate later read/judge/read follows the own fallback
+// attempt, writes nothing and preserves hook_gone_at as stored then; own
+// prompts retain their earlier reading. Own prompts stay non-null on the Client;
+// a busy Family Read leaves only family_outstanding_prompts null (unknown: read
+// again), preserving earlier row/request fields. Both arrays are non-null on
+// failures; package-level Get leaves both nil on custom-store success without
+// the Family Read. Other Family errors and all JRS errors fail the call. On a
 // pending row it also carries launch_started_at, when the agent's launch
 // began. When the row records one, it carries tmux_socket, the tmux socket
 // the row's latest launch uses, in any state. prior_sessions and

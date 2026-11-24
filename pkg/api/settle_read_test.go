@@ -10,6 +10,7 @@ package api_test
 
 import (
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -217,6 +218,18 @@ func TestClientSettledReadsKeepRawExtras(t *testing.T) {
 			kinds = append(kinds, "open")
 		}
 		assertOutstanding(t, row, "", kinds...)
+		wantOwners := []string{}
+		if tc.prompts != 0 {
+			wantOwners = append(wantOwners, tc.id)
+		}
+		if !reflect.DeepEqual(listed.PromptMarker, &api.PromptMarker{Count: tc.prompts, OwnerIDs: wantOwners}) ||
+			row.FamilyOutstandingPrompts == nil || len(row.FamilyOutstandingPrompts) != tc.prompts {
+			t.Fatalf("%s: raw-state family prompts marker=%+v summary=%+v; want %d", tc.id, listed.PromptMarker, row.FamilyOutstandingPrompts, tc.prompts)
+		}
+		if tc.prompts == 1 && (row.FamilyOutstandingPrompts[0].InstanceID != tc.id ||
+			!reflect.DeepEqual(paJSON(t, row.FamilyOutstandingPrompts[0].OutstandingPrompt), paJSON(t, row.OutstandingPrompts[0]))) {
+			t.Fatalf("%s: settled family prompt differs from its own prompt", tc.id)
+		}
 	}
 	status, row, listed := clientReported(t, c, started)
 	if status.State != store.StatePending || status.LaunchStartedAt != nil || row.LaunchStartedAt != nil ||

@@ -526,7 +526,8 @@ func nullableTime(t time.Time) *time.Time {
 
 // permissionRequestInfo projects pr, with its delivery facts d, as one
 // element of get's, get-many's and list's permission_requests, get's and
-// get-many's unproven_requests and outstanding_prompts' nested request.
+// get-many's unproven_requests and the nested request of outstanding_prompts
+// and family_outstanding_prompts.
 func permissionRequestInfo(pr PermissionRow, d RequestDelivery) PermissionRequestInfo {
 	return PermissionRequestInfo{
 		RequestID:       pr.RequestID,
@@ -641,8 +642,9 @@ func judgedSpawnInfos(r *judgedRequestSet, j relayJudge, sp Spawn) (open, unprov
 }
 
 // outstandingPromptOf maps one judged relay-on request to a prompt. request
-// points at its final unproven entry so the existing fallback write also
-// updates the nested delivery facts. Family entries reuse this mapping.
+// points at stable storage: an own prompt's final unproven entry, updated by
+// the existing fallback write, or a Family entry's separately read request,
+// whose stored delivery facts receive no Family fallback write.
 func outstandingPromptOf(pr PermissionRow, request *PermissionRequestInfo) OutstandingPrompt {
 	kind := "answered_may_still_show"
 	if pr.AwaitsAnswer() {

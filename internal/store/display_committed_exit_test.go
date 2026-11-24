@@ -50,6 +50,7 @@ func TestDisplayCommittedExitReportedDuringCleanup(t *testing.T) {
 				t.Fatal(err)
 			}
 			view := api.RelayView{Now: func() time.Time { return now }}
+			familyUnknown := false
 			read := func() (map[string]projection, error) {
 				out := map[string]projection{}
 				switch verb {
@@ -59,6 +60,7 @@ func TestDisplayCommittedExitReportedDuringCleanup(t *testing.T) {
 					return out, err
 				case "get":
 					r, err := api.Get(s, view, id)
+					familyUnknown = r.FamilyOutstandingPrompts == nil
 					wantHistory := []api.PriorSession{{SessionID: "earlier", JSONLPath: "/previous", RecordedAt: "2023-11-14T22:13:20Z"}}
 					if err == nil && !reflect.DeepEqual(r.PriorSessions, wantHistory) {
 						t.Errorf("history during cleanup=%+v; want %+v", r.PriorSessions, wantHistory)
@@ -67,7 +69,9 @@ func TestDisplayCommittedExitReportedDuringCleanup(t *testing.T) {
 					return out, err
 				default:
 					r, err := api.List(s, view, api.ListParams{})
+					familyUnknown = true
 					for _, row := range r.Spawns {
+						familyUnknown = familyUnknown && row.PromptMarker == nil
 						out[row.InstanceID] = projection{state: row.State, family: row.FamilyState}
 					}
 					return out, err
@@ -160,6 +164,9 @@ func TestDisplayCommittedExitReportedDuringCleanup(t *testing.T) {
 			}
 			if err != nil || !reflect.DeepEqual(got, want) {
 				t.Errorf("committing %s during cleanup=%+v %v; want its committed exit %+v", verb, got, err, want)
+			}
+			if verb != "status" && !familyUnknown {
+				t.Errorf("Family during %s cleanup is not null", verb)
 			}
 			release()
 			after, err := s.GetSpawn(id)

@@ -45,7 +45,7 @@ func TestCursorReadsWithBlockedTrail(t *testing.T) {
 				switch verb {
 				case "Get":
 					row, err := c.Get(b.InstanceID)
-					if err != nil && !reflect.DeepEqual(row, api.SpawnRow{AgentArgs: []string{}, Labels: map[string]string{}, PermissionRequests: []api.PermissionRequestInfo{}, UnprovenRequests: []api.PermissionRequestInfo{}, OutstandingPrompts: []api.OutstandingPrompt{}, PriorSessions: []api.PriorSession{}}) {
+					if err != nil && !reflect.DeepEqual(row, api.SpawnRow{AgentArgs: []string{}, Labels: map[string]string{}, PermissionRequests: []api.PermissionRequestInfo{}, UnprovenRequests: []api.PermissionRequestInfo{}, OutstandingPrompts: []api.OutstandingPrompt{}, FamilyOutstandingPrompts: []api.FamilyPrompt{}, PriorSessions: []api.PriorSession{}}) {
 						t.Errorf("Get failure shape: %+v", row)
 					}
 					return row.State, err

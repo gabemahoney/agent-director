@@ -11,18 +11,24 @@ package api_test
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/sqliteobserve"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
@@ -327,6 +333,9 @@ func TestOutstandingPromptsShareFirstFallback(t *testing.T) {
 		if len(prompts) != 3 || len(row.PermissionRequests) != 3 {
 			t.Fatalf("requests = %+v; prompts = %v; want three open requests", row.PermissionRequests, prompts)
 		}
+		if len(row.FamilyOutstandingPrompts) != len(prompts) {
+			t.Fatalf("first fallback family = %+v; want all three own prompts", row.FamilyOutstandingPrompts)
+		}
 		allStored := true
 		for slot, index := range []int{1, 2, 0} {
 			spec, seed := specs[index], seeds[index]
@@ -352,6 +361,10 @@ func TestOutstandingPromptsShareFirstFallback(t *testing.T) {
 				"tool_name": spec.tool, "tool_input": spec.input, "requested_at": spec.created.Format(time.RFC3339Nano), "request": paJSON(t, info)}
 			if !reflect.DeepEqual(prompts[slot], want) {
 				t.Fatalf("prompt %d = %v; want %v", slot, prompts[slot], want)
+			}
+			family := row.FamilyOutstandingPrompts[slot]
+			if family.InstanceID != e.id || !reflect.DeepEqual(paJSON(t, family.OutstandingPrompt), want) {
+				t.Fatalf("first fallback family %d = %+v; want owner %s and %v", slot, family, e.id, want)
 			}
 		}
 		return allStored
@@ -383,9 +396,13 @@ func TestOutstandingPromptsAckBetweenSamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prompts := assertOutstandingRequestCopies(t, row)
-	if !acked || len(row.PermissionRequests) != 0 || len(prompts) != 1 || prompts[0]["kind"] != "answered_may_still_show" {
-		t.Fatalf("ack=%v permissions=%+v prompts=%v", acked, row.PermissionRequests, prompts)
+	// readLeaseStore hides the optional Family Read, so both prompt arrays
+	// are unknown while the original request/delivery assertions still apply.
+	if row.OutstandingPrompts != nil || row.FamilyOutstandingPrompts != nil {
+		t.Fatalf("prompt arrays = %+v, %+v; want null without Family Read", row.OutstandingPrompts, row.FamilyOutstandingPrompts)
+	}
+	if !acked || len(row.PermissionRequests) != 0 || len(row.UnprovenRequests) != 1 {
+		t.Fatalf("ack=%v permissions=%+v unproven=%+v", acked, row.PermissionRequests, row.UnprovenRequests)
 	}
 	info := row.UnprovenRequests[0]
 	if info.Decision == nil || *info.Decision != "allow" || info.Delivery != api.DeliveryDelivered || info.HookGoneAt != nil || !e.request(t).DeliveredAt.Equal(e.now) {
@@ -393,22 +410,356 @@ func TestOutstandingPromptsAckBetweenSamples(t *testing.T) {
 	}
 }
 
+// familyBoundaryStore opts a narrow, non-observing provider into Family reads.
+// Only the new capability has an injected error or a causal boundary callback.
+type familyBoundaryStore struct {
+	*narrowRecoveryStore
+	familyErr    error
+	beforeFamily func()
+}
+
+func (s *familyBoundaryStore) ReadFamilyPromptCounts(wait time.Duration) ([]store.FamilyPromptReach, error) {
+	if s.familyErr != nil {
+		return nil, s.familyErr
+	}
+	return s.s.ReadFamilyPromptCounts(wait)
+}
+
+func (s *familyBoundaryStore) ReadFamilyPrompts(id string, wait time.Duration) (store.FamilyPromptRows, error) {
+	if s.familyErr != nil {
+		return store.FamilyPromptRows{}, s.familyErr
+	}
+	if s.beforeFamily != nil {
+		before := s.beforeFamily
+		s.beforeFamily = nil
+		before()
+	}
+	return s.s.ReadFamilyPrompts(id, wait)
+}
+
+// b.5to: the later Family reading must not replace the captured own reading,
+// even on a provider that returns before display observation.
+func TestFamilyPromptsReadAfterOwnRequests(t *testing.T) {
+	t.Parallel()
+	e := newRelayEnvAgent(t, relayEnvHook, store.AgentCodex)
+	s := &familyBoundaryStore{narrowRecoveryStore: &narrowRecoveryStore{s: e.s}, beforeFamily: func() {
+		if ok, err := e.s.DecidePermissionRequest(e.id, storefix.TestRequestTokenA, "allow", "", store.WriterProcessDecide); err != nil || !ok {
+			t.Fatalf("decide = %v, %v", ok, err)
+		}
+		if _, _, ok, err := e.s.AckRelayDecision(e.id, storefix.TestRequestTokenA, e.now, store.DefaultLockWait, nil); err != nil || !ok {
+			t.Fatalf("ack = %v, %v", ok, err)
+		}
+	}}
+	row, err := api.Get(s, e.view(), e.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompts := assertOutstandingRequestCopies(t, row)
+	if len(prompts) != 1 || prompts[0]["kind"] != "open" || len(row.PermissionRequests) != 1 ||
+		row.UnprovenRequests[0].Decision != nil || row.UnprovenRequests[0].Delivery != api.DeliveryNotConfirmed {
+		t.Fatalf("own reading = %+v / %v; want the earlier open request", row, prompts)
+	}
+	if len(row.FamilyOutstandingPrompts) != 1 {
+		t.Fatalf("later family = %+v; want the acknowledged request", row.FamilyOutstandingPrompts)
+	}
+	family := row.FamilyOutstandingPrompts[0]
+	info := family.Request
+	if family.InstanceID != e.id || family.PromptID != prompts[0]["prompt_id"] || family.Kind != "answered_may_still_show" ||
+		info == nil || info.RequestToken != storefix.TestRequestTokenA || info.Decision == nil || *info.Decision != "allow" ||
+		info.Delivery != api.DeliveryDelivered || info.HookGoneAt != nil || !e.request(t).DeliveredAt.Equal(e.now) {
+		t.Fatalf("later family = %+v request=%+v; want delivered allow, answered_may_still_show", family, info)
+	}
+}
+
+// b.5to: non-busy Family read failures retain each verb's original empty envelope.
+func TestFamilyPromptReadFailures(t *testing.T) {
+	t.Parallel()
+	e := newRelayEnv(t, relayEnvHook)
+	wantErr := fmt.Errorf("family read: %w", sql.ErrConnDone)
+	s := &familyBoundaryStore{narrowRecoveryStore: &narrowRecoveryStore{s: e.s}, familyErr: wantErr}
+	list, err := api.List(s, e.view(), api.ListParams{})
+	if err != wantErr || jsonOf(t, list) != `{"spawns":[]}` {
+		t.Errorf("family List failure = %s, %v; want original error and empty list", jsonOf(t, list), err)
+	}
+	row, err := api.Get(s, e.view(), e.id)
+	if err != wantErr || jsonOf(t, row) != emptyGetJSON {
+		t.Errorf("family Get failure = %s, %v; want original error and complete empty row", jsonOf(t, row), err)
+	}
+}
+
+// b.5to D4: a native Family read retaining this Client's only connection
+// leaves its Family unknown, preserving every earlier field and later sibling;
+// following the read-again advice restores the populated Family result.
+func TestFamilyPromptsBusyPreserveEarlierResults(t *testing.T) {
+	t.Parallel()
+	for _, verb := range []string{"get", "get-many", "list"} {
+		t.Run(verb, func(t *testing.T) {
+			t.Parallel()
+			p := newCodexPAEnv(t)
+			p.pc.Set(relayEnvHook.PID, procfix.Alive(relayEnvHook.Starttime))
+			sibling := p.seedRow(t, killRowSpec{State: store.StateCheckPermission, RelayOn: true, Opts: agentRowOpts(store.AgentCodex)})
+			storefix.SeedRelayRequest(t, p.st, sibling.ID, store.RelayRequest{RequestToken: storefix.TestRequestTokenB,
+				ToolName: "Read", ToolInput: `{"path":"sibling"}`, Hook: relayEnvHook, SettledAt: p.now.Add(time.Hour)})
+			cfg := filepath.Join(t.TempDir(), "config.toml")
+			// The next entry's settle clock is a boundary before its row read.
+			apitest.WriteKeysConfig(t, cfg, apitest.ConfigKeys{StateSettleMs: 1})
+			c, _, err := p.clientFor(t, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			api.SetSelfPIDNSForTest(c, func() (string, bool) { return relayNS, true })
+			read := func() (map[string]any, error) {
+				switch verb {
+				case "get":
+					row, err := c.Get(p.r.ID)
+					return paJSON(t, row), err
+				case "get-many":
+					rows, err := c.GetMany([]string{p.r.ID, sibling.ID})
+					return paJSON(t, rows), err
+				default:
+					rows, err := c.List(api.ListParams{})
+					return paJSON(t, rows), err
+				}
+			}
+			baseline, err := read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := paJSON(t, baseline) // Keep the uncontended result unmodified for the retry.
+			if verb == "get" {
+				if len(want["outstanding_prompts"].([]any)) != 1 || len(want["family_outstanding_prompts"].([]any)) != 1 {
+					t.Fatalf("expected nonempty own and Family prompts: %v", want)
+				}
+				want["family_outstanding_prompts"] = nil
+			} else {
+				rows := want["spawns"].([]any)
+				if len(rows) != 2 {
+					t.Fatalf("expected two rows: %v", want)
+				}
+				for i, value := range rows {
+					row := value.(map[string]any)
+					if verb == "list" {
+						if row["prompt_marker"].(map[string]any)["count"] != float64(1) {
+							t.Fatalf("expected nonempty marker: %v", row)
+						}
+						row["prompt_marker"] = nil
+					} else {
+						if len(row["outstanding_prompts"].([]any)) != 1 || len(row["family_outstanding_prompts"].([]any)) != 1 {
+							t.Fatalf("expected nonempty own and Family prompts: %v", row)
+						}
+						if i == 0 {
+							row["family_outstanding_prompts"] = nil
+						}
+					}
+				}
+			}
+			reached, free := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			release := func() { once.Do(func() { close(free) }) }
+			t.Cleanup(release)
+			var parked atomic.Bool
+			stop, err := api.ObserveClientSQLiteForTest(c, func(d driver.Driver) driver.Driver {
+				return sqliteobserve.Wrap(d, sqliteobserve.Hooks{Before: func(_ context.Context, q string) error {
+					if strings.HasPrefix(q, "WITH RECURSIVE family_prompt_source(") && parked.CompareAndSwap(false, true) {
+						close(reached)
+						<-free
+					}
+					return nil
+				}})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				release()
+				if err := stop(context.Background()); err != nil {
+					t.Error(err)
+				}
+			}()
+			// No clock runs inside the parked query. The next caller clock is
+			// after its bounded read returned busy; free cleanup before a sibling.
+			api.SetClockForTest(c, func() time.Time {
+				select {
+				case <-reached:
+					release()
+					if err := api.WaitClientStoreForTest(c, p.r.ID, 10*time.Second); err != nil {
+						t.Errorf("release Family connection: %v", err)
+					}
+				default:
+				}
+				return p.now
+			})
+			var got map[string]any
+			readUnderLease(t, reached, release, func() { got, err = read() })
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("busy Family %s = %v, %v; want only Family null: %v", verb, got, err, want)
+			}
+			switch verb {
+			case "get":
+				adviceAssertManifest(t, verb, "family_outstanding_prompts", "unknown, read the row again")
+			case "get-many":
+				adviceAssertManifest(t, verb, "spawns", "unknown: read that row again")
+			case "list":
+				adviceAssertManifest(t, verb, "spawns", "unknown: read again")
+			}
+			release()
+			if err := api.WaitClientStoreForTest(c, p.r.ID, 10*time.Second); err != nil {
+				t.Fatalf("join released Family read: %v", err)
+			}
+			got, err = read()
+			if err != nil || !reflect.DeepEqual(got, baseline) {
+				t.Errorf("read-again Family %s = %v, %v; want populated uncontended result: %v", verb, got, err, baseline)
+			}
+		})
+	}
+}
+
+// b.5to: unsupported custom providers report unknown even for terminal rows;
+// the existing state and own/unproven request contract remains available.
+func TestFamilyPromptsAbsentCapability(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{store.StateCheckPermission, store.StateEnded, store.StateMissing} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			e := newRelayEnv(t, relayEnvHook)
+			if state != store.StateCheckPermission {
+				if err := seedAgentState(e.s, e.dbPath, e.id, state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := &narrowRecoveryStore{s: e.s}
+			list, err := api.List(s, e.view(), api.ListParams{})
+			if err != nil || len(list.Spawns) != 1 || list.Spawns[0].State != state {
+				t.Fatalf("custom List = %+v, %v", list, err)
+			}
+			if marker, present := paJSON(t, list.Spawns[0])["prompt_marker"]; !present || marker != nil {
+				t.Fatalf("custom prompt_marker = %v, present=%v; want explicit null", marker, present)
+			}
+			row, err := api.Get(s, e.view(), e.id)
+			if err != nil || row.InstanceID != e.id || row.State != state {
+				t.Fatalf("custom Get = %+v, %v", row, err)
+			}
+			wire := paJSON(t, row)
+			for _, field := range []string{"outstanding_prompts", "family_outstanding_prompts"} {
+				if value, present := wire[field]; !present || value != nil {
+					t.Errorf("custom %s = %v, present=%v; want explicit null", field, value, present)
+				}
+			}
+			wantRequests := 0
+			if state == store.StateCheckPermission {
+				wantRequests = 1
+			}
+			if row.PermissionRequests == nil || row.UnprovenRequests == nil || len(row.PermissionRequests) != wantRequests ||
+				len(row.UnprovenRequests) != wantRequests || len(list.Spawns[0].PermissionRequests) != wantRequests {
+				t.Fatalf("custom request lists changed: get=%+v list=%+v", row, list)
+			}
+			if wantRequests == 1 && (row.UnprovenRequests[0].RequestToken != storefix.TestRequestTokenA ||
+				row.UnprovenRequests[0].Delivery != api.DeliveryNotConfirmed || !reflect.DeepEqual(row.PermissionRequests, row.UnprovenRequests)) {
+				t.Fatalf("custom own request facts changed: %+v", row)
+			}
+		})
+	}
+}
+
+// b.5to: judging a descendant never starts its fallback clock on an ancestor
+// read; a subsequent owner read can commit it, and later summaries expose it.
+func TestFamilyPromptsDoNotRecordDescendantFallback(t *testing.T) {
+	t.Parallel()
+	p := newCodexPAEnv(t)
+	parent, err := apitest.SeedSpawn(p.dbPath, "", store.StateEnded, "", "off", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := apitest.SeedParentChild(p.dbPath, parent, p.r.ID); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := p.client(t)
+	api.SetSelfPIDNSForTest(c, func() (string, bool) { return relayNS, true })
+	before := p.request(t, storefix.TestRequestTokenA)
+	if !before.HookGoneAt.IsZero() || !before.FallbackAt.IsZero() || before.FallbackBasis != "" {
+		t.Fatalf("fixture already has fallback facts: %+v", before)
+	}
+	readAncestor := func(many bool, wantGone *time.Time) {
+		t.Helper()
+		var row api.SpawnRow
+		var err error
+		if many {
+			res, readErr := c.GetMany([]string{parent})
+			if readErr != nil || len(res.Spawns) != 1 || len(res.NotFound) != 0 {
+				t.Fatalf("ancestor GetMany = %+v, %v", res, readErr)
+			}
+			row = res.Spawns[0]
+		} else {
+			row, err = api.Get(p.st, p.view(), parent)
+		}
+		if err != nil || row.State != store.StateEnded || len(row.OutstandingPrompts) != 0 || len(row.FamilyOutstandingPrompts) != 1 {
+			t.Fatalf("ancestor reading = %+v, %v", row, err)
+		}
+		family := row.FamilyOutstandingPrompts[0]
+		if family.InstanceID != p.r.ID || family.Kind != "open" || family.Request == nil ||
+			family.Request.RequestID != before.RequestID || family.Request.Delivery != api.DeliveryFallenBack ||
+			aliveIs(family.Request.HookAlive) != "false" || !reflect.DeepEqual(family.Request.HookGoneAt, wantGone) {
+			t.Fatalf("ancestor family = %+v request=%+v; want fallen_back with stored hook_gone_at %v", family, family.Request, wantGone)
+		}
+	}
+	for _, many := range []bool{false, true} {
+		readAncestor(many, nil)
+		if after := p.request(t, storefix.TestRequestTokenA); !reflect.DeepEqual(after, before) {
+			t.Fatalf("ancestor changed descendant request: before=%+v after=%+v", before, after)
+		}
+	}
+	attempts, elapsed, committed := apitest.RepeatUntilCommitted(func() bool {
+		if _, err := api.Get(p.st, p.view(), p.r.ID); err != nil {
+			t.Fatal(err)
+		}
+		return !p.request(t, storefix.TestRequestTokenA).HookGoneAt.IsZero()
+	})
+	after := p.request(t, storefix.TestRequestTokenA)
+	if !committed || !after.HookGoneAt.Equal(p.now) || !after.FallbackAt.Equal(p.now) || after.FallbackBasis != store.FallbackProcess {
+		t.Fatalf("owner fallback = %+v after %d attempts over %s; want both clocks at %v", after, attempts, elapsed, p.now)
+	}
+	for _, many := range []bool{false, true} {
+		readAncestor(many, &p.now)
+	}
+}
+
 // TestReadersNeverWaitForTheWriteLock (b.146 problem 4 and the b.146
 // property): with another process holding the write lock and the store's
-// busy timeout at its largest, get-permission, get and list return at once
+// busy timeout at its largest, get-permission, get, get-many and list return at once
 // with the request fallen back and no hook_gone_at, and write none; once the
 // lock is free a reader records hook_gone_at, and later readers report that
 // first instant.
 func TestReadersNeverWaitForTheWriteLock(t *testing.T) {
 	t.Parallel()
-	e := newRelayEnv(t, relayEnvHook)
+	p := newPAEnv(t)
+	e := &relayEnv{s: p.st, dbPath: p.dbPath, id: p.r.ID, pc: p.pc, ns: relayNS, now: p.now, settled: p.now.Add(time.Hour)}
 	e.pc.Set(relayEnvHook.PID, procfix.Gone())
+	cfg := filepath.Join(t.TempDir(), "config.toml")
+	apitest.WriteKeysConfig(t, cfg, apitest.ConfigKeys{StoreBusyTimeoutMs: config.MaxStoreBusyTimeoutMs})
+	c, _, err := p.clientFor(t, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.SetSelfPIDNSForTest(c, func() (string, bool) { return relayNS, true })
 	slow, err := store.OpenWithBusyTimeout(e.dbPath, config.MaxStoreBusyTimeoutMs)
 	if err != nil {
 		t.Fatalf("OpenWithBusyTimeout: %v", err)
 	}
 	defer slow.Close()
+	before := e.request(t)
 	release := apitest.HoldWriteLock(t, e.dbPath, time.Minute)
+	assertFamily := func(row api.SpawnRow) {
+		t.Helper()
+		if len(row.FamilyOutstandingPrompts) != 1 || len(row.UnprovenRequests) != 1 {
+			t.Fatalf("held-lock family = %+v; want one request", row.FamilyOutstandingPrompts)
+		}
+		family := row.FamilyOutstandingPrompts[0]
+		if family.InstanceID != e.id || family.Kind != "open" || family.Request == nil ||
+			family.Request.HookGoneAt != nil || family.Request.Delivery != api.DeliveryFallenBack ||
+			!reflect.DeepEqual(paJSON(t, family.Request), paJSON(t, row.UnprovenRequests[0])) {
+			t.Fatalf("held-lock family = %+v; want unchanged fallen-back own request", family)
+		}
+	}
 
 	readers := map[string]func() (*time.Time, string){
 		"get-permission": func() (*time.Time, string) { r := e.getPermission(t, slow); return r.HookGoneAt, r.Delivery },
@@ -421,7 +772,18 @@ func TestReadersNeverWaitForTheWriteLock(t *testing.T) {
 			if len(prompts) != 1 || prompts[0]["kind"] != "open" || prompts[0]["subagent_id"] != nil || row.UnprovenRequests[0].HookGoneAt != nil {
 				t.Fatalf("held-lock prompts = %v; want one open request without hook_gone_at", prompts)
 			}
+			assertFamily(row)
 			return row.PermissionRequests[0].HookGoneAt, row.PermissionRequests[0].Delivery
+		},
+		"get-many": func() (*time.Time, string) {
+			res, err := c.GetMany([]string{e.id})
+			if err != nil || len(res.Spawns) != 1 || len(res.NotFound) != 0 || len(res.Spawns[0].PermissionRequests) != 1 {
+				t.Fatalf("GetMany = %+v, %v", res, err)
+			}
+			assertOutstandingRequestCopies(t, res.Spawns[0])
+			assertFamily(res.Spawns[0])
+			r := res.Spawns[0].PermissionRequests[0]
+			return r.HookGoneAt, r.Delivery
 		},
 		"list": func() (*time.Time, string) {
 			res, err := api.List(slow, e.view(), api.ListParams{})
@@ -429,22 +791,32 @@ func TestReadersNeverWaitForTheWriteLock(t *testing.T) {
 				t.Fatalf("List = %+v, %v", res.Spawns, err)
 			}
 			r := res.Spawns[0].PermissionRequests[0]
+			if marker := res.Spawns[0].PromptMarker; marker == nil || marker.Count != 1 || !reflect.DeepEqual(marker.OwnerIDs, []string{e.id}) {
+				t.Fatalf("held-lock marker = %+v; want one prompt owned by %s", marker, e.id)
+			}
 			return r.HookGoneAt, r.Delivery
 		},
 	}
-	for name, read := range readers {
-		start := time.Now()
-		goneAt, delivery := read()
-		if took := time.Since(start); took > time.Second {
-			t.Errorf("%s took %v under a held write lock; want it at once", name, took)
+	held := make(chan struct{})
+	close(held)
+	readUnderLease(t, held, release, func() {
+		for name, read := range readers {
+			start := time.Now()
+			goneAt, delivery := read()
+			if took := time.Since(start); took > time.Second {
+				t.Errorf("%s took %v under a held write lock; want it at once", name, took)
+			}
+			if delivery != api.DeliveryFallenBack || goneAt != nil {
+				t.Errorf("%s = delivery %q, hook_gone_at %v; want fallen_back with none recorded", name, delivery, goneAt)
+			}
 		}
-		if delivery != api.DeliveryFallenBack || goneAt != nil {
-			t.Errorf("%s = delivery %q, hook_gone_at %v; want fallen_back with none recorded", name, delivery, goneAt)
-		}
-	}
+	})
 	release()
 	if got := e.request(t).HookGoneAt; !got.IsZero() {
 		t.Fatalf("hook_gone_at = %v after readers under a held lock; want none written", got)
+	}
+	if after := e.request(t); !after.FallbackAt.Equal(before.FallbackAt) || after.FallbackBasis != before.FallbackBasis {
+		t.Fatalf("fallback clock changed under held writer: before=%+v after=%+v", before, after)
 	}
 
 	first := e.now
