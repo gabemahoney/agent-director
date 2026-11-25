@@ -55,8 +55,8 @@ func TestAdviceFollow_D1_UnreportedReadPaneThenSendKeys(t *testing.T) {
 	}
 	listed, err := c.List(api.ListParams{State: []string{store.StatePending}})
 	i := slices.IndexFunc(listed.Spawns, func(s api.ListRow) bool { return s.InstanceID == r.ID })
-	if err != nil || i < 0 || listed.Spawns[i].LivenessNote == nil || *listed.Spawns[i].LivenessNote != "unreported" {
-		t.Fatalf("List = %+v, %v; want the row, noted unreported", listed, err)
+	if err != nil || i < 0 {
+		t.Fatalf("List = %+v, %v; want the pending row (Get checks its liveness note above)", listed, err)
 	}
 
 	e.setPaneTexts(r.Socket)

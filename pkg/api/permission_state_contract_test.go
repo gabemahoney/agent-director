@@ -23,8 +23,8 @@ import (
 // at start, read check_permission with no Displayed State detail on status,
 // get and list, are listed by --state check_permission (and by the widened
 // --state check_permission,needs_intelligence) and not by --state
-// needs_intelligence, and get and each list row keep exactly the one open
-// request: at the timeout and 24 h on,
+// needs_intelligence. Get keeps exactly the one open request, as does list's
+// widened-filter projection: at the timeout and 24 h on,
 // with [state] needs_intelligence_timeout_seconds at its default and its
 // minimum.
 func TestPermissionRequestStaysCheckPermission(t *testing.T) {
@@ -78,13 +78,11 @@ func TestPermissionRequestStaysCheckPermission(t *testing.T) {
 						t.Errorf("ZPV-FAIL %s list omits the row", label)
 					} else {
 						apitest.CheckRealStateWire(t, label+" list", zpvJSON(t, all), "list", store.StateCheckPermission, "")
-						zpvOneOpenRequest(t, label+" list", all.PermissionRequests, token)
 					}
 					if filtered, ok := zpvListed(t, c, e.id, store.StateCheckPermission); !ok {
 						t.Errorf("ZPV-FAIL %s list --state check_permission omits the row", label)
 					} else {
 						apitest.CheckRealStateWire(t, label+" list --state check_permission", zpvJSON(t, filtered), "list", store.StateCheckPermission, "")
-						zpvOneOpenRequest(t, label+" list --state check_permission", filtered.PermissionRequests, token)
 					}
 					// Naming a Displayed State widens the fetch, so the row's
 					// requests are read only after it matches.

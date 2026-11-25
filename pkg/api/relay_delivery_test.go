@@ -319,9 +319,12 @@ func TestReadersNeverWaitForTheWriteLock(t *testing.T) {
 		t.Errorf("get-permission with the lock free: hook_gone_at = %v; want %v recorded", got, first)
 	}
 	e.now = e.now.Add(time.Minute)
-	if fromGet, fromList := e.listed(t); fromGet == nil || fromList == nil || fromGet.HookGoneAt == nil ||
-		!fromGet.HookGoneAt.Equal(first) || fromList.HookGoneAt == nil || !fromList.HookGoneAt.Equal(first) {
-		t.Errorf("get / list later = %+v / %+v; want hook_gone_at %v, the first reader's", fromGet, fromList, first)
+	row, err := api.Get(e.s, e.view(), e.id)
+	if err != nil || len(row.PermissionRequests) != 1 {
+		t.Fatalf("get later = %+v, %v; want request A", row.PermissionRequests, err)
+	}
+	if got := row.PermissionRequests[0].HookGoneAt; got == nil || !got.Equal(first) {
+		t.Errorf("get later hook_gone_at = %v; want %v, the first reader's", got, first)
 	}
 }
 

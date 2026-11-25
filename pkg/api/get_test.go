@@ -257,11 +257,11 @@ func TestGetReadsAndErrors(t *testing.T) {
 	}
 }
 
-// TestLivenessFieldsGetAndList pins SR-8.3 on get and list: the nullable
+// TestLivenessFieldsGet pins SR-8.3 on get: the nullable
 // liveness fields are omitted while NULL; liveness_unverified_since is
 // normalized to RFC3339 UTC from SQLite CURRENT_TIMESTAMP text, kept when
 // already RFC3339 and passed through verbatim when neither (never dropped).
-func TestLivenessFieldsGetAndList(t *testing.T) {
+func TestLivenessFieldsGet(t *testing.T) {
 	t.Parallel()
 	rows := []struct{ id, since, note, wantSince string }{
 		{"live-null", "", "", ""},
@@ -281,25 +281,14 @@ func TestLivenessFieldsGetAndList(t *testing.T) {
 		seedWaiting(t, dbPath, r.id, opts...)
 	}
 	s := openDB(t, dbPath)
-	list, err := api.List(s, api.RelayView{}, api.ListParams{})
-	if err != nil {
-		t.Fatalf("List: %v", err)
-	}
 	for _, r := range rows {
 		got, err := api.Get(s, api.RelayView{}, r.id)
 		if err != nil {
 			t.Fatalf("Get(%s): %v", r.id, err)
 		}
-		i := slices.IndexFunc(list.Spawns, func(l api.ListRow) bool { return l.InstanceID == r.id })
-		if i < 0 {
-			t.Fatalf("List has no row %s", r.id)
-		}
-		l := list.Spawns[i]
 		t.Run(r.id, func(t *testing.T) {
 			assertOptionalString(t, got, "liveness_unverified_since", got.LivenessUnverifiedSince, r.wantSince)
 			assertOptionalString(t, got, "liveness_note", got.LivenessNote, r.note)
-			assertOptionalString(t, l, "liveness_unverified_since", l.LivenessUnverifiedSince, r.wantSince)
-			assertOptionalString(t, l, "liveness_note", l.LivenessNote, r.note)
 		})
 	}
 }

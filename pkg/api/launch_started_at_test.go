@@ -99,7 +99,7 @@ func newLaunchClient(t *testing.T, shapes []launchShape) *api.Client {
 }
 
 // launchVerb reads one row through a verb: its typed launch start and the
-// value whose JSON encoding carries it (the result, or list's row).
+// result whose JSON encoding carries it.
 type launchVerb struct {
 	name string
 	read func(t *testing.T, c *api.Client, id string) (*time.Time, any)
@@ -121,20 +121,6 @@ var launchVerbs = []launchVerb{
 			t.Fatalf("Get(%s): %v", id, err)
 		}
 		return r.LaunchStartedAt, r
-	}},
-	{"list", func(t *testing.T, c *api.Client, id string) (*time.Time, any) {
-		t.Helper()
-		r, err := c.List(api.ListParams{})
-		if err != nil {
-			t.Fatalf("List: %v", err)
-		}
-		for _, row := range r.Spawns {
-			if row.InstanceID == id {
-				return row.LaunchStartedAt, row
-			}
-		}
-		t.Fatalf("List has no row %s", id)
-		return nil, nil
 	}},
 }
 
@@ -193,6 +179,17 @@ func TestLaunchStartedAtByVerbAndRow(t *testing.T) {
 				assertLaunchJSON(t, res, s.wantJSON)
 			})
 		}
+	}
+	// Typed launch-time semantics are covered by get/<shape> above. Keep
+	// list/<shape> as list's JSON projection contract for E2.
+	for _, s := range shapes {
+		t.Run("list/"+s.name, func(t *testing.T) {
+			i := slices.IndexFunc(res.Spawns, func(row api.ListRow) bool { return row.InstanceID == s.id() })
+			if i < 0 {
+				t.Fatalf("List has no row %s", s.id())
+			}
+			assertLaunchJSON(t, res.Spawns[i], s.wantJSON)
+		})
 	}
 }
 

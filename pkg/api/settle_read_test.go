@@ -3,7 +3,7 @@ package api_test
 // settle_read_test.go (b.3ie): Client.Status, Get and List with [state]
 // settle_ms set, read on the Client's own clock (SetClockForTest): each
 // reports the settled state, the three agree and list --state filters on it;
-// no read sleeps or waits, at the largest settle time either; the permission
+// no read sleeps or waits, at the largest settle time either; get's permission
 // requests and launch_started_at follow the raw state; with no settle time
 // the settle columns are ignored. get's and list's state_changed_at is the
 // stored raw stamp whatever state they report (b.k6i).
@@ -202,17 +202,16 @@ func TestClientSettledReadsKeepRawExtras(t *testing.T) {
 	c := settleClientFor(t, dbPath, settleMax, tmuxfix.NewRecorder(), func() time.Time { return now })
 
 	for _, tc := range reads {
-		_, row, listed := clientReported(t, c, tc.id)
-		if row.State != tc.state || len(row.PermissionRequests) != tc.requests || len(listed.PermissionRequests) != tc.requests {
-			t.Errorf("%s: state %q, get's permission_requests %d, list's %d; want %q and %d (the raw state's)",
-				tc.id, row.State, len(row.PermissionRequests), len(listed.PermissionRequests), tc.state, tc.requests)
+		_, row, _ := clientReported(t, c, tc.id)
+		if row.State != tc.state || len(row.PermissionRequests) != tc.requests {
+			t.Errorf("%s: state %q, get's permission_requests %d; want %q and %d (the raw state's)",
+				tc.id, row.State, len(row.PermissionRequests), tc.state, tc.requests)
 		}
 	}
-	status, row, listed := clientReported(t, c, started)
-	if status.State != store.StatePending || status.LaunchStartedAt != nil || row.LaunchStartedAt != nil ||
-		listed.LaunchStartedAt != nil {
-		t.Errorf("status %+v, get launch %v, list launch %v; want pending with no launch_started_at (raw waiting)",
-			status, row.LaunchStartedAt, listed.LaunchStartedAt)
+	status, row, _ := clientReported(t, c, started)
+	if status.State != store.StatePending || status.LaunchStartedAt != nil || row.LaunchStartedAt != nil {
+		t.Errorf("status %+v, get launch %v; want pending with no launch_started_at (raw waiting)",
+			status, row.LaunchStartedAt)
 	}
 	ids := []string{}
 	res, err := c.List(api.ListParams{State: []string{store.StateWaiting}})

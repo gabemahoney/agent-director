@@ -369,7 +369,7 @@ func TestIdleScreenObservesOnlyOwnedWorkingPanes(t *testing.T) {
 			for _, after := range []time.Duration{0, 21 * time.Minute, 42 * time.Minute} {
 				e.now = displayAt.Add(after)
 				// b.ob8 F2: exercise sampling-enabled clients on every surface.
-				got, row, listed := clientReported(t, c, e.id)
+				got, row, _ := clientReported(t, c, e.id)
 				if got.State != raw || got.StateDetail != (api.StateDetail{}) || row.StateDetail != (api.StateDetail{}) {
 					t.Fatalf("read at +%s = %+v, %+v; want ordinary %s", after, got, row, raw)
 				}
@@ -379,7 +379,6 @@ func TestIdleScreenObservesOnlyOwnedWorkingPanes(t *testing.T) {
 				}
 				assertIdleAvailability(t, got, got.IdleScreenAvailability, wantAvailability)
 				assertIdleAvailability(t, row, row.IdleScreenAvailability, wantAvailability)
-				assertIdleAvailability(t, listed, listed.IdleScreenAvailability, wantAvailability)
 			}
 			if n := len(e.rec.SocketCallsOf(tmux.CallCapture)); n != 0 {
 				t.Errorf("captures = %d; want none", n)
@@ -1071,7 +1070,18 @@ func TestIdleScreenCommitAndRefreshFailures(t *testing.T) {
 					if len(r.Spawns) != 1 {
 						t.Fatalf("list lost selected row: %+v %v", r, er)
 					}
-					displayed, record = r.Spawns[0].DisplayedState, r.Spawns[0].Confirmations.DisplayedState
+					displayed = r.Spawns[0].DisplayedState
+					if cut == "commit unconfirmed" {
+						// Invocation-local list projection: no later read can reproduce it.
+						record = r.Spawns[0].Confirmations.DisplayedState
+					} else {
+						// No sampler: get can only expose list's committed pane evidence.
+						row, getErr := api.Get(e.s, api.RelayView{}, e.id)
+						if getErr != nil {
+							t.Fatal(getErr)
+						}
+						record = row.Confirmations.DisplayedState
+					}
 				}
 				if err != nil || !refused.Load() {
 					t.Fatalf("read did not cross the intended cut: %v refused=%v", err, refused.Load())

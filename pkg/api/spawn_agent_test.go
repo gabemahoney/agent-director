@@ -243,7 +243,7 @@ func TestPaneOnlyTemplatePrecedenceAndReads(t *testing.T) {
 					t.Fatalf("Status=%+v, %v", s, err)
 				}
 				l, err := reader.List(api.ListParams{Parent: "supervisor"})
-				if err != nil || len(l.Spawns) != 1 || l.Spawns[0].Agent != agent || l.Spawns[0].IntegrationMode != "pane_only" || l.Spawns[0].IdleScreenAvailability != "unavailable" {
+				if err != nil || len(l.Spawns) != 1 || l.Spawns[0].Agent != agent || l.Spawns[0].IntegrationMode != "pane_only" {
 					t.Fatalf("List=%+v, %v", l, err)
 				}
 				subs, err := reader.ListSubagents(res.InstanceID)

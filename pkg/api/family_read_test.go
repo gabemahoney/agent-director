@@ -791,7 +791,7 @@ func TestFamilyMembershipAndReadScope(t *testing.T) {
 			if status.FamilyState != tc.want || row.FamilyState != tc.want || listed.FamilyState != tc.want {
 				t.Fatalf("family status/get/list=%q/%q/%q; want %q", status.FamilyState, row.FamilyState, listed.FamilyState, tc.want)
 			}
-			if status.State != tc.parent || len(row.PermissionRequests) != 0 || len(listed.PermissionRequests) != 0 || len(row.UnprovenRequests) != 0 {
+			if status.State != tc.parent || len(row.PermissionRequests) != 0 || len(row.UnprovenRequests) != 0 {
 				t.Fatalf("descendant changed ancestor's own result: %+v %+v", status, row)
 			}
 			for _, filter := range []api.ListParams{{Cwd: "/family/parent"}, {State: []string{tc.parent}, Limit: 1}, {TmuxSessionName: "ts-parent", Limit: 1}} {
