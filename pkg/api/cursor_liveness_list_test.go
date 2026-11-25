@@ -61,6 +61,17 @@ func TestCursorListFixedSelectionBeforeGatewayRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// SR-8.4: this Get has neither a process provider nor optional store
+			// writers. Even a known-dead gateway must stay live until List acts.
+			readOnly := struct{ api.GetStore }{e.st}
+			view := api.RelayView{Now: e.clock.Now}
+			baseline, err := api.Get(readOnly, view, b.InstanceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if baseline.State != before.State || len(baseline.UnprovenRequests) != 1 || baseline.UnprovenRequests[0].RequestToken != token || len(e.pc.StartTimeCalls()) != 0 || !reflect.DeepEqual(before, e.columns(t, b.InstanceID)) {
+				t.Fatalf("get without recovery changed the pre-list launch or lost its unproven request: %+v", baseline)
+			}
 			if tc.deferSave {
 				storefix.InjectWriteFailure(t, e.dbPath, storefix.WriteFailMissingDeadlineOverrun, b.InstanceID)
 			}
@@ -113,17 +124,77 @@ func TestCursorListFixedSelectionBeforeGatewayRecovery(t *testing.T) {
 				states := make(map[string]string)
 				for _, row := range got.Spawns {
 					states[row.InstanceID] = row.State
-					// b.x9o: list builds its response before the deferred save, so
+					// E2 projection only (b.x9o): list builds its response before the deferred save, so
 					// the target shows the projection's own operation_pending attempt.
 					if rec := "pending|-|-|" + e.clock.Now().UTC().Format(displayTS) + "|operation_pending"; tc.deferSave && row.InstanceID == b.InstanceID && conf(row.Confirmations.State) != rec {
 						t.Errorf("list %d: deferred target's state record %s; want %s", i+1, conf(row.Confirmations.State), rec)
 					}
+					// E2 projection only: List suppresses requests on projected missing.
 					if row.State == store.StateMissing && len(row.PermissionRequests) != 0 {
 						t.Error("missing row exposes open permission requests")
 					}
 				}
 				if !reflect.DeepEqual(states, want) || len(got.Spawns) != len(want) {
 					t.Errorf("list %d: List states = %v (%d rows), want %v", i+1, states, len(got.Spawns), want)
+				}
+				// Drain only the abandoned operation; keep the injected failure and
+				// all launch/process/request facts unchanged before the readback.
+				if err := api.WaitClientStoreForTest(c, b.InstanceID, 10*time.Second); err != nil {
+					t.Fatalf("list %d: wait before get: %v", i+1, err)
+				}
+				stored, err := e.st.GetSpawn(b.InstanceID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				storedRequest, err := e.st.GetPermissionRequest(b.InstanceID, token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				calls := len(e.pc.StartTimeCalls())
+				full, err := api.Get(readOnly, view, b.InstanceID)
+				if err != nil {
+					t.Fatalf("list %d: get stored Cursor facts: %v", i+1, err)
+				}
+				if tc.missing && selectedTarget && (ownDeadline[i] == 0 || stored.State == store.StateMissing) {
+					at := confAt(time.UnixMilli(stored.StateChangedMillis))
+					record := "confirmed|" + at + "|process|" + at + "|-"
+					if full.State != store.StateMissing || full.EndedAt == nil || conf(full.Confirmations.State) != record || full.SessionID != baseline.SessionID || full.TmuxSessionName != baseline.TmuxSessionName || len(full.PermissionRequests) != 0 || len(full.UnprovenRequests) != 0 {
+						t.Errorf("list %d: get did not read List's saved Cursor loss: %+v; want missing with %s", i+1, full, record)
+					}
+					if !storedRequest.Closed() || storedRequest.Decision != "deny" || storedRequest.DecisionReason != store.DecisionReasonFindMissing || storedRequest.ProvenGone() || storedRequest.ProvenGoneHow != "" || !storedRequest.DeliveredAt.IsZero() {
+						t.Errorf("list %d: Cursor administrative close became delivery/proof or lost closeout: %+v", i+1, storedRequest)
+					}
+				} else {
+					expected := baseline
+					if tc.name == "unknown unchanged" {
+						note := "probe_eacces"
+						expected.LivenessNote = &note
+						// The note uses the store's clock; read its saved instant before Get.
+						stamp, err := time.Parse(time.DateTime, stored.LivenessUnverifiedSince)
+						if err != nil {
+							t.Errorf("list %d: List did not store the unknown gateway note timestamp: %q", i+1, stored.LivenessUnverifiedSince)
+						} else {
+							since := stamp.UTC().Format(time.RFC3339)
+							expected.LivenessUnverifiedSince = &since
+						}
+					}
+					if !reflect.DeepEqual(full, expected) {
+						t.Errorf("list %d: get did not retain Cursor facts after deferred/unselected/alive/unknown List: got %+v, want %+v", i+1, full, expected)
+					}
+				}
+				if full.ProcessLiveness != store.ProcessUnknown || conf(full.Confirmations.ProcessLiveness) != unknownRecord(store.ReasonUnsupported) || conf(full.Confirmations.DisplayedState) != unknownRecord(store.ReasonUnsupported) {
+					t.Errorf("list %d: get gave Cursor unsupported process/display evidence: %+v", i+1, full.Confirmations)
+				}
+				afterGet, err := e.st.GetSpawn(b.InstanceID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				requestAfterGet, err := e.st.GetPermissionRequest(b.InstanceID, token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(e.pc.StartTimeCalls()) != calls || !reflect.DeepEqual(stored, afterGet) || !reflect.DeepEqual(storedRequest, requestAfterGet) {
+					t.Errorf("list %d: get supplied its own Cursor check or write", i+1)
 				}
 			}
 			after := e.columns(t, b.InstanceID)

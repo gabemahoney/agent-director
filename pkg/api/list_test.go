@@ -3,11 +3,11 @@ package api_test
 import (
 	"encoding/json"
 	"errors"
-	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
 	"path/filepath"
 	"reflect"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/pkg/api"
@@ -239,12 +239,14 @@ func equalStrings(a, b []string) bool {
 
 type finalRefreshBusyStore struct {
 	*store.Store
-	refreshes int
+	refreshes  int
+	refreshIDs []string
 }
 
 func (s *finalRefreshBusyStore) ListSpawns(f api.ListFilters) ([]store.Spawn, error) {
 	if f.IDs != nil {
 		s.refreshes++
+		s.refreshIDs = append([]string{}, f.IDs...)
 		return nil, store.ErrStoreBusy
 	}
 	return s.Store.ListSpawns(f)
@@ -254,41 +256,139 @@ func (s *finalRefreshBusyStore) ListSpawns(f api.ListFilters) ([]store.Spawn, er
 // with invented empty fields when the final projection cannot acquire a read.
 func TestListFinalRefreshBusyKeepsCompleteRow(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "state.db")
-	live, err := apitest.ReadSurfaceProcessOptions()
+	e := newKillEnv(t)
+	parent := e.seedRow(t, killRowSpec{NoSession: true, CWD: "/work/parent", SessionID: "parent-session",
+		Opts: []apitest.SpawnOption{apitest.WithRawLabels(`{"team":"recovery","role":"parent"}`)}})
+	child := e.seedRow(t, killRowSpec{NoSession: true, CWD: "/work/child", SessionID: "child-session", RelayOn: true,
+		Opts: []apitest.SpawnOption{apitest.WithRawLabels(`{"team":"recovery","role":"child"}`)}})
+	if err := apitest.SeedParentChild(e.dbPath, parent.ID, child.ID); err != nil {
+		t.Fatal(err)
+	}
+	listAt := e.clock.Now()
+	view := api.RelayView{Procs: e.pc, Now: func() time.Time { return listAt }}
+	expected := map[string]api.SpawnRow{}
+	wantIDs := []string{parent.ID, child.ID}
+	sort.Strings(wantIDs)
+	for _, id := range wantIDs {
+		// No process checker: this baseline cannot supply list's probe.
+		row, err := api.Get(e.st, api.RelayView{Now: view.Now}, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.ProcessLiveness != store.ProcessUnknown || storedProcess(t, e.st, id) != "" {
+			t.Fatalf("fixture %s already has process evidence", id)
+		}
+		expected[id] = row
+	}
+	s := &finalRefreshBusyStore{Store: e.st}
+	_, _, committed := apitest.RepeatUntilCommitted(func() bool {
+		before := s.refreshes
+		got, err := api.List(s, view, api.ListParams{Labels: []string{"team=recovery"}})
+		if err != nil || got.Spawns == nil || s.refreshes != before+1 {
+			t.Fatalf("List = %+v, %v, refreshes %d; want success after one busy refresh", got, err, s.refreshes-before)
+		}
+		var ids []string
+		for _, row := range got.Spawns {
+			ids = append(ids, row.InstanceID)
+			want, ok := expected[row.InstanceID]
+			if !ok || row.ParentID != want.ParentID || row.State != want.State || row.DisplayedState != want.DisplayedState ||
+				row.FamilyState != want.FamilyState || row.Agent != want.Agent || row.IntegrationMode != want.IntegrationMode ||
+				!row.StateChangedAt.Equal(want.StateChangedAt) || !reflect.DeepEqual(row.Labels, want.Labels) {
+				t.Fatalf("busy refresh lost retained Light Row fields for %s: %+v; want %+v", row.InstanceID, row, want)
+			}
+		}
+		sort.Strings(ids)
+		sort.Strings(s.refreshIDs)
+		if !equalStrings(ids, wantIDs) || !equalStrings(s.refreshIDs, wantIDs) {
+			t.Fatalf("busy refresh membership: returned %v, refreshed %v; want %v", ids, s.refreshIDs, wantIDs)
+		}
+		for _, id := range wantIDs {
+			if storedProcess(t, e.st, id) == "" {
+				return false
+			}
+		}
+		return true
+	})
+	if !committed {
+		t.Fatal("list did not persist both live process probes before get")
+	}
+	// Only the read clock changes. With no checker or other recovery provider,
+	// get cannot supply or redate the process confirmation missing from list.
+	getAt := listAt.Add(time.Minute)
+	for _, id := range wantIDs {
+		got, err := api.Get(e.st, api.RelayView{Now: func() time.Time { return getAt }}, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.ProcessLiveness != store.ProcessAlive || conf(got.Confirmations.ProcessLiveness) != confirmed(listAt, "process") {
+			t.Fatalf("get lost list's live probe: %s %s", got.ProcessLiveness, conf(got.Confirmations.ProcessLiveness))
+		}
+		want := expected[id]
+		want.ProcessLiveness, want.Confirmations.ProcessLiveness = got.ProcessLiveness, got.Confirmations.ProcessLiveness
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("get lost seeded Full Row facts after busy list: got=%+v want=%+v", got, want)
+		}
+	}
+}
+
+// SR-8.4: list must recover the first dead-agent read, before a get that has
+// no recovery providers. readMain would pre-recover it through status/get.
+func TestListRecoversDeadAgentBeforeGet(t *testing.T) {
+	t.Parallel()
+	e := newKillEnv(t)
+	r := e.seedRow(t, killRowSpec{State: store.StateWorking, Agent: agentGone,
+		Opts: []apitest.SpawnOption{apitest.WithRawLabels(`{"team":"recovery"}`)}})
+	control := e.seedRow(t, killRowSpec{State: store.StateWorking, Agent: agentGone})
+	for _, row := range []killRow{r, control} {
+		// seedRow reads only the store; no checked API has run on either row.
+		if row.Spawn.State != store.StateWorking || row.Spawn.PID != row.AgentPID || row.AgentPID == 0 ||
+			row.Spawn.ProcStarttime != row.AgentStart || row.AgentStart == "" || row.Spawn.EndedAt != nil ||
+			row.Spawn.ProcessEvidence != "" {
+			t.Fatalf("fixture is not an unrecovered recorded agent: %+v", row.Spawn)
+		}
+	}
+	listAt := e.clock.Now()
+	var listed api.ListResult
+	var saved store.Spawn
+	attempts, _, _ := apitest.RepeatUntilCommitted(func() bool {
+		var err error
+		listed, err = api.List(e.st, api.RelayView{Procs: e.pc, Now: func() time.Time { return listAt }},
+			api.ListParams{State: []string{store.StateWorking}, Labels: []string{"team=recovery"}, Limit: 1})
+		if err != nil || listed.Spawns == nil || len(listed.Spawns) != 1 || listed.Spawns[0].InstanceID != r.ID {
+			t.Fatalf("list lost selected row under original filter/limit: %+v, %v", listed, err)
+		}
+		saved, err = e.st.GetSpawn(r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved.State == store.StateMissing
+	})
+	getAt := listAt.Add(time.Minute)
+	readback := api.RelayView{Now: func() time.Time { return getAt }} // no Procs or other recovery provider
+	got, err := api.Get(e.st, readback, r.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := apitest.SeedSpawn(path, "", store.StateWaiting, "/work/project", "off", "session", true,
-		apitest.WithNoPane(), live[0], live[1], apitest.WithRawLabels(`{"team":"recovery"}`))
-	if err != nil {
-		t.Fatal(err)
+	if got.State != store.StateMissing || got.ProcessLiveness != store.ProcessExited ||
+		conf(got.Confirmations.ProcessLiveness) != confirmed(listAt, "process") {
+		t.Fatalf("get did not read list's dead-agent recovery after %d list attempts: state=%s process=%s %s",
+			attempts, got.State, got.ProcessLiveness, conf(got.Confirmations.ProcessLiveness))
 	}
-	base := openDB(t, path)
-	expected, err := api.List(base, api.RelayView{}, api.ListParams{})
-	if err != nil {
-		t.Fatal(err)
+	if saved.State != store.StateMissing || saved.StateEvidence == "" || saved.StateEvidence == r.Spawn.StateEvidence || saved.ProcessEvidence == "" ||
+		got.EndedAt == nil || saved.EndedAt == nil || !got.EndedAt.Equal(*saved.EndedAt) ||
+		!got.StateChangedAt.Equal(time.UnixMilli(saved.StateChangedMillis).UTC()) ||
+		conf(got.Confirmations.State) != confirmed(got.StateChangedAt, "process") ||
+		listed.Spawns[0].State != got.State || listed.Spawns[0].FamilyState != got.FamilyState {
+		t.Fatalf("list recovery was not durable before get: stored=%+v get=%+v", saved, got)
 	}
-	raw, err := base.GetSpawn(id)
-	if err != nil {
-		t.Fatal(err)
+	// The same get cannot recover an unselected dead agent: neither the list
+	// filter nor the later read may silently broaden the recovery scope.
+	untouched, err := api.Get(e.st, readback, control.ID)
+	if err != nil || untouched.State != store.StateWorking || untouched.EndedAt != nil ||
+		untouched.ProcessLiveness != store.ProcessUnknown ||
+		conf(untouched.Confirmations.ProcessLiveness) != unknownRecord(store.ReasonNoEvidence) ||
+		storedProcess(t, e.st, control.ID) != "" {
+		t.Fatalf("get without recovery providers changed the control: %+v, %v", untouched, err)
 	}
-	pc := procfix.New()
-	pc.Set(raw.PID, procfix.Alive(raw.ProcStarttime))
-	s := &finalRefreshBusyStore{Store: base}
-	got, err := api.List(s, api.RelayView{Procs: pc}, api.ListParams{})
-	if err != nil || s.refreshes != 1 || len(got.Spawns) != 1 {
-		t.Fatalf("List = %+v, %v, refreshes %d; want the one row after one refresh", got, err, s.refreshes)
-	}
-	// The checked read's live probe committed its process record before the
-	// busy refresh; the retained row carries it and nothing else changed.
-	process := got.Spawns[0].Confirmations.ProcessLiveness
-	if got.Spawns[0].ProcessLiveness != "alive" || process.Status != "confirmed" || process.Source == nil || *process.Source != "process" ||
-		process.ConfirmedAt == nil || process.CheckedAt == nil || *process.ConfirmedAt != *process.CheckedAt || process.Reason != nil {
-		t.Fatalf("process_liveness %q %s; want alive, confirmed by process at its check", got.Spawns[0].ProcessLiveness, jsonOf(t, process))
-	}
-	expected.Spawns[0].ProcessLiveness, expected.Spawns[0].Confirmations.ProcessLiveness = got.Spawns[0].ProcessLiveness, process
-	if !reflect.DeepEqual(got, expected) {
-		t.Fatalf("partial successful response: got=%+v want=%+v", got, expected)
-	}
+	e.assertKillCalls(t)
 }

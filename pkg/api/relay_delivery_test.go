@@ -700,9 +700,11 @@ func TestRelayNarrowReadPersistsHookLoss(t *testing.T) {
 			e.pc.Set(relayEnvHook.PID, procfix.Gone())
 			before := e.request(t)
 			s := &narrowRecoveryStore{s: e.s}
+			readAt := e.now
+			var row api.SpawnRow
 			var err error
 			if surface == "get" {
-				_, err = api.Get(s, e.view(), e.id)
+				row, err = api.Get(s, e.view(), e.id)
 			} else {
 				_, err = api.List(s, e.view(), api.ListParams{})
 			}
@@ -710,8 +712,23 @@ func TestRelayNarrowReadPersistsHookLoss(t *testing.T) {
 				t.Fatal(err)
 			}
 			after := e.request(t)
-			if !after.HookGoneAt.Equal(e.now) || after.Decision != before.Decision || !after.DeliveredAt.Equal(before.DeliveredAt) {
+			if !after.HookGoneAt.Equal(readAt) || after.Decision != before.Decision ||
+				!after.DecidedAt.Equal(before.DecidedAt) || !after.DeliveredAt.Equal(before.DeliveredAt) ||
+				!after.ProvenGoneAt.Equal(before.ProvenGoneAt) || after.Closed() != before.Closed() {
 				t.Fatalf("hook loss not persisted without dispatch: before=%+v after=%+v", before, after)
+			}
+			if surface == "list" {
+				// SR-8.4: get must read list's write, not rescue a missing one.
+				e.now = readAt.Add(time.Minute)
+				row, err = api.Get(s, e.view(), e.id)
+			}
+			if err != nil || len(row.PermissionRequests) != 1 {
+				t.Fatalf("get readback = %+v, %v; want request A", row.PermissionRequests, err)
+			}
+			info := row.PermissionRequests[0]
+			if info.RequestToken != storefix.TestRequestTokenA || info.Delivery != api.DeliveryFallenBack ||
+				aliveIs(info.HookAlive) != "false" || info.HookGoneAt == nil || !info.HookGoneAt.Equal(readAt) {
+				t.Fatalf("get readback = %+v; want request A fallen back at subject read %v", info, readAt)
 			}
 		})
 	}
@@ -725,6 +742,7 @@ func TestRelayNarrowReadPersistsLateHookLoss(t *testing.T) {
 	for _, surface := range []string{"get", "list"} {
 		t.Run(surface, func(t *testing.T) {
 			e := newRelayEnv(t, relayEnvHook)
+			readAt := e.now
 			before := map[string]store.PermissionRow{storefix.TestRequestTokenA: e.request(t)}
 			s := &narrowRecoveryStore{s: e.s}
 			admitted := false
@@ -754,7 +772,16 @@ func TestRelayNarrowReadPersistsLateHookLoss(t *testing.T) {
 				if err != nil || len(rows.Spawns) != 1 {
 					t.Fatalf("list = %+v %v", rows, err)
 				}
-				requests = rows.Spawns[0].PermissionRequests
+				if !admitted || len(s.recorded) != 1 || len(s.recorded[0]) != 2 {
+					t.Fatalf("list late admission=%v recorder calls=%v; want both requests recorded before get", admitted, s.recorded)
+				}
+				// Only the read clock changes: a get write would have a different time.
+				e.now = readAt.Add(time.Minute)
+				row, err := api.Get(s, e.view(), e.id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				requests = row.PermissionRequests
 			}
 			if !admitted || len(requests) != 2 || len(s.recorded) != 1 || len(s.recorded[0]) != 2 {
 				t.Fatalf("late admission=%v requests=%+v recorder calls=%v", admitted, requests, s.recorded)
@@ -762,15 +789,86 @@ func TestRelayNarrowReadPersistsLateHookLoss(t *testing.T) {
 			seen := map[string]bool{}
 			for _, info := range requests {
 				prior, ok := before[info.RequestToken]
-				if !ok || seen[info.RequestToken] || info.Delivery != api.DeliveryFallenBack || aliveIs(info.HookAlive) != "false" {
+				if !ok || seen[info.RequestToken] || info.Delivery != api.DeliveryFallenBack || aliveIs(info.HookAlive) != "false" ||
+					info.HookGoneAt == nil || !info.HookGoneAt.Equal(readAt) {
 					t.Fatalf("late request projection=%+v", info)
 				}
 				seen[info.RequestToken] = true
 				after, err := e.s.GetPermissionRequest(e.id, info.RequestToken)
-				if err != nil || !after.HookGoneAt.Equal(e.now) || after.Decision != prior.Decision ||
+				if err != nil || !after.HookGoneAt.Equal(readAt) || after.Decision != prior.Decision ||
 					!after.DecidedAt.Equal(prior.DecidedAt) || !after.DeliveredAt.Equal(prior.DeliveredAt) ||
 					!after.ProvenGoneAt.Equal(prior.ProvenGoneAt) || after.Closed() != prior.Closed() {
 					t.Fatalf("late hook loss not persisted without answer authority: before=%+v after=%+v err=%v", prior, after, err)
+				}
+			}
+		})
+	}
+}
+
+// SR-8.4: list persists fallback clocks for both open and answered-but-unproven
+// requests. Inspect the store before get, whose own writes could hide a regression.
+func TestListPersistsFallbackBeforeGet(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{store.StateCheckPermission, store.StateWorking} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			e := newRelayEnv(t, relayEnvHook)
+			if state == store.StateWorking {
+				requestFacts(t, e, apitest.PermissionAnswer(store.PaneAnswerOutside))
+				if err := storefix.WithSeedPane(e.dbPath, e.id, func(gate store.HookGate) error {
+					return storefix.SeedAgentWrites(e.s, gate, e.id, "", state)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.pc.Set(relayEnvHook.PID, procfix.Gone())
+			before := e.request(t)
+			if before.AwaitsAnswer() != (state == store.StateCheckPermission) || !before.ProvenGoneAt.IsZero() ||
+				!before.HookGoneAt.IsZero() || !before.FallbackAt.IsZero() || before.FallbackBasis != "" {
+				t.Fatalf("request setup = %+v; want unproven with no fallback clocks", before)
+			}
+			listAt := e.now
+			var stored store.PermissionRow
+			tries, elapsed, committed := apitest.RepeatUntilCommitted(func() bool {
+				rows, err := api.List(e.s, e.view(), api.ListParams{})
+				if err != nil || len(rows.Spawns) != 1 || rows.Spawns[0].InstanceID != e.id || rows.Spawns[0].State != state {
+					t.Fatalf("list = %+v, %v; want %s in %s", rows.Spawns, err, e.id, state)
+				}
+				stored = e.request(t)
+				return !stored.HookGoneAt.IsZero() && !stored.FallbackAt.IsZero()
+			})
+			if !committed || !stored.HookGoneAt.Equal(listAt) || !stored.FallbackAt.Equal(listAt) || stored.FallbackBasis != store.FallbackProcess {
+				t.Fatalf("list fallback before get: hook_gone_at=%v fallback_at=%v basis=%q; want %v, %v, %q (%d attempts over %v)",
+					stored.HookGoneAt, stored.FallbackAt, stored.FallbackBasis, listAt, listAt, store.FallbackProcess, tries, elapsed)
+			}
+
+			e.now = listAt.Add(time.Minute)
+			row, err := api.Get(e.s, e.view(), e.id)
+			if err != nil || row.State != state || len(row.UnprovenRequests) != 1 {
+				t.Fatalf("get readback = %+v, %v; want one unproven request in %s", row, err, state)
+			}
+			requests := row.PermissionRequests
+			if state == store.StateWorking {
+				if len(requests) != 0 {
+					t.Fatalf("answered request still awaits an answer: %+v", requests)
+				}
+				requests = row.UnprovenRequests
+			}
+			if len(requests) != 1 || requests[0].RequestToken != before.RequestToken || row.UnprovenRequests[0].RequestToken != before.RequestToken {
+				t.Fatalf("get request membership: open=%+v unproven=%+v; want A", row.PermissionRequests, row.UnprovenRequests)
+			}
+			info := requests[0]
+			if info.Delivery != api.DeliveryFallenBack || aliveIs(info.HookAlive) != "false" ||
+				info.HookGoneAt == nil || !info.HookGoneAt.Equal(listAt) || !info.ConfirmBy.Equal(e.settled) ||
+				info.PaneAnswer != before.PaneAnswer || info.ProvenGoneAt != nil || info.ProvenGoneHow != nil {
+				t.Fatalf("get readback = %+v; want saved fallback at list time %v and unchanged answer/proof", info, listAt)
+			}
+			for _, after := range []store.PermissionRow{stored, e.request(t)} {
+				if !after.HookGoneAt.Equal(listAt) || !after.FallbackAt.Equal(listAt) || after.FallbackBasis != store.FallbackProcess ||
+					after.Decision != before.Decision || !after.DecidedAt.Equal(before.DecidedAt) ||
+					!after.DeliveredAt.Equal(before.DeliveredAt) || !after.ProvenGoneAt.Equal(before.ProvenGoneAt) ||
+					after.Closed() != before.Closed() || after.PaneAnswer != before.PaneAnswer {
+					t.Fatalf("read changed answer/proof or fallback clocks: before=%+v after=%+v", before, after)
 				}
 			}
 		})
