@@ -204,7 +204,6 @@ if (mode === 'public') {
  assert.deepEqual(list.data.spawns.map(r => r.instance_id).sort(), ids, 'list --state check_permission');
  for (const row of list.data.spawns) {
   assert.equal(row.state, 'check_permission', `${row.instance_id} list: state`);
-  assert.equal(row.idle_screen_availability, availability(row.agent), `${row.instance_id} list: idle_screen_availability`);
   assert.deepEqual(Object.keys(row).filter(key => !LIST_OPTIONAL.includes(key)).sort(), LIST_KEYS, `${row.instance_id} list: keys`);
  }
  const shown = call('list', '--state', 'needs_intelligence');

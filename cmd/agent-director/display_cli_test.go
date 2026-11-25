@@ -82,28 +82,14 @@ func TestDisplayCLIConfirmation(t *testing.T) {
 		if reason != "" {
 			tables.Inject(t, socket, faketmuxfix.ExitCode(tmux.CallCapture, 1))
 		}
-		for _, verb := range []string{"status", "get", "list"} {
-			args := []string{verb}
-			if verb != "list" {
-				args = append(args, "--instance-id", id)
-			}
+		for _, verb := range []string{"status", "get"} {
 			from := time.Now()
-			raw, stderr, code := runSpawnCLI(t, home, fake, args...)
+			raw, stderr, code := runSpawnCLI(t, home, fake, verb, "--instance-id", id)
 			to := time.Now()
 			if code != 0 || stderr != "" {
 				t.Fatalf("%s: %d %s %s", verb, code, stderr, raw)
 			}
-			row := []byte(raw)
-			if verb == "list" {
-				var list struct {
-					Spawns []json.RawMessage `json:"spawns"`
-				}
-				if err := json.Unmarshal(row, &list); err != nil || len(list.Spawns) != 1 {
-					t.Fatalf("list %s: %v", raw, err)
-				}
-				row = list.Spawns[0]
-			}
-			first = apitest.CheckPaneConfirmationWire(t, row, first, reason, from, to)
+			first = apitest.CheckPaneConfirmationWire(t, []byte(raw), first, reason, from, to)
 		}
 	}
 }

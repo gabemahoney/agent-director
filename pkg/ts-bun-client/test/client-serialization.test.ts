@@ -76,7 +76,7 @@ test.each([
     // displayed state are explicitly unknown with null evidence, while the
     // spawn command's admission confirms pending.
     const unsupported: Confirmation = { status: "unknown", confirmed_at: null, source: null, checked_at: null, reason: "unsupported" };
-    for (const read of [status, row, listed!]) {
+    for (const read of [status, row]) {
       expect(read.process_liveness).toBe("unknown");
       expect(read.confirmations.process_liveness).toEqual(unsupported);
       expect(read.confirmations.displayed_state).toEqual(unsupported);
@@ -113,12 +113,18 @@ test("5 parallel spawn() calls on one Client execute serially in submission orde
     expect(resolved).toEqual([...Array(N).keys()]);
 
     // The store holds one row per seq label, started_at non-decreasing by seq.
+    const selected = (await client.list({})).spawns.filter((row) => typeof row.labels?.["seq"] === "string");
+    expect(selected).toHaveLength(N);
+    const full = await client.getMany({ instance_ids: selected.map((row) => row.instance_id) });
+    expect(full.not_found).toEqual([]);
+    const byID = new Map(full.spawns.map((row) => [row.instance_id, row]));
     const startedAt = new Map<number, string>();
-    for (const row of (await client.list({})).spawns) {
-      const seq = row.labels?.["seq"];
-      if (typeof seq === "string") startedAt.set(Number(seq), row.started_at);
+    for (const row of selected) {
+      const detail = byID.get(row.instance_id);
+      expect(detail).toBeDefined();
+      startedAt.set(Number(row.labels!["seq"]), detail!.started_at);
     }
-    expect(startedAt.size).toBe(N);
+    expect([...startedAt.keys()].sort((a, b) => a - b)).toEqual([...Array(N).keys()]);
     for (let i = 1; i < N; i++) expect(startedAt.get(i)! >= startedAt.get(i - 1)!).toBe(true);
   });
 }, 60_000);

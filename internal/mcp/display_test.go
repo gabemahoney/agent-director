@@ -57,7 +57,7 @@ func TestDisplayMCPWire(t *testing.T) {
 	}
 }
 
-// b.x9o: the live tools carry the same durable pane record and latest failed
+// b.x9o: status and get carry the same durable pane record and latest failed
 // attempt as CLI/Go; no request or child gains a confirmation wrapper.
 func TestDisplayMCPConfirmation(t *testing.T) {
 	e := newEnv(t)
@@ -72,23 +72,11 @@ func TestDisplayMCPConfirmation(t *testing.T) {
 		if reason != "" {
 			e.rec.Script(apitest.TestSocket, tmuxfix.Script{Failure: tmux.FailUnrecognized}, tmux.CallCapture)
 		}
-		for _, verb := range []string{"status", "get", "list"} {
-			params := map[string]any{}
-			if verb != "list" {
-				params["instance_id"] = id
-			}
+		for _, verb := range []string{"status", "get"} {
+			params := map[string]any{"instance_id": id}
 			from := time.Now()
 			raw := []byte(toolText(t, callTool(t, e.d, verb, paramJSON(t, params))))
 			to := time.Now()
-			if verb == "list" {
-				var list struct {
-					Spawns []json.RawMessage `json:"spawns"`
-				}
-				if err := json.Unmarshal(raw, &list); err != nil || len(list.Spawns) != 1 {
-					t.Fatalf("list %s: %v", raw, err)
-				}
-				raw = list.Spawns[0]
-			}
 			first = apitest.CheckPaneConfirmationWire(t, raw, first, reason, from, to)
 		}
 	}

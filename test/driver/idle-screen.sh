@@ -307,20 +307,18 @@ public)
         # Either filter, the Displayed State or the real state (b.zpv), lists the row.
         for filter in idle_screen working; do
             listed="$(agent-director list --state "$filter")" || fail "list --state $filter exited non-zero"
-            jq -e --arg id "$id" --arg first "$(jq -r .since <<<"$status")" --argjson k "$list_keys" --argjson o "$list_optional" \
+            jq -e --arg id "$id" --argjson k "$list_keys" --argjson o "$list_optional" \
                 --argjson x "$list_extra" \
                 '[.spawns[] | select(.instance_id == $id)] | length == 1 and (.[0] | .state == "working" and .displayed_state == "idle_screen"
-                and .idle_screen_availability == "available" and (keys - $o) == ($k + $x | sort)
+                and (keys - $o) == ($k + $x | sort)
                 and (.confirmations | keys == ["displayed_state","process_liveness","state"])
-                and all(.confirmations[]; keys == ["checked_at","confirmed_at","reason","source","status"])
-                and .confirmations.displayed_state.status == "confirmed" and .confirmations.displayed_state.source == "pane"
-                and .confirmations.displayed_state.confirmed_at == $first and .confirmations.displayed_state.reason == null
-                and .confirmations.displayed_state.checked_at >= $first)' <<<"$listed" >/dev/null ||
+                and all(.confirmations[]; keys == ["checked_at","confirmed_at","reason","source","status"]))' <<<"$listed" >/dev/null ||
                 fail "$agent: list --state $filter row: $listed"
+            # Check list's effects before another active read can supply them.
+            [[ "$(version "$id")" == "$v" ]] || fail "$agent: list re-committed the unchanged display"
+            [[ "$(col "$id" state)" == working ]] || fail "$agent: the raw state moved"
+            one_record "$id" working idle_screen "$(jq -r .since <<<"$status")"
         done
-        [[ "$(version "$id")" == "$v" ]] || fail "$agent: list re-committed the unchanged display"
-        [[ "$(col "$id" state)" == working ]] || fail "$agent: the raw state moved"
-        one_record "$id" working idle_screen "$(jq -r .since <<<"$status")"
         minutes+=("$(jq .unchanged_minutes <<<"$status")")
         # b.x9o: independently launched readers report real owned samples.
         for reading in "$status" "$get"; do
@@ -434,15 +432,23 @@ cursor)
     sql "INSERT INTO spawns(instance_id,state,settled_state,state_changed_ms,cwd,agent,relay_mode,tmux_session_name,launch_token)
          VALUES('codex-ended','ended','ended',0,'/tmp','codex','off','ts-codex-ended','3333333333333333')"
     listed="$(agent-director list)" || fail "list exited non-zero"
-    jq -e '[.spawns[] | [.instance_id, .idle_screen_availability]] | sort ==
-        [["codex-ended", "available"], ["cursor-asks", "unavailable"], ["cursor-quiet", "unavailable"]]' <<<"$listed" >/dev/null ||
-        fail "availability on every row: $listed"
+    jq -e '[.spawns[].instance_id] | sort == ["codex-ended", "cursor-asks", "cursor-quiet"]' <<<"$listed" >/dev/null ||
+        fail "listed IDs: $listed"
+    # Observe list's no-sampling effects before get-many can check the rows.
     [[ "$(records cursor-asks)" == "[]" ]] || fail "the fallen-back Cursor request wrote a record: $(records cursor-asks)"
     [[ "$(records cursor-quiet)" == "[]" ]] || fail "the never-sampled Cursor row wrote a record: $(records cursor-quiet)"
+    [[ "$(col cursor-quiet 'display_evidence IS NULL')" == 1 ]] || fail "Cursor stored display evidence"
+    ids="$(jq -c '[.spawns[].instance_id]' <<<"$listed")"
+    mapfile -t selected_ids < <(jq -r '.spawns[].instance_id' <<<"$listed")
+    full="$(agent-director get-many "${selected_ids[@]}")" || fail "get-many on listed IDs exited non-zero"
+    jq -e --argjson ids "$ids" '.not_found == [] and ([.spawns[].instance_id] == $ids)' <<<"$full" >/dev/null ||
+        fail "get-many lost or changed listed IDs: $full"
+    jq -e '[.spawns[] | [.instance_id, .idle_screen_availability]] | sort ==
+        [["codex-ended", "available"], ["cursor-asks", "unavailable"], ["cursor-quiet", "unavailable"]]' <<<"$full" >/dev/null ||
+        fail "availability on every Full Row: $full"
     for reading in "$quiet" "$last"; do
         jq -e '.confirmations.displayed_state == {status:"unknown",confirmed_at:null,source:null,checked_at:null,reason:"unsupported"}' <<<"$reading" >/dev/null || fail "Cursor display evidence: $reading"
     done
-    [[ "$(col cursor-quiet 'display_evidence IS NULL')" == 1 ]] || fail "Cursor stored display evidence"
     trail_clean
     jq -cn --arg q "$(jq -r '[.state, .idle_screen_availability] | join("/")' <<<"$quiet")" \
         --arg a "$(jq -r '[.state, .idle_screen_availability] | join("/")' <<<"$last")" \
