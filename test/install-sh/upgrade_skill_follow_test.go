@@ -207,10 +207,10 @@ func j47LiveAgentSQL(id, state, paneID string, pid int, start string) string {
 
 // upgradeRow is a list row, as the follower reads it.
 type upgradeRow struct {
-	ID      string `json:"instance_id"`
-	Parent  string `json:"parent_id"`
-	State   string `json:"state"`
-	Session string `json:"tmux_session_name"`
+	ID     string `json:"instance_id"`
+	OldID  string `json:"claude_instance_id"`
+	Parent string `json:"parent_id"`
+	State  string `json:"state"`
 }
 
 // upgradeResumeAttempt keeps a step 6 command and its outcome, failures included.
@@ -237,7 +237,9 @@ type upgradeFollow struct {
 	// is an agent a caller started late.
 	afterStop, afterSweep func()
 	stopped               map[string]string // the rows step 1 stopped and their recorded parents
-	sessions              map[string]string // each listed row's tmux session name
+	sessions              map[string]string // each live row's tmux session name from Full Rows
+	sessionCommands       []string          // step 1's get-many and fallback get commands
+	oldDirectory          bool              // installed 0.3.0–0.11.1 uses the old path and ID spelling
 	marked                [][]string        // each find-missing's ids, sorted, in order
 	installs              []moveResult      // each step 3 install
 	installCommands       []string          // commands submitted to the shell
@@ -287,11 +289,19 @@ func (f *upgradeFollow) ask(question string) bool {
 	return f.operator(question)
 }
 
+// installedCommand applies the skill's old-directory instruction for steps 1–2.
+func (f *upgradeFollow) installedCommand(command string) string {
+	if f.oldDirectory {
+		return strings.ReplaceAll(command, "~/.config/agent-director", "~/.agent-director")
+	}
+	return command
+}
+
 // list runs a list command and returns its rows, and whether it printed the
 // skill's no-row output.
 func (f *upgradeFollow) list(command string) ([]upgradeRow, bool) {
 	f.t.Helper()
-	res := f.must(command)
+	res := f.must(f.installedCommand(command))
 	var out struct {
 		Spawns []upgradeRow `json:"spawns"`
 	}
@@ -302,10 +312,90 @@ func (f *upgradeFollow) list(command string) ([]upgradeRow, bool) {
 	if none != (len(out.Spawns) == 0) {
 		f.t.Fatalf("%s printed %q: no row, but not %s", command, res.Stdout, upgradeNoRows)
 	}
-	for _, r := range out.Spawns {
-		f.sessions[r.ID] = r.Session
+	if f.oldDirectory {
+		for i := range out.Spawns {
+			out.Spawns[i].ID = out.Spawns[i].OldID
+		}
 	}
 	return out.Spawns, none
+}
+
+// readSessions follows step 1's Full Row reads on the IDs list selected.
+func (f *upgradeFollow) readSessions(s *opsSection, rows []upgradeRow) {
+	f.t.Helper()
+	var config struct {
+		GetMany struct {
+			IDCap int `toml:"id_cap"`
+		} `toml:"get_many"`
+	}
+	directory := f.h.New
+	if f.oldDirectory {
+		directory = f.h.Old
+	}
+	if _, err := toml.DecodeFile(filepath.Join(directory, "config.toml"), &config); err != nil && !os.IsNotExist(err) {
+		f.t.Fatal(err)
+	}
+	cap := config.GetMany.IDCap
+	if cap == 0 {
+		cap = 20
+	}
+	var fallback bool
+	for start := 0; start < len(rows); start += cap {
+		batch := rows[start:min(start+cap, len(rows))]
+		var ids []string
+		for _, row := range batch {
+			ids = append(ids, moveQuote(row.ID))
+		}
+		type fullRow struct {
+			upgradeRow
+			Session string `json:"tmux_session_name"`
+		}
+		var full struct {
+			Spawns []fullRow `json:"spawns"`
+		}
+		if !fallback {
+			command := f.installedCommand(s.Fill(s.Block("agent-director get-many"), "<ids>", strings.Join(ids, " ")))
+			f.sessionCommands = append(f.sessionCommands, command)
+			res := f.sh.Run(command)
+			if res.Code != 0 {
+				var failure struct {
+					Name string `json:"err_name"`
+				}
+				if err := json.Unmarshal([]byte(res.Stderr), &failure); err != nil || failure.Name != "ErrUnknownVerb" {
+					f.t.Fatalf("%s: exit %d, stdout %q, stderr %q", command, res.Code, res.Stdout, res.Stderr)
+				}
+				fallback = true
+			} else if err := json.Unmarshal([]byte(res.Stdout), &full); err != nil || len(full.Spawns) != len(batch) {
+				f.t.Fatalf("%s: %v: %q; want %d Full Rows", command, err, res.Stdout, len(batch))
+			}
+		}
+		if fallback {
+			for _, row := range batch {
+				command := s.Block("agent-director get --instance-id")
+				if f.oldDirectory {
+					command = strings.Replace(command, "get --instance-id <id>", s.Inline("get --claude-instance-id"), 1)
+				}
+				command = f.installedCommand(s.Fill(command, "<id>", moveQuote(row.ID)))
+				f.sessionCommands = append(f.sessionCommands, command)
+				res := f.must(command)
+				var got fullRow
+				if err := json.Unmarshal([]byte(res.Stdout), &got); err != nil {
+					f.t.Fatalf("%s: %v: %q", command, err, res.Stdout)
+				}
+				if f.oldDirectory {
+					got.ID = got.OldID
+				}
+				if got.ID != row.ID {
+					f.t.Fatalf("%s: Full Row id %q; want %q", command, got.ID, row.ID)
+				}
+				f.sessions[got.ID] = got.Session
+			}
+		} else {
+			for _, row := range full.Spawns {
+				f.sessions[row.ID] = row.Session
+			}
+		}
+	}
 }
 
 // sweep runs a find-missing command and returns the ids it marked.
@@ -369,7 +459,11 @@ func (f *upgradeFollow) stepOne() *opsSection {
 		"If it prints `started by agent-director`, stop here and hand the upgrade to the user or to a session agent-director did not start, saying why: your own row is live, so the install refuses, and your own hooks would run the new binary mid-upgrade. Do the same if this session has agent-director's MCP tools: their `agent-director serve` must stop too.",
 		"List the live rows:",
 		"Keep each live row's id and `parent_id` from this output for step 6, before stopping any row. An empty `parent_id` means no parent.",
-		"If it prints `"+upgradeNoRows+"`, skip the checks below and ask the operator. Otherwise, while the agents still run, check that this shell is in their environment. Each must hold:",
+		"If it prints `"+upgradeNoRows+"`, skip the reads and checks below and ask the operator. Otherwise read each live row's `tmux_session_name` from `get-many`, replacing `<ids>` with those IDs in calls of at most `[get_many] id_cap` IDs (default 20):",
+		"If the installed binary refuses `get-many` with `ErrUnknownVerb`, read each ID with `get` instead:",
+		"For 0.3.0–0.11.1, use `get --claude-instance-id <id>` with the old directory `~/.agent-director`, and read `claude_instance_id` as the id.",
+		"For 0.3.0–0.11.1, `get`, `pause` and `kill` take `--claude-instance-id` instead of `--instance-id`; `list` in steps 1–2 names the id `claude_instance_id`.",
+		"While the agents still run, check that this shell is in their environment. Each must hold:",
 		"- `id -un` prints the owner that `ls -ld ~/.config/agent-director` shows, and not `root`.",
 		"- `tmux list-sessions` shows the `tmux_session_name` of each live row whose agent still runs. A live row whose session is not there is one for step 2's sweep to clear, not a failed check. If no live row's session is there, ask the operator whether any of those agents still runs: if one does, this check fails.",
 		"- For a live row whose session is there, `tmux list-panes -a -F '#{session_name} #{pane_pid}'` gives its pid, and `ps -p <pid>` prints that process.",
@@ -418,6 +512,7 @@ func (f *upgradeFollow) step1() step1Next {
 	}
 	rows, none := f.list(s.Block("agent-director list --state"))
 	if !none {
+		f.readSessions(s, rows)
 		user := strings.TrimSpace(f.must(s.Inline("id -un")).Stdout)
 		owner := strings.Fields(f.must(s.Inline("ls -ld ~/.config/agent-director")).Stdout)
 		if user == "" || user == "root" || len(owner) < 3 || owner[2] != user {
@@ -425,7 +520,7 @@ func (f *upgradeFollow) step1() step1Next {
 		}
 		sessions, shown, failed := "\n"+f.listSessions(s), 0, false
 		for _, r := range rows {
-			if !strings.Contains(sessions, "\n"+r.Session+":") {
+			if !strings.Contains(sessions, "\n"+f.sessions[r.ID]+":") {
 				continue // for step 2's sweep
 			}
 			shown++
@@ -958,6 +1053,39 @@ func TestAdviceFollow_J47_UpgradeSkill(t *testing.T) {
 	}
 	// yes is an operator who confirms, and knows of no agent still running.
 	yes := func(q string) bool { return q != askStillRuns }
+	// CR-HH-1: follow the documented directory, flag and field spellings
+	// against the shared v0.11.1 build, before the one-time directory move.
+	t.Run("old directory get fallback", func(t *testing.T) {
+		h := newMoveHome(t)
+		if res := installOld(t, h, genuineRelease(t, "v0.11.1")); res.Code != 0 {
+			t.Fatalf("old install setup: exit %d: %s", res.Code, res.Stderr)
+		}
+		c := &crossingCase{h: h, db: filepath.Join(h.Old, "state.db")}
+		x := newJ47Tmux(t, h)
+		f := newUpgradeFollow(t, c, x, true, yes)
+		f.oldDirectory = true
+		s := f.stepOne()
+		f.list(s.Block("agent-director list --state")) // create the old release's own store
+		pane, pid, start := x.agent(t, "ad-live-working")
+		h.Sqlite(c.db, moveLiveRow("working")+fmt.Sprintf("UPDATE spawns SET pid=%d, proc_starttime='%s', pane_id='%s', pane_pid=%d, pane_starttime='%s' WHERE claude_instance_id='live-working';", pid, start, pane, pid, start))
+		rows, none := f.list(s.Block("agent-director list --state"))
+		if none || len(rows) != 1 || rows[0].ID != "live-working" {
+			t.Fatalf("old list ids %+v; want live-working from claude_instance_id", rows)
+		}
+		f.readSessions(s, rows)
+		want := map[string]string{"live-working": "ad-live-working"}
+		if !reflect.DeepEqual(f.sessions, want) || !f.agentRuns(s, "live-working") {
+			t.Fatalf("old Full Row session names %v; want %v with its agent running", f.sessions, want)
+		}
+		wantCommands := []string{
+			"~/.agent-director/bin/agent-director get-many 'live-working'",
+			"~/.agent-director/bin/agent-director get --claude-instance-id 'live-working'",
+		}
+		if !reflect.DeepEqual(f.sessionCommands, wantCommands) {
+			t.Errorf("old Full Row commands %q; want %q", f.sessionCommands, wantCommands)
+		}
+		t.Logf("v0.11.1 get fallback: live-working tmux_session_name=%s", f.sessions["live-working"])
+	})
 	// b.5pb r2: launch environment in a tmux server's argv is not a
 	// running serve. A real executable named agent-director still stops us.
 	for _, tc := range []struct {
@@ -1356,6 +1484,34 @@ esac`, process.Pid, moveQuote(argv0), process.Pid, moveQuote(argv0),
 		if after := moveUserVersion(t, h, c.db); after != before {
 			t.Errorf("store version changed from %s to %s", before, after)
 		}
+		// b.qzj: this build supports get-many. Follow the new blocks on
+		// live rows, splitting at the installed config's cap.
+		x := newJ47Tmux(t, h)
+		want := map[string]string{"row-one": "ad-row-one", "row-two": "ad-row-two"}
+		for id := range want {
+			x.liveAgent(t, c, id)
+		}
+		h.Write(filepath.Join(h.New, "config.toml"), "[get_many]\nid_cap = 1\n", 0o600)
+		live := newUpgradeFollow(t, c, x, true, yes)
+		s := live.stepOne()
+		rows, none := live.list(s.Block("agent-director list --state"))
+		if none || len(rows) != len(want) {
+			t.Fatalf("live list rows %+v; want %d", rows, len(want))
+		}
+		live.readSessions(s, rows)
+		if !reflect.DeepEqual(live.sessions, want) {
+			t.Fatalf("Full Row session names %v; want %v", live.sessions, want)
+		}
+		if len(live.sessionCommands) != len(want) {
+			t.Fatalf("Full Row commands %q; want one get-many per ID (id_cap = 1)", live.sessionCommands)
+		}
+		for i, row := range rows {
+			command := s.Fill(s.Block("agent-director get-many"), "<ids>", moveQuote(row.ID))
+			if live.sessionCommands[i] != command || !live.agentRuns(s, row.ID) {
+				t.Errorf("row %s: command %q; want %q and a running agent", row.ID, live.sessionCommands[i], command)
+			}
+			t.Logf("get-many: %s tmux_session_name=%s", row.ID, live.sessions[row.ID])
+		}
 	})
 
 	// b.2m7 review round 1: follow configured paths from outside the install
@@ -1407,6 +1563,18 @@ esac`, process.Pid, moveQuote(argv0), process.Pid, moveQuote(argv0),
 		f := newUpgradeFollow(t, c, x, false, func(string) bool { return true })
 		passed(t, c, f, f.run(), 1, []string{askStillRuns, askStop, askWindow, askVerify},
 			[][]string{{"row-dead", "row-live"}}, "row-dead|missing\nrow-ended|ended\nrow-live|missing\n")
+		if got := f.sessions["row-live"]; got != "ad-row-live" {
+			t.Errorf("fallback get session %q; want ad-row-live", got)
+		}
+		var fallbackReads int
+		for _, command := range f.sessionCommands {
+			if strings.Contains(command, " get --instance-id ") {
+				fallbackReads++
+			}
+		}
+		if fallbackReads == 0 {
+			t.Errorf("v0.17.3 follow never used get fallback: %q", f.sessionCommands)
+		}
 		if f.steps1 != 2 {
 			t.Errorf("step 1 ran %d times; want the failed check, then step 1 again", f.steps1)
 		}

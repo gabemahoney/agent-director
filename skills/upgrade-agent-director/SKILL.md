@@ -195,9 +195,27 @@ List the live rows:
 Keep each live row's id and `parent_id` from this output for step 6, before
 stopping any row. An empty `parent_id` means no parent.
 
-If it prints `{"spawns":[]}`, skip the checks below and ask the operator.
-Otherwise, while the agents still run, check that this shell is in their
-environment. Each must hold:
+If it prints `{"spawns":[]}`, skip the reads and checks below and ask the
+operator. Otherwise read each live row's `tmux_session_name` from `get-many`,
+replacing `<ids>` with those IDs in calls of at most `[get_many] id_cap` IDs
+(default 20):
+
+```sh
+~/.config/agent-director/bin/agent-director get-many <ids>
+```
+
+If the installed binary refuses `get-many` with `ErrUnknownVerb`, read each
+ID with `get` instead:
+
+```sh
+~/.config/agent-director/bin/agent-director get --instance-id <id>
+```
+
+For 0.3.0–0.11.1, use `get --claude-instance-id <id>` with the old directory
+`~/.agent-director`, and read `claude_instance_id` as the id.
+
+While the agents still run, check that this shell is in their environment.
+Each must hold:
 
 - `id -un` prints the owner that `ls -ld ~/.config/agent-director` shows, and
   not `root`.
@@ -275,7 +293,7 @@ With no live row, go to step 3. Otherwise stop each one:
 `pause` a `waiting` row; `kill` any other live row, or one `pause`
 refuses.
 
-For 0.3.0–0.11.1, `pause` and `kill` take `--claude-instance-id` instead of
+For 0.3.0–0.11.1, `get`, `pause` and `kill` take `--claude-instance-id` instead of
 `--instance-id`; `list` in steps 1–2 names the id `claude_instance_id`.
 
 ```sh
