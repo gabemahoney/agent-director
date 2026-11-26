@@ -128,6 +128,7 @@ func TestExpandTildeHonorsHOMEEnv(t *testing.T) {
 
 // b.3in F3: direct Go callers refuse user lookup syntax before creating a store.
 func TestNewUserTildeStorePathRefused(t *testing.T) {
+	// Serial: its subtests change the working directory with cwdfix.Temp and set HOME.
 	for _, path := range []string{"~user", "~user/x.db"} {
 		t.Run(path, func(t *testing.T) {
 			cwd := cwdfix.Temp(t)
