@@ -143,6 +143,19 @@ flag owns its next word whatever it spells; neither that word nor an inline
 before the verb ([Reading many agents](#reading-many-agents)).
 `--create-if-missing` always needs a value, exactly `true` or `false`.
 
+In `--store-path`, bare `~` and leading `~/` expand against the effective
+`HOME` (`--home` when set, otherwise inherited `HOME`). `~user` and
+`~user/…` are refused with `ErrInvalidFlags` before any verb runs or files
+are created. Quote tilde paths to pass them literally through a shell.
+These expansion and validation rules also apply to `serve`,
+`agent-director-admin` and the TypeScript client's `storePath`.
+
+Bare `~` names the home directory. Ordinary store opens (`serve`, admin
+`kill-finished`/`delete` and TypeScript calls included) reject a directory
+with `ErrStoreOpen`: `store path names a directory; expected a database file`.
+Admin `snapshot-store` and `migrate-journal` apply their own source checks
+and [error contracts](admin-reference.md).
+
 On flag-only verbs of `agent-director` and `agent-director-admin`, pass each
 single-value flag at most once. Mixing `--flag value`, `--flag=value`,
 `-flag value` or bare boolean forms still counts as repeating the same flag.

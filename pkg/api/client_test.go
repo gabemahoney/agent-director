@@ -14,6 +14,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/cwdfix"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
@@ -122,6 +123,27 @@ func TestExpandTildeHonorsHOMEEnv(t *testing.T) {
 	t.Setenv("HOME", tmpdir)
 	if got, err := api.ExpandTildeForTest("~/foo"); err != nil || got != filepath.Join(tmpdir, "foo") {
 		t.Errorf("expandTilde = %q, %v; want %q (HOME=%q)", got, err, filepath.Join(tmpdir, "foo"), tmpdir)
+	}
+}
+
+// b.3in F3: direct Go callers refuse user lookup syntax before creating a store.
+func TestNewUserTildeStorePathRefused(t *testing.T) {
+	for _, path := range []string{"~user", "~user/x.db"} {
+		t.Run(path, func(t *testing.T) {
+			cwd := cwdfix.Temp(t)
+			t.Setenv("HOME", t.TempDir())
+			c, err := api.New(api.Options{StorePath: path, CreateIfMissing: true})
+			if c != nil {
+				_ = c.Close()
+				t.Error("New returned a Client for a refused path")
+			}
+			if !errors.Is(err, api.ErrInvalidFlags) {
+				t.Errorf("New(%q) error=%v; want ErrInvalidFlags", path, err)
+			}
+			if entries, err := os.ReadDir(cwd); err != nil || len(entries) != 0 {
+				t.Errorf("cwd=%v, %v; want empty", entries, err)
+			}
+		})
 	}
 }
 

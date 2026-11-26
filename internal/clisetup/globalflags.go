@@ -4,8 +4,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/gabemahoney/agent-director/internal/layout"
 )
 
 // GlobalFlags holds the values of the four global flags agent-director and
@@ -259,15 +262,22 @@ func parseGlobalFlags(fs *flag.FlagSet, g GlobalFlags, argv []string, verbFlags 
 // value nor resolved against the passwd home (b.38a, the rule b.4uz gave the
 // store).
 //
-// --store-path is passed as given (pkg/api.New tilde-expands it), and
-// --tmux-command tilde-expanded, after --home is applied, so a `~/bin/tmux`
+// --store-path refuses ~user syntax and expands bare ~ or leading ~/ against
+// the effective HOME, including on admin paths that bypass pkg/api.New.
+// Only expanded store paths are cleaned, as the API store opener cleans them.
+// --tmux-command is tilde-expanded after --home is applied, so a `~/bin/tmux`
 // argument works (pkg/api uses Options.TmuxCommand as given). A
 // --tmux-command ExpandTilde cannot expand is passed on unexpanded.
 // --create-if-missing is passed on as given; APIOptions applies it (b.78b).
 //
-// The errors are that --home refusal and a failure to set HOME; both binaries
-// print either as ErrInvalidFlags.
+// Store-path validation, --home refusal and a failure to set HOME are
+// ErrInvalidFlags on both binaries.
 func (g GlobalFlags) Apply() (Overrides, error) {
+	if g.StorePathSet {
+		if err := layout.ValidateStorePath(g.StorePath); err != nil {
+			return Overrides{}, err
+		}
+	}
 	if g.HomeSet {
 		home, ok := ExpandTilde(g.Home)
 		if !ok {
@@ -280,6 +290,9 @@ func (g GlobalFlags) Apply() (Overrides, error) {
 	var o Overrides
 	if g.StorePathSet {
 		o.StorePath = g.StorePath
+		if expanded, err := layout.ExpandTilde(g.StorePath); err == nil && expanded != g.StorePath {
+			o.StorePath = filepath.Clean(expanded)
+		}
 	}
 	if g.TmuxCommandSet {
 		// Not ok means no HOME: the value goes on unexpanded, as it always has.
@@ -301,12 +314,9 @@ func (g GlobalFlags) Apply() (Overrides, error) {
 // source such as the passwd entry, which holds the real AD directory (b.4uz,
 // b.38a); internal/store and pkg/api refuse the same case.
 func ExpandTilde(p string) (expanded string, ok bool) {
-	if p != "~" && !strings.HasPrefix(p, "~/") {
-		return p, true
-	}
-	home, err := os.UserHomeDir()
+	expanded, err := layout.ExpandTilde(p)
 	if err != nil {
 		return p, false
 	}
-	return home + p[1:], true
+	return expanded, true
 }

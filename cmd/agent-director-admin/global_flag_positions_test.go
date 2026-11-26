@@ -145,3 +145,31 @@ func TestAdminSnapshotSuffixGlobalSelectsSource(t *testing.T) {
 		t.Errorf("snapshot changed invoking HOME: %v; want %v", after, beforeHome)
 	}
 }
+
+// b.3in F1: admin snapshot bypasses the API constructor, but still expands ~/.
+func TestAdminSnapshotTildeStorePath(t *testing.T) {
+	home := t.TempDir()
+	source := filepath.Join(home, "state.db")
+	apitest.SeedStore(t, source)
+	id, err := apitest.SeedSpawn(source, "", store.StateEnded, "", "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(t.TempDir(), "snapshot")
+	if err := os.Mkdir(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := runAdmin(t, home, "--store-path", "~/state.db", "snapshot-store", "--directory", directory)
+	if code != 0 || stderr != "" {
+		t.Fatalf("snapshot exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	var result struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.Path != filepath.Join(directory, "state.db") {
+		t.Fatalf("snapshot result=%q: %v", stdout, err)
+	}
+	if _, err := apitest.ReadSpawnColumns(result.Path, id); err != nil {
+		t.Fatalf("snapshot lacks source row: %v", err)
+	}
+}

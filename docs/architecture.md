@@ -2678,6 +2678,15 @@ without settling. The value is read once, at `New`: a long-lived Client
 (the MCP server's, a Go caller's) keeps the value it started with until it
 is built again (see [Settle time (b.3ie)](#settle-time-b3ie)).
 
+Explicit store paths use `internal/layout.ValidateStorePath` to refuse
+`~user` syntax and `internal/layout.ExpandTilde` to expand bare `~` or
+leading `~/` against HOME. CLI validation happens before dispatch; direct
+API validation wraps `ErrInvalidFlags`. Directory store targets are refused by
+the store path resolver before SQLite opens them. CLI home and tmux overrides must also use this shared
+expansion rule, through `clisetup.ExpandTilde`, retaining their existing
+handling of other paths and missing HOME. Config field resolution keeps
+its own relative-path rules.
+
 **No usable home.** With `HOME` unset or empty, a `~/` path from any tier
 (or a `~/` `ConfigPath`) is never resolved against another home: `New`
 fails instead (the store's rule is "No usable home" under
@@ -6235,8 +6244,9 @@ and the CLI subprocess, which inherits `process.env`, expands them under the
 Go store's rule: a `~` resolves against `HOME` and nothing else, never the
 passwd home (see "No usable home" under [internal/store](#internalstore)).
 `clisetup.GlobalFlags.Apply` expands a bare `~` or a leading `~/` in `home`
-against the inherited `HOME` and sets `HOME` to the result; a leading `~/` in
-`storePath` (expanded by `pkg/api.New`) and a bare `~` or a leading `~/` in
+against the inherited `HOME` and sets `HOME` to the result; bare `~` or leading `~/` in
+`storePath` (expanded by `GlobalFlags.Apply`, and by `pkg/api.New` for direct
+Go callers) and a bare `~` or a leading `~/` in
 `tmuxCommand` then resolve against that `HOME`, so with `home` set they
 resolve under `home`, not under the caller's own `HOME`. With `HOME` unset or
 empty, a `home` of `~` or `~/…` rejects every verb call with

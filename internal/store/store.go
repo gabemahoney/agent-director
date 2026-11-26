@@ -13,7 +13,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite" // pure-Go SQLite driver registered as "sqlite"
@@ -179,7 +178,7 @@ func Open(path string) (*Store, error) {
 // turning the wait off, is never passed on: the store opens with
 // DefaultBusyTimeoutMs instead (see busyTimeoutOrDefault).
 //
-// A leading "~/" in path is expanded against $HOME; with HOME unset or empty
+// A bare "~" or leading "~/" in path is expanded against $HOME; with HOME unset or empty
 // it is refused, never resolved against another home (see expandTilde). An
 // empty path is refused (see resolvePath).
 //
@@ -214,7 +213,7 @@ func OpenOrInit(path string) (*Store, error) {
 // OpenWithBusyTimeout, a value outside 1 to math.MaxInt32 included: the store
 // opens with DefaultBusyTimeoutMs instead (see busyTimeoutOrDefault).
 //
-// A leading "~/" in path is expanded against $HOME; with HOME unset or empty
+// A bare "~" or leading "~/" in path is expanded against $HOME; with HOME unset or empty
 // it is refused, never resolved against another home (see expandTilde). An
 // empty path is refused (see resolvePath).
 //
@@ -349,8 +348,9 @@ func (s *Store) Close() error {
 }
 
 // resolvePath is Open's and OpenOrInit's path step: it refuses an empty path
-// with an error wrapping errEmptyPath and expands a leading "~/"
-// (expandTilde). An empty path would otherwise become a DSN that the SQLite
+// with an error wrapping errEmptyPath and expands bare "~" or leading "~/"
+// (expandTilde). Existing directories are refused before SQLite is opened.
+// An empty path would otherwise become a DSN that the SQLite
 // driver takes whole as a file name, so OpenOrInit would create that file
 // and the ".initlock" beside it in the cwd, with no PRAGMAs applied (b.8up).
 func resolvePath(path string) (string, error) {
@@ -361,29 +361,23 @@ func resolvePath(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("store: resolve path: %w", err)
 	}
+	if info, err := os.Stat(resolved); err == nil && info.IsDir() {
+		return "", fmt.Errorf("store: store path names a directory; expected a database file")
+	}
 	return resolved, nil
 }
 
-// expandTilde resolves a leading "~/" against $HOME via os.UserHomeDir. This
-// is the same rule as pkg/api and internal/config, so a caller that redirects
-// HOME never reaches the real user's store through a "~/" path (b.hvf).
-//
-// When os.UserHomeDir fails (on Unix, HOME unset or empty) it returns "" and
-// an error wrapping errNoHome, so Open and OpenOrInit open and create nothing.
-// It deliberately does not fall back to another home source such as the
-// passwd entry: an empty HOME is usually deliberate isolation (test
-// sandboxes, CI), and the passwd home holds the real AD directory (the
-// b.8dr incident class, b.4uz). pkg/api refuses the same case and the trail
-// writes nothing in it (b.iin). Any other form of path is returned unchanged.
+// expandTilde applies shared HOME expansion, preserving the
+// store-specific no-HOME cause for callers of Open and OpenOrInit.
 func expandTilde(path string) (string, error) {
-	if !strings.HasPrefix(path, "~/") {
-		return path, nil
-	}
-	home, err := os.UserHomeDir()
+	expanded, err := layout.ExpandTilde(path)
 	if err != nil {
 		return "", fmt.Errorf("%w for %q: %w", errNoHome, path, err)
 	}
-	return filepath.Join(home, strings.TrimPrefix(path, "~/")), nil
+	if expanded != path {
+		expanded = filepath.Clean(expanded)
+	}
+	return expanded, nil
 }
 
 // ensureJournalModeWAL sets journal_mode=WAL exactly once per DB file —

@@ -6,7 +6,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -395,20 +394,22 @@ func (c *Client) checkClosed() error {
 // also uses, so the verbs and the hook open the same store (b.8up).
 func resolveStorePath(optsStorePath string, cfg config.Config) (string, error) {
 	if optsStorePath != "" {
+		if err := layout.ValidateStorePath(optsStorePath); err != nil {
+			return "", fmt.Errorf("%w: %v", ErrInvalidFlags, err)
+		}
 		return expandTilde(optsStorePath)
 	}
 	return cfg.Store.EffectiveDbPath()
 }
 
-// expandTilde resolves a leading "~/" using os.UserHomeDir (honours $HOME,
-// consistent with internal/config and shell convention).
+// expandTilde wraps the shared HOME expansion with the API error context.
 func expandTilde(path string) (string, error) {
-	if !strings.HasPrefix(path, "~/") {
-		return path, nil
-	}
-	home, err := os.UserHomeDir()
+	expanded, err := layout.ExpandTilde(path)
 	if err != nil {
 		return "", fmt.Errorf("expand tilde: %w", err)
 	}
-	return filepath.Join(home, path[2:]), nil
+	if expanded != path {
+		expanded = filepath.Clean(expanded)
+	}
+	return expanded, nil
 }

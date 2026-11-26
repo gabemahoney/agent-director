@@ -158,7 +158,7 @@ func TestParseGlobalFlagsCreateIfMissingInvalid(t *testing.T) {
 }
 
 // TestGlobalFlagsApply: Apply sets HOME from --home (a bare "~" or a leading
-// "~/" expanded against the HOME before it), then returns --store-path as given,
+// "~/" expanded against the HOME before it), then expands --store-path,
 // --tmux-command with "~" expanded against the new HOME and --create-if-missing
 // with its Set sentinel; unset flags leave HOME and the overrides alone.
 func TestGlobalFlagsApply(t *testing.T) {
@@ -174,8 +174,20 @@ func TestGlobalFlagsApply(t *testing.T) {
 		{"--home bare tilde is HOME, not a literal ~ (b.38a)", clisetup.GlobalFlags{Home: "~", HomeSet: true}, "/orig", clisetup.Overrides{}},
 		{"--tmux-command bare tilde", clisetup.GlobalFlags{TmuxCommand: "~", TmuxCommandSet: true},
 			"/orig", clisetup.Overrides{TmuxCommand: "/orig"}},
-		{"--store-path kept as given", clisetup.GlobalFlags{StorePath: "~/s.db", StorePathSet: true},
-			"/orig", clisetup.Overrides{StorePath: "~/s.db"}},
+		{"--store-path bare tilde (b.3in)", clisetup.GlobalFlags{Home: "/other", HomeSet: true, StorePath: "~", StorePathSet: true},
+			"/other", clisetup.Overrides{StorePath: "/other"}},
+		{"--store-path leading tilde (b.3in F1)", clisetup.GlobalFlags{StorePath: "~/s.db", StorePathSet: true},
+			"/orig", clisetup.Overrides{StorePath: "/orig/s.db"}},
+
+		// b.3in Round 2: clean only expanded store paths, preserving other overrides.
+		{"expanded store cleaned", clisetup.GlobalFlags{StorePath: "~/absent/../s.db", StorePathSet: true},
+			"/orig", clisetup.Overrides{StorePath: "/orig/s.db"}},
+		{"non-tilde store unchanged", clisetup.GlobalFlags{StorePath: "relative/../s.db", StorePathSet: true},
+			"/orig", clisetup.Overrides{StorePath: "relative/../s.db"}},
+		{"home retains path components", clisetup.GlobalFlags{Home: "~/absent/../other", HomeSet: true},
+			"/orig/absent/../other", clisetup.Overrides{}},
+		{"tmux retains path components", clisetup.GlobalFlags{TmuxCommand: "~/absent/../tmux", TmuxCommandSet: true},
+			"/orig", clisetup.Overrides{TmuxCommand: "/orig/absent/../tmux"}},
 		{"--tmux-command expanded against the old HOME", clisetup.GlobalFlags{TmuxCommand: "~/bin/tmux", TmuxCommandSet: true},
 			"/orig", clisetup.Overrides{TmuxCommand: "/orig/bin/tmux"}},
 		{"--tmux-command expanded against --home", clisetup.GlobalFlags{Home: "/other", HomeSet: true,
