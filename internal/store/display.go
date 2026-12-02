@@ -80,6 +80,7 @@ func FallbackClock(agent, relayMode string, pr PermissionRow, o FallbackObservat
 // well as the existing public hook_gone_at observation. In particular a later
 // process observation cannot replace an earlier deadline-based clock. The clock
 // is FallbackClock's; a request it gives none keeps only hook_gone_at.
+// On error it returns a nil map; clocks are returned only after a confirmed commit.
 func (s *Store) RecordPermissionFallbacks(at time.Time, maxWait time.Duration, observations []FallbackObservation) (map[int64]time.Time, error) {
 	stored := make(map[int64]time.Time)
 	err := s.inWriteTx(maxWait, func(ctx context.Context, conn *sql.Conn) error {
@@ -112,7 +113,10 @@ func (s *Store) RecordPermissionFallbacks(at time.Time, maxWait time.Duration, o
 		}
 		return nil
 	})
-	return stored, err
+	if err != nil {
+		return nil, err
+	}
+	return stored, nil
 }
 
 // DisplayDetail is committed report-only detail. State is the displayed
