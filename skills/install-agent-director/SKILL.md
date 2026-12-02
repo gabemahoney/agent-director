@@ -155,10 +155,14 @@ Direct administrator commands require a human's explicit approval for that
 individual run. Do not run one independently during installation; the
 installer's stamp checks and publication calls belong to the authorized install.
 
-No layout evidence plus an older candidate without version commands uses the
-legacy install and creates no layout; the next current-release install remains
-exempt. Over layout evidence that candidate is exit 3. Claimed but unusable
-version-command support is exit 3 on either path. See
+No layout evidence plus an older candidate with `snapshot-store` but without
+version commands uses the legacy install and creates no layout; the next
+current-release install remains exempt. Over layout evidence that candidate
+is exit 3. Claimed but unusable
+version-command support is exit 3 on either path. Candidates without
+`snapshot-store` are refused before installation (exit 3,
+`ErrSnapshotStoreUnsupported`): use a v0.18.0-or-later pair, or that release's
+own install.sh, which must support this host. See
 [Upgrade policy and flags](https://github.com/gabemahoney/agent-director/blob/main/docs/install.md#upgrade).
 
 The regular-file swap and optional `--keep-prior` `.prior` pair below apply
@@ -194,7 +198,9 @@ Going back across an exempt schema conversion instead requires the
        none. Only releases 0.11.0 and later ship
        `agent-director-admin`: a tag before 0.11.0 is refused at once
        (exit 3, "release <tag> has no agent-director-admin binary"),
-       with no retry; pick 0.11.0 or later.
+       with no retry. For an exempt install, choose a matching pair with
+       `snapshot-store` (v0.18.0 or later); over an established layout,
+       use a matching layout-aware pair.
      - **(b) Use binaries already built or downloaded locally.** If
        you've run `make build` in a checkout, point at
        `./bin/agent-director` and `./bin/agent-director-admin` (`make
@@ -615,7 +621,9 @@ The exempt script:
       and `--admin-sha256` the second (both or neither, as above), and a
       mismatch aborts with exit 3, installing nothing. A release before
       0.11.0 has no `agent-director-admin` asset and is refused at once
-      (exit 3), with no CDN retry: install 0.11.0 or later.
+      (exit 3), with no CDN retry. For an exempt install, choose a matching
+      pair with `snapshot-store` (v0.18.0 or later); over an established
+      layout, use a matching layout-aware pair.
    6. **`--binary` / `--admin-binary` path/executability resolution** —
       settles `BINARY_SRC` and `ADMIN_SRC`, one source per binary, as
       "Where install.sh looks for each binary" below describes, and
@@ -723,8 +731,10 @@ The exempt script:
       install this release's binaries: follow the printed build-and-install
       command (including the checkout's install.sh when no checkout is known),
       or use `--from-release`. This directory check is distinct from version-command
-      capability: an otherwise supported older candidate may still install
-      without layout evidence, as described above. Never overwrite a versioned
+      capability: an older candidate with `snapshot-store` may still install
+      without layout evidence, as described above. The DB-free capability check
+      refuses candidates without `snapshot-store` before any install or store
+      read (exit 3, `ErrSnapshotStoreUnsupported`). Never overwrite a versioned
       layout with an older installer.
 
    **Also in pre-flight: the directory layout, the migration's checks and
@@ -1309,7 +1319,7 @@ install.sh exits 0 on success. Its own failures exit 1 to 6:
 |---|---|
 | 1 | The agent-rename migration could not write a file (a full disk, a permission changed since pre-flight, a failed copy), after the new binaries were installed and before the store was opened; see "Before the six steps" in step 5 of "What this skill does". The message starts `the agent-rename migration could not write <file>; stopping before the store is opened`, its `file` and `error` lines name the file and the cause, and there is no `err_name` line. The file is as it was, every copy the install made is kept, and the store is not opened. Fix the cause the `error` line names, then run this release's install.sh again with the same flags, from a shell agent-director did not start: it completes the migration, changes nothing already migrated, then migrates the store. Or take the way back ("Going back to the previous release" below, with the operator's go-ahead). A step that exits 1 for another reason is the last row of this table. |
 | 2 | Pre-flight: `HOME` unset, empty or not an absolute path (checked first, before anything is read or written: run it with `HOME` set to the user's home directory); a bad flag or flag pair; whitespace in the install path; an unsupported OS/CPU; missing required commands for the selected mode (reported together with package hints; see [requirements](https://github.com/gabemahoney/agent-director/blob/main/docs/install.md#requirements)); a binary built for another architecture; or no supported agent found (the message names Claude Code, Codex and Cursor, their `[launch]` keys and how to install one). `uninstall.sh` exits 2 for an unset, empty or relative `HOME` too. |
-| 3 | The binaries: one not found or not executable, a `--from-release` that found no release or could not download one, a hash mismatch, a release before 0.11.0, a local binary not built from `HEAD`, two version stamps that differ or carry no commit, or a binary whose `version` result lacks `config_dir` `~/.config/agent-director` or names another directory; missing version-command support over layout evidence; or claimed but unusable support on either path. Without evidence, an otherwise supported older candidate lacking the commands installs by the legacy path, with no layout; the next current-release install is exempt again. Never use an older installer over layout evidence. |
+| 3 | The binaries: one not found or not executable, a `--from-release` that found no release or could not download one, a hash mismatch, a release before 0.11.0, a local binary not built from `HEAD`, two version stamps that differ or carry no commit, or a binary whose `version` result lacks `config_dir` `~/.config/agent-director` or names another directory; missing `snapshot-store` (`ErrSnapshotStoreUnsupported`); missing version-command support over layout evidence; or claimed but unusable support on either path. Without evidence, an older candidate with `snapshot-store` but without the version commands installs by the legacy path, with no layout; the next current-release install is exempt again. For missing `snapshot-store`, use a v0.18.0-or-later pair, or that release's own install.sh, which must support this host. Never use an older installer over layout evidence. |
 | 4 | The `~/.claude/settings.json` hook merge (step 6 of "What this skill does"): the file is not valid JSON, holds more than one JSON document, or is valid JSON of another shape. Or, with hooks on and Claude Code present, a symlinked `settings.json` the merge cannot write through (refused in pre-flight, before anything was installed or changed; see step 6). With Claude Code absent `settings.json` is not touched or checked. |
 | 5 | A config/template refusal, exempt directory move/store migration, or version publication refusal/uncertainty. The cause line below distinguishes them; publication does not imply a store-open failure. |
 | 6 | The MCP registration failed (`--register-mcp`): `claude mcp add`, or the `claude mcp remove` before the re-add of a registration that names the old directory's binary, exited non-zero. Every other step is done and kept (binaries, store, hooks, links). stderr shows the command run, its exit status, its stderr and the command to run by hand; the last line says the registration failed. There is no `err_name` line. Fix what the stderr names and run the command by hand; if the name is registered for another command and that registration should go, `claude mcp remove agent-director -s <scope>` first. Do not re-run the install for this. |
@@ -1328,13 +1338,13 @@ one line on stderr, its last, naming the cause:
 
 Branch on `<Name>`, never on the text above it: that text is advice for
 a human and its wording can change. Take the last line of stderr; no
-other line has that form. The exit status stays 5 for every cause, and
-no other exit status has a cause line.
+other line has that form. The exit status stays 5 for every cause in this table.
+Exit 3 also prints a cause line for `ErrSnapshotStoreUnsupported`.
 
 | `<Name>` | Cause | Remedy |
 |---|---|---|
 | `ErrVersionInstallRefused` | Version publication refused or has an uncertain outcome, including establishment after settled exempt store work. `details.reason`, publication state/durability and recovered facts are distinct from journal refusal/cutover fields. | Follow [versioned recovery](https://github.com/gabemahoney/agent-director/blob/main/docs/operator-actions.md#recovering-a-versioned-install). For an exempt attempt, keep its stopped writers, original schema result, flags and recorded parents; use [Publication failure after an exempt install](https://github.com/gabemahoney/agent-director/blob/main/skills/upgrade-agent-director/SKILL.md#publication-failure-after-an-exempt-install), reclassifying before retry and finishing the original exempt obligations afterwards. Do not diagnose an unconsumed migration or send a file-only retry through store verification. |
-| `ErrVersionUnreadable` | A read of state.db's `user_version` gave no version: the gate of the config and template migration in pre-flight (before anything was installed or changed), step 2's read, step 3's read after the probe, or step 5's read when a migration was expected. | Re-run the install with the same flags. A read that failed (a lock held past `[store] busy_timeout_ms`, say) can succeed on a re-run. A read that printed something other than a whole number prints it again until the sqlite3 on PATH or state.db changes, so cap the re-runs, then show the operator the report. See "An unreadable schema version". |
+| `ErrVersionUnreadable` | A read of state.db's `user_version` gave no version: the gate of the config and template migration in pre-flight (before anything was installed or changed), step 2's read, step 3's read after the probe, or step 5's read when a migration was expected. | If the read reports `ErrUnknownVerb`, use a v0.18.0-or-later pair, or that release's own install.sh, which must support this host. Other failed reads (a lock held past `[store] busy_timeout_ms`, say) can succeed on a re-run with the same flags. A read that printed something other than a whole number prints it again until the sqlite3 on PATH or state.db changes, so cap the re-runs, then show the operator the report. See "An unreadable schema version". |
 | `ErrConfigMalformed` | AD's `config.toml` was refused: by install.sh's pre-flight readers of `[store] db_path`, `[store] busy_timeout_ms` and the `[launch]` table (`claude_path`, `codex_path`, `cursor_path`); by its migration checks (the question-tool key set more than once under `[defaults]`, or `defaults` set as a key on a line that names the key's old name, a file it cannot read, or a symlinked config.toml the migration cannot write through); with hooks on, by its checks that the `[defaults]` merge can extend the file and can write through a symlinked config.toml (all before anything was installed or changed); after the move, by the re-read of the moved config.toml's store and timeout keys; at apply time, by the migration refusing a config.toml that changed since pre-flight (nothing more is written; the two ways on are the exit 1 row's); or by agent-director at step 3's probe or step 4's store open. While the move is due, pre-flight reads the old directory's copy and the message names it. | Fix the file the message names, then re-run the install with the same flags. A symlink the hooks merge cannot write through also has a `--no-hooks` way out; a symlink the migration cannot write through does not (the migration runs with `--no-hooks` too): fix the link, or make the rename in the file's source. See "Which database install.sh checks", "How long install.sh waits for a locked state.db", step 5 and step 6 of "What this skill does", "A refused config file" and "`install.sh` refuses config.toml or a template" in docs/operator-actions.md. |
 | `ErrTemplateMalformed` | A stored template was refused by install.sh's pre-flight check for the migration of config.toml and the templates (a line before its first table header that the check cannot read, the old name of the arguments key set twice or together with `agent_args`, a file it cannot read, or a symlinked template the migration cannot write through; all before anything was installed or changed), or, at apply time, a template that changed since pre-flight (the same two ways on as the exit 1 row). | Fix the template the message names, then re-run the install with the same flags. See "`install.sh` refuses config.toml or a template" in docs/operator-actions.md. |
 | `ErrUpgradeRefused` | An exempt schema v16–v20 upgrade with no directory move due found live agent rows (`agents_live`) or could not read them (`agent_rows_unreadable`). Pre-flight changed nothing; `details.cutover` is `not_committed`. | Follow `details.refusal.action` and [the refusal procedure](https://github.com/gabemahoney/agent-director/blob/main/docs/operator-actions.md#installsh-refuses-with-errupgraderefused). Ask the operator before stopping agents; clear only rows whose agents are established gone. Re-run the same install command after the cause is fixed. File-only upgrades do not inspect rows. |
@@ -1352,7 +1362,8 @@ store-open catch-all. Keep unknown output as uncertainty; never invent rollback
 or durability facts. An exempt attempt retains its original restart/verification
 obligations even when retry classification becomes file-only.
 
-Remedy classes: re-run as is (`ErrVersionUnreadable`; `ErrMoveFailed`
+Remedy classes: re-run as is (`ErrVersionUnreadable` unless the read reports
+`ErrUnknownVerb`; `ErrMoveFailed`
 once its cause is fixed; `ErrAgentsLive`, and either `ErrUpgradeRefused` or
 `ErrJournalMigrationRefused` with `agents_live` once the agents are stopped,
 or `agent_rows_unreadable`
@@ -2005,14 +2016,16 @@ or prints anything but a whole number (0 or more), the install reports
 `install.sh: err_name=ErrVersionUnreadable`, except at step 5
 with no migration expected, where it warns and carries on (see "Which
 read it was" below). Do NOT delete state.db. The rest of an exit 5's
-report depends on which happened. Either way, everything sqlite3
-printed for the read (its errors and its output together) is indented
-under that line.
+report depends on which happened. Everything the read printed is indented
+under that line. Pre-flight reads through the candidate admin's `snapshot-store`;
+after installation, sqlite3 reads the installed store directly.
 
-- **The read failed** (sqlite3 exited nonzero, or printed nothing):
-  what sqlite3 printed shows why (for example a lock held longer than
+- **The read failed** (the snapshot or sqlite3 read exited nonzero, or printed nothing):
+  the output shows why (for example a lock held longer than
   `[store] busy_timeout_ms`). A version printed before the failure is
-  not used. Re-running the install retries the read.
+  not used. For `ErrUnknownVerb`, use a v0.18.0-or-later pair, or that release's
+  own install.sh, which must support this host. Otherwise, re-running the install
+  retries the read.
 - **The read printed something else** (sqlite3 exited 0; "printed the
   output above, not a whole number (0 or more)"): the report names the
   `sqlite3 on PATH: <path>`. Anything sqlite3 printed counts, including

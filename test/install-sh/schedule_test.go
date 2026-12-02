@@ -301,11 +301,24 @@ func TestScheduleRenderedRecovery(t *testing.T) {
 	}
 }
 
-// TestScheduleReleasedCompatibility pins B1 with the unchanged v0.12.0
-// installer/renderer/verifier and binary, including piped release 404-to-main.
+// TestScheduleReleasedCompatibility keeps the released v0.12.0 installer
+// compatible with current assets, and uses a supported v0.18.0 pair with the
+// current installer (b.jko), including release 404-to-main.
 func TestScheduleReleasedCompatibility(t *testing.T) {
-	pair, oldScript := rollbackReleasedPair(t)
 	for _, installer := range []string{"current", "released"} {
+		tag, verb := "v0.18.0", "sweep"
+		var pair movePair
+		var oldScript string
+		if installer == "released" {
+			tag, verb = "v0.12.0", "find-missing"
+			pair, oldScript = rollbackReleasedPair(t)
+		} else {
+			b, err := releaseBuildOf(tag)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pair = b.Pair
+		}
 		for _, backend := range []string{"cron", "systemd", "manual"} {
 			t.Run(installer+"-installer-new-main-assets/"+backend, func(t *testing.T) {
 				h := newMoveHome(t)
@@ -319,7 +332,7 @@ func TestScheduleReleasedCompatibility(t *testing.T) {
 				stub.Curl()
 				// Release preflight requires curl on PATH as well as its override.
 				h.Write(filepath.Join(h.Tools, "curl"), "#!/bin/bash\nexec "+moveQuote(filepath.Join(h.Tools, "curl-stub"))+` "$@"`+"\n", 0o755)
-				h.Env["CURL_STUB_404_REFS"] = "v0.12.0"
+				h.Env["CURL_STUB_404_REFS"] = tag
 				script := schedScript(t, h, false)
 				if installer == "released" {
 					b, err := os.ReadFile(oldScript)
@@ -328,7 +341,7 @@ func TestScheduleReleasedCompatibility(t *testing.T) {
 					}
 					h.Write(script, string(b), 0o755)
 				}
-				argv := append([]string{"--from-release", "v0.12.0"}, h.Flags...)
+				argv := append([]string{"--from-release", tag}, h.Flags...)
 				if backend != "manual" {
 					argv = append(argv, "--schedule")
 				}
@@ -347,19 +360,19 @@ func TestScheduleReleasedCompatibility(t *testing.T) {
 						urls = append(urls, url)
 					}
 				}
-				wantURLs := []string{schedURL("v0.12.0", schedFiles[0])}
+				wantURLs := []string{schedURL(tag, schedFiles[0])}
 				for _, name := range schedFiles {
 					wantURLs = append(wantURLs, schedURL("main", name))
 				}
 				if strings.Join(urls, "\n") != strings.Join(wantURLs, "\n") {
 					t.Fatalf("release-ref 404 to new main: %v, want %v", urls, wantURLs)
 				}
-				want := strings.ReplaceAll(schedCronLines(h, "")[0], " sweep ", " find-missing ")
+				want := strings.ReplaceAll(schedCronLines(h, "")[0], " sweep ", " "+verb+" ")
 				switch backend {
 				case "cron":
 					// Exit zero alone is insufficient: old install.sh warns but
 					// still exits zero if its post-write verifier rejects cron.
-					if strings.Contains(res.Stderr, "schedule") || !strings.Contains(res.Stdout, "  schedule: cron: find-missing every 2 minutes and expire daily at 03:17 added") {
+					if strings.Contains(res.Stderr, "schedule") || !strings.Contains(res.Stdout, "  schedule: cron: "+verb+" every 2 minutes and expire daily at 03:17 added") {
 						t.Fatalf("post-write cron verification did not succeed: %+v", res)
 					}
 					if stub.CronWrites() != 1 {
@@ -374,7 +387,7 @@ func TestScheduleReleasedCompatibility(t *testing.T) {
 					}
 				case "systemd":
 					units := schedUnitsWritten(t, h)
-					wantLines(t, "recovery service", units["agent-director-find-missing.service"], "Type=oneshot", "ExecStart="+ownedCanonical(h)+" find-missing")
+					wantLines(t, "recovery service", units["agent-director-find-missing.service"], "Type=oneshot", "ExecStart="+ownedCanonical(h)+" "+verb)
 					wantLines(t, "separate expire", units["agent-director-expire.service"], "ExecStart="+ownedCanonical(h)+" expire")
 					wantLines(t, "recovery cadence", units["agent-director-find-missing.timer"], "OnCalendar=*:0/2")
 					wantLines(t, "retention cadence", units["agent-director-expire.timer"], "OnCalendar=*-*-* 03:17:00")
