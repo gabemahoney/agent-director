@@ -226,6 +226,9 @@
 #      version-publication capability over layout evidence, or partial/malformed
 #      capability on either path. With evidence, use a matching layout-aware pair;
 #      rollback and return across the conversion are as described under --keep-prior.
+#      A candidate admin without snapshot-store is refused before installation
+#      with err_name=ErrSnapshotStoreUnsupported. Use a v0.18.0-or-later pair,
+#      or that release's own install.sh (which must support this host).
 #   4  hook merge failure (~/.claude/settings.json malformed, or holding
 #      more than one JSON document; an empty one is merged as {}), or
 #      (hooks on, Claude Code installed) a symlinked settings.json
@@ -270,7 +273,7 @@
 #      rollback. Correct the cause and rerun the same install with the same tag,
 #      pair and flags for forward recovery: docs/operator-actions.md
 #      "Recovering a versioned install". Other causes: ErrVersionUnreadable
-#      (re-run), ErrConfigMalformed
+#      (re-run unless the read reports ErrUnknownVerb), ErrConfigMalformed
 #      (fix config.toml, then re-run), ErrSchemaMismatch (install a newer
 #      agent-director), ErrSchemaVerifyFailed (needs a human),
 #      ErrMoveConflict (the directory layout cannot be moved as it is: the
@@ -632,7 +635,8 @@ fi
 # with one fixed line on stderr, its last, `install.sh: err_name=<Name>`,
 # for a caller to branch on instead of the English above it:
 #   ErrVersionUnreadable  a user_version read gave no version
-#                         (ad_fail_unreadable_version): re-run.
+#                         (ad_fail_unreadable_version): re-run unless the read
+#                         reports ErrUnknownVerb (use a supported pair/installer).
 #   ErrConfigMalformed    config.toml refused, by agent-director or by
 #                         install.sh's pre-flight readers, merge check,
 #                         symlink check or agent-rename migration checks
@@ -3368,6 +3372,7 @@ if [[ "$main_config_dir" != "~/.config/agent-director" || "$admin_config_dir" !=
     exit 3
 fi
 
+    ad_version_capability
     SOURCE_BINARIES_READY=1
 }
 
@@ -3378,6 +3383,18 @@ VERSION_CAPABLE=0
 ad_version_capability() {
     local facts help all_help facts_rc=0 help_rc=0
     all_help="$("$ADMIN_SRC" --home "$HOME" --help 2>&1)" || all_help=""
+    # Every exempt store read needs this DB-free capability, including a
+    # later re-run over the store a fresh legacy install would create.
+    if [[ "$all_help" != *snapshot-store* ]]; then
+        echo "install.sh: candidate agent-director-admin lacks snapshot-store support; refusing to install." >&2
+        if [[ "$LATER_INSTALL" -eq 1 ]]; then
+            echo "  Use a matching pair from a layout-aware release. Roll back an established layout with rollback-version." >&2
+        else
+            echo "  Use a v0.18.0-or-later pair, or that release's own install.sh (which must support this host)." >&2
+        fi
+        echo "install.sh: err_name=ErrSnapshotStoreUnsupported" >&2
+        exit 3
+    fi
     facts="$("$ADMIN_SRC" --home "$HOME" version-facts 2>&1)" || facts_rc=$?
     help="$("$ADMIN_SRC" --home "$HOME" publish-version --help 2>&1)" || help_rc=$?
     # Only an unambiguous older command surface permits the legacy path.
@@ -3714,7 +3731,7 @@ ad_got_version() {
 
 # ad_show_unreadable_version <output> — print on stderr the <unreadable>
 # line of a user_version read that gave no version, with <output>, all the
-# read printed (sqlite3's own error when it failed), indented under it.
+# read printed (the snapshot or sqlite3 error when it failed), indented under it.
 ad_show_unreadable_version() {
     echo "  actual   user_version: <unreadable>" >&2 || ad_cutover_write_failed
     if [[ -n "$1" ]]; then
@@ -3725,16 +3742,17 @@ ad_show_unreadable_version() {
 # ad_fail_unreadable_version <status> <output> <what the install could not
 # do> [<line>...] — finish a user_version read's failure report and exit 5
 # (ErrVersionUnreadable).
-# <status> and <output> are the read's (ad_user_version). It failed when
+# <status> and <output> are the read's (ad_user_version or ad_store_state). It failed when
 # <status> is nonzero or it printed nothing, and otherwise printed <output>,
 # which is not a version (ad_is_version). The caller has already printed
 # the headline. This prints the <unreadable> line, <output> indented under
-# it (on a failed read, sqlite3's own error), the cause, any further
+# it (on a failed read, the snapshot or sqlite3 error), the cause, any further
 # <line>s, and the advice.
 #
-# The script cannot tell why a read failed (a lock held past the busy
-# timeout, a broken sqlite3, permissions, a corrupt file), so it shows
-# sqlite3's error and says that a re-run reads again. A lock is a
+# An ErrUnknownVerb snapshot failure needs another candidate or installer;
+# retrying the same pair cannot add the missing command. For other failures
+# (a lock held past the busy timeout, a broken sqlite3, permissions, a corrupt
+# file), show the error and say that a re-run reads again. A lock is a
 # condition time may resolve, so this never sends the operator to a human
 # (b.ady, b.n5a). Output that is not a version is no lock or timing
 # failure, and ~/.sqliterc cannot cause it (ad_user_version): the sqlite3
@@ -3747,7 +3765,7 @@ ad_fail_unreadable_version() {
         failed=1
     fi
     ad_show_unreadable_version "$output"
-    echo "  Reading ${state_db_name}'s user_version (sqlite3 PRAGMA user_version)" >&2 || ad_cutover_write_failed
+    echo "  Reading ${state_db_name}'s user_version" >&2 || ad_cutover_write_failed
     if [[ "$failed" -eq 1 ]]; then
         echo "  failed, so the install could not ${could_not}." >&2 || ad_cutover_write_failed
     else
@@ -3757,7 +3775,9 @@ ad_fail_unreadable_version() {
     for line in "$@"; do
         echo "  $line" >&2 || ad_cutover_write_failed
     done
-    if [[ "$failed" -eq 1 ]]; then
+    if [[ "$(ad_err_name "$output")" == "ErrUnknownVerb" ]]; then
+        echo "  Use a v0.18.0-or-later pair, or that release's own install.sh (which must support this host)." >&2 || ad_cutover_write_failed
+    elif [[ "$failed" -eq 1 ]]; then
         echo "  Re-running this install retries the read." >&2 || ad_cutover_write_failed
     else
         echo "  sqlite3 on PATH: $(command -v sqlite3)" >&2 || ad_cutover_write_failed
@@ -6022,9 +6042,8 @@ ad_sources_need_staging() {
     return 1
 }
 
-# Discover capability without allocating in TMPDIR. Independent legacy
+# Source preparation checked capability without allocating in TMPDIR. Independent legacy
 # sources must still reach their schema diagnostics when TMPDIR is full.
-ad_version_capability
 if ad_sources_need_staging; then
     trap ad_exit_cleanup EXIT
     if ! ad_stage_binary "$BINARY_SRC" stage_bin || ! ad_stage_binary "$ADMIN_SRC" stage_admin; then

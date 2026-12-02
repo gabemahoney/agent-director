@@ -371,10 +371,13 @@ After store setup and verification complete, a capable candidate establishes
 the permanent layout. If publication then fails, keep the original exempt
 context and follow the [publication continuation](../skills/upgrade-agent-director/SKILL.md#publication-failure-after-an-exempt-install)
 before completing its verification and restart obligations.
-A candidate predating the version commands can still install on this
-path, leaving no layout; the summary says the next current-release install is
-exempt again. Claimed but unusable version-command support is exit 3 on either
-path. Capability is checked from the commands, not release strings.
+A candidate with `snapshot-store` but predating the version commands can still
+install on this path, leaving no layout; the summary says the next
+current-release install is exempt again. Claimed but unusable version-command support is exit 3 on either
+path. Candidates without `snapshot-store` are refused before installation
+(exit 3, `ErrSnapshotStoreUnsupported`). Use a v0.18.0-or-later pair, or that
+release's own install.sh, which must support this host. Capability is checked
+from the commands, not release strings.
 
 ### Exempt installation
 

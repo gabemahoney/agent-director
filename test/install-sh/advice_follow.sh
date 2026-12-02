@@ -1681,7 +1681,7 @@ test_J7_FailedReadRerun() {
         printed="$({ [[ -z "$err" ]] || echo "$err"; [[ -z "$out" ]] || echo "$out"; } | sed 's/^/    /')"
         [[ "$(j7_shown)" == "$printed" ]] \
             || bad "$what: the report shows \"$(j7_shown)\" under \"<unreadable>\"; want all the read printed, \"$printed\""
-        expect_advice "Reading state.db's user_version (sqlite3 PRAGMA user_version) failed, so the install could not $could Re-running this install retries the read."
+        expect_advice "Reading state.db's user_version failed, so the install could not $could Re-running this install retries the read."
         if grep -qF "contact the maintainers" "$ERR"; then
             bad "$what: the failure tells the operator to contact the maintainers"
         fi
@@ -1778,7 +1778,7 @@ test_J7_NotAVersionBeforeOpenRerun() {
         else
             could="tell whether state.db needs a migration. No migration was authorized."
         fi
-        j7_not_a_version "$printed" "Reading state.db's user_version (sqlite3 PRAGMA user_version) printed the output above, not a whole number (0 or more), so the install could not $could"
+        j7_not_a_version "$printed" "Reading state.db's user_version printed the output above, not a whole number (0 or more), so the install could not $could"
         j7_rerun_same ErrVersionUnreadable "$call" "$stand_in" "$err" 0 || continue
         [[ "$(db_version "$J7H")" == "$version" ]] || bad "\"$printed\": store moved off v$version: v$(db_version "$J7H")"
         if [[ "$changed" == state.db ]]; then
@@ -1806,7 +1806,7 @@ test_J7_NotAVersionAfterOpenRerun() {
         expect_exit5 ErrVersionUnreadable "older store, step 5's read printed \"$answer\"" || continue
         [[ "$(head -n 1 "$ERR")" == "$want" ]] || bad "\"$answer\": first stderr line \"$(head -n 1 "$ERR")\"; want \"$want\""
         j7_schema_unreadable
-        j7_not_a_version "$answer" "Reading state.db's user_version (sqlite3 PRAGMA user_version) printed the output above, not a whole number (0 or more), so the install could not check the migration."
+        j7_not_a_version "$answer" "Reading state.db's user_version printed the output above, not a whole number (0 or more), so the install could not check the migration."
         j7_rerun_same 0 2 "$answer" || continue # step 2's read is the first
         j7_warned "    $answer"
         j7_rerun_verified "\"$answer\", re-run with the real sqlite3"
@@ -1837,11 +1837,11 @@ test_J7_UnreadableAfterProbeRerun() {
             bad "\"$answer\": a step-3 verdict after its read gave no version: $(grep -F "  schema  : " "$OUT")"
         fi
         if [[ -z "$answer" ]]; then
-            j7_unreadable "Reading state.db's user_version (sqlite3 PRAGMA user_version) failed, so the install could not $could Re-running this install retries the read."
+            j7_unreadable "Reading state.db's user_version failed, so the install could not $could Re-running this install retries the read."
             j7_rerun_same ErrVersionUnreadable 2 "$answer" || continue
             j7_rerun_verified "re-run once the read works"
         else
-            j7_not_a_version "$answer" "Reading state.db's user_version (sqlite3 PRAGMA user_version) printed the output above, not a whole number (0 or more), so the install could not $could" retained_sentinel
+            j7_not_a_version "$answer" "Reading state.db's user_version printed the output above, not a whole number (0 or more), so the install could not $could" retained_sentinel
             j7_rerun_same ErrVersionUnreadable 2 "$answer" || continue
             j7_rerun_verified "\"$answer\", re-run with the real sqlite3"
         fi
@@ -1872,7 +1872,7 @@ test_J7_GateReadFailedRerun() {
     [[ "$(head -n 1 "$ERR")" == "install.sh: reading state.db's schema version FAILED" ]] \
         || bad "first stderr line \"$(head -n 1 "$ERR")\""
     grep -qxF "  state.db: $h/.config/agent-director/state.db" "$ERR" || bad "the failure does not name state.db: $(flat "$ERR")"
-    j7_unreadable "Reading state.db's user_version (sqlite3 PRAGMA user_version) failed, so the install could not $could Re-running this install retries the read."
+    j7_unreadable "Reading state.db's user_version failed, so the install could not $could Re-running this install retries the read."
     [[ "$(j14_snap "$h")" == "$before" ]] || bad "the refusal changed $h: $(diff <(echo "$before") <(j14_snap "$h"))"
     [[ "$(db_version "$h")" == $PRE_RENAME_SCHEMA ]] || bad "store moved off v$PRE_RENAME_SCHEMA: v$(db_version "$h")"
     j7_rerun_verified "re-run once the read works" || return
@@ -2996,7 +2996,7 @@ test_J17_ExitFiveCauseLineDecidesRemedy() {
     local -a J7ARGV # j17_fake sets its own
     run "$(new_home)" bash "$LOOSE" --help
     expect_rc 0 "install.sh --help" || return
-    [[ "$(flat "$OUT")" == *'Every exit 5 ends with one line on stderr, its last, naming the cause: `install.sh: err_name=<Name>`. Branch on <Name>, never on the text above it. ErrVersionInstallRefused preserves the admin publication details; unreadable or interrupted output means an unknown outcome, not rollback. Correct the cause and rerun the same install with the same tag, pair and flags for forward recovery: docs/operator-actions.md "Recovering a versioned install". Other causes: ErrVersionUnreadable (re-run), ErrConfigMalformed (fix config.toml, then re-run), ErrSchemaMismatch (install a newer agent-director), ErrSchemaVerifyFailed (needs a human), ErrMoveConflict (the directory layout cannot be moved as it is: the message names the one cause and its remedy; change nothing else, apply the remedy, re-run), ErrAgentsLive (an agent or an agent-director process runs against the old ~/.agent-director, or its live rows could not be read: stop whatever starts agents, then every agent, every serve and every caller, and re-run; a re-run reads the rows again), ErrMoveFailed (moving ~/.agent-director to ~/.config/agent-director failed before the rename, a full disk being the usual cause: the partial new directory was removed and the old directory is untouched; fix the cause and re-run), or, when the store open fails another way, agent-director'"'"'s own err_name. ErrTemplateMalformed is agent-director'"'"'s own catalogued name (errnames.Catalog); fix the template the message names, then re-run. ErrMoveConflict, ErrAgentsLive and ErrMoveFailed come from the move of AD'"'"'s directory (SR-11.7), which this release makes once on an upgrade from a release that kept its files in ~/.agent-director, before any binary is replaced; ErrMoveConflict and ErrAgentsLive are raised in pre-flight, changing nothing. They are install.sh'"'"'s own names, as ErrVersionUnreadable is, not agent-director'"'"'s. An upgrade that crosses the native-input journal cutover adds three: ErrJournalMigrationRefused (pre-flight refused, or the cutover refused and the installer put the previous install back: the install is as before the run; fix the reported cause, then re-run with a new --journal-backup directory), ErrJournalMigrationIncomplete (the install did not finish successfully, though the cutover may have committed, and this release stays installed; follow the message, then docs/operator-actions.md "install.sh stops with ErrJournalMigrationIncomplete") and ErrSchemaVerifyFailed for a restore that could not finish (needs a human; put the listed copies back as docs/operator-actions.md "Putting back a kept install" describes). ErrJournalMigrationIncomplete is install.sh'"'"'s own name.'* ]] \
+    [[ "$(flat "$OUT")" == *'Every exit 5 ends with one line on stderr, its last, naming the cause: `install.sh: err_name=<Name>`. Branch on <Name>, never on the text above it. ErrVersionInstallRefused preserves the admin publication details; unreadable or interrupted output means an unknown outcome, not rollback. Correct the cause and rerun the same install with the same tag, pair and flags for forward recovery: docs/operator-actions.md "Recovering a versioned install". Other causes: ErrVersionUnreadable (re-run unless the read reports ErrUnknownVerb), ErrConfigMalformed (fix config.toml, then re-run), ErrSchemaMismatch (install a newer agent-director), ErrSchemaVerifyFailed (needs a human), ErrMoveConflict (the directory layout cannot be moved as it is: the message names the one cause and its remedy; change nothing else, apply the remedy, re-run), ErrAgentsLive (an agent or an agent-director process runs against the old ~/.agent-director, or its live rows could not be read: stop whatever starts agents, then every agent, every serve and every caller, and re-run; a re-run reads the rows again), ErrMoveFailed (moving ~/.agent-director to ~/.config/agent-director failed before the rename, a full disk being the usual cause: the partial new directory was removed and the old directory is untouched; fix the cause and re-run), or, when the store open fails another way, agent-director'"'"'s own err_name. ErrTemplateMalformed is agent-director'"'"'s own catalogued name (errnames.Catalog); fix the template the message names, then re-run. ErrMoveConflict, ErrAgentsLive and ErrMoveFailed come from the move of AD'"'"'s directory (SR-11.7), which this release makes once on an upgrade from a release that kept its files in ~/.agent-director, before any binary is replaced; ErrMoveConflict and ErrAgentsLive are raised in pre-flight, changing nothing. They are install.sh'"'"'s own names, as ErrVersionUnreadable is, not agent-director'"'"'s. An upgrade that crosses the native-input journal cutover adds three: ErrJournalMigrationRefused (pre-flight refused, or the cutover refused and the installer put the previous install back: the install is as before the run; fix the reported cause, then re-run with a new --journal-backup directory), ErrJournalMigrationIncomplete (the install did not finish successfully, though the cutover may have committed, and this release stays installed; follow the message, then docs/operator-actions.md "install.sh stops with ErrJournalMigrationIncomplete") and ErrSchemaVerifyFailed for a restore that could not finish (needs a human; put the listed copies back as docs/operator-actions.md "Putting back a kept install" describes). ErrJournalMigrationIncomplete is install.sh'"'"'s own name.'* ]] \
         || bad "--help lacks the cause-line contract: $(flat "$OUT")"
     [[ "$(flat "$OUT")" == *'ErrUpgradeRefused is also install.sh'*'found live rows (agents_live) or could not read them (agent_rows_unreadable). Pre-flight changed nothing; follow the envelope'* ]] \
         || bad "--help lacks the exempt live-row refusal: $(flat "$OUT")"

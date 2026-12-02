@@ -12918,8 +12918,12 @@ The npm package is not an installer: it installs nothing outside
 **Branch before store work.** No version-layout evidence selects the exempt
 flow below: its authorized legacy migration settles through schema step 5,
 then a capable candidate admin establishes the versioned layout. An older
-candidate without the version commands installs by the legacy path and leaves
-no layout. Claimed but unusable command support refuses with exit 3.
+candidate with `snapshot-store` but without the version commands installs by
+the legacy path and leaves no layout. The DB-free capability check refuses a
+candidate without `snapshot-store` before installation or any store read
+(exit 3, `ErrSnapshotStoreUnsupported`), advising a v0.18.0-or-later pair or
+that release's own installer, which must support the host. Claimed but unusable
+command support refuses with exit 3.
 
 Any of `install-contract.json`, `install-initialization.json`, `current`,
 `versions`, `publications`, `install.lock`, or canonical entry links into the
@@ -13132,7 +13136,8 @@ claude /install-agent-director (or `bash install.sh`)
     forward" below)
   → after settled schema verification, disarm legacy settlement traps and
     call the candidate admin's publish-version --binary for initial layout
-    establishment. An older candidate lacking the commands leaves no layout.
+    establishment. An older candidate with snapshot-store but lacking the
+    version commands leaves no layout.
     Publication refusal/unknown output → exit 5, ErrVersionInstallRefused;
     schema work is already settled. Preserve original exempt context,
     reclassify before retry, verify a file-only retry only with file facts,
@@ -13215,12 +13220,14 @@ done and kept, and no `err_name=` line is printed. Exit 5 has causes needing
 different remedies, so every exit-5 path ends with one line on stderr, its
 last, `install.sh: err_name=<Name>`. That line is the contract: a caller
 branches on `<Name>`, never on the English above it. The status stays 5
-for every cause, so a caller that checks only for 5 is unaffected.
+for every cause in the table below, so a caller that checks only for 5 is
+unaffected. Exit 3 also ends with `install.sh: err_name=ErrSnapshotStoreUnsupported`
+when the candidate lacks the required snapshot command.
 
 | `<Name>` | Sites | Remedy |
 |---|---|---|
 | `ErrVersionInstallRefused` | Initial establishment after settled exempt schema work, or later file-only publication; refusal or uncertain output, with version-publication facts rather than a failed store open | Follow [versioned recovery](operator-actions.md#recovering-a-versioned-install); an exempt attempt retains its stopped writers, original schema result and restart obligations through the upgrade skill's [publication continuation](../skills/upgrade-agent-director/SKILL.md#publication-failure-after-an-exempt-install). Reclassify before retry; no file-only retry goes through generic store verification. |
-| `ErrVersionUnreadable` | `ad_fail_unreadable_version`: the migration gate's read (pre-flight, before anything on disk changes; "reading state.db's schema version FAILED"), step 2's read, step 3's read after the probe, step 5's read when a migration was expected | re-run; a read that printed a non-version prints it again until sqlite3 or `state.db` changes, so a caller caps its re-runs |
+| `ErrVersionUnreadable` | `ad_fail_unreadable_version`: the migration gate's read (pre-flight, before anything on disk changes; "reading state.db's schema version FAILED"), step 2's read, step 3's read after the probe, step 5's read when a migration was expected | `ErrUnknownVerb` from the candidate snapshot command advises a v0.18.0-or-later pair or that release's own installer; otherwise re-run. A non-version prints again until sqlite3 or `state.db` changes, so a caller caps its re-runs. |
 | `ErrConfigMalformed` | pre-flight `ad_store_db_path` (including its `[launch]` reader), `ad_store_busy_timeout_ms`, the migration's checks of `config.toml` (a form it refuses, a file it cannot read, a symlink it cannot write through; with or without `--no-hooks`; and, at the apply, a file that changed since pre-flight) and (hooks on) `ad_config_merge_check` and `ad_link_write_check` on a symlinked `config.toml`, all but the apply's before anything on disk changes; `ad_fail_config_refused` at step 3's probe and step 4's non-crossing `list` open | fix `config.toml` (or its symlink), then re-run; see [`install.sh` refuses config.toml or a template](operator-actions.md#installsh-refuses-configtoml-or-a-template) |
 | `ErrTemplateMalformed` | the migration's checks of a stored template (a form it refuses, a file it cannot read, a symlink it cannot write through; with or without `--no-hooks`; and, at the apply, a file that changed since pre-flight) | fix the template the message names (or its symlink), then re-run; see [`install.sh` refuses config.toml or a template](operator-actions.md#installsh-refuses-configtoml-or-a-template) |
 | `ErrSchemaMismatch` | step 4's non-crossing `list` open, relayed: newer store, invalid store id, incompatible or uncommitted current-schema input authority, or authorized migration refusing incompatible eligibility, family-history or context-provenance definitions/values | read the actual envelope; a matching binary addresses a newer store, while invalid metadata requires stopped-writer backup/restore or human recovery; never edit eligibility, family history or context provenance to bypass validation (see [ErrSchemaMismatch recovery](#errschemamismatch-recovery)) |
