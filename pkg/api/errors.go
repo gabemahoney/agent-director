@@ -51,8 +51,10 @@ var ErrSpawnNotInteractive = errors.New("ErrSpawnNotInteractive")
 // RowState. Partial or uncertain input may still submit later; never replay
 // text or Enter automatically.
 // Only native attempts support passive reconciliation by repeating the original
-// delivery_request_id after the state, relay and dialog guards pass. For fallback,
-// inspect hook-derived get or status and escalate if submission remains unknown.
+// delivery_request_id after the state, relay, dialog and ordinary-Codex error
+// guards pass. An errored Codex row returns ErrCodexTurnErrored instead of
+// reconciling. For fallback, inspect hook-derived get or status and escalate
+// if submission remains unknown.
 //
 // gateway_refused means a Cursor row's gateway recorded that it refused the
 // submission the call's Enter made (b.bqd): nothing reached Cursor and the
@@ -267,6 +269,13 @@ var ErrPaneChanged = errors.New("ErrPaneChanged")
 // and the Spawn's other requests that hold the dialog.
 var ErrDialogMaybeOpen = errors.New("ErrDialogMaybeOpen")
 
+// ErrCodexTurnErrored refuses ordinary nonempty Codex text plus Enter while
+// the latest observed rollout task boundary is a task_complete with
+// payload.error present.
+// Nothing was sent. Inspect read-pane; answer menus with Key, or pass that
+// read's ExpectPaneSHA256 for intentional text. All other guards still apply.
+var ErrCodexTurnErrored = errors.New("ErrCodexTurnErrored")
+
 // ErrPaneAnswerInProgress is returned by send-keys with a request token, and
 // by record-pane-answer, while another pane answer through send-keys on that
 // request is still being sent (b.146 problem 2): its intent is recorded
@@ -283,9 +292,12 @@ var ErrDialogMaybeOpen = errors.New("ErrDialogMaybeOpen")
 var ErrPaneAnswerInProgress = errors.New("ErrPaneAnswerInProgress")
 
 // ErrClaimTooSoon is returned by record-pane-answer when the request's relay
-// hook has not been gone for at least 2 s (b.146 rule 13, decision 5): the agent
-// draws a permission dialog only after the hook is gone, so a pane read
-// just after the hook's end may not show the dialog yet. It is measured from
+// hook has not been gone for at least 2 s (b.146 rule 13, decision 5). Codex
+// draws its dialog after the hook ends, so an immediate pane read may miss it.
+// Claude Code shows its dialog while the hook runs; this wait only delays a
+// valid claim there. Cursor has no per-request hook and waits from confirm_by
+// plus 2 s, though its choice can already be on the pane during the relay
+// window. For hook-based requests, the wait is measured from
 // the request's hook_gone_at, when a reader first found the hook gone (a
 // request with none yet gets it written now), or, when the hook cannot be
 // checked (or the request was recorded before schema v7) and its confirm_by
@@ -297,12 +309,13 @@ var ErrPaneAnswerInProgress = errors.New("ErrPaneAnswerInProgress")
 // hook is seen running).
 var ErrClaimTooSoon = errors.New("ErrClaimTooSoon")
 
-// ErrInvalidFlags is returned when a flag or parameter value fails basic
+// ErrInvalidFlags is returned when CLI arguments or parameters fail basic
 // validation. It has four sources:
-//   - CLI flag parsing, for every verb: when a required flag is absent or a
-//     flag value fails basic validation (empty string, unrecognised enum
-//     member, etc.), the handlers in cmd/agent-director/*.go write it as the
-//     err_name string literal in the JSON error envelope via
+//   - CLI argument checking: an unknown flag, a missing required flag, an
+//     invalid flag value (empty string, unrecognised enum member, etc.), or
+//     words left after parsing a flag-only verb's flags, or spawn agent
+//     arguments not preceded by --. The handlers in cmd/agent-director/*.go
+//     write its name as a string literal in the JSON error envelope via
 //     writeApiErrorAndDispatch("ErrInvalidFlags", …).
 //   - MCP argument checking, for every tool, before anything runs
 //     (internal/mcp): an `arguments` key that is not one of the verb's
@@ -349,9 +362,10 @@ var ErrClaimTooSoon = errors.New("ErrClaimTooSoon")
 //     older_than with ParseOlderThan, which refuses a negative value first
 //     (the CLI flag-parse and MCP argument sources above).
 //
-// Manifest ErrorNames list verb-specific shared-layer refusals. Generic CLI
-// flag parsing and MCP argument checking do not require every verb to list
-// this error. The internal, non-callable trail-emit verb also lists it.
+// Manifest ErrorNames list verb-specific shared-layer refusals and selected
+// CLI/MCP boundary errors, including this error for sweep, find-missing,
+// expire, serve and trail-emit. Generic CLI flag parsing and MCP argument
+// checking do not require every verb to list it.
 // It stays in five-way coherence check 3's exceptions per SR-1.7; while a
 // callable verb lists it, that listing already satisfies check 3, so the
 // exception changes nothing.

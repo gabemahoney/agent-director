@@ -280,6 +280,7 @@ func sqliteGuard(row api.Spawn, storeID string) inputdelivery.Guard {
 type sqliteDeliveryBackend struct {
 	e                   *nativeSubmissionEnv
 	ctx                 context.Context
+	locks               *inputdelivery.LockPolicy
 	afterSave           func(*api.InputDeliveryAttempt) error
 	afterClose          func() error
 	limit               func(time.Time) time.Time
@@ -293,7 +294,7 @@ func (b *sqliteDeliveryBackend) Open(id api.InputDeliveryIdentity) (api.InputDel
 		return nil, err
 	}
 	g := inputdelivery.Guard{Identity: id, RowVersion: row.RowVersion, PermissionEpoch: row.PermissionEpoch, SessionID: row.SessionID, State: row.State}
-	s, err := (inputdelivery.Native{Store: b.e.store, Context: b.ctx, Guard: g}).Open(id)
+	s, err := (inputdelivery.Native{Store: b.e.store, Context: b.ctx, Guard: g, Locks: b.locks}).Open(id)
 	if err != nil {
 		return nil, err
 	}
@@ -526,8 +527,8 @@ func newSubmissionEnv(t *testing.T) *submissionEnv {
 			}
 			e.waits++
 			e.slept += d
-			if d <= 0 || d > 100*time.Millisecond || e.waits > 20 {
-				t.Fatalf("submission wait %d = %v; want at most twenty positive waits <= 100ms", e.waits, d)
+			if d <= 0 || d > 100*time.Millisecond || e.waits > 200 {
+				t.Fatalf("submission wait %d = %v; want at most two hundred positive waits <= 100ms", e.waits, d)
 			}
 			e.clock.Advance(d)
 		},

@@ -81,6 +81,10 @@ var confirmationsField = FieldDef{Name: "confirmations", Type: "object", Descrip
 
 var failureReasonField = FieldDef{Name: "failure_reason", Type: "string?", Description: "Sanitized failure recorded by the Cursor gateway for the reported state's current interval: waiting means a failed turn, missing a failed session. Always present; null when no applicable reason is recorded. Only agent cursor records reasons; Claude Code, Codex and other agents return null regardless of their outcome. Follows state settling, survives reads, and clears when the next prompt or lifecycle transition replaces that state's evidence, including rotation or a new launch. Raw runtime message and data are never included. Not a confirmations.state.reason value or permission to replay input.", Nullable: true, AllowEmpty: false, AllowedValues: nil}
 
+const lastTurnErroredText = "Live observation of the current Codex session's latest rollout task boundary: true for task_complete with payload.error present (its value is never read), false for a clean completion or the next task_started. Always present on get, get-many rows and list rows; null for other agents or unavailable bounded rollout evidence. Independent of state settling; input or a menu answer alone does not clear it. Not menu detection, composer readiness or permission to replay input."
+
+var lastTurnErroredField = FieldDef{Name: "last_turn_errored", Type: "bool?", Description: lastTurnErroredText, Nullable: true, AllowEmpty: false, AllowedValues: nil}
+
 // stateEnum is the exhaustive set of valid spawn state strings (SRD §6): the
 // lifecycle states a state field reports. Inlined into AllowedValues where
 // state fields appear.
@@ -362,11 +366,12 @@ var sendKeysLinesParam = func() ParamDef {
 
 // sweepResultFields is shared by the canonical verb and its retained alias.
 var sweepResultFields = []FieldDef{
-	{Name: "checks", Type: "[]SweepCheck", Description: "Sorted fixed all-agent snapshot, once per selected instance_id, including finished, changed, removed and unattempted rows. Never null; [] when empty. Each entry carries instance_id (string), state (string, the lifecycle value as on status), displayed_state (optional string, omitted when absent), family_state (working or waiting, stored and freshness unconfirmed), idle_screen_availability (available or unavailable), process_liveness (alive, exited or unknown), confirmations (exactly the state, process_liveness and displayed_state records), completion (complete or incomplete) and reason (null for complete; otherwise deadline, busy, unreadable, stale_observation, no_evidence, commit_unconfirmed, unsupported or unattempted). Complete means every eligible adapter was attempted or inapplicable, not that fields were confirmed; an attempted failure can be complete. Interrupted and unattempted rows retain stored applicable evidence with no new evidence timestamps. No input, answer, signal, restart or retry is authorized. An initial selection error fails the call; per-agent failures do not suppress others. Transport termination does not promise a returned partial result or prove rollback. " + processLivenessText + " " + confirmationsText, Nullable: false, AllowEmpty: true, AllowedValues: nil},
+	{Name: "checks", Type: "[]SweepCheck", Description: "Sorted by instance_id, once per agent whose raw state was live at selection. Rows already ended/missing are omitted; agents remain if they later finish, change, disappear or are unattempted. Never null; [] when empty. Each entry carries instance_id (string), state (string, the lifecycle value as on status), displayed_state (optional string, omitted when absent), family_state (working or waiting, stored and freshness unconfirmed), idle_screen_availability (available or unavailable), process_liveness (alive, exited or unknown), confirmations (exactly the state, process_liveness and displayed_state records), completion (complete or incomplete) and reason (null for complete; otherwise deadline, busy, unreadable, stale_observation, no_evidence, commit_unconfirmed, unsupported or unattempted). Complete means every eligible adapter was attempted or inapplicable, not that fields were confirmed; an attempted failure can be complete. Interrupted and unattempted rows retain stored applicable evidence with no new evidence timestamps. No input, answer, signal, restart or retry is authorized. An initial selection error fails the call; per-agent failures do not suppress others. Transport termination does not promise a returned partial result or prove rollback. " + processLivenessText + " " + confirmationsText, Nullable: false, AllowEmpty: true, AllowedValues: nil},
 	{Name: "count", Type: "int", Description: "Number of rows this sweep marked `missing` (the length of ids). Codex rows moved to `ended` and other repairs do not increment this count. Zero means no rows were marked missing.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 	{Name: "ids", Type: "[]string", Description: "Sorted IDs of rows this sweep marked `missing`, on process or tmux evidence: rows whose agent process (the SessionStart one or the recorded pane's) is dead, and rows whose process could not be checked and tmux found no session or pane of their current launch; a pending row only past the pending grace period, and never while the spawn, reuse or resume that began its launch still runs, except a Cursor row whose exact recorded gateway is gone, which neither protects. A row whose guarded write found it changed or gone, or failed, is in neither list, and so is a Codex row the sweep moved to `ended` (its agent process gone and an end report held) and a pending row the sweep notes unreported (its agent alive) or finds already noted so. `missing` is a check's judgement on available evidence, not proof that the agent has exited. Never null; [] when none.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 	{Name: "unverified", Type: "int", Description: "Number of live rows this sweep left unverified (the length of unverified_ids).", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 	{Name: "unverified_ids", Type: "[]string", Description: "Sorted IDs of live rows this sweep left unverified with a liveness note, whether it wrote the note or found it already current: rows whose agent process could not be checked and which tmux did not mark, for example because their own session is present, tmux could not tell or was unavailable, or tmux was not called, or their recorded tmux session name cannot be used (empty, a control character, or a character tmux stores differently: no tmux call, and a liveness note of its own; removing such a row is a human's decision, see docs/operator-actions.md). Never a pending row inside the pending grace period or while its launch runs. A row whose guarded write found it changed or gone, or failed, a row whose note was cleared, and a pending row noted unreported (its agent alive, no hook reported since its launch; find it by liveness_note in get or list) are in neither list. Never null; [] when none.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
+	{Name: "unowned_sessions", Type: "[]UnownedSession", Description: "Read-only report of sessions with a valid label for this store whose instance id matches no row of any status. Always present and non-null; [] when none. See docs/caller-contract.md#sweep-results.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 }
 
 // included is the parenthesis a busy-send option's text gives the value that
@@ -571,7 +576,7 @@ var Verbs = []VerbDef{
 			{
 				Name:          "agent_args",
 				Type:          "[]string",
-				Description:   "Pass-through argv to the agent program, one argument per array element (on the CLI, the arguments after --). Long launches use stdin transport; composed argv/env size or NUL refusals are ErrInvalidFlags before files, trust or row changes; see docs/caller-contract.md#launch-size-and-representation. Claude refuses --settings, --output-format and print (-p/--print, clusters included). Session selectors/owned values are refused except on a finished-agent switch: dropped_args reports their removal; the agent starts fresh and resumes nothing. Exact denied long tokens owned as values always refuse. For a codex agent, refused (ErrSpawnDeniedFlag): a Codex subcommand in command position, --remote, --remote-auth-token-env, -c/--config keys at, above or under hooks, tui.disable_paste_burst, features.hooks or its alias features.codex_hooks, and --disable hooks or codex_hooks; with disable_ask_user on, also --enable default_mode_request_user_input and the question-tool keys. agent-director adds no second --no-daemon, --dangerously-bypass-hook-trust (pre-trust ok) or --enable write_stdin_approval when the arguments already carry one before any --; Codex rejects a flag the arguments themselves repeat. Cursor accepts --model/-m (split or equals), --mode agent|plan|ask, --plan and one final initial prompt (use -- before a flag-like prompt). Explicit mode is configured through ACP before prompt admission; launch success alone does not confirm it. Other or malformed Cursor arguments return ErrSpawnDeniedFlag; remove the named argument and any owned value, then retry. Pane-only agents require exactly one --model ID; all other arguments and custom-model selectors are refused, and no positional task is accepted.",
+				Description:   "Pass-through argv to the agent program, one argument per array element. On the CLI, only words after -- are agent_args; a bare word before it is ErrInvalidFlags. An empty tail keeps the template args. Long launches use stdin transport; composed argv/env size or NUL refusals are ErrInvalidFlags before files, trust or row changes; see docs/caller-contract.md#launch-size-and-representation. Claude refuses --settings, --output-format and print (-p/--print, clusters included). Session selectors/owned values are refused except on a finished-agent switch: dropped_args reports their removal; the agent starts fresh and resumes nothing. Exact denied long tokens owned as values always refuse. For a codex agent, refused (ErrSpawnDeniedFlag): a Codex subcommand in command position, --remote, --remote-auth-token-env, -c/--config keys at, above or under hooks, tui.disable_paste_burst, features.hooks or its alias features.codex_hooks, and --disable hooks or codex_hooks; with disable_ask_user on, also --enable default_mode_request_user_input and the question-tool keys. agent-director adds --no-alt-screen to run Codex inline. It adds no second --no-daemon, --no-alt-screen, --dangerously-bypass-hook-trust (pre-trust ok) or --enable write_stdin_approval when the arguments already carry one before any --; Codex rejects a flag the arguments themselves repeat. Cursor accepts --model/-m (split or equals), --mode agent|plan|ask, --plan and one final initial prompt (use -- before a flag-like prompt). Explicit mode is configured through ACP before prompt admission; launch success alone does not confirm it. Other or malformed Cursor arguments return ErrSpawnDeniedFlag; remove the named argument and any owned value, then retry. Pane-only agents require exactly one --model ID; all other arguments and custom-model selectors are refused, and no positional task is accepted.",
 				Required:      false,
 				Nullable:      false,
 				AllowEmpty:    true,
@@ -741,6 +746,7 @@ var Verbs = []VerbDef{
 			},
 		},
 		ResultFields: []FieldDef{
+			lastTurnErroredField,
 			{Name: "busy_send", Type: "string", Description: "The published current Launch's recorded busy-send coverage. Pending or uncertain resume/reuse retains the published coverage until successful creation publishes its candidate.", Nullable: false, AllowEmpty: false, AllowedValues: []string{"covered", "not_covered"}},
 			agentDefaultsField, deliveryField, deliveryCapabilitiesField,
 			{Name: "instance_id", Type: "string", Description: "Stable id of the Spawn.", Nullable: false, AllowEmpty: false, AllowedValues: nil},
@@ -760,7 +766,7 @@ var Verbs = []VerbDef{
 			{Name: "tmux_socket", Type: "string?", Description: "The tmux socket the row's launch uses; omitted when the row has no recorded socket.", Nullable: true, AllowEmpty: false, AllowedValues: nil},
 			{Name: "agent_args", Type: "[]string", Description: "Verbatim argv passed through to the agent program.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 			{Name: "relay_mode", Type: "string", Description: "on / off.", Nullable: false, AllowEmpty: false, AllowedValues: []string{"on", "off"}},
-			{Name: "jsonl_path", Type: "string", Description: "Current session's transcript path, persisted by the hooks; legacy rows may be empty. Resume tries this path, then for claude recomputes the current session's path from cwd + session_id (under a usable absolute CLAUDE_CONFIG_DIR from extra_env, otherwise ~/.claude). A codex row uses only its recorded path; resume never builds one for it. Older sessions are never candidates.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
+			{Name: "jsonl_path", Type: "string", Description: "Current session's recorded transcript path; empty until a present path is recorded. An applied Claude or Codex main-agent hook can fill a missing path for the same session without replacing a recorded path. Claude state reads and sweeps also try conventional-path recovery. Resume tries this path, then for claude recomputes the current session's path from cwd + session_id (under a usable absolute CLAUDE_CONFIG_DIR from extra_env, otherwise ~/.claude). A codex row uses only its recorded path; resume never builds one for it. Older sessions are never candidates.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 			{Name: "session_id", Type: "string", Description: "Agent session id, recorded from the agent's hooks: Claude's is its transcript file's name, Codex's the session_id its hooks report. Empty until the first SessionStart.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 			{Name: "labels", Type: "map[string]string", Description: "Caller-supplied labels.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 			{Name: "started_at", Type: "timestamp", Description: "Row insert time.", Nullable: false, AllowEmpty: false, AllowedValues: nil},
@@ -773,7 +779,7 @@ var Verbs = []VerbDef{
 			{Name: "liveness_note", Type: "string?", Description: "Reason token of the latest check that left this live row unverified (its agent process could not be checked and tmux did not settle it), for example process_not_seen_session_present, process_not_seen_tmux_unchecked, probe_eacces, tmux_server_changed or provenance_conflict; overwritten when the reason changes. Cleared to NULL together with liveness_unverified_since when a check finds the agent process alive, except on a pending row it notes unreported and a pending row noted provenance_conflict, which keeps it; null/omitted while the row has no note. Or unreported, on a pending row past the pending grace period: its agent is alive, but no hook has reported since its launch, so it may sit at an agent startup screen or idle at its prompt. The row stays pending. To act on it: read-pane, then send-keys with allow_pending (--allow-pending on the CLI); only a caller that looked should type. A later check that finds the agent alive keeps the note; the agent's next hook or a Codex readiness move clears it. unreported never replaces provenance_conflict.", Nullable: true, AllowEmpty: false, AllowedValues: nil},
 			{Name: "permission_requests", Type: "[]object", Description: permissionRequestsDescription, Nullable: false, AllowEmpty: true, AllowedValues: nil},
 			{Name: "unproven_requests", Type: "[]object", Description: "Every permission request of the row that the agent has not proven gone (proven_gone_at null), less Cursor requests of an earlier launch of the row, oldest first, in any state but ended and missing ([] on those). Unlike permission_requests it also lists requests agent-director's records read closed (delivered, answered at the pane, or recorded answered outside it), each with unproven_since: a request that stays unproven a while after it is a reason to read the pane, since its dialog may still be on it. Elements have the same fields as permission_requests'. While it is not empty, plain send-keys without expect_pane_sha256, and waiting uncovered pause, are refused. Always a non-null array. It follows the row's live state: with [state] settle_ms set, a row can read ended or missing with requests here for up to settle_ms.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
-			{Name: "transcript_status", Type: "string", Description: "Derived operator-facing summary of the current session's transcript state: 'present' (jsonl_path recorded), 'never_written' (session id but NULL jsonl_path and prior_sessions is empty — nothing was ever written in the current life), 'rotated' (NULL jsonl_path but prior_sessions is non-empty — the current life has history under a different session id), or 'no_session' (no session_id yet). Session history belongs to a life; 'never_written' and 'rotated' are decided on the same entries prior_sessions lists. Same-agent reuse retains the history; an agent switch or switch back starts a new life with no history. A failed reuse's applied restore returns the pre-reuse life.", Nullable: false, AllowEmpty: false, AllowedValues: []string{"present", "never_written", "rotated", "no_session"}},
+			{Name: "transcript_status", Type: "string", Description: "Derived operator-facing summary of the current session's transcript state: 'present' (jsonl_path recorded), 'never_written' (session id but NULL jsonl_path and prior_sessions is empty — no transcript path is recorded in the current life), 'rotated' (NULL jsonl_path but prior_sessions is non-empty — the current life has history under a different session id), or 'no_session' (no session_id yet). Session history belongs to a life; 'never_written' and 'rotated' are decided on the same entries prior_sessions lists. Same-agent reuse retains the history; an agent switch or switch back starts a new life with no history. A failed reuse's applied restore returns the pre-reuse life.", Nullable: false, AllowEmpty: false, AllowedValues: []string{"present", "never_written", "rotated", "no_session"}},
 			{Name: "prior_sessions", Type: "[]object", Description: "Archived prior sessions of the current life, newest first, excluding the row's current session id. Same-agent reuse retains session history; an agent switch or switch back starts a new life, hiding earlier lives. Resume continues only the current session; older sessions are listed for inspection only. A failed reuse's applied restore returns the pre-reuse life's history. Always a non-null array ([] when empty). Each element: session_id (string) — archived session id; jsonl_path (string) — archived transcript path (may be empty); recorded_at (timestamp) — when the archive was written (the rotation moment).", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 		},
 		ErrorNames: []string{
@@ -791,7 +797,7 @@ var Verbs = []VerbDef{
 			{
 				Name:          "instance_ids",
 				Type:          "[]string",
-				Description:   "Instance ids to read, from one up to the Id Cap ([get_many] id_cap, 20 by default), none empty or repeated. On the CLI these are the words after the command.",
+				Description:   "Instance ids to read, from one up to the Id Cap ([get_many] id_cap, 20 by default), none empty or repeated. On the CLI every word after get-many is an unchanged id, including global-flag spellings and --; put global flags before the verb.",
 				Required:      true,
 				Nullable:      false,
 				AllowEmpty:    false,
@@ -810,7 +816,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "send-keys",
-		Description: "Covered: Held, not typed. Else strip CR, keep LF, add Enter (empty text: Enter only); native exact proof or pane. ErrSubmissionUnconfirmed: never auto-retry; gateway_refused: unsubmitted, else hook-derived get/status, escalate if unknown. See caller-contract.md. ErrTmuxSendKeys (GONE: no session), ErrTmuxUnresponsive (UNAVAILABLE), ErrTmuxSessionConflict (CONFLICT), ErrTmuxNotAvailable (ENVIRONMENT). " + unusableNamePointer,
+		Description: "Covered: Held. Else text+Enter (empty text: Enter only). ErrCodexTurnErrored: read-pane, then key/hash. ErrSubmissionUnconfirmed: never auto-retry; gateway_refused: unsubmitted, else hook-derived get/status, escalate if unknown. caller-contract.md. ErrTmuxSendKeys (GONE: no session), ErrTmuxUnresponsive (UNAVAILABLE), ErrTmuxSessionConflict (CONFLICT), ErrTmuxNotAvailable (ENVIRONMENT). " + unusableNamePointer,
 		Callable:    true,
 		HandleFree:  false,
 		Params: []ParamDef{
@@ -834,13 +840,13 @@ var Verbs = []VerbDef{
 			},
 			{
 				Name: "delivery_request_id", Type: "string",
-				Description: "Owns one native ordinary text attempt on this launch (1-128 letters, digits, underscore or hyphen). Retry the same id and normalized text to observe without replay, after state, relay and dialog guards pass. A fresh id permits an intentional identical native turn. Omitted ids conservatively reuse the last confirmed identical native payload. Unresolved or unreadable/corrupt native evidence blocks fallback resends too; discovering old proof never dispatches a different request. Fallback pane input has no native request deduplication guarantee. Exclusive with manual key, no_enter, pane hash and permission answers. For a Covered Agent instead: a confirmed send's Message ID, any nonempty UTF-8, only with caller_uuid; omitted, AD makes a UUID; given empty, null or not valid UTF-8, ErrInvalidFlags.",
+				Description: "Owns one native ordinary text attempt on this launch (1-128 letters, digits, underscore or hyphen). Retry the same id and normalized text to observe without replay, after state, relay, dialog and ordinary-Codex error guards pass; those guards precede the unusable-name check. An errored Codex row returns ErrCodexTurnErrored instead of reconciling. A fresh id permits an intentional identical native turn. Omitted ids conservatively reuse the last confirmed identical native payload. Unresolved or unreadable/corrupt native evidence blocks fallback resends too; discovering old proof never dispatches a different request. Fallback pane input has no native request deduplication guarantee. Exclusive with manual key, no_enter, pane hash and permission answers. For a Covered Agent instead: a confirmed send's Message ID, any nonempty UTF-8, only with caller_uuid; omitted, AD makes a UUID; given empty, null or not valid UTF-8, ErrInvalidFlags.",
 				Required:    false, Nullable: false, AllowEmpty: true,
 			},
 			{
 				Name:          "allow_pending",
 				Type:          "bool",
-				Description:   "When true, also allows a pending row: a launch (spawn, reuse or resume) whose agent has not reported in yet. Keys are delivered only to a session started by the row's current launch. ended and missing rows are still rejected (ErrSpawnNotInteractive), including requests to reconcile stored or late proof. Ignored for a Covered Agent, whose Messages are held in any state.",
+				Description:   "When true, also allows a pending row: a launch (spawn, reuse or resume) whose agent has not reported in yet. Keys are delivered only to a session started by the row's current launch. ended and missing rows are still rejected (ErrSpawnNotInteractive), including requests to reconcile stored or late proof. Does not bypass ErrCodexTurnErrored. Ignored for a Covered Agent, whose Messages are held in any state.",
 				Required:      false,
 				Nullable:      false,
 				AllowEmpty:    false,
@@ -849,7 +855,7 @@ var Verbs = []VerbDef{
 			{
 				Name:          "no_enter",
 				Type:          "bool",
-				Description:   "Type text with no Enter after it. With neither text nor key: ErrInvalidFlags (nothing to send). A pane answer never presses Enter." + coveredRawKey,
+				Description:   "Type text with no Enter after it. With neither text nor key: ErrInvalidFlags (nothing to send). A pane answer never presses Enter. This manual operation passes the Codex turn-error hold but does not clear it." + coveredRawKey,
 				Required:      false,
 				Nullable:      false,
 				AllowEmpty:    false,
@@ -858,7 +864,7 @@ var Verbs = []VerbDef{
 			{
 				Name:          "key",
 				Type:          "string",
-				Description:   "Send this one key instead of text, never followed by Enter: a named key (Escape, Enter, Up, Down, Tab), sent by name, or one character, typed literally. The caller picks the key; agent-director never interprets the screen. Required on a pane answer. Anything else: ErrInvalidFlags." + coveredRawKey,
+				Description:   "Send this one key instead of text, never followed by Enter: a named key (Escape, Enter, Up, Down, Tab), sent by name, or one character, typed literally. The caller picks the key; agent-director never interprets the screen. Answer menus with key, not pasted text. Passes the Codex turn-error hold only; relay and dialog guards still apply. Required on a pane answer. Anything else: ErrInvalidFlags." + coveredRawKey,
 				Required:      false,
 				Nullable:      false,
 				AllowEmpty:    true,
@@ -867,7 +873,7 @@ var Verbs = []VerbDef{
 			{
 				Name:          "expect_pane_sha256",
 				Type:          "string",
-				Description:   "Required on a pane answer, optional otherwise. " + paneHashDescription + " On a plain call a matching hash also passes the hold of a request not proven gone (ErrDialogMaybeOpen); every other refusal still applies." + coveredRawKey,
+				Description:   "Required on a pane answer, optional otherwise. " + paneHashDescription + " On a plain call a matching hash also passes the hold of a request not proven gone (ErrDialogMaybeOpen) and the ordinary Codex turn-error hold (ErrCodexTurnErrored); every other refusal still applies." + coveredRawKey,
 				Required:      false,
 				Nullable:      false,
 				AllowEmpty:    true,
@@ -918,6 +924,7 @@ var Verbs = []VerbDef{
 			"ErrSendKeysWhileRelayed",
 			"ErrRelayFallenBack",
 			"ErrDialogMaybeOpen",
+			"ErrCodexTurnErrored",
 			"ErrNoOpenPermissionRequest",
 			"ErrAlreadyDecided",
 			"ErrPaneAnswerInProgress",
@@ -989,7 +996,7 @@ var Verbs = []VerbDef{
 			{
 				Name:          "n_lines",
 				Type:          "int",
-				Description:   "Number of trailing pane lines to return, counted up from the last line with content: blank lines below it are left out, blank lines above it count. Defaults to 25 when 0/omitted. No upper cap. A negative value is refused (ErrInvalidFlags).",
+				Description:   "Number of trailing pane lines to return, counted up from the last line with content: blank lines below it are left out, blank lines above it count. Defaults to 25 when 0/omitted. No upper cap. A negative value is refused (ErrInvalidFlags). Codex launches run inline (--no-alt-screen), so retained scrollback is readable as for a Claude pane, up to tmux's history-limit (default 2000 rows; agent-director sets none). Output tmux never kept cannot be read back. Existing alternate-screen Codex panes return only the visible screen until relaunched or resumed. Requests above the pane height can include older conversation, menus and headers.",
 				Required:      false,
 				Nullable:      false,
 				AllowEmpty:    false,
@@ -1185,7 +1192,7 @@ var Verbs = []VerbDef{
 			{
 				Name:          "request_token",
 				Type:          "string",
-				Description:   "Token of the permission request answered outside agent-director (as get, get-permission or ErrRelayFallenBack's err_details name it). Accepted only while it has fallen back (its relay hook gone, no verdict acked, no pane answer completed) and no pane answer through send-keys on it is still being sent (else ErrPaneAnswerInProgress); acked or answered at the pane: ErrAlreadyDecided; closed with its spawn: ErrNoOpenPermissionRequest. Its relay hook must have been gone at least 2 s, from the request's hook_gone_at (written now when it has none), or from its confirm_by when earlier and the hook is judged by time (it cannot be checked, or the request has no recorded settle instant): the agent draws a dialog only after the hook ends, so a pane read sooner may not show it yet; else ErrClaimTooSoon with err_details.not_before (null only while the hook is seen running). Once recorded, plain send-keys is no longer refused with ErrRelayFallenBack on its account; without expect_pane_sha256 it is still refused with ErrDialogMaybeOpen until the agent proves the request gone (its proven_gone_at).",
+				Description:   "Token of the permission request answered outside agent-director (as get, get-permission or ErrRelayFallenBack's err_details name it). Accepted only while it has fallen back (its relay hook gone, no verdict acked, no pane answer completed) and no pane answer through send-keys on it is still being sent (else ErrPaneAnswerInProgress); acked or answered at the pane: ErrAlreadyDecided; closed with its spawn: ErrNoOpenPermissionRequest. Its relay hook must have been gone at least 2 s, from the request's hook_gone_at (written now when it has none), or from its confirm_by when earlier and the hook is judged by time (it cannot be checked, or the request has no recorded settle instant); else ErrClaimTooSoon with err_details.not_before (null only while the hook is seen running). The 2 s wait guards against an agent drawing its dialog only after the hook ends, so an earlier pane read may miss it. Once recorded, plain send-keys is no longer refused with ErrRelayFallenBack on its account; without expect_pane_sha256 it is still refused with ErrDialogMaybeOpen until the agent proves the request gone (its proven_gone_at).",
 				Required:      true,
 				Nullable:      false,
 				AllowEmpty:    false,
@@ -1289,7 +1296,7 @@ var Verbs = []VerbDef{
 		HandleFree:   false,
 		Params:       []ParamDef{},
 		ResultFields: sweepResultFields,
-		ErrorNames:   []string{"ErrProbeUnsupported", "ErrStoreBusy"},
+		ErrorNames:   []string{"ErrInvalidFlags", "ErrProbeUnsupported", "ErrStoreBusy"},
 	},
 	{
 		Name:         "find-missing",
@@ -1298,7 +1305,7 @@ var Verbs = []VerbDef{
 		HandleFree:   false,
 		Params:       []ParamDef{},
 		ResultFields: sweepResultFields,
-		ErrorNames:   []string{"ErrProbeUnsupported", "ErrStoreBusy"},
+		ErrorNames:   []string{"ErrInvalidFlags", "ErrProbeUnsupported", "ErrStoreBusy"},
 	},
 	{
 		Name:        "expire",
@@ -1322,7 +1329,7 @@ var Verbs = []VerbDef{
 			{Name: "kept", Type: "int", Description: "Number of selected rows kept rather than deleted (the length of kept_ids), for example because the agent's process or a session of the agent (its own, or a leftover of an earlier launch) may still run, tmux could not be checked or answered from a different server, the run's tmux time budget (sweep_budget_seconds) was spent, the row changed after it was examined, or its recorded tmux session name cannot be used (kept on every run, before any other check, with no tmux call).", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 			{Name: "kept_ids", Type: "[]string", Description: "Sorted IDs of the selected rows kept rather than deleted, each reported with its reason in the trail (ad.expire.kept). A row whose recorded tmux session name cannot be used (empty, a control character, or a character tmux stores differently) is kept on every run, before any other check, with no tmux call and a reason of its own; removing it is a human's decision (see docs/operator-actions.md). tmux problems and a failed delete of one row never fail the run: the row is kept. A failed read of the selected rows fails the run. A row another caller removed first is in neither list. Never null; [] when none.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 		},
-		ErrorNames: []string{},
+		ErrorNames: []string{"ErrInvalidFlags"},
 	},
 	{
 		Name:        "make-template",
@@ -1369,7 +1376,7 @@ var Verbs = []VerbDef{
 			{
 				Name:          "agent_args",
 				Type:          "[]string",
-				Description:   "Bake default agent argv. Per-call agent_args (on the CLI, spawn's arguments after --) REPLACES the template's array wholesale (not concat). Cursor uses spawn's supported model/mode/initial-prompt subset; unsupported or malformed arguments return ErrSpawnDeniedFlag before writing. Pane-only agents permit only one --model ID and refuse custom-model selectors; a template may omit it for the spawn to supply.",
+				Description:   "Bake default agent argv. Per-call agent_args (on the CLI, spawn's arguments after --) REPLACES the template's array wholesale (not concat). Bare words before that separator are ErrInvalidFlags; an empty CLI tail keeps the template args. Cursor uses spawn's supported model/mode/initial-prompt subset; unsupported or malformed arguments return ErrSpawnDeniedFlag before writing. Pane-only agents permit only one --model ID and refuse custom-model selectors; a template may omit it for the spawn to supply.",
 				Required:      false,
 				Nullable:      false,
 				AllowEmpty:    true,
@@ -1508,7 +1515,7 @@ var Verbs = []VerbDef{
 			},
 		},
 		ResultFields: []FieldDef{
-			{Name: "spawns", Type: "[]Spawn", Description: "Matching rows. State filtering occurs before limit. A row showing a Displayed State carries displayed_state (string?) beside its state, with since/request_token/tool_name/unchanged_minutes omitted. " + needsIntelligenceText + " " + idleScreenText + " Every row carries idle_screen_availability (string: available for Claude and Codex, unavailable for Cursor and pane-only agents), a capability outcome, never a state. Empty array when none match (never null). Each row carries family_state (string: working or waiting). " + familyStateText + " Each row carries process_liveness (string: alive, exited or unknown). " + processLivenessText + " Each row carries confirmations (object). " + confirmationsText + " Each row carries optional readiness_unavailable (string). " + readinessUnavailableText + " Each row carries optional integration_mode (string: pane_only; omitted for other agents). " + paneOnlyContract + " Each row carries agent (string: the agent it runs) and liveness_unverified_since (timestamp?, the time a check first noted the row, kept while the note changes) and liveness_note (string?, the latest check's reason token, overwritten when the reason changes; or unreported on a pending row whose agent is alive but has not reported through any hook since its launch, kept by a check that finds the agent alive and cleared by the agent's next hook or Codex readiness: read-pane, and only having looked, send-keys with allow_pending (--allow-pending on the CLI)), both omitted while NULL and cleared together when a check finds the agent process alive (except on a pending row noted unreported or provenance_conflict), and launch_started_at (timestamp?), the start of the launch in progress (RFC3339 UTC with millisecond precision), omitted unless the row is pending. " + launchStartLiveSentence + " Each row carries state_changed_at (timestamp), as get's: " + stateChangedAtText + " Each row's state takes the same values as status, with the same meaning of pending: a launch (spawn, reuse or resume) in progress whose agent has not reported in yet; a resumed pending row keeps its session id and history. " + codexReadinessText + " `missing` is a check's judgement on available evidence, not proof that the agent has exited. " + settledStateText + " Each row also carries permission_requests, as get's: " + permissionRequestsDescription + " A covered row carries agent_defaults, as get's; an uncovered row omits it.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
+			{Name: "spawns", Type: "[]Spawn", Description: "Matching rows. State filtering occurs before limit. A row showing a Displayed State carries displayed_state (string?) beside its state, with since/request_token/tool_name/unchanged_minutes omitted. " + needsIntelligenceText + " " + idleScreenText + " Every row carries idle_screen_availability (string: available for Claude and Codex, unavailable for Cursor and pane-only agents), a capability outcome, never a state. Empty array when none match (never null). Each row carries family_state (string: working or waiting). " + familyStateText + " Each row carries process_liveness (string: alive, exited or unknown). " + processLivenessText + " Each row carries confirmations (object). " + confirmationsText + " Each row carries optional readiness_unavailable (string). " + readinessUnavailableText + " Each row carries optional integration_mode (string: pane_only; omitted for other agents). " + paneOnlyContract + " Each row carries agent (string: the agent it runs) and liveness_unverified_since (timestamp?, the time a check first noted the row, kept while the note changes) and liveness_note (string?, the latest check's reason token, overwritten when the reason changes; or unreported on a pending row whose agent is alive but has not reported through any hook since its launch, kept by a check that finds the agent alive and cleared by the agent's next hook or Codex readiness: read-pane, and only having looked, send-keys with allow_pending (--allow-pending on the CLI)), both omitted while NULL and cleared together when a check finds the agent process alive (except on a pending row noted unreported or provenance_conflict), and launch_started_at (timestamp?), the start of the launch in progress (RFC3339 UTC with millisecond precision), omitted unless the row is pending. " + launchStartLiveSentence + " Each row carries state_changed_at (timestamp), as get's: " + stateChangedAtText + " Each row's state takes the same values as status, with the same meaning of pending: a launch (spawn, reuse or resume) in progress whose agent has not reported in yet; a resumed pending row keeps its session id and history. " + codexReadinessText + " `missing` is a check's judgement on available evidence, not proof that the agent has exited. " + settledStateText + " Each row also carries permission_requests, as get's: " + permissionRequestsDescription + " A covered row carries agent_defaults, as get's; an uncovered row omits it. last_turn_errored (bool?): " + lastTurnErroredText, Nullable: false, AllowEmpty: true, AllowedValues: nil},
 		},
 		ErrorNames: []string{
 			"ErrInvalidFlags",
@@ -1543,7 +1550,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "pause",
-		Description: "Pane-only: ErrAgentCapabilityUnsupported. Ended/missing: no-op. " + missingNotProofShort + " Covered live/busy Codex: identity-checked SIGTERM, session kept; ErrSpawnNotPausable (cause, signal_sent). Uncovered waiting: `/exit`, await `ended` (pause.timeout_seconds); ErrPauseTimeout: inspect get/read-pane, no blind retry; ErrSubmissionUnconfirmed: inspect attempted input. Codex end report + exit ends row before keys/in wait. Send-keys guards; ErrDialogMaybeOpen: answer it, send-keys `/exit`+expect_pane_sha256, or kill. ErrTmuxSendKeys (GONE: only it means no session), ErrTmuxUnresponsive (UNAVAILABLE), ErrTmuxSessionConflict (CONFLICT), ErrTmuxNotAvailable (ENVIRONMENT). " + unusableNamePointer,
+		Description: "Pane-only: ErrAgentCapabilityUnsupported. Ended/missing: no-op. " + missingNotProofShort + " Covered live/busy Codex: identity-checked SIGTERM, session kept; ErrSpawnNotPausable (cause, signal_sent). Uncovered waiting: `/exit`, await `ended` (pause.timeout_seconds). ErrPauseTimeout/ErrSubmissionUnconfirmed: check get/read-pane; `/exit` may be unsubmitted, no blind retry. Codex end report + exit ends row before keys/in wait. Send-keys guards; ErrDialogMaybeOpen: answer it, send-keys `/exit`+expect_pane_sha256, or kill. ErrTmuxSendKeys (GONE: only it means no session), ErrTmuxUnresponsive (UNAVAILABLE), ErrTmuxSessionConflict (CONFLICT), ErrTmuxNotAvailable (ENVIRONMENT). " + unusableNamePointer,
 		Callable:    true,
 		HandleFree:  false,
 		Params: []ParamDef{
@@ -1592,7 +1599,7 @@ var Verbs = []VerbDef{
 			},
 		},
 		ResultFields: []FieldDef{},
-		ErrorNames:   []string{},
+		ErrorNames:   []string{"ErrInvalidFlags"},
 	},
 	{
 		Name:        "version",

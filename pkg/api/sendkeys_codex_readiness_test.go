@@ -67,7 +67,7 @@ func TestSendKeysCodexReadinessAdmission(t *testing.T) {
 					}
 				} else {
 					assertSubmissionUnconfirmed(t, err, "waiting")
-					if e.slept != 2*time.Second {
+					if e.slept != 20*time.Second {
 						t.Fatalf("pending observation wait=%v", e.slept)
 					}
 				}

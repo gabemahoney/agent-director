@@ -762,6 +762,53 @@ func TestFallbackClockIsWhatRecordPermissionFallbacksPersists(t *testing.T) {
 	}
 }
 
+// b.gyr: a later write failure must not publish clocks from a rolled-back transaction.
+func TestRecordPermissionFallbacksReturnsNilOnRollback(t *testing.T) {
+	at := time.Date(2026, 10, 19, 23, 59, 59, 123000000, time.UTC)
+	path := filepath.Join(t.TempDir(), "state.db")
+	id, err := apitest.SeedSpawn(path, "fallback-rollback", store.StateCheckPermission, "", "on", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests []apitest.PermissionRequestSeed
+	for _, tool := range []string{"Bash", "Read"} {
+		request, err := apitest.SeedPermissionRequest(path, id, tool,
+			apitest.PermissionTimes(at.Add(-time.Hour), at.Add(-50*time.Minute), at.Add(-5*time.Minute), time.Time{}, time.Time{}, ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		requests = append(requests, request)
+	}
+	// A persistent trigger also applies to the store's separate write connection.
+	execRaw(t, path, `CREATE TRIGGER fail_second_fallback BEFORE UPDATE ON permission_requests
+ WHEN OLD.tool_name='Read' BEGIN SELECT RAISE(ABORT,'injected fallback failure'); END`)
+	s, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	var observations []store.FallbackObservation
+	for _, request := range requests {
+		observations = append(observations, store.FallbackObservation{
+			RequestID: request.RequestID, ConfirmBy: at.Add(-4 * time.Minute), ProcessGone: true,
+		})
+	}
+	stored, err := s.RecordPermissionFallbacks(at, store.DefaultLockWait, observations)
+	if err == nil {
+		t.Fatal("RecordPermissionFallbacks succeeded despite the injected write failure")
+	}
+	if stored != nil {
+		t.Errorf("RecordPermissionFallbacks returned rolled-back clocks: %v; want nil", stored)
+	}
+	first, err := s.GetPermissionRequest(id, requests[0].RequestToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.HookGoneAt.IsZero() || !first.FallbackAt.IsZero() || first.FallbackBasis != "" {
+		t.Errorf("first request's fallback write was not rolled back: %+v", first)
+	}
+}
+
 // A request recorded before schema v7 whose creation time is unknown has no
 // clock whatever its basis: there is nothing to start it from.
 func TestFallbackClockOfPreV7RequestWithoutCreationTime(t *testing.T) {

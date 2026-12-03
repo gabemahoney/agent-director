@@ -173,10 +173,11 @@ func runHook() (exit int) {
 	stdout := os.Stdout
 	relayActive := os.Getenv(hook.EnvRelayMode) == hook.RelayModeOn
 
-	// Peek the hook event name before any other I/O so the early
-	// fail-closed path can gate its envelope write on event type
-	// (b.45p). Stdin is consumed here and passed to Handle via a
-	// bytes.Reader so Handle's own ReadPayload still works.
+	// Parse once before peeking so the early fail-closed and busy-send
+	// output paths use the reporting agent's event-identification policy:
+	// event-only for Claude/Codex, strict for Cursor/invalid agents (b.45p).
+	// Stdin is consumed here and passed to Handle via a bytes.Reader so
+	// Handle's own ReadPayload still works, before other I/O.
 	//
 	// A stdin-read failure leaves stdinRaw empty and eventName "",
 	// which forces earlyFailClosed into silent mode — fail-open is
@@ -184,7 +185,8 @@ func runHook() (exit int) {
 	// event was. Handle's own ReadPayload will then also fail and
 	// log, exiting silently.
 	stdinRaw, _ := io.ReadAll(io.LimitReader(os.Stdin, hook.MaxPayloadBytes+1))
-	eventName := hook.PeekEventName(stdinRaw)
+	args := parseHookArgs(os.Args[2:])
+	eventName := hook.PeekEventNameForAgent(args.agent, stdinRaw)
 	if eventName == hook.EventNameFileChanged {
 		// Busy send's owned wake (SR-3.4): its stderr is the prompt it may
 		// hand the agent. Teardown's diagnostics go nowhere until the hook's
@@ -202,11 +204,10 @@ func runHook() (exit int) {
 			}
 		}()
 	}
-	contextArgs := parseHookArgs(os.Args[2:])
-	if contextArgs.contextSource != "" {
+	if args.contextSource != "" {
 		eventName = ""
 		defer func() {
-			exit = forwardContextStatusline(contextArgs.contextForward, io.MultiReader(bytes.NewReader(stdinRaw), os.Stdin))
+			exit = forwardContextStatusline(args.contextForward, io.MultiReader(bytes.NewReader(stdinRaw), os.Stdin))
 		}()
 		if int64(len(stdinRaw)) > hook.MaxPayloadBytes {
 			return hookExitCode
@@ -218,8 +219,8 @@ func runHook() (exit int) {
 	// nothing. It fails open (exit 0, one diagnostic line on stderr) and a
 	// relayed PermissionRequest still gets its deny, as for any failure
 	// before Handle.
-	if err := hookOldLayout(); err != nil {
-		if contextArgs.contextSource == "" {
+	if err := hookOldLayout(args.agent); err != nil {
+		if args.contextSource == "" {
 			hookLog(log.New(os.Stderr, "agent-director-hook ", log.LstdFlags), "hook: %v", err)
 		}
 		if relayActive && eventName == hook.EventNamePermissionRequest {
@@ -231,7 +232,7 @@ func runHook() (exit int) {
 	// Capacity observation must not add diagnostics to the original command's
 	// stderr, including when the ordinary hook logger would fall back there.
 	logger := log.New(io.Discard, "", 0)
-	if contextArgs.contextSource == "" {
+	if args.contextSource == "" {
 		logger = newHookLogger()
 	}
 	if eventName == hook.EventNameFileChanged {
@@ -278,14 +279,14 @@ func runHook() (exit int) {
 	// Cursor's owned pane carries the actual opened store path, including a
 	// per-client override. This is only routing; the direct-parent, launch
 	// and runtime gates still prove authority independently.
-	if parseHookArgs(os.Args[2:]).agent == store.AgentCursor {
+	if args.agent == store.AgentCursor {
 		if path := os.Getenv("AGENT_DIRECTOR_CURSOR_STORE_PATH"); path != "" {
 			dbPath = path
 		}
 	}
 	// With the busy timeout every verb's open uses too (b.c7f).
 	var st *store.Store
-	if parseHookArgs(os.Args[2:]).agent == store.AgentCursor {
+	if args.agent == store.AgentCursor {
 		st, err = store.OpenWithBusyTimeout(dbPath, cfg.Store.EffectiveBusyTimeoutMs())
 	} else {
 		st, err = store.OpenOrInitWithBusyTimeout(dbPath, cfg.Store.EffectiveBusyTimeoutMs())
@@ -320,7 +321,6 @@ func runHook() (exit int) {
 	// (b.146 rule 13), with the same readers and relay window the verbs judge
 	// it with; that close matches no Claude or Codex request, which carries no
 	// tool_use_id (b.wbs).
-	args := parseHookArgs(os.Args[2:])
 	hc := hook.HandleConfig{
 		Agent:                args.agent,
 		ContextSource:        args.contextSource,
@@ -510,9 +510,11 @@ func hookParentProc() hook.ParentProc {
 // when the hook is about to open the default store (the config loads and its
 // file sets no [store] db_path), no store exists there and the old directory
 // is present, nil otherwise. A config that fails to load is not judged here:
-// the hook's own load reports it. It creates nothing.
-func hookOldLayout() error {
-	if parseHookArgs(os.Args[2:]).agent == store.AgentCursor && os.Getenv("AGENT_DIRECTOR_CURSOR_STORE_PATH") != "" {
+// the hook's own load reports it. The agent is the already-parsed reporting
+// argument; a Cursor hook targeting its owned store skips this check. It
+// creates nothing.
+func hookOldLayout(agent string) error {
+	if agent == store.AgentCursor && os.Getenv("AGENT_DIRECTOR_CURSOR_STORE_PATH") != "" {
 		return nil
 	}
 	cfg, err := config.Load(configPath)
@@ -551,7 +553,9 @@ func newHookLogger() *log.Logger {
 // hookStderr is the error stream Handle may write busy send's one wake prompt
 // to (hook.HandleConfig.Stderr). For the owned FileChanged hook it is the
 // process's stderr made non-blocking, so the route's write deadline bounds a
-// stalled pipe (SR-3.2) and no write outlives its job; the hook logger and
+// stalled pipe (SR-3.2) and no write outlives its job. That hook process also
+// ignores SIGPIPE, so a closed reader returns EPIPE for the route to record
+// partial or uncertain output before exiting 0. The hook logger and
 // teardown's diagnostics are kept off stderr for that event. Any other event,
 // or a descriptor that cannot be made non-blocking, gets os.Stderr, which
 // takes no write deadline, so the route issues nothing to it.
@@ -559,6 +563,7 @@ func hookStderr(eventName string) io.Writer {
 	if eventName != hook.EventNameFileChanged || syscall.SetNonblock(syscall.Stderr, true) != nil {
 		return os.Stderr
 	}
+	signal.Ignore(syscall.SIGPIPE)
 	return os.NewFile(uintptr(syscall.Stderr), "/dev/stderr")
 }
 
@@ -814,8 +819,10 @@ func run() (code int, standalone bool) {
 //
 // b.32k: after the hook short-circuit, runOrdinary() pre-scans argv for the four
 // global flags (--store-path, --home, --tmux-command, --create-if-missing)
-// with clisetup.ParseGlobalFlags, which agent-director-admin shares (b.vqr),
-// and strips them before per-verb dispatch sees argv. GlobalFlags.Apply then sets
+// through parseCommandGlobalFlags: clisetup.ParseGlobalFlags reads the prefix,
+// and clisetup.ParseVerbGlobalFlags uses the verb's shared FlagSet builder
+// to extract globals only at flag positions (b.t1b). Both binaries share
+// those stages. GlobalFlags.Apply then sets
 // HOME when --home is given, so config.Load's tilde-expansion picks it up —
 // the CLI binary is short-lived and single-threaded at startup, so
 // process-wide env mutation is safe.
@@ -836,7 +843,7 @@ func runOrdinary() int {
 		return runHook()
 	}
 
-	globals, strippedArgv, err := clisetup.ParseGlobalFlags(os.Args[1:])
+	globals, strippedArgv, err := parseCommandGlobalFlags(os.Args[1:])
 	if err != nil {
 		if werr := writeError(os.Stderr, "ErrInvalidFlags", err.Error()); werr != nil {
 			fmt.Fprintln(os.Stderr, werr)
@@ -857,7 +864,7 @@ func runOrdinary() int {
 	}
 
 	// A verb alias is honoured only as the first argument after the global
-	// flags (b.fv2). strippedArgv is ParseGlobalFlags' own copy, never os.Args.
+	// flags (b.fv2). strippedArgv is the parser's own copy, never os.Args.
 	if len(strippedArgv) > 0 {
 		if verb, ok := verbAliases[strippedArgv[0]]; ok {
 			strippedArgv[0] = verb
@@ -949,6 +956,7 @@ func runOrdinary() int {
 var teardownDiagnostics io.Writer = os.Stderr
 
 func main() {
+	clisetup.EnsureOwnerUmask()
 	// The installation handshake must also bypass audit-worker teardown:
 	// constructing the default trail would introduce a filesystem participant.
 	if handled, code := installVersionFacts(os.Args[1:]); handled {

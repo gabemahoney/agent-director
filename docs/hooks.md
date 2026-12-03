@@ -19,7 +19,7 @@ Use the Claude Code version in [Requirements](install.md#requirements).
 
 | Event | Reported state |
 | --- | --- |
-| `SessionStart` | `waiting`, except `source: "compact"` keeps `working`, `check_permission` or `ask_user`; records the current `session_id` |
+| `SessionStart` | `waiting`, except the [active-state preservation rule](#sessionstart-active-states); records the current `session_id` |
 | `UserPromptSubmit` | `working` |
 | `PreToolUse` | `working`, or `ask_user` for `AskUserQuestion` |
 | `PostToolUse`, `PostToolUseFailure` | `working` |
@@ -35,8 +35,37 @@ An unchanged-state report refreshes `last_seen_at`. Permission requests can hold
 moves to `working`; see [PermissionRequest relay path](#permissionrequest-relay-path).
 Subagent session events do not change the main session.
 
+For Claude, a non-string value of `session_id`, `source`, `origin`,
+`turn_id`, `prompt` or `file_path` counts as missing; state and subagent
+tracking continue. This includes `null`.
+
 State reads apply the configured [settle time](configuration.md#settle-time-state).
 `ended` is visible immediately.
+
+### SessionStart active states
+
+For Claude and Codex, a `SessionStart` from the current launch keeps `working`,
+`check_permission` or `ask_user` when its non-empty session id matches the
+row's recorded id, whatever its source. `source: "compact"` also keeps these
+states across a session-id change. A preserved state starts no new settle
+time and keeps the idle evidence used by permission recovery. Session identity
+and transcript updates, and Claude's watch path and startup wake, still apply.
+
+Other cases report `waiting`, including a new launch or a different session
+such as a real `/clear`. Activity under a new session id while the row still
+records the old one does not establish a match for a later `SessionStart`.
+
+### Startup ordering limit
+
+Only `SessionStart` waits for the launch's pane identity to be recorded.
+An ordinary hook such as `UserPromptSubmit` arriving before that write is
+dropped as `no_pane_recorded` and never replayed. `SessionStart` can then
+report `waiting` while the agent processes that prompt.
+
+Correctness in this window relies on assumption D1: ordinary hooks follow
+`SessionStart`'s write. Neither agent's hook documentation guarantees this
+ordering for `UserPromptSubmit`. For caller handling, see
+[Pending rows and startup screens](caller-contract.md#pending-rows-and-startup-screens).
 
 ### Store waits can lose hook reports
 
@@ -165,7 +194,7 @@ hooks to run; see [Codex hook configuration](operator-actions.md#a-codex-row-sta
 
 | Event | Reported state |
 | --- | --- |
-| `SessionStart` | `waiting`, except `source: "compact"` keeps `working`, `check_permission` or `ask_user`; records `session_id` |
+| `SessionStart` | `waiting`, except the [active-state preservation rule](#sessionstart-active-states); records `session_id` |
 | `UserPromptSubmit` | `working` |
 | `PreToolUse`, `PostToolUse` | `working`, subject to permission holds; a late hook from an ended main turn leaves state unchanged |
 | `Stop`, main-agent `Interrupt` | `waiting` |
@@ -185,7 +214,10 @@ the row even though Codex subagent records are not tracked.
 `Interrupt` report `waiting`; late tool hooks from an ended main turn do not
 return it to `working`.
 
-For a turn that sends no end hook, follow
+`get`, `get-many` and `list` independently observe `last_turn_errored` from
+the current rollout; the next observed turn start clears it, not a hook or
+menu answer. For that signal, the ordinary-text hold and recovery of a turn
+that sends no end hook, follow
 [A Codex turn that ends in an error](caller-contract.md#a-codex-turn-that-ends-in-an-error).
 Recovery of `waiting` is not proof that a permission dialog is gone; see
 [the Codex dialog hold](permissions.md#how-the-hold-differs-on-codex-rows).
@@ -205,7 +237,8 @@ update `last_seen_at`. For first input, see [Spawn states](usage.md#spawn-states
 
 Codex can start an active goal turn itself, sending `SessionStart` without
 `UserPromptSubmit`. A `source: "compact"` SessionStart can also arrive
-mid-turn: it refreshes session information and keeps the active state shown above.
+mid-turn. Later reports follow the
+[active-state preservation rule](#sessionstart-active-states).
 
 `/clear`, `/new`, `/fork` and `/resume` start another session in the same
 process. Its identity is recorded at the next prompt. Until then, including

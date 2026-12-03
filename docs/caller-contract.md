@@ -37,9 +37,12 @@ error:
   [Cursor input outcomes](#cursor-input-outcomes). Otherwise, for automatic
   `send-keys`, follow
   [Ordinary text submission](#ordinary-text-submission); for manual
-  `send-keys`, follow [Manual input ownership](#manual-input-ownership).
+  `send-keys` or waiting uncovered `pause`, follow
+  [Manual input ownership](#manual-input-ownership).
 - `ErrCantSend`: nothing was stored, sent or typed; act on its `reason`
   ([Busy-send refusals](#busy-send-refusals)).
+- `ErrCodexTurnErrored`: nothing was sent; inspection is required before more
+  input. Follow [A Codex turn that ends in an error](#a-codex-turn-that-ends-in-an-error).
 - `ErrSendAcceptedForceFailed`: the Message was accepted or its pair repeated,
   but its force step failed. Never send it as new; follow
   [Stored force attempts](#stored-force-attempts).
@@ -95,6 +98,9 @@ error:
   files in.
 - A TypeScript call that outlasts `callTimeoutMs` (30 s by default) returns
   `ErrCallTimeout` while the verb may still complete: check the row first.
+  A first send to pending Codex can wait up to 20 s for hooks, plus transport
+  and admission. Raise `callTimeoutMs` if it is below about 25000 ms; slow
+  transport or store contention can require more.
 
 `kill` success on a live row verifies the process checks of that call. A
 finished-row call is a no-op without checking the process; it is not proof
@@ -126,6 +132,56 @@ To end a live row (`pending` included) and relaunch its id:
    Agent's `resume` or reuse also checks that its earlier launch can no
    longer deliver ([Launch end, resume and reuse](#launch-end-resume-and-reuse)).
 
+## CLI arguments
+
+The global flags `--store-path`, `--home`, `--tmux-command` and
+`--create-if-missing` accept `--flag value` or `--flag=value`. They count
+before the verb or at a flag position in the verb's grammar. A value-taking
+flag owns its next word whatever it spells; neither that word nor an inline
+`=value` is another flag. Globals stop at the first positional word, genuine
+`--`, unknown flag or malformed flag token. For `get-many`, put all globals
+before the verb ([Reading many agents](#reading-many-agents)).
+`--create-if-missing` always needs a value, exactly `true` or `false`.
+
+On flag-only verbs of `agent-director` and `agent-director-admin`, pass each
+single-value flag at most once. Mixing `--flag value`, `--flag=value`,
+`-flag value` or bare boolean forms still counts as repeating the same flag.
+Each global flag above also counts once across the prefix and verb positions
+combined. A repeat is refused with exit 1 and `ErrInvalidFlags`, before any
+store, config, template, tmux or trail work. Its description names only the
+flag: `flag --instance-id may only be specified once`.
+
+Repeatable flags keep collecting: `--label`, `--extra-env`, `--allow`,
+`--deny`, `--ask`, `--agent-args`, admin `--legacy-root` and admin
+`delete --instance-id`. `hook` uses lenient argument parsing.
+
+Global errors take precedence: a missing or malformed global value in any
+copy wins over a global repeat, which wins over verb errors. Within verb
+flags, the first parse error in argument order wins (help, an unknown or
+old flag name, or a malformed value in any copy). A verb repeat is refused
+only after parsing succeeds, before leftover words are checked.
+
+After global flags are extracted, a flag-only CLI verb rejects every word
+left after flag parsing with exit 1 and `ErrInvalidFlags`. The description
+lists all leftover words as `unexpected arguments: [...]`, including any
+flags after the first stray word. The verb performs no action.
+`trail-emit relay-attempt` applies this rule after the sub-verb.
+
+`spawn` accepts native agent arguments only after a standalone `--` separator.
+`spawn --cwd /x prompt --template T` is refused with `ErrInvalidFlags` before
+any row or tmux action; neither `prompt` nor the later flags reach the agent.
+Use `spawn --cwd /x --template T -- prompt`. An empty tail, as in
+`spawn --cwd /x --template T --`, keeps the template's arguments.
+
+`pause --instance-id A B C` is refused in full: A is not paused. Call `pause`
+separately for each ID, with one `--instance-id` per call; the same rule
+applies to `status` and other single-ID verbs. For reading several IDs, use
+[`get-many`](#reading-many-agents).
+
+`send-keys --instance-id X "text"` is refused without sending Enter. Pass
+text with `agent-director send-keys --instance-id X --text "text"`.
+For Enter-only input on uncovered agents, see [Manual input ownership](#manual-input-ownership).
+
 ## Bounded recovery on state reads
 
 `status`, `get`, `get-many`, `list` and `sweep` share eligible recovery checks.
@@ -150,6 +206,12 @@ ordinary liveness checks. Qualified [Codex startup readiness](#pending-rows-and-
 can still move it to `waiting`; missing readiness evidence leaves those
 protections intact. [Exact Cursor gateway loss](#cursor-operation-boundaries)
 can still mark its launch missing.
+
+Proof reconciliation defers to input writers. Reads without pending proof
+take no input lock; a busy proof check defers until a later read and does not
+fail the enclosing read. A `pause` or `send-keys` waits briefly for a proof
+read already in progress; see [input admission](#manual-input-ownership)
+for the bounds and refusal details.
 
 Work is bounded per call (per ID for [`get-many`](#reading-many-agents)),
 and writes recheck the sampled identity. A stale sample, unavailable provider or unconfirmed commit is not
@@ -452,7 +514,7 @@ An accepted Message has no age timeout. Read its Result's `wait`, or
 | Wait reason | Next step |
 |---|---|
 | `turn_running`, `compaction` | Wait for the agent's next eligible boundary. |
-| `dialog` | Inspect the request; use [permission handling](permissions.md#answering-at-the-pane). Ordinary delivery never answers it. |
+| `dialog` | Inspect the request; use [permission handling](permissions.md#answering-at-the-pane). Ordinary delivery never answers it. A [Claude pane denial](#claude-pane-denial-without-a-turn-end) can leave this wait indefinitely. |
 | `earlier_message`, `handover_in_progress`, `input_unresolved`, `awaiting_proof` | Observe the earlier hand-over; never resend. |
 | `agent_starting` | Wait for startup; `allow_pending` does not bypass it. |
 | `launch_ended` | Follow [Launch end, resume and reuse](#launch-end-resume-and-reuse). |
@@ -884,10 +946,9 @@ To poll many agents, use `list` for their IDs, then one `get-many`:
 agent-director get-many agent-a agent-b
 ```
 
-On the CLI, each word after `get-many` is one ID, unchanged (commas and a
-leading `-` included), except the global flags `--store-path`, `--home`,
-`--tmux-command` and `--create-if-missing`, which the CLI takes anywhere,
-with their values.
+On the CLI, every word after `get-many` is one ID, unchanged, including
+commas, a leading `-`, global-flag spellings and `--`. Put global flags
+before the verb.
 
 Each `spawns` element is exactly that ID's `get` result, with every field and
 guarantee described for `get` in this contract. IDs with no record go to
@@ -923,13 +984,19 @@ TypeScript), or `ErrUnknownTool` over MCP. On either refusal, fall back to
 ## Sweep results
 
 Run `agent-director sweep` for one bounded all-agent pass. It selects all stored
-rows once, sorted by `instance_id`. Each selected identity remains in `checks`,
-including finished, changed, removed and unattempted rows; rows created later
-are not added. A per-agent failure does not suppress independent agents.
+rows once, sorted by `instance_id`. `checks` includes only identities whose raw
+state was live at selection (`pending`, `waiting`, `working`, `ask_user` or
+`check_permission`), before settling or recovery. Each remains even if it later
+finishes, changes, disappears or is unattempted; rows created later are not
+added. A per-agent failure does not suppress independent agents.
 
-The result has `checks`, `count`, `ids`, `unverified` and `unverified_ids`.
-All three arrays are non-null, including on an empty store. Each `checks` entry
-has these fields:
+`checks` omits rows already `ended` or `missing` at selection. Read those rows
+with `status`, `get`, `get-many` or `list`. Finished rows receive eligible recovery
+checks, including late exact input proof.
+
+The result has `checks`, `count`, `ids`, `unverified`, `unverified_ids` and
+`unowned_sessions`. All four arrays are always present and non-null, including
+on an empty store. Each `checks` entry has these fields:
 
 | Field | Meaning |
 | --- | --- |
@@ -966,6 +1033,37 @@ including an already-current note. Neither list includes Codex moves to `ended`,
 failed or refused writes, rows changed before their guarded write, or live
 pending rows noted `unreported`. These counters measure neither coverage nor
 confirmation.
+
+`unowned_sessions` reports tmux sessions with a valid label for this store whose
+`instance_id` matches no row of any status. It excludes unlabelled or invalid
+labels, other stores' labels and sessions owned by `ended` or `missing` rows.
+Each entry has exactly these five fields:
+
+| Field | Meaning |
+| --- | --- |
+| `instance_id` | Instance ID named by the session's label. |
+| `tmux_socket` | Socket of the server holding the session. |
+| `tmux_session_id` | Session's tmux ID (`$N`). |
+| `tmux_session_name` | Session's name. |
+| `created_at` | Session's creation time, RFC 3339 UTC. |
+
+Entries are sorted lexically by `tmux_socket`, then `tmux_session_id`, then
+`instance_id`. After row checks, the report scans every distinct recorded socket
+from rows of every status, plus the caller's default server. It reuses the
+sweep's one lookup per socket, stop rule and remaining
+[`[tmux] sweep_budget_seconds`](configuration.md#timing-settings-tmux).
+Reporting a session never kills it, writes a row or emits a trail record; it
+does not affect the per-row checks or counters above.
+
+`[]` means no qualifying session was reported, not proof that none exists. A
+stopped, unreadable or budget-skipped socket contributes nothing, as does a
+server with an inherited `@ad_owner` scope value. Cancellation discards the
+report. A store without all-status membership returns `[]` without report
+lookups. An initial store read failure fails the call; a failed membership
+re-read before reporting returns `[]`. That re-read excludes rows created
+during the scan but cannot make the report atomic with concurrent spawns.
+The report has no completeness field; `checks.completion` describes only its
+row's checks.
 
 A failed initial selection or closed client is an error, not a successful empty
 sweep. After selection, interrupted work remains in a returned result; a
@@ -1075,6 +1173,11 @@ What confirms each field:
   candidate leaves the shown record unchanged. A non-sampling settle-out
   attempt also leaves it unchanged, even if the write fails; a committed
   exit without a pane sample clears it to `unknown`/`no_evidence`.
+  When this reader hides a shared idle episode below its own timeout, only
+  this call's successful matching pane sample can confirm no Displayed State,
+  at that sample's time. This response-only record never replaces the stored
+  episode's evidence. Without that sample, omission confirms nothing; the
+  hidden episode's record cannot confirm it or prove a longer capture span.
   With no applicable display evidence or attempt, both times and source are null.
   Cursor always reports `unknown`/`unsupported`, with null evidence.
 
@@ -1193,6 +1296,9 @@ that rule. Hook configuration diagnosis is in
 
 A first SessionStart can wait up to `pending_grace_seconds` (at most 540 s)
 for the launch to record its pane; Claude's first response waits for it.
+See the [startup ordering limit](hooks.md#startup-ordering-limit) for hooks
+that arrive before that write, and [active-state preservation](hooks.md#sessionstart-active-states)
+for a delayed SessionStart after activity is recorded.
 A caller whose store differs from the one its pane's hooks use (an alternate
 `HOME`, `--home` or `--store-path` on a shared tmux server) gets no error:
 hooks do not update the caller's row. Without startup readiness it stays
@@ -1316,9 +1422,54 @@ capacity. The row reads `working` until a check finds the turn's end in
 Codex's rollout: a `status` or `get` of that row, a `get-many` naming it,
 a `list` selecting it, or `sweep` can move it to `waiting` (shown after any
 [settle time](configuration.md#settle-time-state)). Keep polling `status` as for
-any turn. `waiting` does not mean the turn succeeded: read the pane for the
-error before sending more work. The row's `state_changed_at` is the time of
+any turn. `waiting` does not mean the turn succeeded or that its composer is
+ready: the pane can show a menu. The row's `state_changed_at` is the time of
 that recovery write, not of the turn's end.
+
+`get` carries `last_turn_errored: boolean | null` at the top level;
+`get-many` carries it in every found `spawns` row (exactly `get`'s shape), and
+`list` in every `spawns` row. The key is always present on those surfaces,
+never on `status` or `sweep`:
+
+- `true`: the current Codex session's latest observed turn boundary is a
+  completion with `payload.error` present. Its value is never read;
+  `"error": null` also counts as present.
+- `false`: that boundary is a completion without the error key, or a new
+  `task_started`.
+- `null`: another agent, or unavailable bounded rollout evidence, including
+  a missing/unreadable rollout or no usable turn boundary. This means unknown,
+  never successful completion.
+
+This live observation is independent of state settling and of whether the
+turn's start hook arrived. It detects neither menus nor composer readiness.
+While the errored completion remains observable, reads, sends, menu answers
+and pane-hash checks do not clear it; the next observed `task_started` does.
+It is not retained independently of the rollout, so lost evidence can yield
+`null`. The screen and rollout can change after a read.
+
+When the observation is `true`, ordinary nonempty text plus Enter is refused
+with `ErrCodexTurnErrored`, with no input sent, on relay-on and relay-off rows.
+`--allow-pending` does not bypass it. Have a person or an LLM:
+
+1. Inspect `read-pane`. If the immediate caller cannot interpret the screen,
+   route the inspection to one that can; do not retry automatically.
+2. Answer a menu with `send-keys --key` and the chosen key. Pasted text cannot
+   answer it: `--text 2` can be ignored while its appended Enter accepts the
+   highlighted option.
+3. Inspect again. For intentional text input, pass that read's `pane_sha256`
+   as `--expect-pane-sha256`, with the same `--n-lines` if customized. A changed
+   pane returns `ErrPaneChanged`; inspect it again before choosing input.
+
+The key and inspected-hash paths pass this hold only; state, ownership and
+relay guards still apply. `--no-enter`, empty Enter-only calls and
+request-token answers also fall outside this ordinary-text hold. The first
+two remain manual operations, not an automated menu-recovery sequence.
+None of these operations clears the observation or authorizes replay of
+earlier input. A late pre-input refusal can retain a committed native delivery
+intent, which remains unresolved; do not send a new request to bypass it.
+If any input was already attempted before the error was observed, the result
+is `ErrSubmissionUnconfirmed` instead; follow
+[Ordinary text submission](#ordinary-text-submission).
 
 A turn Codex starts without a `UserPromptSubmit` hook leaves the row in the
 previous turn's state (`waiting` if it ended) until its own `Stop` or
@@ -1326,10 +1477,11 @@ Interrupt; no read ends it.
 
 That move proves none of the turn's permission requests gone. On a relay-on
 row that had a request in that turn, a plain `send-keys` and waiting `pause` can
-then be refused with `ErrDialogMaybeOpen`: have a person or an LLM read the
-pane and send with that read's `pane_sha256` as `--expect-pane-sha256` (to
-stop the agent, send `/exit` that way), as in
-[Permission relay](#permission-relay). The rule and its limits are in
+then be refused with `ErrDialogMaybeOpen`. Relay and dialog refusals take
+precedence over `ErrCodexTurnErrored`; neither the error observation nor
+`--key` bypasses them. Follow [Permission relay](#permission-relay); a matching
+inspected pane hash can pass the dialog hold too (to stop the agent, send
+`/exit` that way). The rule and its limits are in
 [The Codex turn](hooks.md#the-codex-turn).
 
 ## State change time
@@ -1390,6 +1542,12 @@ agent-director 0.17.1 or later. A `needs_intelligence` display already in
 the store is never reported; the first check that commits an observation of
 the row ends it, with one exit trail record.
 
+An ongoing idle episode is shared, but visibility follows each reader's
+effective timeout. Omitting `displayed_state` and its detail leaves the
+shared episode and `since` intact. See **Clearing** below for a
+retained exit. A pre-upgrade binary still running, such as an MCP server,
+keeps its old behaviour until restarted.
+
 Every `status`, `get` and `list` row carries `idle_screen_availability`:
 `available` for Claude and Codex, `unavailable` for Cursor, which never shows
 `idle_screen`. It is a capability outcome, not a state. Why Cursor never
@@ -1417,13 +1575,16 @@ only while it shows `idle_screen`.
   `displayed_state` before `--limit` and recovery checks. `--state working`
   and `--state idle_screen` both match a stored working row showing
   `idle_screen`. Returned membership follows
-  [fixed selection](#bounded-recovery-on-state-reads).
+  [fixed selection](#bounded-recovery-on-state-reads): a selected stored
+  `idle_screen` row can omit `displayed_state` for this reader's timeout;
+  selection is never widened or refilled.
   `--state needs_intelligence` is accepted and matches only a row showing it.
 - **Detection happens on checks.** Nothing runs between your calls and
-  nothing changes on a timer. With settling off, a row shows `idle_screen`
-  from the first selected check after the timeout that commits the
-  observation. Your usual `status` polling is enough; you need not read
-  panes yourself. `sweep` also samples eligible rows.
+  nothing changes on a timer. With settling off, the shared `idle_screen`
+  episode starts at the check that commits its entry; see
+  [Unchanged panes](#unchanged-panes) for eligibility.
+  Your usual `status` polling is enough; you need not read panes yourself.
+  `sweep` also samples eligible rows.
   With a positive [settle time](configuration.md#settle-time-state), entry or
   exit starts its interval at the check that commits its candidate, not at
   the raw-state change. A later check must commit the change once that
@@ -1438,19 +1599,26 @@ only while it shows `idle_screen`.
   together. Even when the display, candidate and whole-minute detail are
   unchanged, a new pane attempt can update its confirmation record alone.
   Writes never wait for the store's lock. An unconfirmed observation returns
-  the earlier committed display and detail, with any applicable
-  [failed attempt](#confirmations). A later eligible check can try again.
+  the earlier committed display and detail, subject to this reader's timeout,
+  with any applicable [failed attempt](#confirmations). A below-timeout
+  matching sample preserves the shared candidate, episode and evidence;
+  its no-display confirmation is response-only. A later eligible check can
+  try again.
 - **Clearing.** When its pane changes or cannot be sampled, or the agent
-  moves on, the row keeps `displayed_state` until the exit candidate settles
-  and a check commits the exit. `ended`, `missing` and
+  moves on, every reader keeps the retained `displayed_state` until an
+  eligible check commits the exit after its candidate has held for the
+  settle interval. Missing checks or unavailable writes can retain it longer.
+  A longer reader timeout alone never clears an episode or cancels an entry
+  candidate. `ended`, `missing` and
   [immediate command state changes](configuration.md#settle-time-state)
   show at once. A shown `idle_screen` also ends at once on any Codex turn
   start or ownership change, including a `waiting` row retaining it.
-- **Trail.** Each entry and exit appends one
+- **Trail.** Each shared committed entry and exit appends one
   `ad.spawn.displayed_state_transition` trail record with `instance_id`,
   `prior_state`, `new_state`, `event` and `ts`; the trail is audit only and a
-  failed append changes nothing. Rarely, under heavy store load, a check whose
-  write is slow to commit may still show the previous display and detail and
+  failed append changes nothing. Hiding an episode for one reader or preserving
+  a peer's candidate emits no transition. Rarely, under heavy store load, a
+  check whose write is slow to commit may still show the previous display and detail and
   append no record for that change; a later read shows the committed
   display, with `since` from the earlier check.
 - **Attaching.** A Displayed State adds no verb and no automatic answer. For
@@ -1464,9 +1632,12 @@ as the `pane_sha256` a default `read-pane` returns. Only the fingerprint is
 kept; nothing reads what the pane says.
 
 - **The unchanged period.** At least two successful matching captures of the
-  current launch's own pane must span the effective timeout. The first starts
-  the period; matching captures keep its start. A different fingerprint
-  restarts it and begins clearing a shown `idle_screen` under settling.
+  current launch's own pane must span the reader's effective timeout. The
+  first starts the period; matching captures keep its start. The span ends at a successful
+  capture, including one recorded by another reader or one that updated only
+  confirmation evidence. Response time never extends it.
+  A different fingerprint restarts it and begins clearing a shown
+  `idle_screen` under settling.
   `check_permission`, `ask_user` and every other state never qualify.
   An intervening turn, launch or ownership change invalidates the baseline.
 - **Only during checks.** Nothing samples between calls. The period starts
@@ -1480,9 +1651,9 @@ kept; nothing reads what the pane says.
 - **Failed samples.** A sample that fails or cannot be trusted (the session
   gone or not this launch's, the pane not found, tmux not answering) resets
   the period: an entry not yet shown is dropped, and a shown row clears after
-  the settle time. It never fails the read or other rows. The next
-  successful sample starts a fresh period. A read that
-  cannot commit skips its sample, a reset included, so a later read may
+  settling when an eligible check commits the exit. It never fails the read
+  or other rows. The next successful sample starts a fresh period. A read
+  that cannot commit skips its sample, a reset included, so a later read may
   continue the committed period.
 - **Time.** A sample makes up to three tmux calls (a lookup, a pane listing
   and a capture), each bounded by
@@ -1505,13 +1676,19 @@ record, `record_id`: an exact new user record in this launch's native
 transcript proves the normalized text was submitted. Hook activity, a quiet input queue and pane text do not prove it.
 This proves submission, not completion of the agent's turn.
 
+Ordinary Codex input also requires that `last_turn_errored` is not observed
+as `true`; otherwise it returns `ErrCodexTurnErrored` before input. See
+[A Codex turn that ends in an error](#a-codex-turn-that-ends-in-an-error)
+for inspection and manual input, including the limits of `--allow-pending`.
+
 Native delivery for uncovered Codex supports Linux with exactly Codex
 0.159.2, on fresh launches with an ordinary empty composer. For new input, the row must be
 `waiting`, or `pending` with `allow_pending`. A resumed conversation,
 positional startup prompt, alternate mode or unsupported agent argument is
 outside this contract. Accepted extra arguments are `--model`/`-m`,
 `--permission-mode`, `--effort` (each with a value), `--no-alt-screen` and
-`--dangerously-skip-permissions`. The launch's keybinding requirements and
+`--dangerously-skip-permissions`. `--no-alt-screen` is supplied automatically;
+callers need not add it for native delivery. Keybinding requirements and
 generated settings are in [Ordinary delivery launch settings](settings.md#ordinary-delivery-launch-settings).
 When native capability is unavailable, including other versions, platforms,
 resumed conversations or unsupported launch arguments, ordinary Codex input
@@ -1520,8 +1697,11 @@ Enter. Paste framing requires the application to have enabled bracketed paste;
 it does not establish composer readiness.
 
 After successful pending Codex fallback transport, the call observes the same
-launch for up to 2 s for hook-derived `working`, `ask_user` or
-`check_permission`. Success returns `{}` without exact transcript confirmation.
+launch for up to 20 s for hook-derived `working`, `ask_user` or
+`check_permission`: startup hooks can lag accepted input. Pending Claude
+fallback retains a 2 s observation after its readiness checks. An earlier
+caller deadline or cancellation ends observation sooner. Success returns `{}`
+without exact transcript confirmation.
 Without that activity it returns `ErrSubmissionUnconfirmed` with
 `keys_sent: true`, `submission_confirmed: false` and `row_state`, without
 an `outcome`. Read the pane and state instead of resending. Other fallback
@@ -1547,9 +1727,11 @@ file the agent can read and send a short instruction naming that file.
 These restrictions apply to ordinary Codex fallback, not the separate manual
 operations below.
 
-State, permission-relay and dialog guards run before capability selection or
-stored-request observation. `ended` and `missing` rows are always refused
+State, permission-relay, dialog and Codex turn-error guards run before capability
+selection or stored-request observation. `ended` and `missing` rows are always refused
 with `ErrSpawnNotInteractive`, including retries of existing requests.
+Ordinary sends share the [input-admission rules](#manual-input-ownership)
+with manual sends and waiting uncovered `pause`.
 
 For a supported native attempt, an Enter without an exact matching transcript
 record returns `ErrSubmissionUnconfirmed`, `outcome: "submission_unconfirmed"`.
@@ -1571,9 +1753,12 @@ late proof without replaying input. Reusing an ID for different text or a
 different pane/process identity is refused. Use a fresh ID for an intentional
 identical turn. If omitted, an immediate repeat of the most recent confirmed
 identical text returns its existing result; this is not a general deduplication
-of every earlier turn. Observing an existing request requires the state,
-permission-relay and dialog guards to pass, and its exact launch and native
-session identity to match. This observation sends no input. An unresolved
+of every earlier turn. Observing an existing request must pass the same guards
+as new ordinary input and match its exact launch and native session identity.
+Repeating a stored `delivery_request_id` while Codex's `last_turn_errored` is
+`true` returns `ErrCodexTurnErrored` instead of reconciling; follow
+[Codex turn errors](#a-codex-turn-that-ends-in-an-error).
+This observation sends no input. An unresolved
 native attempt or unreadable/corrupt stored evidence blocks new input even with
 a new ID or when capability becomes unavailable; fallback never resends it. Request IDs
 do not give fallback sends native confirmation or deduplication. If a different
@@ -1669,18 +1854,42 @@ operations; a Covered Agent's send refuses them as
 [malformed](#covered-sends). On success they return an empty
 object and make no transcript-confirmation claim. Cursor sends with Enter also
 check for [gateway refusal](#cursor-input-outcomes). They serialize with ordinary
-delivery. Manual `send-keys` can return `ErrSubmissionUnconfirmed`
-with `outcome: "not_started"`, `keys_sent: false` and
-`enter_may_have_been_sent: false` when exclusive input ownership is unavailable
-or its delivery journal cannot be read or saved. That call attempted no input;
-re-issue it after the stated condition clears. If another request still owns
-the writer, let it settle first; a persistent journal refusal needs an operator.
-For waiting uncovered `pause`, the same ownership or journal failures return `ErrInternal`
-before any input is attempted. If its ownership recheck fails after it clears
-the input line, `pause` returns `ErrInternal` with only that clear sent: no
+delivery.
+
+Input admission gives writers priority over proof reads: a writer allows up to
+100 ms to gain admission, then up to 2 s for a proof read already in
+progress to finish. Later proof reads defer, so repeated reads cannot
+overtake an admitted writer. A second writer still refuses if the first
+retains ownership through the admission allowance. Caller cancellation caps
+both waits. These are admission bounds, not whole-command or filesystem-stall
+deadlines; an overlong proof read can still exhaust the wait.
+
+On an input-admission or journal-open failure, `send-keys` returns
+`ErrSubmissionUnconfirmed`; waiting uncovered `pause` returns `ErrInternal`.
+Both report `outcome: "not_started"`, `phase: "pre_input"`, zero
+`bytes_attempted`, false `keys_sent`, `enter_may_have_been_sent` and
+`submission_confirmed`, and the last captured `row_state`. Their `reason`
+and description retain the admission, lock-wait or storage/open cause;
+filesystem errors retain the operation and cause without private paths.
+Advice text is a hint, not a machine-readable cause code.
+
+Manual `send-keys` also returns `ErrSubmissionUnconfirmed`/`not_started`
+when its journal cannot be read or saved before input. Re-issue a no-input
+call after its stated condition clears; let another writer settle first.
+A persistent journal refusal needs an operator. A `pause` journal read/save
+failure returns `ErrInternal` without input. If its ownership recheck fails after it clears
+the input line, it returns `ErrInternal` with only that clear sent: no
 `/exit` and no Enter, so the agent is not pausing. Check `get`'s `state`
-before calling `pause` again. State, relay and recorded-name guards run
-before it acquires input ownership.
+before calling `pause` again.
+
+If `pause`'s recheck fails after typing `/exit` but before Enter, it returns
+`ErrSubmissionUnconfirmed` with `outcome: "partial_input_unconfirmed"`,
+`phase: "text_attempted"`, `bytes_attempted: 5`, `keys_sent: true` and
+`enter_may_have_been_sent: false`. The pane may hold an unsubmitted `/exit`.
+Inspect `get` and `read-pane` before more input; never blindly replay text or
+Enter. If inspection supports retrying `pause`, its line clear (`C-u`)
+clears that one-line leftover before typing `/exit` again. State, relay and
+recorded-name guards run before it acquires input ownership.
 
 After Enter-only or pane-hash text sends with Enter to a `pending` Codex row,
 bounded hook observation can instead return `ErrSubmissionUnconfirmed` with
@@ -1696,8 +1905,9 @@ from `pause` does not change that contract. Manual input does not clear an
 unresolved attempt. Direct terminal writers must also be excluded during an
 automatic request; agent-director's lock cannot serialize them.
 
-Cleanup failure after manual, permission-pane or pause input does not erase
-what was attempted. Its details retain actual byte/key and Enter facts;
+Cleanup failure after manual, permission-pane or pause input returns
+`ErrSubmissionUnconfirmed` unless it preserves an existing primary error.
+Its details retain actual byte/key and Enter facts;
 a key-only send does not imply an added Enter. Follow those facts and the
 primary error rather than treating cleanup failure as proof that nothing was
 sent. Manual interference remains recorded and does not clear native uncertainty.
@@ -2283,19 +2493,18 @@ Limits:
 
 - A turn the agent starts itself in the instant before it exits, such as
   from input typed at its terminal, cannot be detected or prevented.
-- A turn interrupted with Esc ends with no main-agent turn end, so the row
-  stays `working` and input handed into that turn stays counted in
+- A Claude turn interrupted with Esc ends with no main-agent turn end, so the
+  row stays `working` or, after a permission dialog, `check_permission`.
+  Input handed into that turn stays counted in
   `awaiting_turn_start`. So does input whose output was recorded too late to
   count at a turn end ([Busy-send coverage](#busy-send-coverage)).
   `not_waiting` or `turn_pending` then repeats until the agent's next turn
   ends or its launch ends. A prompt the [sighting limits](#sighting-limits)
   hide keeps `turn_pending` until launch end.
 
-After an Esc interruption, type a prompt at the terminal that starts and ends
-a new turn, or use a plain keyless `pause` followed by `resume`. A plain pause
-ends the agent in any live state and still honours a standing claim. For other
-repeating refusals, retry after the agent's next completed turn or use that
-same pause/resume path.
+After an Esc interruption, use the [Claude interruption recovery](#claude-pane-denial-without-a-turn-end).
+For other repeating refusals, retry after the agent's next completed turn or
+use a plain keyless `pause` followed by `resume`.
 
 #### Standing pause claims
 
@@ -2552,8 +2761,13 @@ repair that selection; follow the [fresh-instance boundary](#cursor-operation-bo
     [Permissions](permissions.md#disable_ask_user-config)). Every spelling of
     a value is read (the next word, after `=`, or attached to a short flag),
     and an option is refused even after the `--`. A repeat of a flag the
-    supervisor adds is not refused or removed; see
-    [Codex's layers](settings.md#codexs-layers).
+    supervisor adds is not refused or removed. Every Codex spawn, reuse and
+    resume runs inline with `--no-alt-screen`; a caller copy before the first
+    `--` is not added again. Callers cannot select the alternate screen by
+    argument. Scrollback may contain an extra startup header (cosmetic).
+    Capture contents and retention limits are in
+    [`read-pane`](cli-reference.md#read-pane);
+    other launch settings are in [Codex's layers](settings.md#codexs-layers).
   - `resume` does not apply spawn's argument refusals. It filters recognized
     session selectors and Claude print mode from stored arguments as described
     in [Pause and resume](usage.md#pause-and-resume).
@@ -2759,8 +2973,13 @@ with:
   longer open.
 
 `record-pane-answer` returns `ErrClaimTooSoon` while the relay hook may still
-answer or has not been gone for 2 s yet, so the prompt may not be drawn:
+answer or has not been gone for 2 s yet:
 retry at `err_details.not_before` (null only while the hook is seen running).
+Codex draws its dialog after the hook ends, so an immediate pane read may
+miss it. Claude Code shows its dialog while the hook runs; the wait only
+delays a valid claim there. Cursor has no per-request hook: it waits from
+`confirm_by` plus 2 s, though its choice can already be on the pane during
+the relay window.
 Its other refusals record nothing: `ErrPermissionRequestNotFound` (no request
 has the token), `ErrNoOpenPermissionRequest` (closed with its spawn),
 `ErrAlreadyDecided` (confirmed, or already closed at the pane),
@@ -2824,6 +3043,28 @@ fields. Apart from a Cursor turn's end (below), completing or interrupting the
 main turn does not release a child or unknown-origin request, even when its
 child id is null. See [The dialog hold](permissions.md#the-dialog-hold).
 Nothing is sent. Keep the keys and retry later, or use inspected input below.
+
+### Claude pane denial without a turn end
+
+At a Claude Code permission dialog, `Escape` or "No" denies the tool and
+interrupts the turn. Claude sends no hook afterward: the row can stay
+`check_permission` with no time limit, even though the pane shows an empty
+input prompt. Busy send keeps later Messages Held with blocking wait reason
+`dialog`; Messages behind an earlier one can report `earlier_message`.
+This affects relay off and relay on when the dialog is answered at the pane.
+Relay-on `decide --decision deny` and the relay-timeout deny do not interrupt
+the turn and are unaffected.
+
+On relay-on rows, recording the pane answer can let a
+[recovery check](#lost-end-of-turn-reports) move the row to `working`.
+That still supplies no turn end; Messages then wait for the turn to finish.
+
+For a Covered Agent, use a plain [keyless `pause`](#keyless-pause-of-a-covered-agent)
+without `only_if_waiting`, then `resume` after verified shutdown. This works
+in `check_permission` with Held Messages: it types nothing, ends the agent
+and keeps those Messages Held for `resume`. Alternatively, type a prompt at
+the terminal that starts and ends a new turn, or wait for the next main-agent
+turn end. A busy-send Message cannot start that recovery turn while held.
 
 ### Inspected input past a dialog hold
 

@@ -49,6 +49,8 @@ Every Codex spawn, reuse and resume adds a command-line settings block.
 It writes nothing in the Codex folder, project `.codex/` or spawn's cwd.
 
 - Runs without a shared background service; existing services are unused.
+- Runs inline with `--no-alt-screen`, preserving scrollback for
+  [`read-pane`](cli-reference.md#read-pane).
 - Adds the [Codex hook entries](hooks.md#the-codex-entry-set), trusted even
   with `no_pre_trust` or failed pre-trust. Your own hooks remain separate.
 - Disables the paste-burst delay. See
@@ -124,9 +126,10 @@ additions, Claude's version, config directory or keybindings.
   [`CLAUDE_CONFIG_DIR`](multi-account.md). These additions also apply with a
   relative config directory or an existing or unreadable `keybindings.json`.
 - **Codex:** `-c log_dir="<evidence-dir>"`, `RUST_LOG=off,codex_tui=info`,
-  the complete built-in Codex 0.159.2 keymap through `-c tui.keymap=…`, and
+  a pinned Codex 0.159.2 keymap through `-c tui.keymap=…`, and
   `-c tui.vim_mode_default=false`. These override user, project and cloud
-  keybindings and start with Vim disabled. The logging setting overrides
+  keybindings and keep Vim disabled. The Insert binding is omitted because
+  Codex 0.159.2 does not accept it in keymap config. The logging setting overrides
   `extra_env.RUST_LOG`. `CODEX_HOME` follows
   [Codex group folders](multi-account.md#codex-group-folders).
   A higher-priority `/etc/codex/managed_config.toml` containing keymap or Vim
@@ -135,7 +138,8 @@ additions, Claude's version, config directory or keybindings.
 Diagnostics persist without automatic cleanup in
 `~/.config/agent-director/input/<store_id>/<launch_token>/`, under
 agent-director's `HOME`, even with a custom database or agent config path.
-The directory is private (0700); evidence files and its adjacent lock are 0600.
+The directory is private (0700). Evidence files and the adjacent
+`<launch_token>.lock` and `<launch_token>.intent.lock` files are 0600.
 Provider transcripts stay at provider paths. Prompts and retained input proof
 are private database records. For inspection and recovery, see
 [Unresolved ordinary input](operator-actions.md#unresolved-ordinary-input).
@@ -146,7 +150,7 @@ agent-director's command-line block overrides Codex's native settings and the
 caller arguments supplied at spawn or replayed at resume. It appears before
 any `--` separating the prompt.
 
-agent-director does not duplicate a caller's `--no-daemon`,
+agent-director does not duplicate a caller's `--no-daemon`, `--no-alt-screen`,
 `--dangerously-bypass-hook-trust` (with pre-trust `ok`) or
 `--enable write_stdin_approval` given before any `--`. Codex rejects
 repetitions within the caller's own arguments. Conflicting arguments and their

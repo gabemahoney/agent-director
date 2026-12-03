@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/inputdelivery"
@@ -105,7 +107,43 @@ func supportsInput(session inputdelivery.Session, id inputdelivery.Identity) boo
 }
 
 func deliveryNotStarted(row Spawn, reason string) error {
-	return deliveryError(row, nil, "not_started", reason)
+	return deliveryError("send-keys", row, nil, "not_started", reason)
+}
+
+// Keep the verb's existing classification, even when persistence returned a
+// catalogued error. The underlying cause belongs in both description and facts,
+// rather than adding a second public sentinel to this pre-input refusal.
+func inputOpenError(verb string, row Spawn, cause error) error {
+	reason := "exclusive input writer or delivery journal unavailable: " + inputOpenCause(cause)
+	if verb == "send-keys" {
+		return deliveryNotStarted(row, reason)
+	}
+	return &DetailedError{Err: fmt.Errorf("pause: %s: %s; no input attempted", row.InstanceID, reason), Details: submissionDetails(row, nil, "not_started", reason)}
+}
+
+// Retain operation context and every joined cause, but never publish filenames
+// carried by filesystem errors. Render each child before its enclosing wrapper.
+func inputOpenCause(cause error) string {
+	switch e := cause.(type) {
+	case *os.PathError:
+		return e.Op + ": " + inputOpenCause(e.Err)
+	case *os.LinkError:
+		return e.Op + ": " + inputOpenCause(e.Err)
+	}
+	text := cause.Error()
+	var children []error
+	switch e := cause.(type) {
+	case interface{ Unwrap() []error }:
+		children = e.Unwrap()
+	case interface{ Unwrap() error }:
+		children = []error{e.Unwrap()}
+	}
+	for _, child := range children {
+		if child != nil {
+			text = strings.ReplaceAll(text, child.Error(), inputOpenCause(child))
+		}
+	}
+	return text
 }
 
 func submissionDetails(row Spawn, a *inputdelivery.Attempt, outcome, reason string) SubmissionUnconfirmedDetails {
@@ -117,12 +155,12 @@ func submissionDetails(row Spawn, a *inputdelivery.Attempt, outcome, reason stri
 	return d
 }
 
-func deliveryError(row Spawn, a *inputdelivery.Attempt, outcome, reason string) error {
+func deliveryError(verb string, row Spawn, a *inputdelivery.Attempt, outcome, reason string) error {
 	guidance := "unconfirmed input may still submit later; do not automatically replay text or Enter"
 	if outcome == "not_started" {
 		guidance = "no input was attempted by this request"
 	}
-	return &DetailedError{Err: fmt.Errorf("%w: send-keys: %s: %s (%s); %s", ErrSubmissionUnconfirmed, row.InstanceID, outcome, reason, guidance), Details: submissionDetails(row, a, outcome, reason)}
+	return &DetailedError{Err: fmt.Errorf("%w: %s: %s: %s (%s); %s", ErrSubmissionUnconfirmed, verb, row.InstanceID, outcome, reason, guidance), Details: submissionDetails(row, a, outcome, reason)}
 }
 
 func (r *sendKeysRun) sleepInput(d time.Duration) {
@@ -180,12 +218,12 @@ func (r *sendKeysRun) reconcileOrdinary(row Spawn, id inputdelivery.Identity, te
 		if previous.EnterAttempted && previous.Identity == id {
 			proof, err := r.input.Confirm(previous)
 			if err != nil {
-				return false, deliveryError(row, previous, unresolvedOutcome(previous), "native transcript evidence is unavailable or ambiguous")
+				return false, deliveryError("send-keys", row, previous, unresolvedOutcome(previous), "native transcript evidence is unavailable or ambiguous")
 			}
 			if proof != nil {
 				previous.Proof, previous.Phase = proof, "submitted"
 				if err = r.input.Save(previous); err != nil {
-					return false, deliveryError(row, previous, "submission_unconfirmed", "late proof could not be persisted")
+					return false, deliveryError("send-keys", row, previous, "submission_unconfirmed", "late proof could not be persisted")
 				}
 				if requestID != "" && requestID != previous.RequestID || requestID == "" && text != previous.Payload {
 					return false, deliveryNotStarted(row, "earlier request was confirmed; this different request has not started")
@@ -194,7 +232,7 @@ func (r *sendKeysRun) reconcileOrdinary(row Spawn, id inputdelivery.Identity, te
 				return true, r.useReconciledProof(row, previous)
 			}
 		}
-		return false, deliveryError(row, previous, unresolvedOutcome(previous), "an earlier launch attempt remains unresolved; operator reconciliation is required")
+		return false, deliveryError("send-keys", row, previous, unresolvedOutcome(previous), "an earlier launch attempt remains unresolved; operator reconciliation is required")
 	}
 	if previous != nil && previous.ManualInterference {
 		return false, deliveryNotStarted(row, "manual input changed the launch's composer contract; continue with operator-controlled input")
@@ -202,17 +240,17 @@ func (r *sendKeysRun) reconcileOrdinary(row Spawn, id inputdelivery.Identity, te
 	return false, nil
 }
 
-// After the state, relay and dialog guards pass, passive proof reconciliation
-// needs no pane. Proof must still belong to the row's exact launch, including
-// any native session mapping.
+// After the state, relay, dialog and ordinary-Codex error guards pass,
+// passive proof reconciliation needs no pane. Proof must still belong to the
+// row's exact launch, including any native session mapping.
 func (r *sendKeysRun) useReconciledProof(row Spawn, a *inputdelivery.Attempt) error {
 	current, err := r.s.GetSpawnWithin(row.InstanceID, time.Second)
 	if err != nil {
-		return deliveryError(row, a, "submission_unconfirmed", "reconciled launch cannot be reread")
+		return deliveryError("send-keys", row, a, "submission_unconfirmed", "reconciled launch cannot be reread")
 	}
 	if current.LifeNumber != row.LifeNumber || deliveryIdentity(current, r.s.StoreID()) != a.Identity ||
 		current.SessionID != "" && current.SessionID != a.Proof.SessionID {
-		return deliveryError(row, a, "submission_unconfirmed", "launch or native session changed before reconciliation")
+		return deliveryError("send-keys", row, a, "submission_unconfirmed", "launch or native session changed before reconciliation")
 	}
 	r.deliveryResult = confirmedDelivery(a)
 	return nil
@@ -224,6 +262,9 @@ func (r *sendKeysRun) beginOrdinary(id inputdelivery.Identity, paneID, text stri
 		return deliveryNotStarted(row, "ordinary input exceeds 1 MiB")
 	}
 	if err := r.waitInputReady(id, paneID, params); err != nil {
+		if errors.Is(err, ErrCodexTurnErrored) {
+			return err
+		}
 		return deliveryNotStarted(row, err.Error())
 	}
 	deadline := r.j.now().Add(inputDeliveryTimeout)
@@ -261,7 +302,7 @@ func (r *sendKeysRun) beginOrdinary(id inputdelivery.Identity, paneID, text stri
 		return err
 	}
 	if err = r.revalidateInput(id, paneID, params, deadline); err != nil {
-		return r.stopDelivery(a, err.Error())
+		return r.stopInputValidation(a, err)
 	}
 	if !r.j.now().Before(deadline) {
 		return r.stopDelivery(a, "overall input deadline exhausted before Enter")
@@ -271,7 +312,7 @@ func (r *sendKeysRun) beginOrdinary(id inputdelivery.Identity, paneID, text stri
 		return r.stopDelivery(a, "cannot persist Enter intent")
 	}
 	if err = r.revalidateInput(id, paneID, params, deadline); err != nil {
-		return r.stopDelivery(a, err.Error())
+		return r.stopInputValidation(a, err)
 	}
 	if !r.j.now().Before(deadline) {
 		return r.stopDelivery(a, "input deadline exhausted after Enter intent commit")
@@ -291,7 +332,7 @@ func (r *sendKeysRun) writeOrdinaryChunks(a *inputdelivery.Attempt, parts []stri
 			return r.stopDelivery(a, "overall input deadline exhausted")
 		}
 		if err = r.revalidateInput(id, paneID, params, deadline); err != nil {
-			return r.stopDelivery(a, err.Error())
+			return r.stopInputValidation(a, err)
 		}
 		if !r.j.now().Before(deadline) {
 			return r.stopDelivery(a, "overall input deadline exhausted before write")
@@ -302,7 +343,7 @@ func (r *sendKeysRun) writeOrdinaryChunks(a *inputdelivery.Attempt, parts []stri
 			return r.stopDelivery(a, "cannot persist text intent")
 		}
 		if err = r.revalidateInput(id, paneID, params, deadline); err != nil {
-			return r.stopDelivery(a, err.Error())
+			return r.stopInputValidation(a, err)
 		}
 		if !r.j.now().Before(deadline) {
 			return r.stopDelivery(a, "input deadline exhausted after text intent commit")
@@ -313,7 +354,7 @@ func (r *sendKeysRun) writeOrdinaryChunks(a *inputdelivery.Attempt, parts []stri
 			return r.stopDelivery(a, "literal text write failed or timed out")
 		}
 		if err = r.drainInput(a, paneID, params, deadline); err != nil {
-			return r.stopDelivery(a, err.Error())
+			return r.stopInputValidation(a, err)
 		}
 	}
 	return nil
@@ -336,7 +377,27 @@ func (r *sendKeysRun) stopDelivery(a *inputdelivery.Attempt, reason string) erro
 	if err := r.input.Save(a); err != nil {
 		reason += "; journal update failed"
 	}
-	return deliveryError(r.row, a, unresolvedOutcome(a), reason)
+	return deliveryError("send-keys", r.row, a, unresolvedOutcome(a), reason)
+}
+
+// A persisted intent is not a dispatch. Preserve the named pre-input refusal
+// only while this call has attempted no keys; after input, report uncertainty
+// without repeating advice that claims nothing was sent. Committed text/Enter
+// intents stay monotonic and unresolved even when a later check prevented I/O.
+func (r *sendKeysRun) stopInputValidation(a *inputdelivery.Attempt, err error) error {
+	if errors.Is(err, ErrCodexTurnErrored) {
+		if !r.found.Sent {
+			if a.BytesAttempted == 0 && !a.EnterAttempted {
+				a.Phase = "not_started"
+				if saveErr := r.input.Save(a); saveErr != nil {
+					return deliveryError("send-keys", r.row, a, "not_started", "Codex turn errored before input; journal update failed")
+				}
+			}
+			return err
+		}
+		return r.stopDelivery(a, "Codex turn errored after input; remaining input was not sent; inspect read-pane before proceeding")
+	}
+	return r.stopDelivery(a, err.Error())
 }
 
 // errInputDeadline is a validation phase reaching its original deadline.
@@ -448,7 +509,7 @@ func (r *sendKeysRun) revalidateInputPane(s SendKeysStore, row Spawn, paneID str
 	if err != nil || guard.refusal != nil {
 		return fmt.Errorf("permission or dialog guard no longer permits ordinary input")
 	}
-	return nil
+	return codexTurnErrorGuard(row, true)
 }
 
 func (r *sendKeysRun) waitInputReady(id inputdelivery.Identity, paneID string, params SendKeysParams) error {
@@ -555,7 +616,7 @@ func (r *sendKeysRun) observeSubmission(a *inputdelivery.Attempt) error {
 		if proof != nil {
 			a.Proof, a.Phase = proof, "submitted"
 			if err = r.input.Save(a); err != nil {
-				return deliveryError(row, a, "submission_unconfirmed", "positive proof could not be persisted")
+				return deliveryError("send-keys", row, a, "submission_unconfirmed", "positive proof could not be persisted")
 			}
 			r.deliveryResult = confirmedDelivery(a)
 			return nil
