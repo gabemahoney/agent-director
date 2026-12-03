@@ -116,6 +116,11 @@ var _ ResumeTmux = TmuxClient(nil)
 type ResumeParams struct {
 	// InstanceID identifies the finished (ended or missing) row to resume.
 	InstanceID string `json:"instance_id"`
+	// Allow adds permissions.allow entries to this Claude launch only, in
+	// caller order. Omitted or empty adds none; entries are never persisted.
+	// Codex and Cursor refuse non-empty lists with ErrPermissionsUnsupported
+	// after the resumable-state and session-ID checks.
+	Allow []string `json:"allow,omitempty"`
 	// SendMode (wait_turn or steer_turn), ConfirmedDelivery and
 	// ConfirmFromTranscripts override the conversation's Agent Defaults and
 	// SR-4.5's experimental setting for the resumed Launch; nil keeps them.
@@ -286,6 +291,8 @@ type resumeDeps struct {
 	lg      *log.Logger
 	who     caller
 	parent  string
+	// allow is transient launch input, never a stored Agent Default.
+	allow []string
 	// defaults are the call's Agent Default overrides, staged by the move
 	// with the candidate Launch (busySendResumeMover).
 	defaults  store.BusySendDefaultsChoice
@@ -339,33 +346,37 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 // starting-session rule read, and lg the client logger (nil logs nothing).
 // The caller identity of the trail records is collected once, here.
 //
-// Guards (SR-8.1 step 1, in order; each refusal writes nothing and makes no
-// tmux call):
+// Guards (SR-8.1 step 1, in order; local refusals write nothing and make no
+// tmux call; a delegated call follows the recipient's guards):
 //
 //  1. GetSpawn → ErrSpawnNotFound when the id is unknown, after a send_mode
-//     that is neither wait_turn nor steer_turn → ErrInvalidFlags. Then a
-//     resume setting an Agent Default or confirm_from_transcripts is
+//     that is neither wait_turn nor steer_turn → ErrInvalidFlags.
+//  2. Read the busy-send conversation binding; a covered provider absent
+//     from this runtime delegates the whole call to a covering runtime.
+//  3. A resume setting an Agent Default or confirm_from_transcripts is
 //     decided (resumeDefaultsGate): busy send not covering the new Launch
 //     → ErrCantSend, reason agent_not_covered (SR-9.2).
-//     Cursor follows the same state and latest-session checks.
-//  2. State must be `ended` or `missing` → otherwise
+//  4. A pane-only agent → ErrAgentCapabilityUnsupported, before state checks.
+//  5. State must be `ended` or `missing` → otherwise
 //     ErrSpawnNotResumable. The verb does NOT touch a live Spawn. A
 //     `pending` row is a launch in progress whose agent has not reported in
 //     (SR-8.4) and gets the launch-in-progress description: when the launch
 //     began (or that no launch start is recorded), that resume applies only
 //     to an ended or missing row, and what happens next; for a row with no
 //     session id (typically a spawn's or reuse's launch), whose resume once
-//     missing guard 3 refuses, that once a shared check marks it missing, if
+//     missing guard 6 refuses, that once a shared check marks it missing, if
 //     get still shows no session id, the step is a spawn of the id with the
 //     reuse opt-in and the row's agent.
-//  3. `session_id` must be populated → otherwise
+//  6. `session_id` must be populated → otherwise
 //     ErrNoSessionId. A Spawn killed before its first SessionStart
 //     hook fired has no rotated session id to point --resume at, nor does
 //     a spawn's or reuse's launch that never reported in and that
-//     find-missing marked missing (guard 2's refusal of its pending row
+//     find-missing marked missing (guard 5's refusal of its pending row
 //     named the recourse: a spawn of the id with the reuse opt-in and the
 //     row's agent).
-//  4. The row's stored extra env must not have a key that sets HOME (any
+//  7. Codex or Cursor with any per-call allow entry → ErrPermissionsUnsupported.
+//     Omitted or empty lists add no entries and preserve existing behavior.
+//  8. The row's stored extra env must not have a key that sets HOME (any
 //     value): the exact key HOME, or a key such as "HOME=/x" whose name
 //     before the first '=' is HOME (spawn.ReservedHomeKey, the rule spawn
 //     validation shares) → otherwise ErrReservedEnvKey (homeInExtraEnvError,
@@ -385,14 +396,14 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 //     looked up.
 //     A Cursor row's saved selection is then checked
 //     (spawn.ValidateCursorEnv → ErrReservedEnvKey).
-//  5. The saved cwd must be a directory this process can enter, for every
+//  9. The saved cwd must be a directory this process can enter, for every
 //     agent → otherwise ErrCwdNotFound (it does not exist, its stat fails,
 //     or it cannot be entered: bug b.qwo) or ErrCwdNotADirectory, spawn's
 //     names (savedCwdError, bug b.vit). tmux starts a session whose -c
 //     directory cannot be entered somewhere else and reports success, so
 //     without this check the agent would run in another directory. No
 //     transcript is looked up.
-//  6. Cursor validates only its saved protected gateway transcript, with no
+//  10. Cursor validates only its saved protected gateway transcript, with no
 //     synthesized or older fallback. Other agents: JSONL must exist → otherwise
 //     ErrJsonlMissing. Pure os.Stat pre-flight; no read. Candidate
 //     resolution follows a strict precedence (decision of record,
@@ -430,7 +441,8 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 // After these guards come resumeAfterJsonl's steps (SR-8.1 steps 2 to 7):
 // the unusable recorded-name refusal (SR-3.2), then the control-character id
 // refusal, the launch socket, the one pre-launch
-// lookup on it (SR-8.2), pre-trust, the move to pending, the launch and,
+// lookup on it (SR-8.2), old-issuer exclusion, the token and coverage,
+// composition and exec-size preflight, pre-trust, the move to pending, the launch and,
 // after a failed launch, the restore (after "duplicate session", preceded by
 // one re-lookup that classifies the name's holder against the row as
 // examined, and followed by one ad.launch.name_held). Every refusal before
@@ -446,7 +458,7 @@ func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, 
 	} else {
 		call = resumeCall{who: callerIdentity(), parent: spawn.ParentIDFromEnv()}
 	}
-	d := resumeDeps{s: s, t: t, pc: pc, cfg: cfg, storeID: storeID, now: now, lg: lg, who: call.who, parent: call.parent, defaults: resumeDefaultsChoice(params), codexGoal: call.codexGoal}
+	d := resumeDeps{s: s, t: t, pc: pc, cfg: cfg, storeID: storeID, now: now, lg: lg, who: call.who, parent: call.parent, allow: params.Allow, defaults: resumeDefaultsChoice(params), codexGoal: call.codexGoal}
 
 	if err := checkSendMode("resume", params.SendMode); err != nil {
 		return ResumeResult{}, err
@@ -488,6 +500,17 @@ func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, 
 		}
 		return ResumeResult{}, fmt.Errorf("%w: spawn %s has no session_id",
 			ErrNoSessionId, params.InstanceID)
+	}
+
+	if row.Agent == config.AgentCodex {
+		if err := spawn.RefuseCodexPermissions(params.Allow, nil, nil); err != nil {
+			return ResumeResult{}, err
+		}
+	}
+	if row.Agent == config.AgentCursor {
+		if err := spawn.RefuseCursorPermissions(params.Allow, nil, nil); err != nil {
+			return ResumeResult{}, err
+		}
 	}
 
 	if key, ok := spawn.ReservedHomeKey(row.ExtraEnv); ok {
@@ -830,6 +853,7 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 		Socket:           socket,
 		Token:            token,
 		StoreID:          d.storeID,
+		Allow:            d.allow,
 		BusySendCoverage: coverage,
 	}
 	goalEnv, _ := d.t.(spawn.CodexGoalEnvironment)
@@ -1200,6 +1224,10 @@ func launchInProgressError(row Spawn) error {
 //     Older sessions remain listed
 //     for inspection only; resume never chooses them. An agent switch or switch back starts a new life with no memory
 //     of the earlier one.
+//   - [ErrPermissionsUnsupported]: a Codex or Cursor row has any per-call
+//     Allow entry, after the state and session-ID checks but before saved
+//     environment validation, transcript processing, tmux or pre-trust.
+//     Nothing is written or launched; omitted or empty lists add no entries.
 //   - ErrReservedEnvKey: the row's stored extra env sets HOME, or has an
 //     invalid env-var key. Nothing is written or launched. Spawn the same id
 //     with the reuse opt-in, the row's agent and extra env without that key.

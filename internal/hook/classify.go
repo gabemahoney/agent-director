@@ -343,11 +343,15 @@ const (
 // EventNameStop is the main agent's end of turn.
 const EventNameStop = "Stop"
 
+// EventNameStopFailure is Claude's end of turn after an API error.
+const EventNameStopFailure = "StopFailure"
+
 // TurnEnded reports whether the result is the main agent's end of turn (b.146
 // step 2c): a Stop, or the idle-prompt Notification (WaitingIfWorking), with
-// no agent_id, or, for a Codex result, an Interrupt with no agent_id (Esc
-// during a running turn, RN-8; SR-8.2). Claude Code sends either of its two
-// only once the main agent's turn has ended, and Codex sends its Interrupt
+// no agent_id, a Claude StopFailure with no agent_id, or, for a Codex result,
+// an Interrupt with no agent_id (Esc during a running turn, RN-8; SR-8.2).
+// Claude Code sends its turn ends only once the main agent's turn has ended,
+// and Codex sends its Interrupt
 // only once the turn is cancelled, so no permission dialog the main agent
 // asked before it is still waiting. A hook carrying an agent_id (a subagent or
 // an in-process teammate) is not one: a background subagent can outlive the
@@ -367,7 +371,9 @@ func (r ClassifyResult) TurnEnded() bool {
 	if r.AgentID != "" {
 		return false
 	}
-	return r.EventName == EventNameStop || r.WaitingIfWorking || ((r.Agent == store.AgentCodex || r.Agent == store.AgentCursor) && r.EventName == EventNameInterrupt)
+	return r.EventName == EventNameStop || r.WaitingIfWorking ||
+		(r.Agent == store.AgentClaude && r.EventName == EventNameStopFailure) ||
+		((r.Agent == store.AgentCodex || r.Agent == store.AgentCursor) && r.EventName == EventNameInterrupt)
 }
 
 // SubagentStopped reports whether the result is a Claude subagent's end of
@@ -510,6 +516,14 @@ func classifyClaude(p payload) ClassifyResult {
 		res.NewState = store.StateWorking
 	case EventNameStop:
 		res.NewState = store.StateWaiting
+	case EventNameStopFailure:
+		// Child and helper failures carry their own query's agent_id even
+		// when they share the parent's session. They do not end its turn.
+		if p.AgentID == "" {
+			res.NewState = store.StateWaiting
+		} else {
+			res.SoftRefresh = true
+		}
 	case "Notification":
 		// b.svb: the main agent's idle-prompt Notification returns a working
 		// row, or a relayed check_permission row with no request that still

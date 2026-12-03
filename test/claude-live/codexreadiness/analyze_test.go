@@ -276,14 +276,16 @@ func TestCodexReadinessOptionalZeroTurnRepair(t *testing.T) {
 }
 
 func TestCodexReadinessLifecycleControls(t *testing.T) {
-	for _, mode := range []string{"end-report", "missing-exit", "same-launch", "wrong-thread", "missing-baseline", "missing-chain", "no-session"} {
+	for _, mode := range []string{"no-end-report", "missing-exit", "same-launch", "wrong-thread", "missing-baseline", "missing-chain", "no-session"} {
 		t.Run(mode, func(t *testing.T) {
 			f := specimenFor(t, "lifecycle-fresh")
 			status := "not_completed"
 			switch mode {
-			case "end-report":
+			// b.ern: delivered pause and verified exit need no SessionEnd.
+			case "no-end-report":
 				f.b.Cases[0].Ended.Identity.EndReported = 0
 				*f.b.Cases[1].Baseline = f.b.Cases[0].Ended
+				status = "pass"
 			case "missing-exit":
 				f.b.Cases[0].Exited = false
 			case "same-launch":
@@ -307,8 +309,8 @@ func TestCodexReadinessLifecycleControls(t *testing.T) {
 			f.save()
 			r := Analyze([]string{f.Root}, false)
 			result(t, r, "lifecycle-fresh/item4", status)
-			if r.Coverage["fresh"].Lifecycle {
-				t.Fatal("broken chain supplied lifecycle coverage")
+			if got, want := r.Coverage["fresh"].Lifecycle, status == "pass"; got != want {
+				t.Fatalf("lifecycle coverage = %v; want %v", got, want)
 			}
 		})
 	}

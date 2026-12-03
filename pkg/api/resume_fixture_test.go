@@ -295,14 +295,18 @@ func newResumeEnv(t *testing.T) *resumeEnv {
 	return e
 }
 
-// resume runs resume on id through the export_test seam with e's parts.
-func (e *resumeEnv) resume(id string) (api.ResumeResult, error) {
+// resume runs resume on id with optional per-call inputs through the export_test seam.
+func (e *resumeEnv) resume(id string, params ...api.ResumeParams) (api.ResumeResult, error) {
+	p := api.ResumeParams{}
+	if len(params) != 0 {
+		p = params[0]
+	}
+	p.InstanceID = id
 	if e.goal != nil {
-		return api.ResumeWithCodexGoal(e.store, e.rec, e.pc, e.cfg, e.storeID, e.clock.Now, e.lg,
-			api.ResumeParams{InstanceID: id}, e.goal)
+		return api.ResumeWithCodexGoal(e.store, e.rec, e.pc, e.cfg, e.storeID, e.clock.Now, e.lg, p, e.goal)
 	}
 	return api.Resume(e.store, e.rec, e.pc, e.cfg, e.storeID, e.clock.Now, e.lg,
-		api.ResumeParams{InstanceID: id})
+		p)
 }
 
 // seedResumeReadinessResources adds wake/settings sentinels to E1's real prior-Start

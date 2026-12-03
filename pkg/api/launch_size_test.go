@@ -269,7 +269,11 @@ func TestLaunchSizeSpawnPreWrite(t *testing.T) {
 func TestLaunchSizeResumePreWrite(t *testing.T) {
 	// Serial: private HOME, Cursor gateway installation and trust configuration.
 	for _, agent := range []string{store.AgentClaude, store.AgentCodex, store.AgentCursor} {
-		for _, kind := range []string{"argument", "environment", "aggregate"} {
+		kinds := []string{"argument", "environment", "aggregate"}
+		if agent == store.AgentClaude {
+			kinds = append(kinds, "allow")
+		}
+		for _, kind := range kinds {
 			t.Run(agent+"/"+kind, func(t *testing.T) {
 				t.Setenv("HOME", t.TempDir())
 				installCursorFixtureGateway(t)
@@ -293,9 +297,14 @@ func TestLaunchSizeResumePreWrite(t *testing.T) {
 				before := readReuseRowState(t, e.dbPath, id)
 				moved := false
 				e.store.afterMove(func() { moved = true })
-				_, err = e.resume(id)
+				params, sizeKind := api.ResumeParams{}, kind
+				if kind == "allow" {
+					params.Allow = []string{"Read(" + strings.Repeat("private-launch-value-", 6554) + ")"}
+					sizeKind = "argument"
+				}
+				_, err = e.resume(id, params)
 				assertOneSentinel(t, err, tmux.ErrTmuxSessionCreate)
-				assertLaunchSizeDescription(t, err, kind)
+				assertLaunchSizeDescription(t, err, sizeKind)
 				if moved || e.store.moveToken != "" {
 					t.Error("size refusal called the move-to-pending seam")
 				}

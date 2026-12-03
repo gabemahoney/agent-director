@@ -64,6 +64,7 @@ func TestHookProvesRequestsGone(t *testing.T) {
 		return func(t *testing.T) []byte { return payloadWith(t, fixture, map[string]any{"tool_use_id": id}) }
 	}
 	stop := func(t *testing.T) []byte { return readPayloadFixture(t, "stop.json") }
+	stopFailure := func(t *testing.T) []byte { return readPayloadFixture(t, "stop-failure.json") }
 	notify := func(ntype, agentID string) func(t *testing.T) []byte {
 		return func(t *testing.T) []byte { return notificationPayload(t, ntype, agentID) }
 	}
@@ -92,6 +93,19 @@ func TestHookProvesRequestsGone(t *testing.T) {
 		{name: "PostToolUse, another tool_use_id", request: "main", useID: true, payload: post("post-tool-use.json", "toolu_01OTHER")},
 		{name: "PreToolUse, its tool_use_id", request: "main", useID: true, payload: post("pre-tool-use-bash.json", proofUseID)},
 		{name: "Stop after a main-agent request", request: "main", payload: stop, want: store.ProvenGoneTurnEnd},
+		// b.zcv: failed main turns prove earlier main requests gone; child failures prove none.
+		{name: "StopFailure after a main-agent request", request: "main", payload: stopFailure, want: store.ProvenGoneTurnEnd},
+		{name: "StopFailure before a main-agent request", request: "main", payload: stopFailure, first: true},
+		{name: "StopFailure started in a main-agent request's second", request: "main", payload: stopFailure, sameSecond: true},
+		{name: "StopFailure after a subagent's request", request: "subagent", payload: stopFailure},
+		{name: "StopFailure from another process", request: "main", payload: stopFailure, foreign: true},
+		{name: "StopFailure, relay off", request: "main", payload: stopFailure, relayOff: true},
+		{name: "child StopFailure after a main-agent request", request: "main", payload: func(t *testing.T) []byte {
+			return payloadWith(t, "stop-failure.json", map[string]any{"agent_id": subagent})
+		}},
+		{name: "child StopFailure after its own request", request: "subagent", payload: func(t *testing.T) []byte {
+			return payloadWith(t, "stop-failure.json", map[string]any{"agent_id": subagent})
+		}},
 		{name: "idle prompt after a main-agent request", request: "main", payload: notify("idle_prompt", ""), want: store.ProvenGoneTurnEnd},
 		{name: "Stop after a request recorded before v7", request: "pre-v7", payload: stop, want: store.ProvenGoneTurnEnd},
 		{name: "idle prompt after a request recorded before v7", request: "pre-v7", payload: notify("idle_prompt", ""),

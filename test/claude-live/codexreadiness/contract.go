@@ -11,7 +11,7 @@ import (
 // This narrow semantic profile is reviewed against these exact candidate inputs.
 // A changed input stops setup; updating a hash requires re-reading its contract.
 var contractInputs = map[string]string{
-	"docs/caller-contract.md":               "41705ea78a883be3e07e26c8c5dbf0403125b911ff67b1eefc16a33baabc0b52",
+	"docs/caller-contract.md":               "23efd31146596be50a81ebe38833ef44affe689aeb64fbed1711b5f263e5a2b0",
 	"pkg/api/sendkeys.go":                   "9064b090ebd1c0fa96d04a61af2728146ba73fe33b04d4b0f1b614f179c65e0d",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
 	"pkg/api/sendkeys_legacy_submission.go": "6799b57419c51b3eb88d4c4b04ce92b4e96ba3e75c2f494686341d7e39283586",

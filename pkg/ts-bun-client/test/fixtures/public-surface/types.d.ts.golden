@@ -203,7 +203,7 @@ export interface RequestDelivery {
  * - `"tool_ran"`: validated correlated Cursor execution output established that exact tool ran
  *   (in practice never on a Claude or Codex row, whose requests carry no `tool_use_id`).
  * - `"turn_end"`: the turn of the agent that asked ended after it was written; the main agent's
- *   Stop or idle-prompt Notification, a Codex main agent's Interrupt (Esc), or a verified
+ *   Stop, StopFailure or idle-prompt Notification, a Codex main agent's Interrupt (Esc), or a verified
  *   Cursor main Stop/Interrupt proves only a durably main-turn-eligible request recorded
  *   before the hook began; a Claude subagent's SubagentStop proves only that subagent's
  *   requests recorded before that hook began. Legacy non-Cursor main requests retain eligibility; Cursor
@@ -1357,6 +1357,12 @@ export interface NotResumableDetails {
 export interface ResumeParams extends AgentDefaultParams {
     /** Id of the finished (ended or missing) row whose latest session is resumed. */
     instance_id: string;
+    /**
+     * permissions.allow entries for this Claude launch only, in caller order;
+     * never saved. Omitted or empty adds none. Codex/Cursor refuse non-empty
+     * lists with ErrPermissionsUnsupported after state and session-ID checks.
+     */
+    allow?: string[];
 }
 /**
  * Resume relaunches only the latest session

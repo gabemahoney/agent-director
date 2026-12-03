@@ -468,3 +468,39 @@ func TestSpawnCLIResumePolicyRefusals(t *testing.T) {
 		})
 	}
 }
+
+// b.8gf: repeatable allow values survive the CLI unchanged and remain call-only.
+func TestResumeCLIAllow(t *testing.T) {
+	home, fakeDir, cwd := t.TempDir(), buildFakeTmux(t), t.TempDir()
+	id := "resume-allow-" + uuid.NewString()
+	sid := "session-" + id
+	transcript := apitest.SeedJsonlUnder(t, filepath.Join(home, ".claude"), cwd, sid)
+	_, err := apitest.SeedSpawn(stateDB(home), id, store.StateEnded, cwd, "off", sid, true,
+		apitest.WithTmuxSocket(spawnSocket(t, home)), apitest.WithJsonlPath(transcript), apitest.WithNoPreTrust())
+	if err != nil {
+		t.Fatal(err)
+	}
+	allow := []string{"Read(/notes/team space/**)", "", " Read(./雪,*) "}
+	out, stderr, code := runSpawnCLI(t, home, fakeDir, "resume", "--instance-id", id,
+		"--allow", allow[0], "--allow=", "--allow", allow[2])
+	var result struct {
+		InstanceID string `json:"instance_id"`
+		PreTrust   string `json:"pre_trust"`
+	}
+	if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &result) != nil || result.InstanceID != id || result.PreTrust != "skipped" {
+		t.Fatalf("resume = %s, %s, %d", out, stderr, code)
+	}
+	invocations := assertInvocationKinds(t, home, "list-sessions", "new-session")
+	argv := invocations[1]
+	index := slices.Index(argv, "--settings")
+	if index < 0 || index+1 >= len(argv) {
+		t.Fatalf("missing launch settings: %q", argv)
+	}
+	var settings struct{ Permissions struct{ Allow []string } }
+	if err := json.Unmarshal([]byte(argv[index+1]), &settings); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(settings.Permissions.Allow, allow) {
+		t.Fatalf("allow = %q; want %q", settings.Permissions.Allow, allow)
+	}
+}

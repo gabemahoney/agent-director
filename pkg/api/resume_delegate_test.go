@@ -81,12 +81,49 @@ func TestResumeDelegationWholeCall(t *testing.T) {
 				seedBusyCoveredConversation(t, e.dbPath, id) // uncovered Launch, covered conversation
 				wantPath := e.covering(t)
 				p := api.ResumeParams{InstanceID: id}
+				if state == store.StatePending {
+					p.Allow = []string{}
+				}
+				if state == store.StateWorking {
+					p.Allow = []string{"Read(/notes/team space/**)", "", "Read(/notes/team space/**)", " Read(./雪) "}
+				}
 				if defaults {
 					p.SendMode, p.ConfirmedDelivery, p.ConfirmFromTranscripts = ptr("steer_turn"), ptr(false), ptr(false)
 				}
 				t.Setenv("AGENT_DIRECTOR_INSTANCE_ID", "parent-"+uuid.NewString())
 				wantParent := os.Getenv("AGENT_DIRECTOR_INSTANCE_ID")
 				e.run(t, func(req resumedelegate.Request) ([]byte, bool, error) {
+					// Inspect the wire independently of ResumeParams' marshal tags.
+					var fields map[string]json.RawMessage
+					if err := json.Unmarshal(req.Params, &fields); err != nil {
+						t.Fatal(err)
+					}
+					raw, present := fields["allow"]
+					if len(p.Allow) == 0 {
+						if present {
+							t.Fatalf("empty allow key sent to older recipient: %s", raw)
+						}
+					} else {
+						var got []string
+						if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got, p.Allow) {
+							t.Fatalf("delegated allow %s, %v; want %q", raw, err, p.Allow)
+						}
+					}
+					// The pre-field recipient supports the original complete params.
+					var older struct {
+						InstanceID             string  `json:"instance_id"`
+						SendMode               *string `json:"send_mode"`
+						ConfirmedDelivery      *bool   `json:"confirmed_delivery"`
+						ConfirmFromTranscripts *bool   `json:"confirm_from_transcripts"`
+					}
+					decodeErr := resumedelegate.DecodeParams(req.Params, &older)
+					if len(p.Allow) == 0 {
+						if decodeErr != nil || older.InstanceID != id {
+							t.Fatalf("older recipient: %+v, %v", older, decodeErr)
+						}
+					} else if decodeErr == nil || !strings.Contains(decodeErr.Error(), `unknown field "allow"`) {
+						t.Fatalf("older recipient silently lost allow: %v", decodeErr)
+					}
 					wantParams, _ := json.Marshal(p)
 					if string(req.Params) != string(wantParams) || req.Home != e.home || req.StorePath != e.dbPath || req.StoreID != e.storeID ||
 						req.ConfigPath != filepath.Join(filepath.Dir(e.dbPath), "config.toml") || req.DefaultConfig || req.TmuxCommand != "" ||

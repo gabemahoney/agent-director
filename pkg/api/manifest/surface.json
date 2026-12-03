@@ -1501,7 +1501,7 @@
         {
           "name": "proven_gone_how",
           "type": "string?",
-          "description": "How it was proven gone. tool_ran: validated correlated Cursor execution output established that exact tool ran (in practice never on a Claude or Codex row, whose requests carry no tool_use_id). turn_end: the turn of the agent that asked ended after it was written; the main agent's Stop or idle-prompt Notification, a Codex main agent's Interrupt (Esc), or a verified Cursor main Stop/Interrupt proves only a durably main-turn-eligible request recorded before the hook began; a Claude subagent's SubagentStop proves only that subagent's requests recorded before that hook began. Legacy non-Cursor main requests retain eligibility; Cursor unknown-origin and child requests are ineligible even without a child id. Decisions, delivery acknowledgements and pane-answer claims do not grant eligibility. Every Cursor request of a prompt turn not otherwise proven or closed is instead proven turn_end by its gateway when that turn completes; one with a pending execution proof keeps it. agent_gone: its non-Cursor spawn was marked missing, ended or resumed. Null until proven.",
+          "description": "How it was proven gone. tool_ran: validated correlated Cursor execution output established that exact tool ran (in practice never on a Claude or Codex row, whose requests carry no tool_use_id). turn_end: the turn of the agent that asked ended after it was written; the main agent's Stop, StopFailure or idle-prompt Notification, a Codex main agent's Interrupt (Esc), or a verified Cursor main Stop/Interrupt proves only a durably main-turn-eligible request recorded before the hook began; a Claude subagent's SubagentStop proves only that subagent's requests recorded before that hook began. Legacy non-Cursor main requests retain eligibility; Cursor unknown-origin and child requests are ineligible even without a child id. Decisions, delivery acknowledgements and pane-answer claims do not grant eligibility. Every Cursor request of a prompt turn not otherwise proven or closed is instead proven turn_end by its gateway when that turn completes; one with a pending execution proof keeps it. agent_gone: its non-Cursor spawn was marked missing, ended or resumed. Null until proven.",
           "nullable": true,
           "allow_empty": false,
           "allowed_values": [
@@ -1725,7 +1725,7 @@
         {
           "name": "proven_gone_how",
           "type": "string?",
-          "description": "How it was proven gone. tool_ran: validated correlated Cursor execution output established that exact tool ran (in practice never on a Claude or Codex row, whose requests carry no tool_use_id). turn_end: the turn of the agent that asked ended after it was written; the main agent's Stop or idle-prompt Notification, a Codex main agent's Interrupt (Esc), or a verified Cursor main Stop/Interrupt proves only a durably main-turn-eligible request recorded before the hook began; a Claude subagent's SubagentStop proves only that subagent's requests recorded before that hook began. Legacy non-Cursor main requests retain eligibility; Cursor unknown-origin and child requests are ineligible even without a child id. Decisions, delivery acknowledgements and pane-answer claims do not grant eligibility. Every Cursor request of a prompt turn not otherwise proven or closed is instead proven turn_end by its gateway when that turn completes; one with a pending execution proof keeps it. agent_gone: its non-Cursor spawn was marked missing, ended or resumed. Null until proven.",
+          "description": "How it was proven gone. tool_ran: validated correlated Cursor execution output established that exact tool ran (in practice never on a Claude or Codex row, whose requests carry no tool_use_id). turn_end: the turn of the agent that asked ended after it was written; the main agent's Stop, StopFailure or idle-prompt Notification, a Codex main agent's Interrupt (Esc), or a verified Cursor main Stop/Interrupt proves only a durably main-turn-eligible request recorded before the hook began; a Claude subagent's SubagentStop proves only that subagent's requests recorded before that hook began. Legacy non-Cursor main requests retain eligibility; Cursor unknown-origin and child requests are ineligible even without a child id. Decisions, delivery acknowledgements and pane-answer claims do not grant eligibility. Every Cursor request of a prompt turn not otherwise proven or closed is instead proven turn_end by its gateway when that turn completes; one with a pending execution proof keeps it. agent_gone: its non-Cursor spawn was marked missing, ended or resumed. Null until proven.",
           "nullable": true,
           "allow_empty": false,
           "allowed_values": [
@@ -1876,6 +1876,15 @@
           "allowed_values": null
         },
         {
+          "name": "allow",
+          "type": "[]string",
+          "description": "permissions.allow entries for this Claude launch only; never saved. Caller order retained; CLI flag repeatable. Omitted or empty adds none. Codex/Cursor refuse entries with ErrPermissionsUnsupported after state and session-ID checks.",
+          "required": false,
+          "nullable": false,
+          "allow_empty": true,
+          "allowed_values": null
+        },
+        {
           "name": "send_mode",
           "type": "string",
           "description": "Agent Default Send Mode: wait_turn or steer_turn. Omitted keeps the conversation's. Covered Agents only: setting it (wait_turn included) for a Launch of any other agent is refused with ErrCantSend, reason agent_not_covered, before anything is written. A send_mode the agent is not offered: reason steer_unsupported.",
@@ -1935,6 +1944,7 @@
         "ErrSpawnNotFound",
         "ErrSpawnNotResumable",
         "ErrNoSessionId",
+        "ErrPermissionsUnsupported",
         "ErrReservedEnvKey",
         "ErrCwdNotFound",
         "ErrCwdNotADirectory",

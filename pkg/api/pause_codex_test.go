@@ -1,8 +1,8 @@
 package api_test
 
 // pause_codex_test.go: pause on Codex rows (SR-6.5, SR-7.2, SR-7.3, MC-4, RN-19). A Codex agent's SessionEnd
-// only records an end report, so pause moves the row to ended itself: before its state rules when the agent
-// has already exited, and in each poll of its wait. The move is find-missing's (the same request close and
+// only records an end report. Pause moves the row to ended before its state rules when that report
+// accompanies a verified exit, or during its wait after delivered /exit even without a report. The move is find-missing's (the same request close and
 // records; assertMoveRecords) and is judged on the agent process alone. Also its line clear (127 C-u in one
 // call), its first read waiting for a held store connection or a SQLite lock, and a Claude row, which pause never
 // writes. The GONE paths of send-keys and read-pane after a Codex exit are TestKeysVerbsCodexExitedGone's, the E8
@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/inputdelivery"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
@@ -38,99 +39,105 @@ import (
 // b.e37: a real resume's readiness move must retain pause's conversation authority.
 func TestPauseCodexResumedReadinessBeforeFirstInput(t *testing.T) {
 	// Serial: it changes the pause wait's process-wide poll knobs.
-	e := newKillEnv(t)
-	r := e.seedResumable(t, time.Hour, agentGone, codexRowOpts(apitest.WithNoPreTrust())...)
-	cfg := config.Default()
-	cfg.Tmux, cfg.Launch.CodexPath = e.cfg, codexReadinessStandIn(t)
-	e.rec.AfterCall(tmux.CallCreate, func(c tmuxfix.SocketCall, err error) {
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, s := range e.rec.Sessions(c.Socket) {
-			if s.Label.Token == c.Token {
-				e.pc.Set(s.Panes[0].PID, procfix.Alive(apitest.LinuxProcStarttime))
-			}
-		}
-	})
-	resume := func() killRow {
-		t.Helper()
-		old := readinessRow(t, e, r.ID)
-		_, err := api.ResumeWithCodexGoal(&hookedResumeStore{st: e.st}, e.rec, e.pc, cfg, e.storeID, e.clock.Now, nil,
-			api.ResumeParams{InstanceID: r.ID}, func(spawn.CodexGoalEnvironment, spawn.CodexGoalInput) spawn.CodexGoalResult {
-				return spawn.CodexGoalResult{}
-			})
-		if err != nil {
-			t.Fatal(err)
-		}
-		row := readinessRow(t, e, r.ID)
-		if row.Identity.Token == old.Identity.Token || row.State != "pending" {
-			t.Fatalf("resume=%+v", row)
-		}
-		calls := e.rec.SocketCallsOf(tmux.CallCreate)
-		launch := codexfix.Split(t, calls[len(calls)-1].Command)
-		selected, ok := launch.Resume()
-		if !ok || selected.SessionID != r.Spawn.SessionID || len(launch.PassThrough()) != 2 || !strings.HasPrefix(launch.PassThrough()[1], "log_dir=") || launch.HasDashDash() {
-			t.Fatalf("resume argv=%q", calls[len(calls)-1].Command)
-		}
-		dir, err := spawn.LaunchDirectory(e.storeID, row.Identity.Token)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(dir) })
-		assertReadiness(t, e.storeID, row.Identity.Token, "watched")
-		writeReadinessMarker(t, filepath.Join(dir, "codex-log", "codex-tui.log"))
-		got, err := api.Get(e.st, api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
-		if err != nil || got.State != "waiting" {
-			t.Fatalf("readiness=%+v %v", got, err)
-		}
-		row = readinessRow(t, e, r.ID)
-		if row.SessionID != r.Spawn.SessionID || row.JSONLPath != r.JSONLPath || row.EndReportedAtMillis != 0 || row.CodexStartup != nil {
-			t.Fatalf("resumed authority=%+v", row)
-		}
-		return killRow{ID: r.ID, Name: r.Name, Socket: row.Identity.Socket, Token: row.Identity.Token, StoreID: e.storeID, Spawn: row,
-			AgentPID: row.Identity.PanePID, AgentStart: row.Identity.PaneStarttime}
-	}
-	active := resume()
-	e.assertNothingSent(t)
-	e.onceAfter(t, callEnterKey, "resumed SessionEnd", func() (bool, string) {
-		readinessHook(t, e, active, "SessionEnd", r.Spawn.SessionID, r.JSONLPath)
-		row := readinessRow(t, e, r.ID)
-		if row.State != "waiting" || row.EndReportedAtMillis == 0 {
-			t.Fatalf("before exit=%+v", row)
-		}
-		return true, ""
-	})
-	pauSleeps(t, time.Millisecond, false, func(n int) {
-		if n == 1 {
-			e.pc.Set(active.AgentPID, procfix.Gone())
-			for _, s := range e.rec.Sessions(active.Socket) {
-				if s.Label.Token == active.Token {
-					if err := e.rec.KillSessionID(active.Socket, s.ID); err != nil {
-						t.Fatal(err)
+	for _, reported := range []bool{true, false} {
+		t.Run(fmt.Sprintf("end-report=%v", reported), func(t *testing.T) {
+			e := newKillEnv(t)
+			r := e.seedResumable(t, time.Hour, agentGone, codexRowOpts(apitest.WithNoPreTrust())...)
+			cfg := config.Default()
+			cfg.Tmux, cfg.Launch.CodexPath = e.cfg, codexReadinessStandIn(t)
+			e.rec.AfterCall(tmux.CallCreate, func(c tmuxfix.SocketCall, err error) {
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, s := range e.rec.Sessions(c.Socket) {
+					if s.Label.Token == c.Token {
+						e.pc.Set(s.Panes[0].PID, procfix.Alive(apitest.LinuxProcStarttime))
 					}
 				}
+			})
+			resume := func() killRow {
+				t.Helper()
+				old := readinessRow(t, e, r.ID)
+				_, err := api.ResumeWithCodexGoal(&hookedResumeStore{st: e.st}, e.rec, e.pc, cfg, e.storeID, e.clock.Now, nil,
+					api.ResumeParams{InstanceID: r.ID}, func(spawn.CodexGoalEnvironment, spawn.CodexGoalInput) spawn.CodexGoalResult {
+						return spawn.CodexGoalResult{}
+					})
+				if err != nil {
+					t.Fatal(err)
+				}
+				row := readinessRow(t, e, r.ID)
+				if row.Identity.Token == old.Identity.Token || row.State != "pending" {
+					t.Fatalf("resume=%+v", row)
+				}
+				calls := e.rec.SocketCallsOf(tmux.CallCreate)
+				launch := codexfix.Split(t, calls[len(calls)-1].Command)
+				selected, ok := launch.Resume()
+				if !ok || selected.SessionID != r.Spawn.SessionID || len(launch.PassThrough()) != 2 || !strings.HasPrefix(launch.PassThrough()[1], "log_dir=") || launch.HasDashDash() {
+					t.Fatalf("resume argv=%q", calls[len(calls)-1].Command)
+				}
+				dir, err := spawn.LaunchDirectory(e.storeID, row.Identity.Token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.RemoveAll(dir) })
+				assertReadiness(t, e.storeID, row.Identity.Token, "watched")
+				writeReadinessMarker(t, filepath.Join(dir, "codex-log", "codex-tui.log"))
+				got, err := api.Get(e.st, api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
+				if err != nil || got.State != "waiting" {
+					t.Fatalf("readiness=%+v %v", got, err)
+				}
+				row = readinessRow(t, e, r.ID)
+				if row.SessionID != r.Spawn.SessionID || row.JSONLPath != r.JSONLPath || row.EndReportedAtMillis != 0 || row.CodexStartup != nil {
+					t.Fatalf("resumed authority=%+v", row)
+				}
+				return killRow{ID: r.ID, Name: r.Name, Socket: row.Identity.Socket, Token: row.Identity.Token, StoreID: e.storeID, Spawn: row,
+					AgentPID: row.Identity.PanePID, AgentStart: row.Identity.PaneStarttime}
 			}
-		}
-	})
-	if _, err := e.pause(pauseParams(active)); err != nil {
-		t.Fatal(err)
-	}
-	ended := readinessRow(t, e, r.ID)
-	if ended.State != "ended" || ended.EndReportedAtMillis == 0 || ended.SessionID != r.Spawn.SessionID || ended.JSONLPath != r.JSONLPath {
-		t.Fatalf("paused=%+v", ended)
-	}
-	// This recorder also contains the resume create and the simulated exit.
-	// Check every typed value through the shared assertions without treating
-	// those lifecycle calls as pause's own calls.
-	e.assertLineClearedTimes(t, active.Socket, active.Spawn.Identity.PaneID, codexClearPresses)
-	assertTextSent(t, e.rec, active.Socket, active.Spawn.Identity.PaneID, exitText)
-	assertEnterSent(t, e.rec, active.Socket, active.Spawn.Identity.PaneID)
-	before := len(e.rec.SocketCalls())
-	resume()
-	for _, c := range e.rec.SocketCalls()[before:] {
-		if c.Call == tmux.CallSendText || c.Call == tmux.CallSendEnter || c.Call == tmux.CallSendKey {
-			t.Fatalf("resume typed: %+v", c)
-		}
+			active := resume()
+			e.assertNothingSent(t)
+			if reported {
+				e.onceAfter(t, callEnterKey, "resumed SessionEnd", func() (bool, string) {
+					readinessHook(t, e, active, "SessionEnd", r.Spawn.SessionID, r.JSONLPath)
+					row := readinessRow(t, e, r.ID)
+					if row.State != "waiting" || row.EndReportedAtMillis == 0 {
+						t.Fatalf("before exit=%+v", row)
+					}
+					return true, ""
+				})
+			}
+			pauSleeps(t, time.Millisecond, false, func(n int) {
+				if n == 1 {
+					e.pc.Set(active.AgentPID, procfix.Gone())
+					for _, s := range e.rec.Sessions(active.Socket) {
+						if s.Label.Token == active.Token {
+							if err := e.rec.KillSessionID(active.Socket, s.ID); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+				}
+			})
+			if _, err := e.pause(pauseParams(active)); err != nil {
+				t.Fatal(err)
+			}
+			ended := readinessRow(t, e, r.ID)
+			if ended.State != "ended" || (ended.EndReportedAtMillis > 0) != reported || ended.SessionID != r.Spawn.SessionID || ended.JSONLPath != r.JSONLPath {
+				t.Fatalf("paused=%+v", ended)
+			}
+			// This recorder also contains the resume create and the simulated exit.
+			// Check every typed value through the shared assertions without treating
+			// those lifecycle calls as pause's own calls.
+			e.assertLineClearedTimes(t, active.Socket, active.Spawn.Identity.PaneID, codexClearPresses)
+			assertTextSent(t, e.rec, active.Socket, active.Spawn.Identity.PaneID, exitText)
+			assertEnterSent(t, e.rec, active.Socket, active.Spawn.Identity.PaneID)
+			before := len(e.rec.SocketCalls())
+			resume()
+			for _, c := range e.rec.SocketCalls()[before:] {
+				if c.Call == tmux.CallSendText || c.Call == tmux.CallSendEnter || c.Call == tmux.CallSendKey {
+					t.Fatalf("resume typed: %+v", c)
+				}
+			}
+		})
 	}
 }
 
@@ -192,42 +199,50 @@ func TestPauseCodexReadinessNoEndReportRecovery(t *testing.T) {
 }
 
 // b.e37: before First Input, readiness supplies no session or transcript.
-// /exit's SessionEnd supplies both while Codex is still alive; only exit ends it.
+// SessionEnd, when present, supplies both; delivered /exit and verified exit
+// end the row even without it (b.ern).
 func TestPauseCodexReadinessBeforeFirstInput(t *testing.T) {
 	// Serial: it changes the pause wait's process-wide poll knobs.
-	e := newKillEnv(t)
-	r := e.seedRow(t, readinessSpec(e))
-	writeReadinessMarker(t, prepareReadiness(t, r))
-	got, err := api.Get(e.st, api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
-	if err != nil || got.State != "waiting" {
-		t.Fatalf("readiness=%+v %v", got, err)
+	for _, reported := range []bool{true, false} {
+		t.Run(fmt.Sprintf("end-report=%v", reported), func(t *testing.T) {
+			e := newKillEnv(t)
+			r := e.seedRow(t, readinessSpec(e))
+			writeReadinessMarker(t, prepareReadiness(t, r))
+			got, err := api.Get(e.st, api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
+			if err != nil || got.State != "waiting" {
+				t.Fatalf("readiness=%+v %v", got, err)
+			}
+			session, path := "", ""
+			if reported {
+				session = uuid.NewString()
+				path = codexfix.TempRolloutPath(t, session, true)
+				e.onceAfter(t, callEnterKey, "pre-input SessionEnd", func() (bool, string) {
+					readinessHook(t, e, r, "SessionEnd", session, path)
+					row := readinessRow(t, e, r.ID)
+					if row.State != "waiting" || row.SessionID != session || row.JSONLPath != path || row.EndReportedAtMillis == 0 {
+						t.Fatalf("SessionEnd before exit=%+v", row)
+					}
+					return true, ""
+				})
+			}
+			slept := pauSleeps(t, time.Millisecond, false, func(n int) {
+				if n == 1 {
+					e.pc.Set(r.AgentPID, procfix.Gone())
+				}
+			})
+			if _, err := e.pause(pauseParams(r)); err != nil {
+				t.Fatal(err)
+			}
+			if len(*slept) != 1 {
+				t.Fatalf("waits=%v; want one wait for process exit", *slept)
+			}
+			after := readinessRow(t, e, r.ID)
+			if after.State != "ended" || (after.EndReportedAtMillis > 0) != reported || after.SessionID != session || after.JSONLPath != path || after.CodexStartup != nil {
+				t.Fatalf("pre-input pause=%+v", after)
+			}
+			e.assertExitDeliveredTimes(t, r.Socket, r.Spawn.Identity.PaneID, codexClearPresses)
+		})
 	}
-	session := uuid.NewString()
-	path := codexfix.TempRolloutPath(t, session, true)
-	e.onceAfter(t, callEnterKey, "pre-input SessionEnd", func() (bool, string) {
-		readinessHook(t, e, r, "SessionEnd", session, path)
-		row := readinessRow(t, e, r.ID)
-		if row.State != "waiting" || row.SessionID != session || row.JSONLPath != path || row.EndReportedAtMillis == 0 {
-			t.Fatalf("SessionEnd before exit=%+v", row)
-		}
-		return true, ""
-	})
-	slept := pauSleeps(t, time.Millisecond, false, func(n int) {
-		if n == 1 {
-			e.pc.Set(r.AgentPID, procfix.Gone())
-		}
-	})
-	if _, err := e.pause(pauseParams(r)); err != nil {
-		t.Fatal(err)
-	}
-	if len(*slept) != 1 {
-		t.Fatalf("waits=%v; want one wait for process exit", *slept)
-	}
-	after := readinessRow(t, e, r.ID)
-	if after.State != "ended" || after.SessionID != session || after.JSONLPath != path || after.CodexStartup != nil {
-		t.Fatalf("pre-input pause=%+v", after)
-	}
-	e.assertExitDeliveredTimes(t, r.Socket, r.Spawn.Identity.PaneID, codexClearPresses)
 }
 
 // pcxAssertNoCallEvent fails when a trail record after mark for id is a pause or send-keys call event.
@@ -476,9 +491,60 @@ func TestPauseCodexWait(t *testing.T) {
 	}
 }
 
-// TestPauseCodexWaitDoesNotEnd: the wait's move needs a gone agent process, an end report and the launch
-// pause sent its keys to: an agent alive or unjudgeable, one gone with no end report, and a row on another
-// launch are left (ErrPauseTimeout, no move attempted for the first three), so find-missing settles them.
+// TestPauseCodexWaitWithoutEndReport (b.ern): Codex can exit after pause's
+// delivered /exit without running SessionEnd. Verified exit still ends the row.
+func TestPauseCodexWaitWithoutEndReport(t *testing.T) {
+	t.Parallel()
+	e := newKillEnv(t)
+	r := e.seedRow(t, codexSpec(store.StateWaiting, agentAlive, false))
+	tokens := pcxSeedRequests(t, e, r.ID, 1)
+	e.setAfterCall(callEnterKey, procfix.Gone(), r.AgentPID)
+	mark := trailMark(t)
+
+	_, err := e.pauseWithin(context.Background(), 0, pauseParams(r))
+
+	if err != nil {
+		t.Fatalf("Pause: %v; want ended after delivered /exit and verified exit without SessionEnd", err)
+	}
+	e.assertExitDeliveredTimes(t, r.Socket, r.Spawn.Identity.PaneID, codexClearPresses)
+	row, err := e.st.GetSpawn(r.ID)
+	if err != nil || row.State != store.StateEnded || row.SessionID != r.Spawn.SessionID || row.EndReportedAtMillis != 0 {
+		t.Fatalf("row = %+v, %v; want ended, retained session and no end report", row, err)
+	}
+	if value, confirmation := row.ProcessConfirmation(); value != store.ProcessExited || confirmation.Status != store.ConfirmationConfirmed {
+		t.Errorf("process = %s, %+v; want confirmed exited", value, confirmation)
+	}
+	assertMoveRecords(t, mark, r.ID, moveWant{source: "ad_recovery", prior: store.StateWaiting, now: store.StateEnded,
+		denyReason: store.DecisionReasonEnded, reason: "proc_absent", tokens: tokens})
+	pcxAssertNoCallEvent(t, mark, r.ID)
+}
+
+// A store without the optional report-free writer keeps the end-report
+// requirement after delivered keys (b.ern).
+func TestPauseCodexWaitWithoutExitWriter(t *testing.T) {
+	t.Parallel()
+	e := newKillEnv(t)
+	r := e.seedRow(t, codexSpec(store.StateWaiting, agentAlive, false))
+	e.setAfterCall(callEnterKey, procfix.Gone(), r.AgentPID)
+	// Keep input persistence while hiding the optional terminal writer.
+	st := struct {
+		api.PauseStore
+		inputdelivery.Persistence
+	}{e.store, e.store}
+
+	err := joinWithin(t, e.pcxPause(st, 0, r))
+
+	assertOneName(t, err, "ErrPauseTimeout")
+	e.assertExitDeliveredTimes(t, r.Socket, r.Spawn.Identity.PaneID, codexClearPresses)
+	pauAssertState(t, e, r.ID, store.StateWaiting)
+	if e.store.endedTries != 0 {
+		t.Errorf("moves to ended attempted = %d; want none without the optional writer", e.store.endedTries)
+	}
+}
+
+// TestPauseCodexWaitDoesNotEnd: the wait's move needs a gone agent process and
+// the launch pause sent its keys to. An agent alive or unjudgeable and a row on
+// another launch are left (ErrPauseTimeout, no move attempted).
 func TestPauseCodexWaitDoesNotEnd(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -493,9 +559,6 @@ func TestPauseCodexWaitDoesNotEnd(t *testing.T) {
 				why := e.codexSessionEnds(t, r)
 				return why == "", why
 			})
-		}},
-		{name: "gone, no end report", do: func(_ *testing.T, e *killEnv, r killRow) {
-			e.setAfterCall(callEnterKey, procfix.Gone(), r.AgentPID)
 		}},
 		{name: "unjudgeable, end report", do: func(t *testing.T, e *killEnv, r killRow) {
 			e.onceAfter(t, callEnterKey, "Codex SessionEnd", func() (bool, string) {

@@ -379,8 +379,8 @@ Enter-only send. Each of the three counted fresh inputs plants the word its
 paired resume must remember; there are no extra seed/calibration prompts.
 The runner retains a finite owned tmux keeper through dependent resumes within
 the phase. Reuse phases create and finish their own zero-input seed. Lifecycle
-phases retain SessionEnd, saved thread/rollout and verified exit before resume
-and reuse; an `ErrNoSessionId` observation does not supply saved-conversation
+phases retain the saved thread/rollout and verified exit before resume and
+reuse; SessionEnd is optional after a successful pause. As before, an `ErrNoSessionId` observation does not supply saved-conversation
 coverage. See the [caller contract](../../docs/caller-contract.md) for product
 pause, resume and finished-ID reuse.
 

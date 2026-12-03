@@ -39,6 +39,7 @@ type relaunchEnv struct {
 	row       store.Spawn
 	coverage  store.BusySendCoverage
 	readiness *codexReadinessPreparation
+	allow     []string
 }
 
 // Verified parser spellings must not override the selected session or print mode.
@@ -361,7 +362,7 @@ func newRelaunchEnv(t *testing.T) *relaunchEnv {
 func (e *relaunchEnv) relaunch(sessionID string) CreateOutcome {
 	e.t.Helper()
 	c, err := ComposeRelaunch(RelaunchInput{Row: e.row, SessionID: sessionID, Socket: e.socket,
-		Token: relaunchToken, StoreID: relaunchStoreID, BusySendCoverage: e.coverage, codexReadiness: e.readiness}, e.cfg)
+		Token: relaunchToken, StoreID: relaunchStoreID, BusySendCoverage: e.coverage, Allow: e.allow, codexReadiness: e.readiness}, e.cfg)
 	if err != nil {
 		e.t.Fatalf("ComposeRelaunch: %v", err)
 	}
@@ -451,9 +452,8 @@ func TestRelaunchEnvAndArgv(t *testing.T) {
 	}
 }
 
-// TestRelaunchLeavesPermissionsNil: permissions are not persisted, so the
-// settings carry only the config's AskUserQuestion deny, no per-spawn overlay.
-func TestRelaunchLeavesPermissionsNil(t *testing.T) {
+// Without per-call allow, settings keep only the independently configured deny.
+func TestRelaunchOmittedAllowKeepsConfiguredPermissions(t *testing.T) {
 	e := newRelaunchEnv(t)
 	e.cfg.Defaults.DisableAskUser = true
 
@@ -469,6 +469,34 @@ func TestRelaunchLeavesPermissionsNil(t *testing.T) {
 	}
 	if _, has := reflect.TypeOf(store.Spawn{}).FieldByName("Permissions"); has {
 		t.Error("store.Spawn grew a Permissions field; Relaunch must not reconstruct un-persisted Permissions")
+	}
+}
+
+// b.8gf: resume uses spawn's permission and hook composition, including the
+// covered launch's wake, without normalizing or retaining caller entries.
+func TestRelaunchAllowMatchesSpawnSettings(t *testing.T) {
+	e := newRelaunchEnv(t)
+	e.cfg.Defaults.DisableAskUser = true
+	e.coverage = store.BusySendCovered
+	e.allow = []string{"Read(/notes/team space/**)", "", "Read(/notes/team space/**)", " Read(./literal,雪) "}
+	before := slices.Clone(e.allow)
+	if out := e.relaunch("latest"); out.Kind != CreateLabelled {
+		t.Fatalf("relaunch: %+v", out)
+	}
+	var got, spawned settingsShape
+	if err := json.Unmarshal([]byte(e.onlyCreate().Command[4]), &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(synthSettings(t, Resolved{SpawnParams: SpawnParams{
+		Permissions: &Permissions{Allow: before}}, BusySendCovered: true}, e.cfg)), &spawned); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"allow": []any{before[0], before[1], before[2], before[3]}, "deny": []any{"AskUserQuestion"}}
+	if !reflect.DeepEqual(got.Permissions, want) || !reflect.DeepEqual(got, spawned) {
+		t.Fatalf("resume settings %+v; want permissions %+v and spawn hooks %+v", got, want, spawned.Hooks)
+	}
+	if len(got.Hooks) == 0 || !slices.Equal(e.allow, before) {
+		t.Fatal("hooks lost or caller list mutated")
 	}
 }
 

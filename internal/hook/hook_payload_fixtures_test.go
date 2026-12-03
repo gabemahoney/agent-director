@@ -71,6 +71,8 @@ var payloadFixtures = []struct {
 	{"claude", "post-tool-use.json", "PostToolUse", "tool_response", "", ""},
 	{"claude", "post-tool-use-failure.json", "PostToolUseFailure", "error", "", ""},
 	{"claude", "stop.json", "Stop", "last_assistant_message", "", ""},
+	// b.zcv: synthetic, shaped from Claude Code 2.1.335's StopFailure builder.
+	{"claude", "stop-failure.json", "StopFailure", "error", "invalid_request", ""},
 	{"claude", "notification.json", "Notification", "notification_type", "idle_prompt", ""},
 	{"claude", "session-end-prompt-input-exit.json", "SessionEnd", "reason", "prompt_input_exit", ""},
 	{"claude", "session-end-clear.json", "SessionEnd", "reason", "clear", ""},

@@ -125,6 +125,10 @@ session. See [life rules](../../docs/usage.md#naming-the-agent) and
 asynchronous failures are covered by
 [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries).
 
+`ResumeParams.Allow []string` is an optional Claude permission list, independent
+of Agent Defaults. See [permission meaning and lifetime](../../docs/permissions.md#the-three-arrays)
+and [input refusals](../../docs/caller-contract.md#spawn-and-template-input-refusals).
+
 `SpawnParams.IdleScreenTimeoutSeconds` gives the row its own `idle_screen`
 timeout in whole seconds (0 for none); its range and lifecycle are in
 [Configuration](../../docs/configuration.md#idle-screen-timeout-state).

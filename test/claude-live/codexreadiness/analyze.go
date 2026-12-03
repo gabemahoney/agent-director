@@ -269,7 +269,7 @@ func analyzeForHome(roots []string, complete bool, home string) Report {
 		}
 		for _, life := range b.Lifecycles {
 			err := checkLifecycle(l, life)
-			add(b.Attempt, b.Phase, verdictResult("lifecycle-"+life.Kind+"/item4", "pause/end report, same-thread resume, new reuse waiting", life, err))
+			add(b.Attempt, b.Phase, verdictResult("lifecycle-"+life.Kind+"/item4", "pause/verified exit, same-thread resume, new reuse waiting", life, err))
 			cov := report.Coverage[life.Kind]
 			cov.Lifecycle = cov.Lifecycle || err == nil
 			report.Coverage[life.Kind] = cov
@@ -760,7 +760,7 @@ func checkLifecycle(l Loaded, life Lifecycle) error {
 			problems = append(problems, errors.New("wrong lifecycle first Start"))
 		}
 		problems = append(problems, checkCaseIdentity(l, first), checkNoInput(l, first), checkExit(l, first))
-		if first.Ended.Identity.Session == "" || first.Ended.Identity.Transcript == "" || first.Ended.Identity.EndReported == 0 || first.Ended.RolloutRef == "" {
+		if first.Ended.Identity.Session == "" || first.Ended.Identity.Transcript == "" || first.Ended.RolloutRef == "" {
 			problems = append(problems, ErrMissing)
 		}
 	}
@@ -776,7 +776,7 @@ func checkLifecycle(l Loaded, life Lifecycle) error {
 				problems = append(problems, errors.New("no-session branch contradicts saved conversation or public result"))
 			}
 		}
-		// The fallback cannot replace the empty conversation SessionEnd.
+		// The fallback cannot replace saved empty-conversation evidence.
 		problems = append(problems, ErrMissing)
 	} else if resumed, ok := cases[life.Resume]; !ok {
 		problems = append(problems, ErrMissing)
