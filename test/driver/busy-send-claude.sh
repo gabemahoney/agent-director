@@ -248,12 +248,13 @@ join_call() {
         || fail "the force call returned [$(cat "$work/call.out")]; want a force_result"
 }
 
-# launched KIND SOURCE: the newest Launch spawn, reuse or resume recorded,
+# launched KIND SOURCE [AFTER_START]: the newest Launch spawn, reuse or resume recorded,
 # from this binary's covered set (no coverage is seeded), is a covered Launch
 # of KIND with route A at its own wake endpoint, which does not exist yet. Its
 # SessionStart (source SOURCE) publishes it, returns that endpoint to watch and
 # creates it, an empty file of mode 600 owned by the case's user, and the row
-# then waits. It sets wake and changed.
+# then waits. It sets wake and changed. Optional AFTER_START is a case-local
+# function called after SessionStart returns, before any post-hook store read.
 launched() {
     local facts want
     facts="$(/opt/driver/sql.sh -readonly -separator '|' "$db" \
@@ -264,6 +265,7 @@ launched() {
         || fail "the newest Launch records [$facts]; want a covered $1 Launch with route claude_hooks at a wake endpoint not yet created"
     changed="$(jq -cn --arg p "$wake" '{file_path: $p, event: "change"}')"
     hook SessionStart "$(jq -cn --arg s "$2" '{source: $s, model: "claude-stand-in"}')"
+    [ "$#" -lt 3 ] || "$3"
     want="$(jq -cn --arg p "$wake" '{hookSpecificOutput: {hookEventName: "SessionStart", watchPaths: [$p]}}')"
     [ "$rc" -eq 0 ] && [ "$(cat "$work/out")" = "$want" ] && [ ! -s "$work/err" ] \
         || fail "SessionStart exited $rc, stdout [$(cat "$work/out")], stderr [$(cat "$work/err")]; want 0 and [$want]"
