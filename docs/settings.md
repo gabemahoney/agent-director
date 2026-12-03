@@ -9,7 +9,7 @@ and [Codex configuration reference](https://developers.openai.com/codex/config-r
 
 Claude launches receive inline JSON through `--settings` containing:
 
-- State-tracking `hooks`, described in [Hooks](hooks.md#the-eleven-state-tracking-hooks).
+- State-tracking `hooks`, described in [Hooks](hooks.md#the-twelve-state-tracking-hooks).
 - Optional `permissions.allow`, `deny` and `ask` from spawn parameters, or
   `permissions.allow` from resume, plus the configured `disable_ask_user` deny.
   See [permission meaning and lifetime](permissions.md#the-three-arrays).

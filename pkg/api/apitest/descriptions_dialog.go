@@ -63,7 +63,7 @@ func DescProvenGoneHow() DescCase {
 		Require: []string{
 			"tool_ran: validated correlated Cursor execution output established that exact tool ran (in practice never on a Claude or Codex row, whose requests carry no tool_use_id)",
 			"turn_end: the turn of the agent that asked ended after it was written",
-			"the main agent's Stop or idle-prompt Notification, a Codex main agent's Interrupt (Esc), or a verified Cursor main Stop/Interrupt",
+			"the main agent's Stop, StopFailure or idle-prompt Notification, a Codex main agent's Interrupt (Esc), or a verified Cursor main Stop/Interrupt",
 			"proves only a durably main-turn-eligible request recorded before the hook began",
 			"a Claude subagent's SubagentStop proves only that subagent's requests recorded before that hook began",
 			"Legacy non-Cursor main requests retain eligibility",

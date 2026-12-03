@@ -42,6 +42,12 @@ func TestClassifyEventSRDTable(t *testing.T) {
 		{name: "PostToolUse", raw: `{"hook_event_name":"PostToolUse"}`, wantState: store.StateWorking},
 		{name: "PostToolUseFailure", raw: `{"hook_event_name":"PostToolUseFailure"}`, wantState: store.StateWorking},
 		{name: "Stop", raw: `{"hook_event_name":"Stop"}`, wantState: store.StateWaiting},
+		// b.zcv: an API error ends only its own main Claude turn.
+		{name: "StopFailure", raw: `{"hook_event_name":"StopFailure"}`, wantState: store.StateWaiting},
+		{name: "claude StopFailure", agent: "claude", raw: `{"hook_event_name":"StopFailure"}`, wantState: store.StateWaiting},
+		{name: "child StopFailure", agent: "claude", raw: `{"hook_event_name":"StopFailure","agent_id":"ahelper-fork"}`, wantSoft: true},
+		{name: "codex StopFailure", agent: "codex", raw: `{"hook_event_name":"StopFailure"}`, wantSoft: true, wantUnknown: true},
+		{name: "cursor StopFailure", agent: "cursor", raw: `{"hook_event_name":"StopFailure","origin":"main"}`, wantSoft: true, wantUnknown: true},
 		{name: "Notification", raw: `{"hook_event_name":"Notification"}`, wantSoft: true},
 		{name: "Notification idle_prompt", raw: `{"hook_event_name":"Notification","notification_type":"idle_prompt"}`, wantSoft: true, wantIdle: true},
 		{name: "Notification idle_prompt from a subagent", raw: `{"hook_event_name":"Notification","notification_type":"idle_prompt","agent_id":"a1"}`, wantSoft: true},
@@ -107,6 +113,11 @@ func TestClassifyEventSRDTable(t *testing.T) {
 				res.WaitingIfWorking != tc.wantIdle || res.EndReport != tc.wantEnd {
 				t.Errorf("state/soft/unknown/idle/end = %q/%v/%v/%v/%v; want %q/%v/%v/%v/%v", res.NewState, res.SoftRefresh,
 					res.UnknownEvent, res.WaitingIfWorking, res.EndReport, tc.wantState, tc.wantSoft, tc.wantUnknown, tc.wantIdle, tc.wantEnd)
+			}
+			if res.EventName == "StopFailure" {
+				if want := tc.wantState == store.StateWaiting; res.TurnEnded() != want {
+					t.Errorf("StopFailure TurnEnded = %v; want %v", res.TurnEnded(), want)
+				}
 			}
 		})
 	}

@@ -669,7 +669,7 @@ Every `running` record of the agent turns `lost` with `close_reason`
 
 - The agent exits and its row becomes `ended`. A session end that only clears
   or compacts the conversation closes nothing (see
-  [Hooks](hooks.md#the-eleven-state-tracking-hooks)). A Codex row becomes
+  [Hooks](hooks.md#the-twelve-state-tracking-hooks)). A Codex row becomes
   `ended` once a recovery check or `pause` sees its agent gone (see
   [How a Codex row ends](hooks.md#how-a-codex-row-ends)).
 - A [recovery check](caller-contract.md#bounded-recovery-on-state-reads)

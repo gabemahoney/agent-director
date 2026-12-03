@@ -1813,7 +1813,17 @@ func TestClaudeTurnEndResignals(t *testing.T) {
 		{name: "soft SessionEnd after a steer", state: store.StateWorking, fixture: "session-end-clear.json", prep: steered(time.Second),
 			steer: true, awaiting: 1},
 		{name: "a Stop-like unknown event after a steer", state: store.StateWorking, fixture: "stop.json", prep: steered(time.Second),
-			fields: map[string]any{"hook_event_name": "StopFailure"}, steer: true, awaiting: 1},
+			fields: map[string]any{"hook_event_name": "StopFutureUnknown"}, steer: true, awaiting: 1},
+	}
+	// b.zcv: failure turn ends retain Stop's entry/read/write/ack/wake guards.
+	// Reuse its matrix, including failures between effects, without giving
+	// child events, notifications or unknown names main-turn semantics.
+	for _, tc := range slices.Clone(cases) {
+		if tc.fixture == "stop.json" && tc.fields == nil {
+			tc.name = "StopFailure/" + tc.name
+			tc.fixture = "stop-failure.json"
+			cases = append(cases, tc)
+		}
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1826,6 +1836,7 @@ func TestClaudeTurnEndResignals(t *testing.T) {
 			if tc.foreign {
 				p = foreignParent(t, e.st, e.id)
 			}
+			touched := e.wakeMtime(t)
 			var seam *failRouteFacts
 			switch {
 			case tc.noSeam:
@@ -1837,6 +1848,9 @@ func TestClaudeTurnEndResignals(t *testing.T) {
 						t.Errorf("%s at %v; want the Stop's entry observation %v", step, te.At, entry)
 					}
 					if step == "record" {
+						if touched() {
+							t.Error("wake touched before steer acknowledgment")
+						}
 						if got := mustGetSpawn(t, e.st, e.id).State; got != store.StateWaiting {
 							t.Errorf("at the evidence write the row is %s; want the Stop's applied write visible", got)
 						}
@@ -1848,7 +1862,6 @@ func TestClaudeTurnEndResignals(t *testing.T) {
 				}}
 				e.seam = seam
 			}
-			touched := e.wakeMtime(t)
 			var stderr bytes.Buffer
 			if out, err := e.handle(context.Background(), p, e.payload(t, tc.fixture, tc.fields), &stderr); err != nil || out != "" || stderr.Len() != 0 {
 				t.Errorf("Handle = stdout %q, stderr %q, %v; want nothing, nil", out, stderr.String(), err)
@@ -2812,5 +2825,54 @@ func TestClaudePauseFence(t *testing.T) {
 				t.Errorf("a later pause %+v; want the standing claim's pause_in_progress", again)
 			}
 		})
+	}
+}
+
+// TestClaudeChildStopFailureIsolation (b.zcv): even a helper fork using its
+// parent's session, transcript and process cannot end the parent's turn.
+func TestClaudeChildStopFailureIsolation(t *testing.T) {
+	e := newWakeEnv(t, store.StateWorking, apitest.WithRelayMode("on"))
+	e.admitAs(t, "s1", strings.Repeat("a", 5000), store.BusySendSteerTurn, true)
+	e.admitAs(t, "s2", strings.Repeat("b", 5000), store.BusySendSteerTurn, true)
+	e.tick(0)
+	if e.steer(t) == "" {
+		t.Fatal("the steer wrote nothing")
+	}
+	storefix.SeedRelayRequest(t, e.st, e.id, store.RelayRequest{
+		RequestToken: storefix.TestRequestTokenA, ToolName: "Bash", ToolInput: `{}`,
+		Hook: relayHookSelf, SettledAt: e.now().Add(time.Hour),
+	})
+	// An answered request still lacks turn-end proof. The next main prompt
+	// moves to working without a permission hold masking a child transition.
+	decideOnly(t, e.st, e.id, "allow")
+	if _, _, ok, err := e.st.AckRelayDecision(e.id, storefix.TestRequestTokenA, e.now(), store.DefaultLockWait, nil); err != nil || !ok {
+		t.Fatalf("ack request = %v, %v", ok, err)
+	}
+	e.fire(t, e.payload(t, "user-prompt-submit.json", nil))
+	if got := mustGetSpawn(t, e.st, e.id).State; got != store.StateWorking {
+		t.Fatalf("before child failure state = %q; want working", got)
+	}
+	e.tick(2 * time.Second)
+	before := e.observe(t)
+	request := onlyRequest(t, e.st, e.id)
+	touched := e.wakeMtime(t)
+	hc := hookConfig(envWith(e.id), e.parent)
+	hc.Now, hc.Start = e.now, request.CreatedAt.Add(2*time.Second)
+	hc.RelayHookGone = func(store.PermissionRow) bool { return false }
+	ssgHandleWith(t, e.st, hc, string(e.payload(t, "stop-failure.json", map[string]any{
+		"agent_id": "ahelper-fork", // deliberately no agent_type
+	})), newSilentLogger())
+	if got := mustGetSpawn(t, e.st, e.id).State; got != store.StateWorking {
+		t.Errorf("child StopFailure state = %q; want working", got)
+	}
+	if got := onlyRequest(t, e.st, e.id); got.ProvenGone() || got.ProvenGoneHow != request.ProvenGoneHow {
+		t.Errorf("child StopFailure supplied permission proof: %+v", got)
+	}
+	if after := e.observe(t); before.AwaitingTurnStart != 1 || after.AwaitingTurnStart != 1 ||
+		after.HeldCount != before.HeldCount || after.HandoverCount != before.HandoverCount {
+		t.Errorf("child StopFailure changed delivery: before %+v, after %+v", before, after)
+	}
+	if touched() {
+		t.Error("child StopFailure touched the main wake")
 	}
 }
