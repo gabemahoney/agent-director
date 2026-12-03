@@ -2528,8 +2528,9 @@ limit, never its value; NUL diagnostics identify representability separately.
 checked at launch.
 
 For spawn or reuse, correct the input or ambient/runtime condition before
-retrying. For resume, retry only after a correctable ambient environment or
-runtime-budget condition changes. A refusal intrinsic to a saved argument or
+retrying. For resume, correct a size problem caused by this call's `allow` list
+or a correctable ambient environment or runtime-budget condition, then retry
+the same row. A refusal intrinsic to a saved argument or
 explicit environment entry cannot be repaired by changing ambient values or
 the stack limit; resume cannot replace those saved inputs. Keep the saved row
 and history intact. If a fresh conversation is acceptable, spawn a new
