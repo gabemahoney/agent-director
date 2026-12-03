@@ -16,7 +16,7 @@ import (
 // Exec-form hooks (SR-22.9, SR-20.6) and the launch argv of at least two
 // elements (SR-3.8): the hook's parent is the Claude process itself.
 
-// execFormEvents is the eleven events every spawn registers (PostToolUseFailure
+// execFormEvents is the twelve events every spawn registers (PostToolUseFailure
 // carries a ran tool's tool_use_id, b.146 rule 13; SubagentStart and
 // SubagentStop are the subagent lifecycle, SR-2.1); relay events carry matcher
 // "*" and the inner relay timeout, and PermissionRequest's args pass that
@@ -25,7 +25,7 @@ import (
 // events and the help entry carry no timeout.
 var execFormEvents = map[string]bool{
 	"SessionStart": false, "UserPromptSubmit": false, "PreToolUse": true, "PostToolUse": false,
-	"PostToolUseFailure": false, "Stop": false, "Notification": false, "SessionEnd": false,
+	"PostToolUseFailure": false, "Stop": false, "StopFailure": false, "Notification": false, "SessionEnd": false,
 	"PermissionRequest": true, "SubagentStart": false, "SubagentStop": false,
 }
 
@@ -107,6 +107,10 @@ func assertExecFormSettings(t *testing.T, settingsJSON, exe, wantHelp string, cf
 			continue
 		}
 		want := map[string]any{"type": "command", "command": exe, "args": []any{"hook"}}
+		if evt == "StopFailure" {
+			// b.zcv: only the failure hook escapes Claude's synchronous-hook cleanup.
+			want["async"] = true
+		}
 		if relay {
 			want["timeout"] = timeout
 		}
