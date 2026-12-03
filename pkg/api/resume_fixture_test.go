@@ -279,10 +279,15 @@ func newResumeEnv(t *testing.T) *resumeEnv {
 	return e
 }
 
-// resume runs resume on id through the export_test seam with e's parts.
-func (e *resumeEnv) resume(id string) (api.ResumeResult, error) {
+// resume runs resume on id with optional per-call inputs through the export_test seam.
+func (e *resumeEnv) resume(id string, params ...api.ResumeParams) (api.ResumeResult, error) {
+	p := api.ResumeParams{}
+	if len(params) != 0 {
+		p = params[0]
+	}
+	p.InstanceID = id
 	return api.Resume(e.store, e.rec, e.pc, e.cfg, e.storeID, e.clock.Now, e.lg,
-		api.ResumeParams{InstanceID: id})
+		p)
 }
 
 // moveStart is the launch start a resume called now records: now plus the lookup's Q.

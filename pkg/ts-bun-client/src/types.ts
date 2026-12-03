@@ -1407,6 +1407,12 @@ export interface NotResumableDetails {
 export interface ResumeParams extends AgentDefaultParams {
   /** Id of the finished (ended or missing) row whose latest session is resumed. */
   instance_id: string;
+  /**
+   * permissions.allow entries for this Claude launch only, in caller order;
+   * never saved. Omitted or empty adds none. Codex/Cursor refuse non-empty
+   * lists with ErrPermissionsUnsupported after state and session-ID checks.
+   */
+  allow?: string[];
 }
 
 /**

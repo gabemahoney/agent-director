@@ -17,7 +17,7 @@ import * as path from "path";
 import * as fs from "fs";
 import { withTempHome } from "../internal/tempHome.js";
 import {
-  runHelper, privateTmuxSocket, CLAUDE_JSON, trustEntry, seedOuterParent, homeStore, openClient, rejection, expectAgentNotCovered,
+  fakeTmuxCalls, withProcessEnv, runHelper, privateTmuxSocket, CLAUDE_JSON, trustEntry, seedOuterParent, homeStore, openClient, rejection, expectAgentNotCovered,
 } from "../internal/helper.js";
 import { ErrSpawnNotFound } from "../../src/index.js";
 
@@ -41,7 +41,15 @@ test.each([
     fs.writeFileSync(path.join(jsonlDir, `sess-${id}.jsonl`), "{}\n");
 
     using client = await openClient(store);
-    const result = await client.resume({ instance_id: id });
+    const allow = noPreTrust ? undefined : ["Read(/notes/team space/**)", "", " Read(./雪) "];
+    const log = path.join(homeDir, "fake-tmux.log");
+    const result = await withProcessEnv({ FAKE_TMUX_LOG: log }, () => client.resume({ instance_id: id, allow }));
+    const creates = fakeTmuxCalls(log).filter((argv) => argv.includes("new-session"));
+    expect(creates).toHaveLength(1);
+    const settingsIndex = creates[0]!.indexOf("--settings");
+    expect(settingsIndex).toBeGreaterThan(-1);
+    const settings = JSON.parse(creates[0]![settingsIndex + 1]!);
+    expect(settings.permissions?.allow).toEqual(allow);
     expect(result.instance_id).toBe(id);
     expect(result.pre_trust).toBe(want);
     if (noPreTrust) expect(fs.readFileSync(claudeJson, "utf8")).toBe(CLAUDE_JSON);

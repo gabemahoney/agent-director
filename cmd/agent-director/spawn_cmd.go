@@ -748,6 +748,7 @@ func resumeFlagSet(p *pkgapi.ResumeParams) *flag.FlagSet {
 	fs := flag.NewFlagSet("resume", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&p.InstanceID, "instance-id", "", "id of the finished (ended or missing) row to resume")
+	fs.Var(newStringSlice(&p.Allow), "allow", "permissions.allow entry for this Claude launch only (repeatable; Codex/Cursor refuse entries)")
 	fs.Var(optionalStringValue{&p.SendMode}, "send-mode", sendModeUsage)
 	fs.Var(optionalBoolValue{&p.ConfirmedDelivery}, "confirmed-delivery", confirmedDeliveryUsage)
 	fs.Var(optionalBoolValue{&p.ConfirmFromTranscripts}, "confirm-from-transcripts", confirmFromTranscriptsUsage)

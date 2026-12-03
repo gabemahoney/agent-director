@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -111,11 +112,22 @@ func TestBusySendResumeDefaults(t *testing.T) {
 		t.Parallel()
 		e, c, r := setup(t)
 		pending := admitWhileCreating(t, e, c, r.ID)
-		if err := resume(e, api.ResumeParams{InstanceID: r.ID, SendMode: ptr("steer_turn"), ConfirmedDelivery: ptr(false)}); err != nil {
+		if err := resume(e, api.ResumeParams{InstanceID: r.ID, Allow: []string{"Read(/notes/defaults)"}, SendMode: ptr("steer_turn"), ConfirmedDelivery: ptr(false)}); err != nil {
 			t.Fatal(err)
 		}
 		if got, want := defaults(t, e, r.ID), `{"send_mode":"steer_turn","confirmed_delivery":false,"confirm_from_transcripts":true}`; got != want {
 			t.Errorf("agent_defaults after publication = %s; want %s", got, want)
+		}
+		creates := e.rec.SocketCallsOf(tmux.CallCreate)
+		var settings struct{ Permissions struct{ Allow []string } }
+		if len(creates) != 1 {
+			t.Fatalf("creates = %+v", creates)
+		}
+		if err := json.Unmarshal([]byte(creates[0].Command[4]), &settings); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(settings.Permissions.Allow, []string{"Read(/notes/defaults)"}) {
+			t.Fatalf("allow lost alongside Agent Defaults: %+v", settings)
 		}
 		// Confirm From Transcripts on changes no capability (SR-4.5; E5 decision 4).
 		if out, err := api.Get(e.st, api.RelayView{}, r.ID); err != nil {

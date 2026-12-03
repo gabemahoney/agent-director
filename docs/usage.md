@@ -991,6 +991,16 @@ agents, use `pause` without `--only-if-waiting` and run `resume` after it
 succeeds; on a timeout, follow the
 [pause timeout procedure](caller-contract.md#when-pause-cannot-confirm-exit).
 
+For a Claude row, add permission rules to that resume call by repeating `--allow`:
+
+```sh
+agent-director resume --instance-id "$id" \
+    --allow 'Read(./notes/**)' --allow 'Read(./docs/**)'
+```
+
+See [permission meaning and lifetime](permissions.md#the-three-arrays) and
+[input refusals](caller-contract.md#spawn-and-template-input-refusals).
+
 On a waiting Codex row `pause` clears a draft of up to 64 lines before it types
 `/exit`, and ends the row itself once the agent exits (see the
 [caller contract](caller-contract.md#when-a-codex-agent-exits), which also
