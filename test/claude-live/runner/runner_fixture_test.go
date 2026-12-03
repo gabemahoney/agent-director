@@ -3,13 +3,12 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strings"
+	"reflect"
 	"testing"
 	"time"
 
@@ -18,6 +17,8 @@ import (
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
+	"github.com/gabemahoney/agent-director/test/claude-live/internal/bindingfix"
+	"github.com/gabemahoney/agent-director/test/claude-live/internal/kitfix"
 )
 
 // runnerFixture supplies only private paths, the shared clock, and the runner's
@@ -53,63 +54,8 @@ func runnerFixture(t *testing.T) (*Run, *tmuxfix.Clock) {
 	return r, clock
 }
 
-// lifecycleKit supplies real stamped executables and the supported installer.
-// Its synthetic provenance is setup only, never live qualification evidence.
-func lifecycleKit(t *testing.T) string {
-	t.Helper()
-	root := filepath.Join(t.TempDir(), "kit")
-	const module = "github.com/gabemahoney/agent-director/"
-	k := Kit{Schema: Schema, BaseCommit: strings.Repeat("1", 40), SnapshotTree: strings.Repeat("2", 40),
-		SourceSHA256: Digest([]byte("synthetic source")), DiffSHA256: Digest(nil), Version: "0.0.0-runner-fixture",
-		Platform: runtime.GOOS + "/" + runtime.GOARCH, Files: map[string]Artifact{}}
-	k.CommitStamp = k.BaseCommit
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	for _, component := range []string{"agent-director", "agent-director-admin", "claude-live"} {
-		name, pkg := "payload/"+component+"-linux-"+runtime.GOARCH, "cmd/"+component
-		if component == "claude-live" {
-			name, pkg = "bin/claude-live", "test/claude-live/cmd/claude-live"
-		}
-		path := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			t.Fatal(err)
-		}
-		flags := "-s -w -X " + module + "internal/version.Version=" + k.Version + " -X " + module + "internal/version.Commit=" + k.CommitStamp
-		cmd := exec.CommandContext(ctx, "go", "build", "-ldflags="+flags, "-o", path, module+pkg)
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("build lifecycle candidate: %v\n%s", err, out)
-		}
-	}
-	for _, name := range []string{"install.sh", "schedule/agent-director.cron", "schedule/agent-director-find-missing.service", "schedule/agent-director-find-missing.timer", "schedule/agent-director-expire.service", "schedule/agent-director-expire.timer"} {
-		rel := filepath.Join("skills/install-agent-director", name)
-		putFixture(t, filepath.Join(root, rel), readFixture(t, filepath.Join("../../..", rel)))
-	}
-	if err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
-		}
-		name, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		b := readFixture(t, path)
-		k.Files[name] = Artifact{SHA256: Digest(b), Bytes: int64(len(b))}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	b, err := json.Marshal(k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	putFixture(t, filepath.Join(root, "kit.json"), b)
-	cmd := exec.CommandContext(ctx, "tar", "-C", root, "-czf", filepath.Join(filepath.Dir(root), "claude-live-kit.tar.gz"), ".")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("archive lifecycle candidate: %v\n%s", err, out)
-	}
-	return root
-}
+// lifecycleKit reuses the shared stamped scheduler kit, without readiness extras.
+func lifecycleKit(t *testing.T) string { return kitfix.New(t, nil) }
 
 func scopedRunner(t *testing.T, scope, kit, phase string) *Run {
 	t.Helper()
@@ -197,4 +143,80 @@ func socketFile(t *testing.T, path string) {
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Stop controls reuse real process identities and the existing SQLite factory.
+func seedStopOwner(t *testing.T, r *Run) (Owned, func()) {
+	t.Helper()
+	pid, start, stop := bindingfix.Child(t)
+	_, o := seedRunner(t, r, "waiting", true, apitest.WithAgent("codex"), apitest.WithPID(pid), apitest.WithProcStarttime(start),
+		apitest.WithLaunchIdentity(store.LaunchIdentity{Token: tmuxfix.Token, Socket: r.Socket, PaneID: "%1", PanePID: pid, PaneStarttime: start}))
+	r.Manifest.Owned = append(r.Manifest.Owned, o)
+	s, err := r.Observe(context.Background(), o.InstanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.BindOwned(s); err != nil {
+		t.Fatal(err)
+	}
+	putFixture(t, filepath.Join(r.Home, ".config/agent-director/ad-trail.jsonl"), nil)
+	return r.Manifest.Owned[len(r.Manifest.Owned)-1], stop
+}
+
+func seedStopKeeper(t *testing.T, r *Run) (Owned, func()) {
+	t.Helper()
+	pid, start, stop := bindingfix.Child(t)
+	o := Owned{Native: true, Agent: "fixture", InstanceID: "live-" + r.Manifest.RunID + "-keeper", LaunchToken: r.Manifest.RunID,
+		Socket: r.Socket, TmuxID: "$0", PID: pid, ProcessStart: start, Started: r.Now()}
+	r.Manifest.Owned = append(r.Manifest.Owned, o)
+	return o, stop
+}
+
+func stopCommand(t *testing.T, r *Run, name, id string) Command {
+	t.Helper()
+	for i := len(r.Commands.rows) - 1; i >= 0; i-- {
+		c := r.Commands.rows[i]
+		if c.Name == name && len(c.Argv) > 3 && c.Argv[3] == id {
+			return c
+		}
+	}
+	t.Fatalf("missing command %s for %s", name, id)
+	return Command{}
+}
+
+// Called from the kill callback as well as after refusals: the on-disk index
+// must already bind both complete commands to all four retained output files.
+func checkStopInspection(t *testing.T, r *Run, name, id string, wantErrors int) string {
+	t.Helper()
+	pane, get := stopCommand(t, r, name+"-pane", id), stopCommand(t, r, name+"-get", id)
+	ref := fmt.Sprintf("raw/commands/%04d-inspection.json", pane.Sequence)
+	record := readJSON[struct {
+		Owned     Owned               `json:"owned"`
+		Pane      Command             `json:"pane"`
+		Get       Command             `json:"get"`
+		Errors    []string            `json:"errors"`
+		Artifacts map[string]Artifact `json:"artifacts"`
+	}](t, filepath.Join(r.Evidence.Root, ref))
+	if record.Owned.InstanceID != id || record.Owned.PID <= 0 || record.Owned.ProcessStart == "" || record.Owned.LaunchToken == "" ||
+		!reflect.DeepEqual(record.Pane, pane) || !reflect.DeepEqual(record.Get, get) || get.Sequence != pane.Sequence+1 ||
+		get.Started.Before(pane.Ended) || len(record.Errors) != wantErrors || len(record.Artifacts) != 4 {
+		t.Fatalf("incomplete stop inspection: %+v", record)
+	}
+	for _, o := range r.Manifest.Owned {
+		if o.InstanceID == id && (record.Owned.PID != o.PID || record.Owned.ProcessStart != o.ProcessStart || record.Owned.LaunchToken != o.LaunchToken || record.Owned.Socket != o.Socket) {
+			t.Fatalf("inspection changed its owned identity: %+v", record.Owned)
+		}
+	}
+	for _, command := range []Command{pane, get} {
+		for _, output := range []string{command.Stdout, command.Stderr} {
+			b := readFixture(t, filepath.Join(r.Evidence.Root, output))
+			if record.Artifacts[output] != (Artifact{SHA256: Digest(b), Bytes: int64(len(b))}) {
+				t.Fatalf("inspection lost retained output %s", output)
+			}
+		}
+		if command.ExitCode == 0 && string(readFixture(t, filepath.Join(r.Evidence.Root, command.Stdout))) != command.Argv[1]+" "+id+"\n" {
+			t.Fatalf("inspection changed %s output", command.Name)
+		}
+	}
+	return ref
 }

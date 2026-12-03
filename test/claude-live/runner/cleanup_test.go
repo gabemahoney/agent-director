@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -459,5 +461,472 @@ func TestClaudeLiveProcessGoneReadRace(t *testing.T) {
 	}
 	if gone, err := ProcessGone(os.Getpid(), strconv.FormatUint(n+1, 10)); !gone || err != nil {
 		t.Fatalf("reused PID proves old identity gone: gone=%t err=%v", gone, err)
+	}
+}
+
+// b.e37: pause errors must retain diagnostics before cleanup can lose the pane.
+func TestClaudeLivePauseErrorInspection(t *testing.T) {
+	for name, limit := range map[string]time.Duration{"expired-hard-deadline": -time.Second, "phase-hard-deadline": 8 * time.Second, "ten-second-bound": time.Minute, "no-phase-deadline": 0} {
+		t.Run(name, func(t *testing.T) {
+			r, clock := runnerFixture(t)
+			r.Manifest.Deadline = time.Time{}
+			wantDeadline := clock.Now().Add(10 * time.Second)
+			if limit != 0 {
+				r.Manifest.Deadline = clock.Now().Add(limit)
+				if r.Manifest.Deadline.Before(wantDeadline) {
+					wantDeadline = r.Manifest.Deadline
+				}
+			}
+			parent, cancelParent := context.WithCancel(context.Background())
+			cancelParent()
+			ctx, cancel := r.InspectionContext(parent)
+			defer cancel()
+			deadline, ok := ctx.Deadline()
+			var wantErr error
+			if limit < 0 {
+				wantErr = context.DeadlineExceeded
+			}
+			if !ok || !deadline.Equal(wantDeadline) || !errors.Is(ctx.Err(), wantErr) {
+				t.Fatalf("diagnostic context: deadline=%v error=%v; want %v %v", deadline, ctx.Err(), wantDeadline, wantErr)
+			}
+		})
+	}
+	for _, mode := range []string{"success", "ErrPauseTimeout", "ErrDialogMaybeOpen", "subprocess", "cancelled"} {
+		t.Run(mode, func(t *testing.T) {
+			r, clock := runnerFixture(t)
+			o, stop := seedStopOwner(t, r)
+			r.Manifest.Deadline = clock.Now().Add(8 * time.Second)
+			parent, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			failure := errors.New("controlled pause subprocess failure")
+			if mode == "cancelled" {
+				failure = context.Canceled
+			}
+			var calls []string
+			r.Commands.Execute = func(ctx context.Context, argv, _ []string, out, errout io.Writer) (int, error) {
+				calls = append(calls, argv[1])
+				if argv[3] != o.InstanceID {
+					t.Fatalf("inspection escaped owned instance: %v", argv)
+				}
+				switch argv[1] {
+				case "pause":
+					_, _ = io.WriteString(out, "original pause output\n")
+					if mode == "success" {
+						return 0, nil
+					}
+					if strings.HasPrefix(mode, "Err") {
+						_, _ = fmt.Fprintf(errout, `{"err_name":%q}`, mode)
+						return 1, failure
+					}
+					if mode == "cancelled" {
+						cancel()
+					}
+					_, _ = io.WriteString(errout, failure.Error())
+					return -1, failure
+				case "read-pane", "get":
+					deadline, ok := ctx.Deadline()
+					if ctx.Err() != nil || !ok || deadline.After(r.Manifest.Deadline) || deadline.After(r.Now().Add(10*time.Second)) {
+						t.Fatalf("diagnostics inherited cancellation or escaped deadline: %v, %v", ctx.Err(), deadline)
+					}
+					_, err := fmt.Fprintf(out, "%s %s\n", argv[1], o.InstanceID)
+					return 0, err
+				case "kill":
+					checkStopInspection(t, r, "cleanup-kill-inspection", o.InstanceID, 0)
+					stop()
+					return 0, nil
+				default:
+					t.Fatalf("unexpected stop command: %v", argv)
+					return -1, errors.New("unexpected command")
+				}
+			}
+			command, data, pauseErr := r.AD(parent, "pause-control", "pause", "--instance-id", o.InstanceID)
+			wantCalls := []string{"pause"}
+			var ref string
+			var retained []byte
+			if mode == "success" {
+				if pauseErr != nil {
+					t.Fatal(pauseErr)
+				}
+			} else {
+				wantCalls = append(wantCalls, "read-pane", "get")
+				if !errors.Is(pauseErr, failure) {
+					t.Fatalf("pause error lost: %v", pauseErr)
+				}
+				ref = checkStopInspection(t, r, "pause-control-error", o.InstanceID, 0)
+				retained = readFixture(t, filepath.Join(r.Evidence.Root, ref))
+			}
+			if !reflect.DeepEqual(calls, wantCalls) || !reflect.DeepEqual(command, stopCommand(t, r, "pause-control", o.InstanceID)) || string(data) != "original pause output\n" || string(readFixture(t, filepath.Join(r.Evidence.Root, command.Stdout))) != string(data) {
+				t.Fatalf("pause changed/retried or returned before inspection: command=%+v calls=%v", command, calls)
+			}
+			wantCode, wantStderr := 0, ""
+			if strings.HasPrefix(mode, "Err") {
+				wantCode, wantStderr = 1, fmt.Sprintf(`{"err_name":%q}`, mode)
+			} else if mode != "success" {
+				wantCode, wantStderr = -1, failure.Error()
+			}
+			if command.ExitCode != wantCode || command.Timeout != (mode == "cancelled") || string(readFixture(t, filepath.Join(r.Evidence.Root, command.Stderr))) != wantStderr || wantCode == -1 && command.SpawnError != failure.Error() {
+				t.Fatalf("original pause facts lost: %+v", command)
+			}
+			v, err := r.ExecutePhase(context.Background(), func(context.Context, *Run) error { return pauseErr }, nil)
+			wantStatus := "pass"
+			if mode != "success" {
+				wantStatus = "not_completed"
+			}
+			if err != nil || v.Status != wantStatus || !r.Manifest.Owned[0].Exited {
+				t.Fatalf("pause result/cleanup changed: %+v %v", v, err)
+			}
+			manifest := readJSON[Manifest](t, filepath.Join(r.Evidence.Root, "manifest.json"))
+			if ref != "" {
+				if !bytes.Equal(retained, readFixture(t, filepath.Join(r.Evidence.Root, ref))) || manifest.Artifacts[ref].SHA256 != Digest(retained) {
+					t.Fatal("finalization changed or omitted the pause inspection")
+				}
+				for _, name := range []string{"pause-control", "pause-control-error-pane", "pause-control-error-get"} {
+					c := stopCommand(t, r, name, o.InstanceID)
+					for _, output := range []string{c.Stdout, c.Stderr} {
+						b := readFixture(t, filepath.Join(r.Evidence.Root, output))
+						if manifest.Artifacts[output] != (Artifact{SHA256: Digest(b), Bytes: int64(len(b))}) {
+							t.Fatalf("manifest omitted pause diagnostic %s", output)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestClaudeLiveStopInspectionOutcomes(t *testing.T) {
+	for _, route := range []string{"product", "native"} {
+		for _, mode := range []string{"success", "gone", "unavailable", "conflict", "timeout", "malformed", "get-error", "output-write", "index-write", "replacement"} {
+			t.Run(route+"/"+mode, func(t *testing.T) {
+				r, _ := runnerFixture(t)
+				keeper, stopKeeper := seedStopKeeper(t, r)
+				o, stopOwner := seedStopOwner(t, r)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				failure := errors.New("controlled inspection failure")
+				name := "stop-control-inspection"
+				if route == "native" {
+					name = "native-stop-inspection"
+				}
+				allowed := mode == "success" || mode == "gone"
+				acceptedErrors := 0
+				if mode == "gone" {
+					acceptedErrors = 1
+				}
+				kills, labels := 0, 0
+				var calls []string
+				var blocked string
+				var paneStderr, getStderr string
+				r.Commands.Execute = func(_ context.Context, argv, _ []string, out, errout io.Writer) (int, error) {
+					if argv[0] == "tmux" {
+						if argv[2] != r.Socket {
+							t.Fatalf("native stop escaped ownership: %v", argv)
+						}
+						if argv[3] == "show-option" {
+							labels++
+							if !reflect.DeepEqual(argv, []string{"tmux", "-S", r.Socket, "show-option", "-v", "-t", keeper.TmuxID, "@claude-live-run"}) {
+								t.Fatalf("native label target changed: %v", argv)
+							}
+							checkStopInspection(t, r, name, o.InstanceID, acceptedErrors)
+							_, err := io.WriteString(out, r.Manifest.RunID)
+							return 0, err
+						}
+						if !reflect.DeepEqual(argv, []string{"tmux", "-S", r.Socket, "kill-session", "-t", keeper.TmuxID}) || labels != 1 {
+							t.Fatalf("native kill preceded label check: %v", argv)
+						}
+						kills++
+						checkStopInspection(t, r, name, o.InstanceID, acceptedErrors)
+						stopKeeper()
+						return 0, nil
+					}
+					calls = append(calls, argv[1])
+					if argv[3] != o.InstanceID {
+						t.Fatalf("inspection escaped owner: %v", argv)
+					}
+					if argv[1] == "kill" {
+						kills++
+						checkStopInspection(t, r, name, o.InstanceID, acceptedErrors)
+						return 0, nil // A successful kill is deliberately not exit proof.
+					}
+					if argv[1] == "read-pane" {
+						if mode == "output-write" {
+							blocked = fmt.Sprintf("raw/commands/%04d.stdout", r.Commands.seq)
+							putFixture(t, filepath.Join(r.Evidence.Root, blocked), []byte("prior immutable evidence"))
+						}
+						refusal := map[string]string{"gone": "ErrTmuxCaptureFailed", "unavailable": "ErrTmuxUnresponsive", "conflict": "ErrTmuxSessionConflict", "timeout": "ErrTmuxCaptureFailed"}[mode]
+						if refusal != "" || mode == "malformed" {
+							_, _ = fmt.Fprintf(out, "partial read-pane %s\n", o.InstanceID)
+							if mode == "malformed" {
+								paneStderr = "not JSON"
+							} else {
+								paneStderr = fmt.Sprintf(`{"err_name":%q}`, refusal)
+							}
+							_, _ = io.WriteString(errout, paneStderr)
+							if mode == "timeout" {
+								cancel() // Deterministically set the command's Timeout flag.
+							}
+							return 1, failure
+						}
+					} else if argv[1] == "get" {
+						if mode == "get-error" {
+							_, _ = fmt.Fprintf(out, "partial get %s\n", o.InstanceID)
+							getStderr = "get unavailable"
+							_, _ = io.WriteString(errout, getStderr)
+							return 1, failure
+						}
+						if mode == "index-write" {
+							pane := stopCommand(t, r, name+"-pane", o.InstanceID)
+							blocked = fmt.Sprintf("raw/commands/%04d-inspection.json", pane.Sequence)
+							putFixture(t, filepath.Join(r.Evidence.Root, blocked), []byte("prior immutable evidence"))
+						}
+						if mode == "replacement" {
+							stopOwner()
+							if gone, err := ProcessGone(o.PID, o.ProcessStart); err != nil || !gone {
+								t.Fatalf("original process must exit before replacement: gone=%t err=%v", gone, err)
+							}
+							db, err := store.Open(filepath.Join(r.Home, ".config/agent-director/state.db"))
+							if err != nil {
+								t.Fatal(err)
+							}
+							defer db.Close()
+							if applied := storefix.ApplyAgentHook(t, db, o.InstanceID, "SessionEnd", o.SessionID, storefix.HookAgent("codex")); !applied.Applied {
+								t.Fatal("fixture could not record original Codex end report")
+							}
+							row, err := db.GetSpawn(o.InstanceID)
+							if err != nil {
+								t.Fatal(err)
+							}
+							// Codex SessionEnd records a report, leaving the row live.
+							// Publish its verified exit before the finished-row resume.
+							if _, changed, err := db.RecoveryWrites(row).MarkEndedIfSameLife(o.InstanceID, row.Snapshot); err != nil || changed != store.CondApplied {
+								t.Fatalf("original Codex exit not published: %v %v", changed, err)
+							}
+							row, err = db.GetSpawn(o.InstanceID)
+							if err != nil {
+								t.Fatal(err)
+							}
+							changed, _, err := db.MoveToPendingWithExit(o.InstanceID, row.Snapshot, r.Now().UnixMilli(), "5555666677778888", r.Socket, "", store.LaunchOwner{}, store.BusySendDefaultsChoice{}, storefix.ExitEvidence(t, db, o.InstanceID))
+							if err != nil || changed != store.CondApplied {
+								t.Fatalf("replacement not published: %v %v", changed, err)
+							}
+						}
+					} else {
+						t.Fatalf("unexpected stop command: %v", argv)
+					}
+					_, err := fmt.Fprintf(out, "%s %s\n", argv[1], o.InstanceID)
+					return 0, err
+				}
+				var err error
+				if route == "product" {
+					_, _, err = r.AD(ctx, "stop-control", "kill", "--instance-id", o.InstanceID)
+				} else {
+					err = r.StopNative(ctx, keeper.InstanceID)
+				}
+				wantCalls := []string{"read-pane", "get"}
+				if allowed && route == "product" {
+					wantCalls = append(wantCalls, "kill")
+				}
+				if !reflect.DeepEqual(calls, wantCalls) || (err == nil) != allowed || kills != map[bool]int{true: 1, false: 0}[allowed] || !allowed && labels != 0 {
+					t.Fatalf("stop guard: calls=%v kills=%d labels=%d err=%v", calls, kills, labels, err)
+				}
+				wantErrors := 0
+				if mode == "gone" || mode == "unavailable" || mode == "conflict" || mode == "timeout" || mode == "malformed" || mode == "get-error" {
+					wantErrors = 1
+				}
+				if blocked == "" {
+					checkStopInspection(t, r, name, o.InstanceID, wantErrors)
+				} else {
+					if string(readFixture(t, filepath.Join(r.Evidence.Root, blocked))) != "prior immutable evidence" || !errors.Is(err, os.ErrExist) && mode == "index-write" {
+						t.Fatalf("evidence overwrite was accepted: %v", err)
+					}
+					get := stopCommand(t, r, name+"-get", o.InstanceID)
+					if string(readFixture(t, filepath.Join(r.Evidence.Root, get.Stdout))) != "get "+o.InstanceID+"\n" {
+						t.Fatal("persistence failure discarded get diagnostics")
+					}
+					if mode == "output-write" && !strings.Contains(err.Error(), "stop inspection output not retained: "+strconv.Quote(blocked)) {
+						t.Fatalf("output failure used the wrong refusal: %v", err)
+					}
+					if mode == "output-write" {
+						pane := stopCommand(t, r, name+"-pane", o.InstanceID)
+						ref := fmt.Sprintf("raw/commands/%04d-inspection.json", pane.Sequence)
+						if _, err := os.Stat(filepath.Join(r.Evidence.Root, ref)); !os.IsNotExist(err) {
+							t.Fatalf("missing output published an inspection index: %v", err)
+						}
+					}
+				}
+				for suffix, want := range map[string]string{"-pane": paneStderr, "-get": getStderr} {
+					c := stopCommand(t, r, name+suffix, o.InstanceID)
+					if string(readFixture(t, filepath.Join(r.Evidence.Root, c.Stderr))) != want {
+						t.Fatalf("inspection lost %s error output", suffix)
+					}
+					wantOutput := c.Argv[1] + " " + o.InstanceID + "\n"
+					if c.ExitCode != 0 {
+						wantOutput = "partial " + wantOutput
+					}
+					if c.Stdout == blocked {
+						wantOutput = "prior immutable evidence"
+					}
+					if string(readFixture(t, filepath.Join(r.Evidence.Root, c.Stdout))) != wantOutput {
+						t.Fatalf("inspection lost %s partial or complete output", suffix)
+					}
+				}
+				if wantErrors != 0 && mode != "gone" && !errors.Is(err, failure) {
+					t.Fatalf("inspection refusal lost its cause: %v", err)
+				}
+				if mode == "replacement" && err.Error() != fmt.Sprintf("owned Launch replaced for instance=%q", o.InstanceID) {
+					t.Fatalf("replacement did not revoke stop authority: %v", err)
+				}
+				if mode == "timeout" && !stopCommand(t, r, name+"-pane", o.InstanceID).Timeout {
+					t.Fatal("timeout control did not expire the pane command")
+				}
+				if r.Manifest.Owned[1].Exited || r.Manifest.Owned[1].LaunchToken != o.LaunchToken || r.removeRuntime() == nil {
+					t.Fatal("pane/kill outcome became exit or replacement authority")
+				}
+				if _, err := os.Stat(r.runtimeDir); err != nil {
+					t.Fatal("unverified managed process lost its runtime", err)
+				}
+			})
+		}
+	}
+}
+
+func TestClaudeLiveStopInspectionOrdering(t *testing.T) {
+	for _, mode := range []string{"retry-exits", "gone-live"} {
+		t.Run(mode, func(t *testing.T) {
+			r, _ := runnerFixture(t)
+			keeper, stopKeeper := seedStopKeeper(t, r)
+			stops := map[string]func(){}
+			kills := map[string]int{}
+			var ids []string
+			for i := 0; i < 3; i++ {
+				o, stop := seedStopOwner(t, r)
+				ids = append(ids, o.InstanceID)
+				stops[o.InstanceID] = stop
+			}
+			retained := map[string][]byte{}
+			var order []string
+			wantErrors := 0
+			if mode == "gone-live" {
+				wantErrors = 1
+			}
+			r.Commands.Execute = func(_ context.Context, argv, _ []string, out, errout io.Writer) (int, error) {
+				if argv[0] == "tmux" {
+					if argv[2] != r.Socket {
+						t.Fatal("native stop changed socket")
+					}
+					for _, id := range ids {
+						if kills[id] != 2 {
+							t.Fatal("keeper stopped before all managed first/retry kills")
+						}
+						if mode == "gone-live" {
+							checkStopInspection(t, r, "native-stop-inspection", id, 1)
+						}
+					}
+					switch argv[3] {
+					case "show-option":
+						order = append(order, "native-label")
+						_, err := io.WriteString(out, r.Manifest.RunID)
+						return 0, err
+					case "kill-session":
+						if argv[len(argv)-1] != keeper.TmuxID || len(order) == 0 || order[len(order)-1] != "native-label" {
+							t.Fatal("native kill lost its checked target")
+						}
+						order = append(order, "native-kill")
+						stopKeeper()
+						return 0, nil
+					default:
+						t.Fatalf("unexpected native operation: %v", argv)
+					}
+				}
+				id := argv[3]
+				if stops[id] == nil {
+					t.Fatalf("stop escaped owner list: %v", argv)
+				}
+				if argv[1] == "kill" {
+					kills[id]++
+					name := "cleanup-kill-inspection"
+					if kills[id] == 2 {
+						name = "cleanup-kill-retry-inspection"
+					}
+					ref := checkStopInspection(t, r, name, id, wantErrors)
+					if _, duplicate := retained[ref]; duplicate {
+						t.Fatal("retry reused an earlier inspection")
+					}
+					retained[ref] = readFixture(t, filepath.Join(r.Evidence.Root, ref))
+					order = append(order, id)
+					if mode == "retry-exits" && kills[id] == 2 {
+						stops[id]()
+					}
+					return 0, nil
+				}
+				if argv[1] == "read-pane" && mode == "gone-live" {
+					_, _ = io.WriteString(errout, `{"err_name":"ErrTmuxCaptureFailed"}`)
+					return 1, errors.New("owned pane gone")
+				}
+				if argv[1] != "read-pane" && argv[1] != "get" {
+					t.Fatalf("unexpected cleanup operation: %v", argv)
+				}
+				_, err := fmt.Fprintf(out, "%s %s\n", argv[1], id)
+				return 0, err
+			}
+			v, err := r.ExecutePhase(context.Background(), func(context.Context, *Run) error { return nil }, nil)
+			wantOrder := []string{ids[0], ids[0], ids[1], ids[1], ids[2], ids[2], "native-label", "native-kill"}
+			wantStatus := "pass"
+			if mode == "gone-live" {
+				wantStatus = "not_completed"
+			}
+			if err != nil || v.Status != wantStatus || !reflect.DeepEqual(order, wantOrder) || len(retained) != 6 || !r.Manifest.Owned[0].Exited {
+				t.Fatalf("stop ordering/result: order=%v verdict=%+v err=%v", order, v, err)
+			}
+			for _, o := range r.Manifest.Owned[1:] {
+				if o.Exited != (mode == "retry-exits") {
+					t.Fatalf("pane GONE substituted for process exit: %+v", o)
+				}
+			}
+			for ref, before := range retained {
+				if !bytes.Equal(before, readFixture(t, filepath.Join(r.Evidence.Root, ref))) || r.Manifest.Artifacts[ref].SHA256 != Digest(before) {
+					t.Fatalf("later stops lost earlier inspection %s", ref)
+				}
+			}
+			_, statErr := os.Stat(r.runtimeDir)
+			if mode == "gone-live" && statErr != nil || mode == "retry-exits" && !os.IsNotExist(statErr) {
+				t.Fatalf("runtime removal ignored real process exit: %v", statErr)
+			}
+		})
+	}
+}
+
+func TestClaudeLiveStopInspectionOwnership(t *testing.T) {
+	for _, mode := range []string{"unowned-product", "wrong-native-socket", "wrong-native-label"} {
+		t.Run(mode, func(t *testing.T) {
+			r, _ := runnerFixture(t)
+			keeper, _ := seedStopKeeper(t, r)
+			if mode == "wrong-native-socket" {
+				r.Manifest.Owned[0].Socket = filepath.Join(t.TempDir(), "foreign.sock")
+			}
+			calls := 0
+			r.Commands.Execute = func(_ context.Context, argv, _ []string, out, _ io.Writer) (int, error) {
+				calls++
+				if mode != "wrong-native-label" || !reflect.DeepEqual(argv, []string{"tmux", "-S", r.Socket, "show-option", "-v", "-t", keeper.TmuxID, "@claude-live-run"}) {
+					t.Fatalf("unauthorized stop command: %v", argv)
+				}
+				_, err := io.WriteString(out, "foreign-run")
+				return 0, err
+			}
+			var err error
+			want, wantCalls := "native ownership incomplete; runtime retained", 0
+			if mode == "unowned-product" {
+				_, _, err = r.AD(context.Background(), "unowned", "kill", "--instance-id", "unowned")
+				want = `stop inspection requires an owned product instance: "unowned"`
+			} else {
+				err = r.StopNative(context.Background(), keeper.InstanceID)
+				if mode == "wrong-native-label" {
+					want, wantCalls = "native tmux label conflict; no kill sent", 1
+				}
+			}
+			if err == nil || err.Error() != want || calls != wantCalls || r.Manifest.Owned[0].Exited {
+				t.Fatalf("ownership refusal: calls=%d err=%v", calls, err)
+			}
+		})
 	}
 }

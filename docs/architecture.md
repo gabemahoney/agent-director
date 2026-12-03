@@ -23695,6 +23695,55 @@ the shared exercise and verdict, described under
 [Claude signal qualification](#claude-signal-qualification); the
 [README](../test/claude-live/README.md) owns their operation.
 
+### Codex readiness (reusable qualification family)
+
+Future readiness cases, the remaining qualification cases and First Prompt
+setup MUST reuse `test/claude-live/codexreadiness` on the
+[shared live runner](#claude-live-runner-reusable-qualification-fixture).
+Its package comment requires reuse of the campaign, collectors, cumulative
+send budget and file-only analyzer. The
+[runbook](../test/claude-live/README.md#codex-readiness-matrix) owns commands,
+phase selection, limits, evidence retention and cleanup.
+
+`RunSetup`/`RunPhase` reuse the kit, `InstallWithOptions` fresh-store/no-recorder
+path, `CodexSubscription`, `MakeAgentTemplate`, bounded commands and owned
+cleanup. Setup selects a supplied hash-checked native payload through the
+installation's temporary `[launch] codex_path`; templates hold launch arguments
+and CWD. Campaign cleanup restores the backed-up config only after retained
+ownership and fresh process-exit checks. It leaves the candidate and fresh store
+installed. Future setup must reuse these helpers, not add another installer,
+login probe or template writer.
+
+`ReadIdentity`/`Collect` bind immutable readiness, log, trail and rollout
+boundaries to each Start before reclaim. `InventoryLogFolder` records bounded
+direct-file metadata after an already-counted turn. The independent status
+poller cannot gate an immediate send. `Load`/`Analyze`, `ParseRollout`/
+`VerifyWholeInput`, `MeasureDelay`, `Concurrent`, `ValidateInventory` and
+`WriteReport` are the shared file-only judgments and exports: per-case/item
+results, four-kind immediate coverage, source-bound first-read result profiles,
+logical input integrity, delay summaries and validated size evidence. Reuse
+these adapters for later cases rather than a second rollout parser or oracle.
+Compatible repairs retain attempt history; contradictions and original cleanup
+obligations survive. A selected-phase or complete items-1–5 pass never claims
+full qualification.
+
+### Codex readiness specimens (reusable test fixture)
+
+Callable and CLI tests MUST reuse `test/claude-live/internal/readinessfix`,
+whose package comment identifies the shared file-only copier. `New` loads a
+named phase from `codexreadiness/testdata/codex/0.166.0/specimens.json` into
+`t.TempDir()`; `Read`, `Decode`, `Put`, `JSON` and `Reindex` share controlled
+mutations without deriving expected verdicts. Do not edit the catalog in tests
+or introduce a second loader.
+
+The catalog contains 15 interim **synthetic** specimens, with invented times,
+identities, transcripts and sizes; [INTERIM.md](../test/claude-live/codexreadiness/testdata/codex/0.166.0/INTERIM.md)
+states their scope. There is no real readiness capture or `provenance.json`
+yet. The loader also accepts a relative `capture` directory and copies its
+indexed artifacts and manifest without regenerating provenance. Register an
+actual scrubbed capture only after the authorized live run; synthetic positives
+and altered-copy tests establish no live qualification.
+
 ### Claude signal capture (reusable test fixture)
 
 Analyzer and exact CLI tests, and later qualification phases, MUST reuse

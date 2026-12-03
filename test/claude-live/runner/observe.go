@@ -20,6 +20,7 @@ import (
 
 type Row map[string]any
 type Snapshot struct {
+	StoreID       string           `json:"store_id,omitempty"`
 	Observed      time.Time        `json:"observed"`
 	ReadCompleted time.Time        `json:"read_completed"`
 	InstanceID    string           `json:"instance_id"`
@@ -59,7 +60,17 @@ var activityQueries = map[string]string{
 	"prompts":  `SELECT 1 AS issued FROM busy_send_prompts WHERE handover_id IN (SELECT handover_id FROM busy_send_handovers WHERE instance_id=?) LIMIT 1`,
 }
 
+// ObserveIdentity is the shared narrow, read-only launch collector. It includes
+// no environment or unrelated conversation data and never runs active checks.
+func ObserveIdentity(ctx context.Context, path, id string) (Snapshot, error) {
+	return observeBound(ctx, path, id, map[string]string{"spawns": `SELECT instance_id,agent,state,life_number,session_id,jsonl_path,pid,proc_starttime,launch_token,tmux_socket,pane_id,pane_pid,pane_starttime,launch_started_at,end_reported_at,turn_starts FROM spawns WHERE instance_id=?`}, true)
+}
+
 func observe(ctx context.Context, path, id string, selected map[string]string) (Snapshot, error) {
+	return observeBound(ctx, path, id, selected, false)
+}
+
+func observeBound(ctx context.Context, path, id string, selected map[string]string, bindStore bool) (Snapshot, error) {
 	s := Snapshot{Observed: time.Now().UTC(), InstanceID: id, Tables: map[string][]Row{}}
 	if id == "" {
 		return s, errors.New("observation requires an owned instance")
@@ -78,6 +89,11 @@ func observe(ctx context.Context, path, id string, selected map[string]string) (
 	var schema int
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schema); err != nil {
 		return s, err
+	}
+	if bindStore {
+		if err = tx.QueryRowContext(ctx, "SELECT value FROM store_meta WHERE key='store_id'").Scan(&s.StoreID); err != nil {
+			return s, err
+		}
 	}
 	for name, q := range selected {
 		if schema > 0 && schema < 21 {
@@ -330,6 +346,9 @@ func (r *Run) ReadTranscript(o Owned) ([]byte, error) {
 }
 
 func (r *Run) CollectFiles(o Owned) error {
+	if o.Native && o.Agent == "fixture" {
+		return nil
+	}
 	if o.Agent != "" && o.Agent != "claude" {
 		return r.collectTrail(o)
 	}

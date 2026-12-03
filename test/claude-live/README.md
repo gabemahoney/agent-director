@@ -1,19 +1,22 @@
 # Claude live qualification
 
-This is the single developer runbook for the signal-change check, qualification
-shakedown and final-candidate qualification. It adds no live authorization,
+This is the single developer runbook for the Claude signal-change check,
+qualification shakedown, final-candidate qualification and
+[Codex readiness matrix](#codex-readiness-matrix). It adds no live authorization,
 daemon or product delivery proof. The [signal dependencies and order witnesses](../../docs/architecture.md#claude-signal-qualification)
 explain what a changed signal breaks; [qualification components](../../docs/architecture.md#claude-qualification-reusable-analysis-and-accounting)
 describe the shared judgments. Versioned measurements and release decisions
 belong to Task b3 and the MI.
 
-Follow the sections in order: offline setup replay, build, transfer/verify, choose the installation
+For Claude, follow the sections in order: offline setup replay, build, transfer/verify, choose the installation
 branch below, prepare evidence and authority, invoke the phases, then
 collect/read the summary. Full qualification starts with `setup-launches`;
 signal-only and shakedown work use the standalone candidate install.
-Signal-only work uses [Run once and collect](#run-once-and-collect) and the
-[signal verdict](#analyze-and-read-the-verdict). Both workflows use the same
-[stop and cleanup rules](#stop-and-cleanup-rules).
+Codex readiness uses the shared build and transfer/verify steps, then its own
+setup and phase sequence below. Signal-only work uses [Run once and collect](#run-once-and-collect) and the
+[signal verdict](#analyze-and-read-the-verdict). All families use the same
+[stop and cleanup rules](#stop-and-cleanup-rules). This runbook exceeds the usual
+length guideline to keep the phase families beside their shared operations.
 
 ## Offline phase-setup replay
 
@@ -101,10 +104,15 @@ containers. The development host only freezes source as data, submits/waits
 for jobs, verifies/transfers artifacts and reads results. Live phases run only
 on the AD test VM through `ad-shell`; the packaged executable needs neither
 Go nor Python there. The supplied Dockerfile builds native `linux/amd64`.
-This is not the arm64 Release Check Kit and uses real Claude, not a stand-in.
+This is not the arm64 Release Check Kit. Live phases use real providers.
 
-The following development-network commands use the project's existing snapshot
-and artifact helpers. Choose a fresh label and output directory each time;
+The following development-network commands use the original Claude campaign's
+snapshot and artifact helpers. Its kit-context helper selects the `b.kii`
+checkout and accepts no `--root`; do not use it unchanged for another tree.
+For another assignment, have the Main Agent supply a kit context bound to that
+checkout, using the existing snapshot tooling and the kit Dockerfile. Confirm
+the source inventory includes that assignment's uncommitted harness and docs.
+Choose a fresh label and output directory each time;
 replace `JOB_ID` with the scheduler's returned ID. On the development host:
 
 ```sh
@@ -154,10 +162,13 @@ qualification/source.json
 qualification/source-inventory.json
 qualification/launch.go
 qualification/spawns.go
+readiness/docs/caller-contract.md
+readiness/pkg/api/   (sendkeys.go, sendkeys_trail.go,
+                     sendkeys_legacy_submission.go, input_admission.go)
 kit.json
 ```
 
-Current requalification requires a fresh kit built after the wake-order commit
+Claude signal requalification requires a fresh kit built after the wake-order commit
 `2d667e3596f98c3d877c7d21bd6ea51f0a19a263`, including the intended current
 analyzer. Capture 6's [provenance](signals/testdata/claude/passing/provenance.json)
 records its post-commit kit and the authorized analyzer-only repairs after
@@ -170,7 +181,8 @@ Obtain the MI's go-ahead and an assigned Claude medium VM worker before a live
 capture. The precommit shakedown is one run, with affected-phase harness repairs
 only when explicitly authorized. Final-candidate qualification after b3 belongs
 to the MI; only the MI decides whether unchanged shakedown behavior carries
-forward. Use the current subscription login and latest Claude version. The kit
+forward. For Claude qualification, use the current subscription login and latest
+Claude version. The kit
 selects `claude-sonnet-5-5`, medium effort, as in E4–E6; there is no model override
 flag. An MI-selected different model requires an identified kit change.
 Preflight requires `claude`, `tmux`, `sqlite3`, `bash`, `cp` and `jq` and checks
@@ -214,6 +226,9 @@ and [operator recovery](../../docs/operator-actions.md#recovering-a-versioned-in
 Choose the preparation branch **before installing the candidate**:
 
 - **Signal-only or shakedown:** use the standalone candidate installation below.
+- **Codex readiness:** skip standalone installation and Claude full setup. Use
+  [readiness setup](#codex-readiness-setup), which installs the same verified
+  payload after preserving the retained store and creates a fresh store.
 - **MI full qualification:** skip that installation. Prepare the latest released
   AD and a store compatible with that release in the scoped test HOME, following
   [Install from a release](../../docs/install.md#install-from-a-release) and its
@@ -249,6 +264,280 @@ and SQLite database, retains original database/sidecar files in
 `original-store/`, then lets the exempt installation create the current store.
 A current v21 store needs no recreation. Earlier backups remain untouched;
 this is not a general schema migration or downgrade procedure.
+
+## Codex readiness matrix
+
+This is the pre-capture procedure for Codex 0.166.0, covering readiness items
+1–5 only. No real readiness capture or live measurement is registered yet;
+the [interim specimens](codexreadiness/testdata/codex/0.166.0/INTERIM.md) are
+synthetic. Even a complete matrix pass is not full qualification or a release
+decision: the remaining startup/trust/login/version/goal cases belong to the
+later qualification work. Reconcile this procedure and the fixture inventory
+after the one MI-approved capture and its authorized repairs.
+
+Use the [shared kit build](#build-one-identified-kit) for the final product
+source plus the frozen Task snapshot, or the release assignment's candidate
+snapshot. This family installs the bundled candidate only; it has no
+published-tag install option. Keep the matching runtime, admin, installer,
+assets and checksums together. The installed version/commit and read-only
+store schema are distinct from the kit's base commit, snapshot tree, archive
+hash, diff hash and dirty flag. `qualification/source.json` identifies product
+build inputs separately from harness changes; `readiness/` pins the tested
+send contract. Changing those pins requires contract review.
+
+The Main Agent supplies a verified kit context for the assigned checkout
+and a fresh host evidence directory outside repositories. On the development
+host, substitute its absolute context/output paths and returned `JOB_ID`:
+
+```sh
+/home/horde/projects/sysadmin-project/box_admin_dev/box_admin_horde/job-scheduler/bin/jobsched submit --context /absolute/readiness-kit-context --name readiness-kit-KEY --channel C0B3X876XSB --memory 8g --network off
+/home/horde/projects/sysadmin-project/box_admin_dev/box_admin_horde/job-scheduler/bin/jobsched wait JOB_ID
+/home/horde/projects/sysadmin-project/box_admin_dev/box_admin_horde/job-scheduler/bin/jobsched results JOB_ID
+python3 -I /home/horde/projects/agent-director-project/.scratch/b.kii/e8r/tools/fetch_kit.py JOB_ID /absolute/readiness-kit-output
+```
+
+The scheduler entry is the `prepare.sh` command in the shared build section;
+the current kit-context helper's checkout limitation there must be resolved
+before submission. No repository script, binary, test or offline analyzer runs
+on the development host. Run the readiness/CLI/runner tests and kit guards in
+network-off scheduler containers before packaging. Then follow the shared
+[transfer and verification](#transfer-verify-and-install) commands through
+`verify-kit`, substituting this kit's output and trusted hash.
+
+### Codex readiness setup
+
+The MI must authorize VM access and the live campaign, supply a native
+Linux/amd64 Codex 0.166.0 payload and its trusted SHA-256, and arrange Codex
+subscription and Claude subscription logins in `/home/horde/ad-test/home`.
+Setup checks login status without retaining account output, reading credentials
+or spending authentication turns. It requires the shared preflight tools and
+the selected binary's whole version output `codex-cli 0.166.0`; an older
+recorded VM check establishes neither the current version nor a current login.
+
+Templates have no executable field. Setup copies the hash-checked native
+payload to `<run-root>/bin/codex` and points the test installation's
+[`[launch] codex_path`](../../docs/configuration.md#keys) at it. The signed-in
+Codex home stays the same. The VM default `/usr/local/bin/codex` (0.170.0)
+is not selected; qualifying it is outside this campaign. Run templates contain
+no Startup Prompt: Codex uses `gpt-6.1-sol` at low effort, and prompt-free Claude
+seeds use `claude-sonnet-5-5` at low effort.
+
+Exclude retained-store writers before asserting `--maintenance-window`.
+Setup refuses retained live, unknown or uncheckable agents, backs up the
+installation and SQLite store, preserves original database/sidecar files in
+`original-store/`, and installs the verified candidate with a fresh store.
+Every phase shares that store. This uses the shared installer and
+[install contract](../../docs/install.md#choose-the-upgrade-path); it neither
+migrates nor repairs the retained store and never automatically restores it.
+The candidate remains installed. A failed setup may leave partial run files,
+the candidate and backups for inspection; do not rerun setup over them.
+
+Use a fresh `KEY`. Campaign, backup and each evidence path must be distinct,
+new direct children of `/home/horde/ad-test`; setup creates them. Copy the
+supplied native payload beneath the test root. Run these commands separately
+on the development host; all packaged executable calls run remotely under
+`ad-shell`, with the fixed test HOME:
+
+```sh
+scp -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no /absolute/native-codex-0.166.0 ad-test:/home/horde/ad-test/ci-kit-KEY/codex-0.166.0
+ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live codex-readiness-registry'"
+ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live codex-readiness-setup --kit /home/horde/ad-test/ci-kit-KEY/kit --run-root /home/horde/ad-test/cr-KEY --evidence /home/horde/ad-test/cr-KEY-setup-1 --backup /home/horde/ad-test/cr-KEY-backup --codex-source /home/horde/ad-test/ci-kit-KEY/codex-0.166.0 --codex-sha256 TRUSTED_CODEX_SHA256 --maintenance-window --attempt setup-1'"
+```
+
+Require the setup verdict and retained version/login, schema, candidate and
+contract receipts before starting cases. The temporary configuration is backed
+up as `config-before-codex.toml`. Keep the overlay in force until the last
+resume and campaign cleanup, since every launch reads current configuration.
+
+### Codex readiness phases and budget
+
+Each invocation is bounded to nine minutes, including a 90-second cleanup
+reserve; each Start has a 100-second limit. Run phases serially under the one
+campaign lock. Selection is a registry phase, not an arbitrary case list:
+
+| `--phase` values | First Input cases | Planned Codex sends |
+|---|---|---:|
+| `fresh-ordinary`, `fresh-separate-enter`, `fresh-immediate` | Fresh then matching resume in each phase | 2 each |
+| `reuse-codex-ordinary`, `reuse-codex-separate-enter`, `reuse-codex-immediate` | Finished Codex ID reused as Codex | 1 each |
+| `reuse-claude-ordinary`, `reuse-claude-separate-enter`, `reuse-claude-immediate` | Finished Claude ID reused as Codex | 1 each |
+| `lifecycle-fresh`, `lifecycle-reuse-codex`, `lifecycle-reuse-claude`, `lifecycle-resume` | No-input pause/resume/reuse chains | 0 |
+| `waiting-path` | Conditional fresh waiting-origin `allow_pending` input | 0 or 1 |
+| `concurrent` | Up to four separately labeled zero-turn attempts | 0 |
+| `cleanup` | Restore configuration after all owned exits | 0 |
+
+Run the nine prompt phases with a distinct evidence directory and attempt ID
+for each. Replace `PHASE` with one exact table entry and `ATTEMPT` with a fresh
+simple identifier such as `fresh-ordinary-1` (no dots or path separators):
+
+```sh
+ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live codex-readiness-run --kit /home/horde/ad-test/ci-kit-KEY/kit --run-root /home/horde/ad-test/cr-KEY --evidence /home/horde/ad-test/cr-KEY-ATTEMPT --phase PHASE --attempt ATTEMPT'"
+```
+
+Ordinary and separate-Enter cases first observe readiness without input. The
+latter retain `after_text` evidence proving no submission before the single
+Enter-only send. Each of the three counted fresh inputs plants the word its
+paired resume must remember; there are no extra seed/calibration prompts.
+The runner retains a finite owned tmux keeper through dependent resumes within
+the phase. Reuse phases create and finish their own zero-input seed. Lifecycle
+phases retain SessionEnd, saved thread/rollout and verified exit before resume
+and reuse; an `ErrNoSessionId` observation does not supply saved-conversation
+coverage. See the [caller contract](../../docs/caller-contract.md) for product
+pause, resume and finished-ID reuse.
+
+An immediate input is the next foreground operation after its own Start
+returns: no marker wait, readiness wait or synchronous status/get/pane read
+may intervene. The independent poller runs throughout and cannot gate that
+send; its command records may interleave. Check all four entries of
+`immediate_coverage_by_kind`, including their Start/send references:
+
+| Start kind | Phase containing its immediate witness |
+|---|---|
+| `fresh` | `fresh-immediate` |
+| `resume` | `fresh-immediate`, after its counted seed and pause |
+| `reuse-codex` | `reuse-codex-immediate` |
+| `reuse-claude` | `reuse-claude-immediate` |
+
+After the immediate phases pass, invoke `waiting-path` with all three captures
+(and any retained partial attempts plus their compatible repairs). It requires
+passing four-kind immediate coverage. It skips input if an immediate send
+already first read waiting; otherwise it spends the one planned waiting share
+after status reports waiting:
+
+```sh
+ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live codex-readiness-run --kit /home/horde/ad-test/ci-kit-KEY/kit --run-root /home/horde/ad-test/cr-KEY --evidence /home/horde/ad-test/cr-KEY-waiting-1 --phase waiting-path --attempt waiting-1 --imports /home/horde/ad-test/cr-KEY-fresh-immediate-1,/home/horde/ad-test/cr-KEY-reuse-codex-immediate-1,/home/horde/ad-test/cr-KEY-reuse-claude-immediate-1'"
+```
+
+Run the four lifecycle phases with the generic phase command. If immediate
+evidence has no concurrent-move witness, run `concurrent` once: at most four
+70-second zero-turn attempts may aim at the marker, type `no_enter` text and
+pause to clear it. They must prove no prompt was submitted before or after
+pause. They cannot replace any First Input or waiting-path observation.
+
+| Prompt-capable send share | Maximum Codex sends |
+|---|---:|
+| Planned First Inputs: three per Start kind | 12 |
+| Conditional planned waiting-path input, once per campaign | 1 |
+| Affected-case reruns after harness repairs | 5 |
+| Total across phases and reruns | 18 |
+
+Claude's cap is zero. Every prompt requests one word. The run-root
+`counts.json` checks share/total limits and persists each charge before issuing
+the send; errors and uncertain results remain charged. Separate-Enter charges
+only its submitting Enter; `no_enter` text and non-prompt pause controls add no
+charge. Counts never reset or decrease across phases/attempts. This is a
+cumulative send count, not provider reconciliation; independent message checks
+still reject unexpected input.
+
+For an MI-authorized harness repair, use the same run-root, a new immutable
+evidence path and attempt, and add `--repair` to the affected phase command.
+Already charged cases consume repair shares; unissued cases retain planned
+shares. A fresh/resume repair repeats the pair and must fit the remaining cap.
+Substitute the authorized phase and a fresh repair identifier:
+
+```sh
+ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live codex-readiness-run --kit /home/horde/ad-test/ci-kit-KEY/kit --run-root /home/horde/ad-test/cr-KEY --evidence /home/horde/ad-test/cr-KEY-REPAIR_ATTEMPT --phase AFFECTED_PHASE --attempt REPAIR_ATTEMPT --repair'"
+```
+
+There is no automatic replay, extra pending-targeting prompt or second waiting
+share. Keep failed and incomplete captures. Follow the common
+[stop and cleanup rules](#stop-and-cleanup-rules) before any further attempt.
+
+### Codex readiness evidence and verdicts
+
+Collection is automatic inside setup/run and before launch files are reclaimed;
+there is no separate readiness collection verb. Each capture contains
+`manifest.json`, `commands.jsonl`, indexed raw artifacts and schema-1
+`raw/readiness.json`: product/kit/profile receipts, both provider versions,
+store/instance/life/launch/process/session identity, status samples and command
+windows, Readiness Records/Logs, markers/trail events, owned rollout boundaries,
+counts and cleanup facts. A fresh waiting row can have no session or rollout
+before a real hook; explicit absence differs from a failed read. Panes remain
+diagnostics, never the verdict oracle.
+
+`fresh-ordinary` also inventories the watched Start's Codex Log Folder after
+its already-counted turn and before pause: direct regular-file names/bytes,
+observed sidecars and total, bound to Start and charge. Traversal follows no
+symlinks, is nonrecursive, and is bounded to 256 entries and two seconds.
+Partial/unsafe/missing inventories cannot supply size coverage; this adds no
+turn.
+
+Delay means first waiting-status **return** minus first Readiness Marker time
+on the VM UTC clock, with a fixed 250 ms status schedule. Retain precision,
+command start/return windows, actual sampling gaps and overruns. Exports keep
+each Start's kind, role and attempt (including lifecycle/repair Starts), avoid
+duplicate Start counting, and give per-kind count/minimum/median/maximum in
+milliseconds. Missing, negative or incomparable times are invalid evidence,
+never zero-duration samples.
+
+Live commands write a phase verdict and, after finalization, `derived/` reports.
+For file-only combined analysis, replace `CAPTURES` with the comma-separated
+absolute paths of **every** setup, phase, repair and cleanup capture; use a
+fresh output directory. Run this through the same host-to-VM wrapper below,
+or the kit's analyzer in a network-off scheduler with copied evidence:
+
+```sh
+ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live codex-readiness-analyze --captures CAPTURES --out /home/horde/ad-test/cr-KEY-report-1 --complete=true'"
+```
+
+`--complete=false` judges selected phases only. Reports are `report.json`,
+`verdict.json`, `report.txt` and `measurements.json`; stdout carries the verdict.
+Exit 0 means pass, 1 means fail/incomplete or an execution/report error, and 2
+means invalid CLI usage. Missing evidence/exercise is `not_completed`;
+contradictions remain `fail`, including when other evidence is missing. A
+compatible completed same-phase repair can supersede missing-only results,
+retaining original diagnostics and `superseded_by`; it cannot erase a failure
+or discharge another attempt's cleanup obligation.
+
+Required immediate adjacency is per kind: another kind, a delayed input, the
+planned waiting input or a zero-turn attempt cannot fill it. At least one
+immediate first read must be pending. With no immediate waiting-origin input,
+the separate planned input must first read waiting. Missing required path or
+exercise stays `not_completed`; an intervening wait rejects an immediate pass.
+`ad.send_keys.called.row_state` selects the source-bound result profile, not a
+later error's state or a base-build comparison. Waiting-origin successful
+typing returns `{}` without hook confirmation. Pending ordinary fallback uses
+the pinned 20-second observation contract: `{}` or its documented
+`ErrSubmissionUnconfirmed`; whole-input/turn evidence is checked independently.
+An uncertain send is observed without resubmission, never upgraded to transport
+success because a reply appeared.
+
+Concurrent-move evidence requires a pending-origin send and the same Start's
+Readiness Move inside the VM command start–return window. The whole millisecond
+trail timestamp bucket must fit; an ambiguous edge is unobserved. This does
+not order the move against admission or use send-trail emission time as the
+call window. The deterministic admission-race test is separate evidence.
+Unobserved concurrency stays `not_completed` with its attempt count.
+
+After the last resume and any authorized repair, run campaign cleanup, then
+analyze all captures. Cleanup follows the common rules below and cannot be
+replaced by deleting the run-root:
+
+```sh
+ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live codex-readiness-run --kit /home/horde/ad-test/ci-kit-KEY/kit --run-root /home/horde/ad-test/cr-KEY --evidence /home/horde/ad-test/cr-KEY-cleanup-1 --phase cleanup --attempt cleanup-1'"
+```
+
+On the development host, set `READINESS_EVIDENCE` to the assignment's fresh
+absolute private destination outside repositories (not this runbook's earlier
+Claude campaign path). Collect each exact attempt path separately, including
+nonpasses; `ATTEMPT` below is the identifier used above:
+
+```sh
+READINESS_EVIDENCE=/absolute/assigned/readiness-evidence
+mkdir -m 700 "$READINESS_EVIDENCE"
+mkdir -m 700 "$READINESS_EVIDENCE/campaign"
+scp -r -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test:/home/horde/ad-test/cr-KEY-ATTEMPT "$READINESS_EVIDENCE/"
+scp -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test:/home/horde/ad-test/cr-KEY/campaign.json ad-test:/home/horde/ad-test/cr-KEY/counts.json ad-test:/home/horde/ad-test/cr-KEY/closed.json "$READINESS_EVIDENCE/campaign/"
+scp -r -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test:/home/horde/ad-test/cr-KEY/attempts ad-test:/home/horde/ad-test/cr-KEY-report-1 "$READINESS_EVIDENCE/"
+```
+
+If cleanup did not close, collect the existing records and report the absent
+`closed.json`; never manufacture one. Keep private originals and backups out
+of git. Test owners alone select and scrub controlled specimens, preserving
+joins, exact inputs, timestamps and hashes with truthful provenance. Give the
+Main Agent durable versions, per-case verdicts, logs, measurements, counts and
+cleanup outcomes to attach through bees. Later qualification may carry these
+results only with the same product source and retained snapshot/diff identities;
+changed product source requires MI budget authorization for a new matrix.
 
 ## Prepare qualification authority and evidence
 
@@ -676,6 +965,25 @@ new qualification authority.
 
 ## Stop and cleanup rules
 
+These rules apply to every family. Codex readiness also stops for contract
+ambiguity or a Claude seed that cannot finish without a prompt, under its
+[18-Codex/0-Claude limits](#codex-readiness-phases-and-budget). Never guess
+dialog answers, replay an uncertain send, create/activate a goal or accept a
+goal-resume choice. Product mismatches go to the MI; only authorized harness
+repairs rerun affected phases with their retained cumulative counts.
+
+Readiness campaign cleanup checks every earlier attempt's matching
+started/finished receipts and retained ownership, then rechecks recorded
+PID/start-time exit before removing unchanged owned templates and restoring
+the exact backed-up configuration. Missing behavioral evidence alone need not
+block restoration when ownership/exit proof is intact. Missing or conflicting
+ownership, unfinished attempts, live/uncheckable processes or changed config
+retain resources for inspection. `missing` state alone proves no process exit.
+Keep the configuration overlay and owned tmux keeper through all dependent
+resumes; campaign cleanup leaves the candidate, fresh store, backups and
+evidence in place. It never restores the retained store.
+
+The remaining continuation exceptions in this section are Claude-specific.
 Except for the explicit sealed continuation gate below, stop for the Main
 Agent/MI on expired login, missing tool, unexpected Dialog,
 exhausted share/deadline, product/O4 failure, evidence/identity mismatch or

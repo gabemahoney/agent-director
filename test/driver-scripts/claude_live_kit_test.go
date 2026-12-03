@@ -34,7 +34,7 @@ func newLiveKitFixture(t *testing.T, native bool) *liveKitFixture {
 	p.marker = filepath.Join(p.base, "unexpected-execution")
 	p.env = []string{"HOME=" + filepath.Join(p.base, "home"), "TMPDIR=" + t.TempDir(), "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid"}
-	for _, name := range []string{"test/claude-live/prepare.sh", "test/claude-live/build-kit.sh", "test/driver/platform-env.sh", "test/driver/sql.sh", "go.mod", "go.sum", "docs/caller-contract.md", "internal/spawn/launch.go", "internal/store/spawns.go", "skills/install-agent-director/install.sh"} {
+	for _, name := range []string{"test/claude-live/prepare.sh", "test/claude-live/build-kit.sh", "test/driver/platform-env.sh", "test/driver/sql.sh", "go.mod", "go.sum", "docs/caller-contract.md", "pkg/api/sendkeys.go", "pkg/api/sendkeys_trail.go", "pkg/api/sendkeys_legacy_submission.go", "pkg/api/input_admission.go", "internal/spawn/launch.go", "internal/store/spawns.go", "skills/install-agent-director/install.sh"} {
 		copyRepoFile(t, p.source, name)
 	}
 	entries, err := os.ReadDir(filepath.Join(repoRoot(t), "skills/install-agent-director/schedule"))
@@ -185,7 +185,8 @@ func (p *liveKitFixture) unpack(t *testing.T, out string) (string, runner.Kit) {
 	if !bytes.Equal(files["kit.json"], liveKitRead(t, filepath.Join(out, "kit.json"))) {
 		t.Fatal("inner/outer manifest differ")
 	}
-	if len(files) != 15 || len(k.Files) != 14 {
+	// The five readiness assets are indexed; kit.json is the only extra member.
+	if len(files) != 20 || len(k.Files) != 19 {
 		t.Fatalf("unexpected archive membership: %d files, %d indexed", len(files), len(k.Files))
 	}
 	for _, component := range []string{"agent-director", "agent-director-admin"} {
@@ -242,6 +243,13 @@ func TestClaudeLiveKitPreparation(t *testing.T) {
 				t.Fatal(r)
 			}
 			root, k := p.unpack(t, out)
+			for _, name := range []string{"docs/caller-contract.md", "pkg/api/sendkeys.go", "pkg/api/sendkeys_trail.go", "pkg/api/sendkeys_legacy_submission.go", "pkg/api/input_admission.go"} {
+				got := liveKitRead(t, filepath.Join(root, "readiness", name))
+				want := liveKitRead(t, filepath.Join(p.source, name))
+				if !bytes.Equal(got, want) || k.Files["readiness/"+name].SHA256 != sha256Hex(want) {
+					t.Fatalf("readiness profile asset differs from frozen source: %s", name)
+				}
+			}
 			diff := p.git(t, "diff", "--binary", "HEAD")
 			if k.BaseCommit != p.commit || k.CommitStamp != p.commit || k.SnapshotTree != strings.TrimSpace(p.git(t, "write-tree")) || k.Dirty != dirty || k.SourceSHA256 != sha256Hex(liveKitRead(t, p.archive)) || k.DiffSHA256 != sha256Hex([]byte(diff)) || k.Version != p.version || k.Platform != runtime.GOOS+"/"+runtime.GOARCH {
 				t.Fatalf("untruthful provenance: %+v", k)

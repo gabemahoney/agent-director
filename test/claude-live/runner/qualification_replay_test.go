@@ -244,7 +244,16 @@ func newSetupReplay(t *testing.T, kit string, tc replayCase) *setupReplay {
 	var capturedGet struct {
 		Capabilities json.RawMessage `json:"delivery_capabilities"`
 	}
-	fixture.Decode("raw/commands/0024.stdout", &capturedGet)
+	var getRef string
+	for _, command := range fixture.Rows("commands.jsonl") {
+		if runner.Text(command, "name") == "cleanup-get" {
+			getRef = runner.Text(command, "stdout")
+		}
+	}
+	if getRef == "" {
+		t.Fatal("fixture lacks a retained cleanup get")
+	}
+	fixture.Decode(getRef, &capturedGet)
 	s.capabilities = capturedGet.Capabilities
 	r.Manifest.RunID = fixture.Manifest.RunID
 	r.Now = func() time.Time {
@@ -829,7 +838,8 @@ func (s *setupReplay) execute(ctx context.Context, argv, _ []string, out, _ io.W
 		}
 		return write(runner.Row{"delivery_capabilities": s.capabilities})
 	case "read-pane":
-		s.cleaning = s.stopped || !strings.Contains(strings.Join(argv, " "), "--n-lines 100")
+		// Pause-error diagnostics also read panes during active work. The
+		// phase wrappers mark cleanup explicitly; a read never advances it.
 		if s.tc.lateCleanup && replayArg(argv, "--instance-id") == s.parent("control").id {
 			// Publish the recorded control UPS only after AD was really
 			// stopped/reaped, while the separately owned control is still live.
@@ -1747,6 +1757,9 @@ func (w *workloadReplay) command(ctx context.Context, argv []string, out io.Writ
 		return write(runner.Row{"class": "held", "final": false})
 	}
 	if w.tc.phase == "force-states" {
+		if w.s.cleaning {
+			return true, -1, errors.New("force-state input reached cleanup; check pause diagnostic handling")
+		}
 		request := replayArg(argv, "--delivery-request-id")
 		m := w.enqueue(p, request, text, "wait_turn")
 		if request == "F1" && slices.Contains(argv, "--force") {

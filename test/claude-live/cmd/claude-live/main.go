@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gabemahoney/agent-director/test/claude-live/codexreadiness"
 	"github.com/gabemahoney/agent-director/test/claude-live/qualification"
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 	"github.com/gabemahoney/agent-director/test/claude-live/signals"
@@ -26,6 +27,9 @@ func run(args []string, out, errout io.Writer) int {
 		return 2
 	}
 	verb := args[0]
+	if strings.HasPrefix(verb, "codex-readiness-") {
+		return codexreadiness.CLI(args, out, errout)
+	}
 	if verb == "qualification-registry" {
 		if len(args) != 1 {
 			return 2

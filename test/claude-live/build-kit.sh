@@ -61,6 +61,12 @@ cp "$source_dir/internal/spawn/launch.go" "$kit/qualification/launch.go"
 cp "$source_dir/internal/store/spawns.go" "$kit/qualification/spawns.go"
 cp "$identity" "$kit/qualification/source-inventory.json"
 
+# Readiness profiles bind their semantics to these candidate source bytes.
+for name in docs/caller-contract.md pkg/api/sendkeys.go pkg/api/sendkeys_trail.go pkg/api/sendkeys_legacy_submission.go pkg/api/input_admission.go; do
+    mkdir -p "$kit/readiness/$(dirname "$name")"
+    cp "$source_dir/$name" "$kit/readiness/$name"
+done
+
 git -C "$source_dir" diff --binary HEAD > "$work/source.diff"
 diff_hash=$(sha256sum < "$work/source.diff"); diff_hash=${diff_hash%% *}
 head_tree=$(git -C "$source_dir" rev-parse 'HEAD^{tree}')
@@ -78,7 +84,7 @@ done < "$work/kit-files"
 jq -n --arg base "$base" --arg tree "$tree" --arg source "$source_hash" --arg diff "$diff_hash" --argjson dirty "$dirty" --arg version "$version" --arg platform "$target" --slurpfile files "$work/files.json" \
     '{schema:1,base_commit:$base,snapshot_tree:$tree,source_sha256:$source,diff_sha256:$diff,dirty:$dirty,version:$version,commit_stamp:$base,platform:$platform,files:$files[0]}' > "$kit/kit.json"
 "$kit/bin/claude-live" verify-kit --kit "$kit" > "$work/verified.json"
-tar -C "$kit" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf "$work/claude-live-kit.tar.gz" bin payload skills docs qualification kit.json
+tar -C "$kit" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf "$work/claude-live-kit.tar.gz" bin payload skills docs qualification readiness kit.json
 archive_hash=$(sha256sum < "$work/claude-live-kit.tar.gz"); archive_hash=${archive_hash%% *}
 printf '%s  claude-live-kit.tar.gz\n' "$archive_hash" > "$work/claude-live-kit.tar.gz.sha256"
 cp "$kit/kit.json" "$work/kit.json"

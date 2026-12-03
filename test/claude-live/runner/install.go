@@ -61,6 +61,67 @@ func (r *Run) Preflight(ctx context.Context) error {
 // uncheckable recorded agents, retains a consistent DB backup and the original
 // DB files, and never repairs legacy links or automatically restores state.
 func (r *Run) Install(ctx context.Context, backup string, recreateV21, maintenance bool) error {
+	return r.InstallWithOptions(ctx, backup, InstallOptions{RecreateV21: recreateV21, Maintenance: maintenance})
+}
+
+// InstallOptions extends the shared installer for qualifications which need an
+// empty store and use product hooks only. Existing signal phases keep defaults.
+type InstallOptions struct {
+	RecreateV21 bool
+	Maintenance bool
+	FreshStore  bool
+	NoRecorder  bool
+
+	// Same-package scheduler tests can inject failures for the NULL-pid path.
+	// Production leaves this nil and uses ProcessGone.
+	recordedExitProbe func(int, string) (bool, error)
+}
+
+type retainedExitProof struct {
+	InstanceID string `json:"instance_id"`
+	PID        int    `json:"pid"`
+	Start      string `json:"start"`
+	Gone       bool   `json:"gone"`
+}
+
+func confirmRetainedExit(instanceID string, raw []byte, probe func(int, string) (bool, error)) (retainedExitProof, error) {
+	proof := retainedExitProof{InstanceID: instanceID}
+	if strings.TrimSpace(string(raw)) == "" {
+		return proof, fmt.Errorf("retained row %s has no process exit evidence", instanceID)
+	}
+	var recorded map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &recorded); err != nil {
+		return proof, fmt.Errorf("retained row %s has invalid process exit evidence JSON object", instanceID)
+	}
+	if recorded == nil {
+		return proof, fmt.Errorf("retained row %s has no process exit evidence", instanceID)
+	}
+	var verdict string
+	if err := json.Unmarshal(recorded["v"], &verdict); err != nil || verdict != "exited" {
+		return proof, fmt.Errorf("retained row %s does not record an exited process", instanceID)
+	}
+	if err := json.Unmarshal(recorded["pid"], &proof.PID); err != nil || proof.PID <= 0 {
+		return proof, fmt.Errorf("retained row %s has no positive integer process exit pid", instanceID)
+	}
+	if err := json.Unmarshal(recorded["start"], &proof.Start); err != nil || proof.Start == "" {
+		return proof, fmt.Errorf("retained row %s has no non-empty process exit start time", instanceID)
+	}
+	if probe == nil {
+		probe = ProcessGone
+	}
+	gone, err := probe(proof.PID, proof.Start)
+	if err != nil {
+		return proof, fmt.Errorf("retained row %s recorded process exit check failed", instanceID)
+	}
+	if !gone {
+		return proof, fmt.Errorf("retained row %s recorded process exit not confirmed", instanceID)
+	}
+	proof.Gone = gone
+	return proof, nil
+}
+
+func (r *Run) InstallWithOptions(ctx context.Context, backup string, options InstallOptions) error {
+	recreateV21, maintenance := options.RecreateV21, options.Maintenance
 	if !maintenance {
 		return errors.New("install requires --maintenance-window after excluding all old writers")
 	}
@@ -125,15 +186,27 @@ func (r *Run) Install(ctx context.Context, backup string, recreateV21, maintenan
 		if err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 			return err
 		}
-		rows, err := db.QueryContext(ctx, "SELECT instance_id,state,pid,proc_starttime FROM spawns")
+		hasProcessEvidence := false
+		query := "SELECT instance_id,state,pid,proc_starttime,NULL FROM spawns"
+		if options.FreshStore {
+			if err = db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pragma_table_info('spawns') WHERE name='process_evidence')").Scan(&hasProcessEvidence); err != nil {
+				return err
+			}
+			if hasProcessEvidence {
+				query = "SELECT instance_id,state,pid,proc_starttime,process_evidence FROM spawns"
+			}
+		}
+		rows, err := db.QueryContext(ctx, query)
 		if err != nil {
 			return err
 		}
+		acceptedExits := 0
 		for rows.Next() {
 			var instanceID, state string
 			var pid any
 			var start any
-			if err = rows.Scan(&instanceID, &state, &pid, &start); err != nil {
+			var processEvidence []byte
+			if err = rows.Scan(&instanceID, &state, &pid, &start, &processEvidence); err != nil {
 				rows.Close()
 				return err
 			}
@@ -150,6 +223,22 @@ func (r *Run) Install(ctx context.Context, backup string, recreateV21, maintenan
 			if !ownedLive && state != "ended" && state != "missing" {
 				rows.Close()
 				return errors.New("old agent still live; operator must stop it")
+			}
+			if options.FreshStore && pid == nil {
+				if !hasProcessEvidence {
+					rows.Close()
+					return fmt.Errorf("retained row %s has no process exit evidence column", instanceID)
+				}
+				proof, err := confirmRetainedExit(instanceID, processEvidence, options.recordedExitProbe)
+				if err != nil {
+					rows.Close()
+					return err
+				}
+				acceptedExits++
+				if err = r.Evidence.JSON(fmt.Sprintf("raw/retained-exit-%03d.json", acceptedExits), proof); err != nil {
+					rows.Close()
+					return fmt.Errorf("retained row %s exit proof evidence could not be recorded: %w", instanceID, err)
+				}
 			}
 			if pid != nil && !ownedLive {
 				p, ok := pid.(int64)
@@ -195,15 +284,15 @@ func (r *Run) Install(ctx context.Context, backup string, recreateV21, maintenan
 			return err
 		}
 	}
-	if err = r.Evidence.JSON("raw/backup.json", map[string]any{"path": backup, "schema": version, "recreated": recreateV21}); err != nil {
+	if err = r.Evidence.JSON("raw/backup.json", map[string]any{"path": backup, "schema": version, "recreated": recreateV21 || options.FreshStore}); err != nil {
 		return err
 	}
-	if recreateV21 {
+	if recreateV21 || options.FreshStore {
 		moved := filepath.Join(backup, "original-store")
 		if err = os.Mkdir(moved, 0700); err != nil {
 			return err
 		}
-		for _, name := range []string{"state.db", "state.db-wal", "state.db-shm", "state.db.initlock"} {
+		for _, name := range []string{"state.db", "state.db-wal", "state.db-shm", "state.db-journal", "state.db.initlock"} {
 			p := filepath.Join(cfg, name)
 			if _, err = os.Lstat(p); os.IsNotExist(err) {
 				continue
@@ -219,7 +308,7 @@ func (r *Run) Install(ctx context.Context, backup string, recreateV21, maintenan
 	// Exercise the installer's --no-hooks preservation as well as the later
 	// probe's spawn-time hook merge. Cleanup verifies that every exact entry
 	// survives installation before removing this install phase's recorder.
-	if r.Settings == nil {
+	if r.Settings == nil && !options.NoRecorder {
 		if err = r.StartRecorder([]string{"SessionStart", "FileChanged", "PostToolBatch", "UserPromptSubmit", "Stop"}); err != nil {
 			return err
 		}

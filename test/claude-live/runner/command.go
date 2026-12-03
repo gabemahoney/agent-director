@@ -14,6 +14,10 @@ import (
 )
 
 type Command struct {
+	Sequence   int       `json:"sequence,omitempty"`
+	PID        int       `json:"pid,omitempty"`
+	DurationNS int64     `json:"duration_ns,omitempty"`
+	ClockJump  bool      `json:"clock_jump,omitempty"`
 	Name       string    `json:"name"`
 	Argv       []string  `json:"argv"`
 	Started    time.Time `json:"started"`
@@ -29,6 +33,16 @@ type Command struct {
 // and return only when their process and output readers have stopped.
 type Execute func(context.Context, []string, []string, io.Writer, io.Writer) (int, error)
 
+type processObserverKey struct{}
+
+// RecordCommandPID lets the existing executor seam retain invoking-process
+// identity, without changing its signature or reading process environments.
+func RecordCommandPID(ctx context.Context, pid int) {
+	if observe, ok := ctx.Value(processObserverKey{}).(func(int)); ok {
+		observe(pid)
+	}
+}
+
 func Exec(ctx context.Context, argv, environment []string, out, errout io.Writer) (int, error) {
 	if len(argv) == 0 {
 		return -1, errors.New("empty command")
@@ -38,7 +52,11 @@ func Exec(ctx context.Context, argv, environment []string, out, errout io.Writer
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
 	c.WaitDelay = time.Second
-	err := c.Run()
+	err := c.Start()
+	if err == nil {
+		RecordCommandPID(ctx, c.Process.Pid)
+		err = c.Wait()
+	}
 	if c.ProcessState == nil {
 		return -1, err
 	}
@@ -77,6 +95,17 @@ func (c *Commands) RunStatus(ctx context.Context, name string, limit time.Durati
 }
 
 func (c *Commands) run(ctx context.Context, name string, limit time.Duration, redact bool, argv ...string) (Command, []byte, error) {
+	return c.runChecked(ctx, name, limit, redact, nil, argv...)
+}
+
+// CheckStatus examines provider status in memory and retains only the verdict
+// and output hashes. The predicate must not return account or credential data.
+func (c *Commands) CheckStatus(ctx context.Context, name string, limit time.Duration, check func([]byte, []byte) bool, argv ...string) (Command, error) {
+	row, _, err := c.runChecked(ctx, name, limit, true, check, argv...)
+	return row, err
+}
+
+func (c *Commands) runChecked(ctx context.Context, name string, limit time.Duration, redact bool, check func([]byte, []byte) bool, argv ...string) (Command, []byte, error) {
 	if limit <= 0 || limit > 5*time.Minute {
 		return Command{}, nil, errors.New("command requires a limit at most five minutes")
 	}
@@ -84,18 +113,38 @@ func (c *Commands) run(ctx context.Context, name string, limit time.Duration, re
 	c.seq++
 	seq := c.seq
 	c.mu.Unlock()
-	row := Command{Name: name, Argv: append([]string(nil), argv...), Started: c.Now(), ExitCode: -1,
+	started := c.Now()
+	row := Command{Sequence: seq, Name: name, Argv: append([]string(nil), argv...), Started: started.UTC(), ExitCode: -1,
 		Stdout: fmt.Sprintf("raw/commands/%04d.stdout", seq), Stderr: fmt.Sprintf("raw/commands/%04d.stderr", seq)}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
+	ctx = context.WithValue(ctx, processObserverKey{}, func(pid int) { row.PID = pid })
 	var out, errout limitedBuffer
 	exit, err := c.Execute(ctx, argv, c.Environment, &out, &errout)
-	row.Ended, row.ExitCode, row.Timeout = c.Now(), exit, ctx.Err() != nil
+	ended := c.Now()
+	// Each time.Time supplies both endpoints from the same instant. Keep its
+	// monotonic reading for duration before UTC strips it for recorded times.
+	row.DurationNS = ended.Sub(started).Nanoseconds()
+	row.Ended, row.ExitCode, row.Timeout = ended.UTC(), exit, ctx.Err() != nil
+	delta := row.Ended.Sub(row.Started) - time.Duration(row.DurationNS)
+	row.ClockJump = delta > 10*time.Millisecond || delta < -10*time.Millisecond || row.Ended.Before(row.Started)
 	if exit == -1 && err != nil {
 		row.SpawnError = err.Error()
 	}
+	var accepted *bool
+	if check != nil {
+		ok := check(out.b, errout.b) && err == nil && exit == 0 && !row.Timeout
+		accepted = &ok
+		if !ok {
+			err = errors.Join(err, errors.New("provider subscription status unavailable; stop for intelligence"))
+		}
+	}
 	if redact {
-		projection, encodeErr := json.Marshal(map[string]any{"redacted": true, "stdout_bytes": len(out.b), "stdout_sha256": Digest(out.b), "stderr_bytes": len(errout.b), "stderr_sha256": Digest(errout.b)})
+		facts := map[string]any{"redacted": true, "stdout_bytes": len(out.b), "stdout_sha256": Digest(out.b), "stderr_bytes": len(errout.b), "stderr_sha256": Digest(errout.b)}
+		if accepted != nil {
+			facts["accepted"] = *accepted
+		}
+		projection, encodeErr := json.Marshal(facts)
 		if encodeErr != nil {
 			return row, nil, encodeErr
 		}
