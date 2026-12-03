@@ -118,9 +118,10 @@ agent:
   an agent while it works.
 
 While the agent is idle, either goes in as soon as it safely can. Neither
-interrupts or cancels the turn or answers a Dialog. The model sees
-`[agent-director: message N of M]` before each Message body. Batching, order,
-timing, risks and limits are in
+interrupts or cancels the turn or answers a Dialog. Covered Messages arrive
+as Claude Code hook feedback, with an agent-director separator before each
+body; your system prompt needs to account for that channel. Framing,
+batching, order, timing, risks and limits are in
 [Wait Turn delivery and waits](caller-contract.md#wait-turn-delivery-and-waits)
 and [Steer Turn delivery](caller-contract.md#steer-turn-delivery).
 

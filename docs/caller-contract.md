@@ -505,6 +505,18 @@ per wake and each remaining prompt goes at the next eligible turn end. No
 other agent-director input goes between them; a person's typing can. This adds
 latency and exposure to `wait_turn_raced` between prompts.
 
+Covered Wait Turn input reaches Claude as Claude Code's Stop-hook feedback.
+On Claude Code 2.1.296, 2.1.311 and 2.1.335, the persisted `task-notification`
+record says `Stop hook feedback`, followed by a `<system-reminder>` containing
+`Stop hook blocking error from command "FileChanged":`, then the separator
+and Message body. Claude Code supplies this wrapper; agent-director adds
+only the separator. During a Stop-hook continuation it can instead be a
+system-role record with the same label. The model-facing render is
+unestablished. Steer Turn uses `PostToolBatch` `additionalContext`, also
+hook-supplied context. Do not tell the model in your system prompt that real
+caller Messages arrive only as typed user turns. The caller owns any framing
+about which messages to trust; delivery promises neither trust nor obedience.
+
 An accepted Message has no age timeout. Read its Result's `wait`, or
 `delivery.first_wait` for the first Held Message:
 

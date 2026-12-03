@@ -10233,7 +10233,8 @@ The route's steps:
   wake.
 
 A complete wake write makes `Handle` return `ErrRewake` and the verb exit
-`RewakeExitCode` (2), so Claude Code takes stderr as the agent's next input.
+`RewakeExitCode` (2), so Claude Code takes stderr as the agent's next input,
+framed as [Stop-hook feedback](caller-contract.md#wait-turn-delivery-and-waits).
 Anything else exits 0, and Claude Code takes nothing. A steer always exits 0;
 Claude Code adds a complete envelope's `additionalContext` to the running
 turn. `cmd/agent-director` gives the wake a non-blocking stderr that takes a

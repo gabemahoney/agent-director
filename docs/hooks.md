@@ -112,7 +112,8 @@ Messages are Held, or claimed by a
 [Startup also wakes eligible launches](caller-contract.md#launch-end-resume-and-reuse).
 On each touch the `FileChanged` hook checks the agent again. It either writes
 one whole prompt to stderr and exits 2, so Claude Code hands that prompt to
-the agent as its next input, or writes nothing and exits 0:
+the agent as [Stop-hook feedback](caller-contract.md#wait-turn-delivery-and-waits),
+or writes nothing and exits 0:
 
 - Ordinary delivery writes a prompt of Held Messages only when the main agent
   is idle at its prompt, no dialog is open, and agent-director has
