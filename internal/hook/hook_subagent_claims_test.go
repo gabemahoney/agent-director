@@ -9,6 +9,8 @@ package hook_test
 import (
 	"slices"
 	"testing"
+
+	"github.com/gabemahoney/agent-director/internal/store"
 )
 
 // TestSubagentClaimFillsNoField: launches claimed by starts of another or the
@@ -206,4 +208,45 @@ func TestSubagentClaimClosedByFailure(t *testing.T) {
 		{name: "B5 confirms it", payload: variant(t, fxResult), at: at(4),
 			entries: []wantEntry{filled(r, subAgentID, subType, subLaunchDesc, subModel, subToolUseID, at(3))}},
 	})
+}
+
+// TestSubagentClaimStopFailure (b.zcv): a main failure closes stale claims
+// without inventing an empty background_tasks snapshot. Child failures,
+// including helper forks without agent_type, leave both claims and children.
+func TestSubagentClaimStopFailure(t *testing.T) {
+	for _, agentID := range []string{"", subAgentID, "ahelper-fork"} {
+		name := agentID
+		if name == "" {
+			name = "main"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newSubRow(t, subRowID)
+			child := filled(r, subAgentID, subType, subLaunchDesc, subModel, subToolUseID, at(1))
+			leftover := wantLaunch{subSecondToolUseID, subType, at(3)}
+			// Claude's failure builder uses the parent's transcript, also for
+			// helper forks; agent_id alone distinguishes these failures.
+			failure := variant(t, "stop-failure.json",
+				setKey("session_id", subSessionID),
+				setKey("transcript_path", "/x/"+subSessionID+".jsonl"),
+				setKey("agent_id", agentID))
+			r.script(t, []step{
+				{name: "running child", payload: variant(t, fxStart), at: at(1),
+					entries: []wantEntry{running(subAgentID, subType, false, at(1))}},
+				{name: "confirmed child", payload: variant(t, fxResult), at: at(2), entries: []wantEntry{child}},
+				{name: "stale request", payload: secondRequest(t), at: at(3), entries: []wantEntry{child}, launches: []wantLaunch{leftover}},
+				{name: "failure within grace", payload: failure, at: at(3) + 1000,
+					entries: []wantEntry{child}, launches: []wantLaunch{leftover}},
+			})
+			var remaining []wantLaunch
+			wantState := store.StateWaiting
+			if agentID != "" {
+				remaining, wantState = []wantLaunch{leftover}, store.StateWorking
+			}
+			r.script(t, []step{{name: "failure past grace", payload: failure, at: at(3) + 5000,
+				entries: []wantEntry{child}, launches: remaining}})
+			if got := mustGetSpawn(t, r.st, r.id).State; got != wantState {
+				t.Errorf("StopFailure state = %q; want %q", got, wantState)
+			}
+		})
+	}
 }

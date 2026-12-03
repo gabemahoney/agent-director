@@ -27,7 +27,7 @@ import (
 // suffix. AD's own UserPromptSubmit hook sees the wrapped prompt; undoing the
 // wrapping exactly gives the take evidence SR-3.3 needs
 // (recordClaudeSighting). Input issued into a running turn at a tool boundary
-// is seen by no such hook: the parent Stop ending that turn is its take
+// is seen by no such hook: the parent Stop or StopFailure ending that turn is its take
 // evidence instead (recordClaudeTurnEnd). No marker, nonce or id is ever
 // added to the text.
 // A force (SR-3.4, SR-4.2) takes the same wake: while its call runs, each
@@ -39,7 +39,7 @@ import (
 // prompt of the Steer Turn prefix, its body unchanged, as its stdout's one
 // additionalContext (handleClaudeSteer), measured by the Launch's Steer Turn
 // snapshot. That is the input issued into a running turn whose
-// parent Stop is its take evidence.
+// parent Stop or StopFailure is its take evidence.
 
 // unwrapClaudeWake undoes the captured Launch's wrapping of a UserPromptSubmit prompt
 // exactly, returning the body AD's hook wrote, or false when the prompt is not
@@ -94,7 +94,7 @@ type claudeRouteStore interface {
 	ReadBusySendRouteFacts(ctx context.Context, instanceID string, gate store.HookGate) (store.BusySendRouteFacts, error)
 }
 
-// routeFactsReader is the route facts read alone, for the Stop and idle
+// routeFactsReader is the route facts read alone, for the Stop, StopFailure and idle
 // re-signal and SessionStart's watch path.
 type routeFactsReader interface {
 	ReadBusySendRouteFacts(ctx context.Context, instanceID string, gate store.HookGate) (store.BusySendRouteFacts, error)
@@ -140,7 +140,7 @@ func claudeCallbackSession(res ClassifyResult, session string) bool {
 // an endpoint that cannot be created where the Launch's record names it,
 // writes nothing. A send's touch before the watch is registered is recovered
 // by one finite detached startup touch after this hook exits (decision 19).
-// With a startup prompt its first Stop still supplies the touch instead. As
+// With a startup prompt its first Stop or StopFailure supplies the touch. As
 // the Launch's startup or readiness event (SR-3.1) it first finishes a force
 // abandoned by its call (recoverClaudeAbandonedForce), such as one left
 // running across a compaction's SessionStart. It carries no permission
@@ -189,23 +189,23 @@ type busySendTurnEnder interface {
 	RecordBusySendTurnEnd(context.Context, store.BusySendTurnEnd) (store.BusySendTurnEndResult, error)
 }
 
-// readClaudeTurnEnd is an owned parent Claude Stop's entry read for its take
-// evidence (SR-3.3; E4 Main Agent decisions 1 and 2), made before that
-// Stop's own gated write and any wait on another writer. Only a Stop with no
-// agent_id and a consistent payload session, for the hook's gate in the
-// current covered Launch (claudeRouteFacts), reads it. A subagent's or background
+// readClaudeTurnEnd reads an owned parent Claude Stop or StopFailure's take
+// evidence at entry (SR-3.3; E4 Main Agent decisions 1 and 2), before its own
+// gated write and any wait on another writer. Only these events with no
+// agent_id and a consistent payload session read it, for the hook's gate in
+// the current covered Launch (claudeRouteFacts). A subagent's or background
 // callback, a SubagentStop, a Notification or any other event never does.
 // observed is the hook's start (Handle's start), captured before any store
 // call. The read returns ordinary tool-boundary prompts whose completion was
 // committed before its SQLite snapshot, with an output observation strictly
 // before observed (store.ReadBusySendTurnEndPrompts): a completion that
-// commits after the snapshot never counts at this Stop, while the time
+// commits after the snapshot never counts at this turn end, while the time
 // comparison relies on the wall clock, which a step can misorder. It returns
 // nil when there is nothing to record; a failed read is logged and supplies
 // no evidence.
 func readClaudeTurnEnd(ctx context.Context, st HookStore, instanceID string, gate store.HookGate, res ClassifyResult,
 	observed time.Time, logger *log.Logger) *store.BusySendTurnEnd {
-	if res.Agent != store.AgentClaude || res.EventName != EventNameStop || res.AgentID != "" || res.UnknownEvent {
+	if res.Agent != store.AgentClaude || (res.EventName != EventNameStop && res.EventName != EventNameStopFailure) || res.AgentID != "" || res.UnknownEvent {
 		return nil
 	}
 	s, ok := st.(busySendTurnEnder)
@@ -229,12 +229,12 @@ func readClaudeTurnEnd(ctx context.Context, st HookStore, instanceID string, gat
 	return &te
 }
 
-// recordClaudeTurnEnd records te, a parent Claude Stop's entry read
-// (readClaudeTurnEnd), as take evidence after that Stop's own gated write
+// recordClaudeTurnEnd records te, a parent Claude Stop or StopFailure's entry read
+// (readClaudeTurnEnd), as take evidence after that event's own gated write
 // applied and before resignalClaudeWake reads the awaiting count. The store
 // revalidates the gate and destination in its own transaction and admits
-// only te's tool-boundary prompts still at their entry revision. A Stop never
-// admits or orders a wake. A nil te records nothing.
+// only te's tool-boundary prompts still at their entry revision. A turn end
+// never admits or orders a wake. A nil te records nothing.
 // It is fail-open: it writes nothing to stdout, carries no continuation,
 // permission decision or force authority, and a failure is logged and
 // supplies no evidence.
@@ -249,8 +249,8 @@ func recordClaudeTurnEnd(ctx context.Context, st HookStore, te *store.BusySendTu
 }
 
 // resignalClaudeWake is the main agent's turn end for busy send (decision 10):
-// after a Stop's, or the idle-prompt Notification's, own write applied, a
-// covered Claude Launch with Messages Held and no earlier issued input still
+// after a Stop's, StopFailure's, or idle-prompt Notification's own write
+// applied, a covered Claude Launch with Messages Held and no earlier input still
 // awaiting evidence it was taken gets its wake endpoint touched. So does one
 // whose force was abandoned by its call (claudeForceAbandoned), even with no
 // Message Held because the force still claims them all: this turn end is the
@@ -261,7 +261,7 @@ func recordClaudeTurnEnd(ctx context.Context, st HookStore, te *store.BusySendTu
 // force's call runs. A lost touch leaves the Messages Held, and the abandoned
 // force open, for the next eligible event.
 func resignalClaudeWake(ctx context.Context, st HookStore, hc HandleConfig, instanceID string, gate store.HookGate, res ClassifyResult, logger *log.Logger) {
-	if res.EventName != EventNameStop && !res.WaitingIfWorking {
+	if res.EventName != EventNameStop && res.EventName != EventNameStopFailure && !res.WaitingIfWorking {
 		return
 	}
 	f, ok := claudeRouteFacts(ctx, st, instanceID, gate, res, logger)

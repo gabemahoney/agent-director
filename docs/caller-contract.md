@@ -3048,8 +3048,29 @@ it as uncertain delivery; never replay it blindly.
 
 ### Lost end-of-turn reports
 
-If Claude's `Stop` and idle-prompt Notification are both lost, the row can
-stay `working` while idle, and permission holds can keep input waiting until
+Claude's main-agent `StopFailure` (no `agent_id`) reports an API-error turn
+end as `waiting` and supplies the same eligible permission `turn_end` proof
+as `Stop`. A child's or helper fork's `StopFailure` carries `agent_id` and
+only soft-refreshes the row; it supplies no turn-end proof. Claude's
+`last_turn_errored` stays `null`: `waiting` reports lifecycle state, not a
+successful outcome.
+
+Claude Code arms the idle-prompt Notification only after a composer submit;
+a wake-only covered agent depends on `Stop` or `StopFailure`. Some turn ends
+fire no hook: the local "Prompt is too long" blocking limit, model consent
+or policy refusals, internal query errors and pre-request replacements
+([upstream issue](https://github.com/anthropics/claude-code/issues/104951)).
+Those rows stay `working` until a later hook or check changes them; checks
+do not reconstruct the missing turn end.
+
+`StopFailure` is asynchronous and has no fixed write deadline. A delayed
+report can land after a newer turn started by pane input a person submits or
+by explicitly forced delivery. Only ordinary covered sends stay Held for
+`turn_running` while the row remains `working`, until the failure report
+writes and re-signals them.
+
+If Claude's applicable turn-end hook and idle-prompt Notification are lost,
+the row can stay `working` while idle, and permission holds can keep input waiting until
 someone inspects the pane. Use
 [inspected input](#inspected-input-past-a-dialog-hold) for an uncovered row,
 or [keyless pause](#keyless-pause-of-a-covered-agent) for covered Claude.
@@ -3058,8 +3079,8 @@ lost hooks or supply missing dialog proof. Relay delivery is derived when a
 request is read; it does not wait for a sweep.
 
 A hook that ends a turn proves gone only the requests recorded before the
-whole second it started. This holds for a main-turn end (Claude's `Stop` or
-idle-prompt Notification, Codex's `Stop` or `Interrupt`) and for a Claude
+whole second it started. This holds for a main-turn end (Claude's `Stop`,
+`StopFailure` or idle-prompt Notification, Codex's `Stop` or `Interrupt`) and for a Claude
 subagent's `SubagentStop`, which covers only that subagent's requests. A
 request recorded in that second, even just before the turn ended, stays
 unproven and holds until a later proof.
