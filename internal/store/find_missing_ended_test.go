@@ -11,10 +11,100 @@ import (
 	"database/sql"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// TestMarkPauseEndedGuards (b.ern): only a live Codex row with the examined
+// snapshot and complete evidence of its recorded process's exit can end
+// without SessionEnd. Refusals leave both the row and its cleanup untouched.
+func TestMarkPauseEndedGuards(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		agent  string
+		state  string
+		change func(*store.RowSnapshot, *store.ProcessExit)
+	}{
+		{name: "verified exit"},
+		{name: "non-Codex", agent: store.AgentClaude},
+		{name: "ended", state: store.StateEnded},
+		{name: "missing", state: store.StateMissing},
+		{name: "snapshot mismatch", change: func(s *store.RowSnapshot, _ *store.ProcessExit) { s.RowVersion++ }},
+		{name: "no exited evidence", change: func(_ *store.RowSnapshot, e *store.ProcessExit) { *e = store.ProcessExit{} }},
+		{name: "no pid", change: func(_ *store.RowSnapshot, e *store.ProcessExit) { e.PID = 0 }},
+		{name: "no start", change: func(_ *store.RowSnapshot, e *store.ProcessExit) { e.Start = "" }},
+		{name: "no time", change: func(_ *store.RowSnapshot, e *store.ProcessExit) { e.AtMillis = 0 }},
+		{name: "another process", change: func(_ *store.RowSnapshot, e *store.ProcessExit) { e.PID++ }},
+		{name: "another start", change: func(_ *store.RowSnapshot, e *store.ProcessExit) { e.Start = "other-start" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newV5Store(t)
+			agent, state := tc.agent, tc.state
+			if agent == "" {
+				agent = store.AgentCodex
+			}
+			if state == "" {
+				state = store.StateWaiting
+			}
+			id := f.seed(state, "pause-session", apitest.WithAgent(agent), apitest.WithLaunchIdentity(fullIdentity()))
+			token := seedRequest(t, f, id)
+			mix := f.seedCloseMix(id)
+			row := rvExamine(t, f, id)
+			exit := store.ProcessExit{PID: row.Identity.PanePID, Start: row.Identity.PaneStarttime, AtMillis: time.Now().UnixMilli()}
+			snapshot := row.Snapshot
+			if tc.change != nil {
+				tc.change(&snapshot, &exit)
+			}
+			before, requests := f.rawColumns(id), f.reuseRequests(t, id)
+			mark := store.TrailMark(t)
+			var prior string
+			var res store.CondResult
+			var recorded bool
+			var err error
+
+			lo, hi := cmWindow(func() {
+				prior, res, recorded, err = f.s.MarkPauseEndedIfSameLifeFrom(id, snapshot, exit)
+			})
+
+			if tc.name != "verified exit" {
+				if err != nil || prior != "" || res != store.CondChanged || recorded {
+					t.Fatalf("pause end = %q, %v, %t, %v; want unchanged", prior, res, recorded, err)
+				}
+				if after := f.rawColumns(id); !reflect.DeepEqual(after, before) {
+					t.Errorf("refusal changed row: before %+v; after %+v", before, after)
+				}
+				if after := f.reuseRequests(t, id); !reflect.DeepEqual(after, requests) {
+					t.Errorf("refusal changed requests: before %+v; after %+v", requests, after)
+				}
+				f.assertMixUnchanged(mix)
+				for _, event := range []string{"ad.spawn.state_transition", "ad.row_mutation.committed", "ad.find_missing.tick"} {
+					if lines := store.TrailEventsSince(t, mark, event, id); len(lines) != 0 {
+						t.Errorf("refusal emitted %s: %v", event, lines)
+					}
+				}
+				return
+			}
+			if err != nil || prior != state || res != store.CondApplied || !recorded {
+				t.Fatalf("pause end = %q, %v, %t, %v; want applied with recorded exit", prior, res, recorded, err)
+			}
+			after := rvExamine(t, f, id)
+			if after.State != store.StateEnded || after.SessionID != row.SessionID || after.EndReportedAtMillis != 0 || after.RowVersion != row.RowVersion+1 {
+				t.Errorf("row = %+v; want ended, retained session, no end report and one version advance", after)
+			}
+			if value, c := after.ProcessConfirmation(); value != store.ProcessExited || c.Status != store.ConfirmationConfirmed || c.ConfirmedAtMillis != exit.AtMillis {
+				t.Errorf("process = %s, %+v; want confirmed exit at %d", value, c, exit.AtMillis)
+			}
+			request, err := f.s.GetPermissionRequest(id, token)
+			if err != nil || request.Decision != "deny" || request.DecisionReason != store.DecisionReasonEnded || request.ClosedAt.IsZero() || request.ProvenGoneHow != store.ProvenGoneAgentGone {
+				t.Errorf("request = %+v, %v; want denied ended and proven agent_gone", request, err)
+			}
+			f.assertMixClosedInWindow(mix, lo, hi)
+		})
+	}
+}
 
 // storeEndReportRaw writes v to id's end_reported_at as it is, bypassing the
 // store's writes, so a value only a hand edit stores is expressible.

@@ -947,21 +947,36 @@ func (w *killStore) failStateReads(err error) { w.stateErr = orInjected(err) }
 // MarkEndedIfSameLife counts the attempt, then returns failEndedMove's error,
 // else delegates (the Codex move to ended pause makes).
 func (w *killStore) MarkEndedIfSameLife(id string, examined api.RowSnapshot) (string, api.CondResult, error) {
+	prior, res, _, err := w.endedMove(func() (string, api.CondResult, bool, error) {
+		prior, res, err := w.st.MarkEndedIfSameLife(id, examined)
+		return prior, res, false, err
+	})
+	return prior, res, err
+}
+
+// MarkPauseEndedIfSameLifeFrom keeps the same race/error seam for report-free pause.
+func (w *killStore) MarkPauseEndedIfSameLifeFrom(id string, examined api.RowSnapshot, exit store.ProcessExit) (string, api.CondResult, bool, error) {
+	return w.endedMove(func() (string, api.CondResult, bool, error) {
+		return w.st.MarkPauseEndedIfSameLifeFrom(id, examined, exit)
+	})
+}
+
+func (w *killStore) endedMove(write func() (string, api.CondResult, bool, error)) (string, api.CondResult, bool, error) {
 	w.endedTries++
 	if hook := w.beforeEnded; hook != nil {
 		w.beforeEnded = nil
 		hook()
 	}
 	if w.endedErr != nil {
-		return "", 0, w.endedErr
+		return "", 0, false, w.endedErr
 	}
-	prior, res, err := w.st.MarkEndedIfSameLife(id, examined)
+	prior, res, recorded, err := write()
 	if err == nil && res == api.CondApplied && w.afterEnded != nil {
 		hook := w.afterEnded
 		w.afterEnded = nil
 		hook()
 	}
-	return prior, res, err
+	return prior, res, recorded, err
 }
 
 // MarkSignalPauseEndedWithin delegates busy uncovered Codex's deliberate end.

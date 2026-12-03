@@ -237,9 +237,11 @@ for `resume`, agent-director still refers to the previous session.
 
 For recovery, a Codex spawn reaches `ended` after an end report and confirmation
 that its agent process exited. `status`, `get`, `get-many`, `list`, `sweep` or
-`pause` can confirm it. [Busy Codex pause](caller-contract.md#keyless-pause-of-busy-uncovered-codex)
-records a verified deliberate exit without an end report. `/exit` alone does not immediately change the reported
-state. See [When a Codex agent exits](caller-contract.md#when-a-codex-agent-exits)
+`pause` can confirm it. After delivering `/exit`, waiting Codex `pause` also
+records a verified same-launch process exit without an end report, as does
+[busy Codex pause](caller-contract.md#keyless-pause-of-busy-uncovered-codex).
+`/exit` alone does not immediately change the reported state.
+See [When a Codex agent exits](caller-contract.md#when-a-codex-agent-exits)
 for caller handling.
 
 ### The shell between Codex and the hook

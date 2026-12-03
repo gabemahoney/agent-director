@@ -77,7 +77,7 @@ and a permission request reads `check_permission`. A turn that ends in an
 error sends no event; an eligible read or sweep can move it to `waiting` (see
 [The Codex turn](hooks.md#the-codex-turn)). No Codex tool reads `ask_user`.
 A session change in the agent (`/clear`, `/new`, `/fork`, `/resume`) shows
-from the next prompt, and the `SessionEnd` that `/exit` sends leaves the
+from the next prompt, and a `SessionEnd` received after `/exit` leaves the
 row's state as it is, until a recovery check or `pause` sees the agent gone (see
 [How a Codex row ends](hooks.md#how-a-codex-row-ends)). After Codex's `/review` the row can
 read `working` until the next prompt. The events and the limits are in

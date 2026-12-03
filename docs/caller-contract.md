@@ -2337,7 +2337,8 @@ caveat below. Success permits `resume`; a refusal requires the action for its
 cause. This path checks the agent's exit, without covered delivery or pause
 claims.
 
-Waiting Codex still uses `/exit` under the relay guard. Pending remains
+Waiting Codex uses `/exit` under the relay guard and
+[verifies its exit](#when-a-codex-agent-exits). Pending remains
 ineligible, except for the [end-report check](#when-a-codex-agent-exits).
 `only_if_waiting: true` still refuses uncovered rows with `agent_not_covered`.
 Uncovered Claude, Cursor, pane-only and covered rows keep their own rules.
@@ -2496,12 +2497,14 @@ state reads can make the same guarded move through
 
 - A busy uncovered row uses [keyless pause](#keyless-pause-of-busy-uncovered-codex),
   including when its agent already exited without an end report.
-- A waiting agent exits after the `/exit` and `pause` returns success with the row
-  `ended`.
+- After delivering `/exit` and Enter to a waiting agent, `pause` returns success
+  with the row `ended` once it verifies that launch's recorded agent process
+  exited, even without an end report.
 - A remaining live row whose agent already exited with an end report, pending included,
   returns success having sent nothing, and the row is `ended`.
-- On the waiting keys path, a gone agent with no end report, or one that
-  cannot be judged, gets `ErrTmuxSendKeys` or `ErrPauseTimeout`.
+- An agent already gone without an end report before pause delivers its keys
+  can get `ErrTmuxSendKeys`. After delivery, an exit that cannot be verified
+  within the wait gets `ErrPauseTimeout`.
   [Shared recovery](#bounded-recovery-on-state-reads) then settles the row.
 
 If a waiting Codex row has a draft exceeding 64 lines, `pause` submits the
