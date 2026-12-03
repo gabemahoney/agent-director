@@ -8792,6 +8792,7 @@ filtering saved selectors and carrying only the private latest load target
 adds its composition at the applicable entry points (its program, its
 argument check, its settings, its environment and its pre-trust) and
 never assembles an argv elsewhere.
+Resume's per-call permission path is owned by [Resume](#resume).
 
 Droid's adapter consumes the validated model directive and composes the
 program plus `--settings` and an AD-owned overlay path. **Must use:** both
@@ -18782,21 +18783,20 @@ unknown targets, then reads the validated published conversation binding
 ([Launch coverage](#launch-coverage)). A covered provider outside this binary's
 table delegates the whole call as described below, even without option
 overrides. Supported and uncovered conversations keep the local path: the
-Agent Defaults gate and provider capability check precede the state guard.
+Agent Defaults gate (`ErrCantSend`) and then the pane-only capability refusal
+(`ErrAgentCapabilityUnsupported`) precede the state guard.
 The selected recipient runs those remaining checks and launch work; the
 sender performs no local defaults, state/session/transcript, trust, tmux,
 candidate or launch work before dispatch.
 
-The remaining local steps run in order (SR-8.1). The following no-write
-guarantees describe that local execution, not a remote call whose reply was
-lost. Every local refusal before the move to `pending`
-(step 11) writes nothing: no row, parent-id, trust, history or
-permission-request write, no `ad.resume.*` event and no create. The only
-tmux call before the move is the pre-launch lookup (step 8), whose
-`ad.provenance.disagree` records are the one thing such a refusal may
-still write. A refusal before pre-trust (step 10) also writes no trust
-entry; a move that loses its race after pre-trust leaves the entry
-written, harmlessly:
+The remaining local steps run in order. These guarantees describe local
+execution, not a remote call whose reply was lost. Before pre-trust (step 10),
+a refusal changes no row, parent-id, trust, history or permission-request data
+and emits no `ad.resume.*` event. The only tmux call before the move to
+`pending` (step 11) is the pre-launch lookup (step 8); its
+`ad.provenance.disagree` records are the only possible writes before pre-trust.
+A move that loses its race after pre-trust leaves the trust entry written.
+No create occurs before the move:
 
 1. The dispatch reads above have established the target and local path.
 2. State must be `ended` or `missing` → otherwise
@@ -18834,6 +18834,12 @@ written, harmlessly:
    CLI; `get` shows it); the fresh conversation starts with no memory of the old
    one. Cursor's no-session refusal uses the unique-id recovery above,
    preserving the original row/session/transcript/artifacts rather than reuse.
+   After the session-ID check, a non-empty `ResumeParams.Allow` on Codex or
+   Cursor returns `ErrPermissionsUnsupported`. MUST reuse
+   `spawn.RefuseCodexPermissions` / `spawn.RefuseCursorPermissions` here,
+   before all saved-environment, cwd and transcript checks below. This refusal
+   writes nothing, makes zero tmux calls and launches nothing. Nil or empty
+   input preserves each agent's existing path; pane-only agents already refused.
 4. The row's stored extra env has no key that sets `HOME`, whatever its
    value, an empty one included: neither the key `HOME` nor one such as
    `HOME=/x` whose name before the first `=` is `HOME`
@@ -19002,6 +19008,13 @@ written, harmlessly:
    mode, an empty initial prompt and private latest load target through the
    shared selection described above; it also forwards the actual opened store
    path privately. No agent's saved initial prompt is replayed.
+   `resumeDeps.allow` carries the call's entries through every transcript-success
+   route to `resumeAfterJsonl`, then `RelaunchInput.Allow`. For Claude,
+   `ComposeRelaunch` sets `Resolved.Permissions.Allow` only for non-empty input;
+   nil or empty input leaves `Permissions` nil. MUST reuse `synthesizeSettings`
+   and `mergePermissions`, preserving exact strings and order, configured
+   permissions, lifecycle hooks and the covered launch's owned busy-send wake.
+   Persistence boundaries are in [What's not carried over](#whats-not-carried-over).
    Token and composition run before the move, so a failure writes nothing. Relaunch applies
    no spawn argument validation; it removes parsed session selectors and
    values, Claude print mode and orphaned cloud controls through the
@@ -19010,7 +19023,8 @@ written, harmlessly:
    values are complete, re-encoding altered clusters only
    when necessary and retaining relative option order. Incomplete required
    values get literal filtering only, with rejection left to the agent parser.
-   The stored list is unchanged. The complete request then passes
+   The stored list is unchanged. The complete request, including this call's
+   allow entries in `--settings`, then passes
    `spawn.CheckCreateSize` with the production tmux client before pre-trust
    or the move. A size, NUL or budget-discovery refusal is
    `ErrTmuxSessionCreate`, with the row untouched; see
@@ -19023,7 +19037,8 @@ written, harmlessly:
     or `skipped` for saved `NoPreTrust`. Best effort: its outcome never changes
     resume's control flow or error. See
     [Workspace-trust pre-write](#workspace-trust-pre-write).
-11. The move to `pending` (`MoveToPendingWithExit` with step 8's evidence,
+11. The move to `pending` (`MoveToPendingWithExit` with step 8's exit evidence
+    and the independently staged Agent Defaults from `resumeDeps.defaults`,
     SR-8.3): one conditional write guarded on the row's `RowSnapshot` as
     read. It sets the launch start
     (one read of the Client's clock), the new token, the launch's socket,
@@ -19032,7 +19047,8 @@ written, harmlessly:
     this process (`spawn.CurrentLaunchOwner`, b.kdf). It clears `pid`,
     `proc_starttime`, `ended_at`, the liveness note and the server and
     pane identity, and keeps the session id, transcript path, life,
-    pre-trust choice and history. In the same transaction it closes the
+    pre-trust choice and history. The allow list is never an Agent Default or
+    part of the candidate's stored data. In the same transaction it closes the
     row's running subagent entries (`lost`, `agent_gone`, at the launch
     start it sets) and deletes its claimable launches (see
     [The liveness close of subagent entries](#the-liveness-close-of-subagent-entries)). This is resume's only parent-id write.
@@ -19144,6 +19160,12 @@ command, caller process/PID/host/user and parent instance identity, and the
 original absolute deadline. These are references, not a parsed config snapshot
 or injected Go `TmuxClient`. The recipient loads the referenced configuration,
 opens only the existing store and checks its exact id before `Resume`.
+
+`ResumeParams.Allow` uses `json:"allow,omitempty"`: nil and zero-length lists
+omit the key, preserving the existing handoff. Non-empty lists travel unchanged
+and the recipient applies the guards above. `resumedelegate.DecodeParams`
+rejects unknown fields, so a recipient without this field refuses before
+mutation rather than dropping the entries.
 
 Discovery and selection spend that original deadline. Enumeration checks
 cancellation between directory batches and versions, and metadata/hash reads
@@ -19602,12 +19624,14 @@ by Claude Code, so the two slug rules are not symmetric. Pinned by
 
 ### What's not carried over
 
-`Permissions` is the sole piece of spawn state NOT reconstructed on
-resume:
-
-- **`Permissions`** — the synthesized `--settings` JSON carries fresh
-  hook entries on resume but no `permissions` block. Resume relies
-  on Claude Code's tier-stack permissions.
+Per-call permissions are not reconstructed from earlier launches or templates.
+Resume uses only this call's allow entries through the composition in
+[step 9](#verb-pkgapiresumego). Agent-director never saves them to the row,
+saved arguments or environment, templates, provider settings or busy-send
+records. A later omitted list cannot recover an earlier grant. This needs no
+schema change: older rows keep the same current conversation and history.
+Independent configuration still applies through [Claude's native
+tiers](permissions.md#per-tier-concatenation).
 
 A Codex row carries no synthesized settings to begin with: its relaunch
 rebuilds the per-launch settings block from the config in force at the
@@ -27898,8 +27922,9 @@ detail.
   (`apiTmuxTmpdir`, through `useSharedTmuxTmpdir`; `TMUX` unset,
   `AGENT_DIRECTOR_INSTANCE_ID` empty), whose per-user socket directory
   exists. It sets no environment unless its test already changed one of
-  those variables, so its test may run in parallel. `e.resume(id)` calls
-  `api.Resume` with all of them; `e.columns(t, id)` reads the row through
+  those variables, so its test may run in parallel. `e.resume(id, params...)`
+  calls `api.Resume` with all of them and optional `api.ResumeParams`; `id`
+  overrides any supplied `InstanceID`. `e.columns(t, id)` reads the row through
   `apitest.ReadSpawnColumns`.
 - `e.seedResumable(t, state, opts...)` / `e.seedRow(t, resumableSpec)` seed
   a resumable row (default `ended`) through `apitest.SeedSpawn` options:
@@ -27932,8 +27957,9 @@ launch through `tmuxfix.Recorder`, seed the current transcript under the
 test's temporary agent home, and assert the stored argument list is unchanged.
 Composition-only cases use `internal/spawn/relaunch_test.go`'s
 `newRelaunchEnv`, `relaunch` and `onlyCreate`, which supply a persisted-shaped
-row, isolated socket and Recorder. **Must use:** these existing fixtures for
-new replay coverage; do not duplicate store/socket/create arrangements or
+row, isolated socket and Recorder, with an optional transient `allow` list.
+**Must use:** these existing fixtures for new replay coverage; do not duplicate
+store/socket/create arrangements or
 mix transcript-selection fallback cases into argument extraction tests.
 
 **Lookup and held-name scenes on the kill fixture.** Tests of resume's
@@ -27950,8 +27976,9 @@ not `resumeEnv`:
   `holderKind` holding the recorded name, or any name through
   `killRow.withName`; `holderOtherStoreOldToken` is another store's label
   with the row's id and another token); `storedFormOf`; the runners
-  `resume`, `resumeWith` and `resumeClient` (through `api.Client`, with
-  `[tmux]` settings); `ruleInstant` (the whole-second instant the
+  `resume(id, params...)`, `resumeWith(store, id, params...)` (optional
+  `api.ResumeParams`, with `id` overriding `InstanceID`) and `resumeClient`
+  (through `api.Client`, with `[tmux]` settings); `ruleInstant` (the whole-second instant the
   starting-session rule reads, after the lookup's Q) and
   `createdBefore`; `verbDisagrees(t, verb, id)`, a call's
   `ad.provenance.disagree` records (`resumeDisagrees` and `killDisagrees`
@@ -27968,7 +27995,11 @@ not `resumeEnv`:
   lookup, any name-based call and every bound socket's sessions.
   `snapshotResume` / `assertResumeWroteNothing` are resume's wrappers
   over it, and `snapshotReuse` reuse's. Because it reads every trail
-  record since the snapshot, a test that uses it is serial.
+  record since the snapshot, a test that uses it is serial. For a refusal
+  before lookup, such as unsupported resume permissions, also assert zero
+  tmux calls: this shared helper permits one lookup.
+  Pass the real store to `resumeWith` when the hooked wrapper does not forward
+  a needed optional capability.
 - `pkg/api/resume_fixture_test.go` also holds `hookLock`, the lock and
   one-shot-hook helper shared by the hooked store wrappers
   (`hookedResumeStore`, `hookedReuseStore`).

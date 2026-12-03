@@ -213,11 +213,21 @@ func TestPrivateResumeEntryStaysPrivate(t *testing.T) {
 }
 
 func TestPrivateResumeRecipientRefusesBeforeMutation(t *testing.T) {
-	for _, scenario := range []string{"wrong store", "missing store", "malformed params", "unsupported format", "expired"} {
+	for _, scenario := range []string{"wrong store", "missing store", "malformed params", "unsupported format", "expired", "codex allow"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := privateResumeRequest(t)
 			recipientID := "recipient-" + r.StoreID
-			if _, err := apitest.SeedSpawn(r.StorePath, recipientID, store.StateEnded, t.TempDir(), "off", "", false); err != nil {
+			opts, session := []apitest.SpawnOption{}, ""
+			if scenario == "codex allow" {
+				session = "saved-session"
+				opts = append(opts, apitest.WithAgent(store.AgentCodex), apitest.WithExtraEnv(map[string]string{"HOME": "/invalid/saved"}))
+				r.Params = json.RawMessage(`{"instance_id":"` + recipientID + `","allow":["Read(/notes/**)"]}`)
+				if err := os.WriteFile(r.ConfigPath, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				holdRuntimeInstallationLock(t, r.Home)
+			}
+			if _, err := apitest.SeedSpawn(r.StorePath, recipientID, store.StateEnded, t.TempDir(), "off", session, false, opts...); err != nil {
 				t.Fatal(err)
 			}
 			before, err := apitest.ReadSpawnColumns(r.StorePath, recipientID)
@@ -247,6 +257,9 @@ func TestPrivateResumeRecipientRefusesBeforeMutation(t *testing.T) {
 			}
 			if scenario == "wrong store" && (response.Error.Name != "ErrInternal" || response.Error.Description != "resume delegation: store identity mismatch; nothing was written or launched") {
 				t.Fatalf("wrong-store guard order: %+v", response.Error)
+			}
+			if scenario == "codex allow" && (response.Error.Name != "ErrPermissionsUnsupported" || len(response.Error.Details) != 0) {
+				t.Fatalf("recipient permission guard: %+v", response.Error)
 			}
 			after, err := apitest.ReadSpawnColumns(originalStore, recipientID)
 			if err != nil || !reflect.DeepEqual(before, after) {

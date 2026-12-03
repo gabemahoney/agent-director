@@ -10,10 +10,13 @@ package api_test
 // values are usable is internal/spawn's TestConfigDirUsable.
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -176,8 +179,8 @@ func TestResumeTranscript(t *testing.T) {
 	t.Parallel()
 	fallback := func(e *histEnv) string { return "fallback " + e.recomputed(histCurrent) }
 	cases := []histCase{
-		{name: "persisted current wins over older transcript", row: histRow{persisted: "present", entries: []histEntry{{id: "sess-older", onDisk: true}}}, want: histCurrent},
-		{name: "NULL path heals via config dir", row: histRow{cfg: "dir", current: true}, want: histCurrent},
+		{name: "persisted current wins over older transcript", allow: []string{"Read(/notes/persisted)"}, row: histRow{persisted: "present", entries: []histEntry{{id: "sess-older", onDisk: true}}}, want: histCurrent},
+		{name: "NULL path heals via config dir", allow: []string{"Read(/notes/fallback)"}, row: histRow{cfg: "dir", current: true}, want: histCurrent},
 		{name: "non-ENOENT persisted stat failure heals via config dir", row: histRow{persisted: "blocked", cfg: "dir", current: true}, want: histCurrent},
 		{name: "rotted path heals via config dir", row: histRow{persisted: "rotted", cfg: "dir", current: true}, want: histCurrent},
 		{name: "rotted path heals via default folder", row: histRow{persisted: "rotted", current: true}, want: histCurrent},
@@ -192,6 +195,11 @@ func TestResumeTranscript(t *testing.T) {
 		{name: "history read fails", historyErr: true, wantErr: errHistory},
 	}
 	for _, agent := range []string{"claude", "codex"} {
+		for _, allow := range [][]string{nil, {}} {
+			cases = append(cases, histCase{name: fmt.Sprintf("%s compatible allow %v", agent, allow != nil),
+				row: histRow{agent: agent, persisted: "present"}, allow: allow, want: histCurrent})
+		}
+
 		for _, persisted := range []string{"", "rotted"} {
 			cases = append(cases, histCase{name: agent + " missing current " + persisted + " never opens older history after folder change",
 				row:     histRow{agent: agent, persisted: persisted, cfg: "dir", current: agent == "codex", entries: []histEntry{{id: "sess-newer", age: 1, recomputedOnDisk: true}, {id: "sess-older", age: 2, onDisk: true}}},
@@ -222,6 +230,7 @@ func TestResumeTranscript(t *testing.T) {
 type histCase struct {
 	name       string
 	row        histRow
+	allow      []string
 	hooks      bool // the agent restarts and its SessionEnd ends the row first
 	historyErr bool // the history read fails
 	want       string
@@ -271,7 +280,7 @@ func runHistCase(t *testing.T, tc histCase) {
 	mark := trailMark(t)
 
 	_, err := api.Resume(s, e.env.rec, e.env.pc, e.env.cfg, e.env.storeID, e.env.clock.Now, e.env.lg,
-		api.ResumeParams{InstanceID: e.id})
+		api.ResumeParams{InstanceID: e.id, Allow: tc.allow})
 
 	if tc.want != "" {
 		if err != nil {
@@ -284,6 +293,15 @@ func runHistCase(t *testing.T, tc histCase) {
 		}
 		if sid, ok := resumedSession(t, c[0].Command, e.codex); !ok || sid != tc.want {
 			t.Errorf("create runs %q; want %s resuming %s", c[0].Command, map[bool]string{false: "claude --resume", true: "codex resume"}[e.codex], tc.want)
+		}
+		if !e.codex {
+			var settings struct{ Permissions struct{ Allow []string } }
+			if err := json.Unmarshal([]byte(c[0].Command[4]), &settings); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(settings.Permissions.Allow, tc.allow) {
+				t.Errorf("allow = %q; want %q", settings.Permissions.Allow, tc.allow)
+			}
 		}
 		if tc.wantPass != nil {
 			if got := codexfix.Split(t, c[0].Command).PassThrough(); !reflect.DeepEqual(got, tc.wantPass) {

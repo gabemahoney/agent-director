@@ -1246,6 +1246,15 @@ var Verbs = []VerbDef{
 				AllowEmpty:    false,
 				AllowedValues: nil,
 			},
+			{
+				Name:          "allow",
+				Type:          "[]string",
+				Description:   "permissions.allow entries for this Claude launch only; never saved. Caller order retained; CLI flag repeatable. Omitted or empty adds none. Codex/Cursor refuse entries with ErrPermissionsUnsupported after state and session-ID checks.",
+				Required:      false,
+				Nullable:      false,
+				AllowEmpty:    true,
+				AllowedValues: nil,
+			},
 		}, agentDefaultParams("Omitted keeps the conversation's. ", coveredOnlyLaunch)...),
 		ResultFields: []FieldDef{
 			{Name: "instance_id", Type: "string", Description: "The same id passed in (resume keeps the instance id).", Nullable: false, AllowEmpty: false, AllowedValues: nil},
@@ -1265,6 +1274,7 @@ var Verbs = []VerbDef{
 			"ErrSpawnNotFound",
 			"ErrSpawnNotResumable",
 			"ErrNoSessionId",
+			"ErrPermissionsUnsupported",
 			"ErrReservedEnvKey",
 			"ErrCwdNotFound",
 			"ErrCwdNotADirectory",

@@ -874,6 +874,9 @@ that covers it, independently of the published version or rollback. Results
 and named errors, descriptions and details keep their meaning through CLI,
 MCP, Go and TypeScript. This applies only to `resume`; a covered target never
 falls back to raw typing or an uncovered launch.
+An omitted or empty `allow` list preserves this handoff. Non-empty entries
+reach the recipient unchanged for validation; a recipient without support
+refuses them rather than silently dropping them.
 
 No matching retained version returns `ErrSpawnNotResumable` with
 `err_details.cause: covering_version_unavailable` and `err_details.provider`.
@@ -1947,9 +1950,12 @@ end and relaunch the managed runtime. Independently launched AD children retain
 their own rows and lifetimes, including when a lead's session ends. Native
 Cursor process replacement and continuation remain unverified.
 
-`resume` accepts only `instance_id` (`--instance-id` on the CLI) for an
-`ended` or `missing` Cursor row. It loads only the latest durably reported
-session with its saved configuration; see [Pause and resume](usage.md#pause-and-resume).
+`resume` targets an `ended` or `missing` Cursor row by `instance_id`
+(`--instance-id` on the CLI). Its [supported inputs](cli-reference.md#resume)
+remain subject to [Agent Defaults](#agent-defaults) and
+[permission-list refusals](#spawn-and-template-input-refusals).
+It loads only the latest durably reported session with its saved configuration;
+see [Pause and resume](usage.md#pause-and-resume).
 Live and pending rows return `ErrSpawnNotResumable`. No saved session returns
 `ErrNoSessionId`. A saved cwd that is gone, cannot be entered or is no longer
 a directory returns `ErrCwdNotFound` or `ErrCwdNotADirectory` (see
@@ -2538,9 +2544,9 @@ These checks add no configuration setting or caller-supplied budget.
 
 ## Spawn and template input refusals
 
-Each of these is refused before anything is written: no row, session, trust
-entry or template. Fix the input and re-issue the call. How `agent` and a
-template's `agent_args` combine is in
+Spawn and template refusals below write no row, session, trust entry or
+template. Resume's permission-list check has its own order below. Fix the
+input and re-issue the call. How `agent` and a template's `agent_args` combine is in
 [Settings](settings.md#templates-and-per-call-merge).
 
 For effective `cursor`, `ErrReservedEnvKey` also refuses explicit
@@ -2591,10 +2597,18 @@ repair that selection; follow the [fresh-instance boundary](#cursor-operation-bo
   containing `=` or NUL); `make-template` checks its own `extra_env` the
   same way. Remove the key; select another account as
   [Multi-Account](multi-account.md) says.
-- `ErrPermissionsUnsupported`: a `codex` or `cursor` spawn or template carries an `allow`,
-  `deny` or `ask` entry. Drop the lists; see
-  [Permissions](permissions.md#codex-spawns) or
-  [Cursor permissions](permissions.md#cursor-spawns).
+- `ErrPermissionsUnsupported`: a `codex` or `cursor` spawn or template carries
+  an `allow`, `deny` or `ask` entry, or its `resume` carries a non-empty `allow`
+  list. Omitted or empty lists do not trigger this refusal. Use the agent's
+  native controls; see [Permissions](permissions.md#the-three-arrays).
+  On resume, parameter validation (including `send_mode`), target lookup,
+  [delegation](#launch-end-resume-and-reuse), the [Agent Defaults](#agent-defaults)
+  `ErrCantSend` gate, [pane-only capability refusal](experimental.md#pane-only-rows),
+  resumable-state and session-ID checks all precede this check, in that order.
+  It precedes saved-environment validation, [cwd and transcript checks](#transcript-recovery),
+  tmux lookup, pre-trust, mutation and launch: this local refusal leaves the
+  row and launch data unchanged, makes no tmux call and launches nothing.
+  A delegate's missing reply instead has an [unknown outcome](#launch-end-resume-and-reuse).
 - `ErrSpawnDeniedFlag`: the `agent_args` hold an argument the supervisor must
   own. Remove it and re-issue; the error names the argument.
   - A `claude` spawn always refuses `--settings`, `--output-format` and

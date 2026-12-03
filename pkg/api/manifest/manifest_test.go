@@ -716,11 +716,12 @@ func TestReadPaneHasInteractErrorNames(t *testing.T) {
 // malformed key, b.vpb), ErrCwdNotFound and ErrCwdNotADirectory (a row whose
 // saved cwd is gone or not a directory, b.vit), and busy send's: a malformed
 // send_mode (ErrInvalidFlags) and an Agent Default for a Launch busy send
-// would not cover (ErrCantSend, SR-9.2).
+// would not cover (ErrCantSend, SR-9.2), plus non-empty per-call permissions
+// for Codex/Cursor (ErrPermissionsUnsupported, b.8gf).
 func TestResumeHasSRDErrorNames(t *testing.T) {
 	assertErrorNames(t, "resume", "Resume", true, "ErrAgentCapabilityUnsupported", "ErrCwdNotADirectory", "ErrCwdNotFound", "ErrJsonlMissing", "ErrJsonlNeverWritten", "ErrNoSessionId",
 		"ErrReservedEnvKey", "ErrSpawnNotFound", "ErrSpawnNotResumable", "ErrTmuxNotAvailable", "ErrTmuxSessionConflict",
-		"ErrTmuxSessionCreate", "ErrTmuxUnresponsive", "ErrInvalidFlags", "ErrCantSend")
+		"ErrTmuxSessionCreate", "ErrTmuxUnresponsive", "ErrInvalidFlags", "ErrCantSend", "ErrPermissionsUnsupported")
 }
 
 // TestMakeTemplateHasErrorNames pins make-template's to exactly its three

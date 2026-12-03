@@ -14,6 +14,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+
+	"github.com/gabemahoney/agent-director/internal/tmux"
+	"github.com/google/uuid"
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/store"
@@ -141,11 +145,11 @@ func TestPreTrustMCPResumeResult(t *testing.T) {
 		{"skipped for an opted-out row", []apitest.SpawnOption{apitest.WithNoPreTrust()}, "skipped", false},
 		{"ok for an allowed row", nil, "ok", true},
 	}
-	for i, tc := range cases {
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
 			c := ptSeedConfig(t, true)
-			id := fmt.Sprintf("mcp-pretrust-resume-%d", i)
+			id := "mcp-pretrust-resume-" + uuid.NewString()
 			session := "sess-" + id
 			cwd := t.TempDir()
 			opts := append([]apitest.SpawnOption{apitest.WithTmuxSocket(e.socket),
@@ -154,7 +158,24 @@ func TestPreTrustMCPResumeResult(t *testing.T) {
 				t.Fatalf("SeedSpawn(%s): %v", id, err)
 			}
 
-			obj := callToolText(t, e.d, "resume", `{"instance_id":"`+id+`"}`)
+			allow := []string(nil)
+			params := map[string]any{"instance_id": id}
+			if tc.trusted {
+				allow = []string{"Read(/notes/team space/**)", " Read(./雪) "}
+				params["allow"] = allow
+			}
+			obj := callToolText(t, e.d, "resume", paramJSON(t, params))
+			creates := e.rec.SocketCallsOf(tmux.CallCreate)
+			if len(creates) != 1 {
+				t.Fatalf("creates = %+v", creates)
+			}
+			var settings struct{ Permissions struct{ Allow []string } }
+			if err := json.Unmarshal([]byte(creates[0].Command[4]), &settings); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(settings.Permissions.Allow, allow) {
+				t.Fatalf("allow = %q; want %q", settings.Permissions.Allow, allow)
+			}
 
 			assertPreTrust(t, obj, tc.want)
 			c.check(t, cwd, tc.trusted)

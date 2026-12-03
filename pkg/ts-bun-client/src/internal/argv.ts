@@ -475,7 +475,12 @@ function buildRecordPaneAnswer(p: RecordPaneAnswerParams): string[] {
 }
 
 function buildResume(p: ResumeParams): string[] {
-  return ["resume", "--instance-id", p.instance_id, ...agentDefaultFlags(p)];
+  const f: string[] = ["resume", "--instance-id", p.instance_id];
+  if (p.allow) {
+    for (const a of p.allow) f.push("--allow", a);
+  }
+  f.push(...agentDefaultFlags(p));
+  return f;
 }
 
 function buildExpire(p: ExpireParams): string[] {

@@ -125,6 +125,11 @@ and [Pause and resume](../../docs/usage.md#pause-and-resume).
 Cursor startup, argument refusals and asynchronous failures are covered by
 [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries).
 
+`ResumeParams.allow?: string[]` is an optional Claude permission list,
+independent of `AgentDefaultParams`. See
+[permission meaning and lifetime](../../docs/permissions.md#the-three-arrays)
+and [input refusals](../../docs/caller-contract.md#spawn-and-template-input-refusals).
+
 ### status
 
 Get the current lifecycle state of a Spawn.
@@ -719,7 +724,7 @@ and [Settings](../../docs/settings.md). Request handling is in
 | `ErrAgentInvalid` | `agent` is not exactly `claude`, `codex` or `cursor`. |
 | `ErrAgentArgsMismatch` | The template's `agent_args` belong to another agent. |
 | `ErrTemplateAgentMissing` | A template has `agent_args` without an `agent`. |
-| `ErrPermissionsUnsupported` | A Codex or Cursor spawn/template carries `allow`, `deny` or `ask` entries. |
+| `ErrPermissionsUnsupported` | Unsupported permission entries; see the [spawn, template and resume contract](../../docs/caller-contract.md#spawn-and-template-input-refusals). |
 | `ErrReservedEnvKey` | An `extra_env` key is reserved or invalid. |
 | `ErrInstanceIdCollision` | Without `reuse_finished`, a row already exists for the supplied `instance_id`, in any state. With `reuse_finished: true`, the row is live (`pending` included), or it changed or was removed after this spawn examined it (a lost race); nothing was changed. |
 
