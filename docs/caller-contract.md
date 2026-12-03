@@ -143,6 +143,15 @@ flag owns its next word whatever it spells; neither that word nor an inline
 before the verb ([Reading many agents](#reading-many-agents)).
 `--create-if-missing` always needs a value, exactly `true` or `false`.
 
+Public flag verbs accept `--help`, `-h` and `-help` when flag parsing reaches
+them. A help token used as a flag value or following an operand or `--` is
+not a help request. Successful help exits 0 with one JSON line on stdout:
+`{name, description, params:[{name, flag, type, required, description}]}`,
+without loading config or opening, creating or migrating a store. Global
+validation still applies. Parameter names map from `snake_case` to
+`--kebab-case`: `n_lines` becomes `--n-lines`. For `spawn`, `agent_args`
+comes after `--`; its help has `flag:null` and `syntax:"-- <agent_args...>"`.
+
 On flag-only verbs of `agent-director` and `agent-director-admin`, pass each
 single-value flag at most once. Mixing `--flag value`, `--flag=value`,
 `-flag value` or bare boolean forms still counts as repeating the same flag.
@@ -157,9 +166,9 @@ Repeatable flags keep collecting: `--label`, `--extra-env`, `--allow`,
 
 Global errors take precedence: a missing or malformed global value in any
 copy wins over a global repeat, which wins over verb errors. Within verb
-flags, the first parse error in argument order wins (help, an unknown or
-old flag name, or a malformed value in any copy). A verb repeat is refused
-only after parsing succeeds, before leftover words are checked.
+flags, parsing stops at help or the first unknown or old flag name or
+malformed value in argument order. A verb repeat is refused only after
+parsing succeeds, before leftover words are checked.
 
 After global flags are extracted, a flag-only CLI verb rejects every word
 left after flag parsing with exit 1 and `ErrInvalidFlags`. The description
