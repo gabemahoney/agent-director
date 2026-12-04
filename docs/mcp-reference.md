@@ -500,6 +500,9 @@ Resume latest ended/missing: saved args/env/cwd/transcript; new tmux. Cursor: na
 - `ErrTmuxSessionCreate`
 - `ErrTmuxUnresponsive`
 - `ErrTmuxSessionConflict`
+- `ErrTemplateMalformed`
+- `ErrTemplateAgentMissing`
+- `ErrTemplateNameUnsafe`
 
 ## Tool: sweep
 

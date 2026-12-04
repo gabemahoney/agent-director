@@ -47,6 +47,36 @@ type ResumePrior struct {
 	TurnStarts int64
 }
 
+// BusySendResumeLaunch is what a resume's move stages for the busy-send Launch
+// it begins (MoveToPendingWithLaunch; b.7ff SR-4.2, SR-5).
+type BusySendResumeLaunch struct {
+	// Coverage is the Launch's coverage, from a Claude resume's Delivery
+	// Setting (SR-4.1). "" keeps the rule of every other resume:
+	// ResumeLaunchCoverage of the published conversation's coverage and the
+	// row's provider. Equal to the published conversation's coverage, the
+	// Launch is staged on that conversation (SR-4.4). Different, it is a
+	// Switching Resume (SR-5.1): the Launch is staged on a fresh candidate
+	// conversation, which its publication puts in the published one's place,
+	// as a fresh reuse's does (SR-5.2).
+	Coverage BusySendCoverage
+	// Defaults is the Launch's Agent Default choice. On the published
+	// conversation they are the call's overrides of its values, staged on the
+	// Launch (busy_send_launches.override_*). On a Switching Resume's
+	// candidate conversation they are resolved over BusySendOutOfBoxDefaults,
+	// as a fresh reuse's are, and the Launch carries no overrides.
+	Defaults BusySendDefaultsChoice
+}
+
+// validate refuses a Coverage other than "", covered or not_covered, before
+// the move writes anything.
+func (l BusySendResumeLaunch) validate() error {
+	switch l.Coverage {
+	case "", BusySendCovered, BusySendNotCovered:
+		return nil
+	}
+	return fmt.Errorf("store: invalid resume launch coverage %q", l.Coverage)
+}
+
 // moveToPendingEvidence is the move's state record: the resume command's
 // durable admission of pending, for the row's life and the token the move
 // writes. Its placeholders are pending twice, the token, pending and the
@@ -183,7 +213,23 @@ func (s *Store) MoveToPendingWithDefaults(instanceID string, examined RowSnapsho
 // A covered one with no or stale evidence writes nothing and returns an error
 // holding ErrBusySendExitNotEstablished.
 func (s *Store) MoveToPendingWithExit(instanceID string, examined RowSnapshot, launchStartedAtMillis int64, token, socket, parentID string, owner LaunchOwner, defaults BusySendDefaultsChoice, exit *BusySendExitEvidence) (res CondResult, movedVersion int64, err error) {
+	return s.MoveToPendingWithLaunch(instanceID, examined, launchStartedAtMillis, token, socket, parentID, owner, BusySendResumeLaunch{Defaults: defaults}, exit)
+}
+
+// MoveToPendingWithLaunch is MoveToPendingWithExit with the busy-send Launch
+// the move stages (BusySendResumeLaunch): a Claude resume passes the coverage
+// its Delivery Setting gives, which the staging records rather than one
+// computed from the agent (b.7ff SR-4.2), and on a Switching Resume a fresh
+// candidate conversation (SR-5.2). The exit evidence is validated, and the
+// earlier Launch's End and Exit applied, before the candidate exists, whether
+// or not the switch drops coverage. An invalid Coverage is refused before
+// anything is written. A launch with no Coverage is MoveToPendingWithExit
+// exactly.
+func (s *Store) MoveToPendingWithLaunch(instanceID string, examined RowSnapshot, launchStartedAtMillis int64, token, socket, parentID string, owner LaunchOwner, launch BusySendResumeLaunch, exit *BusySendExitEvidence) (res CondResult, movedVersion int64, err error) {
 	const errPrefix = "store: move to pending"
+	if err := launch.validate(); err != nil {
+		return 0, 0, fmt.Errorf("%s: %w", errPrefix, err)
+	}
 	_, evidenceArgs := moveToPendingEvidenceArgs(token)
 	args := append(immediateStateArgs(StatePending), evidenceArgs...)
 	args = append(args,
@@ -216,7 +262,7 @@ func (s *Store) MoveToPendingWithExit(instanceID string, examined RowSnapshot, l
 			return errFamilyWriteNotApplied
 		}
 		moved = true
-		if err := s.stageBusySendLaunch(ctx, conn, instanceID, BusySendLaunchResume, "", defaults, scope, launchStartedAtMillis); err != nil {
+		if err := s.stageBusySendLaunch(ctx, conn, instanceID, BusySendLaunchResume, launch.Coverage, launch.Defaults, scope, launchStartedAtMillis); err != nil {
 			return err
 		}
 		closed, err = closeOrphanedRequests(ctx, conn, instanceID, DecisionReasonEnded, storeNowMillis())
@@ -311,7 +357,9 @@ var restoreAfterFailedResumeSQL = `UPDATE spawns
 // has the id. A store failure returns a wrapped error with a zero CondResult,
 // and the row stays as the move left it (SR-5.8).
 // In the same transaction an applied restore marks only its busy-send
-// candidate failed (creation_failed). Published coverage never changed.
+// candidate failed (creation_failed), abandoning a Switching Resume's
+// candidate conversation with it. The published conversation, its coverage,
+// Messages and Agent Defaults never changed (b.7ff SR-5.2).
 func (s *Store) RestoreAfterFailedResume(instanceID string, movedVersion int64, prior ResumePrior) (CondResult, error) {
 	const errPrefix = "store: restore after failed resume"
 	if prior.State != StateEnded && prior.State != StateMissing {

@@ -178,8 +178,9 @@ func ComposeLaunch(r Resolved, cfg config.Config) (ComposedLaunch, error) {
 }
 
 // LaunchCoverage is the busy-send coverage a spawn's or reuse's Launch of
-// agent records, from the Delivery Setting delivery it uses (SR-4.1): typed
-// is never covered, so a typed Claude Launch is uncovered; busy_send, or no
+// agent records, or a Claude resume's that has a Delivery Setting
+// (RelaunchInput.BusySendCoverage), from the Delivery Setting delivery it uses
+// (SR-4.1): typed is never covered, so a typed Claude Launch is uncovered; busy_send, or no
 // setting (the path every Claude launch takes until the setting is
 // required), keeps the agent's coverage (store.BusySendCoverageForAgent), so
 // a Claude Launch is covered and every other agent's coverage is as before.

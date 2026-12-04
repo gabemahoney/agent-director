@@ -1288,6 +1288,9 @@ var Verbs = []VerbDef{
 			"ErrTmuxSessionCreate",
 			"ErrTmuxUnresponsive",
 			"ErrTmuxSessionConflict",
+			"ErrTemplateMalformed",
+			"ErrTemplateAgentMissing",
+			"ErrTemplateNameUnsafe",
 		},
 	},
 	{

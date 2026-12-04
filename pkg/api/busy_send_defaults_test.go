@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
@@ -16,16 +18,44 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
-// TestBusySendResumeDefaults (SR-1.4, SR-6.3): a covered resume's Agent
-// Default overrides, steer_turn included, become the conversation's only when
-// its Launch is published, by its creator or by a later adoption, over the
-// published values: an explicit false replaces true (confirmed_delivery,
-// confirm_from_transcripts) and an omitted value is kept. Until then get and
-// admission use the published values, and a failed creation never applies
-// them. A Message admitted while the launch was being created keeps its
-// Result, sequence, reservation and Send Mode whether the creation fails or
-// publishes; once a steer_turn default publishes, a send takes it unless it
-// names wait_turn.
+// seedRecordTemplate saves f as a Template under a new name in the templates
+// directory of TestMain's HOME, for a row to record (apitest.WithTemplateName),
+// removes it when t ends, and returns the name.
+func seedRecordTemplate(t *testing.T, f apitest.TemplateFields) string {
+	t.Helper()
+	name := "resume-" + uuid.NewString()[:8]
+	writeRecordTemplate(t, name, f)
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(config.TemplatesDir(), name+".toml")) })
+	return name
+}
+
+// writeRecordTemplate saves f as Template name, replacing what is there, as
+// an operator's edit would.
+func writeRecordTemplate(t *testing.T, name string, f apitest.TemplateFields) {
+	t.Helper()
+	if err := os.RemoveAll(filepath.Join(config.TemplatesDir(), name+".toml")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := apitest.SeedTemplate(config.TemplatesDir(), name, apitest.TemplateBody(f)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestBusySendResumeDefaults (SR-1.4, SR-6.3; b.7ff SR-4.4, SR-5.2): a covered
+// resume's Agent Default overrides, steer_turn included, become the
+// conversation's only when its Launch is published, by its creator or by a
+// later adoption, over the published values: an explicit false replaces true
+// (confirmed_delivery, confirm_from_transcripts) and an omitted value is kept.
+// The Template on record, whose busy_send keeps the record whether or not the
+// call states it, gives none of its own. Until then get and admission use the
+// published values, and a failed creation never applies them. A Message
+// admitted while the launch was being created keeps its Result, sequence,
+// reservation and Send Mode whether the creation fails or publishes; once a
+// steer_turn default publishes, a send takes it unless it names wait_turn. A
+// resume switching to typed leaves the same published record, defaults and
+// Message after a failed creation, which abandons its candidate record, and
+// after an uncertain one, which keeps it until an adoption publishes it and
+// ends that Message not_started delivery_switched.
 func TestBusySendResumeDefaults(t *testing.T) {
 	t.Parallel()
 	const published = `{"send_mode":"wait_turn","confirmed_delivery":true,"confirm_from_transcripts":true}`
@@ -33,7 +63,8 @@ func TestBusySendResumeDefaults(t *testing.T) {
 		t.Helper()
 		e := newKillEnv(t)
 		c, _ := e.client(t)
-		r := e.seedResumable(t, time.Hour, agentGone)
+		r := e.seedResumable(t, time.Hour, agentGone, apitest.WithTemplateName(seedRecordTemplate(t, apitest.TemplateFields{
+			Delivery: ptr("busy_send"), SendMode: ptr("steer_turn"), ConfirmedDelivery: ptr(false), ConfirmFromTranscripts: ptr(false)})))
 		seedBusyCovered(t, e, r.ID)
 		if err := apitest.SeedBusySendDefaults(e.dbPath, r.ID, store.BusySendAgentDefaults{SendMode: store.BusySendWaitTurn,
 			Confirmed: true, ConfirmFromTranscripts: true}); err != nil {
@@ -95,19 +126,53 @@ func TestBusySendResumeDefaults(t *testing.T) {
 		}
 	}
 
-	t.Run("failed creation", func(t *testing.T) {
-		t.Parallel()
-		e, c, r := setup(t)
-		e.rec.Script(r.Socket, tmuxfix.Script{Failure: tmux.FailUnavailable, ExitStatus: 1, Times: 1}, tmux.CallCreate)
-		pending := admitWhileCreating(t, e, c, r.ID)
-		err := resume(e, api.ResumeParams{InstanceID: r.ID, SendMode: ptr("steer_turn"), ConfirmedDelivery: ptr(false), ConfirmFromTranscripts: ptr(false)})
-		assertOneSentinel(t, err, api.ErrTmuxNotAvailable)
-		assertBusyLaunchPhase(t, e.dbPath, r.ID, "resume", "failed", store.BusySendCovered)
-		if got := defaults(t, e, r.ID); got != published {
-			t.Errorf("agent_defaults after a failed resume = %s; want the published %s", got, published)
+	// assertPrior fails unless prior's record is still the published one and
+	// a switch's candidate record, the only other, is in publication state.
+	assertPrior := func(t *testing.T, e *killEnv, id string, prior apitest.BusySendFacts, switched bool, state string) {
+		t.Helper()
+		assertBusyProjection(t, e.dbPath, id, prior)
+		facts, others := busyFacts(t, e.dbPath, id), 0
+		for _, conv := range facts.Conversations {
+			if conv.ID != prior.Binding {
+				if others++; conv.Publication != state || conv.Coverage != string(store.BusySendNotCovered) {
+					t.Errorf("candidate record %+v; want it %s, not covered", conv, state)
+				}
+			}
 		}
-		assertKept(t, e, c, r.ID, *pending, "launch_ended")
-	})
+		if want := map[bool]int{false: 0, true: 1}[switched]; others != want {
+			t.Errorf("%d records besides the published one; want %d", others, want)
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		p        api.ResumeParams
+		switched bool
+	}{
+		{"failed creation", api.ResumeParams{Delivery: ptr("busy_send"), SendMode: ptr("steer_turn"), ConfirmedDelivery: ptr(false), ConfirmFromTranscripts: ptr(false)}, false},
+		{"failed switch to typed", api.ResumeParams{Delivery: ptr("typed")}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e, c, r := setup(t)
+			prior := busyFacts(t, e.dbPath, r.ID)
+			e.rec.Script(r.Socket, tmuxfix.Script{Failure: tmux.FailUnavailable, ExitStatus: 1, Times: 1}, tmux.CallCreate)
+			pending := admitWhileCreating(t, e, c, r.ID)
+			p := tc.p
+			p.InstanceID = r.ID
+			err := resume(e, p)
+			assertOneSentinel(t, err, api.ErrTmuxNotAvailable)
+			coverage := store.BusySendCovered
+			if tc.switched {
+				coverage = store.BusySendNotCovered
+			}
+			assertBusyLaunchPhase(t, e.dbPath, r.ID, "resume", "failed", coverage)
+			assertPrior(t, e, r.ID, prior, tc.switched, string(store.BusySendAbandoned))
+			if got := defaults(t, e, r.ID); got != published {
+				t.Errorf("agent_defaults after a failed resume = %s; want the published %s", got, published)
+			}
+			assertKept(t, e, c, r.ID, *pending, "launch_ended")
+		})
+	}
 	t.Run("published by its creator", func(t *testing.T) {
 		t.Parallel()
 		e, c, r := setup(t)
@@ -115,6 +180,7 @@ func TestBusySendResumeDefaults(t *testing.T) {
 		if err := resume(e, api.ResumeParams{InstanceID: r.ID, Allow: []string{"Read(/notes/defaults)"}, SendMode: ptr("steer_turn"), ConfirmedDelivery: ptr(false)}); err != nil {
 			t.Fatal(err)
 		}
+		// confirm_from_transcripts stays the saved true, not the Template's false.
 		if got, want := defaults(t, e, r.ID), `{"send_mode":"steer_turn","confirmed_delivery":false,"confirm_from_transcripts":true}`; got != want {
 			t.Errorf("agent_defaults after publication = %s; want %s", got, want)
 		}
@@ -152,17 +218,10 @@ func TestBusySendResumeDefaults(t *testing.T) {
 			t.Errorf("Send Modes kept = %q; want %q: the earlier Message's, the new default, the named one", modes, want)
 		}
 	})
-	t.Run("uncertain creation published by adoption", func(t *testing.T) {
-		t.Parallel()
-		e, _, r := setup(t)
-		e.rec.Script(r.Socket, tmuxfix.Script{Failure: tmux.FailTimeout, Applied: true, Times: 1}, tmux.CallCreate)
-		err := resume(e, api.ResumeParams{InstanceID: r.ID, ConfirmFromTranscripts: ptr(false)})
-		assertOneSentinel(t, err, api.ErrTmuxUnresponsive)
-		assertBusyLaunchPhase(t, e.dbPath, r.ID, "resume", "uncertain", store.BusySendCovered)
-		if got := defaults(t, e, r.ID); got != published {
-			t.Errorf("agent_defaults after an uncertain resume = %s; want the published %s", got, published)
-		}
-		// A later guarded adoption of the created pane publishes the candidate.
+	// adopt publishes r's uncertain candidate as a later guarded adoption of
+	// the created pane does.
+	adopt := func(t *testing.T, e *killEnv, r resumeRow) {
+		t.Helper()
 		creates := e.rec.SocketCallsOf(tmux.CallCreate)
 		created := rplSessionNamed(t, e.rec, r.Socket, storedFormOf(r.Name))
 		srv, _ := e.rec.Server(r.Socket)
@@ -176,11 +235,129 @@ func TestBusySendResumeDefaults(t *testing.T) {
 		if res, err := e.st.AdoptIdentityIfUnchanged(r.ID, row.Snapshot, identity); err != nil || res != store.CondApplied {
 			t.Fatalf("adoption = %v, %v", res, err)
 		}
+	}
+	t.Run("uncertain creation published by adoption", func(t *testing.T) {
+		t.Parallel()
+		e, _, r := setup(t)
+		e.rec.Script(r.Socket, tmuxfix.Script{Failure: tmux.FailTimeout, Applied: true, Times: 1}, tmux.CallCreate)
+		err := resume(e, api.ResumeParams{InstanceID: r.ID, ConfirmFromTranscripts: ptr(false)})
+		assertOneSentinel(t, err, api.ErrTmuxUnresponsive)
+		assertBusyLaunchPhase(t, e.dbPath, r.ID, "resume", "uncertain", store.BusySendCovered)
+		if got := defaults(t, e, r.ID); got != published {
+			t.Errorf("agent_defaults after an uncertain resume = %s; want the published %s", got, published)
+		}
+		adopt(t, e, r)
 		assertBusyLaunchPhase(t, e.dbPath, r.ID, "resume", "current", store.BusySendCovered)
+		// send_mode and confirmed_delivery stay the saved ones, not the Template's.
 		if got, want := defaults(t, e, r.ID), `{"send_mode":"wait_turn","confirmed_delivery":true,"confirm_from_transcripts":false}`; got != want {
 			t.Errorf("agent_defaults after adoption = %s; want %s", got, want)
 		}
 	})
+	t.Run("uncertain switch to typed published by adoption", func(t *testing.T) {
+		t.Parallel()
+		e, c, r := setup(t)
+		prior := busyFacts(t, e.dbPath, r.ID)
+		e.rec.Script(r.Socket, tmuxfix.Script{Failure: tmux.FailTimeout, Applied: true, Times: 1}, tmux.CallCreate)
+		pending := admitWhileCreating(t, e, c, r.ID)
+		err := resume(e, api.ResumeParams{InstanceID: r.ID, Delivery: ptr("typed")})
+		assertOneSentinel(t, err, api.ErrTmuxUnresponsive)
+		assertBusyLaunchPhase(t, e.dbPath, r.ID, "resume", "uncertain", store.BusySendNotCovered)
+		assertPrior(t, e, r.ID, prior, true, string(store.BusySendCandidate))
+		if got := defaults(t, e, r.ID); got != published {
+			t.Errorf("agent_defaults after an uncertain switch = %s; want the published %s", got, published)
+		}
+		assertKept(t, e, c, r.ID, *pending, "agent_starting")
+
+		adopt(t, e, r)
+		assertBusyLaunchPhase(t, e.dbPath, r.ID, "resume", "current", store.BusySendNotCovered)
+		facts := busyFacts(t, e.dbPath, r.ID)
+		for _, conv := range facts.Conversations {
+			if conv.ID == prior.Binding && (conv.Publication != "retired" || conv.RetiredReason.String != "conversation_replaced" || conv.ReplacedBy.String != facts.Binding) {
+				t.Errorf("earlier record %+v; want it retired conversation_replaced by %s", conv, facts.Binding)
+			}
+		}
+		if facts.Binding == prior.Binding || facts.Coverage != store.BusySendNotCovered {
+			t.Errorf("row bound to %s, coverage %s; want a new not_covered record", facts.Binding, facts.Coverage)
+		}
+		if got, want := lcLookup(t, c, "p-1"), lcNotStarted(r.ID, "p-1", "delivery_switched"); !reflect.DeepEqual(got, want) {
+			t.Errorf("p-1 after the switch = %+v; want %+v", got, want)
+		}
+		if got := defaults(t, e, r.ID); got != "" {
+			t.Errorf("agent_defaults after the switch = %s; want none", got)
+		}
+	})
+}
+
+// TestBusySendResumeSwitchDefaults (b.7ff SR-5.3, SR-3.5, SR-4.2): a typed
+// Claude row's resume with delivery busy_send on the call switches it to a
+// covered record, its Launch given busy send's owned hooks, whose Agent
+// Defaults are the call's over the Template on record's over the
+// out-of-the-box values, an explicit false kept; a Template on record that no
+// longer exists, or none on record, gives none. The Template on record stays
+// the row's. A Codex row's resume reads no Template on record, even an
+// unreadable one, and keeps its record.
+func TestBusySendResumeSwitchDefaults(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, template string // the Template on record: "full", "gone", "malformed" or "" for none
+		codex          bool
+		p              api.ResumeParams
+		want           *store.BusySendAgentDefaults // nil: no switch
+	}{
+		{name: "call over Template over out of box", template: "full", p: api.ResumeParams{Delivery: ptr("busy_send"), ConfirmedDelivery: ptr(false)},
+			want: &store.BusySendAgentDefaults{SendMode: store.BusySendSteerTurn, Confirmed: false, ConfirmFromTranscripts: true}},
+		{name: "Template gone", template: "gone", p: api.ResumeParams{Delivery: ptr("busy_send"), ConfirmFromTranscripts: ptr(true)},
+			want: &store.BusySendAgentDefaults{SendMode: store.BusySendWaitTurn, ConfirmFromTranscripts: true}},
+		{name: "no Template on record", p: api.ResumeParams{Delivery: ptr("busy_send")}, want: &store.BusySendOutOfBoxDefaults},
+		{name: "Codex reads no Template", template: "malformed", codex: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			name := ""
+			switch tc.template {
+			case "full":
+				name = seedRecordTemplate(t, apitest.TemplateFields{Delivery: ptr("busy_send"), SendMode: ptr("steer_turn"),
+					ConfirmedDelivery: ptr(true), ConfirmFromTranscripts: ptr(true)})
+			case "gone":
+				name = "resume-gone-" + uuid.NewString()[:8]
+			case "malformed":
+				name = seedRecordTemplate(t, apitest.TemplateFields{Delivery: ptr("")})
+			}
+			e := newKillEnv(t)
+			var r resumeRow
+			if tc.codex {
+				e.rowAgent = "codex"
+				r = e.seedResumableRow(t, e.resumableSpec(rlkSettled(e), agentNotRecorded, apitest.WithTemplateName(name)))
+			} else {
+				r = e.seedResumable(t, time.Hour, agentGone, apitest.WithTemplateName(name), apitest.WithBusySendCapabilities(nil))
+			}
+			prior, before := busyFacts(t, e.dbPath, r.ID), e.columns(t, r.ID)
+			if _, err := e.resumeWith(e.st, r.ID, tc.p); err != nil {
+				t.Fatalf("resume: %v", err)
+			}
+			facts := busyFacts(t, e.dbPath, r.ID)
+			if after := e.columns(t, r.ID); after.TemplateName != before.TemplateName || after.State != store.StatePending {
+				t.Errorf("row after = %+v; want pending, its Template on record %v kept", after, before.TemplateName)
+			}
+			if tc.want == nil {
+				if facts.Binding != prior.Binding || facts.Coverage != prior.Coverage {
+					t.Errorf("Codex resume record %s %s; want its record %s %s kept", facts.Binding, facts.Coverage, prior.Binding, prior.Coverage)
+				}
+				return
+			}
+			assertBusyLaunchPhase(t, e.dbPath, r.ID, "resume", "current", store.BusySendCovered)
+			creates := e.rec.SocketCallsOf(tmux.CallCreate)
+			if len(creates) != 1 {
+				t.Fatalf("creates = %+v; want one", creates)
+			}
+			assertOwnedHooks(t, creates[0], true)
+			for _, conv := range facts.Conversations {
+				if conv.ID == facts.Binding && (conv.ID == prior.Binding || conv.Provider != "claude" || conv.Defaults != *tc.want) {
+					t.Errorf("published record %+v; want a new claude record with Agent Defaults %+v", conv, *tc.want)
+				}
+			}
+		})
+	}
 }
 
 // TestBusySendCoveredLaunchDefaults (SR-1.4, SR-9.2; carried from Task

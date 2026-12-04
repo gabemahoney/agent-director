@@ -25,9 +25,11 @@ type RelaunchInput struct {
 	StoreID   string
 	// Allow contains only this call's Claude permission entries; never saved.
 	Allow []string
-	// BusySendCoverage is the coverage the resumed Launch records
-	// (store.ResumeLaunchCoverage of the published conversation's coverage and
-	// the row's agent); "" reads as not covered.
+	// BusySendCoverage is the coverage the resumed Launch records and its
+	// store staging is given: a Claude resume's Delivery Setting's
+	// (LaunchCoverage, b.7ff SR-4.2), else store.ResumeLaunchCoverage of the
+	// published conversation's coverage and the row's agent; "" reads as not
+	// covered.
 	BusySendCoverage store.BusySendCoverage
 }
 

@@ -70,6 +70,15 @@ func TestAdviceFollow_B19_ResumeIssuerRetryOnceExited(t *testing.T) {
 	adviceFollowIssuerRetryOnce(t, lcResume, "nothing was written and nothing was launched; retry resume")
 }
 
+// TestAdviceFollow_B19_SwitchingResumeIssuerRetryOnceExited: B19 for a resume
+// stating delivery typed (b.7ff SR-5.2): a switch away from the covered record
+// runs the same old-issuer exclusion, so it is refused the same way until the
+// job reads gone, then retires the record delivery_switched.
+func TestAdviceFollow_B19_SwitchingResumeIssuerRetryOnceExited(t *testing.T) {
+	t.Parallel()
+	adviceFollowIssuerRetryOnce(t, lcResumeTyped, "nothing was written and nothing was launched; retry resume")
+}
+
 // TestAdviceFollow_A33_ReuseIssuerSpawnAgainOnceExited: A33 "spawn again once
 // that process has exited" (and "... can be checked gone";
 // adviceFollowIssuerRetryOnce).

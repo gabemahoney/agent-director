@@ -720,12 +720,16 @@ func TestReadPaneHasInteractErrorNames(t *testing.T) {
 // saved cwd is gone or not a directory, b.vit), and busy send's: a malformed
 // send_mode (ErrInvalidFlags) and an Agent Default for a Launch busy send
 // would not cover (ErrCantSend, SR-9.2), plus non-empty per-call permissions
-// for Codex/Cursor (ErrPermissionsUnsupported, b.8gf), and delivery on a
-// non-Claude row (ErrDeliveryUnsupported, b.7ff).
+// for Codex/Cursor (ErrPermissionsUnsupported, b.8gf), delivery on a
+// non-Claude row (ErrDeliveryUnsupported, b.7ff), and the load errors of a
+// Claude row's Template on record, as a spawn naming it gets them
+// (ErrTemplateMalformed, ErrTemplateAgentMissing, ErrTemplateNameUnsafe;
+// b.7ff SR-3.4). Not ErrTemplateNotFound: a deleted Template takes today's path.
 func TestResumeHasSRDErrorNames(t *testing.T) {
 	assertErrorNames(t, "resume", "Resume", true, "ErrAgentCapabilityUnsupported", "ErrCwdNotADirectory", "ErrCwdNotFound", "ErrJsonlMissing", "ErrJsonlNeverWritten", "ErrNoSessionId",
 		"ErrReservedEnvKey", "ErrSpawnNotFound", "ErrSpawnNotResumable", "ErrTmuxNotAvailable", "ErrTmuxSessionConflict",
-		"ErrTmuxSessionCreate", "ErrTmuxUnresponsive", "ErrInvalidFlags", "ErrCantSend", "ErrPermissionsUnsupported", "ErrDeliveryUnsupported")
+		"ErrTmuxSessionCreate", "ErrTmuxUnresponsive", "ErrInvalidFlags", "ErrCantSend", "ErrPermissionsUnsupported", "ErrDeliveryUnsupported",
+		"ErrTemplateMalformed", "ErrTemplateAgentMissing", "ErrTemplateNameUnsafe")
 }
 
 // TestMakeTemplateHasErrorNames pins make-template's to exactly its three

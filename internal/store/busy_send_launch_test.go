@@ -150,25 +150,28 @@ func busyLaunchStage(t *testing.T, s *Store, id, kind, agent, token string) int6
 	return busyLaunchStageWith(t, s, id, kind, agent, token, nil)
 }
 
-// busyLaunchStageWith is busyLaunchStage with change, when set, applied to a
-// reuse's fresh Spawn first (its launch coverage or Template); a resume takes
-// neither from its caller.
+// busyLaunchStageWith is busyLaunchStage with change, when set, applied to the
+// launch's Spawn first: a reuse's fresh Spawn (its launch coverage or
+// Template), or for a resume the coverage its Delivery Setting gives and its
+// Agent Default choice (BusySendResumeLaunch), all a resume takes from its
+// caller.
 func busyLaunchStageWith(t *testing.T, s *Store, id, kind, agent, token string, change func(*Spawn)) int64 {
 	t.Helper()
 	row := busyLaunchRow(t, s, id)
+	fresh := Spawn{Agent: agent, CWD: t.TempDir(), TmuxSessionName: row.TmuxSessionName, RelayMode: "off", StartedAt: time.Unix(2, 0), LaunchStartedAtMillis: 2000, Identity: LaunchIdentity{Token: token}, BusySendExit: busyLaunchExit(t, s, id)}
+	if change != nil {
+		change(&fresh)
+	}
 	var res CondResult
 	var v int64
 	var e error
 	if kind == "resume" {
-		res, v, e = s.MoveToPendingWithExit(id, row.Snapshot, 2000, token, "", "", LaunchOwner{}, BusySendDefaultsChoice{}, busyLaunchExit(t, s, id))
+		res, v, e = s.MoveToPendingWithLaunch(id, row.Snapshot, 2000, token, "", "", LaunchOwner{},
+			BusySendResumeLaunch{Coverage: fresh.LaunchCoverage, Defaults: fresh.BusySendDefaults}, fresh.BusySendExit)
 	} else {
 		prior, _, err := s.ReadForReuse(id)
 		if err != nil {
 			t.Fatal(err)
-		}
-		fresh := Spawn{Agent: agent, CWD: t.TempDir(), TmuxSessionName: row.TmuxSessionName, RelayMode: "off", StartedAt: time.Unix(2, 0), LaunchStartedAtMillis: 2000, Identity: LaunchIdentity{Token: token}, BusySendExit: busyLaunchExit(t, s, id)}
-		if change != nil {
-			change(&fresh)
 		}
 		res, _, v, e = s.ResetForReuse(id, prior.Snapshot, prior.Agent, fresh)
 	}
@@ -208,6 +211,28 @@ func busyLaunchSnapshots(t *testing.T, s *Store, id string) map[string]*BusySend
 		out[id] = c
 	}
 	return out
+}
+
+// busyLaunchRecord is a Busy-Send Record's facts that lifecycle writes
+// decide: its publication, coverage, provider, Agent Defaults and, once
+// retired, its reason and replacement ("" for none).
+type busyLaunchRecord struct {
+	publication, coverage, provider string
+	defaults                        BusySendAgentDefaults
+	reason, replacedBy              string
+}
+
+func busyLaunchReadRecord(t *testing.T, s *Store, conversation string) busyLaunchRecord {
+	t.Helper()
+	var r busyLaunchRecord
+	var mode string
+	if e := s.db.QueryRow(`SELECT publication, busy_send, provider, default_send_mode, default_confirmed, confirm_from_transcripts,
+	    COALESCE(retired_reason, ''), COALESCE(replaced_by, '') FROM busy_conversations WHERE conversation_id=?`, conversation).Scan(
+		&r.publication, &r.coverage, &r.provider, &mode, &r.defaults.Confirmed, &r.defaults.ConfirmFromTranscripts, &r.reason, &r.replacedBy); e != nil {
+		t.Fatalf("Busy-Send Record %s: %v", conversation, e)
+	}
+	r.defaults.SendMode = BusySendMode(mode)
+	return r
 }
 
 // These sequential tests simulate a covering release's authoring table, never
@@ -433,10 +458,22 @@ func TestBusySendReaderCorruptionIsError(t *testing.T) {
 // record stages and publishes not_covered, and busy_send over a typed record
 // covered, each with only a covered Claude Launch's route. A reuse coverage
 // that is neither code is refused before anything is written.
+//
+// A Claude resume's coverage from its Delivery Setting counts as well (b.7ff
+// SR-4.4, SR-5): equal to its published Busy-Send Record's, the Launch is
+// staged on that record with the call's Agent Defaults as overrides, and a
+// typed record stays typed; different, either way, the resume is a Switching
+// Resume, which stages a fresh candidate record (provider claude, defaults
+// resolved over the out-of-the-box values) and a kind-resume Launch with no
+// overrides, and whose publication retires the earlier record, its coverage
+// never lowered in place, in the candidate's favour. Until then the earlier
+// record keeps its binding, coverage and defaults; either way the agent's own
+// conversation and Template on record stay.
 func TestBusySendStagedPublication(t *testing.T) {
+	steer, yes := BusySendSteerTurn, true
 	for _, tc := range []struct {
 		kind, base, agent      string
-		baseCoverage, coverage BusySendCoverage // the base insert's and the reuse's launch coverage; "" passes none
+		baseCoverage, coverage BusySendCoverage // the base insert's and the new Launch's launch coverage (a resume's Delivery Setting's); "" passes none
 		lostReply              bool
 		published, want        BusySendCoverage
 	}{
@@ -446,6 +483,10 @@ func TestBusySendStagedPublication(t *testing.T) {
 		{"reuse", AgentClaude, AgentCodex, "", "", true, BusySendCovered, BusySendNotCovered},
 		{"reuse", AgentClaude, AgentClaude, "", BusySendNotCovered, false, BusySendCovered, BusySendNotCovered},
 		{"reuse", AgentClaude, AgentClaude, BusySendNotCovered, BusySendCovered, true, BusySendNotCovered, BusySendCovered},
+		{"resume", AgentClaude, AgentClaude, "", BusySendNotCovered, false, BusySendCovered, BusySendNotCovered},
+		{"resume", AgentClaude, AgentClaude, BusySendNotCovered, BusySendCovered, true, BusySendNotCovered, BusySendCovered},
+		{"resume", AgentClaude, AgentClaude, "", BusySendCovered, false, BusySendCovered, BusySendCovered},
+		{"resume", AgentClaude, AgentClaude, BusySendNotCovered, BusySendNotCovered, true, BusySendNotCovered, BusySendNotCovered},
 	} {
 		name := tc.kind + tc.base + tc.agent
 		if tc.baseCoverage != "" {
@@ -455,19 +496,29 @@ func TestBusySendStagedPublication(t *testing.T) {
 			name += "-" + string(tc.coverage)
 		}
 		t.Run(name, func(t *testing.T) {
+			fresh := tc.kind == "reuse" || (tc.coverage != "" && tc.coverage != tc.published)
+			// A resume to busy_send states Agent Defaults: overrides staged on
+			// its published record, or a switch's resolved on its fresh one.
+			var choice BusySendDefaultsChoice
+			if tc.kind == "resume" && tc.coverage == BusySendCovered {
+				choice = BusySendDefaultsChoice{SendMode: &steer, Confirmed: &yes}
+			}
 			s, path := openTempStore(t)
-			id := busyLaunchInsertWith(t, s, tc.base, func(sp *Spawn) { sp.LaunchCoverage = tc.baseCoverage })
+			id := busyLaunchInsertWith(t, s, tc.base, func(sp *Spawn) { sp.LaunchCoverage, sp.TemplateName = tc.baseCoverage, "staged" })
+			mustExec(t, s.db, `UPDATE spawns SET session_id='sess-staged',jsonl_path='/tmp/staged.jsonl' WHERE instance_id=?`, id)
 			old := busyLaunchFinish(t, s, id)
 			if tc.baseCoverage != BusySendNotCovered {
 				busyLaunchCovered(t, s, id)
 			}
+			// own is the agent's own conversation, which every resume continues.
+			own := func(r Spawn) string {
+				return fmt.Sprintf("%s %s %d %s %s %s", r.InstanceID, r.CWD, r.LifeNumber, r.SessionID, r.JSONLPath, busyLaunchTemplate(t, s, id))
+			}
+			ownBefore := own(old)
 			const token = "1122334455667788"
 			oldSnapshots := busyLaunchSnapshots(t, s, id)
-			var conversationCoverage string
-			if e := s.db.QueryRow(`SELECT busy_send FROM busy_conversations WHERE conversation_id=?`, old.BusyConversationID).Scan(&conversationCoverage); e != nil {
-				t.Fatal(e)
-			}
-			if tc.coverage != "" {
+			oldRecord := busyLaunchReadRecord(t, s, old.BusyConversationID)
+			if tc.coverage != "" && tc.kind == "reuse" {
 				before := dbDump(t, path)
 				prior, _, e := s.ReadForReuse(id)
 				if e != nil {
@@ -491,18 +542,39 @@ func TestBusySendStagedPublication(t *testing.T) {
 			if tc.want == BusySendCovered {
 				busyLaunchAuthor(t, tc.agent, candidate)
 			}
-			v := busyLaunchStageWith(t, s, id, tc.kind, tc.agent, token, func(sp *Spawn) { sp.LaunchCoverage = tc.coverage })
+			v := busyLaunchStageWith(t, s, id, tc.kind, tc.agent, token, func(sp *Spawn) { sp.LaunchCoverage, sp.BusySendDefaults = tc.coverage, choice })
 			staged := busyLaunchRow(t, s, id)
 			if staged.BusyConversationID != old.BusyConversationID || staged.BusySend != tc.published || staged.TurnStarts != 0 {
 				t.Fatalf("stage changed published projection (coverage %s, want %s) or failed counter reset", staged.BusySend, tc.published)
 			}
+			if tc.kind == "resume" && own(staged) != ownBefore {
+				t.Fatalf("staging changed the agent's own conversation to %s; want %s", own(staged), ownBefore)
+			}
 			wantCoverage := string(tc.want)
 			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND phase='candidate' AND busy_send=?`, id, wantCoverage)
-			// The published Busy-Send Record keeps its coverage; a reuse's
-			// candidate conversation records the new Launch's.
-			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE conversation_id=? AND publication='published' AND busy_send=?`, old.BusyConversationID, conversationCoverage)
-			if tc.kind == "reuse" {
-				busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE instance_id=? AND publication='candidate' AND busy_send=?`, id, wantCoverage)
+			// The published Busy-Send Record keeps its facts; a reuse's or
+			// switch's candidate record holds the new Launch's coverage and
+			// defaults, its Launch no overrides.
+			if got := busyLaunchReadRecord(t, s, old.BusyConversationID); got != oldRecord {
+				t.Fatalf("staging changed the published record to %+v; want %+v", got, oldRecord)
+			}
+			var launchKind, conversation, overrides string
+			if e := s.db.QueryRow(`SELECT kind, conversation_id, quote(override_send_mode)||' '||quote(override_confirmed)||' '||quote(override_confirm_from_transcripts)
+			    FROM busy_send_launches WHERE instance_id=? AND phase='candidate'`, id).Scan(&launchKind, &conversation, &overrides); e != nil {
+				t.Fatal(e)
+			}
+			wantOverrides := "NULL NULL NULL"
+			if !fresh && choice.SendMode != nil {
+				wantOverrides = "'steer_turn' 1 NULL"
+			}
+			if launchKind != tc.kind || (conversation == old.BusyConversationID) == fresh || overrides != wantOverrides {
+				t.Fatalf("candidate %s Launch on %s with overrides %s; want a %s Launch (fresh record %t) with %s", launchKind, conversation, overrides, tc.kind, fresh, wantOverrides)
+			}
+			if fresh {
+				want := busyLaunchRecord{publication: "candidate", coverage: wantCoverage, provider: tc.agent, defaults: choice.Over(BusySendOutOfBoxDefaults)}
+				if got := busyLaunchReadRecord(t, s, conversation); got != want {
+					t.Fatalf("candidate record %+v; want %+v", got, want)
+				}
 			}
 			wantRoute := 0
 			if tc.agent == AgentClaude && tc.want == BusySendCovered {
@@ -571,15 +643,30 @@ func TestBusySendStagedPublication(t *testing.T) {
 			if string(now.BusySend) != wantCoverage {
 				t.Fatalf("published coverage=%s", now.BusySend)
 			}
-			if (now.BusyConversationID == old.BusyConversationID) != (tc.kind == "resume") {
+			if (now.BusyConversationID == old.BusyConversationID) == fresh {
 				t.Fatal("wrong conversation retention")
 			}
+			if tc.kind == "resume" && own(now) != ownBefore {
+				t.Fatalf("publication changed the agent's own conversation to %s; want %s", own(now), ownBefore)
+			}
 			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND phase='current' AND launch_token=? AND busy_send=?`, id, token, wantCoverage)
-			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE conversation_id=? AND publication='published' AND busy_send=?`, now.BusyConversationID, wantCoverage)
+			// The published record has the new Launch's coverage, and its
+			// defaults: a fresh record's own, or the overrides applied.
+			published := busyLaunchRecord{publication: "published", coverage: wantCoverage, provider: oldRecord.provider, defaults: choice.Over(oldRecord.defaults)}
+			if fresh {
+				published.provider, published.defaults = tc.agent, choice.Over(BusySendOutOfBoxDefaults)
+			}
+			if got := busyLaunchReadRecord(t, s, now.BusyConversationID); got != published {
+				t.Fatalf("published record %+v; want %+v", got, published)
+			}
 			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND phase='superseded' AND ended_at_ms=42 AND end_cause='process_exited'`, id)
 			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE conversation_id=? AND accepted_seq=9`, old.BusyConversationID)
-			if tc.kind == "reuse" {
-				busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE conversation_id=? AND publication='retired' AND retired_reason='conversation_replaced' AND replaced_by=?`, old.BusyConversationID, now.BusyConversationID)
+			if fresh {
+				retired := oldRecord
+				retired.publication, retired.reason, retired.replacedBy = "retired", "conversation_replaced", now.BusyConversationID
+				if got := busyLaunchReadRecord(t, s, old.BusyConversationID); got != retired {
+					t.Fatalf("earlier record %+v; want it retired as it was, %+v", got, retired)
+				}
 			}
 			wantVersion := v + 1
 			if tc.lostReply {
@@ -592,7 +679,10 @@ func TestBusySendStagedPublication(t *testing.T) {
 				t.Fatal("publication rewrote a snapshot")
 			}
 
-			_, err := s.AdmitBusySend(BusySendAdmissionRequest{InstanceID: id, Text: []byte(strings.Repeat("x", 513))})
+			// The probe states its options, so the published defaults (a
+			// confirmed steer_turn choice) leave it judged on the limit alone.
+			wait, no := BusySendWaitTurn, false
+			_, err := s.AdmitBusySend(BusySendAdmissionRequest{InstanceID: id, Text: []byte(strings.Repeat("x", 513)), SendMode: &wait, Confirmed: &no})
 			var refusal *BusySendRefusal
 			wantReason := BusySendRefuseTextBytes
 			var wantLimit *BusySendLimit = &BusySendLimit{Actual: 513, Allowed: 512}
@@ -601,6 +691,12 @@ func TestBusySendStagedPublication(t *testing.T) {
 			}
 			if !errors.As(err, &refusal) || refusal.Reason != wantReason || !reflect.DeepEqual(refusal.Limit, wantLimit) {
 				t.Fatalf("published admission = %v; want %s %+v", err, wantReason, wantLimit)
+			}
+			if choice.Confirmed != nil {
+				// The applied defaults bind: with none stated, a send is confirmed.
+				if _, err := s.AdmitBusySend(BusySendAdmissionRequest{InstanceID: id, Text: []byte("x")}); !errors.Is(err, ErrBusySendMalformed) {
+					t.Fatalf("published admission with the defaults = %v; want confirmed, so malformed without caller_uuid", err)
+				}
 			}
 
 			committed := dbDump(t, path)
@@ -615,10 +711,22 @@ func TestBusySendStagedPublication(t *testing.T) {
 	}
 }
 
+// TestBusySendLifecycleTransactionsRollback: a failure inside a staging,
+// publication or restore rolls back its whole transaction. A Switching
+// Resume's own writes (b.7ff SR-5.2) roll back with its move and its restore:
+// the fresh candidate record its staging inserts and the abandonment of that
+// record (TestBusySendRetirementFinalizesNeverEmitted fails its publication).
 func TestBusySendLifecycleTransactionsRollback(t *testing.T) {
-	for _, kind := range []string{"resume", "reuse"} {
+	for _, kind := range []string{"resume", "reuse", "switch"} {
 		for _, point := range []string{"stage", "publish", "restore"} {
+			if kind == "switch" && point == "publish" {
+				continue
+			}
 			t.Run(kind+point, func(t *testing.T) {
+				staged, coverage := kind, BusySendCoverage("")
+				if kind == "switch" {
+					staged, coverage = "resume", BusySendNotCovered
+				}
 				s, path := openTempStore(t)
 				id := busyLaunchInsert(t, s, AgentClaude)
 				old := busyLaunchFinish(t, s, id)
@@ -629,10 +737,14 @@ func TestBusySendLifecycleTransactionsRollback(t *testing.T) {
 				}
 				var v int64
 				if point != "stage" {
-					v = busyLaunchStage(t, s, id, kind, AgentCodex, "1122334455667788")
+					v = busyLaunchStageWith(t, s, id, staged, AgentCodex, "1122334455667788", func(sp *Spawn) { sp.LaunchCoverage = coverage })
 				}
 				trigger := `CREATE TRIGGER fail_busy BEFORE INSERT ON busy_send_launches WHEN NEW.phase='candidate' BEGIN SELECT RAISE(ABORT,'injected busy failure'); END`
-				if point != "stage" {
+				switch {
+				case point == "stage":
+				case kind == "switch":
+					trigger = `CREATE TRIGGER fail_busy BEFORE UPDATE ON busy_conversations WHEN NEW.publication='abandoned' BEGIN SELECT RAISE(ABORT,'injected busy failure'); END`
+				default:
 					trigger = `CREATE TRIGGER fail_busy BEFORE UPDATE ON busy_send_launches BEGIN SELECT RAISE(ABORT,'injected busy failure'); END`
 				}
 				mustExec(t, s.db, trigger)
@@ -640,7 +752,9 @@ func TestBusySendLifecycleTransactionsRollback(t *testing.T) {
 				var e error
 				switch point {
 				case "stage":
-					if kind == "resume" {
+					if kind == "switch" {
+						_, _, e = s.MoveToPendingWithLaunch(id, old.Snapshot, 2000, "1122334455667788", "", "", LaunchOwner{}, BusySendResumeLaunch{Coverage: coverage}, busyLaunchExit(t, s, id))
+					} else if kind == "resume" {
 						_, _, e = s.MoveToPendingWithExit(id, old.Snapshot, 2000, "1122334455667788", "", "", LaunchOwner{}, BusySendDefaultsChoice{}, busyLaunchExit(t, s, id))
 					} else {
 						prior, _, err := s.ReadForReuse(id)
@@ -652,10 +766,10 @@ func TestBusySendLifecycleTransactionsRollback(t *testing.T) {
 				case "publish":
 					_, e = s.RecordLaunchIdentity(id, v, "1122334455667788", LaunchIdentity{})
 				case "restore":
-					if kind == "resume" {
-						_, e = s.RestoreAfterFailedResume(id, v, ResumePrior{State: old.State, Identity: old.Identity, TurnStarts: old.TurnStarts})
-					} else {
+					if kind == "reuse" {
 						_, e = s.RestoreAfterFailedReuse(id, v, prior.Life, time.Unix(3, 0))
+					} else {
+						_, e = s.RestoreAfterFailedResume(id, v, ResumePrior{State: old.State, Identity: old.Identity, TurnStarts: old.TurnStarts})
 					}
 				}
 				if e == nil || !strings.Contains(e.Error(), "injected busy failure") {
@@ -669,19 +783,35 @@ func TestBusySendLifecycleTransactionsRollback(t *testing.T) {
 	}
 }
 
+// TestBusySendResumeCannotChangeProvider: a resume keeps its conversation's
+// provider, only a Claude resume takes its coverage from a Delivery Setting,
+// and that coverage is one of the two codes (b.7ff SR-4.1); each refusal
+// writes nothing.
 func TestBusySendResumeCannotChangeProvider(t *testing.T) {
-	s, path := openTempStore(t)
-	id := busyLaunchInsert(t, s, AgentClaude)
-	busyLaunchFinish(t, s, id)
-	mustExec(t, s.db, `UPDATE spawns SET agent='codex' WHERE instance_id=?`, id)
-	row := busyLaunchRow(t, s, id)
-	before := dbDump(t, path)
-	_, _, e := s.MoveToPendingWithExit(id, row.Snapshot, 2000, "1122334455667788", "", "", LaunchOwner{}, BusySendDefaultsChoice{}, busyExitIfAny(t, s, id))
-	if e == nil || !strings.Contains(e.Error(), "resume changes busy-send provider") {
-		t.Fatalf("changed provider=%v", e)
-	}
-	if !reflect.DeepEqual(before, dbDump(t, path)) {
-		t.Fatal("refused provider change mutated facts")
+	for _, tc := range []struct {
+		name, base, agent string
+		coverage          BusySendCoverage
+		want              string
+	}{
+		{"agent changed", AgentClaude, AgentCodex, "", "resume changes busy-send provider"},
+		{"codex with a coverage", AgentCodex, AgentCodex, BusySendCovered, "only a Claude resume takes its coverage from its Delivery Setting"},
+		{"invalid coverage", AgentClaude, AgentClaude, "maybe", `invalid resume launch coverage "maybe"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, path := openTempStore(t)
+			id := busyLaunchInsert(t, s, tc.base)
+			busyLaunchFinish(t, s, id)
+			mustExec(t, s.db, `UPDATE spawns SET agent=? WHERE instance_id=?`, tc.agent, id)
+			row := busyLaunchRow(t, s, id)
+			before := dbDump(t, path)
+			_, _, e := s.MoveToPendingWithLaunch(id, row.Snapshot, 2000, "1122334455667788", "", "", LaunchOwner{}, BusySendResumeLaunch{Coverage: tc.coverage}, busyExitIfAny(t, s, id))
+			if e == nil || !strings.Contains(e.Error(), tc.want) {
+				t.Fatalf("resume=%v; want %q", e, tc.want)
+			}
+			if !reflect.DeepEqual(before, dbDump(t, path)) {
+				t.Fatal("refused resume mutated facts")
+			}
+		})
 	}
 }
 
@@ -692,20 +822,27 @@ func TestBusySendResumeCannotChangeProvider(t *testing.T) {
 // is recorded with its own coverage and never reaches the row. The Template
 // on record is the reuse's while its candidate stands, and the restore after
 // a failed reuse writes the pre-reuse life's back, NULL replaced too; a
-// resume, its restore, uncertainty and replacement leave it (SR-2.1).
+// resume, its restore, uncertainty and replacement leave it (SR-2.1). A
+// Switching Resume to typed (SR-5.2) is a fresh candidate record like a
+// reuse's: abandoned with its failed Launch, unresolved beside the published
+// record while its creation is uncertain, and abandoned when a later start
+// replaces it.
 func TestBusySendRestoreAndUncertainCandidates(t *testing.T) {
 	const baseTemplate = "restore-base"
 	for _, tc := range []struct {
 		name, kind string
-		coverage   BusySendCoverage // a reuse's launch coverage; "" passes none
+		coverage   BusySendCoverage // the new Launch's coverage (a resume's Delivery Setting's); "" passes none
 		template   string           // a reuse's Template; "" names none
 	}{
 		{"resume", "resume", "", ""},
 		{"reuse", "reuse", "", "restore-reuse"},
 		{"reuse-typed", "reuse", BusySendNotCovered, ""},
+		{"resume-switch", "resume", BusySendNotCovered, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kind := tc.kind
+			// The base record is covered, so typed switches a resume.
+			fresh := kind == "reuse" || tc.coverage == BusySendNotCovered
 			wantCandidate := string(BusySendCovered)
 			if tc.coverage != "" {
 				wantCandidate = string(tc.coverage)
@@ -785,7 +922,7 @@ func TestBusySendRestoreAndUncertainCandidates(t *testing.T) {
 			unpublished("restored", busyLaunchQuoted(baseTemplate))
 			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE conversation_id=? AND publication='published' AND busy_send='covered'`, old.BusyConversationID)
 			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND phase='failed' AND end_cause='creation_failed' AND busy_send=?`, id, wantCandidate)
-			if kind == "reuse" {
+			if fresh {
 				busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE instance_id=? AND publication='abandoned' AND busy_send=?`, id, wantCandidate)
 			}
 			v = stage("2233445566778899")
@@ -795,6 +932,10 @@ func TestBusySendRestoreAndUncertainCandidates(t *testing.T) {
 			}
 			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND phase='uncertain' AND busy_send=?`, id, wantCandidate)
 			unpublished("uncertain", stagedTemplate)
+			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE conversation_id=? AND publication='published' AND busy_send='covered'`, old.BusyConversationID)
+			if fresh {
+				busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE instance_id=? AND publication='candidate' AND busy_send=?`, id, wantCandidate)
+			}
 			if !reflect.DeepEqual(snapshots, busyLaunchSnapshots(t, s, id)) {
 				t.Fatal("uncertainty rewrote snapshots")
 			}
@@ -810,6 +951,9 @@ func TestBusySendRestoreAndUncertainCandidates(t *testing.T) {
 			busyLaunchFinish(t, s, id)
 			stage("3344556677889900")
 			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND launch_token='2233445566778899' AND phase='superseded' AND end_cause='candidate_replaced'`, id)
+			if fresh {
+				busyLaunchWantCount(t, s, 2, `SELECT count(*) FROM busy_conversations WHERE instance_id=? AND publication='abandoned'`, id)
+			}
 			before = dbDump(t, path)
 			res, e = s.PublishBusySendLaunch(id, v, "2233445566778899")
 			if e != nil || res != CondChanged || !reflect.DeepEqual(before, dbDump(t, path)) {
@@ -982,25 +1126,34 @@ func TestBusySendDeletionRollback(t *testing.T) {
 // creator records its reply. Publication must catch up with that verified
 // success, retain intervening conversation facts, and tolerate stale replies.
 // It publishes the candidate's own coverage, a typed Claude reuse's
-// not_covered included (b.7ff SR-4.2). Adoption, recovery, the late reply and
+// not_covered included (b.7ff SR-4.2), and a Switching Resume's typed record
+// in the earlier one's place (SR-5.2). Adoption, recovery, the late reply and
 // the hook leave the Template on record: the spawn's through a resume, the
-// reuse's through a reuse (SR-2.1).
+// reuse's through a reuse (SR-2.1). A late restore by the creator changes
+// nothing once adoption published.
 func TestBusySendAdoptionPublishesCandidate(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind string
-		coverage   BusySendCoverage // a reuse's launch coverage; "" passes none
+		coverage   BusySendCoverage // the new Launch's coverage (a resume's Delivery Setting's); "" passes none
 	}{
 		{"resume", "resume", ""},
 		{"reuse", "reuse", ""},
 		{"reuse-typed", "reuse", BusySendNotCovered},
+		{"resume-typed", "resume", BusySendNotCovered},
 	} {
 		kind := tc.kind
+		// The base record is covered, so typed switches a resume.
+		fresh := kind == "reuse" || tc.coverage == BusySendNotCovered
 		for _, recovery := range []string{"command", "same-life", "recovery"} {
 			t.Run(tc.name+"-"+recovery, func(t *testing.T) {
 				s, path := openTempStore(t)
 				id := busyLaunchInsertWith(t, s, AgentClaude, func(sp *Spawn) { sp.TemplateName = "adopt-spawn" })
 				old := busyLaunchFinish(t, s, id)
 				busyLaunchCovered(t, s, id)
+				prior, _, e := s.ReadForReuse(id)
+				if e != nil {
+					t.Fatal(e)
+				}
 				v := busyLaunchStageWith(t, s, id, kind, AgentClaude, "1122334455667788", func(sp *Spawn) {
 					sp.LaunchCoverage, sp.TemplateName = tc.coverage, "adopt-reuse"
 				})
@@ -1011,7 +1164,6 @@ func TestBusySendAdoptionPublishesCandidate(t *testing.T) {
 				mustExec(t, s.db, `UPDATE busy_conversations SET accepted_seq=12,revision=revision+1 WHERE conversation_id=?`, old.BusyConversationID)
 				row := busyLaunchRow(t, s, id)
 				var res CondResult
-				var e error
 				if recovery == "same-life" {
 					res, _, e = s.AdoptIdentityIfSameLife(id, row.Snapshot, testPane())
 				} else if recovery == "recovery" {
@@ -1036,19 +1188,32 @@ func TestBusySendAdoptionPublishesCandidate(t *testing.T) {
 				if got := busyLaunchTemplate(t, s, id); got != wantTemplate {
 					t.Fatalf("adoption: template_name %s; want %s", got, wantTemplate)
 				}
-				if (published.BusyConversationID == old.BusyConversationID) != (kind == "resume") {
+				if (published.BusyConversationID == old.BusyConversationID) == fresh {
 					t.Fatal("adoption published wrong conversation")
 				}
+				if fresh {
+					busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE conversation_id=? AND publication='retired' AND retired_reason='conversation_replaced' AND replaced_by=?`, old.BusyConversationID, published.BusyConversationID)
+				}
 				busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE conversation_id=? AND accepted_seq=12`, old.BusyConversationID)
-				// A late original-version creator reply and uncertainty marker are harmless.
+				// A late original-version creator reply, its restore and an
+				// uncertainty marker are harmless.
 				res, e = s.RecordLaunchIdentity(id, v, "1122334455667788", testPane())
 				if e != nil || res != CondChanged {
 					t.Fatalf("late creator=%v,%v", res, e)
 				}
+				before := dbDump(t, path)
+				if kind == "resume" {
+					res, e = s.RestoreAfterFailedResume(id, v, ResumePrior{State: old.State, Identity: old.Identity, TurnStarts: old.TurnStarts})
+				} else {
+					res, e = s.RestoreAfterFailedReuse(id, v, prior.Life, time.Unix(3, 0))
+				}
+				if e != nil || res != CondChanged || !reflect.DeepEqual(before, dbDump(t, path)) {
+					t.Fatalf("late restore=%v,%v; want CondChanged with nothing written", res, e)
+				}
 				if e = s.MarkBusySendLaunchUncertain(id, "1122334455667788"); e != nil {
 					t.Fatal(e)
 				}
-				before := dbDump(t, path)
+				before = dbDump(t, path)
 				if e = agentSessionStart(s, id, "sess-adopted", "/tmp/adopted.jsonl", true); e != nil {
 					t.Fatal(e)
 				}
@@ -1112,51 +1277,65 @@ func TestBusySendPublicationFailureCanRecover(t *testing.T) {
 	}
 }
 
+// TestBusySendStaleSuccessCannotPublishReplacement: once a newer candidate
+// replaced a staged one, or the row was deleted and spawned again, the
+// replaced candidate's success, adoption, uncertainty and hook callbacks
+// change nothing, a Switching Resume's fresh candidate record (b.7ff SR-5.2)
+// as much as a reuse's.
 func TestBusySendStaleSuccessCannotPublishReplacement(t *testing.T) {
-	for _, deleted := range []bool{false, true} {
-		t.Run(map[bool]string{false: "replacement", true: "deleted-respawn"}[deleted], func(t *testing.T) {
-			s, path := openTempStore(t)
-			id := busyLaunchInsert(t, s, AgentClaude)
-			busyLaunchFinish(t, s, id)
-			busyLaunchCovered(t, s, id)
-			v := busyLaunchStage(t, s, id, "reuse", AgentCodex, "1122334455667788")
-			stale := busyLaunchRow(t, s, id)
-			if deleted {
-				busyLaunchDeleteCovered(t, s, id)
-				// The absent row accepts neither publication nor adoption.
-				if res, e := s.PublishBusySendLaunch(id, v, "1122334455667788"); e != nil || res != CondAbsent {
-					t.Fatalf("absent publication=%v,%v", res, e)
+	for _, first := range []string{"reuse", "switch"} {
+		for _, deleted := range []bool{false, true} {
+			t.Run(first+"-"+map[bool]string{false: "replacement", true: "deleted-respawn"}[deleted], func(t *testing.T) {
+				s, path := openTempStore(t)
+				id := busyLaunchInsert(t, s, AgentClaude)
+				busyLaunchFinish(t, s, id)
+				busyLaunchCovered(t, s, id)
+				var v int64
+				if first == "reuse" {
+					v = busyLaunchStage(t, s, id, "reuse", AgentCodex, "1122334455667788")
+				} else {
+					v = busyLaunchStageWith(t, s, id, "resume", AgentClaude, "1122334455667788", func(sp *Spawn) { sp.LaunchCoverage = BusySendNotCovered })
 				}
-				if e := s.InsertPending(Spawn{InstanceID: id, Agent: AgentClaude, CWD: "/tmp", TmuxSessionName: "ad-" + id, RelayMode: "off", Identity: LaunchIdentity{Token: "2233445566778899"}}); e != nil {
+				stale := busyLaunchRow(t, s, id)
+				if deleted {
+					busyLaunchDeleteCovered(t, s, id)
+					// The absent row accepts neither publication nor adoption.
+					if res, e := s.PublishBusySendLaunch(id, v, "1122334455667788"); e != nil || res != CondAbsent {
+						t.Fatalf("absent publication=%v,%v", res, e)
+					}
+					if e := s.InsertPending(Spawn{InstanceID: id, Agent: AgentClaude, CWD: "/tmp", TmuxSessionName: "ad-" + id, RelayMode: "off", Identity: LaunchIdentity{Token: "2233445566778899"}}); e != nil {
+						t.Fatal(e)
+					}
+				} else {
+					busyLaunchFinish(t, s, id)
+					busyLaunchStage(t, s, id, "reuse", AgentClaude, "2233445566778899")
+				}
+				// The replaced candidate's record is abandoned, never published.
+				busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE instance_id=? AND publication='abandoned'`, id)
+				before := dbDump(t, path)
+				if res, e := s.RecordLaunchIdentity(id, v, "1122334455667788", testPane()); e != nil || res != CondChanged {
+					t.Fatalf("stale identity=%v,%v", res, e)
+				}
+				if res, e := s.PublishBusySendLaunch(id, v, "1122334455667788"); e != nil || res != CondChanged {
+					t.Fatalf("stale publish=%v,%v", res, e)
+				}
+				if res, e := s.AdoptIdentityIfUnchanged(id, stale.Snapshot, testPane()); e != nil || res != CondChanged {
+					t.Fatalf("stale adoption=%v,%v", res, e)
+				}
+				if e := s.MarkBusySendLaunchUncertain(id, "1122334455667788"); e != nil {
 					t.Fatal(e)
 				}
-			} else {
-				busyLaunchFinish(t, s, id)
-				busyLaunchStage(t, s, id, "reuse", AgentClaude, "2233445566778899")
-			}
-			before := dbDump(t, path)
-			if res, e := s.RecordLaunchIdentity(id, v, "1122334455667788", testPane()); e != nil || res != CondChanged {
-				t.Fatalf("stale identity=%v,%v", res, e)
-			}
-			if res, e := s.PublishBusySendLaunch(id, v, "1122334455667788"); e != nil || res != CondChanged {
-				t.Fatalf("stale publish=%v,%v", res, e)
-			}
-			if res, e := s.AdoptIdentityIfUnchanged(id, stale.Snapshot, testPane()); e != nil || res != CondChanged {
-				t.Fatalf("stale adoption=%v,%v", res, e)
-			}
-			if e := s.MarkBusySendLaunchUncertain(id, "1122334455667788"); e != nil {
-				t.Fatal(e)
-			}
-			gate := agentGate("SessionStart", "sess-stale")
-			gate.SessionStart = true
-			gate.Examined = stale.Snapshot
-			if applied, _, e := s.RecordSessionStartIdentity(id, gate, "/tmp/stale.jsonl", true); e != nil || applied.Applied {
-				t.Fatalf("stale hook=%+v,%v", applied, e)
-			}
-			if !reflect.DeepEqual(before, dbDump(t, path)) {
-				t.Fatal("stale callback changed replacement/deleted core")
-			}
-		})
+				gate := agentGate("SessionStart", "sess-stale")
+				gate.SessionStart = true
+				gate.Examined = stale.Snapshot
+				if applied, _, e := s.RecordSessionStartIdentity(id, gate, "/tmp/stale.jsonl", true); e != nil || applied.Applied {
+					t.Fatalf("stale hook=%+v,%v", applied, e)
+				}
+				if !reflect.DeepEqual(before, dbDump(t, path)) {
+					t.Fatal("stale callback changed replacement/deleted core")
+				}
+			})
+		}
 	}
 }
 
@@ -1174,45 +1353,57 @@ func TestBusySendFreshInsertRollback(t *testing.T) {
 }
 
 // Each independent authenticated report-in writer can be the first evidence
-// of success for an unresolved historical candidate (CR1).
+// of success for an unresolved historical candidate (CR1), a Switching
+// Resume's to typed included, whose publication replaces the earlier record
+// (b.7ff SR-5.2).
 func TestBusySendFirstReportInPublishes(t *testing.T) {
-	for _, event := range []string{"SessionStart", "UserPromptSubmit", "Notification", "PermissionRequest"} {
-		t.Run(event, func(t *testing.T) {
-			s, _ := openTempStore(t)
-			id := busyLaunchInsert(t, s, AgentClaude)
-			busyLaunchFinish(t, s, id)
-			busyLaunchCovered(t, s, id)
-			busyLaunchStage(t, s, id, "resume", AgentClaude, "1122334455667788")
-			pane := testPane()
-			mustExec(t, s.db, `UPDATE spawns SET pane_id=?,pane_pid=?,pane_starttime=?,relay_mode='on' WHERE instance_id=?`, pane.PaneID, pane.PanePID, pane.PaneStarttime, id)
-			var e error
-			switch event {
-			case "SessionStart":
-				e = agentSessionStart(s, id, "sess-first", "/tmp/first.jsonl", true)
-			case "UserPromptSubmit":
-				e = agentHook(s, id, StateWorking, false, event)
-			case "Notification":
-				mustExec(t, s.db, `UPDATE spawns SET state='working' WHERE instance_id=?`, id)
-				_, applied, err := s.ApplyHookWaitingIfWorking(id, agentGate(event, ""), event, "", false)
-				e = err
-				if e == nil && !applied.Applied {
-					t.Fatal("waiting hook did not apply")
+	for _, coverage := range []BusySendCoverage{"", BusySendNotCovered} {
+		for _, event := range []string{"SessionStart", "UserPromptSubmit", "Notification", "PermissionRequest"} {
+			t.Run(event+map[BusySendCoverage]string{"": "", BusySendNotCovered: "-switch"}[coverage], func(t *testing.T) {
+				s, _ := openTempStore(t)
+				id := busyLaunchInsert(t, s, AgentClaude)
+				old := busyLaunchFinish(t, s, id)
+				busyLaunchCovered(t, s, id)
+				busyLaunchStageWith(t, s, id, "resume", AgentClaude, "1122334455667788", func(sp *Spawn) { sp.LaunchCoverage = coverage })
+				pane := testPane()
+				mustExec(t, s.db, `UPDATE spawns SET pane_id=?,pane_pid=?,pane_starttime=?,relay_mode='on' WHERE instance_id=?`, pane.PaneID, pane.PanePID, pane.PaneStarttime, id)
+				var e error
+				switch event {
+				case "SessionStart":
+					e = agentSessionStart(s, id, "sess-first", "/tmp/first.jsonl", true)
+				case "UserPromptSubmit":
+					e = agentHook(s, id, StateWorking, false, event)
+				case "Notification":
+					mustExec(t, s.db, `UPDATE spawns SET state='working' WHERE instance_id=?`, id)
+					_, applied, err := s.ApplyHookWaitingIfWorking(id, agentGate(event, ""), event, "", false)
+					e = err
+					if e == nil && !applied.Applied {
+						t.Fatal("waiting hook did not apply")
+					}
+				case "PermissionRequest":
+					_, applied, err := s.InsertRelayRequest(id, agentGate(event, ""), RelayRequest{RequestToken: uuid.NewString(), ToolName: "Read", ToolInput: "{}"}, 10, time.Second)
+					e = err
+					if e == nil && !applied.Applied {
+						t.Fatal("relay hook did not apply")
+					}
 				}
-			case "PermissionRequest":
-				_, applied, err := s.InsertRelayRequest(id, agentGate(event, ""), RelayRequest{RequestToken: uuid.NewString(), ToolName: "Read", ToolInput: "{}"}, 10, time.Second)
-				e = err
-				if e == nil && !applied.Applied {
-					t.Fatal("relay hook did not apply")
+				if e != nil {
+					t.Fatal(e)
 				}
-			}
-			if e != nil {
-				t.Fatal(e)
-			}
-			if row := busyLaunchRow(t, s, id); row.BusySend != BusySendCovered {
-				t.Fatal("report-in retained old coverage")
-			}
-			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND launch_token='1122334455667788' AND phase='current'`, id)
-		})
+				want := BusySendCovered
+				if coverage != "" {
+					want = coverage
+				}
+				row := busyLaunchRow(t, s, id)
+				if row.BusySend != want || (row.BusyConversationID == old.BusyConversationID) != (coverage == "") {
+					t.Fatalf("report-in published coverage %s on %s; want %s (earlier record %s kept: %t)", row.BusySend, row.BusyConversationID, want, old.BusyConversationID, coverage == "")
+				}
+				busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND launch_token='1122334455667788' AND phase='current' AND conversation_id=?`, id, row.BusyConversationID)
+				if coverage != "" {
+					busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE conversation_id=? AND publication='retired' AND retired_reason='conversation_replaced' AND replaced_by=?`, old.BusyConversationID, row.BusyConversationID)
+				}
+			})
+		}
 	}
 }
 

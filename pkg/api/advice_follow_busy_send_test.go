@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -182,6 +183,206 @@ func TestAdviceFollow_B23_DeliveryUnsupportedResume(t *testing.T) {
 		t.Errorf("recovery delegate calls = %d; want one", len(e.calls))
 	}
 	check()
+}
+
+// recordedDefaults is the Agent Defaults of id's published record.
+func recordedDefaults(t *testing.T, path, id string) store.BusySendAgentDefaults {
+	t.Helper()
+	facts := busyFacts(t, path, id)
+	for _, cv := range facts.Conversations {
+		if cv.ID == facts.Binding {
+			return cv.Defaults
+		}
+	}
+	t.Fatalf("%s has no published record: %+v", id, facts)
+	return store.BusySendAgentDefaults{}
+}
+
+// B24: "make the same call without them, or with delivery busy_send".
+//
+// TestAdviceFollow_B24_TypedResumeDefaults (b.7ff SR-3.4, SR-5.3, SR-9.2): a
+// covered Claude row's resume whose Delivery Setting is typed, from the call or
+// the Template on record, refuses each Agent Default on the call, explicit
+// false included, agent_not_covered with nothing written or launched; the
+// record's saved Agent Defaults never refuse it. Each recovery, done
+// literally, launches: without the default it switches to typed, and with
+// delivery busy_send it keeps the covered record, the default over the saved one.
+func TestAdviceFollow_B24_TypedResumeDefaults(t *testing.T) {
+	// Serial: it checks every record written to the shared trail since its mark.
+	const advice = "make the same call without them, or with delivery busy_send"
+	saved := store.BusySendAgentDefaults{SendMode: store.BusySendSteerTurn, Confirmed: true, ConfirmFromTranscripts: true}
+	typed := seedRecordTemplate(t, apitest.TemplateFields{Delivery: ptr("typed")})
+	for _, source := range []string{"call", "Template"} {
+		for _, tc := range []struct {
+			option string
+			set    func(*api.ResumeParams)
+			want   store.BusySendAgentDefaults // after the recovery with delivery busy_send
+		}{
+			{"send_mode", func(p *api.ResumeParams) { p.SendMode = ptr("wait_turn") },
+				store.BusySendAgentDefaults{SendMode: store.BusySendWaitTurn, Confirmed: true, ConfirmFromTranscripts: true}},
+			{"confirmed_delivery", func(p *api.ResumeParams) { p.ConfirmedDelivery = ptr(false) },
+				store.BusySendAgentDefaults{SendMode: store.BusySendSteerTurn, Confirmed: false, ConfirmFromTranscripts: true}},
+			{"confirm_from_transcripts", func(p *api.ResumeParams) { p.ConfirmFromTranscripts = ptr(false) },
+				store.BusySendAgentDefaults{SendMode: store.BusySendSteerTurn, Confirmed: true, ConfirmFromTranscripts: false}},
+		} {
+			for _, follow := range []string{"without them", "with delivery busy_send"} {
+				t.Run(source+"/"+tc.option+"/"+follow, func(t *testing.T) {
+					e := newKillEnv(t)
+					var opts []apitest.SpawnOption
+					p := api.ResumeParams{}
+					if source == "call" {
+						p.Delivery = ptr("typed")
+					} else {
+						opts = append(opts, apitest.WithTemplateName(typed))
+					}
+					r := e.seedResumable(t, time.Hour, agentGone, opts...)
+					seedBusyCovered(t, e, r.ID)
+					if err := apitest.SeedBusySendDefaults(e.dbPath, r.ID, saved); err != nil {
+						t.Fatal(err)
+					}
+					tc.set(&p)
+					before := e.snapshotBusy(t, "resume", r)
+
+					_, err := e.resumeWith(e.st, r.ID, p)
+
+					assertCantSend(t, err, tc.option)
+					adviceAssertAdvice(t, err, api.ErrCantSend, advice)
+					if want := "ErrCantSend: resume " + r.ID + " with delivery typed: busy send does not cover this launch, so " + tc.option +
+						" cannot apply; nothing was stored, sent, typed or launched; " + advice; errText(err) != want {
+						t.Errorf("error = %q\nwant %q", errText(err), want)
+					}
+					e.assertBusyRefused(t, before, "")
+
+					p = api.ResumeParams{Delivery: p.Delivery}
+					want, defaults := store.BusySendNotCovered, store.BusySendOutOfBoxDefaults
+					if follow == "with delivery busy_send" {
+						tc.set(&p)
+						p.Delivery, want, defaults = ptr("busy_send"), store.BusySendCovered, tc.want
+					}
+					if _, err := e.resumeWith(e.st, r.ID, p); err != nil {
+						t.Fatalf("literal recovery: %v", err)
+					}
+					facts := busyFacts(t, e.dbPath, r.ID)
+					if facts.Coverage != want || (facts.Binding == before.facts.Binding) != (want == store.BusySendCovered) {
+						t.Errorf("recovered resume: record %s, coverage %s; want %s, the record replaced only for typed", facts.Binding, facts.Coverage, want)
+					}
+					if want == store.BusySendCovered {
+						if got := recordedDefaults(t, e.dbPath, r.ID); got != defaults {
+							t.Errorf("Agent Defaults after the recovery = %+v; want %+v", got, defaults)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// B25: "Fix the Template, or state delivery on the call; a switch to
+// busy_send still reads the Template for its Agent Defaults."
+//
+// TestAdviceFollow_B25_ResumeTemplateUnreadable (b.7ff SR-3.4, SR-3.5,
+// SR-5.3): a Claude resume (a legacy empty agent included) that reads a
+// Template on record that cannot be loaded returns that load error, exactly as
+// the loader gives it (a spawn naming the Template gets the same), before
+// every later check, the state check included, with nothing written or
+// launched: a resume stating no delivery, and a typed row's resume with
+// delivery busy_send, which reads it for its Agent Defaults. A
+// resume stating delivery typed, or busy_send on a covered row, reads none and
+// launches. Once the Template is fixed, the refused switch to busy_send
+// launches with its Agent Defaults.
+func TestAdviceFollow_B25_ResumeTemplateUnreadable(t *testing.T) {
+	// Serial: it checks every record written to the shared trail since its mark.
+	adviceAssertGoDoc(t, "resume.go", "Resume",
+		"Fix the Template, or state delivery on the call; a switch to busy_send still reads the Template for its Agent Defaults.")
+	if err := os.MkdirAll(config.TemplatesDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []struct {
+		name, err string
+		more      bool                            // also refused for a legacy row (empty agent) and, before the state check, a live row
+		seed      func(t *testing.T, name string) // nil: the recorded name is unsafe, no file
+	}{
+		{"malformed", "ErrTemplateMalformed", true, func(t *testing.T, name string) {
+			writeRecordTemplate(t, name, apitest.TemplateFields{Delivery: ptr("")})
+		}},
+		{"unreadable", "ErrInternal", false, func(t *testing.T, name string) {
+			if err := os.Mkdir(filepath.Join(config.TemplatesDir(), name+".toml"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"agent missing", "ErrTemplateAgentMissing", false, func(t *testing.T, name string) {
+			writeRecordTemplate(t, name, apitest.TemplateFields{AgentArgs: []string{"--model", "x"}, Delivery: ptr("busy_send")})
+		}},
+		{"unsafe name", "ErrTemplateNameUnsafe", false, nil},
+	} {
+		t.Run(k.name, func(t *testing.T) {
+			name := "resume-" + uuid.NewString()[:8]
+			if k.seed == nil {
+				name = "unsafe/" + name
+			} else {
+				t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(config.TemplatesDir(), name+".toml")) })
+				k.seed(t, name)
+			}
+			_, loadErr := config.LoadTemplate(name)
+			if loadErr == nil || errors.Is(loadErr, config.ErrTemplateNotFound) {
+				t.Fatalf("arrangement: LoadTemplate(%s) = %v; want a load error", name, loadErr)
+			}
+			e := newKillEnv(t)
+			row := func(typed bool, agent string) resumeRow {
+				opts := []apitest.SpawnOption{apitest.WithAgent(agent), apitest.WithTemplateName(name)}
+				if typed {
+					opts = append(opts, apitest.WithBusySendCapabilities(nil))
+				}
+				r := e.seedResumable(t, time.Hour, agentGone, opts...)
+				if !typed {
+					seedBusyCovered(t, e, r.ID)
+				}
+				return r
+			}
+			refused := func(r resumeRow, p api.ResumeParams) {
+				t.Helper()
+				before := e.snapshotBusy(t, "resume", r)
+				_, err := e.resumeWith(e.st, r.ID, p)
+				assertOneName(t, err, k.err)
+				if errText(err) != loadErr.Error() {
+					t.Errorf("error = %q; want the loader's %q", errText(err), loadErr)
+				}
+				e.assertBusyRefused(t, before, "")
+			}
+			resumed := func(r resumeRow, p api.ResumeParams, want store.BusySendCoverage) {
+				t.Helper()
+				prior := busyFacts(t, e.dbPath, r.ID)
+				if _, err := e.resumeWith(e.st, r.ID, p); err != nil {
+					t.Fatalf("resume with delivery %s: %v", *p.Delivery, err)
+				}
+				if facts := busyFacts(t, e.dbPath, r.ID); facts.Coverage != want || (facts.Binding != prior.Binding) != (prior.Coverage != want) {
+					t.Errorf("record %s, coverage %s after resume with delivery %s; want %s, replaced only by a switch", facts.Binding, facts.Coverage, *p.Delivery, want)
+				}
+			}
+
+			covered := row(false, "claude")
+			refused(covered, api.ResumeParams{})
+			if k.more {
+				refused(row(false, ""), api.ResumeParams{})
+				refused(e.seedResumableRow(t, killRowSpec{State: store.StateWaiting, Opts: []apitest.SpawnOption{apitest.WithTemplateName(name)}}), api.ResumeParams{})
+			}
+			// "state delivery on the call": no Template read.
+			resumed(covered, api.ResumeParams{Delivery: ptr("typed")}, store.BusySendNotCovered)
+			resumed(row(false, "claude"), api.ResumeParams{Delivery: ptr("busy_send")}, store.BusySendCovered)
+			// "a switch to busy_send still reads the Template".
+			typed := row(true, "claude")
+			refused(typed, api.ResumeParams{Delivery: ptr("busy_send")})
+			if k.seed == nil {
+				return
+			}
+			// "Fix the Template".
+			writeRecordTemplate(t, name, apitest.TemplateFields{Delivery: ptr("busy_send"), SendMode: ptr("steer_turn")})
+			resumed(typed, api.ResumeParams{Delivery: ptr("busy_send")}, store.BusySendCovered)
+			if got, want := recordedDefaults(t, e.dbPath, typed.ID), (store.BusySendAgentDefaults{SendMode: store.BusySendSteerTurn}); got != want {
+				t.Errorf("Agent Defaults after the fixed Template's switch = %+v; want %+v", got, want)
+			}
+		})
+	}
 }
 
 // busyCantSendAdvice is ErrCantSend's agent_not_covered advice (SR-9.2).

@@ -1963,7 +1963,10 @@
         "ErrTmuxNotAvailable",
         "ErrTmuxSessionCreate",
         "ErrTmuxUnresponsive",
-        "ErrTmuxSessionConflict"
+        "ErrTmuxSessionConflict",
+        "ErrTemplateMalformed",
+        "ErrTemplateAgentMissing",
+        "ErrTemplateNameUnsafe"
       ]
     },
     {
