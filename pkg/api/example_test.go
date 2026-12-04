@@ -90,7 +90,9 @@ func ExampleClient_Spawn() {
 	c, _, _, _, cleanup := exampleClient()
 	defer cleanup()
 	// README:start ExampleClient_Spawn
+	delivery := "busy_send"
 	result, err := c.Spawn(api.SpawnParams{
+		Delivery:   &delivery,
 		Agent:      "claude",
 		CWD:        "/tmp",
 		RelayMode:  "on",

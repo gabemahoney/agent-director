@@ -34,7 +34,7 @@ const advSpawnHeldName = "adv-held"
 // requesting name unless it is "".
 func advSpawnParams(t *testing.T, id, name string) api.SpawnParams {
 	t.Helper()
-	p := api.SpawnParams{Agent: "claude", CWD: t.TempDir(), InstanceID: id}
+	p := api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", CWD: t.TempDir(), InstanceID: id}
 	if name != "" {
 		p.TmuxSessionName, p.TmuxSessionNameSupplied = name, true
 	}

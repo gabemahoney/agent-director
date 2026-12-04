@@ -122,7 +122,7 @@ func TestMakeTemplateAgentCheckOrder(t *testing.T) {
 		name, wantName, wantText string
 		p                        api.MakeTemplateParams
 	}{
-		{"name over relay_mode", "ErrTemplateNameUnsafe", "", api.MakeTemplateParams{Name: "../x", Agent: "claude", RelayMode: "maybe"}},
+		{"name over relay_mode", "ErrTemplateNameUnsafe", "", api.MakeTemplateParams{Delivery: ptr("busy_send"), Name: "../x", Agent: "claude", RelayMode: "maybe"}},
 		{"relay_mode over an invalid agent", "ErrTemplateMalformed", mtRelayStart, api.MakeTemplateParams{Name: "n", Agent: "gemini", RelayMode: "maybe"}},
 		{"relay_mode over agent_args with no agent", "ErrTemplateMalformed", mtRelayStart, api.MakeTemplateParams{Name: "n", AgentArgs: args, RelayMode: "maybe"}},
 		{"relay_mode over codex permissions", "ErrTemplateMalformed", mtRelayStart,
@@ -138,7 +138,7 @@ func TestMakeTemplateAgentCheckOrder(t *testing.T) {
 		{"cursor ask", "ErrPermissionsUnsupported", "ErrPermissionsUnsupported:", api.MakeTemplateParams{Name: "n", Agent: "cursor", Permissions: &api.MakeTemplatePermissions{Ask: []string{"Bash"}}}},
 		{"cursor split flag before env", "ErrSpawnDeniedFlag", "ErrSpawnDeniedFlag: --sandbox", api.MakeTemplateParams{Name: "n", Agent: "cursor", AgentArgs: []string{"--sandbox", "sensitive-value"}, ExtraEnv: homeEnv}},
 		{"cursor malformed delimiter", "ErrSpawnDeniedFlag", "ErrSpawnDeniedFlag:", api.MakeTemplateParams{Name: "n", Agent: "cursor", AgentArgs: []string{"chat", "--mode", "plan", "--"}}},
-		{"a reserved env key with a valid agent", "ErrReservedEnvKey", mtReservedHome, api.MakeTemplateParams{Name: "n", Agent: "claude", ExtraEnv: homeEnv}},
+		{"a reserved env key with a valid agent", "ErrReservedEnvKey", mtReservedHome, api.MakeTemplateParams{Delivery: ptr("busy_send"), Name: "n", Agent: "claude", ExtraEnv: homeEnv}},
 		{"an upper-case agent", "ErrTemplateMalformed", `ErrTemplateMalformed: agent "Claude" (want claude, codex or cursor)`, api.MakeTemplateParams{Name: "n", Agent: "Claude"}},
 	}
 	for _, tc := range cases {
@@ -171,8 +171,8 @@ func TestMakeTemplateStoresTheAgent(t *testing.T) {
 		wantKey  bool
 		wantBody string // a line the file holds, "" = none checked
 	}{
-		{"claude with agent_args", api.MakeTemplateParams{Agent: "claude", CWD: "/w", AgentArgs: args},
-			config.TemplateFile{Agent: "claude", CWD: "/w", AgentArgs: args}, true, `agent = "claude"`},
+		{"claude with agent_args", api.MakeTemplateParams{Delivery: ptr("busy_send"), Agent: "claude", CWD: "/w", AgentArgs: args},
+			config.TemplateFile{Delivery: ptr("busy_send"), Agent: "claude", CWD: "/w", AgentArgs: args}, true, `agent = "claude"`},
 		{"codex with agent_args", api.MakeTemplateParams{Agent: "codex", CWD: "/w", AgentArgs: args},
 			config.TemplateFile{Agent: "codex", CWD: "/w", AgentArgs: args}, true, `agent = "codex"`},
 		{"codex with no lists", api.MakeTemplateParams{Agent: "codex", CWD: "/w"},

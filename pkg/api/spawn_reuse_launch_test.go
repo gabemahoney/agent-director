@@ -184,6 +184,7 @@ func TestDroidRulesRefusalWritesNothing(t *testing.T) {
 					c, logs := e.configClient(t, body)
 					p := reuseParams(t, r, reuseRequest{Args: paneOnlyArgs("droid", "model")})
 					p.Agent = "droid"
+					p.Delivery = ordinaryDelivery(p.Agent)
 					roots := []string{filepath.Join(adConfigDir(home), "launch"), filepath.Join(adConfigDir(home), "templates")}
 					files, before := snapshotTrees(t, roots), e.snapshotReuse(t, r)
 					_, err = c.Spawn(p)
@@ -644,6 +645,7 @@ func TestSpawnReuseLabelStep(t *testing.T) {
 
 			p := reuseParams(t, r, reuseRequest{})
 			p.Agent = tc.agent
+			p.Delivery = ordinaryDelivery(p.Agent)
 			_, _, err := e.reuse(t, p)
 			c := rlOneCreate(t, e, r.Socket, tc.want...)
 			l := e.rec.SocketCallsOf(label)[0]
@@ -1084,6 +1086,7 @@ func TestDroidGuardRefusalWritesNothing(t *testing.T) {
 					c, log := e.configClient(t, body)
 					p := reuseParams(t, r, reuseRequest{Args: paneOnlyArgs("droid", "model")})
 					p.Agent = "droid"
+					p.Delivery = ordinaryDelivery(p.Agent)
 					roots := []string{filepath.Join(adConfigDir(home), "launch"), filepath.Join(adConfigDir(home), "templates")}
 					files, before := snapshotTrees(t, roots), e.snapshotReuse(t, r)
 					err = invoke(c, p)
@@ -1222,6 +1225,7 @@ func TestDeliveryLaunchCoverage(t *testing.T) {
 				}
 				p, kind = reuseParams(t, e.seedReusable(t, agentGone, reuseRowSpec{Opts: opts}), reuseRequest{Args: args}), "reuse"
 			}
+			p.Delivery = nil // Preserve the Template-only cases after ordinary reuse setup.
 			if tc.call != "" {
 				p.Delivery = ptr(tc.call)
 			}
@@ -1489,6 +1493,7 @@ func TestAdviceFollow_A36_TypedLaunchDefaults(t *testing.T) {
 func deliveryParams(t *testing.T, r reuseRow, op string) api.SpawnParams {
 	t.Helper()
 	p := reuseParams(t, r, reuseRequest{})
+	p.Delivery = nil // The caller tests delivery resolution, including omission.
 	if op == "spawn" {
 		p.InstanceID, p.ReuseFinished, p.TmuxSessionName, p.CWD = "typed-"+uuid.NewString()[:8], false, "", t.TempDir()
 	}

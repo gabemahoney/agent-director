@@ -540,9 +540,9 @@ func TestBusySendOptionOrder(t *testing.T) {
 		{"resume of a live row", waiting, resume(e.st, api.ResumeParams{InstanceID: waiting.ID, ConfirmFromTranscripts: ptr(false)}), "ErrCantSend", "confirm_from_transcripts"},
 		{"resume malformed send_mode before the lookup", waiting, resume(e.st, api.ResumeParams{InstanceID: unknown, SendMode: ptr("")}), "ErrInvalidFlags", ""},
 		{"resume of an unknown id", waiting, resume(e.st, api.ResumeParams{InstanceID: unknown, ConfirmedDelivery: ptr(false)}), "ErrSpawnNotFound", ""},
-		{"resume through a store that cannot read coverage", done, resume(&hookedResumeStore{st: e.st}, api.ResumeParams{InstanceID: done.ID, SendMode: ptr("wait_turn")}), "", ""},
-		{"spawn id with a control character", waiting, spawn(c, api.SpawnParams{Agent: "claude", InstanceID: "bad\x01id", SendMode: ptr("wait_turn")}), "ErrInvalidFlags", ""},
-		{"spawn malformed send_mode", waiting, spawn(c, api.SpawnParams{Agent: "claude", SendMode: ptr("")}), "ErrInvalidFlags", ""},
+		{"resume through a store that cannot read coverage", done, resume(struct{ api.ResumeStore }{&hookedResumeStore{st: e.st}}, api.ResumeParams{InstanceID: done.ID, SendMode: ptr("wait_turn")}), "", ""},
+		{"spawn id with a control character", waiting, spawn(c, api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", InstanceID: "bad\x01id", SendMode: ptr("wait_turn")}), "ErrInvalidFlags", ""},
+		{"spawn malformed send_mode", waiting, spawn(c, api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", SendMode: ptr("")}), "ErrInvalidFlags", ""},
 		{"spawn of a disabled experimental agent", waiting, spawn(plain, api.SpawnParams{Agent: "droid", AgentArgs: busyAgentArgs("droid"), ConfirmedDelivery: ptr(false)}), "ErrExperimentalAgentDisabled", ""},
 		{"make-template malformed send_mode", waiting, makeTemplate(api.MakeTemplateParams{Name: "order", SendMode: ptr("now")}), "ErrTemplateMalformed", ""},
 		{"make-template unknown agent", waiting, makeTemplate(api.MakeTemplateParams{Name: "order", Agent: "nope", ConfirmedDelivery: ptr(false)}), "ErrTemplateMalformed", ""},
@@ -609,7 +609,7 @@ func TestBusySendTemplateDeferredDecision(t *testing.T) {
 		{"agent-less template with droid", "ErrCantSend", "send_mode, confirmed_delivery, confirm_from_transcripts",
 			api.SpawnParams{Template: "agentless", Agent: "droid", AgentArgs: busyAgentArgs("droid")}},
 		{"template naming cursor", "ErrCantSend", "confirmed_delivery", api.SpawnParams{Template: "named"}},
-		{"empty send_mode in the template", "ErrTemplateMalformed", "", api.SpawnParams{Template: "empty-mode", Agent: "claude"}},
+		{"empty send_mode in the template", "ErrTemplateMalformed", "", api.SpawnParams{Delivery: ptr("busy_send"), Template: "empty-mode", Agent: "claude"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.p.CWD = t.TempDir()

@@ -47,7 +47,7 @@ func TestAdviceFollow_A15_InvalidEnvKeyNameTheVariable(t *testing.T) {
 	}
 	id := "adv-envkey-" + uuid.NewString()[:8]
 	bad := "CLAUDE_CONFIG_DIR=" + cfg.dir
-	p := api.SpawnParams{Agent: "claude", CWD: cwd, InstanceID: id, ExtraEnv: map[string]string{bad: "", "TEAM": "core"}}
+	p := api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", CWD: cwd, InstanceID: id, ExtraEnv: map[string]string{bad: "", "TEAM": "core"}}
 
 	_, err = env.c.Spawn(p)
 
@@ -94,6 +94,7 @@ func TestAdviceFollow_B12_InvalidEnvKeySpawnWithReuse(t *testing.T) {
 			kept := e.snapshotReuse(t, r)
 			p := reuseParams(t, r, reuseRequest{Env: map[string]string{bad: ""}})
 			p.Agent = a.agent
+			p.Delivery = ordinaryDelivery(p.Agent)
 			_, _, err = e.reuse(t, p)
 			assertOneSentinel(t, err, spawn.ErrReservedEnvKey)
 			adviceAssertPhrase(t, err, malformed)
@@ -101,6 +102,7 @@ func TestAdviceFollow_B12_InvalidEnvKeySpawnWithReuse(t *testing.T) {
 
 			p = reuseParams(t, r, reuseRequest{Env: map[string]string{a.variable: cfg.dir}})
 			p.Agent = a.agent
+			p.Delivery = ordinaryDelivery(p.Agent)
 			res, logs, err := e.reuse(t, p)
 			if err != nil {
 				t.Fatalf("spawn of %s with the reuse opt-in and %s as its own key = %v (log %q); want it launched", r.ID, a.variable, err, logs)

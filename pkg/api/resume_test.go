@@ -171,7 +171,9 @@ func TestResumeRefusedBeforeLookup(t *testing.T) {
 			}
 			before := e.snapshotResume(t, r)
 
-			_, err := e.resumeWith(e.st, r.ID, tc.params)
+			p := tc.params
+			p.Delivery = ordinaryResumeParams(e.st, r.ID).Delivery
+			_, err := e.resumeWith(e.st, r.ID, p)
 
 			assertOneName(t, err, tc.want)
 			if tc.desc != nil && err != nil {
@@ -583,7 +585,7 @@ func TestResumeMoveNotApplied(t *testing.T) {
 					}
 				})
 			default:
-				e.store.afterGet(race)
+				e.store.afterExamination(race)
 			}
 
 			_, err := e.resume(r.ID)
@@ -997,7 +999,7 @@ func TestResumeAllowLifetime(t *testing.T) {
 		}
 	})
 	for i, allow := range [][]string{{"Read(/notes/A)"}, nil, {"Read(/notes/B)"}} {
-		result, err := c.Resume(api.ResumeParams{InstanceID: r.ID, Allow: allow})
+		result, err := c.Resume(api.ResumeParams{InstanceID: r.ID, Allow: allow, Delivery: ptr("busy_send")})
 		if err != nil || result.InstanceID != r.ID || result.PreTrust != "skipped" {
 			t.Fatalf("launch %d: %+v, %v", i, result, err)
 		}

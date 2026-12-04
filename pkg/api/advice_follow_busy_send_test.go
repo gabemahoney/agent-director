@@ -51,6 +51,7 @@ func TestAdviceFollow_A35_DeliveryUnsupportedSources(t *testing.T) {
 					r := e.seedReusable(t, agentGone, reuseRowSpec{Bare: true})
 					p := reuseParams(t, r, reuseRequest{NoPreTrust: true})
 					p.Agent, p.AgentArgs = agent, busyAgentArgs(agent)
+					p.Delivery = nil // This matrix distinguishes call-only and Template-only settings.
 					p.ExtraEnv = nil
 					if !reuse {
 						p.InstanceID, p.TmuxSessionName, p.ReuseFinished = "delivery-"+uuid.NewString()[:8], "", false

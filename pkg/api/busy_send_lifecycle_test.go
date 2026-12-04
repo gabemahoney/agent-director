@@ -280,7 +280,7 @@ func TestBusySendLifecycleResumeCarriesCustody(t *testing.T) {
 				t.Fatal(err)
 			}
 			c, _ := l.client(t)
-			if _, err := c.Resume(api.ResumeParams{InstanceID: l.r.ID}); err != nil {
+			if _, err := c.Resume(api.ResumeParams{InstanceID: l.r.ID, Delivery: ptr("busy_send")}); err != nil {
 				t.Fatalf("resume: %v", err)
 			}
 
@@ -342,7 +342,7 @@ type lcVerb struct {
 // other than "ok" is returned as an error carrying it.
 var (
 	lcResume = lcVerb{name: "resume", refusal: "ErrSpawnNotResumable", run: func(_ *testing.T, l *lcEnv, c *api.Client) error {
-		_, err := c.Resume(api.ResumeParams{InstanceID: l.r.ID})
+		_, err := c.Resume(api.ResumeParams{InstanceID: l.r.ID, Delivery: ptr("busy_send")})
 		return err
 	}}
 	lcReuse = lcVerb{name: "reuse", refusal: "ErrInstanceIdCollision", retired: "conversation_replaced", run: func(t *testing.T, l *lcEnv, c *api.Client) error {

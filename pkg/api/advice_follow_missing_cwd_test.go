@@ -87,6 +87,7 @@ func TestAdviceFollow_B16_MissingCwdRecreateOrSpawnWithReuse(t *testing.T) {
 			}
 			p := reuseParams(t, r, reuseRequest{CWD: cwd})
 			p.Agent = agent
+			p.Delivery = ordinaryDelivery(p.Agent)
 			res, logs, err := e.reuse(t, p)
 			if err != nil {
 				t.Fatalf("spawn of %s with the reuse opt-in, agent %s and an existing cwd = %v (log %q); want it launched", r.ID, agent, err, logs)

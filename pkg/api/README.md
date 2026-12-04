@@ -93,7 +93,9 @@ Launch a tracked agent inside a new tmux session. `Spawn` returns immediately
 with the `instance_id`; use `Status` or `Get` to observe progress.
 
 ```go
+delivery := "busy_send"
 result, err := c.Spawn(api.SpawnParams{
+    Delivery:   &delivery,
     Agent:      "claude",
     CWD:        "/tmp",
     RelayMode:  "on",

@@ -309,7 +309,7 @@ func TestAdviceFollow_B3_LostRaceGetThenAct(t *testing.T) {
 			var raced apitest.SpawnColumns
 			var racedPresent bool
 			var creates int
-			s.afterGet(func() {
+			s.afterExamination(func() {
 				tc.race(t, e, r.ID, other)
 				raced, racedPresent = advResumeRow(t, e, r.ID)
 				creates = len(e.rec.SocketCallsOf(tmux.CallCreate))
@@ -358,6 +358,7 @@ func advResumeRecourse(t *testing.T, e *killEnv, r reuseRow, want error, agent s
 
 	p := reuseParams(t, r, reuseRequest{})
 	p.Agent = agent
+	p.Delivery = ordinaryDelivery(p.Agent)
 	res, logs, err := e.reuse(t, p)
 	if err != nil || res.InstanceID != r.ID {
 		t.Fatalf("spawn of %s with the reuse opt-in = %+v, %v (log %q); want it launched", r.ID, res, err, logs)

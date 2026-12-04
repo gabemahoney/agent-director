@@ -250,7 +250,7 @@ func TestAdviceFollow_A16_AgentMissingPassAgent(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				env := newSpawnEnv(t)
-				p := api.SpawnParams{CWD: t.TempDir(), NoPreTrust: true}
+				p := api.SpawnParams{Delivery: ordinaryDelivery(f.agent), CWD: t.TempDir(), NoPreTrust: true}
 				want := agentMissingText
 				if config.IsPaneOnly(f.agent) {
 					t.Setenv("OPENROUTER_API_KEY", "synthetic-advice-key")
@@ -288,7 +288,7 @@ func TestAdviceFollow_A17_AgentInvalidNameClaudeOrCodex(t *testing.T) {
 		for _, f := range advAgentFollows {
 			t.Run(bad+" then "+f.name, func(t *testing.T) {
 				env := newSpawnEnv(t)
-				p := api.SpawnParams{Agent: bad, CWD: t.TempDir(), NoPreTrust: true}
+				p := api.SpawnParams{Delivery: ordinaryDelivery(f.agent), Agent: bad, CWD: t.TempDir(), NoPreTrust: true}
 				want := fmt.Sprintf(agentInvalidTextFmt, bad)
 				if config.IsPaneOnly(f.agent) {
 					t.Setenv("OPENROUTER_API_KEY", "synthetic-advice-key")
@@ -326,7 +326,11 @@ func TestAdviceFollow_A18_AgentArgsMismatchOwnArgsOrTemplateAgent(t *testing.T) 
 	for _, r := range remedies {
 		t.Run(r.name, func(t *testing.T) {
 			env := newSpawnEnv(t)
-			seedAgentTemplate(t, env, apitest.TemplateFields{Agent: "claude", AgentArgs: []string{"--model", "opus"}})
+			fields := apitest.TemplateFields{Agent: "claude", AgentArgs: []string{"--model", "opus"}}
+			if r.agent == "claude" {
+				fields.Delivery = ptr("busy_send")
+			}
+			seedAgentTemplate(t, env, fields)
 			p := api.SpawnParams{Agent: "codex", CWD: t.TempDir(), Template: "t", NoPreTrust: true}
 
 			_, refused := env.c.Spawn(p)
@@ -369,7 +373,7 @@ func TestAdviceFollow_A19_TemplateAgentMissingAddAgentOrDropArgs(t *testing.T) {
 				brokenForAgent.AgentArgs = paneOnlyArgs(fix.agent, "opus")
 			}
 			seedAgentTemplate(t, env, brokenForAgent)
-			p := api.SpawnParams{Agent: fix.agent, CWD: t.TempDir(), Template: "t", NoPreTrust: true}
+			p := api.SpawnParams{Delivery: ordinaryDelivery(fix.agent), Agent: fix.agent, CWD: t.TempDir(), Template: "t", NoPreTrust: true}
 			if config.IsPaneOnly(fix.agent) {
 				t.Setenv("OPENROUTER_API_KEY", "synthetic-template-advice-key")
 				env.c = agentClientWithConfig(t, env, droidRulesConfig(t, "", "", fix.agent))
@@ -409,6 +413,9 @@ func TestAdviceFollow_A20_MakeTemplateAgentMissingAddAgentOrDropArgs(t *testing.
 		t.Run(fix.name, func(t *testing.T) {
 			home := withTempHome(t)
 			p := api.MakeTemplateParams{Name: "adv-agent", AgentArgs: []string{"--model", "x"}}
+			if fix.want.Agent == "claude" {
+				p.Delivery = ptr("busy_send")
+			}
 			if fix.want.Agent == "opencode" {
 				p.AgentArgs = paneOnlyArgs(fix.want.Agent, "x")
 			}
@@ -537,6 +544,7 @@ func TestAdviceFollow_B13_CodexPendingRowSpawnWithReuse(t *testing.T) {
 
 	p := reuseParams(t, r, reuseRequest{})
 	p.Agent = "codex"
+	p.Delivery = nil
 	_, _, err := e.reuse(t, p)
 
 	if err != nil {

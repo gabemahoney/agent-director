@@ -123,7 +123,7 @@ func oneNameSpawnRows() []oneNameRow {
 			}
 		}
 		t.Setenv("TMUX_TMPDIR", f)
-		_, err := e.c.Spawn(api.SpawnParams{Agent: "claude", CWD: t.TempDir(), InstanceID: "one-" + uuid.NewString()[:8]})
+		_, err := e.c.Spawn(api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", CWD: t.TempDir(), InstanceID: "one-" + uuid.NewString()[:8]})
 		return err
 	}}}
 }
@@ -141,7 +141,7 @@ func oneNameResumeRows() []oneNameRow {
 			e := newResumeEnv(t)
 			suffix := uuid.NewString()[:8]
 			r := e.seedRow(t, resumableSpec{ID: "legacy\x1b" + suffix, SessionID: "sess-ctl-" + suffix})
-			_, err := e.c.Resume(api.ResumeParams{InstanceID: r.ID})
+			_, err := e.c.Resume(api.ResumeParams{InstanceID: r.ID, Delivery: ptr("busy_send")})
 			return err
 		}},
 		{name: "resume/move to pending fails", run: func(t *testing.T) error {

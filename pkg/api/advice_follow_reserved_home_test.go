@@ -65,7 +65,7 @@ func TestAdviceFollow_A14_ReservedHomeSetConfigDir(t *testing.T) {
 				t.Fatalf("EvalSymlinks: %v", err)
 			}
 			id := "adv-home-" + uuid.NewString()[:8]
-			p := api.SpawnParams{Agent: a.agent, CWD: cwd, InstanceID: id, ExtraEnv: map[string]string{"HOME": cfg.dir, "TEAM": "core"}}
+			p := api.SpawnParams{Delivery: ordinaryDelivery(a.agent), Agent: a.agent, CWD: cwd, InstanceID: id, ExtraEnv: map[string]string{"HOME": cfg.dir, "TEAM": "core"}}
 
 			_, err = env.c.Spawn(p)
 
@@ -116,12 +116,14 @@ func TestAdviceFollow_B11_ReservedHomeSpawnWithReuse(t *testing.T) {
 			kept := e.snapshotReuse(t, r)
 			p := reuseParams(t, r, reuseRequest{Env: map[string]string{"HOME": home.dir}})
 			p.Agent = a.agent
+			p.Delivery = ordinaryDelivery(p.Agent)
 			_, _, err = e.reuse(t, p)
 			assertOneSentinel(t, err, spawn.ErrReservedEnvKey)
 			e.assertWroteNothing(t, kept)
 
 			p = reuseParams(t, r, reuseRequest{}) // extra env: r's absolute CLAUDE_CONFIG_DIR, no HOME
 			p.Agent = a.agent
+			p.Delivery = ordinaryDelivery(p.Agent)
 			res, logs, err := e.reuse(t, p)
 			if err != nil {
 				t.Fatalf("spawn of %s with the reuse opt-in and no HOME = %v (log %q); want it launched", r.ID, err, logs)
