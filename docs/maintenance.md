@@ -21,8 +21,8 @@ recorded without sending input.
 The result also reports [`unowned_sessions`](caller-contract.md#sweep-results).
 
 For agents no `status`, `get`, `get-many` or `list` returns, a longer sweep interval
-delays discovery of exits, missed Codex turn endings, stale permission state
-and display changes that no agent event or command reports, leaving those
+delays discovery of exits, missed Codex or qualified Claude turn endings,
+stale permission state and display changes that no agent event or command reports, leaving those
 observations older. Discovery or confirmation within one interval is not
 guaranteed: busy storage, pending-launch protection, missing or unreadable
 evidence and the multi-sample display rule can delay it further, and a missed

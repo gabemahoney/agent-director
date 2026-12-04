@@ -184,7 +184,9 @@ Commands judge live state, which may differ from the reported state.
 
 `get` and each found `getMany` row expose `busy_send`; covered rows also
 include `agent_defaults`, `delivery` and `delivery_capabilities`. `status`
-has defaults and delivery facts; `list` has defaults. Reads deliver nothing.
+has defaults and delivery facts; `list` has defaults. Reads can
+[notify a covered-Claude wake after confirmed turn recovery](../../docs/caller-contract.md#lost-end-of-turn-reports);
+only the owned callback delivers.
 See [Busy-send coverage](../../docs/caller-contract.md#busy-send-coverage).
 `delivery_capabilities.force` is a `ForceCapability | null` whose `states`
 are `ForceStateCapability` rows

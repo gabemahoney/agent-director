@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/inputdelivery"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/sqlitelockfix"
@@ -272,9 +273,60 @@ func TestPauseCodexWait(t *testing.T) {
 	}
 }
 
-// TestPauseCodexWaitDoesNotEnd: the wait's move needs a gone agent process, an end report and the launch
-// pause sent its keys to: an agent alive or unjudgeable, one gone with no end report, and a row on another
-// launch are left (ErrPauseTimeout, no move attempted for the first three), so find-missing settles them.
+// TestPauseCodexWaitWithoutEndReport (b.ern): Codex can exit after pause's
+// delivered /exit without running SessionEnd. Verified exit still ends the row.
+func TestPauseCodexWaitWithoutEndReport(t *testing.T) {
+	t.Parallel()
+	e := newKillEnv(t)
+	r := e.seedRow(t, codexSpec(store.StateWaiting, agentAlive, false))
+	tokens := pcxSeedRequests(t, e, r.ID, 1)
+	e.setAfterCall(callEnterKey, procfix.Gone(), r.AgentPID)
+	mark := trailMark(t)
+
+	_, err := e.pauseWithin(context.Background(), 0, pauseParams(r))
+
+	if err != nil {
+		t.Fatalf("Pause: %v; want ended after delivered /exit and verified exit without SessionEnd", err)
+	}
+	e.assertExitDeliveredTimes(t, r.Socket, r.Spawn.Identity.PaneID, codexClearPresses)
+	row, err := e.st.GetSpawn(r.ID)
+	if err != nil || row.State != store.StateEnded || row.SessionID != r.Spawn.SessionID || row.EndReportedAtMillis != 0 {
+		t.Fatalf("row = %+v, %v; want ended, retained session and no end report", row, err)
+	}
+	if value, confirmation := row.ProcessConfirmation(); value != store.ProcessExited || confirmation.Status != store.ConfirmationConfirmed {
+		t.Errorf("process = %s, %+v; want confirmed exited", value, confirmation)
+	}
+	assertMoveRecords(t, mark, r.ID, moveWant{source: "ad_recovery", prior: store.StateWaiting, now: store.StateEnded,
+		denyReason: store.DecisionReasonEnded, reason: "proc_absent", tokens: tokens})
+	pcxAssertNoCallEvent(t, mark, r.ID)
+}
+
+// A store without the optional report-free writer keeps the end-report
+// requirement after delivered keys (b.ern).
+func TestPauseCodexWaitWithoutExitWriter(t *testing.T) {
+	t.Parallel()
+	e := newKillEnv(t)
+	r := e.seedRow(t, codexSpec(store.StateWaiting, agentAlive, false))
+	e.setAfterCall(callEnterKey, procfix.Gone(), r.AgentPID)
+	// Keep input persistence while hiding the optional terminal writer.
+	st := struct {
+		api.PauseStore
+		inputdelivery.Persistence
+	}{e.store, e.store}
+
+	err := joinWithin(t, e.pcxPause(st, 0, r))
+
+	assertOneName(t, err, "ErrPauseTimeout")
+	e.assertExitDeliveredTimes(t, r.Socket, r.Spawn.Identity.PaneID, codexClearPresses)
+	pauAssertState(t, e, r.ID, store.StateWaiting)
+	if e.store.endedTries != 0 {
+		t.Errorf("moves to ended attempted = %d; want none without the optional writer", e.store.endedTries)
+	}
+}
+
+// TestPauseCodexWaitDoesNotEnd: the wait's move needs a gone agent process and
+// the launch pause sent its keys to. An agent alive or unjudgeable and a row on
+// another launch are left (ErrPauseTimeout, no move attempted).
 func TestPauseCodexWaitDoesNotEnd(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -289,9 +341,6 @@ func TestPauseCodexWaitDoesNotEnd(t *testing.T) {
 				why := e.codexSessionEnds(t, r)
 				return why == "", why
 			})
-		}},
-		{name: "gone, no end report", do: func(_ *testing.T, e *killEnv, r killRow) {
-			e.setAfterCall(callEnterKey, procfix.Gone(), r.AgentPID)
 		}},
 		{name: "unjudgeable, end report", do: func(t *testing.T, e *killEnv, r killRow) {
 			e.onceAfter(t, callEnterKey, "Codex SessionEnd", func() (bool, string) {

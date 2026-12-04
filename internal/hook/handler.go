@@ -133,7 +133,7 @@ type HandleConfig struct {
 	// Start is the instant the hook process started, on Now's clock:
 	// cmd/agent-director reads time.Now first thing in the hook verb. The
 	// relay hook's kill instant is Start plus RelayTimeout (b.146 rule 4),
-	// and the main agent's Stop, idle-prompt Notification or (Codex) Interrupt
+	// and the main agent's Stop, Claude StopFailure, idle-prompt Notification or (Codex) Interrupt
 	// proves gone only
 	// the requests recorded before the second of Start (the turn_end proof's
 	// cut, store.RequestProof.RecordedBefore; b.omt), so Start must be the
@@ -277,7 +277,7 @@ func (hc HandleConfig) self() store.ProcessIdentity {
 // returns to waiting, any other row is soft refreshed, and
 // either way the row records idle_since (applyOrdinaryHook; b.svb, b.146
 // problem 3). On a relayed row, a Claude PostToolUse or PostToolUseFailure
-// carrying a tool_use_id, the main agent's Stop or idle-prompt
+// carrying a tool_use_id, the main agent's Stop, Claude StopFailure or idle-prompt
 // Notification (Codex: its Stop or Interrupt, with no agent_id), and a Claude
 // subagent's SubagentStop (b.wbs) first prove permission requests' dialogs
 // gone (proveRequestsGone; b.146 step 2c), with the same gate, a turn end
@@ -324,8 +324,8 @@ func (hc HandleConfig) self() store.ProcessIdentity {
 // the receipt time; without an agent_id they are the soft refresh alone, and
 // ad.hook.fired's upsert_outcome is the transaction's. A PreToolUse,
 // PostToolUse or PostToolUseFailure whose tool_name is Agent, and a main-agent
-// Stop, run the entry transaction after their ordinary write, and only when it
-// applied (runSubagentAfterWrite); a Stop first reads whether a claimable launch
+// Stop or StopFailure, run the entry transaction after their ordinary write, only when it
+// applied (runSubagentAfterWrite); a turn end first reads whether a claimable launch
 // is old enough to close. A failure of that transaction logs one line (instance
 // id and event name) and leaves upsert_outcome the row write's. No payload
 // string is logged and nothing is written to stdout.
@@ -363,12 +363,12 @@ func (hc HandleConfig) self() store.ProcessIdentity {
 // invocation at the parent's tool boundary (handleClaudeSteer), which may
 // write one Steer Turn prompt as stdout's additionalContext; Handle then
 // returns nil and the hook exits 0, whatever it wrote. A
-// main Stop or idle-prompt Notification whose write applied touches the
+// main Stop, StopFailure or idle-prompt Notification whose write applied touches the
 // Launch's wake endpoint when Messages are Held and no earlier issued input
 // awaits take evidence, or when a force was abandoned by its call
 // (resignalClaudeWake). A main UserPromptSubmit or SessionStart whose write
 // applied finishes such a force itself (recoverClaudeAbandonedForce). A main
-// Stop reads, before its own write, which input issued at a tool boundary into
+// Stop or StopFailure reads, before its own write, which input issued at a tool boundary into
 // the turn it ends already had its completion committed, with its output
 // observed before the hook's start (readClaudeTurnEnd; the time comparison
 // relies on the wall clock), and once its write applied records that as take
@@ -559,7 +559,20 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 		res.EventName == "SessionStart" && res.SoftRefresh
 	codexTurnGate(&gate, res)
 	claudeTurnGate(&gate, res)
-	// SR-3.3: a parent Claude Stop's take evidence counts only steered output
+	// Sample before the steer entry read and any end effect. Each writer
+	// rechecks this generation and positive predecessor order under its lock.
+	if res.Agent == store.AgentClaude && res.TurnEnded() {
+		if sampler, ok := st.(interface {
+			SampleClaudeEnd(string) (*store.ClaudeEndSample, error)
+		}); ok {
+			gate.ClaudeEnd, err = sampler.SampleClaudeEnd(instanceID)
+			if err != nil {
+				failClosed(fmt.Sprintf("sample Claude turn end (instance=%s): %v", instanceID, err))
+				return nil
+			}
+		}
+	}
+	// SR-3.3: a parent Claude Stop or StopFailure's take evidence counts only steered output
 	// whose completion was committed before its entry read, observed before
 	// the hook's start, so it reads that before its own write.
 	turnEnd := readClaudeTurnEnd(ctx, st, instanceID, gate, res, start, logger)
@@ -709,7 +722,7 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 			return nil
 		}
 		if applied.Applied && !isSubagentLifecycle(res) {
-			// b.xjn: the Agent tool's launch hooks and a main-agent Stop follow
+			// b.xjn: the Agent tool's launch hooks and a main-agent Stop or StopFailure follow
 			// their applied row write with the entry transaction. A held
 			// working transition counts as applied.
 			runSubagentAfterWrite(st, instanceID, gate, res, raw, start, logger)
@@ -718,7 +731,7 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 			// SR-3.3, SR-3.5: an owned main-agent Claude UserPromptSubmit
 			// carrying AD's own wake is the take evidence for it; as
 			// provider-input completion (SR-3.1) it then finishes a force
-			// abandoned by its call. A main Stop is the take evidence for
+			// abandoned by its call. A main Stop or StopFailure is the take evidence for
 			// input issued into its turn at a tool boundary whose completion
 			// its entry read found committed; then it, or an idle
 			// prompt, re-signals a covered Launch's wake.
@@ -731,7 +744,7 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 
 	if applied.Applied {
 		// An eligible main-agent hook fills only its session's NULL path.
-		healHookTranscript(st, instanceID, res, transcriptPath, logger)
+		healHookTranscript(st, instanceID, gate, res, transcriptPath, logger)
 	}
 
 	if !applied.Applied && applied.Reason != "" {
@@ -793,11 +806,21 @@ func applyEndReport(st HookStore, instanceID string, gate store.HookGate, res Cl
 // main session id and its own rollout, never heals to the Review thread's
 // rollout. Claude state reads and sweeps also try conventional-path recovery.
 // A store without HealJsonlPath heals nothing; an error logs one line (fail-open).
-func healHookTranscript(st HookStore, instanceID string, res ClassifyResult, transcriptPath string, logger *log.Logger) {
+func healHookTranscript(st HookStore, instanceID string, gate store.HookGate, res ClassifyResult, transcriptPath string, logger *log.Logger) {
 	if !res.HealsTranscript || res.SessionID == "" || transcriptPath == "" {
 		return
 	}
 	if !strings.Contains(filepath.Base(transcriptPath), res.SessionID) || !transcriptPresent(transcriptPath) {
+		return
+	}
+	if gate.ClaudeEnd != nil {
+		if healer, ok := st.(interface {
+			HealClaudeEndPath(string, store.HookGate, string) error
+		}); ok {
+			if err := healer.HealClaudeEndPath(instanceID, gate, transcriptPath); err != nil {
+				logf(logger, "hook: heal end transcript (instance=%s): %v", instanceID, err)
+			}
+		}
 		return
 	}
 	h, ok := st.(jsonlHealer)
@@ -867,7 +890,7 @@ func closeToolRan(st HookStore, hc HandleConfig, instanceID string, gate store.H
 // tool_use_id (ToolRan; never a Codex hook) proves the requests with that
 // tool_use_id gone, tool_ran (none, in practice: Claude's PermissionRequest
 // carries no tool_use_id, so its requests are recorded with none; b.wbs); the
-// main agent's Stop or idle-prompt Notification, a Codex Interrupt with no
+// main agent's Stop, Claude StopFailure or idle-prompt Notification, a Codex Interrupt with no
 // agent_id, or a verified Cursor main Stop/Interrupt (TurnEnded; child/unknown
 // events prove nothing), proves every durably eligible request recorded
 // before start, the hook's start (Handle's, from HandleConfig.Start),

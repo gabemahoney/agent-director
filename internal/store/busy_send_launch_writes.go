@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -474,9 +476,27 @@ func publishBusySendReportedLaunch(ctx context.Context, conn busySendLaunchSQL, 
 // execBusySendEstablished preserves a lifecycle write's original guards and
 // publishes its candidate in the same transaction, only when that write lands.
 func (s *Store) execBusySendEstablished(instanceID, query string, args ...any) (sql.Result, error) {
-	var result sql.Result
+	return s.execGatedHookEstablished(instanceID, HookGate{}, "", query, args...)
+}
+
+// execGatedHookEstablished keeps start history and each end comparison in the
+// same write transaction as the lifecycle write and candidate publication.
+func (s *Store) execGatedHookEstablished(instanceID string, gate HookGate, effect, query string, args ...any) (sql.Result, error) {
+	s.beforeClaudeEndEffect(gate, effect)
+	var result sql.Result = driver.RowsAffected(0)
 	err := s.inImmediateTx(instanceID, func(ctx context.Context, conn *sql.Conn) error {
-		var err error
+		current, err := claudeEndCurrent(ctx, conn, instanceID, gate)
+		if err != nil {
+			return err
+		}
+		if !current {
+			result = claudeEndRejectedResult{driver.RowsAffected(0)}
+			return errFamilyWriteNotApplied
+		}
+		history, err := nextClaudeEndHistory(ctx, conn, instanceID, gate)
+		if err != nil {
+			return err
+		}
 		result, err = conn.ExecContext(ctx, query, args...)
 		if err != nil {
 			return err
@@ -487,6 +507,22 @@ func (s *Store) execBusySendEstablished(instanceID, query string, args ...any) (
 		}
 		if n == 0 {
 			return errFamilyWriteNotApplied
+		}
+		if history != nil {
+			actual, _, _, err := readClaudeEnd(ctx, conn, instanceID)
+			if err != nil {
+				return err
+			}
+			history.ClaudeEndSample = actual
+			encoded, err := json.Marshal(history)
+			if err != nil {
+				return err
+			}
+			if _, err := conn.ExecContext(ctx, `UPDATE spawns SET state_evidence=json_set(
+ CASE WHEN json_valid(state_evidence) THEN CASE WHEN json_type(state_evidence)='object' THEN state_evidence ELSE '{}' END ELSE '{}' END,
+ '$.claude_end', json(?)) WHERE instance_id=?`, string(encoded), instanceID); err != nil {
+				return err
+			}
 		}
 		return publishBusySendReportedLaunch(ctx, conn, instanceID)
 	})

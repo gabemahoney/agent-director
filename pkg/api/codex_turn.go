@@ -69,22 +69,11 @@ func codexLastTurnErrored(row Spawn) *bool {
 // Future task-boundary observations must reuse this bounded reader instead of
 // adding another rollout scanner.
 func codexRolloutLastTurn(session, path string) *codexTurnObservation {
-	if session == "" || !filepath.IsAbs(path) || !strings.Contains(filepath.Base(path), session) {
-		return nil
-	}
-	before, err := os.Lstat(path)
-	if err != nil || !before.Mode().IsRegular() || before.Size() <= 0 {
-		return nil
-	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
+	f, opened := openTurnTranscript(session, path)
+	if f == nil {
 		return nil
 	}
 	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(before, opened) {
-		return nil
-	}
 	size := opened.Size()
 	end := size
 	var carry []byte
@@ -157,4 +146,28 @@ func lastTurnEvent(data []byte) *codexTurnObservation {
 		}
 	}
 	return nil
+}
+
+// openTurnTranscript is the common nonblocking, identity-checked regular-file
+// opener for bounded Claude and Codex turn observations.
+// Future bounded turn observations must reuse it; provider record semantics
+// belong in their own detectors.
+func openTurnTranscript(session, path string) (*os.File, os.FileInfo) {
+	if session == "" || !filepath.IsAbs(path) || !strings.Contains(filepath.Base(path), session) {
+		return nil, nil
+	}
+	before, err := os.Lstat(path)
+	if err != nil || !before.Mode().IsRegular() || before.Size() <= 0 {
+		return nil, nil
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil
+	}
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(before, opened) {
+		f.Close()
+		return nil, nil
+	}
+	return f, opened
 }

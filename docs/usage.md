@@ -77,7 +77,7 @@ and a permission request reads `check_permission`. A turn that ends in an
 error sends no event; an eligible read or sweep can move it to `waiting` (see
 [The Codex turn](hooks.md#the-codex-turn)). No Codex tool reads `ask_user`.
 A session change in the agent (`/clear`, `/new`, `/fork`, `/resume`) shows
-from the next prompt, and the `SessionEnd` that `/exit` sends leaves the
+from the next prompt, and a `SessionEnd` received after `/exit` leaves the
 row's state as it is, until a recovery check or `pause` sees the agent gone (see
 [How a Codex row ends](hooks.md#how-a-codex-row-ends)). After Codex's `/review` the row can
 read `working` until the next prompt. The events and the limits are in
@@ -669,7 +669,7 @@ Every `running` record of the agent turns `lost` with `close_reason`
 
 - The agent exits and its row becomes `ended`. A session end that only clears
   or compacts the conversation closes nothing (see
-  [Hooks](hooks.md#the-eleven-state-tracking-hooks)). A Codex row becomes
+  [Hooks](hooks.md#the-twelve-state-tracking-hooks)). A Codex row becomes
   `ended` once a recovery check or `pause` sees its agent gone (see
   [How a Codex row ends](hooks.md#how-a-codex-row-ends)).
 - A [recovery check](caller-contract.md#bounded-recovery-on-state-reads)

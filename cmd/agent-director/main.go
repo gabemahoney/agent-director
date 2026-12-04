@@ -638,6 +638,22 @@ func helpHandler(_ *pkgapi.Client, _ []string) error {
 	return nil
 }
 
+// verbHelpHandler prints static per-verb help without client setup or the
+// top-level help verb's SessionStart stdin detection and agent wrapping.
+func verbHelpHandler(name string) error {
+	verb, ok := pkgapi.HelpVerb(name)
+	if !ok {
+		return writeApiErrorAndDispatch(errUnknownVerb,
+			fmt.Sprintf("unknown verb %q; try 'agent-director help'", name))
+	}
+	payload, err := helptext.MarshalVerb(verb)
+	if err != nil {
+		return writeApiErrorAndDispatch(errJSONMarshal, err.Error())
+	}
+	_, err = fmt.Fprintln(os.Stdout, string(payload))
+	return err
+}
+
 // codexHelpOutput is the structured SessionStart output of `help` for a Codex
 // agent: {"hookSpecificOutput":{"hookEventName":"SessionStart",
 // "additionalContext":"<the plain help output>"}}.
@@ -789,8 +805,8 @@ func run() (code int, standalone bool) {
 // --create-if-missing false turns off, b.78b) and AC #5
 // (ErrSchemaMismatch surfaces). The DB-free verbs below never reach it: help,
 // version (and their aliases --help, -h, --version and -v, b.fv2), the no-verb
-// run, and trail-emit are dispatched before setupClient so they neither open
-// nor create the store (SR-4.1/4.2).
+// run, trail-emit and a flag verb's own help are dispatched before setupClient
+// so they neither load config nor open or create the store (SR-4.1/4.2).
 // ErrSchemaMismatch now surfaces on a store-opening verb (e.g. `list`), not on
 // `help`.
 //
@@ -843,7 +859,7 @@ func runOrdinary() int {
 		return runHook()
 	}
 
-	globals, strippedArgv, err := parseCommandGlobalFlags(os.Args[1:])
+	globals, strippedArgv, helpRequested, err := parseCommandGlobalFlags(os.Args[1:])
 	if err != nil {
 		if werr := writeError(os.Stderr, "ErrInvalidFlags", err.Error()); werr != nil {
 			fmt.Fprintln(os.Stderr, werr)
@@ -917,6 +933,18 @@ func runOrdinary() int {
 				return 1
 			}
 			fmt.Fprintln(os.Stderr, derr)
+			return 1
+		}
+		return 0
+	}
+
+	// The verb's own FlagSet requested help during the silent global scan.
+	// Return before even serve's protected scope validation or config/store setup.
+	if helpRequested {
+		if err := verbHelpHandler(strippedArgv[0]); err != nil {
+			if !errors.Is(err, errDispatch) {
+				fmt.Fprintln(os.Stderr, err)
+			}
 			return 1
 		}
 		return 0
