@@ -34,6 +34,12 @@
 # stalled call fails the case instead of hanging it, whichever join meets it.
 # The EXIT trap joins a call still running before it ends the session, and
 # shows the call's output when the case failed.
+#
+# Existing launched/no_product_input calls keep their covered, whole-case
+# contracts. launched_typed checks an uncovered startup. input_baseline,
+# product_calls and no_product_input_since scope evidence to a mixed case's
+# phase; await_file observes completed agent output, not terminal echo.
+# cleanup_ids and cleanup_templates may be extended by a multi-row case.
 
 unset ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN
 
@@ -41,6 +47,8 @@ db="$HOME/.config/agent-director/state.db"
 uuid="$(cat /proc/sys/kernel/random/uuid)"
 tag="${uuid:0:8}"
 id="$1-$uuid"
+cleanup_ids=("$id")
+cleanup_templates=()
 sid="$(cat /proc/sys/kernel/random/uuid)"
 caller="$(cat /proc/sys/kernel/random/uuid)"
 work="$(mktemp -d /tmp/bsc-XXXXXX)"
@@ -94,14 +102,17 @@ bsc_cleanup() {
         echo "evidence delivery: $(agent-director get --instance-id "$id" 2>/dev/null | jq -c '.delivery' 2>/dev/null || true)"
     fi
     [ -z "$wrote_config" ] || rm -f "$config_toml"
-    row="$(/opt/driver/sql.sh -readonly "$db" \
-        "SELECT IFNULL(tmux_socket,'') || '|' || IFNULL(pane_id,'') FROM spawns WHERE instance_id = '$id';" 2>/dev/null || true)"
-    sock="${row%%|*}"
-    pane="${row#*|}"
-    if [ -n "$pane" ]; then
-        s="$(tmux ${sock:+-S "$sock"} display-message -p -t "$pane" '#{session_id}' 2>/dev/null || true)"
-        [ -z "$s" ] || tmux ${sock:+-S "$sock"} kill-session -t "$s" 2>/dev/null || true
-    fi
+    for id in "${cleanup_ids[@]}"; do
+        row="$(/opt/driver/sql.sh -readonly "$db" \
+            "SELECT IFNULL(tmux_socket,'') || '|' || IFNULL(pane_id,'') FROM spawns WHERE instance_id = '$id';" 2>/dev/null || true)"
+        sock="${row%%|*}"
+        pane="${row#*|}"
+        if [ -n "$pane" ]; then
+            s="$(tmux ${sock:+-S "$sock"} display-message -p -t "$pane" '#{session_id}' 2>/dev/null || true)"
+            [ -z "$s" ] || tmux ${sock:+-S "$sock"} kill-session -t "$s" 2>/dev/null || true
+        fi
+    done
+    for f in "${cleanup_templates[@]}"; do rm -f "$f"; done
     rm -rf "$work"
     exit "$status"
 }
@@ -294,4 +305,46 @@ no_product_input() {
     for text in "$@"; do
         [[ "$pane" != *"$text"* ]] || fail "[$text] reached the pane: $pane"
     done
+}
+
+# launched_typed KIND SOURCE: same public startup/identity path as launched,
+# but no route or wake and no hook output. Coverage is never seeded.
+launched_typed() {
+    local facts
+    facts="$(/opt/driver/sql.sh -readonly -separator '|' "$db" \
+        "SELECT busy_send, kind, IFNULL(route_kind, ''), IFNULL(wake_path, '') FROM busy_send_launches
+         WHERE instance_id = '$id' AND phase IN ('current', 'candidate') ORDER BY phase = 'candidate' DESC LIMIT 1;")"
+    [ "$facts" = "not_covered|$1||" ] || fail "typed Launch reads [$facts]; want not_covered|$1||"
+    quiet SessionStart "$(jq -cn --arg s "$2" '{source: $s, model: "claude-stand-in"}')"
+    [ "$(state)" = waiting ] || fail "typed row did not report waiting"
+}
+
+# input_baseline: start a phase in the append-only recorder/native journal.
+input_baseline() {
+    input_line=$(wc -l <"$TMUX_CALL_LOG")
+    input_journal="$(/opt/driver/sql.sh -readonly "$db" 'SELECT * FROM input_attempts ORDER BY rowid;')"
+}
+product_calls() {
+    awk -F'\t' -v n="$input_line" 'NR > n && $1 == "agent-director" { print $2 }' "$TMUX_CALL_LOG"
+}
+# no_product_input_since: require real product observations in this phase,
+# no product Write, and an unchanged journal (earlier typed phases allowed).
+no_product_input_since() {
+    local calls
+    calls="$(product_calls)"
+    [ -n "$calls" ] || fail "no product tmux calls in the phase"
+    ! grep -Eq '(^| )(send-keys|send|paste-buffer|pasteb|load-buffer|loadb|set-buffer|setb) ' <<<"$calls" \
+        || fail "product typed in a covered/refused phase: $calls"
+    [ "$(/opt/driver/sql.sh -readonly "$db" 'SELECT * FROM input_attempts ORDER BY rowid;')" = "$input_journal" ] \
+        || fail "the phase changed the input journal"
+}
+
+# await_file PATH: causal completion receipt, with a bounded event wait.
+await_file() {
+    node -e '
+        const fs = require("fs"), path = require("path"), p = process.argv[1];
+        fs.watch(path.dirname(p), () => { if (fs.existsSync(p)) process.exit(0); });
+        if (fs.existsSync(p)) process.exit(0);
+        setTimeout(() => process.exit(1), 10000);
+    ' "$1" || fail "no completed output receipt at $1 within 10 s"
 }

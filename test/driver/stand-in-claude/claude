@@ -39,7 +39,10 @@ fi
 # dotfiles runs; -i: the shell reads commands from the pane's terminal. An
 # interactive bash ignores SIGTERM, but Claude Code exits on it, and keyless
 # pause of a covered Claude Launch relies on that (SR-6.4), so stand-in.bashrc
-# beside this file sets only that trap. (Not PROMPT_COMMAND: any
+# beside this file sets that trap and handles a caller-requested /exit in
+# the same shell, reporting SessionEnd before exiting. It can also record
+# an Escape in a test-owned receipt when AD_CLAUDE_KEY_RECEIPT is supplied.
+# (Not PROMPT_COMMAND: any
 # PROMPT_COMMAND empties ${PIPESTATUS[@]} for a typed pipeline, which
 # pane-hook.sh --stderr-pipe reads.)
 exec bash --noprofile --rcfile "$(dirname -- "${BASH_SOURCE[0]}")/stand-in.bashrc" -i
