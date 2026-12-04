@@ -17,8 +17,12 @@ import (
 func TestCodexReadinessCompleteAndSelectedScope(t *testing.T) {
 	var roots []string
 	for _, f := range readinessfix.Campaign(t) {
-		if _, err := Load(f.Root); err != nil && !isMissing(err) {
+		l, err := Load(f.Root)
+		if err != nil && !isMissing(err) {
 			t.Fatalf("campaign load: %v", err)
+		}
+		if p := l.Bundle.Campaign.Contract; p.ID != "codex-0166-fallback-20s-v1" || p.PendingSeconds != 20 || !reflect.DeepEqual(p.Inputs, retainedContractInputs) {
+			t.Fatalf("retained capture lost its recorded profile: %+v", p)
 		}
 		roots = append(roots, f.Root)
 	}

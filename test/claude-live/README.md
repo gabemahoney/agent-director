@@ -291,7 +291,10 @@ assets and checksums together. The installed version/commit and read-only
 store schema are distinct from the kit's base commit, snapshot tree, archive
 hash, diff hash and dirty flag. `qualification/source.json` identifies product
 build inputs separately from harness changes; `readiness/` pins the tested
-send contract. Changing those pins requires contract review.
+send contract. Changing those pins requires contract review. New readiness
+setup uses profile `codex-0166-fallback-20s-v2`; retained cr-e37d evidence
+validates under its recorded `codex-0166-fallback-20s-v1` profile, with its
+original hashes and kit identities. Unknown or mixed profiles are refused.
 
 The Main Agent supplies the assigned checkout and a fresh host evidence
 directory outside repositories. On the development host, freeze that checkout

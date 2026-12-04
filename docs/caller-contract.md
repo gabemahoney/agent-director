@@ -2621,9 +2621,12 @@ state reads can make the same guarded move through
 - After delivering `/exit` and Enter to a waiting agent, `pause` returns success
   with the row `ended` once it verifies that launch's recorded agent process
   exited, even without an end report.
-  This includes a readiness-waiting row before First Input. If `SessionEnd`
-  arrives, it records the saved empty conversation for a fresh Start or retains
-  the resumed conversation. A later `resume` continues the saved session.
+  This includes a readiness-waiting row before First Input. After a fresh spawn
+  or reuse, Codex 0.166.0, when signed in and networked, records no
+  session ID or transcript at that exit. A later `resume` gives `ErrNoSessionId`;
+  use [Transcript recovery](#transcript-recovery)'s same-ID reuse to start fresh.
+  After a resume, the `ended` row keeps the resumed conversation's session ID
+  and transcript, and a later `resume` continues it.
 - A remaining live row whose agent already exited with an end report, pending included,
   returns success having sent nothing, and the row is `ended`.
 - An agent already gone without an end report before pause delivers its keys

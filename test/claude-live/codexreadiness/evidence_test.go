@@ -24,7 +24,7 @@ import (
 )
 
 func TestCodexReadinessEnvelopeAndPrerequisites(t *testing.T) {
-	for _, mode := range []string{"wrong-version", "missing-login", "ambiguous-login", "unknown-schema", "profile", "product", "unsafe-ref", "bad-hash", "capture-identity", "missing-login-and-runtime", "additive"} {
+	for _, mode := range []string{"wrong-version", "missing-login", "ambiguous-login", "unknown-schema", "profile", "profile-hash", "profile-current-with-retained-inputs", "profile-retained-with-current-inputs", "product", "unsafe-ref", "bad-hash", "capture-identity", "missing-login-and-runtime", "additive"} {
 		t.Run(mode, func(t *testing.T) {
 			f := specimenFor(t, "fresh-ordinary")
 			version := f.command(t, "codex-version").Stdout
@@ -43,6 +43,15 @@ func TestCodexReadinessEnvelopeAndPrerequisites(t *testing.T) {
 				f.b.Schema++
 			case "profile":
 				f.b.Campaign.Contract.ID = "unsupported"
+				want = "fail"
+			case "profile-hash":
+				f.b.Campaign.Contract.Inputs["docs/caller-contract.md"] = strings.Repeat("0", 64)
+				want = "fail"
+			case "profile-current-with-retained-inputs":
+				f.b.Campaign.Contract.ID = currentProfileID
+				want = "fail"
+			case "profile-retained-with-current-inputs":
+				f.b.Campaign.Contract.Inputs["docs/caller-contract.md"] = contractInputs["docs/caller-contract.md"]
 				want = "fail"
 			case "product":
 				f.b.Product.Product = strings.Repeat("0", 64)
@@ -88,6 +97,15 @@ func TestCodexReadinessEnvelopeAndPrerequisites(t *testing.T) {
 			}
 			r := Analyze([]string{f.Root}, false)
 			requireStatus(t, r, want)
+			if mode == "profile" || strings.HasPrefix(mode, "profile-") {
+				reason := "unqualified contract provenance"
+				if mode == "profile" {
+					reason = "unknown send-result profile"
+				}
+				if row := result(t, r, "load/"+f.Root, "fail"); row.Reason != reason {
+					t.Fatalf("profile failed for another reason: %+v", row)
+				}
+			}
 			if mode == "capture-identity" {
 				row := result(t, r, "load/"+f.Root, "fail")
 				if !strings.Contains(row.Reason, "capture identity differs from raw snapshot") {
@@ -475,7 +493,7 @@ func setupReadinessFixture(t *testing.T, kit, mode string) *readinessSetupFixtur
 
 func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 	kit := readinessKit(t)
-	for _, mode := range []string{"valid", "setup-version", "setup-subscription", "setup-profile", "setup-native", "setup-hash", "phase-version", "phase-subscription", "phase-candidate", "phase-executable", "phase-config", "phase-store"} {
+	for _, mode := range []string{"valid", "setup-version", "setup-subscription", "setup-profile", "setup-native", "setup-hash", "phase-profile", "phase-version", "phase-subscription", "phase-candidate", "phase-executable", "phase-config", "phase-store"} {
 		t.Run(mode, func(t *testing.T) {
 			f := setupReadinessFixture(t, kit, mode)
 			o := f.o
@@ -496,7 +514,19 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if c.Contract.ID != "codex-0166-fallback-20s-v2" || c.Contract.PendingSeconds != 20 || !reflect.DeepEqual(c.Contract.Inputs, contractInputs) || c.Contract.Validate() != nil {
+					t.Fatalf("new setup did not use the current reviewed profile: %+v", c.Contract)
+				}
 				switch mode {
+				case "phase-profile":
+					c.Contract = specimenFor(t, "setup").b.Campaign.Contract
+					// Exercise the live gate without relabeling a current kit's
+					// finalized evidence as a legacy-profile campaign.
+					err := verifyCampaign(context.Background(), r, c, o)
+					if err == nil || err.Error() != "retained contract profile is for evidence only; start a new campaign" || f.caseCommands != 0 || f.keeperCalls != 0 {
+						t.Fatalf("retained profile reached live execution: %v cases=%d keeper=%d", err, f.caseCommands, f.keeperCalls)
+					}
+					return
 				case "phase-candidate":
 					putTestFile(t, filepath.Join(o.expectedHome(), ".config/agent-director/bin/agent-director"), []byte("changed candidate"))
 				case "phase-executable":

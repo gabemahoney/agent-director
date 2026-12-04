@@ -378,6 +378,9 @@ func VerifyCampaign(ctx context.Context, r *runner.Run, c Campaign) error {
 }
 
 func verifyCampaign(ctx context.Context, r *runner.Run, c Campaign, o Options) error {
+	if c.Contract.ID != currentProfileID {
+		return errors.New("retained contract profile is for evidence only; start a new campaign")
+	}
 	if o.testRoot == "" {
 		if err := runner.ValidateHome(c.Home); err != nil {
 			return err
