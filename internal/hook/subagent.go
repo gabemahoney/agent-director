@@ -45,7 +45,7 @@ type subagentAfterWriter interface {
 	ApplySubagentAfterWrite(instanceID string, gate store.HookGate, w store.SubagentAfterWrite) error
 }
 
-// subagentTurnEndReader is the plain read behind a main-agent Stop's skip
+// subagentTurnEndReader is the plain read behind a main-agent Stop or StopFailure's skip
 // decision (store SubagentTurnEndHasWork): it takes the whole turn end, snapshot
 // included.
 type subagentTurnEndReader interface {
@@ -252,21 +252,21 @@ func isAgentToolHook(res ClassifyResult) bool {
 	return false
 }
 
-// isMainAgentStop reports whether res is a Stop with no agent_id that feeds
-// subagent capture (a Codex Stop runs no turn-end transaction).
-func isMainAgentStop(res ClassifyResult) bool {
-	return res.SubagentCapture && res.EventName == EventNameStop && res.AgentID == ""
+// isMainAgentTurnEnd reports whether res is a Stop or StopFailure with no
+// agent_id that feeds subagent capture (a Codex Stop runs no turn-end transaction).
+func isMainAgentTurnEnd(res ClassifyResult) bool {
+	return res.SubagentCapture && (res.EventName == EventNameStop || res.EventName == EventNameStopFailure) && res.AgentID == ""
 }
 
 // subagentAfterWrite builds the entry transaction that follows a hook's applied
 // row write: the Agent tool's launch request, launch result or launch failure,
-// or a main-agent Stop's turn end with its background_tasks snapshot (none when
-// the field is absent or not an array). ok is false when the hook has none (any other
-// event, a non-Agent tool, a Stop with an agent_id, a request that opens no
+// or a main-agent Stop or StopFailure's turn end with its background_tasks
+// snapshot (none when absent or not an array). ok is false when the hook has none (any other
+// event, a non-Agent tool, a turn end with an agent_id, a request that opens no
 // claimable launch, or a result that carries nothing to apply).
 func subagentAfterWrite(res ClassifyResult, raw json.RawMessage, receivedMs int64) (w store.SubagentAfterWrite, ok bool) {
 	switch {
-	case isMainAgentStop(res):
+	case isMainAgentTurnEnd(res):
 		te := store.SubagentTurnEnd{ReceivedMs: receivedMs}
 		if listed, present := readBackgroundTasks(raw); present {
 			te.Snapshot = &store.SubagentSnapshot{SessionID: readSubagentFields(raw).SessionID, Listed: listed}
@@ -321,8 +321,8 @@ func subagentAfterWrite(res ClassifyResult, raw json.RawMessage, receivedMs int6
 
 // runSubagentAfterWrite is Handle's entry transaction after an applied row write
 // (SR-3.3): the Agent tool's launch request, launch result or launch failure,
-// and a main-agent Stop's turn end with its snapshot, the latter only when the
-// skip read finds something to change (SR-12.2). It is fail-open: a store without the
+// and a main-agent Stop or StopFailure's turn end with its optional snapshot,
+// only when the skip read finds something to change (SR-12.2). It is fail-open: a store without the
 // methods does nothing, and a failure logs one line carrying the instance id and
 // event name and changes nothing else, so the hook's upsert_outcome stays the
 // row write's. It adds no sleep, poll or timeout.

@@ -15,7 +15,7 @@ import (
 // hookEventName is the event-key string used in Claude Code's settings.
 // Listed in stable order so the synthesized JSON is reproducible (Go's
 // json.Marshal sorts keys alphabetically anyway; the slice exists so
-// tests can iterate the canonical eleven events without hardcoding the list).
+// tests can iterate the canonical twelve events without hardcoding the list).
 type hookEventName string
 
 const (
@@ -25,6 +25,7 @@ const (
 	hookPostToolUse        hookEventName = "PostToolUse"
 	hookPostToolUseFailure hookEventName = "PostToolUseFailure"
 	hookStop               hookEventName = "Stop"
+	hookStopFailure        hookEventName = "StopFailure"
 	hookNotification       hookEventName = "Notification"
 	hookSessionEnd         hookEventName = "SessionEnd"
 	hookPermissionRequest  hookEventName = "PermissionRequest"
@@ -32,7 +33,7 @@ const (
 	hookSubagentStop       hookEventName = "SubagentStop"
 )
 
-// hookEvents enumerates the eleven events agent-director registers on every
+// hookEvents enumerates the twelve events agent-director registers on every
 // Spawn (SRD §6.1). Two of them (PreToolUse, PermissionRequest) carry a
 // `"matcher": "*"` field; the matcherFields set names those.
 // PostToolUseFailure (b.146 rule 13) is Claude Code's PostToolUse for a tool
@@ -43,13 +44,13 @@ const (
 // row's agent from them.
 var hookEvents = []hookEventName{
 	hookSessionStart, hookUserPromptSubmit, hookPreToolUse,
-	hookPostToolUse, hookPostToolUseFailure, hookStop, hookNotification,
+	hookPostToolUse, hookPostToolUseFailure, hookStop, hookStopFailure, hookNotification,
 	hookSessionEnd, hookPermissionRequest, hookSubagentStart, hookSubagentStop,
 }
 
 // hookFileChanged is busy send's owned wake (SR-3.4): registered, with
 // asyncRewake, only for a covered Claude Launch (Resolved.BusySendCovered),
-// beside the eleven state-tracking events, never as a twelfth state report.
+// beside the twelve state-tracking events, never as a state report.
 // Claude Code runs it in the background when a path the SessionStart hook
 // returned in watchPaths changes; its exit 2 hands its stderr to the agent as
 // a wake prompt.
@@ -105,6 +106,7 @@ const sessionStartHookTimeoutSeconds = 600
 //	        on the command object, sibling of "type"/"command"/"args";
 //	        "SessionStart"'s agent-director hook entry carries an inner
 //	        "timeout": 600 on its command object, never on the outer entry;
+//	        "StopFailure" carries "async": true on its command object;
 //	        "PermissionRequest"'s args are ["hook","--timeout","<effective
 //	        relay timeout>"])
 //	  },
@@ -142,8 +144,12 @@ const sessionStartHookTimeoutSeconds = 600
 // Claude Code honours (b.8q2). The SessionStart agent-director
 // hook entry carries sessionStartHookTimeoutSeconds (600), which does not
 // move with the relay settings: it keeps Claude Code's kill boundary above
-// the internal/hook SessionStart wait cap (SR-22.9). The other eight events
+// the internal/hook SessionStart wait cap (SR-22.9). The other nine events
 // and the inject_help_hook SessionStart entry carry no timeout.
+//
+// StopFailure alone carries native "async": true. Claude dispatches it
+// without awaiting completion; backgrounding keeps it out of synchronous
+// hook-command shutdown cleanup. It supplies no continuation or response.
 //
 // `<bin>` is the absolute path to the currently-running agent-director
 // binary (executablePath), written VERBATIM: in exec form `command` is a
@@ -200,6 +206,9 @@ func synthesizeSettings(r Resolved, cfg config.Config) (string, error) {
 			// Inner command object only; the help entry appended below
 			// carries none (SR-22.9, WD 2026-09-30c).
 			command["timeout"] = sessionStartHookTimeoutSeconds
+		}
+		if evt == hookStopFailure {
+			command["async"] = true
 		}
 		entry := map[string]any{
 			"hooks": []any{command},

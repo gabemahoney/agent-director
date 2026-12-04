@@ -257,6 +257,30 @@ func (s *Store) MarkEndedIfSameLifeFrom(instanceID string, examined RowSnapshot,
 	return priorState, res, recorded && err == nil && res == CondApplied, err
 }
 
+// MarkPauseEndedIfSameLifeFrom records a waiting-keys pause's deliberate end
+// without requiring SessionEnd. Its caller must have delivered /exit and
+// verified the recorded agent's exit on the same Launch. The live Codex row
+// must still hold examined and record exit's complete pid/start identity.
+// Missing exit evidence or a failed guard is CondChanged, with nothing written.
+// Reuse this transaction and markEndedSameLife's outcome reporting for this
+// pause path: the state, process evidence and terminal cleanup commit together.
+// Ordinary recovery must keep using the end-report-gated MarkEndedIfSameLifeFrom.
+func (s *Store) MarkPauseEndedIfSameLifeFrom(instanceID string, examined RowSnapshot, exit ProcessExit) (priorState string, res CondResult, recorded bool, err error) {
+	if exit.PID <= 0 || exit.Start == "" || exit.AtMillis <= 0 {
+		return "", CondChanged, false, nil
+	}
+	statement := markEndedSetSQL + `
+  WHERE instance_id = ? AND ` + liveStateGuardSQL + ` AND ` + snapshotMatchSQL + `
+    AND agent = '` + AgentCodex + `'
+    AND ((COALESCE(pid, 0) = ? AND COALESCE(proc_starttime, '') = ?)
+      OR (COALESCE(pane_pid, 0) = ? AND COALESCE(pane_starttime, '') = ?))`
+	args := endedIfSameLifeArgs(instanceID, examined, exit)
+	args = append(args, exit.PID, exit.Start, exit.PID, exit.Start)
+	priorState, res, err = s.terminalMarkIfSameLife("store: end keys pause if same life", statement, args,
+		instanceID, DecisionReasonEnded, &recorded)
+	return priorState, res, recorded && err == nil && res == CondApplied, err
+}
+
 // endedIfSameLifeArgs returns markEndedIfSameLifeSQL's arguments for the move
 // of instanceID guarded on examined and proven by exit.
 func endedIfSameLifeArgs(instanceID string, examined RowSnapshot, exit ProcessExit) []any {
