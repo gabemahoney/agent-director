@@ -434,6 +434,9 @@ func (s *setupReplay) spawn(argv []string, native bool) *replayParent {
 	if sep < 0 || !strings.Contains(strings.Join(argv[sep+1:], " "), "claude-sonnet-5-5") {
 		s.t.Fatal("invalid production startup argv")
 	}
+	if !native && replayArg(argv[:sep], "--delivery") != "busy_send" {
+		s.t.Fatal("covered Claude startup must state busy_send before agent arguments")
+	}
 	if last := argv[len(argv)-1]; last != "medium" && !strings.HasPrefix(last, "--") {
 		prompt = last
 	}

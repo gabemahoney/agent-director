@@ -181,6 +181,9 @@ func TestHookExecFormLaunchArgv(t *testing.T) {
 		return func(t *testing.T) ([]string, config.Config) {
 			e := newLaunchEnv(t)
 			e.r.AgentArgs, e.r.BusySendCovered = nil, !covered
+			// The empty case deliberately exercises low-level composition without
+			// a caller setting; public launches must supply one.
+			e.r.Delivery = nil
 			if delivery != "" {
 				e.r.Delivery = &delivery
 			}

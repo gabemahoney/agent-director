@@ -159,7 +159,7 @@ func TestPreTrustMCPResumeResult(t *testing.T) {
 			}
 
 			allow := []string(nil)
-			params := map[string]any{"instance_id": id}
+			params := map[string]any{"instance_id": id, "delivery": "busy_send"}
 			if tc.trusted {
 				allow = []string{"Read(/notes/team space/**)", " Read(./雪) "}
 				params["allow"] = allow

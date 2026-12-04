@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -153,6 +154,9 @@ func TestClaudeLiveProbeScheduling(t *testing.T) {
 				mu.Unlock()
 				switch op {
 				case "spawn":
+					if sep := slices.Index(argv, "--"); sep < 0 || probeFlag(argv[:sep], "--delivery") != "busy_send" {
+						return 1, errors.New("covered signal probe must state busy_send before agent arguments")
+					}
 					return write(map[string]string{"instance_id": f.Manifest.Owned[0].InstanceID})
 				case "force":
 					forceOnce.Do(func() { close(forceStarted) })

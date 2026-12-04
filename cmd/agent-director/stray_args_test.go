@@ -153,8 +153,9 @@ func TestCLISpawnDelimitedAgentArgs(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, cwd := t.TempDir(), t.TempDir()
+			delivery := "busy_send"
 			seedTemplate(t, home, "T", apitest.TemplateFields{
-				Agent: "claude", AgentArgs: []string{"--model", "template-model"},
+				Agent: "claude", Delivery: &delivery, AgentArgs: []string{"--model", "template-model"},
 				RelayMode: "off", Labels: map[string]string{"role": "b6ir-template"},
 			})
 			args := append([]string{"spawn", "--cwd", cwd, "--template", "T", "--no-pre-trust"}, tc.flags...)

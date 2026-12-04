@@ -460,7 +460,7 @@ func TestAdviceFollow_I4_CLILiteralReuseSpelling(t *testing.T) {
 	reuse := advCLIQuoted(t, env.ErrDescription, "the reuse opt-in reuse_finished (", " on the CLI)")
 	agent := strings.Fields(advCLIQuoted(t, env.ErrDescription, "and agent claude (", " on the CLI)"))
 
-	argv := append([]string{"spawn", "--instance-id", id, "--cwd", t.TempDir(), "--tmux-session-name", heldName, "--no-pre-trust", reuse}, agent...)
+	argv := append([]string{"spawn", "--instance-id", id, "--cwd", t.TempDir(), "--tmux-session-name", heldName, "--delivery", "busy_send", "--no-pre-trust", reuse}, agent...)
 	stdout, stderr, code := runSpawnCLI(t, home, fakeDir, argv...)
 	if code != 0 {
 		t.Fatalf("spawn %s %s: exit=%d stdout=%q stderr=%q; want the reuse to launch", reuse, agent, code, stdout, stderr)
@@ -477,7 +477,7 @@ func TestAdviceFollow_H10_AgentMissingFlag(t *testing.T) {
 	const advice = "pass agent claude, codex or cursor (--agent on the CLI)"
 	fakeDir := buildFakeTmux(t)
 	home := t.TempDir()
-	argv := []string{"spawn", "--cwd", t.TempDir(), "--no-pre-trust"}
+	argv := []string{"spawn", "--cwd", t.TempDir(), "--delivery", "busy_send", "--no-pre-trust"}
 
 	stdout, stderr, code := runSpawnCLI(t, home, fakeDir, argv...)
 	env := assertOnlyEnvelope(t, stdout, lastJSONLine(stderr), code, "ErrAgentMissing")

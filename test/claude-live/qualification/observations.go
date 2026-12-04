@@ -164,9 +164,9 @@ func (e *Exercise) resume(ctx context.Context, iid, id string, reuse bool) error
 	}
 	r := e.Run
 	r.Manifest.Owned = append(r.Manifest.Owned, runner.Owned{InstanceID: iid, CWD: o.CWD, Socket: r.Socket, Started: r.Now().UTC()})
-	args := []string{"resume", "--instance-id", iid}
+	args := []string{"resume", "--instance-id", iid, "--delivery", "busy_send"}
 	if reuse {
-		args = []string{"spawn", "--reuse-finished", "--agent", "claude", "--cwd", o.CWD, "--instance-id", iid, "--tmux-session-name", iid, "--", "--model", "claude-sonnet-5-5", "--effort", "medium"}
+		args = []string{"spawn", "--reuse-finished", "--agent", "claude", "--delivery", "busy_send", "--cwd", o.CWD, "--instance-id", iid, "--tmux-session-name", iid, "--", "--model", "claude-sonnet-5-5", "--effort", "medium"}
 	}
 	c, _, err := r.AD(ctx, id, args...)
 	e.Observations = append(e.Observations, Observation{Case: id, Instance: iid, Kind: "resume", Command: c.Stdout, Started: c.Started, Ended: c.Ended})

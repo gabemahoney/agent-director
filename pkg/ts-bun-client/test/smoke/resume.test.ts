@@ -43,7 +43,7 @@ test.each([
     using client = await openClient(store);
     const allow = noPreTrust ? undefined : ["Read(/notes/team space/**)", "", " Read(./雪) "];
     const log = path.join(homeDir, "fake-tmux.log");
-    const result = await withProcessEnv({ FAKE_TMUX_LOG: log }, () => client.resume({ instance_id: id, allow }));
+    const result = await withProcessEnv({ FAKE_TMUX_LOG: log }, () => client.resume({ instance_id: id, delivery: "busy_send", allow }));
     const creates = fakeTmuxCalls(log).filter((argv) => argv.includes("new-session"));
     expect(creates).toHaveLength(1);
     const settingsIndex = creates[0]!.indexOf("--settings");

@@ -118,7 +118,7 @@ func TestAdviceFollow_I3_InvalidLabelWantKeyValue(t *testing.T) {
 		{
 			tool: "spawn", verb: "spawn",
 			args: func(t *testing.T) map[string]any {
-				return map[string]any{"cwd": t.TempDir(), "agent": "claude", "instance_id": "advcli-labelled"}
+				return map[string]any{"cwd": t.TempDir(), "agent": "claude", "delivery": "busy_send", "instance_id": "advcli-labelled"}
 			},
 			check: func(t *testing.T, client *api.Client, resp *mcp.Response) {
 				var res api.SpawnResult
@@ -134,7 +134,9 @@ func TestAdviceFollow_I3_InvalidLabelWantKeyValue(t *testing.T) {
 		},
 		{
 			tool: "make_template", verb: "make-template",
-			args: func(*testing.T) map[string]any { return map[string]any{"name": "advcli-labelled", "agent": "claude"} },
+			args: func(*testing.T) map[string]any {
+				return map[string]any{"name": "advcli-labelled", "agent": "claude", "delivery": "busy_send"}
+			},
 			check: func(t *testing.T, _ *api.Client, resp *mcp.Response) {
 				var res api.MakeTemplateResult
 				advCLIResult(t, resp, &res)
@@ -249,6 +251,7 @@ func TestAdviceFollow_I7_OldInstanceIDKeyUseInstanceID(t *testing.T) {
 			id, args := "i7-row", map[string]any{}
 			if tool == "spawn" {
 				id, args["cwd"], args["agent"] = "i7-new", t.TempDir(), "claude"
+				args["delivery"] = "busy_send"
 			}
 			args["claude_instance_id"] = id
 
@@ -276,7 +279,7 @@ func TestAdviceFollow_I7_OldInstanceIDKeyUseInstanceID(t *testing.T) {
 // only_if_waiting null advises nothing; TestBusySendMCPNullRefused pins it.)
 func TestAdviceFollow_I11_NullBusySendOptionOmit(t *testing.T) {
 	d, _ := advCLIServer(t)
-	args := map[string]any{"name": "i11-tpl", "agent": "claude", "send_mode": nil}
+	args := map[string]any{"name": "i11-tpl", "agent": "claude", "delivery": "busy_send", "send_mode": nil}
 	data := toolErrorData(t, callTool(t, d, "make_template", paramJSON(t, args)))
 	want := `ErrInvalidFlags: make-template: parameter "send_mode" must be a string, not null; omit it to leave it unset`
 	if data.ErrName != "ErrInvalidFlags" || data.ErrDescription != want {
@@ -322,7 +325,7 @@ func TestAdviceFollow_I8_OldArgsKeyUseAgentArgs(t *testing.T) {
 	agentArgs := []string{"--model", "opus"}
 	t.Run("spawn", func(t *testing.T) {
 		d, client := advCLIServer(t)
-		args := map[string]any{"cwd": t.TempDir(), "agent": "claude", "instance_id": "i8-new", "claude_args": agentArgs}
+		args := map[string]any{"cwd": t.TempDir(), "agent": "claude", "delivery": "busy_send", "instance_id": "i8-new", "claude_args": agentArgs}
 
 		advCLIResult(t, advOldKeyFollow(t, d, "spawn", "claude_args", args), &api.SpawnResult{})
 
@@ -336,7 +339,7 @@ func TestAdviceFollow_I8_OldArgsKeyUseAgentArgs(t *testing.T) {
 	})
 	t.Run("make_template", func(t *testing.T) {
 		d, _ := advCLIServer(t)
-		args := map[string]any{"name": "i8-tpl", "agent": "claude", "claude_args": agentArgs}
+		args := map[string]any{"name": "i8-tpl", "agent": "claude", "delivery": "busy_send", "claude_args": agentArgs}
 
 		var res api.MakeTemplateResult
 		advCLIResult(t, advOldKeyFollow(t, d, "make_template", "claude_args", args), &res)

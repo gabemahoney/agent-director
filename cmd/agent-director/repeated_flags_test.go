@@ -212,7 +212,8 @@ func TestB51hRepeatableControls(t *testing.T) {
 	fakeDir := buildFakeTmux(t)
 	t.Run("template-collectors", func(t *testing.T) {
 		home := t.TempDir()
-		args := []string{"make-template", "--name", "rep", "--agent", "claude",
+		delivery := "busy_send"
+		args := []string{"make-template", "--name", "rep", "--agent", "claude", "--delivery", delivery,
 			"--label", "a=1", "--label=b=2", "--extra-env", "X1=1", "--extra-env=X2=2",
 			"--allow", "Read", "--allow=Write", "--deny", "D1", "--deny=D2",
 			"--ask", "A1", "--ask=A2", "--agent-args", "--x", "--agent-args=--y"}
@@ -224,7 +225,7 @@ func TestB51hRepeatableControls(t *testing.T) {
 		if _, err := toml.DecodeFile(filepath.Join(directorDir(home), "templates", "rep.toml"), &got); err != nil {
 			t.Fatal(err)
 		}
-		want := config.TemplateFile{Agent: "claude", AgentArgs: []string{"--x", "--y"},
+		want := config.TemplateFile{Agent: "claude", Delivery: &delivery, AgentArgs: []string{"--x", "--y"},
 			ExtraEnv: map[string]string{"X1": "1", "X2": "2"}, AgentDirectorLabels: map[string]string{"a": "1", "b": "2"},
 			Permissions: &config.TemplatePermissions{Allow: []string{"Read", "Write"}, Deny: []string{"D1", "D2"}, Ask: []string{"A1", "A2"}}}
 		if !reflect.DeepEqual(got, want) {

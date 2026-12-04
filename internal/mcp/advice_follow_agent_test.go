@@ -27,7 +27,7 @@ func TestAdviceFollow_I9_AgentMissingPassAgent(t *testing.T) {
 		t.Run(tc, func(t *testing.T) {
 			e, c := newReuseParamEnv(t)
 			id := "i9-" + uuid.NewString()[:8]
-			extra := map[string]any{"instance_id": id}
+			extra := map[string]any{"instance_id": id, "delivery": "busy_send"}
 			if tc != "pass agent" {
 				extra["template"] = "i9-tpl"
 				seedTemplate(t, "i9-tpl", apitest.TemplateFields{RelayMode: "off"})
@@ -88,10 +88,18 @@ func TestAdviceFollow_I10_AgentArgsMismatch(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e, c := newReuseParamEnv(t)
-			seedTemplate(t, "i10-tpl", apitest.TemplateFields{Agent: tc.templateAgent, AgentArgs: []string{"--model", "opus"}})
+			busySend := "busy_send"
+			fields := apitest.TemplateFields{Agent: tc.templateAgent, AgentArgs: []string{"--model", "opus"}}
+			if tc.templateAgent == config.AgentClaude {
+				fields.Delivery = &busySend
+			}
+			seedTemplate(t, "i10-tpl", fields)
 			id := "i10-" + uuid.NewString()[:8]
 			cwd := t.TempDir()
 			extra := map[string]any{"template": "i10-tpl", "agent": tc.callAgent, "instance_id": id}
+			if tc.callAgent == config.AgentClaude {
+				extra["delivery"] = busySend
+			}
 
 			data := toolErrorData(t, callTool(t, e.d, "spawn", agentSpawnArgs(t, cwd, c, extra)))
 

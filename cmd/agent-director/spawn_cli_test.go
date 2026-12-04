@@ -406,7 +406,7 @@ func TestSpawnCLISwitchResumeOutput(t *testing.T) {
 			transcript := apitest.SeedJsonlUnder(t, t.TempDir(), t.TempDir(), "S1")
 			home, id, _ := seedRowOnSocket(t, store.StateEnded, apitest.WithAgent("codex"), apitest.WithLifeNumber(1),
 				apitest.WithSessionHistory(apitest.SessionHistorySeed{SessionID: "S1", JSONLPath: transcript, Life: 0}))
-			argv := append([]string{"spawn", "--cwd", t.TempDir(), "--instance-id", id, "--reuse-finished", "--agent", "claude", "--no-pre-trust", "--"}, args...)
+			argv := append([]string{"spawn", "--cwd", t.TempDir(), "--instance-id", id, "--reuse-finished", "--agent", "claude", "--delivery", "busy_send", "--no-pre-trust", "--"}, args...)
 			stdout, stderr, code := runSpawnCLI(t, home, fakeDir, argv...)
 			var result map[string]json.RawMessage
 			if code != 0 || json.Unmarshal([]byte(stdout), &result) != nil {
@@ -455,7 +455,7 @@ func TestSpawnCLIResumePolicyRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home, id, _ := seedRowOnSocket(t, store.StateEnded, apitest.WithAgent(tc.agent))
 			before := rowColumns(t, home, id)
-			argv := append([]string{"spawn", "--agent", "claude", "--cwd", t.TempDir(), "--instance-id", id, "--reuse-finished", "--no-pre-trust", "--"}, tc.args...)
+			argv := append([]string{"spawn", "--agent", "claude", "--delivery", "busy_send", "--cwd", t.TempDir(), "--instance-id", id, "--reuse-finished", "--no-pre-trust", "--"}, tc.args...)
 			stdout, stderr, code := runSpawnCLI(t, home, fakeDir, argv...)
 			envelope := assertOnlyEnvelope(t, stdout, lastJSONLine(stderr), code, "ErrSpawnDeniedFlag")
 			if envelope.ErrDescription != tc.bare || strings.Contains(envelope.ErrDescription, "-rS1") {
@@ -481,7 +481,7 @@ func TestResumeCLIAllow(t *testing.T) {
 		t.Fatal(err)
 	}
 	allow := []string{"Read(/notes/team space/**)", "", " Read(./雪,*) "}
-	out, stderr, code := runSpawnCLI(t, home, fakeDir, "resume", "--instance-id", id,
+	out, stderr, code := runSpawnCLI(t, home, fakeDir, "resume", "--instance-id", id, "--delivery", "busy_send",
 		"--allow", allow[0], "--allow=", "--allow", allow[2])
 	var result struct {
 		InstanceID string `json:"instance_id"`

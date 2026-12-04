@@ -91,6 +91,9 @@ func TestLaunchEnvClaudeConfigDir(t *testing.T) {
 				installCompositionGateway(t)
 			}
 			e.r.Agent, e.r.ExtraEnv = agent, extra
+			if agent != store.AgentClaude {
+				e.r.Delivery = nil
+			}
 			c, err := ComposeLaunch(e.r, e.cfg)
 			if err != nil {
 				t.Fatalf("ComposeLaunch: %v", err)

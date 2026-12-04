@@ -76,7 +76,7 @@ func matrixCases() map[string]matrixCase {
 		"read-pane":      {args: `{"instance_id":"` + matrixID + `","n_lines":1,"ansi":false}`, setup: seedEnded("off")},
 		"kill":           {args: `{"instance_id":"` + matrixID + `"}`, setup: seedEnded("off")},
 		"pause":          {args: `{"instance_id":"` + matrixID + `"}`, setup: seedEnded("off")},
-		"resume":         {args: `{"instance_id":"` + matrixID + `"}`, setup: seedEnded("off")},
+		"resume":         {args: `{"instance_id":"` + matrixID + `","delivery":"busy_send"}`, setup: seedEnded("off")},
 
 		// decide: relay_mode must be "on" so the row passes the
 		// ErrRelayModeOff check after the id lookup succeeds.
@@ -105,7 +105,7 @@ func matrixCases() map[string]matrixCase {
 		// developer's ~/.config/agent-director/templates/ on test runs. The
 		// per-subtest t.Setenv handles that. Its agent_args need an agent,
 		// so a dropped json tag on agent surfaces as ErrTemplateAgentMissing.
-		"make-template": {args: `{"name":"dispatch-matrix-test","agent":"claude","agent_args":["--model","opus"]}`},
+		"make-template": {args: `{"name":"dispatch-matrix-test","agent":"claude","delivery":"busy_send","agent_args":["--model","opus"]}`},
 
 		// The matrix walk below skips verbs rejected by mcp.ExposedVerb,
 		// so they need no dispatch case here.
