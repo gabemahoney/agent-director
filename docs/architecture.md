@@ -562,8 +562,9 @@ request's fixed deadline; repeated interrupts or denials cannot extend it.
 launch/conversation. `inputMailbox` reserves at most 32 waiting submissions and
 8 MiB of waiting text, separately from the active prompt; individual input is
 bounded to 1 MiB. Reservations persist across transfer to the controller queue
-and release at dispatch or cancellation. Future input paths MUST reuse
-`promptAdmission` and `inputMailbox`: initial startup retains one idle
+and release once at dispatch or cancellation. Their charged class and byte count
+follow promotion even when an older input copy is released. Future input paths
+MUST reuse `promptAdmission` and `inputMailbox`: initial startup retains one idle
 reservation, Enter can verify committed waiting through `reporter.verifyReport`
 while the hook finishes, and the saved initial prompt retains priority. Once
 startup is confirmed, eligible complete follow-ups queue in observed terminal
@@ -580,6 +581,20 @@ remains provisional until `CheckCursorPrompt` accepts every durable guard.
 `inputMailbox.promote` transfers reservation ownership and `insertSubmission`
 merges by original observation order ahead of newer accepted work. Future
 rotation/admission paths MUST reuse these components and the captured status.
+
+An authority check crossing the terminal's 100 ms quick window carries an
+input-specific receipt to the controller, which settles it through the existing
+control-aware await before durable admission. It retains the observed epoch,
+conversation, capacity reservation and original three-second authority deadline.
+A late positive admits that input once; another input needs its own check.
+Unconfirmed authority errors remain fatal, without a hold verdict or replay.
+Waiting probes compare their install and input observation wall-clock times
+with `state_changed_ms` at millisecond precision. A stamp at or after install
+must be strictly before observation; ties refuse. An older stamp cannot date
+the same-state waiting report, so only a quick-window result admits. Once quick
+expiry wins, that same-state result refuses even if already published. The stamp
+is not every report's write time, and the statement-to-commit interval remains
+ambiguous. No check waits for a future report or retries input.
 
 `terminal_linux.go` owns one decoder and a private wake pipe; input/output
 handles remain borrowed. Until cleanup returns, callers must keep those handles
@@ -607,8 +622,13 @@ In `Run`, terminal cleanup precedes request/display/protocol teardown. Its later
 controller finalizer first disables admission and stops the mailbox.
 The reader uses the existing bounded mailbox/admission/choice callbacks and
 nonblocking `paneDisplay` enqueue. Joining it does not join a late admission
-verifier (the 100 ms limit and discarded late result remain) or drain already
-queued display output; the display's bounded stop below still applies.
+verifier or drain already queued display output; the display's bounded stop
+below still applies. At most 32 authority workers may remain outstanding.
+Control or shutdown cancels their receipts; a late result grants no authority
+to retired input or a later submission.
+Receipt retirement preserves fatal errors returned by the controller's `await`,
+including pane EOF racing cancellation, so an epoch change cannot turn them
+into idle recovery.
 
 Dispatch requires the previous turn to finish and every retained durable dialog
 hold to resolve. Future dispatch paths MUST reuse `reporter.promptEligible`
@@ -618,6 +638,9 @@ runtime/pane/current binding and every durable request that holds the dialog
 verified Cursor row; see "The hold" under
 [The dialog hold](#the-dialog-hold-step-2c)). An empty local
 request map, acknowledgement or local cancellation supplies no dialog proof.
+Queued admission uses `promptEligibleWithin` with its receipt's captured context
+and deadline. Durable holds are judged when read: a hold proven cleared before
+a delayed read need not refuse the input. Dispatch and issue still recheck them.
 Late exact tool execution can discharge only its matching hold after completion.
 The guarded protocol request allocates its ACP identity before synchronizing
 `submission_started` and the durable started record. Immediately before I/O,
@@ -642,6 +665,10 @@ cancels it "control consumed before dispatch" before any bytes; on a loaded
 session, queue disposal cancels the initial prompt. Any other admission save
 failure stays fatal. A held record retains its original owner when promotion
 sets its target conversation.
+The currently consumed input stays cleanup-visible until queue/held transfer or
+final disposition. Finalization cancels a durably admitted input if acceptance
+recording fails; an observation never admitted is refused where persistence can
+confirm its disposition.
 Advance is an exact-record compare-and-swap. Live admission/start/issue requires
 current session authority; terminal/control observations use the narrower
 same-connection/life evidence check and grant no issue authority. The controller
@@ -671,7 +698,10 @@ evidence or wake loss can prevent completion.
 Controls use an independent mailbox lane and advance the cancellation epoch at
 consumption, including across a slow admission-to-insertion handoff. They retire
 affected prompt and decision authority and give each retained accepted submission
-an explicit disposition while persistence remains available. The first control's
+an explicit disposition while persistence remains available. A pending receipt
+retired before admission retains observation/cancellation history without an
+accepted turn. Finalization records a control consumed during await even if exit
+skips the next controller-loop record pass. The first control's
 three-second deadline supervises cancellation, slow protected records, reporting
 and finalization; repeated controls cannot extend it. Recovery clears that bound
 and enables later explicit input only while owning its captured epoch with no
@@ -1288,8 +1318,10 @@ screen classification or another transcript format.
 Test-side progress waits in `internal/cursorhost` MUST reuse `testWaitBudget`
 in `timing_fixture_test.go`. It preserves the supplied duration in ordinary
 builds and multiplies it by ten under `-race`; `cursorSession.wait` applies it
-internally. Never apply it to product deadlines or configuration values,
-asserted timing bounds, or negative waits that check something does not happen.
+to its 30-second `cursorProgressWatchdog`, clipped to the test deadline with a
+five-second cleanup reserve and a final predicate check. Never apply it to
+product deadlines or configuration values, asserted timing bounds, or negative
+waits that check something does not happen.
 
 ### cursorhost report setup (reusable test helper)
 
@@ -1298,6 +1330,43 @@ in `internal/cursorhost/report_linux_test.go`. It selects the reporting seam
 and store, and appends `atexit_sleep_ms=0` to `GORACE` for report-helper
 re-execs, keeping race-detector exit sleeps out of product control windows.
 Product deadlines and the current process's initialized detector are unchanged.
+
+### cursorhost live decisions (reusable test helper)
+
+Live-Run decision tests MUST reuse `cursorSession.decide` for zero-wait,
+ack-backed delivery. Only the forced-ack ordering case uses `decideWithWait`
+with omitted `MaxWaitMs`; its progress wait uses the shared finite watchdog.
+Direct-controller tests keep `requestEnv.decide`'s strict `not_confirmed` check.
+
+### cursorhost admission ordering (reusable test fixtures)
+
+Tests MUST reuse per-session `Options.configureAdmission` and `slowAdmission`
+in `session_slow_admission_linux_test.go` to park real check results and expire
+the quick timer causally. The observation clock and before-first-read observer
+order waiting reports against input, including the slow-positive handoff.
+`slowAdmission.install` defaults to a distinct manual context per receipt via
+`authorityContext`, preserving its original deadline and cancellation. Only the
+authority-expiry owner advances that clock; the error-first EOF owner suppresses
+cancellation while retaining a manual deadline.
+Paused queued before-read fixtures MUST reuse
+`slowAdmission.pauseQueuedStoreClock` to translate frozen remaining budget into
+the store's absolute deadline and operation context while preserving the original
+receipt deadline and cancellation. It delegates the real read once; leave the
+explicit expiry owner unwrapped.
+The nil-by-default `afterQuickExpiry` observer parks after expiry selection and
+before the terminal takes its mutex, exposing result publication in between.
+Reuse `Options.configureInputMailbox` to observe the actual mailbox under its
+lock, and `completeInput.submit` to submit one observation without retrying.
+`completeInput.start` serializes test-goroutine and terminal-reader calls through
+the same wrapped `admit`/`emit` pair; direct test calls and injected startup controls
+MUST use the stored wrappers, never raw product callbacks.
+`TestCursorPendingAdmissionMailboxCapacity` uses this mailbox seam to verify
+rejection cancels its own pending receipt independently of the worker cap.
+
+### realtmux Cursor pane choices (reusable test helper)
+
+Pane-key tests MUST reuse `waitForCursorPaneChoice`: it waits for the request's
+complete rendered choice line, which follows key binding, before sending a key.
 
 ### cursorfix: synthetic ACP runtime (reusable test fixture)
 

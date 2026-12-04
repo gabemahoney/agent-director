@@ -10,6 +10,8 @@ import (
 
 type terminalInput struct {
 	obligation   *inputObligation
+	admission    *admissionReceipt
+	reservation  *inputReservation
 	submission   string
 	sessionID    string
 	order        uint64
@@ -29,6 +31,14 @@ type terminalInput struct {
 	refusedSHA256 string
 	interrupt     bool
 	err           error
+}
+
+// Copies of a queued input share one release, including failure cleanup after a
+// disposition that already released capacity. Protected by inputMailbox.mu.
+type inputReservation struct {
+	released bool
+	held     bool
+	bytes    int
 }
 
 const maxQueuedSubmissions = 32
@@ -60,6 +70,9 @@ func (m *inputMailbox) put(v terminalInput) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.stopped {
+		if v.admission != nil {
+			v.admission.cancel()
+		}
 		return
 	}
 	m.next++
@@ -123,9 +136,14 @@ func (m *inputMailbox) put(v terminalInput) {
 			count, size = m.heldCount, m.heldBytes
 		}
 		if count >= maxQueuedSubmissions || len(v.text) > maxFrameBytes/2 || size+len(v.text) > maxQueuedBytes {
+			if v.admission != nil {
+				v.admission.cancel()
+				v.admission = nil
+			}
 			v.accepted = false
 			v.refusal = "capacity"
 		} else {
+			v.reservation = &inputReservation{held: v.held, bytes: len(v.text)}
 			if v.held {
 				m.heldCount++
 				m.heldBytes += len(v.text)
@@ -178,6 +196,9 @@ func (m *inputMailbox) promote(v terminalInput) (terminalInput, bool) {
 	m.heldBytes -= len(v.text)
 	m.count++
 	m.bytes += len(v.text)
+	if v.reservation != nil {
+		v.reservation.held = false
+	}
 	v.held = false
 	return v, true
 }
@@ -210,12 +231,20 @@ func (m *inputMailbox) take() (terminalInput, bool) {
 func (m *inputMailbox) release(v terminalInput) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if v.held {
+	held, size := v.held, len(v.text)
+	if v.reservation != nil {
+		if v.reservation.released {
+			return
+		}
+		v.reservation.released = true
+		held, size = v.reservation.held, v.reservation.bytes
+	}
+	if held {
 		m.heldCount--
-		m.heldBytes -= len(v.text)
+		m.heldBytes -= size
 	} else {
 		m.count--
-		m.bytes -= len(v.text)
+		m.bytes -= size
 	}
 }
 

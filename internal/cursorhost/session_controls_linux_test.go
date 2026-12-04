@@ -21,6 +21,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/cursortranscript"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/cursorfix"
 	"github.com/gabemahoney/agent-director/pkg/api"
 )
 
@@ -71,7 +72,9 @@ func TestCursorRunReturnsTerminalToOwner(t *testing.T) {
 
 func TestCursorFIFOExactTextAndLifecycle(t *testing.T) {
 	// Serial: verified runtime fixture sets HOME/PATH and Run owns signal handlers.
-	c := startCursorSession(t, "HOLD")
+	slow := newSlowAdmission()
+	c := postBootstrapCursorSessionWithOptions(t, Options{configureAdmission: slow.install}, "off", "HOLD", openTranscript, terminalLoop)
+	defer slow.unblock()
 	for _, frame := range c.e.runtime.Frames(t) {
 		if string(frame["method"]) == `"session/new"` {
 			var params struct {
@@ -87,7 +90,28 @@ func TestCursorFIFOExactTextAndLifecycle(t *testing.T) {
 	}
 	c.wait(t, "initial receipt", func() bool { return len(c.prompts(t)) == 1 })
 	texts := []string{"HOLD", "第一\t🦋\nsecond café", "paste\tone\nline two", "final 🐝"}
-	c.keys(t, texts[1]+"\r\x1b[200~paste\tone\rline two\x1b[201~\r"+texts[3]+"\r")
+	// b.gfx: subsequent input owns its own result while the first check is pending.
+	slow.armed.Store(true)
+	c.keys(t, texts[1]+"\r")
+	first := slow.expire(t, c, true)
+	c.keys(t, "\x1b[200~paste\tone\rline two\x1b[201~\r"+texts[3]+"\r")
+	second := slow.expire(t, c, true)
+	third := slow.expire(t, c, true)
+	second.unblock()
+	third.unblock()
+	c.wait(t, "later checks finish before first", func() bool {
+		slow.admission.mu.Lock()
+		defer slow.admission.mu.Unlock()
+		return len(slow.admission.inflight) == 1
+	})
+	if n := rotationRecordCount(c, t, "submission_accepted"); n != 1 {
+		t.Fatalf("later results bypassed first pending input: accepted=%d", n)
+	}
+	if n := rotationRecordCount(c, t, "submission_refused"); n != 0 {
+		t.Fatalf("second input refused merely because another check runs: %d", n)
+	}
+	first.unblock()
+	slow.unblock()
 	c.wait(t, "three queued acceptances", func() bool {
 		n := 0
 		for _, r := range c.records(t) {
@@ -185,7 +209,10 @@ func TestCursorControlsRetireQueuedSubmissions(t *testing.T) {
 	// Serial: verified runtime fixture sets HOME/PATH and Run owns signal handlers.
 	for _, control := range []string{"interrupt", "exit"} {
 		t.Run(control, func(t *testing.T) {
-			c := startCursorSession(t, "HOLD")
+			slow := newSlowAdmission()
+			var mailbox *inputMailbox
+			c := postBootstrapCursorSessionWithOptions(t, Options{configureAdmission: slow.install, configureInputMailbox: func(m *inputMailbox) { mailbox = m }}, "off", "HOLD", openTranscript, terminalLoop)
+			defer slow.unblock()
 			c.wait(t, "initial receipt", func() bool { return len(c.prompts(t)) == 1 })
 			c.keys(t, "one\rtwo\rthree\r")
 			c.wait(t, "queued acceptance", func() bool {
@@ -196,6 +223,18 @@ func TestCursorControlsRetireQueuedSubmissions(t *testing.T) {
 					}
 				}
 				return n == 4
+			})
+			// b.gfx: decoder and Run must act on controls with a positive receipt
+			// still parked; exit also proves cleanup never joins that worker.
+			const pending = "pending-positive-before-control"
+			slow.armed.Store(true)
+			c.keys(t, pending+"\r")
+			slow.expire(t, c, true)
+			receipt := slow.currentReceipt(t)
+			c.wait(t, "pending input reserves exactly one capacity entry", func() bool {
+				mailbox.mu.Lock()
+				defer mailbox.mu.Unlock()
+				return len(mailbox.items) == 0 && mailbox.count == 4 && mailbox.bytes == len("one")+len("two")+len("three")+len(pending) && mailbox.heldCount == 0 && mailbox.heldBytes == 0
 			})
 			if control == "exit" {
 				c.stop(t)
@@ -208,8 +247,37 @@ func TestCursorControlsRetireQueuedSubmissions(t *testing.T) {
 							n++
 						}
 					}
-					return n == 3
+					return n == 4
 				})
+			}
+			c.wait(t, "pending control releases reservations before check returns", func() bool { return mailboxCounts(mailbox) == [4]int{} })
+			select {
+			case <-receipt.done:
+				t.Fatal("test released parked worker before control/shutdown proof")
+			default:
+			}
+			if control == "interrupt" {
+				c.wait(t, "control recorded while check remains parked", func() bool {
+					controls := 0
+					for _, r := range c.records(t) {
+						if r.Kind == "input_control" && r.Data.Control == control {
+							controls++
+						}
+					}
+					if controls > 1 {
+						t.Fatalf("duplicate %s control records=%d", control, controls)
+					}
+					return controls == 1
+				})
+			}
+			slow.unblock()
+			select {
+			case <-receipt.done:
+			case <-time.After(testWaitBudget(time.Second)):
+				t.Fatal("late cancelled checker did not return")
+			}
+			if counts := mailboxCounts(mailbox); counts != [4]int{} {
+				t.Fatalf("late result released capacity twice: %v", counts)
 			}
 			accepted := map[string]string{}
 			cancelled := map[string]int{}
@@ -244,6 +312,17 @@ func TestCursorControlsRetireQueuedSubmissions(t *testing.T) {
 				c.wait(t, "explicit later receipt", func() bool { return len(c.prompts(t)) == 2 })
 				c.stop(t)
 				want = append(want, "later explicit")
+			}
+			// Durable cancellation follows Run's deferred disposition flush.
+			assertRetiredInput(t, c, pending)
+			controls := 0
+			for _, r := range c.records(t) {
+				if r.Kind == "input_control" && r.Data.Control == control {
+					controls++
+				}
+			}
+			if controls != 1 {
+				t.Fatalf("pending-check %s lost protected input_control record after bounded shutdown: got %d, want 1", control, controls)
 			}
 			if got := c.prompts(t); !reflect.DeepEqual(got, want) {
 				t.Fatalf("cancelled queue replayed: %q", got)
@@ -349,7 +428,11 @@ func TestCursorControlBypassesSaturatedInputAndPendingReport(t *testing.T) {
 
 func TestCursorQueuedPromptWaitsForEveryDurableHold(t *testing.T) {
 	// Serial: verified runtime and reporter set HOME/PATH and signal handlers.
-	c := startCursorSession(t, "HOLD")
+	slow := newSlowAdmission()
+	var mailbox *inputMailbox
+	c := beginCursorSessionWithOptions(t, Options{InitialPrompt: "HOLD", configureAdmission: slow.install, configureInputMailbox: func(m *inputMailbox) { mailbox = m }}, cursorfix.Scenario{SessionID: "synthetic-session-1", Requests: []json.RawMessage{}}, openTranscript, terminalLoop)
+	defer slow.unblock()
+	c.wait(t, "confirmed ready", func() bool { return bytes.Contains(c.pane.bytes(), []byte("Cursor ready")) })
 	c.wait(t, "active receipt", func() bool { return len(c.prompts(t)) == 1 })
 	c.keys(t, "queued-after-holds\r")
 	c.wait(t, "queued acceptance", func() bool {
@@ -372,6 +455,16 @@ func TestCursorQueuedPromptWaitsForEveryDurableHold(t *testing.T) {
 		if _, a, err := c.e.s.InsertRelayRequest(b.InstanceID, gate, store.RelayRequest{RequestToken: token, ToolName: tool, ToolInput: "{}", SettledAt: time.Now().Add(time.Minute)}, 0, store.DefaultLockWait); err != nil || !a.Applied {
 			t.Fatalf("hold: %+v %v", a, err)
 		}
+	}
+	// b.gfx negative control: even a slow result must retain actual durable holds.
+	prior := mailboxCounts(mailbox)
+	slow.armed.Store(true)
+	c.keys(t, "refused-with-independent-holds\r")
+	slow.expire(t, c, false)
+	slow.unblock()
+	c.wait(t, "durable hold refuses input", func() bool { return rotationRecordCount(c, t, "submission_refused") == 1 })
+	if got := mailboxCounts(mailbox); got != prior {
+		t.Fatalf("slow negative changed prior reservations: got %v want %v", got, prior)
 	}
 	if err := os.WriteFile(c.e.runtime.Release, nil, 0600); err != nil {
 		t.Fatal(err)
@@ -405,6 +498,9 @@ func TestCursorQueuedPromptWaitsForEveryDurableHold(t *testing.T) {
 	complete()
 	c.wait(t, "all independent holds released", func() bool { return len(c.prompts(t)) == 2 })
 	c.stop(t)
+	if got := mailboxCounts(mailbox); got != [4]int{} {
+		t.Fatalf("slow-negative shutdown capacity=%v", got)
+	}
 	if got := c.prompts(t); !reflect.DeepEqual(got, []string{"HOLD", "queued-after-holds"}) {
 		t.Fatalf("held queue %q", got)
 	}

@@ -133,7 +133,7 @@ func TestCursorLoadQueuedControlPreventsPublicationAndSavedPrompt(t *testing.T) 
 				if exit {
 					v = terminalInput{text: "/exit"}
 				}
-				emit(v)
+				input.emit(v)
 				return stop
 			}
 			c := beginCursorLoad(t, cursorfix.Scenario{LoadSupport: true}, "never dispatch", starter)

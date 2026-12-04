@@ -80,6 +80,14 @@ type Options struct {
 	// configureRequests installs per-run request timing and storage observers
 	// before any controller work or input callbacks. Production leaves it nil.
 	configureRequests func(*requestController)
+
+	// configureAdmission installs per-run check observers before input starts.
+	// Production leaves it nil.
+	configureAdmission func(*promptAdmission)
+
+	// configureInputMailbox installs per-run capacity observers before input starts.
+	// Production leaves it nil.
+	configureInputMailbox func(*inputMailbox)
 }
 
 // Run owns a fresh or latest-loaded Cursor conversation. Follow-ups remain
@@ -267,6 +275,9 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 	writer := newPaneDisplay(out)
 	defer writer.stop()
 	inputs := newInputMailbox()
+	if options.configureInputMailbox != nil {
+		options.configureInputMailbox(inputs)
+	}
 	initialInput := terminalInput{submission: "initial", text: options.InitialPrompt, at: time.Now(), epoch: inputs.epochValue()}
 	// Initialization/load keeps its original authority even if a control is
 	// queued before the controller consumes it or before publication starts.
@@ -277,6 +288,10 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 		options.configureRequests(requests)
 	}
 	var admission promptAdmission
+	if options.configureAdmission != nil {
+		options.configureAdmission(&admission)
+	}
+	rep.admissionClock = admission.now
 	defer admission.disable()
 	inputs.onControl = func() { admission.disable(); requests.generation.Add(1) }
 	// Capture cancellation authority before the potentially slow admission read.
@@ -286,14 +301,23 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 	var admissionIdentity atomic.Value
 	admissionIdentity.Store("")
 	admissionSession := ""
+	var admissionCheck *admissionReceipt
+	admissionRefusal := ""
 	restore := startInput(in, writer, func(v terminalInput) {
 		if v.accepted {
 			v.epoch, v.epochBound = admissionEpoch, true
 			v.sessionID = admissionSession
 			v.held = admissionHeld
+			v.admission = admissionCheck
+			admissionCheck = nil
 		}
+		if v.refusal == "" && v.text != "" && !v.interrupt {
+			v.refusal = admissionRefusal
+		}
+		admissionRefusal = ""
 		inputs.put(v)
 	}, func() bool {
+		admissionCheck, admissionRefusal = nil, ""
 		inputs.mu.Lock()
 		admissionEpoch = inputs.epoch
 		admissionSession = admissionIdentity.Load().(string)
@@ -302,7 +326,9 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 		if admissionHeld {
 			return true
 		}
-		return admission.take()
+		observation := admission.take()
+		admissionCheck, admissionRefusal = observation.receipt, observation.refusal
+		return observation.accepted
 	}, requests.key)
 	defer restore()
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT)
@@ -367,6 +393,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 	}
 	var queue []terminalInput
 	var held []terminalInput
+	var consumingInput *terminalInput
 	rotating := false
 	// A rotation can be requested mid-turn; RotateCursorSession, not a proof,
 	// then settles the row's state.
@@ -739,16 +766,16 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 		}
 		return e
 	}
-	reportWaiting := func(event string, check func(func() bool), reason string) error {
+	reportWaiting := func(event string, check func(waitingProbe), reason string) error {
 		// Persist exact outgoing proofs before waiting can recover admission.
 		flush := requests.flushProofs(proofFlushEvent{kind: proofWaiting, epoch: inputs.epochValue()})
 		defer flush.abandon()
 		bound := *rep
 		bound.failureReason = reason
 		bound.rotationContext = flush.ctx
-		var waiting func(func() bool)
+		var waiting func(waitingProbe)
 		if check != nil {
-			waiting = func(probe func() bool) { flush.registerWaiting(check, probe) }
+			waiting = func(probe waitingProbe) { flush.registerWaiting(check, probe) }
 		}
 		until := time.Time{}
 		if !cancelAt.IsZero() {
@@ -859,6 +886,9 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 			fmt.Fprintf(writer, "Cursor held submission %s refused; nothing sent to either conversation\r\n", v.submission)
 		}
 		var pending []terminalInput
+		if consumingInput != nil {
+			pending = append(pending, *consumingInput)
+		}
 		for {
 			v, ok := inputs.take()
 			if !ok {
@@ -867,6 +897,13 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 			pending = append(pending, v)
 			if v.accepted && v.held {
 				fmt.Fprintf(writer, "Cursor held submission %s refused; nothing sent to either conversation\r\n", v.submission)
+			}
+		}
+		for _, group := range [][]terminalInput{queue, held, pending} {
+			for _, v := range group {
+				if v.accepted {
+					inputs.release(v)
+				}
 			}
 		}
 		finalUntil := inputUntil()
@@ -930,7 +967,11 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 			finalInput(v, store.CursorInputRefused, "rotation stopped; input not dispatched")
 		}
 		for _, v := range pending {
-			finalInput(v, store.CursorInputRefused, "gateway stopped before durable admission")
+			if v.obligation != nil && v.obligation.snapshot().State == store.CursorInputAdmitted {
+				finalInput(v, store.CursorInputCancelled, "gateway stopped before dispatch")
+			} else {
+				finalInput(v, store.CursorInputRefused, "gateway stopped before durable admission")
+			}
 		}
 		if pendingControlInput != nil {
 			finalInput(*pendingControlInput, store.CursorInputControl, "control during shutdown")
@@ -981,6 +1022,14 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 				return false
 			}
 			return true
+		}
+		// A control consumed inside await may end the loop before its next
+		// top-of-loop record pass. Preserve that same protected evidence on exit.
+		if pendingControl != nil {
+			if !finalRecord(cursortranscript.KindInputControl, pendingControl) {
+				return
+			}
+			pendingControl = nil
 		}
 		for _, v := range queue {
 			if !finalRecord("submission_cancelled", map[string]any{"submission_id": v.submission, "submission_session_id": v.sessionID, "reason": "gateway stopped", "started": false}) {
@@ -1171,6 +1220,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 			activeCancellation = false
 		}
 		for n := 0; n < 4*maxQueuedSubmissions; n++ {
+			consumingInput = nil // the preceding input transferred or finished
 			input, ok := inputs.take()
 			if !ok {
 				break
@@ -1181,6 +1231,55 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 			}
 			if input.text == "" && input.dropped == 0 && input.refusal == "" {
 				continue
+			}
+			consumingInput = &input
+			if input.admission != nil {
+				receipt := input.admission
+				result := make(chan admissionVerdict, 1)
+				// Receipt cancellation is a value; await's error belongs to
+				// supervision and must survive an epoch change as well.
+				e := await(func() error {
+					eligible, err := receipt.wait()
+					result <- admissionVerdict{eligible: eligible, err: err}
+					return nil
+				})
+				if !inputs.current(input.epoch) || intentional {
+					// Cancellation can wake the receipt before await consumes the
+					// control itself. An input-error control must still stay fatal.
+					if v := inputs.takeControl(); v != nil {
+						e = errors.Join(e, handleControl(*v))
+						awaitConsumedWake = true
+					}
+					if err = finishInput(&input, store.CursorInputCancelled, "control retired admission check"); err != nil {
+						return errors.Join(e, err)
+					}
+					if e != nil {
+						return e
+					}
+					if err = record(cursortranscript.KindInputObserved, map[string]any{"submission_id": input.submission, "submission_session_id": input.sessionID, "text": input.text, "consumed_at": input.at, "input_epoch": input.epoch, "durable_admission": false}); err != nil {
+						return err
+					}
+					if err = cancelSubmission(input, "control retired admission check"); err != nil {
+						return err
+					}
+					consumingInput = nil
+					continue
+				}
+				if e != nil {
+					return fmt.Errorf("Cursor input authority check unconfirmed; no replay: %w", e)
+				}
+				verdict := <-result
+				if verdict.err != nil {
+					return fmt.Errorf("Cursor input authority check unconfirmed; no replay: %w", verdict.err)
+				}
+				input.admission = nil
+				if !verdict.eligible {
+					inputs.release(input)
+					input.accepted = false
+					input.refusal = "starting, held, stale or cancellation"
+					input.refusedSHA256 = cursortranscript.TextSHA256(input.text)
+					input.text = ""
+				}
 			}
 			if !input.accepted || session == "" {
 				reason := input.refusal
@@ -1208,6 +1307,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 				inputPrerequisitesChanged = true
 				if rotating && inputs.current(input.epoch) && input.epoch == rotationEpoch {
 					held = append(held, input)
+					consumingInput = nil
 					if err = record(cursortranscript.KindInputHeld, map[string]any{"submission_id": input.submission, "text": input.text, "input_epoch": input.epoch, "consumed_at": input.at}); err != nil {
 						return err
 					}
@@ -1226,6 +1326,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 					continue
 				}
 				held = append(held, input)
+				consumingInput = nil
 				if err = record(cursortranscript.KindInputHeld, map[string]any{"submission_id": input.submission, "text": input.text, "input_epoch": input.epoch, "consumed_at": input.at}); err != nil {
 					return err
 				}
@@ -1261,7 +1362,9 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 			}
 			fmt.Fprintf(writer, "Cursor submission %s accepted\r\n", input.submission)
 			queue = append(queue, input)
+			consumingInput = nil
 		}
+		consumingInput = nil
 		for len(queue) > 0 && (intentional || !inputs.current(queue[0].epoch)) {
 			v := queue[0]
 			queue = queue[1:]
@@ -1308,7 +1411,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 		if idleControl && !rotating && !busy && !intentional && session != "" {
 			idleControl = false
 			epoch := inputs.epochValue()
-			if err = reportWaiting("Stop", func(check func() bool) { inputs.ifCurrent(epoch, func() { admission.waiting(check) }) }, turnFailureReason); err != nil {
+			if err = reportWaiting("Stop", func(check waitingProbe) { inputs.ifCurrent(epoch, func() { admission.waiting(check) }) }, turnFailureReason); err != nil {
 				return err
 			}
 			if len(afterRecoveryReport) > 0 && afterRecoveryReport[0] != nil {
@@ -1812,7 +1915,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 				}
 				admission.mu.Lock()
 				admissionReporter := *rep
-				admission.validate = func() bool { ok, e := admissionReporter.promptEligible(); return e == nil && ok }
+				admission.validate = admissionReporter.promptEligibleWithin
 				admission.mu.Unlock()
 				if !inputs.publish(rotationEpoch, func() { admissionIdentity.Store(session); admission.enableQueue() }) {
 					continue
@@ -1904,7 +2007,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 				rep.loaded = loaded
 				admission.mu.Lock()
 				admissionReporter := *rep
-				admission.validate = func() bool { ok, e := admissionReporter.promptEligible(); return e == nil && ok }
+				admission.validate = admissionReporter.promptEligibleWithin
 				admission.mu.Unlock()
 				kind := "session_start"
 				if loaded {
@@ -1916,9 +2019,9 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 				if loaded && (!cancelAt.IsZero() || intentional || !inputs.current(loadEpoch) || !time.Now().Before(loadUntil)) {
 					return fmt.Errorf("Cursor loaded binding retained but authority retired; no prompt admitted")
 				}
-				var waiting func(func() bool)
+				var waiting func(waitingProbe)
 				if options.InitialPrompt == "" {
-					waiting = func(check func() bool) { inputs.ifCurrent(waitingEpoch, func() { admission.waiting(check) }) }
+					waiting = func(check waitingProbe) { inputs.ifCurrent(waitingEpoch, func() { admission.waiting(check) }) }
 				}
 				if !loaded {
 					if err = reportWaiting("SessionStart", waiting, ""); err != nil {
@@ -1948,6 +2051,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 					v.epoch = waitingEpoch
 					inputs.count++
 					inputs.bytes += len(text)
+					v.reservation = &inputReservation{bytes: len(v.text)}
 					inputs.mu.Unlock()
 					accepted := map[string]any{"submission_id": v.submission, "text": text, "origin": "main"}
 					if err = captureInput(&v, store.CursorInputAdmitted, "configured initial prompt"); err != nil {
@@ -2074,7 +2178,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 					continue
 				}
 				waitingEpoch := inputs.epochValue()
-				if err = reportWaiting("Stop", func(check func() bool) { inputs.ifCurrent(waitingEpoch, func() { admission.waiting(check) }) }, reason); err != nil {
+				if err = reportWaiting("Stop", func(check waitingProbe) { inputs.ifCurrent(waitingEpoch, func() { admission.waiting(check) }) }, reason); err != nil {
 					return err
 				}
 				if reason == "" {

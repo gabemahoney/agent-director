@@ -72,7 +72,7 @@ func (f *proofFlush) abandon() {
 
 // Serialize registration with abandonment: a late report cannot reinstall an
 // admission check after its observer has returned and disabled admission.
-func (f *proofFlush) registerWaiting(waiting func(func() bool), check func() bool) {
+func (f *proofFlush) registerWaiting(waiting func(waitingProbe), check waitingProbe) {
 	f.callbackMu.Lock()
 	defer f.callbackMu.Unlock()
 	if f.ctx.Err() == nil {

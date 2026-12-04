@@ -1767,6 +1767,7 @@ already issued may still be written; turn-end proof preserves its records.
 
 An accepted or provisionally held submission still returns `{}`. So does a
 call with no attributable verdict in the window or an unavailable transcript.
+A slow eligibility check may still be resolving when that window ends.
 Success means keys were sent, not that the prompt was admitted or delivered.
 Literal text and Enter are separate operations; concurrent callers have no
 atomic submission guarantee. When admission is uncertain, inspect the pane,
