@@ -289,7 +289,7 @@ type Timeouts struct {
 	Action time.Duration
 	// Create bounds the create invocation.
 	Create time.Duration
-	// WaitDelay is the pipe-close wait (exec.Cmd.WaitDelay), counted from the
-	// client process's exit or termination.
+	// WaitDelay bounds unfinished pipe collection from client exit or
+	// cancellation. Cleanup can drain bytes through proven EOF without waiting.
 	WaitDelay time.Duration
 }

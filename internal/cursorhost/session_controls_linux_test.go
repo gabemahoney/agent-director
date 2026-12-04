@@ -331,16 +331,126 @@ func TestCursorControlsRetireQueuedSubmissions(t *testing.T) {
 	}
 }
 
+// controlProgressFile observes successful real Syncs, so failure diagnostics
+// distinguish displayed cancellations from protected evidence.
+type controlProgressFile struct {
+	transcriptFile
+	pending submissionRecord
+	synced  func(submissionRecord)
+}
+
+func (f *controlProgressFile) Write(raw []byte) (int, error) {
+	f.pending = submissionRecord{}
+	if err := json.Unmarshal(raw, &f.pending); err != nil {
+		return 0, err
+	}
+	return f.transcriptFile.Write(raw)
+}
+
+func (f *controlProgressFile) Sync() error {
+	if err := f.transcriptFile.Sync(); err != nil {
+		return err
+	}
+	f.synced(f.pending)
+	return nil
+}
+
 func TestCursorControlBypassesSaturatedInputAndPendingReport(t *testing.T) {
 	// Serial: report subprocess barriers and Run use process-wide environment.
-	c := startCursorSession(t, "")
 	dir := t.TempDir()
 	t.Setenv("AD_TEST_CURSOR_BARRIER_EVENT", "UserPromptSubmit")
 	t.Setenv("AD_TEST_CURSOR_BARRIER_PHASE", "before")
 	t.Setenv("AD_TEST_CURSOR_BARRIER_DIR", dir)
 	t.Cleanup(func() { os.WriteFile(filepath.Join(dir, "release"), nil, 0600) })
+	var mu sync.Mutex
+	var observed, retiredAt, releasedAt, recoveredAt, cancellationAt, consumedAt time.Time
+	var releaseErr error
+	var lastCancellation submissionRecord
+	protectedCancellations := 0
+	queuedAtControl := 0
+	queueDecoded := make(chan struct{})
+	preparation, openProtected := newRecordBarrier(t, "user_input")
+	opener := func(home string, binding store.CursorRuntime) (*transcript, error) {
+		tr, err := openProtected(home, binding)
+		if err == nil {
+			tr.file = &controlProgressFile{transcriptFile: tr.file, synced: func(r submissionRecord) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Kind == "input_control" && r.Data.Control == "interrupt" {
+					consumedAt = r.Data.ConsumedAt
+				}
+				if r.Kind == "submission_cancelled" {
+					lastCancellation, cancellationAt = r, time.Now()
+					protectedCancellations++
+				}
+			}}
+		}
+		return tr, err
+	}
+	starter := func(in *os.File, out io.Writer, emit func(terminalInput), admit func() bool, choices ...func(rune) (string, string, bool)) func() {
+		queued := 0
+		return terminalLoop(in, out, func(v terminalInput) {
+			if strings.HasPrefix(v.text, "queued-") || strings.HasPrefix(v.text, "overflow-") {
+				queued++
+			}
+			at := time.Now()
+			emit(v)
+			if queued == 72 && !v.interrupt && strings.HasPrefix(v.text, "overflow-") {
+				close(queueDecoded)
+			}
+			if v.interrupt {
+				// b.gfx: put has synchronously consumed the control, disabled
+				// admission and retired the old epoch. Release before any redraw.
+				retired := time.Now()
+				err := os.WriteFile(filepath.Join(dir, "release"), nil, 0600)
+				mu.Lock()
+				observed, retiredAt, releasedAt, releaseErr = at, retired, time.Now(), err
+				queuedAtControl = queued
+				mu.Unlock()
+			}
+		}, admit, choices...)
+	}
+	c := beginCursorSessionWithInput(t, "", opener, starter, func() {
+		mu.Lock()
+		recoveredAt = time.Now()
+		mu.Unlock()
+	})
+	defer preparation.unblock()
+	defer func() {
+		mu.Lock()
+		t.Logf("control progress: consumedAt=%s observedBeforeEmit=%s retiredAt=%s reportReleasedAt=%s releaseErr=%v queuedInputsBeforeControl=%d protectedCancellations=%d lastProtectedCancellation=%+v lastCancellationSyncAt=%s recoveryReportCompletedAt=%s", consumedAt, observed, retiredAt, releasedAt, releaseErr, queuedAtControl, protectedCancellations, lastCancellation, cancellationAt, recoveredAt)
+		mu.Unlock()
+		if !t.Failed() {
+			return
+		}
+		// Read actual persisted dispositions once on failure; protected record
+		// counts alone cannot establish completion of the SQLite flush.
+		states, seen := map[string]int{}, map[string]bool{}
+		for _, r := range c.records(t) {
+			key := r.Connection + "/" + r.Data.ID
+			if r.Data.ID == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			v, err := c.e.s.ReadCursorInput(r.Connection, r.Data.ID)
+			if err != nil {
+				t.Logf("disposition read %s: %v", key, err)
+				continue
+			}
+			states[string(v.State)]++
+		}
+		t.Logf("disposition-flush progress: persisted states=%v; recovery pane=%q controllerError=%v", states, c.pane.bytes(), c.endErr)
+	}()
+	c.wait(t, "confirmed ready", func() bool { return bytes.Contains(c.pane.bytes(), []byte("Cursor ready")) })
 	c.keys(t, "before-wire\r")
-	c.wait(t, "pending actual submission report", func() bool { _, err := os.Stat(filepath.Join(dir, "entered")); return err == nil })
+	c.wait(t, "first input prepared before report", func() bool {
+		select {
+		case <-preparation.entered:
+			return true
+		default:
+			return false
+		}
+	})
 	var keys strings.Builder
 	digests := map[string]bool{}
 	for i := 0; i < 32; i++ {
@@ -352,13 +462,34 @@ func TestCursorControlBypassesSaturatedInputAndPendingReport(t *testing.T) {
 		fmt.Fprintf(&keys, "overflow-%02d\r", i)
 		digests[cursortranscript.TextSHA256(fmt.Sprintf("overflow-%02d", i))] = true
 	}
+	// Fill the real mailbox before starting the report's separate four-second
+	// barrier. Decoder emissions, rather than lossy redraws, prove saturation.
 	keys.WriteString("~")
 	c.keys(t, keys.String())
-	c.wait(t, "saturated ordinary input consumed", func() bool { return bytes.Contains(c.pane.bytes(), []byte("\r\x1b[2K> ~")) })
+	c.wait(t, "all saturated input decoded", func() bool {
+		select {
+		case <-queueDecoded:
+			return true
+		default:
+			return false
+		}
+	})
+	preparation.unblock()
+	c.wait(t, "pending actual submission report", func() bool { _, err := os.Stat(filepath.Join(dir, "entered")); return err == nil })
 	c.keys(t, "\x03^")
-	c.wait(t, "control consumed beyond full mailbox", func() bool { return bytes.Contains(c.pane.bytes(), []byte("\r\x1b[2K> ^")) })
-	if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0600); err != nil {
-		t.Fatal(err)
+	c.wait(t, "control retired and report released", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if releaseErr != nil {
+			t.Fatalf("report release: %v", releaseErr)
+		}
+		return !releasedAt.IsZero()
+	})
+	mu.Lock()
+	queued := queuedAtControl
+	mu.Unlock()
+	if queued != 72 {
+		t.Fatalf("control consumed before all saturated input: got %d queued inputs, want 72", queued)
 	}
 	c.wait(t, "capacity refusal and all cancellations", func() bool {
 		n := 0
@@ -391,11 +522,19 @@ func TestCursorControlBypassesSaturatedInputAndPendingReport(t *testing.T) {
 	}
 	// b.bqd: each refused text names its digest and consumption time; the
 	// combined overflow has neither. b.x9o: input the control retired keeps its
-	// accepted history without durable admission, is cancelled, never refused,
+	// observed/accepted history without durable admission, is cancelled, never refused,
 	// and every capture is finished.
+	records := c.records(t)
+	cancellations := map[string]int{}
+	for _, r := range records {
+		if r.Kind == "submission_cancelled" {
+			cancellations[r.Data.ID]++
+		}
+	}
 	retired := map[string]bool{}
+	refusedIDs := map[string]bool{}
 	refused, overflow := 0, uint64(0)
-	for _, r := range c.records(t) {
+	for _, r := range records {
 		switch {
 		case r.Kind == "submission_refused" && r.Data.ID == "":
 			if r.Data.TextSHA256 != "" || !r.Data.ConsumedAt.IsZero() || r.Data.Count == 0 {
@@ -403,21 +542,27 @@ func TestCursorControlBypassesSaturatedInputAndPendingReport(t *testing.T) {
 			}
 			overflow += r.Data.Count
 		case r.Kind == "submission_refused":
-			if !digests[r.Data.TextSHA256] || r.Data.ConsumedAt.IsZero() || retired[r.Data.ID] {
+			if !digests[r.Data.TextSHA256] || r.Data.ConsumedAt.IsZero() || retired[r.Data.ID] || refusedIDs[r.Data.ID] {
 				t.Fatalf("text refusal = %+v; want a typed text's digest, once, and its consumption time", r)
 			}
 			delete(digests, r.Data.TextSHA256)
+			refusedIDs[r.Data.ID] = true
 			if v := c.capturedInput(t, r); v.State != store.CursorInputRefused || !v.CapturedAt.Equal(r.Data.ConsumedAt) {
 				t.Fatalf("refusal capture = %+v; want refused, captured at %s", v, r.Data.ConsumedAt)
 			}
 			refused++
-		case r.Kind == "submission_accepted" && r.Data.Text != "before-wire" && r.Data.Text != "later-explicit":
+		case (r.Kind == "submission_accepted" || r.Kind == cursortranscript.KindInputObserved) && r.Data.Text != "before-wire" && r.Data.Text != "later-explicit":
 			if r.Data.Durable == nil || *r.Data.Durable {
 				t.Fatalf("retired input claimed durable admission: %+v", r)
+			}
+			digest := cursortranscript.TextSHA256(r.Data.Text)
+			if r.Data.ID == "" || !digests[digest] || retired[r.Data.ID] || refusedIDs[r.Data.ID] || cancellations[r.Data.ID] != 1 {
+				t.Fatalf("retired input = %+v; want one typed text, counted once, never refused, with one cancellation (got %d)", r, cancellations[r.Data.ID])
 			}
 			if v := c.capturedInput(t, r); v.State != store.CursorInputCancelled {
 				t.Fatalf("retired input capture = %+v; want cancelled", v)
 			}
+			delete(digests, digest)
 			retired[r.Data.ID] = true
 		}
 	}

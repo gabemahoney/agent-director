@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite" // pure-Go SQLite driver registered as "sqlite"
@@ -116,6 +117,10 @@ type Store struct {
 	// callContext is immutable on a scoped handle; the pool is shared with its
 	// owner. It carries the original caller deadline through every statement.
 	callContext context.Context
+
+	// cursorAckPolicyClockForTest is immutable on a test-only scoped view.
+	// Nil keeps real time at each AckCursorDecision policy comparison.
+	cursorAckPolicyClockForTest func() time.Time
 
 	// recoveryTickSource is invocation-only audit attribution, never stored.
 	recoveryTickSource string

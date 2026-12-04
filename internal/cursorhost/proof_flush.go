@@ -243,6 +243,7 @@ func (t *turnEnd) settle() {
 		r.wait.stop()
 		r.terminal.Store(true)
 		r.retired.Store(true)
+		r.retireResponse()
 		t.c.removeKeys(r.token)
 	}
 }

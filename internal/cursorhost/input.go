@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/cursorpolicy"
 	"github.com/gabemahoney/agent-director/internal/cursortranscript"
 )
 
@@ -12,6 +13,7 @@ type terminalInput struct {
 	obligation   *inputObligation
 	admission    *admissionReceipt
 	reservation  *inputReservation
+	finalization *inputFinalization
 	submission   string
 	sessionID    string
 	order        uint64
@@ -41,7 +43,13 @@ type inputReservation struct {
 	bytes    int
 }
 
-const maxQueuedSubmissions = 32
+// An observation retains this identity across admission, insertion, execution
+// and deferred terminal writes. It grants no dispatch or replay authority.
+type inputFinalization struct {
+	epoch uint64
+}
+
+const maxQueuedSubmissions = cursorpolicy.MaxQueuedSubmissions
 const maxQueuedBytes = 8 * 1024 * 1024
 
 // The terminal never waits for ordinary work to drain before consuming a
@@ -60,6 +68,7 @@ type inputMailbox struct {
 	refused              uint64
 	epoch                uint64
 	onControl            func()
+	unfinished           map[*inputFinalization]struct{}
 }
 
 func newInputMailbox() *inputMailbox {
@@ -70,6 +79,7 @@ func (m *inputMailbox) put(v terminalInput) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.stopped {
+		delete(m.unfinished, v.finalization)
 		if v.admission != nil {
 			v.admission.cancel()
 		}
@@ -142,7 +152,11 @@ func (m *inputMailbox) put(v terminalInput) {
 			}
 			v.accepted = false
 			v.refusal = "capacity"
+			delete(m.unfinished, v.finalization)
 		} else {
+			if v.finalization == nil {
+				v.finalization = m.observeLocked(v.epoch)
+			}
 			v.reservation = &inputReservation{held: v.held, bytes: len(v.text)}
 			if v.held {
 				m.heldCount++
@@ -273,6 +287,41 @@ func (m *inputMailbox) current(epoch uint64) bool {
 }
 
 func (m *inputMailbox) epochValue() uint64 { m.mu.Lock(); defer m.mu.Unlock(); return m.epoch }
+
+// observeLocked retains ownership before an admission check can await or an
+// accepted observation can leave the input callback. A known refusal removes
+// it; unresolved admission is conservatively included in the finite allowance.
+func (m *inputMailbox) observeLocked(epoch uint64) *inputFinalization {
+	if m.unfinished == nil {
+		m.unfinished = make(map[*inputFinalization]struct{})
+	}
+	v := &inputFinalization{epoch: epoch}
+	m.unfinished[v] = struct{}{}
+	return v
+}
+
+func (m *inputMailbox) finalized(v *inputFinalization) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.unfinished, v)
+}
+
+// retiredCount snapshots live observation identities, including handoffs and
+// captured or flushing terminal dispositions. Only confirmed terminal writes
+// (or known refusals) remove ownership; queue location never decides it.
+func (m *inputMailbox) retiredCount(epoch uint64) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for v := range m.unfinished {
+		if v.epoch < epoch {
+			n++
+		}
+	}
+	// Rotation may temporarily own both old and provisional reservations. The
+	// cancellation allowance still has one mailbox-capacity-plus-active cap.
+	return min(n, maxQueuedSubmissions+1)
+}
 
 func (m *inputMailbox) ifCurrent(epoch uint64, action func()) {
 	m.mu.Lock()

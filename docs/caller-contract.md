@@ -1928,8 +1928,8 @@ conversation additionally requires its own completed guidance MCP initialization
 before publication or prompt admission. A registration, candidate identity or
 previous conversation's acknowledgement cannot satisfy that requirement.
 Guidance setup shares the existing 45-second startup/load operation bounds;
-rotation shares the first control's fixed three-second bound. Waiting for guidance
-never renews a deadline. Transient pane-query timeouts or interrupted replies may
+rotation shares the first control's fixed cancellation allowance below. Waiting
+for guidance never renews a deadline. Transient pane-query timeouts or interrupted replies may
 be checked again within that same bound; they grant no admission authority.
 Unresolved failure, cancellation, authority loss or expiry stops admission;
 `allow_pending` bypasses none of these checks. Transport initialization
@@ -2095,10 +2095,22 @@ be delivered automatically. Wait for publication and remaining decision holds
 to resolve before expecting held input to be admitted. A rotation notice or
 fresh-identity confirmation is not evidence of admission or prompt completion.
 
-The first control has a fixed three-second cancellation deadline, including
-fresh-session creation, publication and protected recording. With help enabled,
-this bound also includes the new conversation's guidance initialization.
-Repeated controls cannot extend it. Cancellation timeout, missing, invalid or reused identity,
+The first control fixes its cancellation deadline at consumption: three seconds
+plus 300 ms per earlier input still requiring finalization, capped at 12.9 seconds.
+The count is taken once. It includes the configured initial input during capture
+and acceptance recording, accepted input awaiting queue insertion, and captured
+or flushing terminal dispositions until their writes are confirmed. Admission
+still being checked is conservatively included; known refusals and confirmed
+terminal writes are excluded. With none outstanding, the bound is exactly three
+seconds. Repeated controls cannot extend it.
+The allowance covers cancellation, fresh-session creation, publication and
+protected recording, including guidance initialization when help is enabled.
+Input saves and deferred terminal-disposition writes captured while handling a
+control can use its remaining allowance; provider-frame, prompt-issue and
+permission-response cutoffs retain their own limits. A control with many queued
+inputs can take up to about 10 seconds longer before reporting a cancellation
+timeout or an unconfirmed disposition.
+Cancellation timeout, missing, invalid or reused identity,
 refused publication, lost authority or persistence failure stops admission and
 visibly refuses held input to both conversations. Interrupting a pending
 rotation also stops the owned runtime. Do not send refused input to the old
@@ -2169,7 +2181,7 @@ actual event determines what must finish before the next lifecycle step:
 
 | Event | Required proof persistence and limit |
 |---|---|
-| Ctrl-C interruption | The completed turn proves its requests gone, answered or not, except those with pending or stored tool proof. Deferred tool proofs are stored before its Stop report; idle-control recovery also stores them before reporting waiting. The first control's three-second deadline bounds this work. |
+| Ctrl-C interruption | The completed turn proves its requests gone, answered or not, except those with pending or stored tool proof. Deferred tool proofs are stored before its Stop report; idle-control recovery also stores them before reporting waiting. The first control's fixed cancellation allowance bounds this work. |
 | `/clear` or `/new` | A completed outgoing turn first proves its requests gone, with the same tool-proof exceptions. Deferred tool proofs must be stored before rotation publication, within the same first-control deadline; failure refuses rotation. |
 | Ordinary completion or recovered prompt failure | Turn-end proof has its own fixed store-busy window; deferred tool proofs keep theirs and must be stored before the Stop report. |
 | Waiting report | Startup and turn/idle-control Stop reports store their captured deferred proofs first, within each proof's remaining window and any earlier cancellation deadline. |

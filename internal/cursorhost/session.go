@@ -19,6 +19,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/cursorenv"
 	"github.com/gabemahoney/agent-director/internal/cursormcp"
+	"github.com/gabemahoney/agent-director/internal/cursorpolicy"
 	"github.com/gabemahoney/agent-director/internal/cursortranscript"
 	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/store"
@@ -58,14 +59,32 @@ type Options struct {
 	// must return promptly. Production leaves it nil.
 	afterAwaitConsumedWake func(string)
 
+	// afterCancellationDeadline observes the first control's fixed snapshot.
+	// Tests use it to check the count and absolute deadline at causal barriers.
+	// It runs on the controller outside locks and must return promptly.
+	// Production leaves it nil.
+	afterCancellationDeadline func(int, time.Time, time.Time)
+
+	// afterRepeatedCancellationControl observes a consumed control during an
+	// existing cancellation: its consumption time, handling time and the same
+	// selected deadline. Tests must return promptly; production leaves it nil.
+	afterRepeatedCancellationControl func(time.Time, time.Time, time.Time)
+
 	// beforeInputSave observes each durable input save (held or admitted
 	// capture, held promotion, prompt start) with the record it will write. It
 	// runs in await's worker immediately before the store write, outside mailbox
 	// locks, with control supervision active; any epoch check in that write runs
-	// after it returns. It must return within the save's bound (inputUntil, at
-	// most 3 s from entry), or the save fails with its context error instead.
+	// after it returns. It must return within the captured save deadline:
+	// inputUntil uses the remaining composed allowance under a control and the
+	// three-second transport allowance otherwise. A prompt start is also clipped
+	// to its original frame deadline. Expiry fails with the save's context error.
 	// Production leaves it nil.
 	beforeInputSave func(store.CursorInput)
+
+	// beforeInputDispositionWrite orders tests at a captured terminal write,
+	// inside its supervised flush worker and before any store operation.
+	// Production leaves it nil; it grants no durability or input authority.
+	beforeInputDispositionWrite func(store.CursorInput)
 
 	// beforeControllerCleanup observes the controller loop's result before any
 	// deferred cleanup can delay or amend it. Setup returns before loop entry are
@@ -279,6 +298,11 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 		options.configureInputMailbox(inputs)
 	}
 	initialInput := terminalInput{submission: "initial", text: options.InitialPrompt, at: time.Now(), epoch: inputs.epochValue()}
+	if options.InitialPrompt != "" {
+		inputs.mu.Lock()
+		initialInput.finalization = inputs.observeLocked(initialInput.epoch)
+		inputs.mu.Unlock()
+	}
 	// Initialization/load keeps its original authority even if a control is
 	// queued before the controller consumes it or before publication starts.
 	loadEpoch := inputs.epochValue()
@@ -303,8 +327,14 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 	admissionSession := ""
 	var admissionCheck *admissionReceipt
 	admissionRefusal := ""
+	var admissionOwners []*inputFinalization
 	restore := startInput(in, writer, func(v terminalInput) {
 		if v.accepted {
+			if len(admissionOwners) != 0 {
+				v.finalization = admissionOwners[0]
+				admissionOwners[0] = nil
+				admissionOwners = admissionOwners[1:]
+			}
 			v.epoch, v.epochBound = admissionEpoch, true
 			v.sessionID = admissionSession
 			v.held = admissionHeld
@@ -322,12 +352,19 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 		admissionEpoch = inputs.epoch
 		admissionSession = admissionIdentity.Load().(string)
 		admissionHeld = inputs.rotating
+		owner := inputs.observeLocked(admissionEpoch)
 		inputs.mu.Unlock()
 		if admissionHeld {
+			admissionOwners = append(admissionOwners, owner)
 			return true
 		}
 		observation := admission.take()
 		admissionCheck, admissionRefusal = observation.receipt, observation.refusal
+		if observation.accepted {
+			admissionOwners = append(admissionOwners, owner)
+		} else {
+			inputs.finalized(owner)
+		}
 		return observation.accepted
 	}, requests.key)
 	defer restore()
@@ -415,6 +452,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 	activeRetiredBeforeWrite := false
 	persistenceFailed := false
 	var cancelAt time.Time
+	var cancelUntil time.Time
 	runtimeEnded := false
 	consecutivePromptFailures := 0
 	// Controls may report Stop again for the same completed turn. Preserve its
@@ -459,7 +497,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 			modeUntil = loadUntil
 		}
 		if phase == "rotate_new" {
-			modeEpoch, modeUntil = rotationEpoch, cancelAt.Add(cancelWait)
+			modeEpoch, modeUntil = rotationEpoch, cancelUntil
 		}
 		epoch, until := modeEpoch, modeUntil
 		if _, err := protocol.requestGuarded("session/set_mode", map[string]any{"sessionId": target, "modeId": options.RequestedMode}, func() error {
@@ -557,7 +595,16 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 			if cancelAt.IsZero() {
 				cancelAt = time.Now()
 			}
-			resetDeadline(time.Until(cancelAt.Add(cancelWait)))
+			// Snapshot once: later controls and newly observed inputs cannot
+			// renew the first control's finite persistence/recovery allowance.
+			retired := inputs.retiredCount(input.epoch + 1)
+			cancelUntil = cancelAt.Add(min(cancelWait+time.Duration(retired)*cancelInputWait, cursorpolicy.MaxCancellationWait))
+			resetDeadline(time.Until(cancelUntil))
+			if options.afterCancellationDeadline != nil {
+				options.afterCancellationDeadline(retired, cancelAt, cancelUntil)
+			}
+		} else if options.afterRepeatedCancellationControl != nil {
+			options.afterRepeatedCancellationControl(input.at, time.Now(), cancelUntil)
 		}
 		if busy && !cancelled {
 			activeCancellation = true
@@ -575,7 +622,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 	// Slow persistence and hook completion run serially, but controls and the
 	// original cancellation deadline remain supervised while they finish.
 	await := func(operation func() error) error {
-		if !cancelAt.IsZero() && !time.Now().Before(cancelAt.Add(cancelWait)) {
+		if !cancelAt.IsZero() && !time.Now().Before(cancelUntil) {
 			return fmt.Errorf("Cursor cancellation timed out")
 		}
 		result := make(chan error, 1)
@@ -627,11 +674,12 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 	// Only controller-held, actually observed inputs can call these operations.
 	// No store/transcript reader reconstructs a dispatch queue.
 	inputUntil := func() time.Time {
-		until := time.Now().Add(transportWriteWait)
-		if !cancelAt.IsZero() && cancelAt.Add(cancelWait).Before(until) {
-			until = cancelAt.Add(cancelWait)
+		if !cancelAt.IsZero() {
+			// These terminal dispositions can wait behind the retired inputs'
+			// serial records. They share the first control's absolute budget.
+			return cancelUntil
 		}
-		return until
+		return time.Now().Add(transportWriteWait)
 	}
 	var inputDispositions []inputDisposition
 	deferInput := func(v *terminalInput, next store.CursorInput) {
@@ -644,7 +692,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 		}
 		o.retired.Store(true)
 		o.final = true
-		inputDispositions = append(inputDispositions, inputDisposition{obligation: o, old: o.snapshot(), next: next, until: inputUntil()})
+		inputDispositions = append(inputDispositions, inputDisposition{obligation: o, finalization: v.finalization, old: o.snapshot(), next: next, until: inputUntil()})
 	}
 	flushInputDispositions := func() error {
 		batch := inputDispositions
@@ -656,9 +704,13 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 		defer cancel()
 		if e := await(func() error {
 			for _, d := range batch {
+				if options.beforeInputDispositionWrite != nil {
+					options.beforeInputDispositionWrite(d.next)
+				}
 				if e := d.write(ctx, s); e != nil {
 					return e
 				}
+				inputs.finalized(d.finalization)
 			}
 			return nil
 		}); e != nil {
@@ -779,7 +831,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 		}
 		until := time.Time{}
 		if !cancelAt.IsZero() {
-			until = cancelAt.Add(cancelWait)
+			until = cancelUntil
 		}
 		if e := await(func() error { return flush.write(until) }); e != nil {
 			return e
@@ -924,6 +976,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 				old := v.obligation.snapshot()
 				switch old.State {
 				case store.CursorInputCompleted, store.CursorInputFailed, store.CursorInputCancelled, store.CursorInputRefused, store.CursorInputUnresolved, store.CursorInputControl:
+					inputs.finalized(v.finalization)
 					return
 				}
 				next := old
@@ -932,6 +985,8 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 			}
 			if e != nil {
 				fmt.Fprint(writer, "Cursor input final disposition unconfirmed; retained evidence grants no replay\r\n")
+			} else {
+				inputs.finalized(v.finalization)
 			}
 		}
 		if err != nil {
@@ -941,7 +996,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 			// decides cleanup.
 			until := time.Now().Add(cancelWait)
 			if !cancelAt.IsZero() {
-				until = cancelAt.Add(cancelWait)
+				until = cancelUntil
 			}
 			kind := proofFatal
 			if runtimeEnded {
@@ -957,6 +1012,8 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 			ctx, cancel := context.WithDeadline(context.Background(), finalUntil)
 			if e := d.write(ctx, s); e != nil {
 				fmt.Fprint(writer, "Cursor input final disposition unconfirmed; retained evidence grants no replay\r\n")
+			} else {
+				inputs.finalized(d.finalization)
 			}
 			cancel()
 		}
@@ -998,7 +1055,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 		}
 		finalDeadline := time.Now().Add(cancelWait)
 		if !cancelAt.IsZero() {
-			finalDeadline = cancelAt.Add(cancelWait)
+			finalDeadline = cancelUntil
 		}
 		finalRecord := func(kind string, data any) bool {
 			remaining := time.Until(finalDeadline)
@@ -1275,6 +1332,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 				input.admission = nil
 				if !verdict.eligible {
 					inputs.release(input)
+					inputs.finalized(input.finalization)
 					input.accepted = false
 					input.refusal = "starting, held, stale or cancellation"
 					input.refusedSHA256 = cursortranscript.TextSHA256(input.text)
@@ -1388,7 +1446,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 			if !inputs.current(rotationEpoch) {
 				return fmt.Errorf("Cursor rotation authority retired")
 			}
-			rotationUntil := cancelAt.Add(cancelWait)
+			rotationUntil := cancelUntil
 			if !time.Now().Before(rotationUntil) {
 				return fmt.Errorf("Cursor rotation cancellation deadline passed")
 			}
@@ -1425,6 +1483,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 				inputs.ifCurrent(epoch, func() {
 					stopDeadline()
 					cancelAt = time.Time{}
+					cancelUntil = time.Time{}
 					admission.enableQueue()
 					inputPrerequisitesChanged = true
 					recovered = true
@@ -1832,7 +1891,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 					}
 					continue
 				}
-				if err = confirmGuidance(created.ID, rotationEpoch, cancelAt.Add(cancelWait)); err != nil {
+				if err = confirmGuidance(created.ID, rotationEpoch, cancelUntil); err != nil {
 					return err
 				}
 				if err = record("rotation_confirmed", map[string]any{"previous_session_id": rotationOld, "confirmed_session_id": created.ID}); err != nil {
@@ -1840,7 +1899,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 				}
 				// Deferred proofs hold the outgoing binding, which publication retires.
 				flush := requests.flushProofs(proofFlushEvent{kind: proofRotation, epoch: rotationEpoch})
-				flushUntil := cancelAt.Add(cancelWait)
+				flushUntil := cancelUntil
 				err = await(func() error { return flush.write(flushUntil) })
 				if err == nil {
 					flush.settle()
@@ -1859,7 +1918,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 					return fmt.Errorf("Cursor rotation confirmation retired")
 				}
 				publication := *rep
-				publicationUntil := cancelAt.Add(cancelWait)
+				publicationUntil := cancelUntil
 				publicationContext, cancelPublication := context.WithDeadline(context.Background(), publicationUntil)
 				publication.rotationContext = publicationContext
 				stopPublication = cancelPublication
@@ -1925,6 +1984,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 				inputPrerequisitesChanged = true
 				stopDeadline()
 				cancelAt = time.Time{}
+				cancelUntil = time.Time{}
 				fmt.Fprint(writer, "Cursor fresh conversation published\r\n> ")
 			case "new", "load":
 				loaded := phase == "load"
@@ -2160,7 +2220,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 				ended := requests.endTurn()
 				until := time.Time{}
 				if !cancelAt.IsZero() {
-					until = cancelAt.Add(cancelWait)
+					until = cancelUntil
 				}
 				err = await(func() error { return ended.write(until) })
 				if err == nil {
@@ -2205,7 +2265,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 		// Termination retires the deferred proofs' runtime authority. Not
 		// through await: its cancellation deadline would drop a proof that can
 		// still land within its busy window. A flush running past
-		// cancelAt+cancelWait gives up the intentional end for the durable
+		// cancelUntil gives up the intentional end for the durable
 		// proof: the later await-based steps time out and the row ends
 		// missing. A runtime already gone has no authority left to wait for,
 		// so it gets a single attempt.
@@ -2249,7 +2309,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 			return err
 		}
 		if session != "" {
-			rep.terminationUntil = cancelAt.Add(cancelWait)
+			rep.terminationUntil = cancelUntil
 			if err = report("SessionEnd"); err != nil {
 				return err
 			}
