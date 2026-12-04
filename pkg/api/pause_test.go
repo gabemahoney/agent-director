@@ -2,8 +2,7 @@ package api_test
 
 // pause_test.go: pause's state guards, the input line cleared before /exit
 // (b.9o4), its wait (SR-7.1, SR-7.2, SR-17) and its trail (SR-3.16, SR-14,
-// SR-15), on Codex rows (busy send covers Claude, whose pause is keyless:
-// pause_keyless_test.go): no call event on any return path, and its ad.provenance.disagree
+// SR-15), on uncovered rows (covered pause is keyless: pause_keyless_test.go): no call event on any return path, and its ad.provenance.disagree
 // records (verb pause, source ad_send_keys) written before the wait whatever
 // ends it. Which pane it types /exit into, with read-pane and send-keys, is
 // readpane_pane_test.go's; its failed keys calls and adoption write
@@ -65,15 +64,15 @@ func pauSleeps(t *testing.T, interval time.Duration, sleep bool, at func(n int))
 
 // TestPauseGuards: an unknown id, a finished row and a non-waiting row are
 // answered before any tmux call though the row's own session is up; the row is unchanged.
-// On Codex and Cursor rows: a covered Claude row's pause is keyless, its guards
-// pause_keyless_test.go's.
+// On uncovered Codex, Cursor and typed Claude rows; covered pause guards are in
+// pause_keyless_test.go.
 func TestPauseGuards(t *testing.T) {
 	t.Parallel()
-	for _, rowAgent := range []string{"codex", "cursor"} {
+	for _, rowAgent := range []string{"codex", "cursor", "claude"} {
 		t.Run(rowAgent, func(t *testing.T) {
 			seeded := func(state string) func(t *testing.T, e *killEnv) killRow {
 				return func(t *testing.T, e *killEnv) killRow {
-					spec := killRowSpec{State: state}
+					spec := killRowSpec{State: state, Opts: []apitest.SpawnOption{apitest.WithBusySendCapabilities(nil)}}
 					if rowAgent == store.AgentCodex && (state == store.StateWorking || state == store.StateAskUser || state == store.StateCheckPermission) {
 						// b.y7g: busy Codex now reaches the process guard.
 						spec.Agent = agentUnreadable
@@ -99,6 +98,9 @@ func TestPauseGuards(t *testing.T) {
 				{"check_permission", seeded(store.StateCheckPermission), false, "ErrSpawnNotPausable"},
 			}
 			for _, tc := range cases {
+				if rowAgent == store.AgentClaude && tc.name == "pending beside a leftover" {
+					continue
+				}
 				t.Run(tc.name, func(t *testing.T) {
 					e := newKillEnv(t)
 					e.rowAgent = rowAgent
@@ -133,25 +135,29 @@ func TestPauseGuards(t *testing.T) {
 // draft) is cleared and the agent gets /exit alone, submitted once.
 func TestPauseClearsInputLineFirst(t *testing.T) {
 	// Serial: it changes the pause wait's process-wide poll knobs (api.SetPauseTestKnobs).
-	for _, tc := range []struct{ name, typed string }{
-		{"an unsubmitted /exit typed", exitText},
-		{"a draft typed", "/mcp reconnect github"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fastPausePolls(t)
-			e := newKillEnv(t)
-			e.rowAgent = store.AgentCodex
-			r := e.seedRow(t, killRowSpec{})
-			in := paneAgentExiting(t, e, r, false, 1)
-			in.box = tc.typed
+	for _, agent := range []string{"codex", "claude"} {
+		t.Run(agent, func(t *testing.T) {
+			for _, tc := range []struct{ name, typed string }{
+				{"an unsubmitted /exit typed", exitText},
+				{"a draft typed", "/mcp reconnect github"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					fastPausePolls(t)
+					e := newKillEnv(t)
+					e.rowAgent = agent
+					r := e.seedRow(t, killRowSpec{Opts: []apitest.SpawnOption{apitest.WithBusySendCapabilities(nil)}})
+					in := paneAgentExiting(t, e, r, false, 1)
+					in.box = tc.typed
 
-			if _, err := e.pause(pauseParams(r)); err != nil {
-				t.Fatalf("Pause: %v; want the row ended (agent got %q, %q left typed)", err, in.submitted, in.box)
+					if _, err := e.pause(pauseParams(r)); err != nil {
+						t.Fatalf("Pause: %v; want the row ended (agent got %q, %q left typed)", err, in.submitted, in.box)
+					}
+
+					e.assertExitDelivered(t, r.Socket, r.Spawn.Identity.PaneID)
+					in.assertSubmittedOnce(t, exitText)
+					pauAssertState(t, e, r.ID, store.StateEnded)
+				})
 			}
-
-			e.assertExitDelivered(t, r.Socket, r.Spawn.Identity.PaneID)
-			in.assertSubmittedOnce(t, exitText)
-			pauAssertState(t, e, r.ID, store.StateEnded)
 		})
 	}
 }
@@ -160,58 +166,62 @@ func TestPauseClearsInputLineFirst(t *testing.T) {
 // ends, stops on a cancelled context and returns a failed state read.
 func TestPauseWait(t *testing.T) {
 	// Serial: it changes the pause wait's process-wide poll knobs (api.SetPauseTestKnobs).
-	const interval = 50 * time.Millisecond
-	cases := []struct {
-		name      string
-		at        int // the sleep after which act runs (0: none)
-		act       func(t *testing.T, e *killEnv, r killRow, cancel context.CancelFunc)
-		failReads bool
-		want      error
-		state     string
-	}{
-		{"ended during the third sleep", 3, func(t *testing.T, e *killEnv, r killRow, _ context.CancelFunc) {
-			if a := apitest.ApplyAgentHook(t, e.dbPath, r.ID, "SessionEnd", r.Spawn.SessionID); !a.Applied {
-				t.Errorf("SessionEnd not applied: %s", a.Reason)
+	for _, agent := range []string{"codex", "claude"} {
+		t.Run(agent, func(t *testing.T) {
+			const interval = 50 * time.Millisecond
+			cases := []struct {
+				name      string
+				at        int // the sleep after which act runs (0: none)
+				act       func(t *testing.T, e *killEnv, r killRow, cancel context.CancelFunc)
+				failReads bool
+				want      error
+				state     string
+			}{
+				{"ended during the third sleep", 3, func(t *testing.T, e *killEnv, r killRow, _ context.CancelFunc) {
+					if a := apitest.ApplyAgentHook(t, e.dbPath, r.ID, "SessionEnd", r.Spawn.SessionID); !a.Applied {
+						t.Errorf("SessionEnd not applied: %s", a.Reason)
+					}
+					e.pc.Set(r.AgentPID, procfix.Gone()) // a Codex end report ends the row with its process gone
+				}, false, nil, store.StateEnded},
+				{"context cancelled during the second sleep", 2, func(_ *testing.T, _ *killEnv, _ killRow, cancel context.CancelFunc) {
+					cancel()
+				}, false, context.Canceled, store.StateWaiting},
+				{"state read fails", 0, nil, true, errInjectedStore, store.StateWaiting},
 			}
-			e.pc.Set(r.AgentPID, procfix.Gone()) // a Codex end report ends the row with its process gone
-		}, false, nil, store.StateEnded},
-		{"context cancelled during the second sleep", 2, func(_ *testing.T, _ *killEnv, _ killRow, cancel context.CancelFunc) {
-			cancel()
-		}, false, context.Canceled, store.StateWaiting},
-		{"state read fails", 0, nil, true, errInjectedStore, store.StateWaiting},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newKillEnv(t)
-			e.rowAgent = store.AgentCodex
-			r := e.seedRow(t, killRowSpec{})
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			slept := pauSleeps(t, interval, false, func(n int) {
-				if n == tc.at {
-					tc.act(t, e, r, cancel)
-				}
-			})
-			if tc.failReads {
-				e.store.failStateReads(nil)
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					e := newKillEnv(t)
+					e.rowAgent = agent
+					r := e.seedRow(t, killRowSpec{Opts: []apitest.SpawnOption{apitest.WithBusySendCapabilities(nil)}})
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					slept := pauSleeps(t, interval, false, func(n int) {
+						if n == tc.at {
+							tc.act(t, e, r, cancel)
+						}
+					})
+					if tc.failReads {
+						e.store.failStateReads(nil)
+					}
+					_, err := e.pauseWithin(ctx, pauseTimeoutSeconds, pauseParams(r))
+					if !errors.Is(err, tc.want) {
+						t.Fatalf("err = %v; want %v", err, tc.want)
+					}
+					if details := api.ErrDetails(err); details != nil {
+						t.Errorf("non-timeout err_details = %#v; want none", details)
+					}
+					if len(*slept) != tc.at {
+						t.Errorf("sleeps = %v; want %d", *slept, tc.at)
+					}
+					for _, d := range *slept {
+						if d != interval {
+							t.Errorf("slept %v; want the poll interval %v", d, interval)
+						}
+					}
+					e.assertExitDelivered(t, r.Socket, r.Spawn.Identity.PaneID)
+					pauAssertState(t, e, r.ID, tc.state)
+				})
 			}
-			_, err := e.pauseWithin(ctx, pauseTimeoutSeconds, pauseParams(r))
-			if !errors.Is(err, tc.want) {
-				t.Fatalf("err = %v; want %v", err, tc.want)
-			}
-			if details := api.ErrDetails(err); details != nil {
-				t.Errorf("non-timeout err_details = %#v; want none", details)
-			}
-			if len(*slept) != tc.at {
-				t.Errorf("sleeps = %v; want %d", *slept, tc.at)
-			}
-			for _, d := range *slept {
-				if d != interval {
-					t.Errorf("slept %v; want the poll interval %v", d, interval)
-				}
-			}
-			e.assertExitDelivered(t, r.Socket, r.Spawn.Identity.PaneID)
-			pauAssertState(t, e, r.ID, tc.state)
 		})
 	}
 }

@@ -1,7 +1,6 @@
 package api_test
 
-// The rows are Codex's: busy send covers Claude, whose send-keys admits a
-// Message and never reaches native or established input.
+// Uncovered Codex and typed Claude rows retain established pane input.
 
 import (
 	"errors"
@@ -14,34 +13,39 @@ import (
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
+	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
 func TestSendKeysPlainLaunchRetainsEstablishedInput(t *testing.T) {
 	t.Parallel()
-	for _, state := range []string{store.StateWaiting, store.StateWorking, store.StateAskUser, store.StateCheckPermission} {
-		t.Run(state, func(t *testing.T) {
-			e := newNativeSubmissionEnv(t)
-			r := e.seedRow(t, codexSpec(state, agentAlive, false))
-			e.env.Input = nil // No native launch manifest: the pane is an ordinary stand-in.
-			for _, p := range []api.SendKeysParams{
-				{InstanceID: r.ID, Text: "manual prefix", NoEnter: true},
-				{InstanceID: r.ID, Text: "first\r\n" + strings.Repeat("界", 300)},
-				{InstanceID: r.ID, Text: "second prompt"},
-			} {
-				e.rec.Reset()
-				result, err := e.send(p)
-				if err != nil || result != (api.SendKeysResult{}) {
-					t.Fatalf("plain input result=%+v err=%v; want established delivery without native proof", result, err)
-				}
-				if p.NoEnter {
-					calls := e.rec.SocketCallsOf(tmux.CallSendText)
-					if len(calls) != 1 || calls[0].Text != p.Text || calls[0].PressEnter || calls[0].Socket != r.Socket || calls[0].Target != r.Spawn.Identity.PaneID {
-						t.Fatalf("manual text calls=%+v", calls)
+	for _, agent := range []string{"codex", "claude"} {
+		t.Run(agent, func(t *testing.T) {
+			for _, state := range []string{store.StateWaiting, store.StateWorking, store.StateAskUser, store.StateCheckPermission} {
+				t.Run(state, func(t *testing.T) {
+					e := newNativeSubmissionEnv(t)
+					r := e.seedRow(t, killRowSpec{State: state, Opts: agentRowOpts(agent, apitest.WithBusySendCapabilities(nil))})
+					e.env.Input = nil // No native launch manifest: the pane is an ordinary stand-in.
+					for _, p := range []api.SendKeysParams{
+						{InstanceID: r.ID, Text: "manual prefix", NoEnter: true},
+						{InstanceID: r.ID, Text: "first\r\n" + strings.Repeat("界", 300)},
+						{InstanceID: r.ID, Text: "second prompt"},
+					} {
+						e.rec.Reset()
+						result, err := e.send(p)
+						if err != nil || result != (api.SendKeysResult{}) || jsonOf(t, result) != `{}` {
+							t.Fatalf("plain input result=%+v err=%v; want established delivery without native proof", result, err)
+						}
+						if p.NoEnter {
+							calls := e.rec.SocketCallsOf(tmux.CallSendText)
+							if len(calls) != 1 || calls[0].Text != p.Text || calls[0].PressEnter || calls[0].Socket != r.Socket || calls[0].Target != r.Spawn.Identity.PaneID {
+								t.Fatalf("manual text calls=%+v", calls)
+							}
+							e.assertNoCalls(t, tmux.CallSendEnter, tmux.CallSendKey)
+						} else {
+							assertInputWrites(t, e.killEnv, r, strings.ReplaceAll(p.Text, "\r", ""))
+						}
 					}
-					e.assertNoCalls(t, tmux.CallSendEnter, tmux.CallSendKey)
-				} else {
-					assertInputWrites(t, e.killEnv, r, strings.ReplaceAll(p.Text, "\r", ""))
-				}
+				})
 			}
 		})
 	}

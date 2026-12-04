@@ -339,7 +339,7 @@ func TestBusySendUncoveredRefusalMatrix(t *testing.T) {
 		return api.SendKeysParams{Key: "Escape", SendMode: ptr("steer_turn"), ConfirmedDelivery: ptr(true),
 			CallerUUID: ptr(busyCaller), Force: ptr(true)}
 	}
-	for _, agent := range busyAgents {
+	for _, agent := range append(append([]string{}, busyAgents...), store.AgentClaude) {
 		t.Run(agent, func(t *testing.T) {
 			if agent == "opencode" {
 				// Its launch validation, which precedes the decision, needs the host key.
@@ -348,8 +348,13 @@ func TestBusySendUncoveredRefusalMatrix(t *testing.T) {
 			e := newKillEnv(t)
 			e.rowAgent = agent
 			c := e.busyClient(t)
-			live := resumeRow{killRow: e.seedRow(t, killRowSpec{})}
-			done := e.seedResumable(t, time.Hour, agentGone)
+			live := resumeRow{killRow: e.seedRow(t, killRowSpec{Opts: []apitest.SpawnOption{apitest.WithBusySendCapabilities(nil)}})}
+			var done resumeRow
+			if agent == store.AgentClaude {
+				done = resumeRow{killRow: e.seedRow(t, killRowSpec{State: store.StateEnded, Agent: agentGone, Opts: []apitest.SpawnOption{apitest.WithBusySendCapabilities(nil)}})}
+			} else {
+				done = e.seedResumable(t, time.Hour, agentGone)
+			}
 			args := busyAgentArgs(agent)
 			type busyCall struct {
 				name, options, called string // options "": pause's refusal
@@ -418,6 +423,9 @@ func TestBusySendUncoveredRefusalMatrix(t *testing.T) {
 				}},
 			}
 			for _, bc := range calls {
+				if agent == store.AgentClaude && !strings.HasPrefix(bc.name, "send-keys") && !strings.HasPrefix(bc.name, "exported send-keys") && !strings.Contains(bc.name, "pause only_if_waiting") {
+					continue
+				}
 				t.Run(bc.name, func(t *testing.T) {
 					before := e.snapshotBusy(t, bc.name, bc.row)
 					err := bc.run(t)
@@ -429,6 +437,9 @@ func TestBusySendUncoveredRefusalMatrix(t *testing.T) {
 					e.assertBusyRefused(t, before, bc.called)
 				})
 			}
+			if agent == store.AgentClaude {
+				return
+			} // Launch and Template coverage belong to their own Task.
 			t.Run("make-template", func(t *testing.T) {
 				t.Setenv("HOME", t.TempDir())
 				p := api.MakeTemplateParams{Name: "busy", Agent: agent, AgentArgs: args, ConfirmedDelivery: ptr(false)}

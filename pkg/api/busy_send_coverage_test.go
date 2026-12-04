@@ -242,61 +242,65 @@ func assertBusyBlocks(t *testing.T, out any, id string, covered bool, shown ...s
 // defaults, neither busy_send. An uncovered row shows none of them.
 func TestGetBusySendPersistedProjection(t *testing.T) {
 	t.Parallel()
-	for _, snapshot := range []*store.BusySendLaunchCapabilities{storefix.BusySendWaitOnlyCapabilities(), storefix.BusySendLaterCapabilities()} {
+	for snapshotIndex, snapshot := range []*store.BusySendLaunchCapabilities{storefix.BusySendWaitOnlyCapabilities(), storefix.BusySendLaterCapabilities()} {
 		for _, state := range []string{store.StatePending, store.StateEnded} {
 			for _, coverage := range []store.BusySendCoverage{store.BusySendNotCovered, store.BusySendCovered} {
-				t.Run(state+string(coverage)+"/"+string(snapshot.Modes[len(snapshot.Modes)-1].Mode), func(t *testing.T) {
-					e := newKillEnv(t)
-					// Codex rows, so each row's coverage is only what the case records
-					// (a covered one as a later release would record it).
-					e.rowAgent = "codex"
-					r := e.seedReusable(t, agentGone, reuseRowSpec{State: store.StateEnded})
-					// Pending is seeded independently rather than manufacturing a new launch.
-					id := r.ID
-					if state == store.StatePending {
-						var err error
-						id, err = apitest.SeedSpawn(e.dbPath, "", state, t.TempDir(), "off", "", false, apitest.WithAgent("codex"))
+				for _, agent := range []string{"codex", "claude"} {
+					if agent == store.AgentClaude && (coverage != store.BusySendNotCovered || snapshotIndex != 0) {
+						continue
+					}
+					t.Run(agent+"/"+state+string(coverage)+"/"+string(snapshot.Modes[len(snapshot.Modes)-1].Mode), func(t *testing.T) {
+						e := newKillEnv(t)
+						// Codex retains the capability matrix; typed Claude adds only uncovered parity.
+						e.rowAgent = agent
+						r := e.seedRow(t, killRowSpec{State: store.StateEnded, Agent: agentGone, Opts: []apitest.SpawnOption{apitest.WithBusySendCapabilities(nil)}})
+						// Pending is seeded independently rather than manufacturing a new launch.
+						id := r.ID
+						if state == store.StatePending {
+							var err error
+							id, err = apitest.SeedSpawn(e.dbPath, "", state, t.TempDir(), "off", "", false, apitest.WithAgent(agent), apitest.WithBusySendCapabilities(nil))
+							if err != nil {
+								t.Fatal(err)
+							}
+						}
+						var caps *store.BusySendLaunchCapabilities
+						if coverage == store.BusySendCovered {
+							caps = snapshot
+						}
+						if err := apitest.SeedBusySendCoverage(e.dbPath, id, coverage, store.BusySendCovered, caps); err != nil {
+							t.Fatal(err)
+						}
+						out, err := api.Get(e.st, api.RelayView{}, id)
 						if err != nil {
 							t.Fatal(err)
 						}
-					}
-					var caps *store.BusySendLaunchCapabilities
-					if coverage == store.BusySendCovered {
-						caps = snapshot
-					}
-					if err := apitest.SeedBusySendCoverage(e.dbPath, id, coverage, store.BusySendCovered, caps); err != nil {
-						t.Fatal(err)
-					}
-					out, err := api.Get(e.st, api.RelayView{}, id)
-					if err != nil {
-						t.Fatal(err)
-					}
-					assertBusyPublic(t, out, coverage, snapshot)
-					cMany, _ := e.client(t)
-					many, err := cMany.GetMany([]string{id})
-					if err != nil || len(many.Spawns) != 1 {
-						t.Fatalf("get-many: %+v / %v", many, err)
-					}
-					assertBusyPublic(t, many.Spawns[0], coverage, snapshot)
-					c, _ := e.client(t)
-					status, err := c.Status(id)
-					if err != nil {
-						t.Fatal(err)
-					}
-					assertBusyBlocks(t, status, id, coverage == store.BusySendCovered, "agent_defaults", "delivery")
-					listed, err := c.List(api.ListParams{})
-					if err != nil {
-						t.Fatal(err)
-					}
-					for _, row := range listed.Spawns {
-						assertBusyBlocks(t, row, row.InstanceID, row.InstanceID == id && coverage == store.BusySendCovered, "agent_defaults")
-					}
-					for _, v := range []any{status, listed.Spawns[0]} {
-						if raw, ok := jsonField(t, v, "busy_send"); ok {
-							t.Errorf("status or list gained busy_send=%s", raw)
+						assertBusyPublic(t, out, coverage, snapshot)
+						cMany, _ := e.client(t)
+						many, err := cMany.GetMany([]string{id})
+						if err != nil || len(many.Spawns) != 1 {
+							t.Fatalf("get-many: %+v / %v", many, err)
 						}
-					}
-				})
+						assertBusyPublic(t, many.Spawns[0], coverage, snapshot)
+						c, _ := e.client(t)
+						status, err := c.Status(id)
+						if err != nil {
+							t.Fatal(err)
+						}
+						assertBusyBlocks(t, status, id, coverage == store.BusySendCovered, "agent_defaults", "delivery")
+						listed, err := c.List(api.ListParams{})
+						if err != nil {
+							t.Fatal(err)
+						}
+						for _, row := range listed.Spawns {
+							assertBusyBlocks(t, row, row.InstanceID, row.InstanceID == id && coverage == store.BusySendCovered, "agent_defaults")
+						}
+						for _, v := range []any{status, listed.Spawns[0]} {
+							if raw, ok := jsonField(t, v, "busy_send"); ok {
+								t.Errorf("status or list gained busy_send=%s", raw)
+							}
+						}
+					})
+				}
 			}
 		}
 	}
