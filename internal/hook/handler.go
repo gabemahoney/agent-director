@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/cursorpolicy"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/trail"
 )
@@ -620,7 +621,7 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 			}
 			gate.SessionID = b.SessionID
 			until, e := time.Parse(time.RFC3339Nano, claim.Deadline)
-			if e != nil || !time.Now().Before(until) || until.After(time.Now().Add(3*time.Second)) {
+			if e != nil || !time.Now().Before(until) || until.After(time.Now().Add(cursorpolicy.MaxCancellationWait)) {
 				return nil
 			}
 			_, e = actual.RotateCursorSession(examined, gate, res.SessionID, transcriptPath, until, func(row store.Spawn) error {

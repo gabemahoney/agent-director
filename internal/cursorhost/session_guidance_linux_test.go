@@ -597,11 +597,43 @@ func TestCursorGuidanceFreshMissingNotificationExpiresOriginalProtocolBound(t *t
 	scenario := guidanceScenario(t)
 	scenario.MCPOmitNotification = true
 	executable := guidanceCLI(t)
-	started := time.Now()
+	setupStarted := time.Now()
+	var until, ended time.Time
+	t.Cleanup(func() {
+		if t.Failed() {
+			anchor := until.Add(-protocolWait)
+			t.Logf("fresh initialize timing: anchor=%v setup_start=%v setup_duration=%v Until=%v actual_end=%v observed_at=%v (zero actual_end means no return observed)", anchor, setupStarted, anchor.Sub(setupStarted), until, ended, time.Now())
+		}
+	})
 	c := beginConfiguredCursorSession(t, Options{InitialPrompt: "never dispatch", mcpExecutable: executable}, scenario, openTranscript, terminalLoop, func(e *requestEnv) { enableGuidance(t, e) })
 	c.wait(t, "actual unacknowledged fresh initialize", func() bool { return guidanceEvent(t, c, "response", 1) })
-	c.awaitFailure(t, time.Until(started.Add(protocolWait+time.Second)))
-	if time.Since(started) < protocolWait-time.Second {
+	for _, event := range mcpEvents(t, c) {
+		if string(event["event"]) != `"registration"` || string(event["attempt"]) != "1" {
+			continue
+		}
+		var servers []cursormcp.Stdio
+		if err := json.Unmarshal(event["servers"], &servers); err != nil {
+			t.Fatal(err)
+		}
+		for _, server := range servers {
+			for _, env := range server.Env {
+				if env.Name == cursormcp.ScopeEnv {
+					var scope cursormcp.Scope
+					if err := json.Unmarshal([]byte(env.Value), &scope); err != nil {
+						t.Fatal(err)
+					}
+					until = scope.Until
+				}
+			}
+		}
+	}
+	if until.IsZero() {
+		t.Fatal("missing fresh initialize protocol deadline")
+	}
+	// b.gfx: registration carries the gateway's initialize deadline, after fixture setup.
+	c.awaitFailure(t, time.Until(until.Add(time.Second)))
+	ended = time.Now()
+	if ended.Before(until.Add(-time.Second)) {
 		t.Fatal("fresh initialization abandoned original bound early")
 	}
 	if len(rotationPrompts(c, t)) != 0 || rotationRecordCount(c, t, "guidance_initialized") != 0 {

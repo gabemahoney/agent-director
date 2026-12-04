@@ -311,7 +311,7 @@ func TestCursorAbandonedFlushCannotStartSQLOrRecoverWaiting(t *testing.T) {
 	old.abandon()
 	release()
 	waiting := false
-	old.registerWaiting(func(func() bool) { waiting = true }, func() bool { return true })
+	old.registerWaiting(func(waitingProbe) { waiting = true }, func(time.Time) admissionVerdict { return admissionVerdict{eligible: true} })
 	if err := old.write(time.Time{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("abandoned write: %v", err)
 	}
@@ -421,7 +421,7 @@ func TestCursorLateCommitCannotDisposeNewerFlush(t *testing.T) {
 				t.Fatalf("old COMMIT mutated B: %+v %v", b, err)
 			}
 			waiting := false
-			old.registerWaiting(func(func() bool) { waiting = true }, func() bool { return true })
+			old.registerWaiting(func(waitingProbe) { waiting = true }, func(time.Time) admissionVerdict { return admissionVerdict{eligible: true} })
 			old.settle()
 			if waiting || first.proof == nil || second.proof == nil || first.proof.flush != current.sequence || second.proof.flush != current.sequence || len(wire.bytes()) != 0 {
 				t.Fatal("abandoned COMMIT disposed new work or enabled input/output")

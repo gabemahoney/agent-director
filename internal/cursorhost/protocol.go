@@ -3,6 +3,7 @@ package cursorhost
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,11 +12,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/gabemahoney/agent-director/internal/cursorpolicy"
 )
 
 const maxFrameBytes = 2 * 1024 * 1024
 const protocolWait = 45 * time.Second
-const cancelWait = 3 * time.Second
+const cancelWait = cursorpolicy.CancellationBaseWait
+const cancelInputWait = cursorpolicy.CancellationInputWait
 const transportWriteWait = 3 * time.Second
 
 var errMalformedACPFrame = errors.New("malformed ACP frame")
@@ -35,11 +39,13 @@ type incoming struct {
 	err   error
 }
 type outgoingFrame struct {
-	raw      []byte
-	deadline time.Time
-	guard    func() error
-	issue    func() error // one durable claim consumption immediately before I/O
-	done     func(error)
+	raw          []byte
+	deadline     time.Time
+	guard        func() error
+	issue        func() error // one durable claim consumption immediately before I/O
+	done         func(error)
+	authority    *frameAuthority
+	requestState *frameRequestState
 }
 
 type protocol struct {
@@ -55,6 +61,9 @@ type protocol struct {
 	pendingID      string
 	pendingMethod  string
 	retiredThrough uint64
+	// Test-only; set before the first enqueue and never change while in use.
+	// Nil keeps context.WithDeadline(context.Background(), deadline).
+	authorityContext func(deadline time.Time) (context.Context, context.CancelFunc)
 }
 
 func newProtocol(in io.Writer, out io.Reader) *protocol {
@@ -121,6 +130,10 @@ func (p *protocol) sendGuarded(value any, deadline time.Time, guard func() error
 	if len(issue) > 0 {
 		claim = issue[0]
 	}
+	return p.sendFrame(value, outgoingFrame{deadline: deadline, guard: guard, issue: claim, done: done})
+}
+
+func (p *protocol) sendFrame(value any, next outgoingFrame) error {
 	raw, e := json.Marshal(value)
 	if e != nil {
 		return e
@@ -138,8 +151,9 @@ func (p *protocol) sendGuarded(value any, deadline time.Time, guard func() error
 		return fmt.Errorf("ACP transport closed")
 	default:
 	}
+	next.raw = append(raw, '\n')
 	select {
-	case p.outgoing <- outgoingFrame{raw: append(raw, '\n'), deadline: deadline, guard: guard, issue: claim, done: done}:
+	case p.outgoing <- next:
 	default:
 		return fmt.Errorf("ACP output queue exceeds limit")
 	}
@@ -150,6 +164,7 @@ func (p *protocol) sendGuarded(value any, deadline time.Time, guard func() error
 func (p *protocol) close() {
 	p.closeOnce.Do(func() {
 		p.outputMu.Lock()
+		p.writeFailed.Store(true)
 		close(p.closed)
 		p.outputMu.Unlock()
 		if closer, ok := p.input.(io.Closer); ok {
@@ -162,115 +177,6 @@ func (p *protocol) deliver(next incoming) {
 	select {
 	case p.frames <- next:
 	case <-p.closed:
-	}
-}
-
-// One worker serializes writes. A timeout makes delivery uncertain and fatal;
-// no pending frame is replayed, and the main loop remains free to stop the child.
-func (p *protocol) writeLoop() {
-	// Once accepted, a frame belongs to this worker even if close or a
-	// preceding write failure stops it. Retire admission before draining so
-	// no successful enqueue can be stranded behind the stopped worker.
-	defer p.failQueued()
-	for {
-		var next outgoingFrame
-		select {
-		case <-p.closed:
-			return
-		case next = <-p.outgoing:
-		}
-		// Retired request frames are discarded, including denials. Guard failure
-		// is a request failure, not an uncertain pipe write and never a retry.
-		if next.guard != nil {
-			if err := next.guard(); err != nil {
-				if next.done != nil {
-					next.done(err)
-				}
-				continue
-			}
-		}
-		type writeResult struct {
-			err      error
-			prewrite bool
-		}
-		result := make(chan writeResult, 1)
-		go func() {
-			// Frames which expired in the queue must never reach the pipe.
-			if !time.Now().Before(next.deadline) {
-				result <- writeResult{err: fmt.Errorf("ACP transport write timed out")}
-				return
-			}
-			if next.guard != nil {
-				if err := next.guard(); err != nil {
-					result <- writeResult{err: err, prewrite: knownUnwritten(err)}
-					return
-				}
-			}
-			if next.issue != nil {
-				if err := next.issue(); err != nil {
-					result <- writeResult{err: err, prewrite: knownUnwritten(err)}
-					return
-				}
-			}
-			// Authority checks may wait on tmux/kernel/store evidence. They
-			// cannot turn an expired transport frame into a late pipe write.
-			if !time.Now().Before(next.deadline) || p.writeFailed.Load() {
-				result <- writeResult{err: fmt.Errorf("ACP response expired before write")}
-				return
-			}
-			select {
-			case <-p.closed:
-				result <- writeResult{err: fmt.Errorf("ACP transport closed")}
-				return
-			default:
-			}
-			n, err := p.input.Write(next.raw)
-			if err == nil && n != len(next.raw) {
-				err = io.ErrShortWrite
-			}
-			result <- writeResult{err: err}
-		}()
-		timer := time.NewTimer(time.Until(next.deadline))
-		var err error
-		prewrite := false
-		select {
-		case written := <-result:
-			err, prewrite = written.err, written.prewrite
-		case <-timer.C:
-			err = fmt.Errorf("ACP transport write timed out")
-		case <-p.closed:
-			err = fmt.Errorf("ACP transport closed")
-		}
-		timer.Stop()
-		if prewrite {
-			// A retired prompt, or an answer whose turn had ended, is known
-			// unwritten at the final guard or issue. Other final authority
-			// failures retain their fail-closed behavior.
-			if next.done != nil {
-				next.done(err)
-			}
-			continue
-		}
-		if err != nil {
-			p.writeFailed.Store(true)
-			// Closing an owned pipe releases a stalled writer. The supervisor,
-			// not this transport worker, must still confirm process termination.
-			if closer, ok := p.input.(io.Closer); ok {
-				_ = closer.Close()
-			}
-			err = fmt.Errorf("ACP transport write failed; delivery is uncertain")
-		}
-		if next.done != nil {
-			next.done(err)
-		}
-		select {
-		case p.writes <- err:
-		case <-p.closed:
-			return
-		}
-		if err != nil {
-			return
-		}
 	}
 }
 
@@ -289,6 +195,9 @@ func (p *protocol) failQueued() {
 		default:
 			p.outputMu.Unlock()
 			for _, next := range pending {
+				if next.authority != nil {
+					next.authority.retire()
+				}
 				if next.done != nil {
 					next.done(fmt.Errorf("ACP transport stopped before response completion"))
 				}
