@@ -291,6 +291,29 @@ func TestAdviceFollow_I11_NullBusySendOptionOmit(t *testing.T) {
 	}
 }
 
+// b.7ff: following the delivery null refusal must preserve Template
+// inheritance. Codex refuses the inherited setting without launching.
+func TestAdviceFollow_I11_NullDeliveryOmitInheritsTemplate(t *testing.T) {
+	d, _ := advCLIServer(t)
+	delivery := "typed"
+	seedTemplate(t, "i11-delivery", apitest.TemplateFields{Delivery: &delivery})
+	args := map[string]any{"cwd": t.TempDir(), "agent": "codex", "template": "i11-delivery", "delivery": nil}
+	data := toolErrorData(t, callTool(t, d, "spawn", paramJSON(t, args)))
+	want := `ErrInvalidFlags: spawn: parameter "delivery" must be a string, not null; omit it to inherit delivery where applicable`
+	if data.ErrName != "ErrInvalidFlags" || data.ErrDescription != want {
+		t.Fatalf("refusal = %s: %q\nwant ErrInvalidFlags: %q", data.ErrName, data.ErrDescription, want)
+	}
+
+	delete(args, "delivery")
+	data = toolErrorData(t, callTool(t, d, "spawn", paramJSON(t, args)))
+	if data.ErrName != "ErrDeliveryUnsupported" || !strings.Contains(data.ErrDescription, `delivery (busy_send or typed) from Template "i11-delivery" requires Claude`) {
+		t.Errorf("followed refusal = %s: %q; want ErrDeliveryUnsupported naming only the Template source", data.ErrName, data.ErrDescription)
+	}
+	if ids := rowIDs(t, d); len(ids) != 0 {
+		t.Errorf("rows after null refusal and omission = %v; want none", ids)
+	}
+}
+
 // TestAdviceFollow_I8_OldArgsKeyUseAgentArgs: I8 "unknown parameter
 // "claude_args" (no longer accepted; use "agent_args")", the name copied
 // literally into the arguments in place of the old key: spawn stores the args

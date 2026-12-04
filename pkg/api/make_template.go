@@ -66,6 +66,9 @@ type MakeTemplateParams struct {
 	// run identically on both branches; Overwrite is consulted only at the
 	// write step, so a refused template never replaces an existing one.
 	Overwrite bool
+	// Delivery selects busy_send or typed for Claude; nil stores no key.
+	Delivery *string `json:"delivery,omitempty"`
+
 	// SendMode (wait_turn or steer_turn) and ConfirmedDelivery are the Agent
 	// Defaults to bake in, and ConfirmFromTranscripts SR-4.5's experimental
 	// setting; nil stores no key, so a spawn uses its own or none. Any
@@ -73,7 +76,9 @@ type MakeTemplateParams struct {
 	// to a Covered Agent: a template whose Agent busy send does not cover is
 	// refused with ErrCantSend, reason agent_not_covered, and one whose Agent
 	// is not offered its SendMode with reason steer_unsupported, before
-	// anything is written. A template with no Agent stores them; the spawn
+	// anything is written. Delivery typed refuses any of these settings,
+	// including an explicit false and an agentless template. Otherwise a
+	// template with no Agent stores them; the spawn
 	// that uses it decides them for its resolved agent (SR-1.4, SR-9.2).
 	// ConfirmFromTranscripts relies on agent internals with no published
 	// contract and may change without notice. Changes to this setting or
@@ -135,7 +140,12 @@ type MakeTemplateResult struct {
 //     for that agent: busy send not covering it is ErrCantSend, reason
 //     agent_not_covered (SR-9.2), and a SendMode the agent is not offered
 //     ErrCantSend, reason steer_unsupported (SR-1.4). An agent-less template
-//     stores them.
+//     stores them unless delivery is typed: then any Agent Default is
+//     refused with reason agent_not_covered, even without an agent.
+//   - Delivery, when supplied, must be busy_send or typed, otherwise
+//     ErrTemplateMalformed beside the SendMode check. After ExtraEnv, a
+//     named non-Claude agent with Delivery is ErrDeliveryUnsupported; leave
+//     delivery off the call. A Claude template may omit it.
 //   - These checks run before the templates dir is created and before any
 //     write, so a refused call creates, writes and replaces nothing,
 //     whatever Overwrite is.
@@ -175,18 +185,29 @@ func makeTemplate(params MakeTemplateParams, cfg config.Config) (MakeTemplateRes
 	if params.SendMode != nil && !config.ValidSendMode(*params.SendMode) {
 		return MakeTemplateResult{}, fmt.Errorf("%w: send_mode %q (want wait_turn/steer_turn)", config.ErrTemplateMalformed, *params.SendMode)
 	}
+	if params.Delivery != nil && !config.ValidDelivery(*params.Delivery) {
+		return MakeTemplateResult{}, fmt.Errorf("%w: delivery %q (want busy_send/typed)", config.ErrTemplateMalformed, *params.Delivery)
+	}
 	if err := validateTemplateAgent(params, cfg.Experimental); err != nil {
 		return MakeTemplateResult{}, err
 	}
 	if err := spawn.ValidateExtraEnv(params.ExtraEnv, params.Agent); err != nil {
 		return MakeTemplateResult{}, err
 	}
+	if params.Delivery != nil && params.Agent != "" && params.Agent != config.AgentClaude {
+		return MakeTemplateResult{}, deliveryUnsupportedError("make-template of agent "+params.Agent, true, "")
+	}
 	// A template that names its agent is decided for that agent now, from the
 	// coverage a Launch of it would record and the Send Modes it offers; an
-	// agent-less one is decided by the spawn that resolves its agent (SR-1.4,
-	// SR-9.2).
-	if params.Agent != "" {
-		if err := busySendDefaultsGate("make-template of agent "+params.Agent, params.Agent, store.BusySendCoverageForAgent(params.Agent),
+	// agent-less one defers unless typed explicitly makes it uncovered.
+	// This preserves presence, including an explicit false (SR-9.2).
+	typed := params.Delivery != nil && *params.Delivery == "typed"
+	if params.Agent != "" || typed {
+		coverage := store.BusySendCoverageForAgent(params.Agent)
+		if typed {
+			coverage = store.BusySendNotCovered
+		}
+		if err := busySendDefaultsGate("make-template of agent "+params.Agent, params.Agent, coverage,
 			agentDefaultsNamed(params.SendMode, params.ConfirmedDelivery, params.ConfirmFromTranscripts), params.SendMode); err != nil {
 			return MakeTemplateResult{}, err
 		}
@@ -209,6 +230,7 @@ func makeTemplate(params MakeTemplateParams, cfg config.Config) (MakeTemplateRes
 		ExtraEnv:            params.ExtraEnv,
 		AgentDirectorLabels: params.AgentDirectorLabels,
 
+		Delivery:               params.Delivery,
 		SendMode:               params.SendMode,
 		ConfirmedDelivery:      params.ConfirmedDelivery,
 		ConfirmFromTranscripts: params.ConfirmFromTranscripts,
@@ -340,10 +362,14 @@ func validateTemplateRelayMode(m string) error {
 //     separators, leading dot, or "..").
 //   - ErrTemplateExists: a template with that name already exists.
 //   - ErrTemplateMalformed: RelayMode is not "on", "off", or "", SendMode is
-//     set to neither wait_turn nor steer_turn, or Agent is non-empty and
+//     set to neither wait_turn nor steer_turn, Delivery is set to neither
+//     busy_send nor typed, or Agent is non-empty and
 //     unrecognized (the message quotes the value).
+//   - ErrDeliveryUnsupported: a named non-Claude Agent with Delivery
+//     (busy_send or typed); leave delivery off the call. Nothing is written.
 //   - ErrCantSend: SendMode, ConfirmedDelivery or ConfirmFromTranscripts is
-//     set and busy send does not cover Agent: reason agent_not_covered; or
+//     set and Delivery is typed (an agentless template included), or busy
+//     send does not cover Agent: reason agent_not_covered; or
 //     SendMode is one the covered Agent is not offered: reason
 //     steer_unsupported ([CantSendDetails]); nothing is written or replaced.
 //   - ErrTemplateAgentMissing: AgentArgs is non-empty and Agent is empty;

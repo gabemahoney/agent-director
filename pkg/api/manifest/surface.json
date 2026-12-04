@@ -26,6 +26,18 @@
       "handle_free": false,
       "params": [
         {
+          "name": "delivery",
+          "type": "string",
+          "description": "Claude delivery setting: busy_send or typed. A supplied value overrides the Template for this launch only; omission inherits it. Other agents refuse delivery from either source with ErrDeliveryUnsupported; remove it from the call and, if set there, name a Template without delivery, remove its delivery, or launch without the Template. Invalid call values are ErrInvalidFlags; Template load errors still come first for a valid call value.",
+          "required": false,
+          "nullable": false,
+          "allow_empty": false,
+          "allowed_values": [
+            "busy_send",
+            "typed"
+          ]
+        },
+        {
           "name": "cwd",
           "type": "string",
           "description": "Absolute (or ~/-prefixed) path the Spawn's agent starts in. Required.",
@@ -231,6 +243,7 @@
         }
       ],
       "error_names": [
+        "ErrDeliveryUnsupported",
         "ErrCwdMissing",
         "ErrCwdNotAPath",
         "ErrCwdNotFound",
@@ -1851,6 +1864,18 @@
       "handle_free": false,
       "params": [
         {
+          "name": "delivery",
+          "type": "string",
+          "description": "Claude delivery setting: busy_send or typed, for this launch only. Other agents refuse a supplied setting with ErrDeliveryUnsupported before delegation; leave delivery off the call. Invalid values are ErrInvalidFlags before row lookup.",
+          "required": false,
+          "nullable": false,
+          "allow_empty": false,
+          "allowed_values": [
+            "busy_send",
+            "typed"
+          ]
+        },
+        {
           "name": "instance_id",
           "type": "string",
           "description": "Id of the finished (ended or missing) row to resume. A covered provider absent from this runtime delegates the whole call to the newest retained compatible covering version by installed_sequence, independent of current. None installed: ErrSpawnNotResumable with err_details.cause covering_version_unavailable and provider; nothing changes, install a covering version and retry. A started delegate without a usable reply gives plain ErrInternal without details: outcome unknown, a Launch may exist; check get, never auto-retry. Sets parent_id from the caller's AGENT_DIRECTOR_INSTANCE_ID. Cursor uses current cursor_path and the latest conversation/protected transcript. Successful creation with a lost tmux create reply returns instance_id and pre_trust for every agent, with no restoration or retry. Delegated outcomes follow docs/caller-contract.md#launch-end-resume-and-reuse. Replay removes parsed session selectors, Claude print mode, cloud controls orphaned by selector removal and the prompt (operands, an unowned -- and what follows; an unknown option's next word counts) without changing stored agent_args. Claude inputs missing a recognized required value get literal filtering only; otherwise options and owned values retain parsed meaning. Altered Claude short clusters are re-encoded only when needed to preserve that meaning; otherwise order and spelling survive.",
@@ -1922,6 +1947,7 @@
         }
       ],
       "error_names": [
+        "ErrDeliveryUnsupported",
         "ErrInvalidFlags",
         "ErrCantSend",
         "ErrAgentCapabilityUnsupported",
@@ -2125,6 +2151,18 @@
       "handle_free": false,
       "params": [
         {
+          "name": "delivery",
+          "type": "string",
+          "description": "Store delivery = busy_send or typed. An invalid value is ErrTemplateMalformed. A named non-Claude agent refuses it with ErrDeliveryUnsupported; leave delivery off the call. With typed, any Agent Default is ErrCantSend agent_not_covered, even without an agent. Omission stores no key.",
+          "required": false,
+          "nullable": false,
+          "allow_empty": false,
+          "allowed_values": [
+            "busy_send",
+            "typed"
+          ]
+        },
+        {
           "name": "name",
           "type": "string",
           "description": "Template name. Must be filename-safe (no path separators, no leading dot, no `..`).",
@@ -2274,6 +2312,7 @@
         }
       ],
       "error_names": [
+        "ErrDeliveryUnsupported",
         "ErrTemplateNameUnsafe",
         "ErrTemplateExists",
         "ErrTemplateMalformed",

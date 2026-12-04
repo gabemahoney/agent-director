@@ -170,6 +170,11 @@
     "description": ""
   },
   {
+    "name": "ErrDeliveryUnsupported",
+    "package": "api",
+    "description": ""
+  },
+  {
     "name": "ErrCantSend",
     "package": "api",
     "description": ""

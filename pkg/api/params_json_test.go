@@ -34,3 +34,44 @@ func TestParamsStructsDecodeSnakeCaseJSON(t *testing.T) {
 		}
 	}
 }
+
+// Delivery keeps presence across the public Go JSON boundary, including an
+// explicit empty string for the owning verb to validate.
+func TestParamsDeliveryJSONPresence(t *testing.T) {
+	t.Parallel()
+	for name, params := range map[string]func(*string) any{
+		"spawn":         func(d *string) any { return &api.SpawnParams{Delivery: d} },
+		"resume":        func(d *string) any { return &api.ResumeParams{Delivery: d} },
+		"make-template": func(d *string) any { return &api.MakeTemplateParams{Delivery: d} },
+	} {
+		for _, label := range []string{"omitted", "busy_send", "typed", ""} {
+			var value *string
+			if label != "omitted" {
+				value = &label
+			}
+			t.Run(name+"/"+label, func(t *testing.T) {
+				want := params(value)
+				raw, err := json.Marshal(want)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &fields); err != nil {
+					t.Fatal(err)
+				}
+				got, present := fields["delivery"]
+				if value == nil {
+					if present {
+						t.Errorf("nil delivery was not omitted: %s", raw)
+					}
+				} else if expected, _ := json.Marshal(*value); !present || string(got) != string(expected) {
+					t.Errorf("delivery = %s (present %v); want %s", got, present, expected)
+				}
+				decoded := params(nil)
+				if err := json.Unmarshal(raw, decoded); err != nil || !reflect.DeepEqual(decoded, want) {
+					t.Errorf("decode %s = %+v, %v; want %+v", raw, decoded, err, want)
+				}
+			})
+		}
+	}
+}

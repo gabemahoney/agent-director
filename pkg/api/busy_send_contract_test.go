@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -30,6 +31,199 @@ func busyAgentArgs(agent string) []string {
 		return paneOnlyArgs(agent, "model")
 	}
 	return nil
+}
+
+// assertDeliveryUnsupported checks the public Go and envelope contract.
+func assertDeliveryUnsupported(t *testing.T, err error) {
+	t.Helper()
+	assertOneName(t, err, "ErrDeliveryUnsupported")
+	if !errors.Is(err, api.ErrDeliveryUnsupported) || api.ErrDetails(err) != nil {
+		t.Errorf("unsupported delivery = %v / %#v; want sentinel and no err_details", err, api.ErrDetails(err))
+	}
+}
+
+// Each delivery refusal precedes directory creation and atomic overwrite.
+func TestDeliveryMakeTemplateRefusals(t *testing.T) {
+	// Serial: scratch HOME and whole-trail snapshots.
+	for _, tc := range []struct {
+		name                  string
+		p                     api.MakeTemplateParams
+		want, options, phrase string
+	}{
+		{"empty", api.MakeTemplateParams{Delivery: ptr("")}, "ErrTemplateMalformed", "", "delivery"},
+		{"unknown", api.MakeTemplateParams{Delivery: ptr("later")}, "ErrTemplateMalformed", "", "delivery"},
+		{"send-mode-first", api.MakeTemplateParams{Delivery: ptr("later"), SendMode: ptr("now")}, "ErrTemplateMalformed", "", "send_mode"},
+		{"agent-first", api.MakeTemplateParams{Agent: "unknown", Delivery: ptr("busy_send")}, "ErrTemplateMalformed", "", "agent"},
+		{"args-owner-first", api.MakeTemplateParams{AgentArgs: []string{"--model", "x"}, Delivery: ptr("typed")}, "ErrTemplateAgentMissing", "", "agent_args"},
+		{"extra-env-first", api.MakeTemplateParams{Agent: "codex", Delivery: ptr("typed"), ExtraEnv: map[string]string{"HOME": "/elsewhere"}}, "ErrReservedEnvKey", "", "HOME"},
+		{"codex-before-default", api.MakeTemplateParams{Agent: "codex", Delivery: ptr("busy_send"), ConfirmedDelivery: ptr(false)}, "ErrDeliveryUnsupported", "", ""},
+		{"cursor", api.MakeTemplateParams{Agent: "cursor", Delivery: ptr("typed")}, "ErrDeliveryUnsupported", "", ""},
+		{"droid", api.MakeTemplateParams{Agent: "droid", Delivery: ptr("busy_send")}, "ErrDeliveryUnsupported", "", ""},
+		{"opencode", api.MakeTemplateParams{Agent: "opencode", Delivery: ptr("typed")}, "ErrDeliveryUnsupported", "", ""},
+		{"typed-send-mode", api.MakeTemplateParams{Agent: "claude", Delivery: ptr("typed"), SendMode: ptr("wait_turn")}, "ErrCantSend", "send_mode", ""},
+		{"typed-false", api.MakeTemplateParams{Agent: "claude", Delivery: ptr("typed"), ConfirmedDelivery: ptr(false)}, "ErrCantSend", "confirmed_delivery", ""},
+		{"agentless-typed-false", api.MakeTemplateParams{Delivery: ptr("typed"), ConfirmFromTranscripts: ptr(false)}, "ErrCantSend", "confirm_from_transcripts", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			e := newKillEnv(t)
+			c := e.busyClient(t)
+			p := tc.p
+			p.Name = "delivery"
+			body := apitest.TemplateBody(apitest.TemplateFields{Agent: "claude", Delivery: ptr("busy_send")})
+			for _, overwrite := range []bool{false, true} {
+				p.Overwrite = overwrite
+				if overwrite {
+					if _, err := apitest.SeedTemplate(config.TemplatesDir(), p.Name, body); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before := delegateFiles(t, os.Getenv("HOME"))
+				_, err := c.MakeTemplate(p)
+				switch tc.want {
+				case "ErrDeliveryUnsupported":
+					assertDeliveryUnsupported(t, err)
+				case "ErrCantSend":
+					assertCantSend(t, err, tc.options)
+				default:
+					assertOneName(t, err, tc.want)
+				}
+				if tc.phrase != "" {
+					adviceAssertPhrase(t, err, tc.phrase)
+				}
+				if got := delegateFiles(t, os.Getenv("HOME")); !reflect.DeepEqual(got, before) {
+					t.Errorf("refusal changed files: got %v; want %v", got, before)
+				}
+				entries, statErr := os.ReadDir(config.TemplatesDir())
+				if !overwrite {
+					if !os.IsNotExist(statErr) {
+						t.Errorf("first save created templates directory: %v", statErr)
+					}
+				} else if statErr != nil || len(entries) != 1 || entries[0].Name() != "delivery.toml" {
+					t.Errorf("overwrite siblings = %v, %v; want only delivery.toml", entries, statErr)
+				}
+			}
+		})
+	}
+}
+
+func TestDeliveryMakeTemplateRoundTrip(t *testing.T) {
+	// Serial: scratch HOME.
+	t.Setenv("HOME", t.TempDir())
+	e := newKillEnv(t)
+	c, _ := e.client(t)
+	for _, tc := range []struct {
+		name, agent, delivery string
+		defaults              bool
+	}{
+		{"claude-busy", "claude", "busy_send", true},
+		{"claude-typed", "claude", "typed", false},
+		{"agentless-busy", "", "busy_send", true},
+		{"agentless-typed", "", "typed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := api.MakeTemplateParams{Name: tc.name, Agent: tc.agent, Delivery: ptr(tc.delivery)}
+			f := apitest.TemplateFields{Agent: tc.agent, Delivery: ptr(tc.delivery)}
+			if tc.defaults {
+				p.SendMode, p.ConfirmedDelivery, p.ConfirmFromTranscripts = ptr("wait_turn"), ptr(false), ptr(false)
+				if tc.agent == "claude" {
+					p.SendMode = ptr("steer_turn")
+				}
+				f.SendMode, f.ConfirmedDelivery, f.ConfirmFromTranscripts = p.SendMode, p.ConfirmedDelivery, p.ConfirmFromTranscripts
+			}
+			res, err := c.MakeTemplate(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(res.Path); err != nil || string(got) != apitest.TemplateBody(f) {
+				t.Errorf("saved Template = %q, %v", got, err)
+			}
+			got, err := config.LoadTemplate(tc.name)
+			want := config.TemplateFile{Agent: tc.agent, Delivery: f.Delivery, SendMode: f.SendMode, ConfirmedDelivery: f.ConfirmedDelivery, ConfirmFromTranscripts: f.ConfirmFromTranscripts}
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("loaded Template = %+v, %v; want %+v", got, err, want)
+			}
+		})
+	}
+}
+
+// Fresh and reused launches share call/Template validation, before any mutation.
+func TestDeliverySpawnRefusalOrder(t *testing.T) {
+	// Serial: scratch HOME and whole-trail snapshots.
+	t.Setenv("HOME", t.TempDir())
+	e := newReuseEnv(t)
+	c := e.busyClient(t)
+	plain, _ := e.client(t)
+	r := e.seedReusable(t, agentGone, reuseRowSpec{})
+	for name, f := range map[string]apitest.TemplateFields{
+		"malformed":    {Delivery: ptr("")},
+		"named":        {Agent: "codex", Delivery: ptr("busy_send")},
+		"inherit":      {Delivery: ptr("busy_send")},
+		"foreign-args": {Agent: "claude", AgentArgs: []string{"--model", "x"}, Delivery: ptr("busy_send")},
+	} {
+		if _, err := apitest.SeedTemplate(config.TemplatesDir(), name, apitest.TemplateBody(f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(config.TemplatesDir(), "unreadable.toml"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, reuse := range []bool{false, true} {
+		for _, tc := range []struct {
+			name         string
+			p            api.SpawnParams
+			want, phrase string
+			plain        bool
+		}{
+			{"empty-before-resolve", api.SpawnParams{Template: "missing", Delivery: ptr("")}, "ErrInvalidFlags", `delivery ""`, false},
+			{"unknown-before-resolve", api.SpawnParams{Template: "missing", Delivery: ptr("later")}, "ErrInvalidFlags", `delivery "later"`, false},
+			{"missing-template", api.SpawnParams{Template: "missing"}, "ErrTemplateNotFound", "", false},
+			{"missing-template-with-call", api.SpawnParams{Template: "missing", Delivery: ptr("typed")}, "ErrTemplateNotFound", "", false},
+			{"unreadable-template-with-call", api.SpawnParams{Template: "unreadable", Delivery: ptr("busy_send")}, "ErrInternal", "read template unreadable", false},
+			{"malformed-template-with-call", api.SpawnParams{Template: "malformed", Delivery: ptr("typed")}, "ErrTemplateMalformed", "delivery", false},
+			{"named-nonclaude-template", api.SpawnParams{Template: "named", Delivery: ptr("typed")}, "ErrTemplateMalformed", "requires agent claude or no agent", false},
+			{"missing-agent", api.SpawnParams{Template: "inherit"}, "ErrAgentMissing", "", false},
+			{"invalid-agent", api.SpawnParams{Agent: "unknown", Delivery: ptr("typed")}, "ErrAgentInvalid", "", false},
+			{"foreign-args", api.SpawnParams{Agent: "codex", Template: "foreign-args", Delivery: ptr("typed")}, "ErrAgentArgsMismatch", "", false},
+			{"permissions-first", api.SpawnParams{Agent: "cursor", Delivery: ptr("typed"), Permissions: &api.Permissions{Allow: []string{"Read"}}}, "ErrPermissionsUnsupported", "", false},
+			{"extra-env-first", api.SpawnParams{Agent: "codex", Delivery: ptr("typed"), ExtraEnv: map[string]string{"HOME": "/elsewhere"}}, "ErrReservedEnvKey", "", false},
+			{"disabled-agent-first", api.SpawnParams{Agent: "droid", AgentArgs: busyAgentArgs("droid"), Delivery: ptr("busy_send")}, "ErrExperimentalAgentDisabled", "", true},
+			{"unsupported-before-default", api.SpawnParams{Agent: "codex", Delivery: ptr("typed"), ConfirmedDelivery: ptr(false)}, "ErrDeliveryUnsupported", "", false},
+		} {
+			name := "fresh/" + tc.name
+			if reuse {
+				name = "reuse/" + tc.name
+			}
+			t.Run(name, func(t *testing.T) {
+				p := tc.p
+				p.CWD, p.NoPreTrust = r.CWD, true
+				if reuse {
+					p.InstanceID, p.ReuseFinished = r.ID, true
+				} else {
+					p.InstanceID = "delivery-" + uuid.NewString()[:8]
+				}
+				before := e.snapshotBusy(t, "spawn", r.resumeRow)
+				files := delegateFiles(t, os.Getenv("HOME"))
+				client := c
+				if tc.plain {
+					client = plain
+				}
+				_, err := client.Spawn(p)
+				if tc.want == "ErrDeliveryUnsupported" {
+					assertDeliveryUnsupported(t, err)
+				} else {
+					assertOneName(t, err, tc.want)
+				}
+				if tc.phrase != "" {
+					adviceAssertPhrase(t, err, tc.phrase)
+				}
+				e.assertBusyRefusedAs(t, before, "", tc.want)
+				if got := delegateFiles(t, os.Getenv("HOME")); !reflect.DeepEqual(got, files) {
+					t.Error("refused spawn changed launch/Template files")
+				}
+			})
+		}
+	}
 }
 
 // busyClient is e.client with the experimental pane-only agents enabled, so

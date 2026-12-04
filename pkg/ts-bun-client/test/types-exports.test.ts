@@ -6,7 +6,8 @@
 
 import { test, expect } from "bun:test";
 import * as ad from "../src/index.js";
-import type { VersionResult, SpawnParams, MakeTemplateParams, StatusResult, GetResult, ListRow, DecideResult, PermissionRequestInfo, Delivery } from "../src/types.js";
+import type { VersionResult, SpawnParams, MakeTemplateParams, StatusResult, GetResult, ListRow, DecideResult, PermissionRequestInfo } from "../src/types.js";
+import type { Delivery, DeliverySetting } from "../src/index.js";
 import type { SweepParams, SweepResult, SweepCheck, FindMissingParams, FindMissingResult, DialogMaybeOpenDetails, ProvenGoneHow, IdleScreenAvailability } from "../src/index.js";
 import type { SendKeysResult, ResumeParams, PauseParams, GetForceResult, GetDeliveryResult, ForceResult, ForceOutcome, ForceReason, DeliveryResult, CantSendDetails, SendAcceptedForceFailedDetails } from "../src/index.js";
 import type { AgentDefaults, DeliveryFacts, DeliveryCapabilities, DeliveryModeLimits, ForceCapability, ForceStateCapability, ConfirmFromTranscriptsCapability } from "../src/index.js";
@@ -179,6 +180,27 @@ function _assertBusySendTypes(client: ad.Client, force: GetForceResult, delivery
   void [sent, launches, pause, badMode, forced, result, details];
 }
 void _assertBusySendTypes;
+
+// DeliverySetting is a separate, closed launch setting on all three params;
+// the existing Delivery result type remains pinned above.
+function _assertDeliverySettingTypes(setting: DeliverySetting, spawn: SpawnParams, resume: ResumeParams, template: MakeTemplateParams): void {
+  const closed: "busy_send" | "typed" = setting;
+  const values: DeliverySetting[] = ["busy_send", "typed"];
+  const supplied: [SpawnParams, ResumeParams, MakeTemplateParams] = [
+    { cwd: "/ws", delivery: setting }, { instance_id: "i", delivery: setting }, { name: "t", delivery: setting },
+  ];
+  const optional: (DeliverySetting | undefined)[] = [spawn.delivery, resume.delivery, template.delivery];
+  // @ts-expect-error — DeliverySetting has exactly busy_send and typed
+  const badSetting: DeliverySetting = "delivered";
+  // @ts-expect-error — spawn cannot widen delivery to string
+  const badSpawn: SpawnParams = { cwd: "/ws", delivery: "" };
+  // @ts-expect-error — resume takes the launch setting, not a Delivery result
+  const badResume: ResumeParams = { instance_id: "i", delivery: "delivered" };
+  // @ts-expect-error — make-template takes the same two literals
+  const badTemplate: MakeTemplateParams = { name: "t", delivery: "other" };
+  void [closed, values, supplied, optional, badSetting, badSpawn, badResume, badTemplate];
+}
+void _assertDeliverySettingTypes;
 
 // Typecheck (SR-4.1, SR-4.3; MI decision 10): a forced send's result carries its force_result, every
 // force_result its carried_results, and a read's outcome may be running, with reason "".

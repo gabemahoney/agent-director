@@ -160,6 +160,53 @@ func TestLoadTemplateValidFileDecodes(t *testing.T) {
 	}
 }
 
+// Delivery is validated after send_mode and agent, before any merge can hide it.
+func TestLoadTemplateDelivery(t *testing.T) {
+	busy, typed, empty, bad := "busy_send", "typed", "", "later"
+	for _, tc := range []struct {
+		name   string
+		fields apitest.TemplateFields
+		want   error
+		phrase string
+	}{
+		{"omitted", apitest.TemplateFields{Agent: "codex"}, nil, ""},
+		{"claude-busy", apitest.TemplateFields{Agent: "claude", Delivery: &busy}, nil, ""},
+		{"claude-typed", apitest.TemplateFields{Agent: "claude", Delivery: &typed}, nil, ""},
+		{"agentless", apitest.TemplateFields{Delivery: &busy}, nil, ""},
+		{"empty", apitest.TemplateFields{Delivery: &empty}, config.ErrTemplateMalformed, `delivery=""`},
+		{"unknown", apitest.TemplateFields{Delivery: &bad}, config.ErrTemplateMalformed, `delivery="later"`},
+		{"codex", apitest.TemplateFields{Agent: "codex", Delivery: &busy}, config.ErrTemplateMalformed, "requires agent claude or no agent"},
+		{"cursor", apitest.TemplateFields{Agent: "cursor", Delivery: &typed}, config.ErrTemplateMalformed, "requires agent claude or no agent"},
+		{"droid", apitest.TemplateFields{Agent: "droid", Delivery: &busy}, config.ErrTemplateMalformed, "requires agent claude or no agent"},
+		{"opencode", apitest.TemplateFields{Agent: "opencode", Delivery: &typed}, config.ErrTemplateMalformed, "requires agent claude or no agent"},
+		{"send-mode-first", apitest.TemplateFields{SendMode: &bad, Agent: "unknown", Delivery: &empty}, config.ErrTemplateMalformed, `send_mode="later"`},
+		{"agent-first", apitest.TemplateFields{Agent: "unknown", Delivery: &empty}, config.ErrTemplateMalformed, `agent="unknown"`},
+		{"args-owner-first", apitest.TemplateFields{AgentArgs: []string{"--model", "x"}, Delivery: &empty}, config.ErrTemplateAgentMissing, "agent_args"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := apitest.TemplateBody(tc.fields)
+			path, err := apitest.SeedTemplate(templatesDir(t), tc.name, body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := config.LoadTemplate(tc.name)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("LoadTemplate = %+v, %v; want %v", got, err, tc.want)
+			}
+			if tc.want != nil {
+				if !strings.Contains(err.Error(), tc.phrase) {
+					t.Errorf("error %q; want %q", err, tc.phrase)
+				}
+			} else if !reflect.DeepEqual(got.Delivery, tc.fields.Delivery) || got.Agent != tc.fields.Agent {
+				t.Errorf("loaded agent/delivery = %q/%v; want %q/%v", got.Agent, got.Delivery, tc.fields.Agent, tc.fields.Delivery)
+			}
+			if after, err := os.ReadFile(path); err != nil || string(after) != body {
+				t.Errorf("load changed Template: %q, %v", after, err)
+			}
+		})
+	}
+}
+
 // oldTemplateKeyText is LoadTemplate's refusal of the old claude_args key
 // (SR-4.3) for template name: it names the key that replaced it.
 func oldTemplateKeyText(name string) string {

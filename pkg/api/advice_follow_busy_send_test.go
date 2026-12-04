@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -25,6 +26,163 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// A35: "leave delivery off the call" and "name a Template without delivery,
+// remove delivery from that Template, or launch without the Template".
+// Share unsupported-agent coverage with the literal recoveries; no launch matrix
+// is repeated elsewhere. Codex/Cursor without delivery are the successful controls.
+func TestAdviceFollow_A35_DeliveryUnsupportedSources(t *testing.T) {
+	// Serial: scratch HOME, OPENROUTER_API_KEY and whole-trail snapshots.
+	for _, agent := range busyAgents {
+		for _, reuse := range []bool{false, true} {
+			for _, source := range []string{"call", "template", "both"} {
+				t.Run(fmt.Sprintf("%s/reuse-%t/%s", agent, reuse, source), func(t *testing.T) {
+					t.Setenv("HOME", t.TempDir())
+					if agent == "cursor" {
+						installCursorFixtureGateway(t)
+					}
+					if agent == "opencode" {
+						t.Setenv("OPENROUTER_API_KEY", "synthetic-api-key")
+					}
+					e := newReuseEnv(t)
+					e.rowAgent = agent
+					c := e.busyClient(t)
+					r := e.seedReusable(t, agentGone, reuseRowSpec{Bare: true})
+					p := reuseParams(t, r, reuseRequest{NoPreTrust: true})
+					p.Agent, p.AgentArgs = agent, busyAgentArgs(agent)
+					p.ExtraEnv = nil
+					if !reuse {
+						p.InstanceID, p.TmuxSessionName, p.ReuseFinished = "delivery-"+uuid.NewString()[:8], "", false
+					}
+					if source != "template" {
+						p.Delivery = ptr("typed")
+					}
+					if source != "call" {
+						p.Template = "source"
+						if _, err := apitest.SeedTemplate(config.TemplatesDir(), "source", apitest.TemplateBody(apitest.TemplateFields{Delivery: ptr("busy_send")})); err != nil {
+							t.Fatal(err)
+						}
+					}
+					callAdvice := "leave delivery off the call"
+					templateAdvice := "name a Template without delivery, remove delivery from that Template, or launch without the Template"
+					sources, recovery := "the call", callAdvice
+					if source == "template" {
+						sources, recovery = `Template "source"`, templateAdvice
+					}
+					if source == "both" {
+						sources, recovery = `the call and Template "source"`, callAdvice+" and "+templateAdvice
+					}
+					refuse := func(p api.SpawnParams, sources, recovery string) {
+						t.Helper()
+						before := e.snapshotBusy(t, "spawn", r.resumeRow)
+						files := delegateFiles(t, os.Getenv("HOME"))
+						_, err := c.Spawn(p)
+						adviceAssertAdvice(t, err, api.ErrDeliveryUnsupported, recovery)
+						assertDeliveryUnsupported(t, err)
+						want := "ErrDeliveryUnsupported: spawn of agent " + agent + ": delivery (busy_send or typed) from " + sources + " requires Claude; " + recovery + "; nothing was written or launched"
+						if err != nil && err.Error() != want {
+							t.Errorf("error = %q; want %q", err, want)
+						}
+						e.assertBusyRefusedAs(t, before, "", "ErrDeliveryUnsupported")
+						if got := delegateFiles(t, os.Getenv("HOME")); !reflect.DeepEqual(got, files) {
+							t.Error("refusal changed launch/Template files")
+						}
+					}
+					refuse(p, sources, recovery)
+					if source == "both" {
+						// Removing either source alone still refuses with no effects.
+						withoutCall := p
+						withoutCall.Delivery = nil
+						refuse(withoutCall, `Template "source"`, templateAdvice)
+						withoutTemplate := p
+						withoutTemplate.Template = ""
+						refuse(withoutTemplate, "the call", callAdvice)
+					}
+					// All four agents reached the refusal through valid lane inputs.
+					// Successful controls need no pane-only guard/credential fixture.
+					if agent != "codex" && agent != "cursor" {
+						return
+					}
+					p.Delivery = nil
+					if source == "template" {
+						if _, err := apitest.SeedTemplate(config.TemplatesDir(), "source", apitest.TemplateBody(apitest.TemplateFields{})); err != nil {
+							t.Fatal(err)
+						}
+					} else if source == "both" {
+						p.Template = ""
+					}
+					res, err := c.Spawn(p)
+					if err != nil {
+						t.Fatalf("literal recovery: %v", err)
+					}
+					row, err := e.st.GetSpawn(res.InstanceID)
+					if err != nil || row.Agent != agent || row.State != store.StatePending {
+						t.Errorf("recovered spawn = %+v, %v", row, err)
+					}
+					if reuse && res.InstanceID != r.ID {
+						t.Errorf("recovery did not reuse %s", r.ID)
+					}
+					if creates := e.rec.SocketCallsOf(tmux.CallCreate); len(creates) != 1 {
+						t.Errorf("creates = %d; want one", len(creates))
+					}
+				})
+			}
+		}
+	}
+}
+
+// A35: "leave delivery off the call", followed through make-template itself.
+func TestAdviceFollow_A35_DeliveryUnsupportedMakeTemplate(t *testing.T) {
+	// Serial: scratch HOME.
+	t.Setenv("HOME", t.TempDir())
+	e := newKillEnv(t)
+	c, _ := e.client(t)
+	p := api.MakeTemplateParams{Name: "follow-delivery", Agent: "codex", Delivery: ptr("typed")}
+	_, err := c.MakeTemplate(p)
+	adviceAssertAdvice(t, err, api.ErrDeliveryUnsupported, "leave delivery off the call")
+	assertDeliveryUnsupported(t, err)
+	p.Delivery = nil
+	if _, err := c.MakeTemplate(p); err != nil {
+		t.Fatal(err)
+	}
+	if tf, err := config.LoadTemplate(p.Name); err != nil || tf.Agent != "codex" || tf.Delivery != nil {
+		t.Errorf("recovered Template = %+v, %v", tf, err)
+	}
+}
+
+// B23: "leave delivery off the call", followed through a delegated resume.
+func TestAdviceFollow_B23_DeliveryUnsupportedResume(t *testing.T) {
+	// Serial: delegateEnv captures scratch HOME and the shared trail.
+	e := newDelegateEnv(t)
+	e.covering(t)
+	e.run(t, func(req resumedelegate.Request) ([]byte, bool, error) {
+		var wire map[string]json.RawMessage
+		if err := json.Unmarshal(req.Params, &wire); err != nil {
+			t.Fatal(err)
+		}
+		if _, present := wire["delivery"]; present {
+			t.Fatalf("delivery reached delegate: %s", req.Params)
+		}
+		return delegateResult(e.row.ID), true, nil
+	})
+	check := e.untouched(t)
+	p := api.ResumeParams{InstanceID: e.row.ID, Delivery: ptr("busy_send")}
+	_, err := e.c.Resume(p)
+	adviceAssertAdvice(t, err, api.ErrDeliveryUnsupported, "leave delivery off the call")
+	assertDeliveryUnsupported(t, err)
+	if len(e.calls) != 0 {
+		t.Fatal("unsupported delivery delegated")
+	}
+	check()
+	p.Delivery = nil
+	if res, err := e.c.Resume(p); err != nil || res.InstanceID != e.row.ID {
+		t.Fatalf("literal resume recovery: %+v, %v", res, err)
+	}
+	if len(e.calls) != 1 {
+		t.Errorf("recovery delegate calls = %d; want one", len(e.calls))
+	}
+	check()
+}
 
 // busyCantSendAdvice is ErrCantSend's agent_not_covered advice (SR-9.2).
 const busyCantSendAdvice = "make the same call without them"

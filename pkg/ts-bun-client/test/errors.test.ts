@@ -27,6 +27,7 @@ import {
   ErrAgentInvalid,
   ErrAgentMissing,
   ErrCantSend,
+  ErrDeliveryUnsupported,
   ErrSendAcceptedForceFailed,
   ErrOldLayout,
   ErrPermissionsUnsupported,
@@ -78,12 +79,14 @@ test.each([
   ["ErrOldLayout", ErrOldLayout, "list"],
   ["ErrSubmissionUnconfirmed", ErrSubmissionUnconfirmed, "send-keys"],
   ["ErrCantSend", ErrCantSend, "send-keys"],
+  ["ErrDeliveryUnsupported", ErrDeliveryUnsupported, "spawn"],
   ["ErrSendAcceptedForceFailed", ErrSendAcceptedForceFailed, "send-keys"],
 ] as const)("%s: the exported class is what both factories build from its err_name", (name, Class, verb) => {
   const thrown = thrownBy(() => throwFromEnvelope(verb, { err_name: name, err_description: "d" }));
   for (const err of [errorFromEnvelope(verb, name, "d"), thrown]) {
     expect(err).toBeInstanceOf(Class);
     expect((err as AgentDirectorError).verb).toBe(verb);
+    expect((err as AgentDirectorError).errDetails).toBeNull();
     expect(err).not.toBeInstanceOf(ErrUnknownErrorName);
   }
 });

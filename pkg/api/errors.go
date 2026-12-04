@@ -63,6 +63,11 @@ var ErrSpawnNotInteractive = errors.New("ErrSpawnNotInteractive")
 // resume the row.
 var ErrSubmissionUnconfirmed = errors.New("ErrSubmissionUnconfirmed")
 
+// ErrDeliveryUnsupported means a non-Claude launch or Template states delivery.
+// Only Claude accepts busy_send or typed. Remove delivery from every stated
+// source: the call and/or Template. It carries no err_details.
+var ErrDeliveryUnsupported = errors.New("ErrDeliveryUnsupported")
+
 // ErrCantSend is a busy-send refusal (SR-9.4): nothing was stored, sent or
 // typed. Its err_details (CantSendDetails) carry class cant_send, the
 // machine-readable reason, resend_safe and retry_with. Reason

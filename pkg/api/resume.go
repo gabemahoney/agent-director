@@ -121,6 +121,10 @@ type ResumeParams struct {
 	// Codex and Cursor refuse non-empty lists with ErrPermissionsUnsupported
 	// after the resumable-state and session-ID checks.
 	Allow []string `json:"allow,omitempty"`
+	// Delivery selects busy_send or typed for this Claude launch only.
+	// Nil is omitted; non-Claude rows refuse a supplied setting.
+	Delivery *string `json:"delivery,omitempty"`
+
 	// SendMode (wait_turn or steer_turn), ConfirmedDelivery and
 	// ConfirmFromTranscripts override the conversation's Agent Defaults and
 	// SR-4.5's experimental setting for the resumed Launch; nil keeps them.
@@ -349,9 +353,12 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 // tmux call; a delegated call follows the recipient's guards):
 //
 //  1. GetSpawn → ErrSpawnNotFound when the id is unknown, after a send_mode
-//     that is neither wait_turn nor steer_turn → ErrInvalidFlags.
+//     that is neither wait_turn nor steer_turn, or delivery neither
+//     busy_send nor typed → ErrInvalidFlags. Immediately after reading the
+//     row, delivery on a non-Claude row gives ErrDeliveryUnsupported;
+//     leave delivery off the call. Empty legacy agents are Claude.
 //  2. Read the busy-send conversation binding; a covered provider absent
-//     from this runtime delegates the whole call to a covering runtime.
+//     from this runtime delegates to a covering runtime, without Delivery.
 //  3. A resume setting an Agent Default or confirm_from_transcripts is
 //     decided (resumeDefaultsGate): busy send not covering the new Launch
 //     → ErrCantSend, reason agent_not_covered (SR-9.2).
@@ -462,9 +469,15 @@ func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, 
 	if err := checkSendMode("resume", params.SendMode); err != nil {
 		return ResumeResult{}, err
 	}
+	if err := checkDelivery("resume", params.Delivery); err != nil {
+		return ResumeResult{}, err
+	}
 	row, err := s.GetSpawn(params.InstanceID)
 	if err != nil {
 		return ResumeResult{}, err
+	}
+	if params.Delivery != nil && row.Agent != "" && row.Agent != config.AgentClaude {
+		return ResumeResult{}, deliveryUnsupportedError("resume of agent "+row.Agent, true, "")
 	}
 	if reader, ok := s.(busySendConversationBindingReader); ok {
 		binding, err := reader.GetBusySendConversationBinding(params.InstanceID)
@@ -475,7 +488,9 @@ func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, 
 			if call.delegate == nil {
 				return ResumeResult{}, fmt.Errorf("resume: this runtime cannot serve the covered provider; nothing was written or launched")
 			}
-			return call.delegate(params, binding.Provider)
+			delegated := params
+			delegated.Delivery = nil
+			return call.delegate(delegated, binding.Provider)
 		}
 	}
 	if err := resumeDefaultsGate(s, row, params); err != nil {
@@ -1133,7 +1148,11 @@ func launchInProgressError(row Spawn) error {
 //
 // Errors:
 //   - [ErrInvalidFlags]: instance_id is empty, or SendMode is neither
-//     wait_turn nor steer_turn; nothing was read, written or launched.
+//     wait_turn nor steer_turn, or Delivery is neither busy_send nor typed;
+//     nothing was read, written or launched.
+//   - [ErrDeliveryUnsupported]: Delivery (busy_send or typed) is supplied
+//     for a non-Claude row; leave delivery off the call. Refused immediately
+//     after reading the row, before delegation or any write or launch.
 //   - [ErrCantSend]: SendMode, ConfirmedDelivery or ConfirmFromTranscripts is
 //     set and busy send would not cover the resumed Launch (the published
 //     conversation's recorded coverage, raised by the row's agent kind):

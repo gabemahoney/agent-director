@@ -24,6 +24,7 @@ Launch a tracked tmux agent. Returns the instance_id and pre_trust (ok, skipped 
 
 ### Parameters
 
+- `delivery` (string, optional): Claude delivery setting: busy_send or typed. A supplied value overrides the Template for this launch only; omission inherits it. Other agents refuse delivery from either source with ErrDeliveryUnsupported; remove it from the call and, if set there, name a Template without delivery, remove its delivery, or launch without the Template. Invalid call values are ErrInvalidFlags; Template load errors still come first for a valid call value.
 - `cwd` (string, required): Absolute (or ~/-prefixed) path the Spawn's agent starts in. Required.
 - `template` (string, optional): Optional named template under ~/.config/agent-director/templates/. Per-call params layer on top (scalars replace; maps merge; permissions arrays concat; agent_args replaces wholesale).
 - `agent` (string, optional): The agent to launch: claude (Claude Code), codex (Codex) or cursor (Cursor fresh Linux ACP), case-sensitive; empty or absent means not given. A per-call agent overrides the template's; with neither, ErrAgentMissing; an unrecognized value, ErrAgentInvalid. Experimental agents require an install opt-in. A template's non-empty agent_args are inherited only when the template's agent is this agent, else ErrAgentArgsMismatch (this call's supplied agent_args replace them, including an explicit empty Go/MCP array; CLI/TypeScript empty arrays are omitted). A codex, cursor or pane-only spawn with any allow, deny or ask entry, from the call or the template, is refused with ErrPermissionsUnsupported. The row records the agent for life; get, get-many and list show it.
@@ -51,6 +52,7 @@ Launch a tracked tmux agent. Returns the instance_id and pre_trust (ok, skipped 
 
 ### Errors
 
+- `ErrDeliveryUnsupported`
 - `ErrCwdMissing`
 - `ErrCwdNotAPath`
 - `ErrCwdNotFound`
@@ -467,6 +469,7 @@ Resume latest ended/missing: saved args/env/cwd/transcript; new tmux. Cursor: na
 
 ### Parameters
 
+- `delivery` (string, optional): Claude delivery setting: busy_send or typed, for this launch only. Other agents refuse a supplied setting with ErrDeliveryUnsupported before delegation; leave delivery off the call. Invalid values are ErrInvalidFlags before row lookup.
 - `instance_id` (string, required): Id of the finished (ended or missing) row to resume. A covered provider absent from this runtime delegates the whole call to the newest retained compatible covering version by installed_sequence, independent of current. None installed: ErrSpawnNotResumable with err_details.cause covering_version_unavailable and provider; nothing changes, install a covering version and retry. A started delegate without a usable reply gives plain ErrInternal without details: outcome unknown, a Launch may exist; check get, never auto-retry. Sets parent_id from the caller's AGENT_DIRECTOR_INSTANCE_ID. Cursor uses current cursor_path and the latest conversation/protected transcript. Successful creation with a lost tmux create reply returns instance_id and pre_trust for every agent, with no restoration or retry. Delegated outcomes follow docs/caller-contract.md#launch-end-resume-and-reuse. Replay removes parsed session selectors, Claude print mode, cloud controls orphaned by selector removal and the prompt (operands, an unowned -- and what follows; an unknown option's next word counts) without changing stored agent_args. Claude inputs missing a recognized required value get literal filtering only; otherwise options and owned values retain parsed meaning. Altered Claude short clusters are re-encoded only when needed to preserve that meaning; otherwise order and spelling survive.
 - `allow` ([]string, optional): permissions.allow entries for this Claude launch only; never saved. Caller order retained; CLI flag repeatable. Omitted or empty adds none. Codex/Cursor refuse entries with ErrPermissionsUnsupported after state and session-ID checks.
 - `send_mode` (string, optional): Agent Default Send Mode: wait_turn or steer_turn. Omitted keeps the conversation's. Covered Agents only: setting it (wait_turn included) for a Launch of any other agent is refused with ErrCantSend, reason agent_not_covered, before anything is written. A send_mode the agent is not offered: reason steer_unsupported.
@@ -480,6 +483,7 @@ Resume latest ended/missing: saved args/env/cwd/transcript; new tmux. Cursor: na
 
 ### Errors
 
+- `ErrDeliveryUnsupported`
 - `ErrInvalidFlags`
 - `ErrCantSend`
 - `ErrAgentCapabilityUnsupported`
@@ -568,6 +572,7 @@ Save preset ~/.config/agent-director/templates/NAME.toml. Per-invocation params 
 
 ### Parameters
 
+- `delivery` (string, optional): Store delivery = busy_send or typed. An invalid value is ErrTemplateMalformed. A named non-Claude agent refuses it with ErrDeliveryUnsupported; leave delivery off the call. With typed, any Agent Default is ErrCantSend agent_not_covered, even without an agent. Omission stores no key.
 - `name` (string, required): Template name. Must be filename-safe (no path separators, no leading dot, no `..`).
 - `cwd` (string, optional): Bake a default cwd into the template. Per-call cwd overrides.
 - `agent` (string, optional): Bake the template's agent: claude (Claude Code), codex (Codex) or cursor (Cursor fresh Linux ACP), case-sensitive; empty or absent means none, and no agent key is stored. An unrecognized value is refused with ErrTemplateMalformed. Experimental agents require an install opt-in. A non-empty agent_args needs an agent (ErrTemplateAgentMissing): the arguments belong to it. A codex, cursor or pane-only template with any allow, deny or ask entry is refused with ErrPermissionsUnsupported. A spawn that names no agent takes the template's.
@@ -589,6 +594,7 @@ Save preset ~/.config/agent-director/templates/NAME.toml. Per-invocation params 
 
 ### Errors
 
+- `ErrDeliveryUnsupported`
 - `ErrTemplateNameUnsafe`
 - `ErrTemplateExists`
 - `ErrTemplateMalformed`

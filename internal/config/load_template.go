@@ -42,6 +42,8 @@ import (
 //     (case-sensitive) → ErrTemplateMalformed, whatever agent the spawn
 //     names; then a non-empty agent_args with no agent →
 //     ErrTemplateAgentMissing (SR-1.3, SR-2.1).
+//   - delivery validation follows: only busy_send or typed, and only with
+//     agent claude or no agent; otherwise ErrTemplateMalformed.
 //
 // LoadTemplate is read-only; it never creates or modifies the
 // templates dir. The merge step (spawn.Resolve) consumes the returned
@@ -106,6 +108,15 @@ func LoadTemplate(name string) (TemplateFile, error) {
 		return TemplateFile{}, fmt.Errorf("%w: %s: agent_args are set but the template names no agent; "+
 			"add agent = %q, %q or %q, or remove agent_args",
 			ErrTemplateAgentMissing, name, AgentClaude, AgentCodex, AgentCursor)
+	}
+
+	if tf.Delivery != nil {
+		if !ValidDelivery(*tf.Delivery) {
+			return TemplateFile{}, fmt.Errorf("%w: %s: delivery=%q (want busy_send/typed)", ErrTemplateMalformed, name, *tf.Delivery)
+		}
+		if tf.Agent != "" && tf.Agent != AgentClaude {
+			return TemplateFile{}, fmt.Errorf("%w: %s: delivery (busy_send or typed) requires agent claude or no agent", ErrTemplateMalformed, name)
+		}
 	}
 
 	return tf, nil

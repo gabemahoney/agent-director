@@ -130,6 +130,9 @@ func runSpawnWithReuseStore(s *store.Store, collisions spawn.CollisionChecker, r
 	if err := checkSendMode("spawn", params.SendMode); err != nil {
 		return SpawnResult{}, err
 	}
+	if err := checkDelivery("spawn", params.Delivery); err != nil {
+		return SpawnResult{}, err
+	}
 	r, err := spawn.Resolve(params, cfg)
 	if err != nil {
 		return SpawnResult{}, err
@@ -144,6 +147,13 @@ func runSpawnWithReuseStore(s *store.Store, collisions spawn.CollisionChecker, r
 	}
 	if err := spawn.Validate(&r); err != nil {
 		return SpawnResult{}, err
+	}
+	if r.Agent != config.AgentClaude && r.Delivery != nil {
+		template := ""
+		if r.TemplateDeliverySupplied {
+			template = r.Template
+		}
+		return SpawnResult{}, deliveryUnsupportedError("spawn of agent "+r.Agent, params.Delivery != nil, template)
 	}
 	idCheck, err := spawn.ApplyDefaults(&r, cfg, collisions)
 	if err != nil {
@@ -370,10 +380,16 @@ func hasControlChar(id string) bool {
 //     raw malformed key text. Nothing is written or launched.
 //   - ErrInvalidFlags: InstanceID contains an ASCII control character,
 //     IdleScreenTimeoutSeconds is negative or above 9223372036, or SendMode
-//     is neither wait_turn nor steer_turn; or the composed launch's argv/env
+//     is neither wait_turn nor steer_turn, or Delivery is neither busy_send
+//     nor typed; or the composed launch's argv/env
 //     exceeds the exec-size preflight budget or contains NUL. Refused before
 //     pre-trust, launch files, the insert or reuse reset; no row is inserted or
 //     changed and nothing is launched.
+//   - ErrDeliveryUnsupported: the resolved Agent is not Claude and delivery
+//     (busy_send or typed) comes from the call, Template or both. Leave it
+//     off the call and, if the Template states it, name a Template without
+//     delivery, remove delivery from that Template, or launch without it.
+//     Refused after agent validation, before defaults, writes or launch.
 //   - ErrCantSend: SendMode, ConfirmedDelivery or ConfirmFromTranscripts is
 //     set, by the call or its template, and busy send does not cover the
 //     resolved agent: reason agent_not_covered; or SendMode is one the

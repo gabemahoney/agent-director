@@ -134,6 +134,10 @@ type SpawnParams struct {
 	// carry it.
 	IdleScreenTimeoutSeconds int
 
+	// Delivery is busy_send or typed for Claude; nil takes the Template value.
+	// A supplied value applies to this launch only and is never saved.
+	Delivery *string `json:"delivery,omitempty"`
+
 	// SendMode (wait_turn or steer_turn) and ConfirmedDelivery are the
 	// Launch's Agent Defaults, and ConfirmFromTranscripts SR-4.5's
 	// experimental setting. nil is not supplied, and Resolve then takes the
@@ -157,9 +161,8 @@ type Permissions struct {
 	Ask   []string
 }
 
-// Resolved is the post-template input to validation. Epic 3 keeps the
-// template merge a no-op; Resolve(p, cfg) wraps p verbatim. Epic 7 will
-// replace this with the real merge.
+// Resolved is the post-template input to validation, including the source
+// facts validation and refusal advice need after merging.
 //
 // The split between SpawnParams and Resolved keeps the validation /
 // defaults functions decoupled from the template loader so unit tests can
@@ -205,6 +208,10 @@ type Resolved struct {
 	// from the resolved agent (ErrAgentArgsMismatch, SR-2.1).
 	InheritedArgsAgent string
 
+	// TemplateDeliverySupplied retains the Template source even when the call
+	// overrides its value, so an unsupported-agent refusal names both sources.
+	TemplateDeliverySupplied bool
+
 	// DisableAskUser is cfg.Defaults.DisableAskUser as Resolve saw it: when
 	// true, Codex's question tool is kept off, so Validate refuses a Codex
 	// argument that would turn it back on (CheckCodexArgs). The Codex launch
@@ -235,7 +242,7 @@ type Resolved struct {
 //     Explicit empty (len=0, non-nil) replaces (with an empty slice).
 //     Inherited non-empty template arguments are recorded in
 //     Resolved.InheritedArgsAgent for the ownership check (SR-2.1).
-//   - SendMode, ConfirmedDelivery, ConfirmFromTranscripts: per-call non-nil
+//   - Delivery, SendMode, ConfirmedDelivery, ConfirmFromTranscripts: per-call non-nil
 //     REPLACES the template's value, false included; nil takes the
 //     template's, which may be nil too.
 //
@@ -264,6 +271,9 @@ func Resolve(p SpawnParams, cfg config.Config) (Resolved, error) {
 	}
 	if merged.Agent == "" {
 		merged.Agent = tmpl.Agent
+	}
+	if merged.Delivery == nil {
+		merged.Delivery = tmpl.Delivery
 	}
 	if merged.SendMode == nil {
 		merged.SendMode = tmpl.SendMode
@@ -312,7 +322,7 @@ func Resolve(p SpawnParams, cfg config.Config) (Resolved, error) {
 		}
 	}
 
-	return Resolved{SpawnParams: merged, InheritedArgsAgent: inheritedArgsAgent, DisableAskUser: cfg.Defaults.DisableAskUser, Experimental: cfg.Experimental}, nil
+	return Resolved{SpawnParams: merged, TemplateDeliverySupplied: tmpl.Delivery != nil, InheritedArgsAgent: inheritedArgsAgent, DisableAskUser: cfg.Defaults.DisableAskUser, Experimental: cfg.Experimental}, nil
 }
 
 // mergeStringMap layers `over` on top of `base`. Per-call wins on

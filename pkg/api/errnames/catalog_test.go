@@ -49,6 +49,7 @@ func TestClassifyKnown(t *testing.T) {
 // under their own names, wrapped as callers meet them (SR-1.6).
 func TestClassifyAgentErrors(t *testing.T) {
 	for name, sentinel := range map[string]error{
+		"ErrDeliveryUnsupported":    api.ErrDeliveryUnsupported,
 		"ErrAgentMissing":           api.ErrAgentMissing,
 		"ErrAgentInvalid":           api.ErrAgentInvalid,
 		"ErrAgentArgsMismatch":      api.ErrAgentArgsMismatch,

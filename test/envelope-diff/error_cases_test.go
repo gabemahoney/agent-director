@@ -125,6 +125,17 @@ func TestEnvelopeDiff_Error(t *testing.T) {
 				apitest.AssertDescription(t, clientParsed.ErrDescription, c, forbid...)
 			}
 			// ── 8b. Assert the row's err_details exactly ─────────────────
+			if ec.errName == "ErrDeliveryUnsupported" {
+				for _, raw := range [][]byte{cliEnv, clientEnv} {
+					var fields map[string]json.RawMessage
+					if err := json.Unmarshal(raw, &fields); err != nil {
+						t.Fatal(err)
+					}
+					if _, present := fields["err_details"]; present {
+						t.Errorf("ErrDeliveryUnsupported must omit err_details: %s", raw)
+					}
+				}
+			}
 			if ec.details != nil || ec.detailsFor != nil {
 				for _, side := range []struct {
 					name string

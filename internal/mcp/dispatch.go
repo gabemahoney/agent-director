@@ -99,6 +99,7 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 			TmuxSessionName          *string           `json:"tmux_session_name"`
 			ReuseFinished            bool              `json:"reuse_finished"`
 			IdleScreenTimeoutSeconds int               `json:"idle_screen_timeout_seconds"`
+			Delivery                 *string           `json:"delivery"`
 			SendMode                 *string           `json:"send_mode"`
 			ConfirmedDelivery        *bool             `json:"confirmed_delivery"`
 			ConfirmFromTranscripts   *bool             `json:"confirm_from_transcripts"`
@@ -124,6 +125,7 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 
 			IdleScreenTimeoutSeconds: raw.IdleScreenTimeoutSeconds,
 
+			Delivery:               raw.Delivery,
 			SendMode:               raw.SendMode,
 			ConfirmedDelivery:      raw.ConfirmedDelivery,
 			ConfirmFromTranscripts: raw.ConfirmFromTranscripts,
@@ -295,6 +297,7 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 			Ask       []string          `json:"ask"`
 			Overwrite bool              `json:"overwrite"`
 
+			Delivery               *string `json:"delivery"`
 			SendMode               *string `json:"send_mode"`
 			ConfirmedDelivery      *bool   `json:"confirmed_delivery"`
 			ConfirmFromTranscripts *bool   `json:"confirm_from_transcripts"`
@@ -316,6 +319,7 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 			AgentDirectorLabels: labels,
 			Overwrite:           raw.Overwrite,
 
+			Delivery:               raw.Delivery,
 			SendMode:               raw.SendMode,
 			ConfirmedDelivery:      raw.ConfirmedDelivery,
 			ConfirmFromTranscripts: raw.ConfirmFromTranscripts,
@@ -454,8 +458,8 @@ func checkParamNames(v manifest.VerbDef, args json.RawMessage) error {
 		api.ErrInvalidFlags, v.Name, noun, strings.Join(unknown, ", "), list)
 }
 
-// busySendOptionParams are the busy-send settings whose null must not read as
-// omitted: an explicit null would otherwise decode as absent (or, for
+// busySendOptionParams are delivery and the busy-send settings whose null
+// must not read as omitted: an explicit null would otherwise decode as absent (or, for
 // only_if_waiting, as today's pause), silently dropping a setting the caller
 // named (SR-8.1). Only an optional param of these names is such a setting: a
 // required one (get-delivery's caller_uuid) is a lookup key, whose null
@@ -465,6 +469,7 @@ func checkParamNames(v manifest.VerbDef, args json.RawMessage) error {
 // pause, and no error description advises running pause, so its refusal says
 // only that nothing was ended.
 var busySendOptionParams = map[string]string{
+	"delivery":  "omit it to inherit delivery where applicable",
 	"send_mode": omitToUnset, "confirmed_delivery": omitToUnset, "caller_uuid": omitToUnset, "force": omitToUnset,
 	"confirm_from_transcripts": omitToUnset, "only_if_waiting": "nothing was ended",
 }

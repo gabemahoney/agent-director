@@ -25,6 +25,18 @@ var cantSendDetails = map[string]any{"class": "cant_send", "reason": "agent_not_
 
 var busySendErrorCases = append([]errorCase{
 	acceptedForceFailureRow(),
+	busySendRow("spawn", "ErrDeliveryUnsupported", busySendSeedNone,
+		map[string]any{"cwd": "/tmp", "agent": "codex", "delivery": "typed"},
+		[]string{"spawn", "--cwd", "/tmp", "--agent", "codex", "--delivery", "typed"},
+		nil, "delivery (busy_send or typed)", "from the call requires Claude", "leave delivery off the call", "nothing was written or launched"),
+	busySendRow("resume", "ErrDeliveryUnsupported", busySendSeedRow("id-setting-resume", store.StateEnded),
+		map[string]any{"instance_id": "id-setting-resume", "delivery": "busy_send"},
+		[]string{"resume", "--instance-id", "id-setting-resume", "--delivery", "busy_send"},
+		nil, "delivery (busy_send or typed)", "from the call requires Claude", "leave delivery off the call", "nothing was written or launched"),
+	busySendRow("make-template", "ErrDeliveryUnsupported", busySendSeedNone,
+		map[string]any{"name": "delivery-tpl", "agent": "codex", "delivery": "busy_send"},
+		[]string{"make-template", "--name", "delivery-tpl", "--agent", "codex", "--delivery", "busy_send"},
+		nil, "delivery (busy_send or typed)", "from the call requires Claude", "leave delivery off the call", "nothing was written or launched"),
 	busySendRow("send-keys", "ErrCantSend", busySendSeedRow("id-busy-keys", store.StateWaiting),
 		map[string]any{"instance_id": "id-busy-keys", "text": "hi", "send_mode": "wait_turn", "confirmed_delivery": false},
 		[]string{"send-keys", "--instance-id", "id-busy-keys", "--text", "hi", "--send-mode", "wait_turn", "--confirmed-delivery=false"},

@@ -312,6 +312,9 @@ export declare class ErrSendKeysWhileRelayed extends AgentDirectorError {
  */
 export declare class ErrCantSend extends AgentDirectorError {
 }
+/** Mirrors ErrDeliveryUnsupported: remove delivery (busy_send or typed) from each named source for a non-Claude launch. */
+export declare class ErrDeliveryUnsupported extends AgentDirectorError {
+}
 /**
  * Mirrors ErrSendAcceptedForceFailed (package: api): the Message was accepted or its pair
  * repeated, but its separate force step failed. `errDetails` is a

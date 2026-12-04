@@ -88,6 +88,7 @@ var Catalog = []Entry{
 	{Name: "ErrSpawnNotPausable", Err: api.ErrSpawnNotPausable},
 	{Name: "ErrPauseTimeout", Err: api.ErrPauseTimeout},
 	{Name: "ErrSubmissionUnconfirmed", Err: api.ErrSubmissionUnconfirmed},
+	{Name: "ErrDeliveryUnsupported", Err: api.ErrDeliveryUnsupported},
 	{Name: "ErrCantSend", Err: api.ErrCantSend},
 	{Name: "ErrSendAcceptedForceFailed", Err: api.ErrSendAcceptedForceFailed},
 	{Name: "ErrListInvalidLabel", Err: api.ErrListInvalidLabel},

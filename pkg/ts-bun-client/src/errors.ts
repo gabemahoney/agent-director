@@ -487,6 +487,8 @@ export class ErrSendKeysWhileRelayed extends AgentDirectorError {}
  * the same call without busy-send options can succeed (`retry_with` `new_send`).
  */
 export class ErrCantSend extends AgentDirectorError {}
+/** Mirrors ErrDeliveryUnsupported: remove delivery (busy_send or typed) from each named source for a non-Claude launch. */
+export class ErrDeliveryUnsupported extends AgentDirectorError {}
 /**
  * Mirrors ErrSendAcceptedForceFailed (package: api): the Message was accepted or its pair
  * repeated, but its separate force step failed. `errDetails` is a
@@ -696,6 +698,7 @@ const ERROR_TABLE = {
   // api package
   ErrSpawnNotInteractive,
   ErrSubmissionUnconfirmed,
+  ErrDeliveryUnsupported,
   ErrCantSend,
   ErrSendAcceptedForceFailed,
   ErrSendKeysWhileRelayed,

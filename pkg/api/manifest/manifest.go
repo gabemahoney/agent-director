@@ -478,6 +478,7 @@ var Verbs = []VerbDef{
 		Callable:    true,
 		HandleFree:  false,
 		Params: append([]ParamDef{
+			{Name: "delivery", Type: "string", Description: "Claude delivery setting: busy_send or typed. A supplied value overrides the Template for this launch only; omission inherits it. Other agents refuse delivery from either source with ErrDeliveryUnsupported; remove it from the call and, if set there, name a Template without delivery, remove its delivery, or launch without the Template. Invalid call values are ErrInvalidFlags; Template load errors still come first for a valid call value.", Required: false, Nullable: false, AllowEmpty: false, AllowedValues: []string{"busy_send", "typed"}},
 			{
 				Name:          "cwd",
 				Type:          "string",
@@ -634,6 +635,7 @@ var Verbs = []VerbDef{
 			{Name: "dropped_args", Type: "[]string", Description: "Original resume arguments removed on a finished-agent switch, in argv order. Omitted when empty; starts fresh and resumes nothing.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 		},
 		ErrorNames: []string{
+			"ErrDeliveryUnsupported",
 			"ErrCwdMissing",
 			"ErrCwdNotAPath",
 			"ErrCwdNotFound",
@@ -1237,6 +1239,7 @@ var Verbs = []VerbDef{
 		Callable:   true,
 		HandleFree: false,
 		Params: append([]ParamDef{
+			{Name: "delivery", Type: "string", Description: "Claude delivery setting: busy_send or typed, for this launch only. Other agents refuse a supplied setting with ErrDeliveryUnsupported before delegation; leave delivery off the call. Invalid values are ErrInvalidFlags before row lookup.", Required: false, Nullable: false, AllowEmpty: false, AllowedValues: []string{"busy_send", "typed"}},
 			{
 				Name:          "instance_id",
 				Type:          "string",
@@ -1268,6 +1271,7 @@ var Verbs = []VerbDef{
 			},
 		},
 		ErrorNames: []string{
+			"ErrDeliveryUnsupported",
 			"ErrInvalidFlags",
 			"ErrCantSend",
 			"ErrAgentCapabilityUnsupported",
@@ -1334,6 +1338,7 @@ var Verbs = []VerbDef{
 		Callable:    true,
 		HandleFree:  false,
 		Params: append([]ParamDef{
+			{Name: "delivery", Type: "string", Description: "Store delivery = busy_send or typed. An invalid value is ErrTemplateMalformed. A named non-Claude agent refuses it with ErrDeliveryUnsupported; leave delivery off the call. With typed, any Agent Default is ErrCantSend agent_not_covered, even without an agent. Omission stores no key.", Required: false, Nullable: false, AllowEmpty: false, AllowedValues: []string{"busy_send", "typed"}},
 			{
 				Name:          "name",
 				Type:          "string",
@@ -1438,6 +1443,7 @@ var Verbs = []VerbDef{
 			{Name: "path", Type: "string", Description: "Absolute path of the written template file.", Nullable: false, AllowEmpty: false, AllowedValues: nil},
 		},
 		ErrorNames: []string{
+			"ErrDeliveryUnsupported",
 			"ErrTemplateNameUnsafe",
 			"ErrTemplateExists",
 			"ErrTemplateMalformed",
