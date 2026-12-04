@@ -456,7 +456,7 @@ func currentStateEvidenceSet(value, src string) (string, []any) {
  AND ` + claudeTurnRecordSQL + ` IS NOT NULL THEN json_set(` + expr + `, '$.claude_turn', json(` + claudeTurnRecordSQL + `)) ELSE ` + expr + ` END`
 		args = append(args, args...)
 	}
-	return set, args
+	return claudeEndEvidenceSet(set), args
 }
 
 // cursorStateEvidenceSet updates failure metadata in the same expression as

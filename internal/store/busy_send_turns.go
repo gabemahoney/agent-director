@@ -336,6 +336,7 @@ func (s *Store) ReadBusySendTurnEndPrompts(ctx context.Context, in BusySendTurnE
 	if _, ok := in.observed(); !ok {
 		return nil, nil
 	}
+	s.beforeClaudeEndEffect(in.Gate, "steer_read")
 	var out []BusySendTurnEndPrompt
 	err := s.WithContext(ctx).readWithin(DefaultLockWait, "", func(ctx context.Context, conn *sql.Conn) error {
 		if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
@@ -399,6 +400,7 @@ func (s *Store) RecordBusySendTurnEnd(ctx context.Context, in BusySendTurnEnd) (
 	for _, p := range in.Prompts {
 		entry[p] = true
 	}
+	s.beforeClaudeEndEffect(in.Gate, "steer")
 	err := s.inDurableWriteTxContext(ctx, DefaultLockWait, func(ctx context.Context, conn *sql.Conn) error {
 		out = BusySendTurnEndResult{Outcome: BusySendTurnEndStale}
 		f, ok, err := readBusySendTurnEndAuthority(ctx, conn, in)
@@ -437,8 +439,12 @@ func (s *Store) RecordBusySendTurnEnd(ctx context.Context, in BusySendTurnEnd) (
 // Launch is covered, running, route claude_hooks and exactly in.Destination.
 // ok is false, with no error, for any of those that fails or a missing row.
 func readBusySendTurnEndAuthority(ctx context.Context, conn *sql.Conn, in BusySendTurnEnd) (busySendIssueFacts, bool, error) {
+	current, err := claudeEndCurrent(ctx, conn, in.InstanceID, in.Gate)
+	if err != nil || !current {
+		return busySendIssueFacts{}, false, err
+	}
 	var gate bool
-	err := conn.QueryRowContext(ctx, `SELECT CASE WHEN `+hookGateSQL+` THEN 1 ELSE 0 END FROM spawns WHERE instance_id = ?`,
+	err = conn.QueryRowContext(ctx, `SELECT CASE WHEN `+hookGateSQL+` THEN 1 ELSE 0 END FROM spawns WHERE instance_id = ?`,
 		append(hookGateArgs(in.Gate), in.InstanceID)...).Scan(&gate)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && !gate {
 		return busySendIssueFacts{}, false, nil

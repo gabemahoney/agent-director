@@ -702,11 +702,11 @@ var repairCheckPermissionSQL = `UPDATE spawns
         observation_version = observation_version + 1,
         settled_state = ` + repairNewStateSQL + `,
         settled_evidence = NULL,
-        state_evidence = json_patch(json_object('v', ` + repairNewStateSQL + `, 'life', life_number, 'token', launch_token,
-          'epoch', permission_epoch + 1, 'at', ` + nowMsSQL + `, 'src', '` + EvidenceStore + `', 'checked', ` + nowMsSQL + `),
-          CASE WHEN idle_since IS NULL AND agent IN ('claude', '') AND ` + stateEvidenceCurrentSQL + `
-            AND ` + claudeTurnRecordSQL + ` IS NOT NULL
-          THEN json_object('claude_turn', json(` + claudeTurnRecordSQL + `)) ELSE '{}' END),
+        state_evidence = ` + preserveClaudeEndHistory(`json_patch(json_object('v', `+repairNewStateSQL+`, 'life', life_number, 'token', launch_token,
+          'epoch', permission_epoch + 1, 'at', `+nowMsSQL+`, 'src', '`+EvidenceStore+`', 'checked', `+nowMsSQL+`),
+          CASE WHEN idle_since IS NULL AND agent IN ('claude', '') AND `+stateEvidenceCurrentSQL+`
+            AND `+claudeTurnRecordSQL+` IS NOT NULL
+          THEN json_object('claude_turn', json(`+claudeTurnRecordSQL+`)) ELSE '{}' END)`) + `,
         state_changed_ms = ` + nowMsSQL + `,
         ` + launchStartClear + `,
         ` + rowVersionAdvance + `

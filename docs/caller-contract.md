@@ -3095,11 +3095,25 @@ Other hookless families and Claude Code 2.1.280 are not recognised. Missing
 correlation, or malformed, partial, oversized or ambiguous current-turn evidence,
 leaves the row `working` until another eligible event changes it.
 
-`StopFailure` is asynchronous and has no fixed write deadline. A delayed
-report from turn A can land after turn B starts through pane input, explicitly
-forced delivery, or ordinary delivery woken by A's transcript recovery. That
-uncorrelated late report can overwrite B with `waiting` and run its usual
-turn-end effects. Transcript recovery does not fence late end hooks.
+Claude's main `Stop`, `StopFailure` and idle-prompt `Notification` apply their
+end effects only while the report passes the current-turn checks. A valid
+`prompt_id` in the last eight replaced prompt IDs makes the report superseded.
+That history survives waiting and transcript recovery; a session rotation,
+new launch or new life resets it. Each effect also checks that no main turn
+start was recorded after the report's entry sample, even if that start had
+the same ID or no ID. A rejected effect is a quiet no-op.
+
+A superseded report cannot mark a running row `waiting`, wake delivery into
+the running turn, prove an open Dialog's request gone, admit steered input or
+close subagent claims. These checks add no state, error, field or API.
+
+`StopFailure` is asynchronous and has no fixed write deadline. Without
+positive ordering evidence, a delayed report can still affect a newer turn
+that started before the report's entry sample. This includes a missing or
+invalid `prompt_id`, an unknown ID or one older than the eight retained IDs,
+and Claude reporting the newer turn's ID instead. Missing or erased history
+also supplies no ordering evidence. Those reports still apply so a missing
+ID or lost start does not leave a genuinely ended turn stuck `working`.
 
 If Claude's applicable turn-end hook and idle-prompt Notification are lost
 and transcript recovery is unavailable, the row can stay `working` while idle.
@@ -3110,8 +3124,9 @@ or [keyless pause](#keyless-pause-of-a-covered-agent) for covered Claude.
 dialog proof or other lost-hook effects. Relay delivery is derived when a
 request is read; it does not wait for a sweep.
 
-A hook that ends a turn proves gone only the requests recorded before the
-whole second it started. This holds for a main-turn end (Claude's `Stop`,
+Claude's main end reports must pass the current-turn checks above to supply
+`turn_end` proof. Every turn-end proof covers only requests recorded before
+the whole second its hook started. This time cut holds for a main-turn end (Claude's `Stop`,
 `StopFailure` or idle-prompt Notification, Codex's `Stop` or `Interrupt`) and for a Claude
 subagent's `SubagentStop`, which covers only that subagent's requests. A
 request recorded in that second, even just before the turn ended, stays

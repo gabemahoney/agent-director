@@ -558,6 +558,19 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 		res.EventName == "SessionStart" && res.SoftRefresh
 	codexTurnGate(&gate, res)
 	claudeTurnGate(&gate, res)
+	// Sample before the steer entry read and any end effect. Each writer
+	// rechecks this generation and positive predecessor order under its lock.
+	if res.Agent == store.AgentClaude && res.TurnEnded() {
+		if sampler, ok := st.(interface {
+			SampleClaudeEnd(string) (*store.ClaudeEndSample, error)
+		}); ok {
+			gate.ClaudeEnd, err = sampler.SampleClaudeEnd(instanceID)
+			if err != nil {
+				failClosed(fmt.Sprintf("sample Claude turn end (instance=%s): %v", instanceID, err))
+				return nil
+			}
+		}
+	}
 	// SR-3.3: a parent Claude Stop or StopFailure's take evidence counts only steered output
 	// whose completion was committed before its entry read, observed before
 	// the hook's start, so it reads that before its own write.
@@ -730,7 +743,7 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 
 	if applied.Applied {
 		// An eligible main-agent hook fills only its session's NULL path.
-		healHookTranscript(st, instanceID, res, transcriptPath, logger)
+		healHookTranscript(st, instanceID, gate, res, transcriptPath, logger)
 	}
 
 	if !applied.Applied && applied.Reason != "" {
@@ -792,11 +805,21 @@ func applyEndReport(st HookStore, instanceID string, gate store.HookGate, res Cl
 // main session id and its own rollout, never heals to the Review thread's
 // rollout. Claude state reads and sweeps also try conventional-path recovery.
 // A store without HealJsonlPath heals nothing; an error logs one line (fail-open).
-func healHookTranscript(st HookStore, instanceID string, res ClassifyResult, transcriptPath string, logger *log.Logger) {
+func healHookTranscript(st HookStore, instanceID string, gate store.HookGate, res ClassifyResult, transcriptPath string, logger *log.Logger) {
 	if !res.HealsTranscript || res.SessionID == "" || transcriptPath == "" {
 		return
 	}
 	if !strings.Contains(filepath.Base(transcriptPath), res.SessionID) || !transcriptPresent(transcriptPath) {
+		return
+	}
+	if gate.ClaudeEnd != nil {
+		if healer, ok := st.(interface {
+			HealClaudeEndPath(string, store.HookGate, string) error
+		}); ok {
+			if err := healer.HealClaudeEndPath(instanceID, gate, transcriptPath); err != nil {
+				logf(logger, "hook: heal end transcript (instance=%s): %v", instanceID, err)
+			}
+		}
 		return
 	}
 	h, ok := st.(jsonlHealer)

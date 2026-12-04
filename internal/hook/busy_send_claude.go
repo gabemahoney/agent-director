@@ -268,6 +268,16 @@ func resignalClaudeWake(ctx context.Context, st HookStore, hc HandleConfig, inst
 	if !ok || !claudeForceAbandoned(f, hc.clock()()) && (f.Held == 0 || f.Awaiting > 0) {
 		return
 	}
+	if gate.ClaudeEnd != nil {
+		if guarded, ok := st.(interface {
+			ResignalClaudeEndWake(context.Context, string, store.HookGate, time.Time) error
+		}); ok {
+			if err := guarded.ResignalClaudeEndWake(ctx, instanceID, gate, hc.clock()()); err != nil {
+				logf(logger, "hook: Claude turn-end wake (instance=%s): %v", instanceID, err)
+			}
+		}
+		return
+	}
 	store.TouchBusySendWake(f.WakePath)
 }
 
@@ -753,10 +763,15 @@ type busySendSighter interface {
 // its gated write counts (store.HookGate.ClaudeTurnStart; b.7si t1.7si.nc
 // SR-1.4). A subagent's, a Codex or Cursor hook, or one with no session id is
 // not one.
+// Main turn ends also carry their optional prompt identity for the store's
+// predecessor comparison; they never count a start.
 func claudeTurnGate(gate *store.HookGate, res ClassifyResult) {
 	gate.ClaudeTurnStart = res.Agent == store.AgentClaude && res.EventName == "UserPromptSubmit" && res.AgentID == "" &&
 		res.SessionID != "" && !res.UnknownEvent
 	if gate.ClaudeTurnStart {
+		gate.ClaudePromptID = res.PromptID
+	}
+	if res.Agent == store.AgentClaude && res.TurnEnded() {
 		gate.ClaudePromptID = res.PromptID
 	}
 }

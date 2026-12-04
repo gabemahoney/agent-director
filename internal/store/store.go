@@ -148,6 +148,8 @@ type Store struct {
 	// on their own Store and before the call; a hook that writes through the
 	// same Store must clear it first or it runs again on the inner call.
 	hookBeforeUpdateForTest func()
+	// Runs before each end effect takes its lock, so tests can commit a start.
+	claudeEndBeforeEffectForTest func(string)
 }
 
 // DefaultBusyTimeoutMs is the busy timeout, in whole milliseconds (10000),

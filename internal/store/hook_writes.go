@@ -299,9 +299,16 @@ func (s *Store) applyGatedHookWrite(instanceID string, gate HookGate, set string
 	q, args := gatedHookUpdate(instanceID, gate, set, setArgs, jsonlPath, jsonlPresent)
 	// A gated report from this Launch establishes creation even if the
 	// creator lost its reply or could not publish before this report-in.
-	res, err := s.execBusySendEstablished(instanceID, q, args...)
+	effect := "state"
+	if triggeringEventName == "Notification" {
+		effect = "notification_refresh"
+	}
+	res, err := s.execGatedHookEstablished(instanceID, gate, effect, q, args...)
 	if err != nil {
 		return UpsertError, HookApplied{}, fmt.Errorf("%s: %w", errPrefix, err)
+	}
+	if _, rejected := res.(claudeEndRejectedResult); rejected {
+		return UpsertNoChange, HookApplied{}, nil
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
@@ -349,7 +356,7 @@ func (s *Store) applyWorkingWrite(instanceID string, gate HookGate, set string, 
 	if turnGuarded {
 		q, args = q+` AND `+codexToolTurnCurrentSQL, append(args, gate.CodexTurn, gate.CodexTurn)
 	}
-	r, err := s.execBusySendEstablished(instanceID, q, args...)
+	r, err := s.execGatedHookEstablished(instanceID, gate, "state", q, args...)
 	if err != nil {
 		return UpsertError, HookApplied{}, fmt.Errorf("%s: %w", errPrefix, err)
 	}
@@ -587,9 +594,12 @@ func (s *Store) ApplyHookWaitingIfWorking(instanceID string, gate HookGate, trig
 		{StateCheckPermission, `state = '` + StateCheckPermission + `' AND relay_mode = 'on' AND ` + noRequestHoldsRowSQL},
 	} {
 		q, args := gatedHookUpdate(instanceID, gate, set, stateArgs, jsonlPath, jsonlPresent)
-		r, err := s.execBusySendEstablished(instanceID, q+` AND `+from.cond, args...)
+		r, err := s.execGatedHookEstablished(instanceID, gate, "notification_"+from.state, q+` AND `+from.cond, args...)
 		if err != nil {
 			return UpsertError, HookApplied{}, fmt.Errorf("%s: %w", errPrefix, err)
+		}
+		if _, rejected := r.(claudeEndRejectedResult); rejected {
+			return UpsertNoChange, HookApplied{}, nil
 		}
 		n, err := r.RowsAffected()
 		if err != nil {
@@ -686,7 +696,7 @@ func (s *Store) reportWorkingHeld(instanceID string, gate HookGate, triggeringEv
 		args = append(evidenceArgs, gate.SessionID, instanceID, gate.SessionID)
 		args = append(args, hookGateArgs(gate)...)
 	}
-	if _, err := s.execBusySendEstablished(instanceID, q, args...); err != nil {
+	if _, err := s.execGatedHookEstablished(instanceID, gate, "state", q, args...); err != nil {
 		return UpsertError, HookApplied{}, fmt.Errorf("store: working transition hold idle clear: %w", err)
 	}
 	_ = trail.Emit(context.Background(), "ad.spawn.state_transition", map[string]any{
@@ -808,6 +818,7 @@ func (s *Store) RecordSessionStartIdentity(instanceID string, gate HookGate, jso
 		gate.SessionID != "" && gate.Examined.SessionID == gate.SessionID
 	softRefresh := (gate.SessionStartSoftRefresh || sameSession) &&
 		(prior.state == StateWorking || prior.state == StateCheckPermission || prior.state == StateAskUser)
+	historyRotation := gate.SessionID != "" && gate.Examined.SessionID != gate.SessionID
 	trailNew := StateWaiting
 	stateSet, stateArgs := s.hookWriteStateEvidenceSet(StateWaiting, EvidenceAgentEvent)
 	if softRefresh {
@@ -816,10 +827,21 @@ func (s *Store) RecordSessionStartIdentity(instanceID string, gate HookGate, jso
 			// A compact/session rotation is not evidence that the old
 			// prompt belongs to the new transcript.
 			stateSet = `state_evidence = CASE WHEN json_valid(state_evidence) THEN json_remove(state_evidence, '$.claude_turn') END, `
+			if historyRotation {
+				stateSet = `state_evidence = CASE WHEN json_valid(state_evidence) THEN json_remove(state_evidence, '$.claude_turn', '$.claude_end') END, `
+			}
 		}
 		trailNew = prior.state
 	} else {
 		stateSet += ",\n             " + idleClear + ",\n             "
+	}
+	if historyRotation && !softRefresh && (prior.agent == AgentClaude || prior.agent == "") {
+		// A session boundary also clears history on waiting/terminal rows.
+		const prefix = "state_evidence = "
+		evidence, evidenceArgs := currentStateEvidenceSet(StateWaiting, EvidenceAgentEvent)
+		stateSet, stateArgs = s.hookWriteStateSet(StateWaiting)
+		stateSet += `, ` + prefix + `json_remove(` + strings.TrimPrefix(evidence, prefix) + `, '$.claude_end'), ` + idleClear + ",\n             "
+		stateArgs = append(stateArgs, evidenceArgs...)
 	}
 	q := `UPDATE spawns
 	         SET ` + stateSet + `last_seen_at              = CURRENT_TIMESTAMP,

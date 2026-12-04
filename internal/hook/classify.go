@@ -201,7 +201,7 @@ func ResolveAgent(raw string) (string, error) {
 // use NewState / SoftRefresh / SessionID to drive the gated row write, and
 // EventName for telemetry / log lines on unknown events.
 type ClassifyResult struct {
-	// PromptID is a qualified Claude UserPromptSubmit identity, never input authority.
+	// PromptID correlates a main Claude start or end, never input authority.
 	PromptID string
 	// Agent is the agent whose table classified the hook: store.AgentClaude,
 	// store.AgentCodex or store.AgentCursor.
@@ -576,6 +576,9 @@ func classifyClaude(p payload) ClassifyResult {
 		// info-log so the operator notices a new Claude Code event.
 		res.SoftRefresh = true
 		res.UnknownEvent = true
+	}
+	if p.AgentID == "" && res.TurnEnded() && store.ValidClaudePromptID(p.PromptID) {
+		res.PromptID = p.PromptID
 	}
 	return res
 }

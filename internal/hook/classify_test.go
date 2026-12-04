@@ -12,7 +12,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/store"
 )
 
-// b.x5p: optional correlation is bounded/tolerant and main-start-only.
+// b.x5p, b.iyw: optional correlation is bounded/tolerant and main-only.
 func TestClaudePromptID(t *testing.T) {
 	const id = "22222222-2222-4222-8222-222222222222"
 	for _, tc := range []struct {
@@ -28,7 +28,7 @@ func TestClaudePromptID(t *testing.T) {
 		{"oversized", "UserPromptSubmit", "", strings.Repeat("x", 1000), ""},
 		{"invalid", "UserPromptSubmit", "", "not-a-prompt-id", ""},
 		{"child", "UserPromptSubmit", "child", id, ""},
-		{"stop", "Stop", "", id, ""},
+		{"stop", "Stop", "", id, id},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := json.Marshal(map[string]any{"hook_event_name": tc.event, "agent_id": tc.child, "prompt_id": tc.value})
