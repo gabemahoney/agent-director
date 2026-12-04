@@ -143,6 +143,15 @@ flag owns its next word whatever it spells; neither that word nor an inline
 before the verb ([Reading many agents](#reading-many-agents)).
 `--create-if-missing` always needs a value, exactly `true` or `false`.
 
+Public flag verbs accept `--help`, `-h` and `-help` when flag parsing reaches
+them. A help token used as a flag value or following an operand or `--` is
+not a help request. Successful help exits 0 with one JSON line on stdout:
+`{name, description, params:[{name, flag, type, required, description}]}`,
+without loading config or opening, creating or migrating a store. Global
+validation still applies. Parameter names map from `snake_case` to
+`--kebab-case`: `n_lines` becomes `--n-lines`. For `spawn`, `agent_args`
+comes after `--`; its help has `flag:null` and `syntax:"-- <agent_args...>"`.
+
 On flag-only verbs of `agent-director` and `agent-director-admin`, pass each
 single-value flag at most once. Mixing `--flag value`, `--flag=value`,
 `-flag value` or bare boolean forms still counts as repeating the same flag.
@@ -157,9 +166,9 @@ Repeatable flags keep collecting: `--label`, `--extra-env`, `--allow`,
 
 Global errors take precedence: a missing or malformed global value in any
 copy wins over a global repeat, which wins over verb errors. Within verb
-flags, the first parse error in argument order wins (help, an unknown or
-old flag name, or a malformed value in any copy). A verb repeat is refused
-only after parsing succeeds, before leftover words are checked.
+flags, parsing stops at help or the first unknown or old flag name or
+malformed value in argument order. A verb repeat is refused only after
+parsing succeeds, before leftover words are checked.
 
 After global flags are extracted, a flag-only CLI verb rejects every word
 left after flag parsing with exit 1 and `ErrInvalidFlags`. The description
@@ -195,8 +204,9 @@ matches the filter; it neither refills limit slots nor adds newly matching rows.
 Invalid filters are refused before checks. Reading a parent does not check
 hidden children; [family reporting](#family-reporting-limits) uses stored facts.
 
-Checks can reconcile Codex startup readiness, process or gateway loss,
-missed Codex turn endings, stale permission state, display observations, newly available transcripts
+Checks can reconcile Codex startup readiness, process or gateway loss, missed Codex or
+[qualified Claude turn endings](#lost-end-of-turn-reports),
+stale permission state, display observations, newly available transcripts
 and late exact input proof; a check of the agent process also records
 [`process_liveness`](#confirmations). Each runs only with applicable evidence and
 available capabilities. Finished rows skip liveness, turn, permission,
@@ -216,9 +226,11 @@ for the bounds and refusal details.
 Work is bounded per call (per ID for [`get-many`](#reading-many-agents)),
 and writes recheck the sampled identity. A stale sample, unavailable provider or unconfirmed commit is not
 successful recovery; a successful read does not prove every check ran or
-committed. Checks never
-deliver input or permission answers, replay a submission, signal or restart
-an agent. Commands keep their own preconditions. Nothing runs between calls
+committed. Checks never deliver input or permission answers, replay a submission
+or restart an agent. Their sole signalling exception is the conditional
+[covered-Claude wake touch after confirmed turn recovery](#lost-end-of-turn-reports);
+only the owned `FileChanged` callback delivers. Commands keep their own
+preconditions. Nothing runs between calls
 unless an operator [schedules the sweeps](maintenance.md#scheduling-the-sweeps).
 
 `status`, `get`, `get-many`, `list`, `sweep` and `find-missing` can fail with
@@ -939,7 +951,9 @@ registers the wake path, startup makes one bounded wake attempt so an idle
 resumed agent receives Held Messages without another send or turn. A spawn
 without a startup prompt gets the same wake; with a startup prompt, its first
 turn's end enables delivery. A failed startup wake is logged and leaves
-Messages Held for the next eligible event. `sweep` and reads deliver nothing.
+Messages Held for the next eligible event. `sweep` and reads can
+[notify the wake after confirmed Claude turn recovery](#lost-end-of-turn-reports);
+only the owned callback delivers.
 A failed launch leaves them Held, waiting `launch_ended`.
 
 A reuse starts a new conversation. Until it is published, sends still go to
@@ -1851,6 +1865,7 @@ already issued may still be written; turn-end proof preserves its records.
 
 An accepted or provisionally held submission still returns `{}`. So does a
 call with no attributable verdict in the window or an unavailable transcript.
+A slow eligibility check may still be resolving when that window ends.
 Success means keys were sent, not that the prompt was admitted or delivered.
 Literal text and Enter are separate operations; concurrent callers have no
 atomic submission guarantee. When admission is uncertain, inspect the pane,
@@ -2021,8 +2036,8 @@ conversation additionally requires its own completed guidance MCP initialization
 before publication or prompt admission. A registration, candidate identity or
 previous conversation's acknowledgement cannot satisfy that requirement.
 Guidance setup shares the existing 45-second startup/load operation bounds;
-rotation shares the first control's fixed three-second bound. Waiting for guidance
-never renews a deadline. Transient pane-query timeouts or interrupted replies may
+rotation shares the first control's fixed cancellation allowance below. Waiting
+for guidance never renews a deadline. Transient pane-query timeouts or interrupted replies may
 be checked again within that same bound; they grant no admission authority.
 Unresolved failure, cancellation, authority loss or expiry stops admission;
 `allow_pending` bypasses none of these checks. Transport initialization
@@ -2188,10 +2203,22 @@ be delivered automatically. Wait for publication and remaining decision holds
 to resolve before expecting held input to be admitted. A rotation notice or
 fresh-identity confirmation is not evidence of admission or prompt completion.
 
-The first control has a fixed three-second cancellation deadline, including
-fresh-session creation, publication and protected recording. With help enabled,
-this bound also includes the new conversation's guidance initialization.
-Repeated controls cannot extend it. Cancellation timeout, missing, invalid or reused identity,
+The first control fixes its cancellation deadline at consumption: three seconds
+plus 300 ms per earlier input still requiring finalization, capped at 12.9 seconds.
+The count is taken once. It includes the configured initial input during capture
+and acceptance recording, accepted input awaiting queue insertion, and captured
+or flushing terminal dispositions until their writes are confirmed. Admission
+still being checked is conservatively included; known refusals and confirmed
+terminal writes are excluded. With none outstanding, the bound is exactly three
+seconds. Repeated controls cannot extend it.
+The allowance covers cancellation, fresh-session creation, publication and
+protected recording, including guidance initialization when help is enabled.
+Input saves and deferred terminal-disposition writes captured while handling a
+control can use its remaining allowance; provider-frame, prompt-issue and
+permission-response cutoffs retain their own limits. A control with many queued
+inputs can take up to about 10 seconds longer before reporting a cancellation
+timeout or an unconfirmed disposition.
+Cancellation timeout, missing, invalid or reused identity,
 refused publication, lost authority or persistence failure stops admission and
 visibly refuses held input to both conversations. Interrupting a pending
 rotation also stops the owned runtime. Do not send refused input to the old
@@ -2262,7 +2289,7 @@ actual event determines what must finish before the next lifecycle step:
 
 | Event | Required proof persistence and limit |
 |---|---|
-| Ctrl-C interruption | The completed turn proves its requests gone, answered or not, except those with pending or stored tool proof. Deferred tool proofs are stored before its Stop report; idle-control recovery also stores them before reporting waiting. The first control's three-second deadline bounds this work. |
+| Ctrl-C interruption | The completed turn proves its requests gone, answered or not, except those with pending or stored tool proof. Deferred tool proofs are stored before its Stop report; idle-control recovery also stores them before reporting waiting. The first control's fixed cancellation allowance bounds this work. |
 | `/clear` or `/new` | A completed outgoing turn first proves its requests gone, with the same tool-proof exceptions. Deferred tool proofs must be stored before rotation publication, within the same first-control deadline; failure refuses rotation. |
 | Ordinary completion or recovered prompt failure | Turn-end proof has its own fixed store-busy window; deferred tool proofs keep theirs and must be stored before the Stop report. |
 | Waiting report | Startup and turn/idle-control Stop reports store their captured deferred proofs first, within each proof's remaining window and any earlier cancellation deadline. |
@@ -3159,31 +3186,61 @@ only soft-refreshes the row; it supplies no turn-end proof. Claude's
 `last_turn_errored` stays `null`: `waiting` reports lifecycle state, not a
 successful outcome.
 
-Claude Code arms the idle-prompt Notification only after a composer submit;
-a wake-only covered agent depends on `Stop` or `StopFailure`. Some turn ends
-fire no hook: the local "Prompt is too long" blocking limit, model consent
-or policy refusals, internal query errors and pre-request replacements
+Claude Code arms the idle-prompt Notification only after a composer submit.
+Some turn ends fire no hook: the local "Prompt is too long" blocking limit,
+model consent or policy refusals, internal query errors and pre-request replacements
 ([upstream issue](https://github.com/anthropics/claude-code/issues/104951)).
-Those rows stay `working` until a later hook or check changes them; checks
-do not reconstruct the missing turn end.
+For Claude Code 2.1.335, shared recovery checks can move a raw `working` row
+to `waiting` when its current main-turn transcript ends in a qualified synthetic
+API-error leaf with `apiError` `prompt_too_long` or `autocompact_thrashing`.
+The transcript's prompt must match the optional `prompt_id` recorded by the
+main `UserPromptSubmit`. The confirmation has
+`confirmations.state.source: "transcript"`. Recovery supplies no permission
+`turn_end` proof, prompt sighting or steer admission evidence.
 
-`StopFailure` is asynchronous and has no fixed write deadline. A delayed
-report can land after a newer turn started by pane input a person submits or
-by explicitly forced delivery. Only ordinary covered sends stay Held for
-`turn_running` while the row remains `working`, until the failure report
-writes and re-signals them.
+After a confirmed recovery, the check touches the current covered-Claude wake
+file once only when Held > 0, Awaiting = 0, and no dialog, active force or pause
+hold applies. Only the owned `FileChanged` callback delivers; the touch grants
+no delivery authority. This hint is best effort, not durable: a lost touch
+leaves Messages Held until a later eligible event. Repeated reads do not
+retry the touch for the recovered turn.
 
-If Claude's applicable turn-end hook and idle-prompt Notification are lost,
-the row can stay `working` while idle, and permission holds can keep input waiting until
-someone inspects the pane. Use
+Other hookless families and Claude Code 2.1.280 are not recognised. Missing
+correlation, or malformed, partial, oversized or ambiguous current-turn evidence,
+leaves the row `working` until another eligible event changes it.
+
+Claude's main `Stop`, `StopFailure` and idle-prompt `Notification` apply their
+end effects only while the report passes the current-turn checks. A valid
+`prompt_id` in the last eight replaced prompt IDs makes the report superseded.
+That history survives waiting and transcript recovery; a session rotation,
+new launch or new life resets it. Each effect also checks that no main turn
+start was recorded after the report's entry sample, even if that start had
+the same ID or no ID. A rejected effect is a quiet no-op.
+
+A superseded report cannot mark a running row `waiting`, wake delivery into
+the running turn, prove an open Dialog's request gone, admit steered input or
+close subagent claims. These checks add no state, error, field or API.
+
+`StopFailure` is asynchronous and has no fixed write deadline. Without
+positive ordering evidence, a delayed report can still affect a newer turn
+that started before the report's entry sample. This includes a missing or
+invalid `prompt_id`, an unknown ID or one older than the eight retained IDs,
+and Claude reporting the newer turn's ID instead. Missing or erased history
+also supplies no ordering evidence. Those reports still apply so a missing
+ID or lost start does not leave a genuinely ended turn stuck `working`.
+
+If Claude's applicable turn-end hook and idle-prompt Notification are lost
+and transcript recovery is unavailable, the row can stay `working` while idle.
+Permission holds can keep input waiting until someone inspects the pane. Use
 [inspected input](#inspected-input-past-a-dialog-hold) for an uncovered row,
 or [keyless pause](#keyless-pause-of-a-covered-agent) for covered Claude.
-[Shared recovery checks](#bounded-recovery-on-state-reads) do not reconstruct
-lost hooks or supply missing dialog proof. Relay delivery is derived when a
+[Shared recovery checks](#bounded-recovery-on-state-reads) supply no missing
+dialog proof or other lost-hook effects. Relay delivery is derived when a
 request is read; it does not wait for a sweep.
 
-A hook that ends a turn proves gone only the requests recorded before the
-whole second it started. This holds for a main-turn end (Claude's `Stop`,
+Claude's main end reports must pass the current-turn checks above to supply
+`turn_end` proof. Every turn-end proof covers only requests recorded before
+the whole second its hook started. This time cut holds for a main-turn end (Claude's `Stop`,
 `StopFailure` or idle-prompt Notification, Codex's `Stop` or `Interrupt`) and for a Claude
 subagent's `SubagentStop`, which covers only that subagent's requests. A
 request recorded in that second, even just before the turn ended, stays

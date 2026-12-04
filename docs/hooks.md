@@ -82,7 +82,8 @@ lost-turn-end exception, see the
 
 Claude Code arms `idle_prompt` only after a composer submit and normally sends
 it about 60 s after the main turn ends. A wake-only covered agent therefore
-depends on `Stop` or `StopFailure` for its turn-end report.
+depends on `Stop`, `StopFailure` or
+[qualified transcript recovery](caller-contract.md#lost-end-of-turn-reports).
 Before Claude Code 2.1.288 it can fire while a background subagent is still running
 (see Limits below). A main-agent idle notification returns `working` to
 `waiting`; other states remain unchanged except for
@@ -96,15 +97,17 @@ Limits:
   moved the row to `working`, the row reads `waiting`, possibly while
   the subagent's tool still runs, until the subagent's next tool hook.
 - State can lag until this notification arrives. A tool hook arriving after
-  it can report `working` again; a notification overlapping a new turn can
-  temporarily report `waiting`.
+  it can report `working` again. A notification overlapping a new turn can
+  temporarily report `waiting` when the
+  [current-turn checks](caller-contract.md#lost-end-of-turn-reports) cannot
+  establish that it is superseded.
 
 To disable Claude Code's prompt-suggestion background work, set
 `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` through the spawn's `extra_env`.
 
 ### API-error turn ends
 
-A main agent's `StopFailure` reports `waiting`, proves eligible permission
+A current main-agent `StopFailure` reports `waiting`, proves eligible permission
 requests gone with `turn_end`, supplies eligible steer take evidence, closes
 stale subagent launch claims and re-signals Held Messages. An absent
 `background_tasks` field does not close running children. A child's or helper
@@ -114,8 +117,8 @@ supplies none of those turn-end effects.
 `StopFailure` runs with Claude Code's native `async: true`, keeping it out of
 Claude's shutdown sweep of running hook commands
 ([upstream issue](https://github.com/anthropics/claude-code/issues/101420)).
-There is no fixed-time guarantee for its write. For hookless turn ends and
-delayed-event limits, see
+There is no fixed-time guarantee for its write. For the current-turn checks
+on each effect, hookless turn ends and remaining delayed-event limits, see
 [Lost end-of-turn reports](caller-contract.md#lost-end-of-turn-reports).
 
 ### Busy-send delivery to a covered Claude launch
@@ -126,10 +129,13 @@ state-tracking hook or reports state. The launch's main `SessionStart`
 creates the launch's private wake file and returns it in `watchPaths`.
 
 The wake file carries no content. agent-director touches it when it accepts a
-Message, and again at a main-agent `Stop`, `StopFailure` or idle-prompt
+Message, and again at a current main-agent `Stop`, `StopFailure` or idle-prompt
 `Notification` while Messages are Held, or claimed by a
 [force call that never ended](caller-contract.md#stored-force-attempts).
 [Startup also wakes eligible launches](caller-contract.md#launch-end-resume-and-reuse).
+A confirmed [transcript turn recovery](caller-contract.md#lost-end-of-turn-reports)
+can also touch it once under the conditions in that contract. This is a
+best-effort wake hint; only the owned `FileChanged` callback delivers.
 On each touch the `FileChanged` hook checks the agent again. It either writes
 one whole prompt to stderr and exits 2, so Claude Code hands that prompt to
 the agent as [Stop-hook feedback](caller-contract.md#wait-turn-delivery-and-waits),
@@ -149,6 +155,13 @@ own prompt: evidence the agent took it, and a force prompt's admission. It
 and the main `SessionStart` also finish a force call that never
 ended, once its deadline has passed: its never-issued Messages return to Held,
 and the wake file is touched when any did. Neither issues a prompt.
+
+A main `UserPromptSubmit` can also carry an optional valid UUID `prompt_id`
+for [transcript recovery and end-report correlation](caller-contract.md#lost-end-of-turn-reports).
+Main end reports can carry it too. It is separate from prompt-sighting evidence
+and grants no input or permission authority. A missing or invalid start ID
+disables transcript recovery for that turn. A missing or invalid end ID cannot
+identify a predecessor.
 
 When a batch of the main agent's tool calls finishes, the `PostToolBatch`
 hook can hand [Steer Turn](caller-contract.md#steer-turn-delivery) Messages

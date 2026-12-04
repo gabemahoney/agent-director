@@ -89,7 +89,8 @@ import "testing"
 // b.e37's watched-resume contract and wording trims lower it to 14637
 // (free downward step).
 // b.cqr adds the ordinary Codex turn-error hold to the merged help.
-const helpStdoutBytes = 14637
+// On 2026-12-04 merging main f266a64c into b.e37 lowers it to 14626 (free downward step, SR-20.6).
+const helpStdoutBytes = 14626
 
 // helpHardCap is the user's hard cap on `agent-director help` stdout, in
 // bytes. Help stdout must stay at or under it, with no slack.

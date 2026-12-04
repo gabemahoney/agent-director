@@ -62,8 +62,9 @@ func manifestTextCases() []textCase {
 		{verb: "find-missing", field: "ids", c: apitest.DescFindMissingField(apitest.FindMissingIDs)},
 		{verb: "find-missing", field: "unverified_ids", c: apitest.DescFindMissingField(apitest.FindMissingUnverifiedIDs)},
 		{verb: "sweep", own: true, c: apitest.DescCase{Name: "recovery coverage beyond liveness, current-state error wording",
-			Require: []string{"One bounded pass of status/get/list recovery checks on a fixed all-agent snapshot: liveness, " +
-				"Codex readiness and missed turn ends, stale check_permission, display, provisional transcripts, late input proof.",
+			Require: []string{"One bounded snapshot of all agents: liveness, Codex readiness, Codex/Claude turn ends, " +
+				"stale check_permission, display, provisional transcripts, late input proof.",
+				"No input/answer/restart; only qualified Claude recovery may touch its covered wake.",
 				"ErrProbeUnsupported: never returned."},
 			MustNot: []string{"no longer returned"}}},
 		{verb: "sweep", own: true, c: tokens("Codex end report, dead process",

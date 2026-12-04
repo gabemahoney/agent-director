@@ -13,6 +13,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/cursorfix"
+	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
@@ -329,6 +330,16 @@ func TestCursorTurnEndDuringRotationRetiresUndeliveredRequest(t *testing.T) {
 // b.7qb: the turn's end also proves that request turn_end, so it no longer
 // holds the dialog.
 func TestCursorTurnEndAfterDeliveredDecisionReportsWaiting(t *testing.T) {
+	cursorTurnEndAfterDeliveredDecision(t, false)
+}
+
+// b.gfx: force the genuine gateway ack between Decide's verdict commit and
+// its first ack read, rather than relying on load to expose that ordering.
+func TestCursorDeliveredDecisionBeforeFirstAckRead(t *testing.T) {
+	cursorTurnEndAfterDeliveredDecision(t, true)
+}
+
+func cursorTurnEndAfterDeliveredDecision(t *testing.T, forceAck bool) {
 	// Serial: real Run, report subprocess and PTY with a synthetic ACP peer.
 	c := postBootstrapCursorSession(t, "on", "")
 	permission, cancelChunk := cancelTurnFrames(t)
@@ -336,7 +347,20 @@ func TestCursorTurnEndAfterDeliveredDecisionReportsWaiting(t *testing.T) {
 	c.keys(t, "cancel-turn\r")
 	c.wait(t, "request admitted", func() bool { return rotationRecordCount(c, t, "authorization_admitted") == 1 })
 	token := flushRequestToken(t, c)
-	c.e.decide(t, token, "allow")
+	if forceAck {
+		ordered := &ackBeforeReadStore{DecideStore: c.e.s, c: c, t: t}
+		defer func() {
+			if !ordered.observed {
+				t.Error("forced post-verdict ack ordering did not occur")
+			}
+		}()
+		result := c.decideWithWait(t, token, "allow", ordered, nil)
+		if result.Delivery != api.DeliveryDelivered {
+			t.Fatalf("forced ack was not reported delivered: %+v", result)
+		}
+	} else {
+		c.decide(t, token, "allow")
+	}
 	c.wait(t, "peer received the decision", func() bool { return peerAnswered(t, c, `"cancel-proof"`) })
 	c.wait(t, "turn complete", func() bool { return bytes.Contains(c.pane.bytes(), []byte("Cursor turn complete")) })
 	if state := c.e.state(t); state != store.StateWaiting {
@@ -545,4 +569,42 @@ func TestCursorRepeatedTurnAndInterruptPathsRetainTheirOwnRequests(t *testing.T)
 			c.stop(t)
 		})
 	}
+}
+
+// Only the API caller is decorated: the real Run still performs its own ack
+// through the unmodified store, after the verdict operation releases its lock.
+type ackBeforeReadStore struct {
+	api.DecideStore
+	c         *cursorSession
+	t         *testing.T
+	committed bool
+	observed  bool
+}
+
+func (s *ackBeforeReadStore) DecideRelayRequest(id, token, decision, reason, writer string, cutoff time.Time, wait time.Duration) (bool, error) {
+	ok, err := s.DecideStore.DecideRelayRequest(id, token, decision, reason, writer, cutoff, wait)
+	if err != nil || !ok {
+		return ok, err
+	}
+	s.committed = true
+	s.c.wait(s.t, "gateway ack before Decide ack read", func() bool {
+		row, err := s.DecideStore.GetPermissionRequestWithin(id, token, 0)
+		if err == nil && !row.DeliveredAt.IsZero() {
+			return true
+		}
+		return false
+	})
+	return ok, nil
+}
+
+func (s *ackBeforeReadStore) GetPermissionRequestWithin(id, token string, wait time.Duration) (api.PermissionRow, error) {
+	row, err := s.DecideStore.GetPermissionRequestWithin(id, token, wait)
+	if s.committed && !s.observed {
+		if err != nil || row.DeliveredAt.IsZero() {
+			s.t.Fatalf("first post-verdict read lacks forced ack: %+v %v", row, err)
+		}
+		s.observed = true
+		s.t.Log("forced ordering: verdict returned, gateway ack committed, first Decide ack read saw delivered_at")
+	}
+	return row, err
 }

@@ -118,7 +118,8 @@ type activeCheckProviders struct {
 }
 
 // activeReadStore holds the fixed selection and its checked projections.
-// It deliberately exposes no delivery, restart, signal or enqueue operation.
+// It exposes no delivery, restart or enqueue operation. A confirmed Claude
+// turn recovery may notify its covered wake; the owned callback alone delivers.
 type activeReadStore struct {
 	source        any
 	rows          []*activeCheckedRow
@@ -403,7 +404,7 @@ func checkActiveRows(ctx context.Context, source any, view RelayView, settle sto
 	for _, row := range rows {
 		checked := &activeCheckedRow{row: row, display: row.CommittedDisplay(), displayEvidence: row.DisplayEvidence}
 		checked.displayRow = &checked.row
-		for _, adapter := range []string{"liveness", "cursor_gateway", "codex_readiness", "codex_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback", "native_proof"} {
+		for _, adapter := range []string{"liveness", "cursor_gateway", "codex_readiness", "codex_turn", "claude_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback", "native_proof"} {
 			checked.record(activeCheckOutcome{Adapter: adapter, Result: "unattempted"})
 		}
 		r.rows = append(r.rows, checked)
@@ -534,13 +535,13 @@ func (r *activeReadStore) refreshRow(checked *activeCheckedRow) bool {
 func (r *activeReadStore) checkRow(checked *activeCheckedRow, live *findMissingRun) {
 	row := checked.row
 	if r.view.provisionalOnly[row.InstanceID] {
-		checked.inapplicable("liveness", "cursor_gateway", "codex_readiness", "codex_turn", "permission_read", "permission_repair", "display", "permission_fallback", "native_proof")
+		checked.inapplicable("liveness", "cursor_gateway", "codex_readiness", "codex_turn", "claude_turn", "permission_read", "permission_repair", "display", "permission_fallback", "native_proof")
 		r.checkTranscript(checked)
 		return
 	}
 	if !store.IsLiveState(row.State) {
 		// Each adapter a finished row admits none of is recorded on its own.
-		for _, adapter := range []string{"liveness", "cursor_gateway", "codex_readiness", "codex_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback"} {
+		for _, adapter := range []string{"liveness", "cursor_gateway", "codex_readiness", "codex_turn", "claude_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback"} {
 			checked.record(activeCheckOutcome{Adapter: adapter, Result: "inapplicable"})
 		}
 		checked.proofRow = &row
@@ -569,7 +570,7 @@ func (r *activeReadStore) checkRow(checked *activeCheckedRow, live *findMissingR
 			// over a protected launch: the protection, not that sample, decides
 			// the row, which gains no note, attempt or mark from it.
 			checked.record(activeCheckOutcome{Adapter: "pending", Result: "inapplicable"})
-			checked.inapplicable("liveness", "cursor_gateway", "codex_turn", "permission_read", "permission_repair", "display", "permission_fallback", "native_proof")
+			checked.inapplicable("liveness", "cursor_gateway", "codex_turn", "claude_turn", "permission_read", "permission_repair", "display", "permission_fallback", "native_proof")
 			// The pending-launch protection, not missing evidence, keeps the
 			// process unchecked; its lifecycle admission keeps its own record.
 			if r.view.Procs != nil && row.Agent != store.AgentCursor {
@@ -598,7 +599,7 @@ func (r *activeReadStore) checkRow(checked *activeCheckedRow, live *findMissingR
 			// terminal write, which this invocation still owns, commits. The
 			// attempt is for that projected value in the examined interval.
 			r.stateAttempt(checked, row, store.StateMissing, store.ReasonOperationPending)
-			checked.inapplicable("liveness", "codex_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback", "native_proof")
+			checked.inapplicable("liveness", "codex_turn", "claude_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback", "native_proof")
 			return // project the exact loss before the deferred terminal write
 		}
 		cursorProcess = gateway.Evidence
@@ -707,14 +708,14 @@ func (r *activeReadStore) checkRow(checked *activeCheckedRow, live *findMissingR
 		}
 		row = checked.row
 		if !store.IsLiveState(row.State) {
-			checked.inapplicable("cursor_gateway", "codex_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback")
+			checked.inapplicable("cursor_gateway", "codex_turn", "claude_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback")
 			checked.proofRow = &row
 			return
 		}
 	} else {
 		checked.record(activeCheckOutcome{Adapter: "liveness", Result: "unavailable"})
 	}
-	if !r.checkTurn(checked) || !r.checkTranscript(checked) {
+	if !r.checkTurn(checked) || !r.checkTranscript(checked) || !r.checkClaudeTurn(checked) {
 		return
 	}
 	r.checkPermissionDisplay(checked)
@@ -765,6 +766,58 @@ func (r *activeReadStore) checkTurn(checked *activeCheckedRow) bool {
 			// The rollout established the end, but no durable record did.
 			r.attempt(checked, outcomeReason(outcome.Result))
 			return false
+		}
+		return r.refreshRow(checked)
+	}
+	return true
+}
+
+// checkClaudeTurn is the narrow read-side wake exception: no prompt or force
+// is issued here. Only a confirmed recovered end may notify the owned callback.
+func (r *activeReadStore) checkClaudeTurn(checked *activeCheckedRow) bool {
+	row := checked.row
+	if (row.Agent != store.AgentClaude && row.Agent != "") || row.State != store.StateWorking {
+		checked.inapplicable("claude_turn")
+		return true
+	}
+	s, ok := r.source.(interface {
+		ClaudeTurnSamples(string) ([]store.ClaudeTurnSample, error)
+		EndClaudeTurnSample(store.ClaudeTurnSample, time.Duration) (bool, string, error)
+	})
+	if !ok {
+		checked.record(activeCheckOutcome{Adapter: "claude_turn", Result: "unavailable"})
+		return true
+	}
+	samples, err := s.ClaudeTurnSamples(row.InstanceID)
+	checked.record(activeOutcome("claude_turn", false, err))
+	if err != nil {
+		r.attempt(checked, outcomeReason(activeOutcome("claude_turn", false, err).Result))
+		return false
+	}
+	for _, sample := range samples {
+		if sample.Snapshot != row.Snapshot || sample.ObservationVersion != row.ObservationVersion {
+			checked.record(activeCheckOutcome{Adapter: "claude_turn", Result: "stale"})
+			r.attempt(checked, store.ReasonStaleObservation)
+			return false
+		}
+		if !claudeTranscriptEndsTurn(sample) {
+			checked.record(activeCheckOutcome{Adapter: "claude_turn", Result: "unconfirmed"})
+			return true
+		}
+		applied, wake, err := s.EndClaudeTurnSample(sample, readerLockWait)
+		outcome := activeOutcome("claude_turn", applied, err)
+		if !applied && err == nil {
+			outcome.Result = "stale"
+		}
+		checked.record(outcome)
+		if err != nil || !applied {
+			r.attempt(checked, outcomeReason(outcome.Result))
+			return false
+		}
+		if wake != "" {
+			// Like a genuine hook's hint, a lost touch leaves Held work for
+			// a later eligible event. It is never delivery authority.
+			_ = store.TouchBusySendWake(wake)
 		}
 		return r.refreshRow(checked)
 	}

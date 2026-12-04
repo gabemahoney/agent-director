@@ -24,9 +24,10 @@ type inputObligation struct {
 // proof flush and before reporting/recovering admission. They are never replayed
 // after an uncertain result, nor reconstructed from storage.
 type inputDisposition struct {
-	obligation *inputObligation
-	old, next  store.CursorInput
-	until      time.Time
+	obligation   *inputObligation
+	finalization *inputFinalization
+	old, next    store.CursorInput
+	until        time.Time
 }
 
 func (d inputDisposition) write(ctx context.Context, s *store.Store) error {

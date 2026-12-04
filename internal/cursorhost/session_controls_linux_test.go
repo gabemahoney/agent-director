@@ -21,6 +21,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/cursortranscript"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/cursorfix"
 	"github.com/gabemahoney/agent-director/pkg/api"
 )
 
@@ -71,7 +72,9 @@ func TestCursorRunReturnsTerminalToOwner(t *testing.T) {
 
 func TestCursorFIFOExactTextAndLifecycle(t *testing.T) {
 	// Serial: verified runtime fixture sets HOME/PATH and Run owns signal handlers.
-	c := startCursorSession(t, "HOLD")
+	slow := newSlowAdmission()
+	c := postBootstrapCursorSessionWithOptions(t, Options{configureAdmission: slow.install}, "off", "HOLD", openTranscript, terminalLoop)
+	defer slow.unblock()
 	for _, frame := range c.e.runtime.Frames(t) {
 		if string(frame["method"]) == `"session/new"` {
 			var params struct {
@@ -87,7 +90,28 @@ func TestCursorFIFOExactTextAndLifecycle(t *testing.T) {
 	}
 	c.wait(t, "initial receipt", func() bool { return len(c.prompts(t)) == 1 })
 	texts := []string{"HOLD", "第一\t🦋\nsecond café", "paste\tone\nline two", "final 🐝"}
-	c.keys(t, texts[1]+"\r\x1b[200~paste\tone\rline two\x1b[201~\r"+texts[3]+"\r")
+	// b.gfx: subsequent input owns its own result while the first check is pending.
+	slow.armed.Store(true)
+	c.keys(t, texts[1]+"\r")
+	first := slow.expire(t, c, true)
+	c.keys(t, "\x1b[200~paste\tone\rline two\x1b[201~\r"+texts[3]+"\r")
+	second := slow.expire(t, c, true)
+	third := slow.expire(t, c, true)
+	second.unblock()
+	third.unblock()
+	c.wait(t, "later checks finish before first", func() bool {
+		slow.admission.mu.Lock()
+		defer slow.admission.mu.Unlock()
+		return len(slow.admission.inflight) == 1
+	})
+	if n := rotationRecordCount(c, t, "submission_accepted"); n != 1 {
+		t.Fatalf("later results bypassed first pending input: accepted=%d", n)
+	}
+	if n := rotationRecordCount(c, t, "submission_refused"); n != 0 {
+		t.Fatalf("second input refused merely because another check runs: %d", n)
+	}
+	first.unblock()
+	slow.unblock()
 	c.wait(t, "three queued acceptances", func() bool {
 		n := 0
 		for _, r := range c.records(t) {
@@ -185,7 +209,10 @@ func TestCursorControlsRetireQueuedSubmissions(t *testing.T) {
 	// Serial: verified runtime fixture sets HOME/PATH and Run owns signal handlers.
 	for _, control := range []string{"interrupt", "exit"} {
 		t.Run(control, func(t *testing.T) {
-			c := startCursorSession(t, "HOLD")
+			slow := newSlowAdmission()
+			var mailbox *inputMailbox
+			c := postBootstrapCursorSessionWithOptions(t, Options{configureAdmission: slow.install, configureInputMailbox: func(m *inputMailbox) { mailbox = m }}, "off", "HOLD", openTranscript, terminalLoop)
+			defer slow.unblock()
 			c.wait(t, "initial receipt", func() bool { return len(c.prompts(t)) == 1 })
 			c.keys(t, "one\rtwo\rthree\r")
 			c.wait(t, "queued acceptance", func() bool {
@@ -196,6 +223,18 @@ func TestCursorControlsRetireQueuedSubmissions(t *testing.T) {
 					}
 				}
 				return n == 4
+			})
+			// b.gfx: decoder and Run must act on controls with a positive receipt
+			// still parked; exit also proves cleanup never joins that worker.
+			const pending = "pending-positive-before-control"
+			slow.armed.Store(true)
+			c.keys(t, pending+"\r")
+			slow.expire(t, c, true)
+			receipt := slow.currentReceipt(t)
+			c.wait(t, "pending input reserves exactly one capacity entry", func() bool {
+				mailbox.mu.Lock()
+				defer mailbox.mu.Unlock()
+				return len(mailbox.items) == 0 && mailbox.count == 4 && mailbox.bytes == len("one")+len("two")+len("three")+len(pending) && mailbox.heldCount == 0 && mailbox.heldBytes == 0
 			})
 			if control == "exit" {
 				c.stop(t)
@@ -208,8 +247,37 @@ func TestCursorControlsRetireQueuedSubmissions(t *testing.T) {
 							n++
 						}
 					}
-					return n == 3
+					return n == 4
 				})
+			}
+			c.wait(t, "pending control releases reservations before check returns", func() bool { return mailboxCounts(mailbox) == [4]int{} })
+			select {
+			case <-receipt.done:
+				t.Fatal("test released parked worker before control/shutdown proof")
+			default:
+			}
+			if control == "interrupt" {
+				c.wait(t, "control recorded while check remains parked", func() bool {
+					controls := 0
+					for _, r := range c.records(t) {
+						if r.Kind == "input_control" && r.Data.Control == control {
+							controls++
+						}
+					}
+					if controls > 1 {
+						t.Fatalf("duplicate %s control records=%d", control, controls)
+					}
+					return controls == 1
+				})
+			}
+			slow.unblock()
+			select {
+			case <-receipt.done:
+			case <-time.After(testWaitBudget(time.Second)):
+				t.Fatal("late cancelled checker did not return")
+			}
+			if counts := mailboxCounts(mailbox); counts != [4]int{} {
+				t.Fatalf("late result released capacity twice: %v", counts)
 			}
 			accepted := map[string]string{}
 			cancelled := map[string]int{}
@@ -245,6 +313,17 @@ func TestCursorControlsRetireQueuedSubmissions(t *testing.T) {
 				c.stop(t)
 				want = append(want, "later explicit")
 			}
+			// Durable cancellation follows Run's deferred disposition flush.
+			assertRetiredInput(t, c, pending)
+			controls := 0
+			for _, r := range c.records(t) {
+				if r.Kind == "input_control" && r.Data.Control == control {
+					controls++
+				}
+			}
+			if controls != 1 {
+				t.Fatalf("pending-check %s lost protected input_control record after bounded shutdown: got %d, want 1", control, controls)
+			}
 			if got := c.prompts(t); !reflect.DeepEqual(got, want) {
 				t.Fatalf("cancelled queue replayed: %q", got)
 			}
@@ -252,16 +331,126 @@ func TestCursorControlsRetireQueuedSubmissions(t *testing.T) {
 	}
 }
 
+// controlProgressFile observes successful real Syncs, so failure diagnostics
+// distinguish displayed cancellations from protected evidence.
+type controlProgressFile struct {
+	transcriptFile
+	pending submissionRecord
+	synced  func(submissionRecord)
+}
+
+func (f *controlProgressFile) Write(raw []byte) (int, error) {
+	f.pending = submissionRecord{}
+	if err := json.Unmarshal(raw, &f.pending); err != nil {
+		return 0, err
+	}
+	return f.transcriptFile.Write(raw)
+}
+
+func (f *controlProgressFile) Sync() error {
+	if err := f.transcriptFile.Sync(); err != nil {
+		return err
+	}
+	f.synced(f.pending)
+	return nil
+}
+
 func TestCursorControlBypassesSaturatedInputAndPendingReport(t *testing.T) {
 	// Serial: report subprocess barriers and Run use process-wide environment.
-	c := startCursorSession(t, "")
 	dir := t.TempDir()
 	t.Setenv("AD_TEST_CURSOR_BARRIER_EVENT", "UserPromptSubmit")
 	t.Setenv("AD_TEST_CURSOR_BARRIER_PHASE", "before")
 	t.Setenv("AD_TEST_CURSOR_BARRIER_DIR", dir)
 	t.Cleanup(func() { os.WriteFile(filepath.Join(dir, "release"), nil, 0600) })
+	var mu sync.Mutex
+	var observed, retiredAt, releasedAt, recoveredAt, cancellationAt, consumedAt time.Time
+	var releaseErr error
+	var lastCancellation submissionRecord
+	protectedCancellations := 0
+	queuedAtControl := 0
+	queueDecoded := make(chan struct{})
+	preparation, openProtected := newRecordBarrier(t, "user_input")
+	opener := func(home string, binding store.CursorRuntime) (*transcript, error) {
+		tr, err := openProtected(home, binding)
+		if err == nil {
+			tr.file = &controlProgressFile{transcriptFile: tr.file, synced: func(r submissionRecord) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Kind == "input_control" && r.Data.Control == "interrupt" {
+					consumedAt = r.Data.ConsumedAt
+				}
+				if r.Kind == "submission_cancelled" {
+					lastCancellation, cancellationAt = r, time.Now()
+					protectedCancellations++
+				}
+			}}
+		}
+		return tr, err
+	}
+	starter := func(in *os.File, out io.Writer, emit func(terminalInput), admit func() bool, choices ...func(rune) (string, string, bool)) func() {
+		queued := 0
+		return terminalLoop(in, out, func(v terminalInput) {
+			if strings.HasPrefix(v.text, "queued-") || strings.HasPrefix(v.text, "overflow-") {
+				queued++
+			}
+			at := time.Now()
+			emit(v)
+			if queued == 72 && !v.interrupt && strings.HasPrefix(v.text, "overflow-") {
+				close(queueDecoded)
+			}
+			if v.interrupt {
+				// b.gfx: put has synchronously consumed the control, disabled
+				// admission and retired the old epoch. Release before any redraw.
+				retired := time.Now()
+				err := os.WriteFile(filepath.Join(dir, "release"), nil, 0600)
+				mu.Lock()
+				observed, retiredAt, releasedAt, releaseErr = at, retired, time.Now(), err
+				queuedAtControl = queued
+				mu.Unlock()
+			}
+		}, admit, choices...)
+	}
+	c := beginCursorSessionWithInput(t, "", opener, starter, func() {
+		mu.Lock()
+		recoveredAt = time.Now()
+		mu.Unlock()
+	})
+	defer preparation.unblock()
+	defer func() {
+		mu.Lock()
+		t.Logf("control progress: consumedAt=%s observedBeforeEmit=%s retiredAt=%s reportReleasedAt=%s releaseErr=%v queuedInputsBeforeControl=%d protectedCancellations=%d lastProtectedCancellation=%+v lastCancellationSyncAt=%s recoveryReportCompletedAt=%s", consumedAt, observed, retiredAt, releasedAt, releaseErr, queuedAtControl, protectedCancellations, lastCancellation, cancellationAt, recoveredAt)
+		mu.Unlock()
+		if !t.Failed() {
+			return
+		}
+		// Read actual persisted dispositions once on failure; protected record
+		// counts alone cannot establish completion of the SQLite flush.
+		states, seen := map[string]int{}, map[string]bool{}
+		for _, r := range c.records(t) {
+			key := r.Connection + "/" + r.Data.ID
+			if r.Data.ID == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			v, err := c.e.s.ReadCursorInput(r.Connection, r.Data.ID)
+			if err != nil {
+				t.Logf("disposition read %s: %v", key, err)
+				continue
+			}
+			states[string(v.State)]++
+		}
+		t.Logf("disposition-flush progress: persisted states=%v; recovery pane=%q controllerError=%v", states, c.pane.bytes(), c.endErr)
+	}()
+	c.wait(t, "confirmed ready", func() bool { return bytes.Contains(c.pane.bytes(), []byte("Cursor ready")) })
 	c.keys(t, "before-wire\r")
-	c.wait(t, "pending actual submission report", func() bool { _, err := os.Stat(filepath.Join(dir, "entered")); return err == nil })
+	c.wait(t, "first input prepared before report", func() bool {
+		select {
+		case <-preparation.entered:
+			return true
+		default:
+			return false
+		}
+	})
 	var keys strings.Builder
 	digests := map[string]bool{}
 	for i := 0; i < 32; i++ {
@@ -273,13 +462,34 @@ func TestCursorControlBypassesSaturatedInputAndPendingReport(t *testing.T) {
 		fmt.Fprintf(&keys, "overflow-%02d\r", i)
 		digests[cursortranscript.TextSHA256(fmt.Sprintf("overflow-%02d", i))] = true
 	}
+	// Fill the real mailbox before starting the report's separate four-second
+	// barrier. Decoder emissions, rather than lossy redraws, prove saturation.
 	keys.WriteString("~")
 	c.keys(t, keys.String())
-	c.wait(t, "saturated ordinary input consumed", func() bool { return bytes.Contains(c.pane.bytes(), []byte("\r\x1b[2K> ~")) })
+	c.wait(t, "all saturated input decoded", func() bool {
+		select {
+		case <-queueDecoded:
+			return true
+		default:
+			return false
+		}
+	})
+	preparation.unblock()
+	c.wait(t, "pending actual submission report", func() bool { _, err := os.Stat(filepath.Join(dir, "entered")); return err == nil })
 	c.keys(t, "\x03^")
-	c.wait(t, "control consumed beyond full mailbox", func() bool { return bytes.Contains(c.pane.bytes(), []byte("\r\x1b[2K> ^")) })
-	if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0600); err != nil {
-		t.Fatal(err)
+	c.wait(t, "control retired and report released", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if releaseErr != nil {
+			t.Fatalf("report release: %v", releaseErr)
+		}
+		return !releasedAt.IsZero()
+	})
+	mu.Lock()
+	queued := queuedAtControl
+	mu.Unlock()
+	if queued != 72 {
+		t.Fatalf("control consumed before all saturated input: got %d queued inputs, want 72", queued)
 	}
 	c.wait(t, "capacity refusal and all cancellations", func() bool {
 		n := 0
@@ -312,11 +522,19 @@ func TestCursorControlBypassesSaturatedInputAndPendingReport(t *testing.T) {
 	}
 	// b.bqd: each refused text names its digest and consumption time; the
 	// combined overflow has neither. b.x9o: input the control retired keeps its
-	// accepted history without durable admission, is cancelled, never refused,
+	// observed/accepted history without durable admission, is cancelled, never refused,
 	// and every capture is finished.
+	records := c.records(t)
+	cancellations := map[string]int{}
+	for _, r := range records {
+		if r.Kind == "submission_cancelled" {
+			cancellations[r.Data.ID]++
+		}
+	}
 	retired := map[string]bool{}
+	refusedIDs := map[string]bool{}
 	refused, overflow := 0, uint64(0)
-	for _, r := range c.records(t) {
+	for _, r := range records {
 		switch {
 		case r.Kind == "submission_refused" && r.Data.ID == "":
 			if r.Data.TextSHA256 != "" || !r.Data.ConsumedAt.IsZero() || r.Data.Count == 0 {
@@ -324,21 +542,27 @@ func TestCursorControlBypassesSaturatedInputAndPendingReport(t *testing.T) {
 			}
 			overflow += r.Data.Count
 		case r.Kind == "submission_refused":
-			if !digests[r.Data.TextSHA256] || r.Data.ConsumedAt.IsZero() || retired[r.Data.ID] {
+			if !digests[r.Data.TextSHA256] || r.Data.ConsumedAt.IsZero() || retired[r.Data.ID] || refusedIDs[r.Data.ID] {
 				t.Fatalf("text refusal = %+v; want a typed text's digest, once, and its consumption time", r)
 			}
 			delete(digests, r.Data.TextSHA256)
+			refusedIDs[r.Data.ID] = true
 			if v := c.capturedInput(t, r); v.State != store.CursorInputRefused || !v.CapturedAt.Equal(r.Data.ConsumedAt) {
 				t.Fatalf("refusal capture = %+v; want refused, captured at %s", v, r.Data.ConsumedAt)
 			}
 			refused++
-		case r.Kind == "submission_accepted" && r.Data.Text != "before-wire" && r.Data.Text != "later-explicit":
+		case (r.Kind == "submission_accepted" || r.Kind == cursortranscript.KindInputObserved) && r.Data.Text != "before-wire" && r.Data.Text != "later-explicit":
 			if r.Data.Durable == nil || *r.Data.Durable {
 				t.Fatalf("retired input claimed durable admission: %+v", r)
+			}
+			digest := cursortranscript.TextSHA256(r.Data.Text)
+			if r.Data.ID == "" || !digests[digest] || retired[r.Data.ID] || refusedIDs[r.Data.ID] || cancellations[r.Data.ID] != 1 {
+				t.Fatalf("retired input = %+v; want one typed text, counted once, never refused, with one cancellation (got %d)", r, cancellations[r.Data.ID])
 			}
 			if v := c.capturedInput(t, r); v.State != store.CursorInputCancelled {
 				t.Fatalf("retired input capture = %+v; want cancelled", v)
 			}
+			delete(digests, digest)
 			retired[r.Data.ID] = true
 		}
 	}
@@ -349,7 +573,11 @@ func TestCursorControlBypassesSaturatedInputAndPendingReport(t *testing.T) {
 
 func TestCursorQueuedPromptWaitsForEveryDurableHold(t *testing.T) {
 	// Serial: verified runtime and reporter set HOME/PATH and signal handlers.
-	c := startCursorSession(t, "HOLD")
+	slow := newSlowAdmission()
+	var mailbox *inputMailbox
+	c := beginCursorSessionWithOptions(t, Options{InitialPrompt: "HOLD", configureAdmission: slow.install, configureInputMailbox: func(m *inputMailbox) { mailbox = m }}, cursorfix.Scenario{SessionID: "synthetic-session-1", Requests: []json.RawMessage{}}, openTranscript, terminalLoop)
+	defer slow.unblock()
+	c.wait(t, "confirmed ready", func() bool { return bytes.Contains(c.pane.bytes(), []byte("Cursor ready")) })
 	c.wait(t, "active receipt", func() bool { return len(c.prompts(t)) == 1 })
 	c.keys(t, "queued-after-holds\r")
 	c.wait(t, "queued acceptance", func() bool {
@@ -372,6 +600,16 @@ func TestCursorQueuedPromptWaitsForEveryDurableHold(t *testing.T) {
 		if _, a, err := c.e.s.InsertRelayRequest(b.InstanceID, gate, store.RelayRequest{RequestToken: token, ToolName: tool, ToolInput: "{}", SettledAt: time.Now().Add(time.Minute)}, 0, store.DefaultLockWait); err != nil || !a.Applied {
 			t.Fatalf("hold: %+v %v", a, err)
 		}
+	}
+	// b.gfx negative control: even a slow result must retain actual durable holds.
+	prior := mailboxCounts(mailbox)
+	slow.armed.Store(true)
+	c.keys(t, "refused-with-independent-holds\r")
+	slow.expire(t, c, false)
+	slow.unblock()
+	c.wait(t, "durable hold refuses input", func() bool { return rotationRecordCount(c, t, "submission_refused") == 1 })
+	if got := mailboxCounts(mailbox); got != prior {
+		t.Fatalf("slow negative changed prior reservations: got %v want %v", got, prior)
 	}
 	if err := os.WriteFile(c.e.runtime.Release, nil, 0600); err != nil {
 		t.Fatal(err)
@@ -405,6 +643,9 @@ func TestCursorQueuedPromptWaitsForEveryDurableHold(t *testing.T) {
 	complete()
 	c.wait(t, "all independent holds released", func() bool { return len(c.prompts(t)) == 2 })
 	c.stop(t)
+	if got := mailboxCounts(mailbox); got != [4]int{} {
+		t.Fatalf("slow-negative shutdown capacity=%v", got)
+	}
 	if got := c.prompts(t); !reflect.DeepEqual(got, []string{"HOLD", "queued-after-holds"}) {
 		t.Fatalf("held queue %q", got)
 	}

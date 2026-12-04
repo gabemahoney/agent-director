@@ -3,7 +3,7 @@ package tmux
 import "io"
 
 // NewWithOutputWrapper keeps actual subprocess execution and decorates only
-// its output writers, so tests can hold copier completion after real EOF.
+// its output writers, so tests can park before collection or after real EOF.
 func NewWithOutputWrapper(binary string, t Timeouts, wrap func(io.Writer) io.Writer) *Client {
 	c := New(binary, t)
 	c.runCall = func(inv Invocation) RunResult { return execRunnerWithOutputWrapper(inv, wrap) }

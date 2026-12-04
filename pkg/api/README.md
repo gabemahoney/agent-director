@@ -257,7 +257,9 @@ in [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-
 
 `Get` and each found `GetMany` row expose `BusySend`; covered rows also have
 `AgentDefaults`, `Delivery` and `DeliveryCapabilities`. `Status` has defaults
-and delivery facts; `List` has defaults. Reads deliver nothing. See
+and delivery facts; `List` has defaults. Reads can
+[notify a covered-Claude wake after confirmed turn recovery](../../docs/caller-contract.md#lost-end-of-turn-reports);
+only the owned callback delivers. See
 [Busy-send coverage](../../docs/caller-contract.md#busy-send-coverage).
 `DeliveryCapabilities.Force` is a `*DeliveryForceCapability` (nil when none)
 whose `States` are `DeliveryForceState` rows

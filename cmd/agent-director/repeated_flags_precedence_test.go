@@ -6,15 +6,21 @@ import (
 )
 
 // b.51h, CR-1: detecting a duplicate before opening the client must preserve
-// the real parser's help, old-name and malformed-value diagnostics.
+// the real parser's old-name and malformed-value diagnostics. b.bza changes
+// the ordinary-help case to successful help, ahead of the repeat refusal.
 func TestB51hRepeatedFlagErrorPrecedence(t *testing.T) {
 	fakeDir := buildFakeTmux(t)
+	t.Run("ordinary-help", func(t *testing.T) {
+		home := t.TempDir()
+		stdout, stderr, code := runSpawnCLI(t, home, fakeDir, "get", "--instance-id", "A", "--instance-id", "B", "--help")
+		assertHomeTree(t, home, "tmux-tmpdir")
+		assertVerbHelp(t, "get", stdout, stderr, code)
+	})
 	for _, tc := range []struct {
 		name string
 		args []string
 		want string
 	}{
-		{"ordinary-help", []string{"get", "--instance-id", "A", "--instance-id", "B", "--help"}, "flag: help requested"},
 		{"old-name", []string{"get", "--instance-id", "A", "--instance-id", "B", "--claude-instance-id", "C"}, oldIDRefusal},
 		{"malformed-first", []string{"list", "--limit=bad", "--parent", "A", "--parent", "B"}, `invalid value "bad" for flag -limit: not a base-10 integer`},
 	} {

@@ -4,12 +4,16 @@ package cursorhost
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/gabemahoney/agent-director/internal/cursortranscript"
 )
 
 func TestCursorAdmissionBeforeInsertionRetainsCancellationEpoch(t *testing.T) {
@@ -282,4 +286,129 @@ func byteBoundaryText(index, size int) string {
 	prefix := fmt.Sprintf("entry-%02d:", index)
 	remaining := size - len(prefix)
 	return prefix + strings.Repeat("🦋", remaining/4) + strings.Repeat("x", remaining%4)
+}
+
+// b.gfx: authority workers share the existing 32-input bound. Saturation
+// produces the capacity outcome without waiting for any parked check.
+func TestCursorPendingAdmissionWorkerCapacity(t *testing.T) {
+	slow := newSlowAdmission()
+	var mailbox *inputMailbox
+	c := postBootstrapCursorSessionWithOptions(t, Options{
+		configureAdmission:    slow.install,
+		configureInputMailbox: func(m *inputMailbox) { mailbox = m },
+	}, "off", "HOLD", openTranscript, terminalLoop)
+	defer slow.unblock()
+	slow.armed.Store(true)
+	for n := 0; n < maxQueuedSubmissions; n++ {
+		c.keys(t, fmt.Sprintf("pending-capacity-%02d\r", n))
+		slow.expire(t, c, true)
+	}
+	const overflow = "pending-capacity-overflow"
+	c.keys(t, overflow+"\r")
+	c.wait(t, "33rd pending check has capacity disposition", func() bool {
+		mailbox.mu.Lock()
+		defer mailbox.mu.Unlock()
+		for _, v := range mailbox.items {
+			if v.refusedSHA256 == cursortranscript.TextSHA256(overflow) {
+				if v.accepted || v.refusal != "capacity" || v.admission != nil {
+					t.Fatalf("worker saturation outcome=%+v", v)
+				}
+				return true
+			}
+		}
+		return false
+	})
+	slow.admission.mu.Lock()
+	workers := len(slow.admission.inflight)
+	slow.admission.mu.Unlock()
+	if workers != maxQueuedSubmissions {
+		t.Fatalf("worker cap=%d, want %d", workers, maxQueuedSubmissions)
+	}
+	if counts := mailboxCounts(mailbox); counts[0] != maxQueuedSubmissions || counts[2] != 0 {
+		t.Fatalf("pending capacity accounting=%v", counts)
+	}
+	slow.unblock()
+	c.wait(t, "all pending inputs have independent dispositions", func() bool {
+		return rotationRecordCount(c, t, "submission_accepted") == maxQueuedSubmissions+1 && rotationRecordCount(c, t, "submission_refused") == 1
+	})
+	for _, r := range c.records(t) {
+		if r.Kind == "submission_refused" && (r.Data.Reason != "capacity" || r.Data.TextSHA256 != cursortranscript.TextSHA256(overflow)) {
+			t.Fatalf("wrong capacity refusal: %+v", r)
+		}
+	}
+	c.stop(t)
+	if got := c.prompts(t); !reflect.DeepEqual(got, []string{"HOLD"}) {
+		t.Fatalf("pending capacity work overlapped/replayed: %q", got)
+	}
+	if counts := mailboxCounts(mailbox); counts != [4]int{} {
+		t.Fatalf("capacity cleanup released reservations incorrectly: %v", counts)
+	}
+}
+
+// b.gfx: completed checks can fill the mailbox while the worker population is
+// empty. Rejecting the next pending observation must cancel its own receipt.
+func TestCursorPendingAdmissionMailboxCapacity(t *testing.T) {
+	slow := newSlowAdmission()
+	var mailbox *inputMailbox
+	c := postBootstrapCursorSessionWithOptions(t, Options{
+		configureAdmission:    slow.install,
+		configureInputMailbox: func(m *inputMailbox) { mailbox = m },
+	}, "off", "HOLD", openTranscript, terminalLoop)
+	defer slow.unblock()
+	var keys strings.Builder
+	for n := 0; n < maxQueuedSubmissions; n++ {
+		fmt.Fprintf(&keys, "mailbox-full-%02d\r", n)
+	}
+	c.keys(t, keys.String())
+	c.wait(t, "mailbox filled by completed authority checks", func() bool { return rotationRecordCount(c, t, "submission_accepted") == maxQueuedSubmissions+1 })
+	slow.admission.mu.Lock()
+	workers := len(slow.admission.inflight)
+	slow.admission.mu.Unlock()
+	if workers != 0 {
+		t.Fatalf("mailbox test starts with %d workers, want none", workers)
+	}
+	prior := mailboxCounts(mailbox)
+	if prior[0] != maxQueuedSubmissions || prior[1] == 0 || prior[2] != 0 || prior[3] != 0 {
+		t.Fatalf("full ordinary mailbox=%v", prior)
+	}
+	const overflow = "mailbox-overflow-with-own-receipt"
+	slow.armed.Store(true)
+	c.keys(t, overflow+"\r")
+	slow.expire(t, c, true)
+	receipt := slow.currentReceipt(t)
+	c.wait(t, "mailbox rejection cancels the exact pending receipt", func() bool { return receipt.ctx.Err() == context.Canceled })
+	select {
+	case <-receipt.done:
+		t.Fatal("mailbox rejection test released worker before cancellation proof")
+	default:
+	}
+	c.wait(t, "mailbox capacity refusal recorded", func() bool { return rotationRecordCount(c, t, "submission_refused") == 1 })
+	if got := mailboxCounts(mailbox); got != prior {
+		t.Fatalf("rejected pending input changed reservations: got %v want %v", got, prior)
+	}
+	for _, r := range c.records(t) {
+		if r.Kind == "submission_refused" && (r.Data.Reason != "capacity" || r.Data.TextSHA256 != cursortranscript.TextSHA256(overflow)) {
+			t.Fatalf("mailbox refusal=%+v", r)
+		}
+		if r.Kind == "submission_accepted" && r.Data.Text == overflow {
+			t.Fatalf("mailbox-rejected receipt admitted: %+v", r)
+		}
+	}
+	slow.unblock()
+	select {
+	case <-receipt.done:
+	case <-time.After(testWaitBudget(time.Second)):
+		t.Fatal("cancelled mailbox worker did not return")
+	}
+	if got := mailboxCounts(mailbox); got != prior {
+		t.Fatalf("late rejected worker changed reservations: got %v want %v", got, prior)
+	}
+	rotationNoBytes(t, c, overflow)
+	c.stop(t)
+	if got := mailboxCounts(mailbox); got != [4]int{} {
+		t.Fatalf("mailbox rejection cleanup capacity=%v", got)
+	}
+	if got := c.prompts(t); !reflect.DeepEqual(got, []string{"HOLD"}) {
+		t.Fatalf("mailbox overflow caused prompt/replay: %q", got)
+	}
 }

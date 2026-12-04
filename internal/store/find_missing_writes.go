@@ -689,6 +689,8 @@ func (s *Store) AdoptIdentityIfSameLife(instanceID string, examined RowSnapshot,
 // committed, records the display exit that the transaction drains and emits
 // after commit, and clears that display's record (keepDisplayEvidence). The durable request records that no longer hold the row
 // are its state record's evidence (source store, confirmations.go).
+// A repair to working keeps the current Claude prompt in the new confirmation;
+// an idle repair to waiting ends that correlation. All predicates use the old row.
 var repairCheckPermissionSQL = `UPDATE spawns
     SET state = ` + repairNewStateSQL + `,
         permission_epoch = permission_epoch + 1,
@@ -700,8 +702,11 @@ var repairCheckPermissionSQL = `UPDATE spawns
         observation_version = observation_version + 1,
         settled_state = ` + repairNewStateSQL + `,
         settled_evidence = NULL,
-        state_evidence = json_object('v', ` + repairNewStateSQL + `, 'life', life_number, 'token', launch_token,
-          'epoch', permission_epoch + 1, 'at', ` + nowMsSQL + `, 'src', '` + EvidenceStore + `', 'checked', ` + nowMsSQL + `),
+        state_evidence = ` + preserveClaudeEndHistory(`json_patch(json_object('v', `+repairNewStateSQL+`, 'life', life_number, 'token', launch_token,
+          'epoch', permission_epoch + 1, 'at', `+nowMsSQL+`, 'src', '`+EvidenceStore+`', 'checked', `+nowMsSQL+`),
+          CASE WHEN idle_since IS NULL AND agent IN ('claude', '') AND `+stateEvidenceCurrentSQL+`
+            AND `+claudeTurnRecordSQL+` IS NOT NULL
+          THEN json_object('claude_turn', json(`+claudeTurnRecordSQL+`)) ELSE '{}' END)`) + `,
         state_changed_ms = ` + nowMsSQL + `,
         ` + launchStartClear + `,
         ` + rowVersionAdvance + `

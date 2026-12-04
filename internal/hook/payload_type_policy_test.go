@@ -6,7 +6,8 @@ import (
 	"testing"
 )
 
-// These test-only lists also drive the external behavioral tables (b.3mx).
+// These two lists also drive the external behavioral tables (b.3mx) for fields
+// decoded by the shared wire type; Claude-only fields have separate coverage below.
 // SR-5.1 closes the strict classifier list; other Claude fields are absent
 // when non-string. Keep additions coupled to their behavioral coverage.
 var StrictPayloadFieldsForTest = []string{
@@ -16,6 +17,13 @@ var StrictPayloadFieldsForTest = []string{
 
 var ClaudeLenientPayloadFieldsForTest = []string{
 	"session_id", "source", "origin", "turn_id", "prompt", "file_path",
+}
+
+// ClaudeOnlyPayloadFieldsForTest maps Go names ignored by the shared wire type
+// to Claude's wire names. TestClaudePromptID covers tolerant Claude decoding and
+// Codex/Cursor treating prompt_id as unknown, outside the b.3mx shared-field tables.
+var ClaudeOnlyPayloadFieldsForTest = map[string]string{
+	"PromptID": "prompt_id",
 }
 
 // TestPayloadFieldsHaveTypePolicy guards new shared decode fields against
@@ -48,8 +56,17 @@ func TestPayloadFieldsHaveTypePolicy(t *testing.T) {
 				}
 			}
 			name := strings.Split(field.Tag.Get("json"), ",")[0]
-			if _, ok := policies[name]; !ok {
-				t.Errorf("payload field %s (json %q) needs an SR-5.1 strict or Claude lenient policy and behavioral coverage", field.Name, name)
+			if wire, ok := ClaudeOnlyPayloadFieldsForTest[field.Name]; ok {
+				if name != "-" || wire == "" || wire == "-" {
+					t.Errorf("Claude-only payload field %s needs json:\"-\" and an explicit Claude wire name", field.Name)
+				}
+				if policy, shared := policies[wire]; shared {
+					t.Errorf("Claude-only payload field %s wire %q also has shared policy %s", field.Name, wire, policy)
+				}
+				continue
+			}
+			if _, ok := policies[name]; name == "-" || !ok {
+				t.Errorf("payload field %s (json %q) needs an SR-5.1 strict, Claude lenient or explicit Claude-only policy and behavioral coverage", field.Name, name)
 			}
 		}
 	}
