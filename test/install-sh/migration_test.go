@@ -465,7 +465,10 @@ func TestMigrationWhileTheMoveIsDue(t *testing.T) {
 // post-v16 path: the ordinary list open with the exact sentinel step 3 writes
 // beside the resolved store, no migrate-journal. It lands at the current
 // version with the busy-send core and the row's conversation and current
-// Launch, and consumes the sentinel. A second install is file-only and
+// Launch, and consumes the sentinel. The core's spawns.template_name (b.7ff
+// SR-2.1, D2) is nullable TEXT with no default after turn_starts, NULL on every
+// migrated row, and the installed binary recognizes the core it migrated
+// (its list opens the store). A second install is file-only and
 // writes no sentinel; v0.18.4's own binary then refuses the store
 // (ErrSchemaMismatch) and leaves it as it is, so the way back is the
 // restore of docs/migration-guide.md §5.
@@ -509,6 +512,15 @@ func TestMigrationExemptCoreHop(t *testing.T) {
 	if got := h.Sqlite(db, "SELECT value = 'busy-send-core-v1:' || (SELECT value FROM store_meta WHERE key = 'store_id') FROM store_meta WHERE key = 'busy_send_core';", "-readonly"); got != "1\n" {
 		t.Errorf("busy-send core identity check = %q; want 1", got)
 	}
+	const templateTail = `SELECT name || '|' || type || '|' || "notnull" || '|' || ifnull(dflt_value, 'no default') FROM pragma_table_info('spawns')
+		WHERE cid >= (SELECT cid FROM pragma_table_info('spawns') WHERE name = 'turn_starts') ORDER BY cid;`
+	if got, want := h.Sqlite(db, templateTail, "-readonly"), "turn_starts|INTEGER|1|0\ntemplate_name|TEXT|0|no default\n"; got != want {
+		t.Errorf("spawns' last columns = %q; want %q, the nullable Template name last", got, want)
+	}
+	if got := h.Sqlite(db, "SELECT count(*) > 0 AND count(*) = sum(template_name IS NULL), quote((SELECT template_name FROM spawns WHERE instance_id = 'kept')) FROM spawns;", "-readonly"); got != "1|NULL\n" {
+		t.Errorf("migrated rows' template_name check = %q; want every row NULL, kept's included (1|NULL)", got)
+	}
+	moveListHas(t, h, "kept")
 
 	migrated := h.Sqlite(db, ".dump")
 	res = moveMustInstall(t, h)

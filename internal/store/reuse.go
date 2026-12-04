@@ -94,6 +94,7 @@ type RawLife struct {
 	stateEvidence           rawValue
 	permissionEpoch         rawValue
 	turnStarts              rawValue
+	templateName            rawValue
 }
 
 // rawValue is one column's value exactly as stored: class is the column's
@@ -172,6 +173,7 @@ var rawLifeColumns = []rawLifeColumn{
 	{"state_evidence", func(l *RawLife) *rawValue { return &l.stateEvidence }},
 	{"permission_epoch", func(l *RawLife) *rawValue { return &l.permissionEpoch }},
 	{"turn_starts", func(l *RawLife) *rawValue { return &l.turnStarts }},
+	{"template_name", func(l *RawLife) *rawValue { return &l.templateName }},
 }
 
 // rawLifeSelect is the column fragment that reads rawLifeColumns, each as
@@ -302,6 +304,7 @@ var resetForReuseSQL = `UPDATE spawns
         subagent_tracking         = ` + subagentTrackedParamSQL + `,
         turn_starts               = 0,
         idle_screen_timeout_seconds = ?,
+        template_name             = ?,
         life_number               = life_number + CASE WHEN ` + reuseAgentTextSQL + ` = ? THEN 0 ELSE 1 END,
         ` + rowVersionAdvance + `
   WHERE instance_id = ? AND ` + finishedStateGuardSQL + ` AND ` + snapshotMatchSQL + ` AND ` + reuseAgentTextSQL + ` = ?`
@@ -319,7 +322,9 @@ const resetForReuseDeleteRequestsSQL = `DELETE FROM permission_requests WHERE in
 // read began; under contention it waits up to the store's busy timeout. No
 // other store transaction's locking changes.
 // The transaction also stages a fresh busy-send candidate conversation and
-// Launch. The published binding, coverage and provider stay intact until
+// Launch, both with fresh's launch coverage (Spawn.LaunchCoverage, refused
+// before anything is written when invalid), so a typed Claude reuse stages
+// an uncovered candidate. The published binding, coverage and provider stay intact until
 // successful creation publishes the candidate (RecordLaunchIdentity or
 // PublishBusySendLaunch), even on a same-agent reuse that keeps life_number.
 // A covered published conversation needs fresh.BusySendExit, validated
@@ -364,7 +369,9 @@ const resetForReuseDeleteRequestsSQL = `DELETE FROM permission_requests WHERE in
 //     for codex or cursor, over whatever the row held; turn_starts, the Turn
 //     Start counter, 0 for the Launch it begins; the timeout override
 //     fresh.IdleScreenTimeoutSeconds (0 as NULL, so an omitted override
-//     clears the old one); row_version advanced by one, and
+//     clears the old one); template_name fresh.TemplateName ("" as NULL, so
+//     a reuse naming no Template clears the old one, SR-2.1); row_version
+//     advanced by one, and
 //     life_number advanced by one only if the exact stored agent differs
 //     from fresh.Agent. Same-agent reuse keeps the life. The store reads no
 //     clock: the caller supplies
@@ -402,6 +409,10 @@ const resetForReuseDeleteRequestsSQL = `DELETE FROM permission_requests WHERE in
 func (s *Store) ResetForReuse(instanceID string, examined RowSnapshot, examinedAgent string, fresh Spawn) (res CondResult, archivedSessionID string, resetVersion int64, err error) {
 	const errPrefix = "store: reset for reuse"
 	if err := validateRowAgent(fresh.Agent); err != nil {
+		return 0, "", 0, fmt.Errorf("%s: %w", errPrefix, err)
+	}
+	coverage, err := fresh.launchCoverage()
+	if err != nil {
 		return 0, "", 0, fmt.Errorf("%s: %w", errPrefix, err)
 	}
 	argsJSON, err := encodeArgs(fresh.AgentArgs)
@@ -482,7 +493,8 @@ func (s *Store) ResetForReuse(instanceID string, examined RowSnapshot, examinedA
 		nullableStringArg(fresh.Identity.Token), nullableStringArg(fresh.Identity.Socket),
 	)
 	resetArgs = append(resetArgs, launchOwnerArgs(fresh.LaunchOwner)...)
-	resetArgs = append(resetArgs, fresh.Agent, fresh.Agent, positiveIntArg(fresh.IdleScreenTimeoutSeconds), fresh.Agent)
+	resetArgs = append(resetArgs, fresh.Agent, fresh.Agent, positiveIntArg(fresh.IdleScreenTimeoutSeconds),
+		nullableStringArg(fresh.TemplateName), fresh.Agent)
 	resetArgs = append(resetArgs, instanceID)
 	resetArgs = append(resetArgs, finishedStateGuardArgs()...)
 	resetArgs = append(resetArgs, snapshotMatchArgs(examined)...)
@@ -498,7 +510,7 @@ func (s *Store) ResetForReuse(instanceID string, examined RowSnapshot, examinedA
 	if n != 1 {
 		return 0, "", 0, fmt.Errorf("%s: reset changed %d rows, want 1", errPrefix, n)
 	}
-	if err := s.stageBusySendLaunch(ctx, conn, instanceID, BusySendLaunchReuse, fresh.BusySendDefaults, exit, fresh.LaunchStartedAtMillis); err != nil {
+	if err := s.stageBusySendLaunch(ctx, conn, instanceID, BusySendLaunchReuse, coverage, fresh.BusySendDefaults, exit, fresh.LaunchStartedAtMillis); err != nil {
 		return 0, "", 0, fmt.Errorf("%s: stage busy-send Launch: %w", errPrefix, err)
 	}
 
@@ -588,8 +600,8 @@ var restoredStateEvidence, _ = restoredStateEvidenceSet("", "")
 // tmux_session_name, agent_args, relay_mode, labels, extra_env,
 // launch_token, tmux_socket, the six server and pane identity columns, the
 // three launch-owner columns, agent, end_reported_at, subagent_tracking,
-// the timeout override and the Turn Start counter, and the old life's process
-// record), so the row
+// the timeout override, the Turn Start counter and the Template on record,
+// and the old life's process record), so the row
 // returns to its pre-reuse life and
 // that life's history is visible again (SR-5.9). ended_at is prior's as stored, or failedAt in the store's
 // CURRENT_TIMESTAMP layout when it was NULL. parent_id is prior's only while a

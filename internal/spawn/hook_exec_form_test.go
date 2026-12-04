@@ -171,11 +171,23 @@ func TestHookExecFormSettings(t *testing.T) {
 // TestHookExecFormLaunchArgv: a spawn's and a resume relaunch's create argv
 // has at least two elements, starts with the Claude binary and carries
 // exec-form settings. The owned wake and steer follow the coverage the Launch
-// records (SR-3.4): a spawn's or reuse's (one composer, ComposeLaunch) is this
-// binary's covered set, whatever its caller set, and a resume's is
-// RelaunchInput.BusySendCoverage.
+// records (SR-3.4): a spawn's or reuse's (one composer, ComposeLaunch)
+// follows its Delivery Setting, whatever its caller set (b.7ff SR-4.1):
+// typed is uncovered, keeping every ordinary hook, and busy_send or none is
+// this binary's covered set; a resume's is RelaunchInput.BusySendCoverage.
 func TestHookExecFormLaunchArgv(t *testing.T) {
 	binaryCovers := store.BusySendCoverageForAgent(store.AgentClaude) == store.BusySendCovered
+	fresh := func(delivery string, covered bool) func(t *testing.T) ([]string, config.Config) {
+		return func(t *testing.T) ([]string, config.Config) {
+			e := newLaunchEnv(t)
+			e.r.AgentArgs, e.r.BusySendCovered = nil, !covered
+			if delivery != "" {
+				e.r.Delivery = &delivery
+			}
+			e.mustLaunch()
+			return e.onlyCreate().Command, e.cfg
+		}
+	}
 	relaunch := func(coverage store.BusySendCoverage) func(t *testing.T) ([]string, config.Config) {
 		return func(t *testing.T) ([]string, config.Config) {
 			e := newRelaunchEnv(t)
@@ -191,12 +203,9 @@ func TestHookExecFormLaunchArgv(t *testing.T) {
 		create  func(t *testing.T) ([]string, config.Config)
 		covered bool
 	}{
-		{name: "spawn", create: func(t *testing.T) ([]string, config.Config) {
-			e := newLaunchEnv(t)
-			e.r.AgentArgs, e.r.BusySendCovered = nil, !binaryCovers
-			e.mustLaunch()
-			return e.onlyCreate().Command, e.cfg
-		}, covered: binaryCovers},
+		{name: "spawn", create: fresh("", binaryCovers), covered: binaryCovers},
+		{name: "spawn with delivery busy_send", create: fresh(config.DeliveryBusySend, true), covered: true},
+		{name: "spawn with delivery typed", create: fresh(config.DeliveryTyped, false)},
 		{name: "resume relaunch", create: relaunch("")},
 		{name: "resume relaunch of a covered conversation", create: relaunch(store.BusySendCovered), covered: true},
 	}

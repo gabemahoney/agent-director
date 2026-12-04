@@ -24,11 +24,41 @@ func busyLaunchRow(t *testing.T, s *Store, id string) Spawn {
 }
 func busyLaunchInsert(t *testing.T, s *Store, agent string) string {
 	t.Helper()
+	return busyLaunchInsertWith(t, s, agent, nil)
+}
+
+// busyLaunchInsertWith is busyLaunchInsert with change, when set, applied to
+// the inserted Spawn first: the launch's coverage or its Template.
+func busyLaunchInsertWith(t *testing.T, s *Store, agent string, change func(*Spawn)) string {
+	t.Helper()
 	id := uuid.NewString()
-	if e := s.InsertPending(Spawn{InstanceID: id, Agent: agent, CWD: t.TempDir(), TmuxSessionName: "ad-" + id, RelayMode: "off", LaunchStartedAtMillis: 1000, Identity: LaunchIdentity{Token: "0011223344556677"}}); e != nil {
+	sp := Spawn{InstanceID: id, Agent: agent, CWD: t.TempDir(), TmuxSessionName: "ad-" + id, RelayMode: "off", LaunchStartedAtMillis: 1000, Identity: LaunchIdentity{Token: "0011223344556677"}}
+	if change != nil {
+		change(&sp)
+	}
+	if e := s.InsertPending(sp); e != nil {
 		t.Fatal(e)
 	}
 	return id
+}
+
+// busyLaunchTemplate is id's stored template_name as quote() gives it: NULL,
+// or the quoted text, so an empty text is not taken for NULL.
+func busyLaunchTemplate(t *testing.T, s *Store, id string) string {
+	t.Helper()
+	var v string
+	if e := s.db.QueryRow(`SELECT quote(template_name) FROM spawns WHERE instance_id=?`, id).Scan(&v); e != nil {
+		t.Fatal(e)
+	}
+	return v
+}
+
+// busyLaunchQuoted is how busyLaunchTemplate shows a Template name: NULL for "".
+func busyLaunchQuoted(name string) string {
+	if name == "" {
+		return "NULL"
+	}
+	return "'" + name + "'"
 }
 func busyLaunchCount(t *testing.T, s *Store, q string, args ...any) int {
 	t.Helper()
@@ -117,6 +147,14 @@ func busyLaunchDeleteCovered(t *testing.T, s *Store, id string) {
 
 func busyLaunchStage(t *testing.T, s *Store, id, kind, agent, token string) int64 {
 	t.Helper()
+	return busyLaunchStageWith(t, s, id, kind, agent, token, nil)
+}
+
+// busyLaunchStageWith is busyLaunchStage with change, when set, applied to a
+// reuse's fresh Spawn first (its launch coverage or Template); a resume takes
+// neither from its caller.
+func busyLaunchStageWith(t *testing.T, s *Store, id, kind, agent, token string, change func(*Spawn)) int64 {
+	t.Helper()
 	row := busyLaunchRow(t, s, id)
 	var res CondResult
 	var v int64
@@ -128,7 +166,11 @@ func busyLaunchStage(t *testing.T, s *Store, id, kind, agent, token string) int6
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, _, v, e = s.ResetForReuse(id, prior.Snapshot, prior.Agent, Spawn{Agent: agent, CWD: t.TempDir(), TmuxSessionName: row.TmuxSessionName, RelayMode: "off", StartedAt: time.Unix(2, 0), LaunchStartedAtMillis: 2000, Identity: LaunchIdentity{Token: token}, BusySendExit: busyLaunchExit(t, s, id)})
+		fresh := Spawn{Agent: agent, CWD: t.TempDir(), TmuxSessionName: row.TmuxSessionName, RelayMode: "off", StartedAt: time.Unix(2, 0), LaunchStartedAtMillis: 2000, Identity: LaunchIdentity{Token: token}, BusySendExit: busyLaunchExit(t, s, id)}
+		if change != nil {
+			change(&fresh)
+		}
+		res, _, v, e = s.ResetForReuse(id, prior.Snapshot, prior.Agent, fresh)
 	}
 	if e != nil || res != CondApplied {
 		t.Fatalf("stage %s: %v, %v", kind, res, e)
@@ -187,23 +229,45 @@ func busyLaunchAuthor(t *testing.T, provider string, c *BusySendLaunchCapabiliti
 	busySendCapabilityTable = append(next, row)
 }
 
-// TestBusySendFreshLaunchAllAgents: a fresh Launch records this release's
-// coverage for its agent, written out here (only Claude is covered), on the
-// row, its conversation and its current Launch alike.
+// TestBusySendFreshLaunchAllAgents: a fresh Launch records the coverage its
+// launch passes, or for none this release's coverage for its agent, written
+// out here (only Claude is covered), on the row, its conversation and its
+// current Launch alike. A typed Claude launch passes not_covered and records
+// it, with no capabilities, route or wake endpoint, never the coverage the
+// agent alone would give (b.7ff SR-4.1). A coverage that is neither code is
+// refused before anything is written.
 func TestBusySendFreshLaunchAllAgents(t *testing.T) {
-	for agent, want := range map[string]BusySendCoverage{
-		AgentClaude: BusySendCovered, AgentCodex: BusySendNotCovered, AgentCursor: BusySendNotCovered,
-		AgentDroid: BusySendNotCovered, AgentOpenCode: BusySendNotCovered,
+	for _, tc := range []struct {
+		name, agent    string
+		coverage, want BusySendCoverage // the launch's coverage ("" passes none) and the recorded one
+	}{
+		{AgentClaude, AgentClaude, "", BusySendCovered},
+		{"claude-typed", AgentClaude, BusySendNotCovered, BusySendNotCovered},
+		{AgentCodex, AgentCodex, "", BusySendNotCovered},
+		{AgentCursor, AgentCursor, "", BusySendNotCovered},
+		{AgentDroid, AgentDroid, "", BusySendNotCovered},
+		{AgentOpenCode, AgentOpenCode, "", BusySendNotCovered},
 	} {
-		t.Run(agent, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			agent, want := tc.agent, tc.want
 			s, path := openTempStore(t)
-			id := busyLaunchInsert(t, s, agent)
+			id := busyLaunchInsertWith(t, s, agent, func(sp *Spawn) { sp.LaunchCoverage = tc.coverage })
 			r := busyLaunchRow(t, s, id)
 			provider := agent
 			if r.BusySend != want || r.BusyConversationID == "" || r.TurnStarts != 0 {
 				t.Fatalf("fresh row: %+v; want coverage %s", r, want)
 			}
 			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations c JOIN busy_send_launches l ON l.conversation_id=c.conversation_id WHERE c.instance_id=? AND c.publication='published' AND l.phase='current' AND c.provider=? AND l.provider=? AND c.busy_send=? AND l.busy_send=? AND l.launch_token=? AND l.life_number=?`, id, provider, provider, string(want), string(want), r.Identity.Token, r.LifeNumber)
+			// Only a covered Claude Launch records route A and its own wake endpoint.
+			if agent == AgentClaude && want == BusySendCovered {
+				wake, err := BusySendWakePath(s.StoreID(), r.Identity.Token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND route_kind=? AND route_id=launch_id AND wake_path=?`, id, string(BusySendRouteClaudeHooks), wake)
+			} else {
+				busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND route_kind IS NULL AND route_id IS NULL AND wake_path IS NULL`, id)
+			}
 			var expected *BusySendLaunchCapabilities
 			if want == BusySendCovered {
 				expected = v21ClaudeCapabilities()
@@ -221,8 +285,22 @@ func TestBusySendFreshLaunchAllAgents(t *testing.T) {
 			if got := busyLaunchRow(t, reopened, id); got.BusyConversationID != r.BusyConversationID || got.BusySend != r.BusySend {
 				t.Fatal("reopen changed recorded facts")
 			}
+			if got, e := reopened.GetBusySendCoverage(id); e != nil || got != want {
+				t.Fatalf("reopened Launch coverage = %q, %v; want %q", got, e, want)
+			}
 		})
 	}
+	t.Run("invalid coverage", func(t *testing.T) {
+		s, path := openTempStore(t)
+		before := dbDump(t, path)
+		e := s.InsertPending(Spawn{InstanceID: uuid.NewString(), Agent: AgentClaude, CWD: t.TempDir(), TmuxSessionName: "ad-invalid", RelayMode: "off", LaunchCoverage: "maybe"})
+		if e == nil || !strings.Contains(e.Error(), `invalid launch coverage "maybe"`) {
+			t.Fatalf("insert with coverage maybe = %v; want refused", e)
+		}
+		if !reflect.DeepEqual(before, dbDump(t, path)) {
+			t.Fatal("a refused coverage wrote a row or busy-send record")
+		}
+	})
 }
 
 func TestBusySendReadersUsePersistedFacts(t *testing.T) {
@@ -347,28 +425,59 @@ func TestBusySendReaderCorruptionIsError(t *testing.T) {
 }
 
 // TestBusySendStagedPublication: a staged resume or reuse leaves the published
-// Launch's projection in place until its own token publishes the candidate,
-// whose coverage is the new Launch's: a resume keeps its covered conversation's
-// coverage even for an agent the set doesn't cover, and a reuse takes its new
-// agent's.
+// Launch's projection and conversation in place until its own token publishes
+// the candidate, whose coverage is the new Launch's: a resume keeps its covered
+// conversation's coverage even for an agent the set doesn't cover, and a reuse
+// takes the coverage its launch passes, or its new agent's for none. A Claude
+// reuse's own coverage counts both ways (b.7ff SR-4.2): typed under a covered
+// record stages and publishes not_covered, and busy_send over a typed record
+// covered, each with only a covered Claude Launch's route. A reuse coverage
+// that is neither code is refused before anything is written.
 func TestBusySendStagedPublication(t *testing.T) {
 	for _, tc := range []struct {
-		kind, base, agent string
-		lostReply         bool
-		published, want   BusySendCoverage
+		kind, base, agent      string
+		baseCoverage, coverage BusySendCoverage // the base insert's and the reuse's launch coverage; "" passes none
+		lostReply              bool
+		published, want        BusySendCoverage
 	}{
-		{"resume", AgentClaude, AgentClaude, false, BusySendCovered, BusySendCovered},
-		{"resume", AgentCodex, AgentCodex, false, BusySendNotCovered, BusySendCovered},
-		{"reuse", AgentClaude, AgentClaude, false, BusySendCovered, BusySendCovered},
-		{"reuse", AgentClaude, AgentCodex, true, BusySendCovered, BusySendNotCovered},
+		{"resume", AgentClaude, AgentClaude, "", "", false, BusySendCovered, BusySendCovered},
+		{"resume", AgentCodex, AgentCodex, "", "", false, BusySendNotCovered, BusySendCovered},
+		{"reuse", AgentClaude, AgentClaude, "", "", false, BusySendCovered, BusySendCovered},
+		{"reuse", AgentClaude, AgentCodex, "", "", true, BusySendCovered, BusySendNotCovered},
+		{"reuse", AgentClaude, AgentClaude, "", BusySendNotCovered, false, BusySendCovered, BusySendNotCovered},
+		{"reuse", AgentClaude, AgentClaude, BusySendNotCovered, BusySendCovered, true, BusySendNotCovered, BusySendCovered},
 	} {
-		t.Run(tc.kind+tc.base+tc.agent, func(t *testing.T) {
+		name := tc.kind + tc.base + tc.agent
+		if tc.baseCoverage != "" {
+			name += "-from-" + string(tc.baseCoverage)
+		}
+		if tc.coverage != "" {
+			name += "-" + string(tc.coverage)
+		}
+		t.Run(name, func(t *testing.T) {
 			s, path := openTempStore(t)
-			id := busyLaunchInsert(t, s, tc.base)
+			id := busyLaunchInsertWith(t, s, tc.base, func(sp *Spawn) { sp.LaunchCoverage = tc.baseCoverage })
 			old := busyLaunchFinish(t, s, id)
-			busyLaunchCovered(t, s, id)
+			if tc.baseCoverage != BusySendNotCovered {
+				busyLaunchCovered(t, s, id)
+			}
 			const token = "1122334455667788"
 			oldSnapshots := busyLaunchSnapshots(t, s, id)
+			var conversationCoverage string
+			if e := s.db.QueryRow(`SELECT busy_send FROM busy_conversations WHERE conversation_id=?`, old.BusyConversationID).Scan(&conversationCoverage); e != nil {
+				t.Fatal(e)
+			}
+			if tc.coverage != "" {
+				before := dbDump(t, path)
+				prior, _, e := s.ReadForReuse(id)
+				if e != nil {
+					t.Fatal(e)
+				}
+				_, _, _, e = s.ResetForReuse(id, prior.Snapshot, prior.Agent, Spawn{Agent: tc.agent, CWD: t.TempDir(), TmuxSessionName: old.TmuxSessionName, RelayMode: "off", Identity: LaunchIdentity{Token: token}, LaunchCoverage: "maybe", BusySendExit: busyLaunchExit(t, s, id)})
+				if e == nil || !strings.Contains(e.Error(), `invalid launch coverage "maybe"`) || !reflect.DeepEqual(before, dbDump(t, path)) {
+					t.Fatalf("reuse with coverage maybe = %v; want refused without writes", e)
+				}
+			}
 			if tc.base == AgentCodex {
 				before := dbDump(t, path)
 				_, _, err := s.MoveToPendingWithExit(id, old.Snapshot, 2000, token, "", "", LaunchOwner{}, BusySendDefaultsChoice{}, busyLaunchExit(t, s, id))
@@ -382,13 +491,24 @@ func TestBusySendStagedPublication(t *testing.T) {
 			if tc.want == BusySendCovered {
 				busyLaunchAuthor(t, tc.agent, candidate)
 			}
-			v := busyLaunchStage(t, s, id, tc.kind, tc.agent, token)
+			v := busyLaunchStageWith(t, s, id, tc.kind, tc.agent, token, func(sp *Spawn) { sp.LaunchCoverage = tc.coverage })
 			staged := busyLaunchRow(t, s, id)
 			if staged.BusyConversationID != old.BusyConversationID || staged.BusySend != tc.published || staged.TurnStarts != 0 {
 				t.Fatalf("stage changed published projection (coverage %s, want %s) or failed counter reset", staged.BusySend, tc.published)
 			}
 			wantCoverage := string(tc.want)
 			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND phase='candidate' AND busy_send=?`, id, wantCoverage)
+			// The published Busy-Send Record keeps its coverage; a reuse's
+			// candidate conversation records the new Launch's.
+			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE conversation_id=? AND publication='published' AND busy_send=?`, old.BusyConversationID, conversationCoverage)
+			if tc.kind == "reuse" {
+				busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE instance_id=? AND publication='candidate' AND busy_send=?`, id, wantCoverage)
+			}
+			wantRoute := 0
+			if tc.agent == AgentClaude && tc.want == BusySendCovered {
+				wantRoute = 1
+			}
+			busyLaunchWantCount(t, s, wantRoute, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND launch_token=? AND route_kind IS NOT NULL AND wake_path IS NOT NULL`, id, token)
 			snapshots := busyLaunchSnapshots(t, s, id)
 			if len(snapshots) != 2 {
 				t.Fatalf("staged snapshots: %+v", snapshots)
@@ -454,7 +574,8 @@ func TestBusySendStagedPublication(t *testing.T) {
 			if (now.BusyConversationID == old.BusyConversationID) != (tc.kind == "resume") {
 				t.Fatal("wrong conversation retention")
 			}
-			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND phase='current' AND launch_token=?`, id, token)
+			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND phase='current' AND launch_token=? AND busy_send=?`, id, token, wantCoverage)
+			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE conversation_id=? AND publication='published' AND busy_send=?`, now.BusyConversationID, wantCoverage)
 			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND phase='superseded' AND ended_at_ms=42 AND end_cause='process_exited'`, id)
 			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE conversation_id=? AND accepted_seq=9`, old.BusyConversationID)
 			if tc.kind == "reuse" {
@@ -564,23 +685,70 @@ func TestBusySendResumeCannotChangeProvider(t *testing.T) {
 	}
 }
 
+// TestBusySendRestoreAndUncertainCandidates: a failed candidate is restored
+// and an uncertain one replaced without publishing either: the row keeps the
+// published binding and coverage, and stale callbacks change nothing. A typed
+// Claude reuse's uncovered candidate under the covered record (b.7ff SR-4.2)
+// is recorded with its own coverage and never reaches the row. The Template
+// on record is the reuse's while its candidate stands, and the restore after
+// a failed reuse writes the pre-reuse life's back, NULL replaced too; a
+// resume, its restore, uncertainty and replacement leave it (SR-2.1).
 func TestBusySendRestoreAndUncertainCandidates(t *testing.T) {
-	for _, kind := range []string{"resume", "reuse"} {
-		t.Run(kind, func(t *testing.T) {
+	const baseTemplate = "restore-base"
+	for _, tc := range []struct {
+		name, kind string
+		coverage   BusySendCoverage // a reuse's launch coverage; "" passes none
+		template   string           // a reuse's Template; "" names none
+	}{
+		{"resume", "resume", "", ""},
+		{"reuse", "reuse", "", "restore-reuse"},
+		{"reuse-typed", "reuse", BusySendNotCovered, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kind := tc.kind
+			wantCandidate := string(BusySendCovered)
+			if tc.coverage != "" {
+				wantCandidate = string(tc.coverage)
+			}
+			// The Template on record while a candidate stands: a reuse's own.
+			stagedTemplate := busyLaunchQuoted(baseTemplate)
+			if kind == "reuse" {
+				stagedTemplate = busyLaunchQuoted(tc.template)
+			}
 			s, path := openTempStore(t)
-			id := busyLaunchInsert(t, s, AgentClaude)
+			id := busyLaunchInsertWith(t, s, AgentClaude, func(sp *Spawn) { sp.TemplateName = baseTemplate })
 			old := busyLaunchFinish(t, s, id)
 			busyLaunchCovered(t, s, id)
 			prior, _, e := s.ReadForReuse(id)
 			if e != nil {
 				t.Fatal(e)
 			}
+			if !reflect.DeepEqual(prior.Life.templateName, rawValue{"text", baseTemplate}) {
+				t.Fatalf("ReadForReuse's life holds template_name %+v; want text %q", prior.Life.templateName, baseTemplate)
+			}
 			oldSnapshots := busyLaunchSnapshots(t, s, id)
 			candidate := v21ClaudeCapabilities()
 			candidate.HeldCount = 9
 			candidate.Modes[0].MessageBytes = 512
 			busyLaunchAuthor(t, AgentClaude, candidate)
-			v := busyLaunchStage(t, s, id, kind, AgentClaude, "1122334455667788")
+			stage := func(token string) int64 {
+				t.Helper()
+				return busyLaunchStageWith(t, s, id, kind, AgentClaude, token, func(sp *Spawn) { sp.LaunchCoverage, sp.TemplateName = tc.coverage, tc.template })
+			}
+			// unpublished fails unless the row keeps the published binding and
+			// coverage, and the Template on record is template.
+			unpublished := func(when, template string) {
+				t.Helper()
+				if row := busyLaunchRow(t, s, id); row.BusyConversationID != old.BusyConversationID || row.BusySend != old.BusySend {
+					t.Fatalf("%s: row binds %s with coverage %s; want the published %s, %s kept", when, row.BusyConversationID, row.BusySend, old.BusyConversationID, old.BusySend)
+				}
+				if got := busyLaunchTemplate(t, s, id); got != template {
+					t.Fatalf("%s: template_name %s; want %s", when, got, template)
+				}
+			}
+			v := stage("1122334455667788")
+			unpublished("staged", stagedTemplate)
+			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND launch_token='1122334455667788' AND phase='candidate' AND busy_send=?`, id, wantCandidate)
 			restore := func(version int64) (CondResult, error) {
 				if kind == "resume" {
 					return s.RestoreAfterFailedResume(id, version, ResumePrior{State: old.State, Identity: old.Identity, TurnStarts: 7})
@@ -612,17 +780,21 @@ func TestBusySendRestoreAndUncertainCandidates(t *testing.T) {
 			if row.BusyConversationID != old.BusyConversationID || row.BusySend != old.BusySend || row.TurnStarts != 7 {
 				t.Fatal("restore lost published facts/counter")
 			}
+			// The resume never wrote the Template; the reuse's restore writes the
+			// pre-reuse life's back.
+			unpublished("restored", busyLaunchQuoted(baseTemplate))
 			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE conversation_id=? AND publication='published' AND busy_send='covered'`, old.BusyConversationID)
-			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND phase='failed' AND end_cause='creation_failed'`, id)
+			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND phase='failed' AND end_cause='creation_failed' AND busy_send=?`, id, wantCandidate)
 			if kind == "reuse" {
-				busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE instance_id=? AND publication='abandoned'`, id)
+				busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE instance_id=? AND publication='abandoned' AND busy_send=?`, id, wantCandidate)
 			}
-			v = busyLaunchStage(t, s, id, kind, AgentClaude, "2233445566778899")
+			v = stage("2233445566778899")
 			snapshots = busyLaunchSnapshots(t, s, id)
 			if e = s.MarkBusySendLaunchUncertain(id, "2233445566778899"); e != nil {
 				t.Fatal(e)
 			}
-			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND phase='uncertain'`, id)
+			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND phase='uncertain' AND busy_send=?`, id, wantCandidate)
+			unpublished("uncertain", stagedTemplate)
 			if !reflect.DeepEqual(snapshots, busyLaunchSnapshots(t, s, id)) {
 				t.Fatal("uncertainty rewrote snapshots")
 			}
@@ -636,13 +808,14 @@ func TestBusySendRestoreAndUncertainCandidates(t *testing.T) {
 			}
 			// Only a later guarded start, after lifecycle exclusion, may close uncertainty.
 			busyLaunchFinish(t, s, id)
-			busyLaunchStage(t, s, id, kind, AgentClaude, "3344556677889900")
+			stage("3344556677889900")
 			busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND launch_token='2233445566778899' AND phase='superseded' AND end_cause='candidate_replaced'`, id)
 			before = dbDump(t, path)
 			res, e = s.PublishBusySendLaunch(id, v, "2233445566778899")
 			if e != nil || res != CondChanged || !reflect.DeepEqual(before, dbDump(t, path)) {
 				t.Fatal("old publication replaced newer candidate")
 			}
+			unpublished("replaced", stagedTemplate)
 		})
 	}
 }
@@ -808,15 +981,33 @@ func TestBusySendDeletionRollback(t *testing.T) {
 // CR1: send-keys/recovery can adopt the successfully created pane before the
 // creator records its reply. Publication must catch up with that verified
 // success, retain intervening conversation facts, and tolerate stale replies.
+// It publishes the candidate's own coverage, a typed Claude reuse's
+// not_covered included (b.7ff SR-4.2). Adoption, recovery, the late reply and
+// the hook leave the Template on record: the spawn's through a resume, the
+// reuse's through a reuse (SR-2.1).
 func TestBusySendAdoptionPublishesCandidate(t *testing.T) {
-	for _, kind := range []string{"resume", "reuse"} {
+	for _, tc := range []struct {
+		name, kind string
+		coverage   BusySendCoverage // a reuse's launch coverage; "" passes none
+	}{
+		{"resume", "resume", ""},
+		{"reuse", "reuse", ""},
+		{"reuse-typed", "reuse", BusySendNotCovered},
+	} {
+		kind := tc.kind
 		for _, recovery := range []string{"command", "same-life", "recovery"} {
-			t.Run(kind+"-"+recovery, func(t *testing.T) {
+			t.Run(tc.name+"-"+recovery, func(t *testing.T) {
 				s, path := openTempStore(t)
-				id := busyLaunchInsert(t, s, AgentClaude)
+				id := busyLaunchInsertWith(t, s, AgentClaude, func(sp *Spawn) { sp.TemplateName = "adopt-spawn" })
 				old := busyLaunchFinish(t, s, id)
 				busyLaunchCovered(t, s, id)
-				v := busyLaunchStage(t, s, id, kind, AgentClaude, "1122334455667788")
+				v := busyLaunchStageWith(t, s, id, kind, AgentClaude, "1122334455667788", func(sp *Spawn) {
+					sp.LaunchCoverage, sp.TemplateName = tc.coverage, "adopt-reuse"
+				})
+				wantTemplate := busyLaunchQuoted("adopt-spawn")
+				if kind == "reuse" {
+					wantTemplate = busyLaunchQuoted("adopt-reuse")
+				}
 				mustExec(t, s.db, `UPDATE busy_conversations SET accepted_seq=12,revision=revision+1 WHERE conversation_id=?`, old.BusyConversationID)
 				row := busyLaunchRow(t, s, id)
 				var res CondResult
@@ -831,12 +1022,19 @@ func TestBusySendAdoptionPublishesCandidate(t *testing.T) {
 				if e != nil || res != CondApplied {
 					t.Fatalf("adoption=%v,%v", res, e)
 				}
-				// A Claude Launch, resumed or reused, is covered.
+				// A Claude Launch, resumed or reused, is covered unless typed.
 				want := "covered"
+				if tc.coverage != "" {
+					want = string(tc.coverage)
+				}
 				busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_send_launches WHERE instance_id=? AND launch_token='1122334455667788' AND phase='current' AND busy_send=?`, id, want)
 				published := busyLaunchRow(t, s, id)
 				if string(published.BusySend) != want {
 					t.Fatalf("adoption left old coverage: %+v", published)
+				}
+				busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM busy_conversations WHERE conversation_id=? AND publication='published' AND busy_send=?`, published.BusyConversationID, want)
+				if got := busyLaunchTemplate(t, s, id); got != wantTemplate {
+					t.Fatalf("adoption: template_name %s; want %s", got, wantTemplate)
 				}
 				if (published.BusyConversationID == old.BusyConversationID) != (kind == "resume") {
 					t.Fatal("adoption published wrong conversation")
@@ -860,6 +1058,9 @@ func TestBusySendAdoptionPublishesCandidate(t *testing.T) {
 					if !reflect.DeepEqual(before["rows "+table], after["rows "+table]) {
 						t.Errorf("hook republished %s", table)
 					}
+				}
+				if got := busyLaunchTemplate(t, s, id); got != wantTemplate {
+					t.Errorf("late reply, uncertainty and hook: template_name %s; want %s", got, wantTemplate)
 				}
 			})
 		}

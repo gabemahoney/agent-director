@@ -216,7 +216,7 @@ func (s *Store) MoveToPendingWithExit(instanceID string, examined RowSnapshot, l
 			return errFamilyWriteNotApplied
 		}
 		moved = true
-		if err := s.stageBusySendLaunch(ctx, conn, instanceID, BusySendLaunchResume, defaults, scope, launchStartedAtMillis); err != nil {
+		if err := s.stageBusySendLaunch(ctx, conn, instanceID, BusySendLaunchResume, "", defaults, scope, launchStartedAtMillis); err != nil {
 			return err
 		}
 		closed, err = closeOrphanedRequests(ctx, conn, instanceID, DecisionReasonEnded, storeNowMillis())

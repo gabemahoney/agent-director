@@ -701,6 +701,12 @@ type busySendSpawnColumn struct {
 //   - turn_starts: the current Launch's Turn Start counter (b.7si t1.7si.nc
 //     SR-1.4), never negative: every write that begins a Launch resets it to
 //     0, and a hand-over captures it with its emission intent.
+//   - template_name: the Template the row's latest spawn or reuse named, NULL
+//     when it named none (b.7ff SR-2, decision D2): written only by spawn's
+//     insert, reuse's reset and that reset's restore, and read only by a
+//     Claude resume for its Delivery Setting. Its declaration is part of the
+//     prerelease v21 core, so a v21 store built before it is refused at open;
+//     the hop leaves it NULL on every existing row.
 var busySendSpawnColumns = []busySendSpawnColumn{
 	{"busy_send", "TEXT", true, sql.NullString{String: "'not_covered'", Valid: true},
 		`ALTER TABLE spawns ADD COLUMN busy_send TEXT NOT NULL DEFAULT 'not_covered' CHECK(busy_send IN ('not_covered', 'covered'))`},
@@ -708,6 +714,8 @@ var busySendSpawnColumns = []busySendSpawnColumn{
 		`ALTER TABLE spawns ADD COLUMN busy_conversation_id TEXT`},
 	{"turn_starts", "INTEGER", true, sql.NullString{String: "0", Valid: true},
 		`ALTER TABLE spawns ADD COLUMN turn_starts INTEGER NOT NULL DEFAULT 0 CHECK(typeof(turn_starts) = 'integer' AND turn_starts >= 0)`},
+	{"template_name", "TEXT", false, sql.NullString{},
+		`ALTER TABLE spawns ADD COLUMN template_name TEXT`},
 }
 
 // The core's identity in store_meta: busySendCoreKey's value is
@@ -1171,6 +1179,12 @@ func v21ValueChecks(plan v21Plan, storeID string) []v21Check {
 		checks = append(checks, v21Check{
 			query:   `SELECT EXISTS (SELECT 1 FROM spawns WHERE typeof(turn_starts) <> 'integer' OR turn_starts < 0)`,
 			refusal: "invalid spawns.turn_starts",
+		})
+	}
+	if plan.columns["template_name"] {
+		checks = append(checks, v21Check{
+			query:   `SELECT EXISTS (SELECT 1 FROM spawns WHERE typeof(template_name) NOT IN ('text', 'null'))`,
+			refusal: "invalid spawns.template_name",
 		})
 	}
 	tables := plan.objects["busy_conversations"] && plan.objects["busy_send_launches"]

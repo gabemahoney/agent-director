@@ -103,8 +103,15 @@ func AgentChoices(e Experimental) string {
 // or steer_turn. config cannot import the store, which holds the same codes.
 func ValidSendMode(m string) bool { return m == "wait_turn" || m == "steer_turn" }
 
+// The Delivery Setting's two values: busy_send (Covered Delivery) and typed
+// (Typed Delivery). No other value, the empty string included, is valid.
+const (
+	DeliveryBusySend = "busy_send"
+	DeliveryTyped    = "typed"
+)
+
 // ValidDelivery reports whether d is exactly busy_send or typed.
-func ValidDelivery(d string) bool { return d == "busy_send" || d == "typed" }
+func ValidDelivery(d string) bool { return d == DeliveryBusySend || d == DeliveryTyped }
 
 // IsPaneOnly identifies the fixed, supervised pane-only capability contract.
 func IsPaneOnly(agent string) bool { return agentPaneOnly[agent] }

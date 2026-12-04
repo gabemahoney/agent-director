@@ -212,6 +212,15 @@ type Resolved struct {
 	// overrides its value, so an unsupported-agent refusal names both sources.
 	TemplateDeliverySupplied bool
 
+	// TemplateSendMode, TemplateConfirmedDelivery and
+	// TemplateConfirmFromTranscripts are the Agent Defaults the named Template
+	// states, kept even when the call overrides them, so a refusal of the
+	// launch's Agent Defaults can tell the caller to clear each from every
+	// source that sets it: a value the call omits is inherited from the
+	// Template. nil when the Template states none, or the call names none.
+	TemplateSendMode                                          *string
+	TemplateConfirmedDelivery, TemplateConfirmFromTranscripts *bool
+
 	// DisableAskUser is cfg.Defaults.DisableAskUser as Resolve saw it: when
 	// true, Codex's question tool is kept off, so Validate refuses a Codex
 	// argument that would turn it back on (CheckCodexArgs). The Codex launch
@@ -322,7 +331,9 @@ func Resolve(p SpawnParams, cfg config.Config) (Resolved, error) {
 		}
 	}
 
-	return Resolved{SpawnParams: merged, TemplateDeliverySupplied: tmpl.Delivery != nil, InheritedArgsAgent: inheritedArgsAgent, DisableAskUser: cfg.Defaults.DisableAskUser, Experimental: cfg.Experimental}, nil
+	return Resolved{SpawnParams: merged, TemplateDeliverySupplied: tmpl.Delivery != nil,
+		TemplateSendMode: tmpl.SendMode, TemplateConfirmedDelivery: tmpl.ConfirmedDelivery, TemplateConfirmFromTranscripts: tmpl.ConfirmFromTranscripts,
+		InheritedArgsAgent: inheritedArgsAgent, DisableAskUser: cfg.Defaults.DisableAskUser, Experimental: cfg.Experimental}, nil
 }
 
 // mergeStringMap layers `over` on top of `base`. Per-call wins on

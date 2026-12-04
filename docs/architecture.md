@@ -26865,6 +26865,14 @@ the list path, and requires no child program. Both reuse `droidfix`.
 - Turn Start counter (schema v21): `WithTurnStarts(n int64)` stores `n` as
   `turn_starts`; without it a seeded row has the insert's 0. **Must use** it
   to seed a counter; never write the column with raw SQL.
+- Template on record (schema v21, b.7ff): `WithTemplateName(name string)`
+  stores `name` as `template_name`, the Template a Claude resume reads its
+  Delivery Setting from; without it, or with `""`, the row has none (NULL),
+  as a spawn naming no Template or a row from before the column leaves it.
+  It writes no Template file (`SeedTemplate` does). **Must use** it to seed
+  the Template on record; never write the column with raw SQL. A typed
+  (uncovered) Claude row is the default Claude row with
+  `WithBusySendCapabilities(nil)`.
 - Raw JSON columns: `WithRawLabels(text)`, `WithRawAgentArgs(text)` (the
   `agent_args` column) and
   `WithRawExtraEnv(text)`, each stored byte for byte. `WithRawExtraEnv` and
@@ -26975,8 +26983,9 @@ values, except for a row the test inserted itself.
     (`SpawnColumns.IdleSince`, as stored text) and v9's `agent`,
     `end_reported_at` and `subagent_tracking` (`SpawnColumns.Agent`,
     `SpawnColumns.EndReportedAt`, `SpawnColumns.SubagentTracking`; 1 on a
-    default seed) and v21's `turn_starts` (`SpawnColumns.TurnStarts`)
-    included; v13's context provenance is read through the store
+    default seed) and v21's `turn_starts` (`SpawnColumns.TurnStarts`) and
+    `template_name` (`SpawnColumns.TemplateName`: stored text, nil for no
+    Template on record, the default seed's) included; v13's context provenance is read through the store
     context projection, not this helper. v8's settle columns are read with
     `ReadSettle`; v12 family history uses `ReadFamilyHistory` (below); v14's
     `display_exit` is read with `ReadDisplayExit` (see

@@ -42,8 +42,11 @@ func ParentIDFromEnv() string {
 // name, agent args, relay mode, labels, extra env with a claude launch's
 // inherited CLAUDE_CONFIG_DIR added (launchExtraEnv), timeout override), the
 // request's NoPreTrust (the choice the caller passes to RunPreTrust, so the
-// row records what the launch did, SR-22.6) and the parent id from the
-// caller's AGENT_DIRECTOR_INSTANCE_ID ("" is stored as NULL). Its launch
+// row records what the launch did, SR-22.6), the parent id from the
+// caller's AGENT_DIRECTOR_INSTANCE_ID ("" is stored as NULL), the Launch's
+// coverage (LaunchCoverage, the same decision as the settings' hooks) and the
+// Template the call named, as Resolve loaded it ("" is stored as NULL; SR-2.1).
+// The Delivery Setting itself is not on it: a call's value is never saved. Its launch
 // start, start time and Identity (token, socket) are zero, for the caller to
 // fill from the launch.
 //
@@ -129,7 +132,7 @@ func ComposeLaunch(r Resolved, cfg config.Config) (ComposedLaunch, error) {
 			return ComposedLaunch{}, err
 		}
 	} else {
-		r.BusySendCovered = store.BusySendCoverageForAgent(r.Agent) == store.BusySendCovered
+		r.BusySendCovered = LaunchCoverage(r.Agent, r.Delivery) == store.BusySendCovered
 		settings, err := synthesizeSettings(r, cfg)
 		if err != nil {
 			return ComposedLaunch{}, err
@@ -168,8 +171,26 @@ func ComposeLaunch(r Resolved, cfg config.Config) (ComposedLaunch, error) {
 			Agent:                    r.Agent,
 			IdleScreenTimeoutSeconds: r.IdleScreenTimeoutSeconds,
 			BusySendDefaults:         busySendDefaultsChoice(r.SpawnParams),
+			LaunchCoverage:           LaunchCoverage(r.Agent, r.Delivery),
+			TemplateName:             r.Template,
 		},
 	}, nil
+}
+
+// LaunchCoverage is the busy-send coverage a spawn's or reuse's Launch of
+// agent records, from the Delivery Setting delivery it uses (SR-4.1): typed
+// is never covered, so a typed Claude Launch is uncovered; busy_send, or no
+// setting (the path every Claude launch takes until the setting is
+// required), keeps the agent's coverage (store.BusySendCoverageForAgent), so
+// a Claude Launch is covered and every other agent's coverage is as before.
+// ComposeLaunch gives a Launch its settings, hooks included, and its row's
+// coverage from it, and the spawn and reuse Agent Default gate judges the
+// call's and Template's Agent Defaults by it, so all three agree.
+func LaunchCoverage(agent string, delivery *string) store.BusySendCoverage {
+	if delivery != nil && *delivery == config.DeliveryTyped {
+		return store.BusySendNotCovered
+	}
+	return store.BusySendCoverageForAgent(agent)
 }
 
 // busySendDefaultsChoice is the launch's Agent Default and

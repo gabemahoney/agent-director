@@ -348,6 +348,45 @@ type Spawn struct {
 	// validates it before the reset and applies it with the staging, and
 	// refuses a covered conversation's reset without it. No read fills it.
 	BusySendExit *BusySendExitEvidence
+
+	// LaunchCoverage is the busy-send coverage of the Launch InsertPending or
+	// ResetForReuse begins (SR-4.1, SR-4.2): the insert records it on the
+	// row, its current Launch and its published conversation, the reset on its
+	// candidate Launch and conversation, whose publication records it on the
+	// row. spawn.ComposeLaunch sets it from the launch's Delivery Setting, so
+	// a typed Claude Launch records not_covered, never a coverage computed
+	// from the agent alone. The zero value records
+	// BusySendCoverageForAgent(Agent), every launch's coverage before the
+	// setting, for a caller that states none; a value other than covered or
+	// not_covered is refused before anything is written. No read fills it:
+	// the current Launch's recorded coverage is BusySend.
+	LaunchCoverage BusySendCoverage
+
+	// TemplateName is the schema-v21 template_name column (SR-2): the
+	// Template the row's latest spawn or reuse named, as the call gave it and
+	// config.ValidateTemplateName accepted it; "" is NULL, no Template on
+	// record (that call named none, or the row is from before the column).
+	// InsertPending and ResetForReuse write it from a Spawn, "" as NULL, and
+	// an applied reuse restore writes the old life's value back with the rest
+	// of that life (RawLife); resume's move and restore, hooks, recovery,
+	// sweep and every other write leave it. Every full-row read fills it;
+	// SpawnStatusRow does not select it. It is store-internal and never on any
+	// verb's output: only a Claude resume reads it.
+	TemplateName string
+}
+
+// launchCoverage is the coverage InsertPending and ResetForReuse record for
+// sp's Launch: sp.LaunchCoverage, or for the zero value the agent's
+// (BusySendCoverageForAgent). Any other value is an error, before anything
+// is written.
+func (sp Spawn) launchCoverage() (BusySendCoverage, error) {
+	switch sp.LaunchCoverage {
+	case "":
+		return BusySendCoverageForAgent(sp.Agent), nil
+	case BusySendCovered, BusySendNotCovered:
+		return sp.LaunchCoverage, nil
+	}
+	return "", fmt.Errorf("store: invalid launch coverage %q", sp.LaunchCoverage)
 }
 
 // RawFields returns the full stored-row projection, clearing only the derived
@@ -423,11 +462,16 @@ func boolInt(b bool) int {
 // source caller_command, for life 0, the launch token it writes and the
 // initial permission epoch, stamped with the statement's clock. It records
 // no process evidence: nothing has probed the agent yet. The new Launch's Turn
-// Start counter, turn_starts, is the integer 0, whatever sp.TurnStarts holds.
+// Start counter, turn_starts, is the integer 0, whatever sp.TurnStarts holds,
+// and template_name is sp.TemplateName ("" as NULL).
 // The same transaction publishes a fresh busy-send conversation and current
-// Launch, recording BusySendCoverageForAgent(sp.Agent) and their binding.
+// Launch, recording sp's launch coverage (Spawn.LaunchCoverage) and their
+// binding.
 func (s *Store) InsertPending(sp Spawn) error {
 	if err := validateRowAgent(sp.Agent); err != nil {
+		return fmt.Errorf("store: insert pending: %w", err)
+	}
+	if _, err := sp.launchCoverage(); err != nil {
 		return fmt.Errorf("store: insert pending: %w", err)
 	}
 	argsJSON, err := encodeArgs(sp.AgentArgs)
@@ -452,9 +496,9 @@ func (s *Store) InsertPending(sp Spawn) error {
             launch_started_at, launch_token, tmux_socket, no_pre_trust,
             launch_owner_pid, launch_owner_starttime, launch_owner_pidns,
             settled_state, state_changed_ms, agent, subagent_tracking,
-            idle_screen_timeout_seconds, state_evidence, turn_starts
+            idle_screen_timeout_seconds, state_evidence, turn_starts, template_name
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ` + nowMsSQL + `, ?, ` + subagentTrackedParamSQL + `, ?,
-            json_object('v', ?, 'life', 0, 'token', ?, 'epoch', 0, 'at', ` + nowMsSQL + `, 'src', ?, 'checked', ` + nowMsSQL + `), 0)
+            json_object('v', ?, 'life', 0, 'token', ?, 'epoch', 0, 'at', ` + nowMsSQL + `, 'src', ?, 'checked', ` + nowMsSQL + `), 0, ?)
     `
 	var parent any
 	if sp.ParentID != "" {
@@ -476,7 +520,7 @@ func (s *Store) InsertPending(sp Spawn) error {
 	}
 	args = append(args, launchOwnerArgs(sp.LaunchOwner)...)
 	args = append(args, StatePending, sp.Agent, sp.Agent, positiveIntArg(sp.IdleScreenTimeoutSeconds),
-		StatePending, nullableStringArg(sp.Identity.Token), EvidenceCallerCommand)
+		StatePending, nullableStringArg(sp.Identity.Token), EvidenceCallerCommand, nullableStringArg(sp.TemplateName))
 	err = s.inImmediateTx(sp.InstanceID, func(ctx context.Context, conn *sql.Conn) error {
 		if _, err := conn.ExecContext(ctx, stmt, args...); err != nil {
 			return err
@@ -631,7 +675,8 @@ func (s *Store) getSpawnSettled(instanceID string, r SettleRead, proofs []Cursor
 // idle_since, then the v9 agent, end_reported_at and subagent_tracking, and
 // the later columns after them, state_changed_ms, the pane observation
 // columns (paneColumns) and the main-field evidence (evidenceColumns), then
-// the v21 Turn Start counter and published busy-send facts, last.
+// the v21 Turn Start counter and published busy-send facts, and the v21
+// Template on record ("" for NULL), last.
 const spawnColumns = `
         instance_id, COALESCE(parent_id, ''), state, cwd,
         tmux_session_name, agent_args, relay_mode,
@@ -644,7 +689,7 @@ const spawnColumns = `
         COALESCE(life_number, 0), no_pre_trust,` + lifeColumns + `,
         ` + launchOwnerColumns + `,
         COALESCE(idle_since, ''), agent, end_reported_at, subagent_tracking, family_state, codex_startup, claude_capacity, permission_epoch, observation_version, COALESCE(display_observation, ''), state_changed_ms, ` + paneColumns + `,
-        ` + evidenceColumns + `, turn_starts, busy_send, busy_conversation_id`
+        ` + evidenceColumns + `, turn_starts, busy_send, busy_conversation_id, COALESCE(template_name, '')`
 
 // rowScanner is the Scan method shared by *sql.Row and *sql.Rows.
 type rowScanner interface {
@@ -711,7 +756,7 @@ func scanSpawnRow(sc rowScanner, errs spawnReadErrs, reported bool) (Spawn, erro
 	dest = append(dest, &sp.IdleSince, &sp.Agent, &endReportedAt, &subagentTrack, &sp.FamilyState, &codexStartup, &claudeCapacity, &sp.PermissionEpoch, &sp.ObservationVersion, &sp.DisplayObservation, &sp.StateChangedMillis)
 	dest = append(dest, pane.dest()...)
 	dest = append(dest, evidence.dest()...)
-	dest = append(dest, &sp.TurnStarts, &busySend, &busyBinding)
+	dest = append(dest, &sp.TurnStarts, &busySend, &busyBinding, &sp.TemplateName)
 	if reported {
 		dest = append(dest, &sp.ReportedState, &sp.FamilyState)
 	}

@@ -201,9 +201,13 @@ func recordBusySendClaudeRoute(ctx context.Context, conn busySendLaunchSQL, stor
 
 // insertBusySendPublished is part of InsertPending: a new instance has no
 // previous conversation to retain while its first process is being created,
-// so its conversation and Agent Defaults are published at once.
+// so its conversation and Agent Defaults are published at once, with the
+// coverage the launch passes (Spawn.LaunchCoverage).
 func (s *Store) insertBusySendPublished(ctx context.Context, conn *sql.Conn, sp Spawn) error {
-	coverage := BusySendCoverageForAgent(sp.Agent)
+	coverage, err := sp.launchCoverage()
+	if err != nil {
+		return err
+	}
 	conversation, err := s.insertBusySendConversation(ctx, conn, sp.InstanceID, sp.Agent, coverage,
 		sp.BusySendDefaults.Over(BusySendOutOfBoxDefaults), BusySendPublished, sp.LaunchStartedAtMillis)
 	if err != nil {
@@ -228,6 +232,13 @@ func (s *Store) insertBusySendPublished(ctx context.Context, conn *sql.Conn, sp 
 // conversation keeps its own values until the candidate's publication
 // (SR-6.3).
 //
+// launchCoverage is a reuse's coverage, the one its launch passes
+// (Spawn.LaunchCoverage), which its candidate conversation and Launch record,
+// whatever the published conversation's (SR-4.2): a reuse starts a fresh
+// conversation. A resume passes "" and keeps the rule it has always had
+// (ResumeLaunchCoverage of its published conversation and provider); any
+// other value is an error.
+//
 // exit is the covered published conversation's exit evidence, which the
 // caller validated under this write lock before its write changed the row's
 // recorded identities (prepareBusySendExit); nil for an uncovered one. With
@@ -238,7 +249,7 @@ func (s *Store) insertBusySendPublished(ctx context.Context, conn *sql.Conn, sp 
 // Held Messages and claims returned to Held stay in the published
 // conversation, in accepted order with their resolved options, for the
 // candidate's publication to carry (resume) or retire (reuse).
-func (s *Store) stageBusySendLaunch(ctx context.Context, conn *sql.Conn, instanceID string, kind BusySendLaunchKind, defaults BusySendDefaultsChoice, exit *BusySendExitScope, at int64) error {
+func (s *Store) stageBusySendLaunch(ctx context.Context, conn *sql.Conn, instanceID string, kind BusySendLaunchKind, launchCoverage BusySendCoverage, defaults BusySendDefaultsChoice, exit *BusySendExitScope, at int64) error {
 	p, err := readBusySendPublished(ctx, conn, instanceID)
 	if err != nil {
 		return err
@@ -269,12 +280,14 @@ func (s *Store) stageBusySendLaunch(ctx context.Context, conn *sql.Conn, instanc
 	coverage := ResumeLaunchCoverage(p.coverage, provider)
 	overrides := defaults
 	if kind == BusySendLaunchReuse {
-		coverage, overrides = BusySendCoverageForAgent(provider), BusySendDefaultsChoice{}
+		coverage, overrides = launchCoverage, BusySendDefaultsChoice{}
 		conversation, err = s.insertBusySendConversation(ctx, conn, instanceID, provider, coverage,
 			defaults.Over(BusySendOutOfBoxDefaults), BusySendCandidate, at)
 		if err != nil {
 			return err
 		}
+	} else if launchCoverage != "" {
+		return fmt.Errorf("store: a resume's coverage comes from its conversation, not its caller")
 	} else if provider != p.provider {
 		return fmt.Errorf("store: resume changes busy-send provider")
 	}

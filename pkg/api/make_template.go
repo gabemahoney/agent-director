@@ -201,7 +201,7 @@ func makeTemplate(params MakeTemplateParams, cfg config.Config) (MakeTemplateRes
 	// coverage a Launch of it would record and the Send Modes it offers; an
 	// agent-less one defers unless typed explicitly makes it uncovered.
 	// This preserves presence, including an explicit false (SR-9.2).
-	typed := params.Delivery != nil && *params.Delivery == "typed"
+	typed := params.Delivery != nil && *params.Delivery == config.DeliveryTyped
 	if params.Agent != "" || typed {
 		coverage := store.BusySendCoverageForAgent(params.Agent)
 		if typed {
