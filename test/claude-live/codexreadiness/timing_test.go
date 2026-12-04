@@ -7,6 +7,15 @@ import (
 	"time"
 )
 
+// Independently subtracted from cr-e37d-fresh-ordinary-1 VM timestamps:
+// fresh: 23:09:45.387170968 - 23:09:45.294906;
+// resume: 23:09:54.987766216 - 23:09:54.786720. Gaps use status returns.
+var ordinaryDelayMS = []float64{92.264968, 201.046216}
+var ordinaryGapsMS = [][]float64{
+	{251.839505, 249.284466, 250.235536, 248.977046, 250.032496, 251.997835, 247.820847, 251.076775, 257.699812, 246.440528, 251.426285, 249.476316, 249.923966, 249.284336, 254.595024, 251.130606, 249.247706, 250.029326, 250.397945, 244.841829},
+	{249.908286, 250.232686, 251.743005, 249.984526, 259.758011, 245.326078, 248.345737, 251.073295, 254.961134, 250.012756, 250.678456, 247.417467, 251.517715, 244.407078},
+}
+
 func TestCodexReadinessDelayAndSummary(t *testing.T) {
 	f := specimenFor(t, "fresh-ordinary")
 	l, err := Load(f.Root)
@@ -17,7 +26,7 @@ func TestCodexReadinessDelayAndSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Milliseconds != 110 || d.Status != l.Bundle.Cases[0].Samples[1].Command.Stdout || !reflect.DeepEqual(d.GapsMS, []float64{250, 450, 250}) || d.Overruns != 0 {
+	if d.Milliseconds != ordinaryDelayMS[0] || d.Status != l.Bundle.Cases[0].Samples[10].Command.Stdout || !reflect.DeepEqual(d.GapsMS, ordinaryGapsMS[0]) || d.Overruns != 0 {
 		t.Fatalf("delay uses return/first waiting: %+v", d)
 	}
 	summary := SummarizeDelays([]Delay{{Kind: "fresh", Milliseconds: 20}, {Kind: "fresh", Milliseconds: 2}, {Kind: "fresh", Milliseconds: 6}, {Kind: "fresh", Milliseconds: 10}, {Kind: "resume", Milliseconds: 3}})
@@ -30,18 +39,18 @@ func TestCodexReadinessDelayAndSummary(t *testing.T) {
 			c := &f.b.Cases[0]
 			switch mode {
 			case "negative":
-				marker := c.Samples[1].Command.Ended.Add(time.Millisecond)
+				marker := c.Samples[10].Command.Ended.Add(time.Millisecond)
 				c.After.Marker = &marker
 				c.After.MarkerLine = marker.Format(time.RFC3339Nano) + " INFO tui startup initial frame scheduled"
 				f.Put(c.After.LogRef, []byte(c.After.MarkerLine+"\n"))
 			case "missing-marker":
 				c.After.Marker = nil
 			case "backwards":
-				c.Samples[1], c.Samples[2] = c.Samples[2], c.Samples[1]
+				c.Samples[10], c.Samples[11] = c.Samples[11], c.Samples[10]
 			case "clock-jump":
-				c.Samples[1].Command.ClockJump = true
+				c.Samples[10].Command.ClockJump = true
 			case "overrun":
-				c.Samples[1].Scheduled = c.Samples[1].Command.Started.Add(-time.Second)
+				c.Samples[10].Scheduled = c.Samples[10].Command.Started.Add(-time.Second)
 			}
 			f.save()
 			if mode == "clock-jump" {
@@ -72,7 +81,7 @@ func TestCodexReadinessDelayAndSummary(t *testing.T) {
 				t.Fatalf("unattributed delay: %+v", row)
 			}
 			if mode == "overrun" {
-				if len(r.Delays) != 2 || r.Delays[0].Overruns != 1 || r.Delays[0].Milliseconds != 110 || r.DelaySummary["fresh"].Count != 1 {
+				if len(r.Delays) != 2 || r.Delays[0].Overruns != 1 || r.Delays[0].Milliseconds != ordinaryDelayMS[0] || r.DelaySummary["fresh"].Count != 1 {
 					t.Fatalf("valid delay not exported: %+v", r.Delays)
 				}
 			} else if len(r.Delays) != 1 || r.Delays[0].Kind != "resume" || r.DelaySummary["fresh"].Count != 0 {
@@ -86,19 +95,29 @@ func TestCodexReadinessConcurrentWindow(t *testing.T) {
 	for _, mode := range []string{"inside", "waiting", "outside", "edge", "wrong-instance", "wrong-pid", "clock-jump", "refusal"} {
 		t.Run(mode, func(t *testing.T) {
 			f := specimenFor(t, "fresh-immediate")
+			// Isolate this observed send; its resume also overlapped in the run.
+			f.b.Cases = f.b.Cases[:1]
 			c := &f.b.Cases[0]
 			f.trail(c, func(events []TrailEvent) []TrailEvent {
-				switch mode {
-				case "waiting":
-					events[1].RowState = "waiting"
-				case "outside":
-					events[0].Time = c.Sends[0].Started.Add(-time.Millisecond)
-				case "edge":
-					events[0].Time = c.Sends[0].Ended.Add(-500 * time.Microsecond)
-				case "wrong-instance":
-					events[0].Instance = "another-start"
-				case "wrong-pid":
-					events[1].PID++
+				for i := range events {
+					event := &events[i]
+					if event.Trigger == "codex_ready" {
+						switch mode {
+						case "outside":
+							event.Time = c.Sends[0].Started.Add(-time.Millisecond)
+						case "edge":
+							event.Time = c.Sends[0].Ended.Add(-500 * time.Microsecond)
+						case "wrong-instance":
+							event.Instance = "another-start"
+						}
+					}
+					if event.Event == "ad.send_keys.called" && event.PID == c.Sends[0].PID {
+						if mode == "waiting" {
+							event.RowState = "waiting"
+						} else if mode == "wrong-pid" {
+							event.PID++
+						}
+					}
 				}
 				return events
 			})
@@ -159,11 +178,15 @@ func TestCodexReadinessEveryZeroTurnValidated(t *testing.T) {
 	for _, route := range []string{"waiting", "pending-outside"} {
 		for _, fault := range []string{"submitted", "bad-result", "counted", "wrong-form", "post-pause-input"} {
 			t.Run(route+"/"+fault, func(t *testing.T) {
-				f := specimenFor(t, "concurrent")
+				f := zeroTurnControl(t)
 				c := &f.b.Cases[0]
 				if route == "pending-outside" {
 					f.trail(c, func(events []TrailEvent) []TrailEvent {
-						events[1].RowState = "pending"
+						for i := range events {
+							if events[i].Event == "ad.send_keys.called" {
+								events[i].RowState = "pending"
+							}
+						}
 						return events
 					})
 				}

@@ -233,7 +233,7 @@ func Concurrent(l Loaded, c Case) (_ runner.Result, _ bool, observationErr error
 	if c.Role == "zero-turn" {
 		form = "no-enter"
 	}
-	b, err := l.read(command.Stdout)
+	b, err := l.commandReply(command)
 	if err != nil {
 		return result, true, err
 	}

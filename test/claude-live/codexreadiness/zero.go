@@ -36,7 +36,7 @@ func checkZeroTurnSend(l Loaded, c Case) error {
 		}
 		// Both supported routes have the same no-enter result. Missing route
 		// proof must not hide an independently recorded invalid result.
-		data, err := l.read(command.Stdout)
+		data, err := l.commandReply(command)
 		problems = append(problems, err)
 		if err == nil && !l.Bundle.Campaign.Contract.ResultMatches("pending", "no-enter", command, data) {
 			problems = append(problems, errors.New("zero-turn send result violates no-enter profile"))

@@ -109,7 +109,8 @@ This is not the arm64 Release Check Kit. Live phases use real providers.
 The following development-network commands use the original Claude campaign's
 snapshot and artifact helpers. Its kit-context helper selects the `b.kii`
 checkout and accepts no `--root`; do not use it unchanged for another tree.
-For another assignment, have the Main Agent supply a kit context bound to that
+The [Codex readiness procedure](#codex-readiness-matrix) supplies a wrapper
+that forwards `--root`. Other assignments need a context bound to their
 checkout, using the existing snapshot tooling and the kit Dockerfile. Confirm
 the source inventory includes that assignment's uncommitted harness and docs.
 Choose a fresh label and output directory each time;
@@ -267,13 +268,20 @@ this is not a general schema migration or downgrade procedure.
 
 ## Codex readiness matrix
 
-This is the pre-capture procedure for Codex 0.166.0, covering readiness items
-1–5 only. No real readiness capture or live measurement is registered yet;
-the [interim specimens](codexreadiness/testdata/codex/0.166.0/INTERIM.md) are
-synthetic. Even a complete matrix pass is not full qualification or a release
-decision: the remaining startup/trust/login/version/goal cases belong to the
-later qualification work. Reconcile this procedure and the fixture inventory
-after the one MI-approved capture and its authorized repairs.
+This procedure covers Codex 0.166.0 readiness items 1–5. The retained
+`cr-e37d` campaign's complete analysis passes across 19 captures, including
+authorized repairs and cleanup. It used 13 Codex sends (12 planned, one waiting,
+zero repair) and zero Claude sends. Its [provenance](codexreadiness/testdata/codex/0.166.0/provenance.json)
+records the candidate, Codex 0.166.0, Claude 2.1.311 and each kit's identity.
+This is not full qualification or a release decision: the remaining
+startup/trust/login/version/goal cases belong to later qualification work.
+
+All four immediate sends first read pending and supplied readiness-move
+overlap; the planned waiting-path prompt supplied waiting coverage. The
+no-input lifecycle used the no-session branch. Saved-empty lifecycle and
+zero-turn branches remain modeled controls, with no live observations in
+this campaign. The [registered fixture and loader](../../docs/architecture.md#codex-readiness-specimens-reusable-test-fixture)
+retain original refusals, repairs and both cleanup outcomes.
 
 Use the [shared kit build](#build-one-identified-kit) for the final product
 source plus the frozen Task snapshot, or the release assignment's candidate
@@ -285,20 +293,32 @@ hash, diff hash and dirty flag. `qualification/source.json` identifies product
 build inputs separately from harness changes; `readiness/` pins the tested
 send contract. Changing those pins requires contract review.
 
-The Main Agent supplies a verified kit context for the assigned checkout
-and a fresh host evidence directory outside repositories. On the development
-host, substitute its absolute context/output paths and returned `JOB_ID`:
+The Main Agent supplies the assigned checkout and a fresh host evidence
+directory outside repositories. On the development host, freeze that checkout
+with the wrapper that forwards `--root`; replace the path and choose a fresh
+label:
 
 ```sh
-/home/horde/projects/sysadmin-project/box_admin_dev/box_admin_horde/job-scheduler/bin/jobsched submit --context /absolute/readiness-kit-context --name readiness-kit-KEY --channel C0B3X876XSB --memory 8g --network off
+python3 -I /home/horde/projects/agent-director-project/.scratch/b.e37/e3/tools/prepare-ci-kit-context.py readiness-kit-KEY --root /absolute/assigned/checkout
+```
+
+The context is under `.scratch/b.kii/e2/check-contexts/readiness-kit-KEY` in the
+Project Folder. For a harness-only repair of an existing campaign, append its
+original version after `linux/amd64` in the generated context Dockerfile's
+`CMD`, as the sixth `prepare.sh` argument, before submission. `cr-e37d` used
+`"0.0.0-live.2c2a09a8265e"`; retain the original product and readiness hashes
+while recording the repair kit's new source identity. Then submit the context
+and substitute the returned `JOB_ID` and an absolute output path:
+
+```sh
+/home/horde/projects/sysadmin-project/box_admin_dev/box_admin_horde/job-scheduler/bin/jobsched submit --context /home/horde/projects/agent-director-project/.scratch/b.kii/e2/check-contexts/readiness-kit-KEY --name readiness-kit-KEY --channel C0B3X876XSB --memory 8g --network off
 /home/horde/projects/sysadmin-project/box_admin_dev/box_admin_horde/job-scheduler/bin/jobsched wait JOB_ID
 /home/horde/projects/sysadmin-project/box_admin_dev/box_admin_horde/job-scheduler/bin/jobsched results JOB_ID
 python3 -I /home/horde/projects/agent-director-project/.scratch/b.kii/e8r/tools/fetch_kit.py JOB_ID /absolute/readiness-kit-output
 ```
 
-The scheduler entry is the `prepare.sh` command in the shared build section;
-the current kit-context helper's checkout limitation there must be resolved
-before submission. No repository script, binary, test or offline analyzer runs
+The scheduler entry is the `prepare.sh` command in the shared build section.
+No repository script, binary, test or offline analyzer runs
 on the development host. Run the readiness/CLI/runner tests and kit guards in
 network-off scheduler containers before packaging. Then follow the shared
 [transfer and verification](#transfer-verify-and-install) commands through
@@ -363,7 +383,7 @@ campaign lock. Selection is a registry phase, not an arbitrary case list:
 | `lifecycle-fresh`, `lifecycle-reuse-codex`, `lifecycle-reuse-claude`, `lifecycle-resume` | No-input pause/resume/reuse chains | 0 |
 | `waiting-path` | Conditional fresh waiting-origin `allow_pending` input | 0 or 1 |
 | `concurrent` | Up to four separately labeled zero-turn attempts | 0 |
-| `cleanup` | Restore configuration after all owned exits | 0 |
+| `cleanup` | Restore configuration after all cleanup obligations are resolved | 0 |
 
 Run the nine prompt phases with a distinct evidence directory and attempt ID
 for each. Replace `PHASE` with one exact table entry and `ATTEMPT` with a fresh
@@ -379,10 +399,33 @@ Enter-only send. Each of the three counted fresh inputs plants the word its
 paired resume must remember; there are no extra seed/calibration prompts.
 The runner retains a finite owned tmux keeper through dependent resumes within
 the phase. Reuse phases create and finish their own zero-input seed. Lifecycle
-phases retain the saved thread/rollout and verified exit before resume and
-reuse; SessionEnd is optional after a successful pause. As before, an `ErrNoSessionId` observation does not supply saved-conversation
-coverage. See the [caller contract](../../docs/caller-contract.md) for product
-pause, resume and finished-ID reuse.
+item4 requires a successful pause with the owned row `ended` and the launch's
+exit verified, then either resuming the same saved conversation or proving the
+zero-input Start saved none. SessionEnd is optional after that verified pause.
+
+The no-session branch passes only when the bound ended row explicitly records
+null session and transcript, complete bounded evidence shows no owned rollout
+in the Start's window, `resume` exits nonzero with `ErrNoSessionId` on stderr,
+and a no-input reuse of the same instance reaches `waiting` and passes its
+role, identity, no-input and exit checks. Missing or failed reads do not prove
+absence and leave coverage `not_completed`; contradictory evidence remains
+`fail`. A recorded session still requires same-conversation resume;
+`ErrNoSessionId` for it is a contradiction. The no-session result supplies item4
+coverage without claiming saved-conversation continuity.
+
+For `lifecycle-resume`, create and finish a zero-input Codex seed first.
+With a saved session, run the existing lifecycle resume Start and prove
+same-conversation continuity. Otherwise, use the seed as the first Start
+under the five conditions above, record one refused `resume` as no-session
+evidence, and follow it with same-ID no-input reuse. This branch adds no sends
+and registers no launch for the proven refusal. The direct resume registers
+a provisional cleanup owner, dropped only on proven nonzero `ErrNoSessionId`
+on stderr; an unexpected or unproven outcome keeps the cleanup obligation
+and stops before reuse. Historical unexited entries follow the
+[cleanup proof](#stop-and-cleanup-rules) below.
+
+See the [caller contract](../../docs/caller-contract.md) for product pause,
+resume and finished-ID reuse.
 
 An immediate input is the next foreground operation after its own Start
 returns: no marker wait, readiness wait or synchronous status/get/pane read
@@ -408,10 +451,13 @@ ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o Remote
 ```
 
 Run the four lifecycle phases with the generic phase command. If immediate
-evidence has no concurrent-move witness, run `concurrent` once: at most four
-70-second zero-turn attempts may aim at the marker, type `no_enter` text and
-pause to clear it. They must prove no prompt was submitted before or after
-pause. They cannot replace any First Input or waiting-path observation.
+evidence has no concurrent-move witness, run `concurrent`: at most four
+70-second zero-turn attempts across the campaign may aim at the marker, type
+`no_enter` text and pause to clear it. `zero-attempts.json` persists each attempt
+before its Start; failed or interrupted attempts remain consumed across repairs.
+Missing or invalid counts refuse work. Each attempt must prove no prompt was
+submitted before or after pause. It cannot replace any First Input or
+waiting-path observation.
 
 | Prompt-capable send share | Maximum Codex sends |
 |---|---:|
@@ -469,6 +515,12 @@ duplicate Start counting, and give per-kind count/minimum/median/maximum in
 milliseconds. Missing, negative or incomparable times are invalid evidence,
 never zero-duration samples.
 
+In the retained `fresh-ordinary-1` capture, the fresh and resumed Starts took
+92.264968 ms and 201.046216 ms by this convention. The post-turn inventory was
+283,687 bytes: `codex-tui.log` 86,375; `logs_2.sqlite` 49,152;
+`logs_2.sqlite-shm` 32,768; `logs_2.sqlite-wal` 115,392. These are measurements
+of the original live files, not the reduced files retained in the fixture.
+
 Live commands write a phase verdict and, after finalization, `derived/` reports.
 For file-only combined analysis, replace `CAPTURES` with the comma-separated
 absolute paths of **every** setup, phase, repair and cleanup capture; use a
@@ -486,7 +538,12 @@ means invalid CLI usage. Missing evidence/exercise is `not_completed`;
 contradictions remain `fail`, including when other evidence is missing. A
 compatible completed same-phase repair can supersede missing-only results,
 retaining original diagnostics and `superseded_by`; it cannot erase a failure
-or discharge another attempt's cleanup obligation.
+or discharge another attempt's cleanup obligation. For a
+[proven never-launched owner](#stop-and-cleanup-rules), analysis resolves that
+obligation only after importing a compatible, fully passing campaign cleanup
+that started after the original attempt finished. The original incomplete row
+remains in history. Captures are processed by recorded start time, independently
+of import order; incompatible imports still fail.
 
 Required immediate adjacency is per kind: another kind, a delayed input, the
 planned waiting input or a zero-turn attempt cannot fill it. At least one
@@ -516,6 +573,11 @@ replaced by deleting the run-root:
 ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live codex-readiness-run --kit /home/horde/ad-test/ci-kit-KEY/kit --run-root /home/horde/ad-test/cr-KEY --evidence /home/horde/ad-test/cr-KEY-cleanup-1 --phase cleanup --attempt cleanup-1'"
 ```
 
+The retained `cleanup-1` refused on the historical never-launched owner;
+`cleanup-2` resolved it under the proof below, removed owned templates and
+restored configuration. The campaign closed with `store_restored:false`, as
+designed: the candidate and fresh store remain installed.
+
 On the development host, set `READINESS_EVIDENCE` to the assignment's fresh
 absolute private destination outside repositories (not this runbook's earlier
 Claude campaign path). Collect each exact attempt path separately, including
@@ -526,7 +588,7 @@ READINESS_EVIDENCE=/absolute/assigned/readiness-evidence
 mkdir -m 700 "$READINESS_EVIDENCE"
 mkdir -m 700 "$READINESS_EVIDENCE/campaign"
 scp -r -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test:/home/horde/ad-test/cr-KEY-ATTEMPT "$READINESS_EVIDENCE/"
-scp -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test:/home/horde/ad-test/cr-KEY/campaign.json ad-test:/home/horde/ad-test/cr-KEY/counts.json ad-test:/home/horde/ad-test/cr-KEY/closed.json "$READINESS_EVIDENCE/campaign/"
+scp -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test:/home/horde/ad-test/cr-KEY/campaign.json ad-test:/home/horde/ad-test/cr-KEY/counts.json ad-test:/home/horde/ad-test/cr-KEY/zero-attempts.json ad-test:/home/horde/ad-test/cr-KEY/closed.json "$READINESS_EVIDENCE/campaign/"
 scp -r -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test:/home/horde/ad-test/cr-KEY/attempts ad-test:/home/horde/ad-test/cr-KEY-report-1 "$READINESS_EVIDENCE/"
 ```
 
@@ -973,10 +1035,16 @@ goal-resume choice. Product mismatches go to the MI; only authorized harness
 repairs rerun affected phases with their retained cumulative counts.
 
 Readiness campaign cleanup checks every earlier attempt's matching
-started/finished receipts and retained ownership, then rechecks recorded
-PID/start-time exit before removing unchanged owned templates and restoring
-the exact backed-up configuration. Missing behavioral evidence alone need not
-block restoration when ownership/exit proof is intact. Missing or conflicting
+started/finished receipts and retained ownership. A historical unexited owner
+counts as never launched only with PID 0, empty `process_start`, and an
+unambiguous start-time binding to its recorded same-instance `resume` command:
+exit code above zero, readable stderr JSON with `err_name` equal to
+`ErrNoSessionId`, no timeout and no spawn error. PID 0 alone still blocks
+restoration. Every other owner needs
+verified exit, including a fresh PID/start-time check before removing unchanged
+owned templates and restoring the exact backed-up configuration.
+Missing behavioral evidence alone need not block restoration when ownership/exit
+proof is intact. Missing or conflicting
 ownership, unfinished attempts, live/uncheckable processes or changed config
 retain resources for inspection. `missing` state alone proves no process exit.
 Keep the configuration overlay and owned tmux keeper through all dependent

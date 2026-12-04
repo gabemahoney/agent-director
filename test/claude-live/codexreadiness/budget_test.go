@@ -122,7 +122,7 @@ func TestCodexReadinessBudgetSendBoundary(t *testing.T) {
 			var atDispatch Counts
 			calls := 0
 			commands := &runner.Commands{Evidence: evidence, Now: func() time.Time { return now }}
-			commands.Execute = func(_ context.Context, _ []string, _ []string, out, _ io.Writer) (int, error) {
+			commands.Execute = func(_ context.Context, _ []string, _ []string, out, errout io.Writer) (int, error) {
 				calls++
 				atDispatch, err = LoadCounts(Campaign{ID: c.ID, Root: c.Root})
 				if err != nil {
@@ -131,10 +131,13 @@ func TestCodexReadinessBudgetSendBoundary(t *testing.T) {
 				if got := [5]int{atDispatch.Planned, atDispatch.Waiting, atDispatch.Repair, atDispatch.Codex, atDispatch.Claude}; got != step.want {
 					t.Fatalf("persisted pre-send counts = %v, want %v", got, step.want)
 				}
+				if step.exit != 0 {
+					out = errout
+				}
 				_, writeErr := io.WriteString(out, step.response)
 				return step.exit, writeErr
 			}
-			r := &runner.Run{Home: filepath.Join(c.Root, "unused-home"), Commands: commands, Now: commands.Now}
+			r := &runner.Run{Home: filepath.Join(c.Root, "unused-home"), Evidence: evidence, Commands: commands, Now: commands.Now}
 			e := exercise{r: r, c: Campaign{ID: c.ID, Root: c.Root}, o: Options{Attempt: step.attempt, Repair: step.repair}, b: &Bundle{}}
 			err = e.send(context.Background(), &item, "budget", "owned-id", step.text, false, step.noEnter, step.counted)
 			if (err != nil) != step.wantErr {

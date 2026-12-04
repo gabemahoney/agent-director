@@ -8,49 +8,67 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gabemahoney/agent-director/test/claude-live/internal/readinessfix"
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
 func TestCodexReadinessCompleteAndSelectedScope(t *testing.T) {
 	var roots []string
-	for _, p := range Registry() {
-		if p.ID == "cleanup" || p.ID == "waiting-path" {
-			continue
-		}
-		f := specimenFor(t, p.ID)
-		if _, err := Load(f.Root); err != nil {
-			t.Fatalf("%s load: %v", p.ID, err)
+	for _, f := range readinessfix.Campaign(t) {
+		if _, err := Load(f.Root); err != nil && !isMissing(err) {
+			t.Fatalf("campaign load: %v", err)
 		}
 		roots = append(roots, f.Root)
 	}
 	r := Analyze(roots, true)
 	requireStatus(t, r, "pass")
-	if r.Scope != "SR-7.2-items-1-5-only" || !r.PendingObserved || !r.WaitingObserved || r.PlannedWaiting || !r.ConcurrentObserved || len(r.ValidSizeCaptures) != 1 || r.Counts.Codex != 12 {
+	if r.Scope != "SR-7.2-items-1-5-only" || !r.PendingObserved || r.WaitingObserved || !r.PlannedWaiting || !r.ConcurrentObserved || len(r.ValidSizeCaptures) != 1 || r.Counts.Codex != 13 || r.Counts.Planned != 12 || r.Counts.Waiting != 1 || r.Counts.Repair != 0 || r.Counts.Claude != 0 {
 		t.Fatalf("wrong complete scope/observations: %+v", r)
 	}
+	checkHistory := func(r Report) {
+		t.Helper()
+		obligation, refusal := false, false
+		for _, row := range r.Attempts {
+			if row.Attempt == "lifecycle-resume-1" && row.Result.SignalID == "cleanup/lifecycle-resume-1" {
+				obligation = row.Result.Status == "not_completed" && row.Result.Observed == false && row.SupersededBy == ""
+			}
+			if row.Attempt == "cleanup-1" && row.Result.SignalID == "cleanup/runtime/phase" {
+				refusal = row.Result.Status == "not_completed" && row.Result.Reason == "prior phase has unresolved owned processes; configuration retained" && row.SupersededBy == "cleanup-2"
+			}
+		}
+		resolved := result(t, r, "cleanup/lifecycle-resume-1", "pass")
+		if !obligation || !refusal || resolved.Observed != "cleanup-2" || len(resolved.Evidence) != 3 {
+			t.Fatalf("real cleanup history lost: obligation=%t refusal=%t resolution=%+v", obligation, refusal, resolved)
+		}
+	}
+	checkHistory(r)
 	for _, kind := range []string{"fresh", "resume", "reuse-codex", "reuse-claude"} {
 		c := r.Coverage[kind]
 		if !c.Immediate || !c.Ordinary || !c.SeparateEnter || !c.NoInput || !c.Lifecycle || c.StartCommand == "" || c.SendCommand == "" {
 			t.Fatalf("%s coverage: %+v", kind, c)
 		}
 	}
-	selected := Analyze(roots[:1], false)
+	selectedRoot := specimenFor(t, "fresh-ordinary").Root
+	selected := Analyze([]string{selectedRoot}, false)
 	requireStatus(t, selected, "pass")
 	if selected.Scope != "selected-phases" {
 		t.Fatal(selected.Scope)
 	}
 	result(t, selected, "fresh-ordinary/resume-ordinary/item2", "pass")
-	requireStatus(t, Analyze(roots[:1], true), "not_completed")
+	requireStatus(t, Analyze([]string{selectedRoot}, true), "not_completed")
 	duplicate := Analyze(append(roots, roots...), true)
-	if len(duplicate.Sources) != len(r.Sources) || len(duplicate.Delays) != len(r.Delays) || duplicate.Counts.Codex != 12 {
+	if len(duplicate.Sources) != len(r.Sources) || len(duplicate.Delays) != len(r.Delays) || duplicate.Counts.Codex != 13 {
 		t.Fatal("duplicate imports added observations or charges")
 	}
 	for left, right := 0, len(roots)-1; left < right; left, right = left+1, right-1 {
 		roots[left], roots[right] = roots[right], roots[left]
 	}
-	// CR-4: the unobserved zero-turn import precedes its immediate witness.
-	requireStatus(t, Analyze(roots, true), "pass")
+	// Historical failures and their repairs must survive reversed import order.
+	reversed := Analyze(roots, true)
+	requireStatus(t, reversed, "pass")
+	checkHistory(reversed)
 }
 
 func TestCodexReadinessSemanticControls(t *testing.T) {
@@ -94,7 +112,7 @@ func TestCodexReadinessSemanticControls(t *testing.T) {
 			})
 		}},
 		{"wrong-state", "fresh-ordinary", "states", "fail", "observed state contradicts the no-input/turn contract", func(_ *specimen, c *Case) {
-			c.Samples[0].State = "working"
+			c.Samples[1].State = "working"
 		}},
 		{"wrong-no-enter-result", "fresh-separate-enter", "item2", "fail", "send result violates tested-release path profile", func(f *specimen, c *Case) {
 			f.Put(c.Sends[0].Stdout, []byte("{\"accepted\":true}\n"))
@@ -134,8 +152,21 @@ func TestCodexReadinessSemanticControls(t *testing.T) {
 
 func duplicateInput(f *specimen, c *Case) {
 	f.rollout(&c.After, func(raw []byte) []byte {
-		lines := bytes.Split(bytes.TrimSpace(raw), []byte{'\n'})
-		return append(raw, append(bytes.Join(lines[1:3], []byte{'\n'}), '\n')...)
+		for _, line := range bytes.Split(bytes.TrimSpace(raw), []byte{'\n'}) {
+			var row struct {
+				Type    string `json:"type"`
+				Payload struct {
+					Role string `json:"role"`
+				} `json:"payload"`
+			}
+			if json.Unmarshal(line, &row) != nil {
+				panic("invalid captured rollout")
+			}
+			if row.Type == "response_item" && row.Payload.Role == "user" {
+				return append(raw, append(line, '\n')...)
+			}
+		}
+		panic("capture lacks native user input")
 	})
 }
 
@@ -185,9 +216,17 @@ func TestCodexReadinessImmediatePerKind(t *testing.T) {
 
 func TestCodexReadinessRepairsKeepHistory(t *testing.T) {
 	// CR-4: a missing-only attempt is recoverable, and contradictions are sticky.
-	for _, mode := range []string{"missing-only", "alone", "empty", "other-phase", "incompatible", "divergent", "contradiction", "cleanup"} {
+	modes := []string{"missing-only", "alone", "empty", "other-phase", "incompatible", "divergent", "contradiction", "cleanup"}
+	for _, mode := range append(append([]string{}, neverLaunchedModes...), "history/original-only", "history/repair-only", "history/failed-close", "history/earlier-close", "history/tied-close", "history/incompatible-close", "history/missing-close", "history/observed-failure") {
+		modes = append(modes, "never-launched/"+mode)
+	}
+	for _, mode := range modes {
 		for _, reverse := range []bool{false, true} {
 			t.Run(mode+map[bool]string{false: "/AB", true: "/BA"}[reverse], func(t *testing.T) {
+				if variant, ok := strings.CutPrefix(mode, "never-launched/"); ok {
+					checkNeverLaunchedHistory(t, variant, reverse)
+					return
+				}
 				a := specimenFor(t, "fresh-ordinary")
 				a.b.Cases[0].After.Errors = []string{"interim collection gap"}
 				a.m.Problems = []runner.Result{{SignalID: "phase", Status: "not_completed", Reason: "collection gap"}}
@@ -251,11 +290,128 @@ func TestCodexReadinessRepairsKeepHistory(t *testing.T) {
 	}
 }
 
+// b.e37 round 11: lifecycle repair cannot discharge historical ownership;
+// resolution needs a later successful compatible campaign close.
+func checkNeverLaunchedHistory(t *testing.T, mode string, reverse bool) {
+	t.Helper()
+	a := specimenFor(t, "lifecycle-fresh")
+	a.b.Attempt = "lifecycle-resume-1"
+	a.m.Problems = []runner.Result{{SignalID: "cleanup", Status: "not_completed", Reason: "unverified historical owner"}}
+	shape := mode
+	if strings.HasPrefix(mode, "history/") {
+		shape = "refused"
+	}
+	if mode == "history/observed-failure" {
+		a.m.Problems = append(a.m.Problems, runner.Result{
+			SignalID: "observed-contradiction", Status: "fail", Reason: "retained contradiction",
+			Expected: "consistent observations", Observed: "retained contradiction",
+		})
+	}
+	a.neverLaunched(t, shape)
+	b := repair(t, "lifecycle-resume")
+	closed := specimenFor(t, "lifecycle-fresh")
+	closed.b.RunID, closed.m.RunID = "interim-cleanup", "interim-cleanup"
+	closed.b.Attempt, closed.b.Phase, closed.m.Phase = "cleanup-2", "cleanup", "codex-readiness-cleanup"
+	closed.b.Cases, closed.b.Lifecycles, closed.m.Owned = nil, nil, nil
+	closed.m.Started = a.m.Finished.Add(time.Millisecond)
+	closed.m.Finished = closed.m.Started.Add(time.Second)
+	closed.Put("commands.jsonl", nil)
+	switch mode {
+	case "history/failed-close":
+		// Cleanup=true is insufficient when the phase/finalizer failed.
+		closed.m.Problems = []runner.Result{{SignalID: "finalize", Status: "not_completed", Reason: "controlled finalization failure"}}
+	case "history/earlier-close":
+		closed.m.Started, closed.m.Finished = a.m.Started.Add(-2*time.Second), a.m.Started.Add(-time.Second)
+	case "history/tied-close":
+		closed.m.Started = a.m.Finished
+	case "history/incompatible-close":
+		closed.b.Campaign.ID = "another-campaign"
+		closed.b.Counts.Campaign = closed.b.Campaign.ID
+	}
+	closed.save()
+	if mode == "history/missing-close" {
+		if err := os.Remove(filepath.Join(closed.Root, "raw/readiness.json")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	roots := []string{a.Root, b.Root, closed.Root}
+	if mode == "history/repair-only" {
+		roots = roots[:2]
+	} else if mode == "history/original-only" {
+		roots = roots[:1]
+	}
+	if reverse {
+		for i, j := 0, len(roots)-1; i < j; i, j = i+1, j-1 {
+			roots[i], roots[j] = roots[j], roots[i]
+		}
+	}
+	before := a.Read("manifest.json")
+	r := Analyze(roots, false)
+	if !bytes.Equal(a.Read("manifest.json"), before) {
+		t.Fatal("analysis rewrote the unexited historical owner")
+	}
+	id := "cleanup/" + a.b.Attempt
+	if mode == "unreadable-stderr" {
+		result(t, r, "load/"+a.Root, "fail")
+		for _, row := range r.Attempts {
+			if row.Result.SignalID == id && row.Result.Status == "pass" {
+				t.Fatal("unreadable refusal resolved historical cleanup")
+			}
+		}
+		return
+	}
+	want := "not_completed"
+	if mode == "refused" || mode == "history/observed-failure" {
+		want = "pass"
+	}
+	got := result(t, r, id, want)
+	original, resolution := 0, 0
+	for _, row := range r.Attempts {
+		if row.Result.SignalID != id {
+			continue
+		}
+		switch row.Attempt {
+		case a.b.Attempt:
+			original++
+			if row.Result.Status != "not_completed" || row.Result.Observed != false || row.Result.Reason == "" || row.SupersededBy != "" {
+				t.Fatalf("original cleanup obligation was erased: %+v", row)
+			}
+		case closed.b.Attempt:
+			resolution++
+			if row.Phase != "cleanup" || row.Result.Status != "pass" || row.Result.Observed != closed.b.Attempt {
+				t.Fatalf("resolution lost its successful cleanup attribution: %+v", row)
+			}
+		default:
+			t.Fatalf("another attempt claimed cleanup authority: %+v", row)
+		}
+	}
+	wantResolutions := 0
+	if want == "pass" {
+		wantResolutions = 1
+		refs := []string{filepath.Join(a.Root, "manifest.json"), filepath.Join(a.Root, "commands.jsonl"), filepath.Join(closed.Root, "manifest.json")}
+		if got.Observed != closed.b.Attempt || !reflect.DeepEqual(got.Evidence, refs) {
+			t.Fatalf("resolution lost refusal/closure evidence: %+v", got)
+		}
+	}
+	if original != 1 || resolution != wantResolutions {
+		t.Fatalf("cleanup history: original=%d resolution=%d, want 1/%d", original, resolution, wantResolutions)
+	}
+	if want == "not_completed" && r.Verdict.Status == "pass" {
+		t.Fatal("unresolved historical cleanup passed")
+	}
+	if mode == "history/observed-failure" {
+		result(t, r, "lifecycle-resume/runtime/observed-contradiction", "fail")
+		requireStatus(t, r, "fail")
+	} else if mode == "refused" {
+		requireStatus(t, r, "pass")
+	}
+}
+
 func TestCodexReadinessOptionalZeroTurnRepair(t *testing.T) {
-	a := specimenFor(t, "concurrent")
+	a := zeroTurnControl(t)
 	a.b.Cases[0].After.Errors = []string{"interim gap"}
 	a.save()
-	b := specimenFor(t, "concurrent")
+	b := zeroTurnControl(t)
 	b.b.Attempt = "concurrent-B"
 	b.b.Cases = nil
 	b.save()
@@ -276,43 +432,203 @@ func TestCodexReadinessOptionalZeroTurnRepair(t *testing.T) {
 }
 
 func TestCodexReadinessLifecycleControls(t *testing.T) {
-	for _, mode := range []string{"no-end-report", "missing-exit", "same-launch", "wrong-thread", "missing-baseline", "missing-chain", "no-session"} {
-		t.Run(mode, func(t *testing.T) {
-			f := specimenFor(t, "lifecycle-fresh")
-			status := "not_completed"
-			switch mode {
-			// b.ern: delivered pause and verified exit need no SessionEnd.
-			case "no-end-report":
-				f.b.Cases[0].Ended.Identity.EndReported = 0
-				*f.b.Cases[1].Baseline = f.b.Cases[0].Ended
-				status = "pass"
-			case "missing-exit":
-				f.b.Cases[0].Exited = false
-			case "same-launch":
-				f.b.Cases[1].After.Identity.Launch = f.b.Cases[0].After.Identity.Launch
-				status = "fail"
-			case "wrong-thread":
-				f.b.Cases[1].Ended.Identity.Session = "wrong-thread"
-				status = "fail"
-			case "missing-baseline":
-				f.b.Cases[1].Baseline = nil
+	for _, tc := range []struct{ mode, status string }{
+		{"saved-thread", "pass"},
+		{"no-end-report", "pass"},
+		{"missing-exit", "not_completed"},
+		{"same-launch", "fail"},
+		{"wrong-thread", "fail"},
+		{"missing-baseline", "not_completed"},
+		{"missing-chain", "not_completed"},
+		{"saved-session-error", "fail"},
+		{"saved-session-error-missing-artifact", "fail"},
+		{"no-session/pass", "pass"},
+		{"no-session/pause-failed", "not_completed"},
+		{"no-session/not-ended", "not_completed"},
+		{"no-session/missing-exit", "not_completed"},
+		{"no-session/empty-session_id", "not_completed"},
+		{"no-session/omitted-session_id", "not_completed"},
+		{"no-session/empty-jsonl_path", "not_completed"},
+		{"no-session/omitted-jsonl_path", "not_completed"},
+		{"no-session/missing-capture", "not_completed"},
+		{"no-session/missing-rollout-absence", "not_completed"},
+		{"no-session/failed-rollout-scan", "not_completed"},
+		{"no-session/unbounded-rollout-scan", "not_completed"},
+		{"no-session/rollout-before-start", "fail"},
+		{"no-session/recorded-rollout", "fail"},
+		{"no-session/stdout-only", "fail"},
+		{"no-session/exit-zero", "fail"},
+		{"no-session/missing-stderr", "not_completed"},
+		{"no-session/wrong-error", "fail"},
+		{"no-session/timed-out", "not_completed"},
+		{"no-session/spawn-error", "not_completed"},
+		{"no-session/missing-exit-code", "not_completed"},
+		{"no-session/wrong-resume-target", "fail"},
+		{"no-session/missing-reuse", "not_completed"},
+		{"no-session/reuse-not-waiting", "not_completed"},
+		{"no-session/reuse-wrong-role", "fail"},
+		{"no-session/reuse-input", "fail"},
+		{"seed/wrong-lifecycle-kind", "fail"},
+		{"seed/without-no-session", "fail"},
+		{"seed/wrong-role", "fail"},
+		{"seed/wrong-start-kind", "fail"},
+	} {
+		seedGuard := strings.HasPrefix(tc.mode, "seed/")
+		check := func(t *testing.T, kind string) {
+			if tc.mode == "saved-thread" || tc.mode == "no-end-report" || tc.mode == "same-launch" || tc.mode == "wrong-thread" || tc.mode == "missing-baseline" {
+				// The live no-input lifecycle saved no session. Use its actual
+				// counted matrix resume for saved-thread/launch/baseline controls;
+				// DriverHistories retains the modeled saved-empty lifecycle chain.
+				f := specimenFor(t, "fresh-ordinary")
+				first, resumed := &f.b.Cases[0], &f.b.Cases[1]
+				switch tc.mode {
+				case "no-end-report":
+					// b.ern: delivered pause and verified exit need no SessionEnd.
+					first.Ended.Identity.EndReported = 0
+					*resumed.Baseline = first.Ended
+				case "same-launch":
+					resumed.After.Identity.Launch = first.After.Identity.Launch
+				case "wrong-thread":
+					resumed.After.Identity.Session = "wrong-thread"
+				case "missing-baseline":
+					resumed.Baseline = nil
+				}
+				f.save()
+				r := Analyze([]string{f.Root}, false)
+				result(t, r, "fresh-ordinary/resume-ordinary/identity", tc.status)
+				if tc.status == "pass" {
+					requireStatus(t, r, "pass")
+					result(t, r, "fresh-ordinary/resume-ordinary/item2", "pass")
+				}
+				return
+			}
+			f := specimenFor(t, "lifecycle-"+kind)
+			noSession := strings.HasPrefix(tc.mode, "no-session/") || seedGuard
+			if noSession {
+				// The failed resume creates no launch. Reuse follows the first
+				// Start directly; retain its recorded pause, exit and waiting proof.
+				f.noSession(t, tc.mode == "no-session/recorded-rollout")
+			}
+			first := &f.b.Cases[0]
+			missingArtifact := ""
+			switch tc.mode {
+			case "missing-exit", "no-session/missing-exit":
+				first.Exited = false
 			case "missing-chain":
 				f.b.Lifecycles = nil
-			case "no-session":
-				c := f.b.Cases[1].Start
-				c.ExitCode = 1
-				f.b.Cases[1].Start = c
-				f.b.Lifecycles[0].NoSession = &c
-				f.Put(c.Stdout, []byte("{\"err_name\":\"ErrNoSessionId\"}\n"))
-				status = "fail"
+			case "saved-session-error", "saved-session-error-missing-artifact":
+				// Contradict the observed absence while retaining its real refusal.
+				saved := specimenFor(t, "fresh-ordinary").b.Cases[0].Ended.Identity
+				first.After.Identity.Session, first.Ended.Identity.Session = saved.Session, saved.Session
+				first.After.Identity.Transcript, first.Ended.Identity.Transcript = saved.Transcript, saved.Transcript
+				if tc.mode == "saved-session-error-missing-artifact" {
+					missingArtifact = first.Before.LogRef
+				}
+			case "no-session/pause-failed":
+				first.Pause.ExitCode = 1
+				f.Put(first.Pause.Stdout, nil)
+				f.JSON(first.Pause.Stderr, map[string]string{"err_name": "ErrPauseTimeout"})
+			case "no-session/not-ended":
+				first.Ended.Identity.State = "missing"
+			case "no-session/missing-capture":
+				first.Before = nil
+			case "no-session/missing-rollout-absence":
+				first.After.RolloutAbsent = false
+			case "no-session/failed-rollout-scan":
+				first.After.Errors = []string{"owned rollout scan failed"}
+			case "no-session/unbounded-rollout-scan":
+				first.After.Started = time.Time{}
+			case "no-session/rollout-before-start":
+				first.After.Started = first.Start.Started.Add(-time.Millisecond)
+			case "no-session/recorded-rollout":
+				first.After.RolloutRef = "raw/unexpected-rollout.jsonl"
+				first.After.RolloutBytes, first.After.RolloutAbsent = int64(len(f.Read(first.After.RolloutRef))), false
+			case "no-session/stdout-only":
+				c := f.b.Lifecycles[0].NoSession
+				f.Put(c.Stdout, f.Read(c.Stderr))
+				f.Put(c.Stderr, nil)
+			case "no-session/exit-zero":
+				f.b.Lifecycles[0].NoSession.ExitCode = 0
+			case "no-session/missing-stderr":
+				missingArtifact = f.b.Lifecycles[0].NoSession.Stderr
+			case "no-session/wrong-error":
+				f.JSON(f.b.Lifecycles[0].NoSession.Stderr, map[string]string{"err_name": "ErrSpawnNotResumable"})
+			case "no-session/timed-out":
+				f.b.Lifecycles[0].NoSession.Timeout = true
+			case "no-session/spawn-error":
+				f.b.Lifecycles[0].NoSession.SpawnError = "resume executable unavailable"
+			case "no-session/missing-exit-code":
+				f.b.Lifecycles[0].NoSession.ExitCode = -1
+			case "no-session/wrong-resume-target":
+				f.b.Lifecycles[0].NoSession.Argv[3] = "another-instance"
+			case "no-session/missing-reuse":
+				f.b.Cases = f.b.Cases[:1]
+			case "no-session/reuse-not-waiting":
+				f.b.Cases[1].Samples = f.b.Cases[1].Samples[:1]
+			case "no-session/reuse-wrong-role":
+				f.b.Cases[1].Role = "lifecycle-start"
+			case "no-session/reuse-input":
+				reused := &f.b.Cases[1]
+				f.trail(reused, func(events []TrailEvent) []TrailEvent {
+					return append(events, TrailEvent{Event: "ad.send_keys.called", Instance: reused.After.Identity.Instance, Time: reused.Before.Ended})
+				})
+			case "seed/wrong-lifecycle-kind":
+				f.b.Phase, f.m.Phase = "lifecycle-fresh", "codex-readiness-lifecycle-fresh"
+				f.b.Lifecycles[0].Kind = "fresh"
+			case "seed/without-no-session":
+				f.b.Lifecycles[0].NoSession = nil
+			case "seed/wrong-role":
+				first.ID, first.Role = "seed-claude-fresh-none", "seed-claude"
+				f.b.Lifecycles[0].Start = first.ID
+			case "seed/wrong-start-kind":
+				first.ID, first.Kind = "seed-codex-resume-none", "resume"
+				f.b.Lifecycles[0].Start = first.ID
 			}
 			f.save()
+			if !strings.HasPrefix(tc.mode, "saved-session-error") {
+				f.noSessionRows(t, first, tc.mode)
+			}
+			if missingArtifact != "" {
+				if err := os.Remove(filepath.Join(f.Root, missingArtifact)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := Load(f.Root); err != nil && !isMissing(err) {
+				t.Fatalf("semantic control broke specimen integrity: %v", err)
+			}
 			r := Analyze([]string{f.Root}, false)
-			result(t, r, "lifecycle-fresh/item4", status)
-			if got, want := r.Coverage["fresh"].Lifecycle, status == "pass"; got != want {
+			row := result(t, r, f.b.Phase+"/item4", tc.status)
+			if seedGuard || strings.HasPrefix(tc.mode, "saved-session-error") {
+				want := "no-session branch contradicts saved conversation or public result"
+				if seedGuard {
+					want = "wrong lifecycle first Start"
+				}
+				found := false
+				for _, reason := range strings.Split(row.Reason, "\n") {
+					found = found || reason == want
+				}
+				if !found {
+					t.Fatalf("missing lifecycle diagnostic %q: %+v", want, row)
+				}
+			}
+			if tc.status == "pass" {
+				requireStatus(t, r, "pass")
+			}
+			if got, want := r.Coverage[kind].Lifecycle, tc.status == "pass"; got != want {
 				t.Fatalf("lifecycle coverage = %v; want %v", got, want)
 			}
-		})
+			if kind == "resume" && r.Coverage["fresh"].Lifecycle {
+				t.Fatal("resume's seed was counted as fresh lifecycle coverage")
+			}
+		}
+		if !seedGuard {
+			t.Run(tc.mode, func(t *testing.T) { check(t, "fresh") })
+		}
+		// Exercise the same five-condition mutations on resume's seed, plus
+		// one rejection for each independently required exception condition.
+		if seedGuard || strings.HasPrefix(tc.mode, "no-session/") || strings.HasPrefix(tc.mode, "saved-session-error") {
+			t.Run("resume-seed/"+tc.mode, func(t *testing.T) { check(t, "resume") })
+		}
 	}
 }
 
@@ -354,11 +670,11 @@ func TestCodexReadinessMeasurementExport(t *testing.T) {
 	}
 	for n, kind := range []string{"fresh", "resume"} {
 		delay := exported.Delays[n]
-		if delay.Kind != kind || delay.Milliseconds != 110 || delay.Log != f.b.Cases[n].After.LogRef || !reflect.DeepEqual(delay.GapsMS, []float64{250, 450, 250}) || exported.Summary[kind] != (DelaySummary{Count: 1, Minimum: 110, Median: 110, Maximum: 110}) {
+		if delay.Kind != kind || delay.Milliseconds != ordinaryDelayMS[n] || delay.Log != f.b.Cases[n].After.LogRef || !reflect.DeepEqual(delay.GapsMS, ordinaryGapsMS[n]) || exported.Summary[kind] != (DelaySummary{Count: 1, Minimum: ordinaryDelayMS[n], Median: ordinaryDelayMS[n], Maximum: ordinaryDelayMS[n]}) {
 			t.Fatalf("serialized %s delay: %+v", kind, delay)
 		}
 	}
-	if len(exported.Sizes) != 1 || exported.Sizes[0].Total == nil || *exported.Sizes[0].Total != 21 || !reflect.DeepEqual(exported.Sizes[0].Files, []FileSize{{"codex-tui.log", 11}, {"state.db", 7}, {"state.db-wal", 3}}) || !reflect.DeepEqual(exported.Sizes[0].Sidecars, []string{"state.db-wal"}) || !reflect.DeepEqual(exported.ValidSizes, []string{f.b.Attempt + "/" + exported.Sizes[0].Ref}) || exported.Sizes[0].Ref != f.b.Cases[0].Size.Ref {
+	if len(exported.Sizes) != 1 || exported.Sizes[0].Total == nil || *exported.Sizes[0].Total != 283687 || !reflect.DeepEqual(exported.Sizes[0].Files, []FileSize{{"codex-tui.log", 86375}, {"logs_2.sqlite", 49152}, {"logs_2.sqlite-shm", 32768}, {"logs_2.sqlite-wal", 115392}}) || !reflect.DeepEqual(exported.Sizes[0].Sidecars, []string{"logs_2.sqlite-shm", "logs_2.sqlite-wal"}) || !reflect.DeepEqual(exported.ValidSizes, []string{f.b.Attempt + "/" + exported.Sizes[0].Ref}) || exported.Sizes[0].Ref != f.b.Cases[0].Size.Ref {
 		t.Fatalf("serialized sizes/validated reference: %+v", exported.Sizes)
 	}
 	if err := WriteReport(out, r); err == nil {
@@ -400,7 +716,11 @@ func TestCodexReadinessWaitingPathAndMissingKinds(t *testing.T) {
 				f := specimenFor(t, "waiting-path")
 				if mode == "wrong-planned-path" {
 					f.trail(&f.b.Cases[0], func(events []TrailEvent) []TrailEvent {
-						events[1].RowState = "pending"
+						for i := range events {
+							if events[i].Event == "ad.send_keys.called" {
+								events[i].RowState = "pending"
+							}
+						}
 						return events
 					})
 					f.save()

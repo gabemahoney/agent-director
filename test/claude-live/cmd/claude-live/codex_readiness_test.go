@@ -43,9 +43,16 @@ func TestCodexReadinessOfflineCLI(t *testing.T) {
 			}
 			f.JSON("raw/readiness.json", b)
 			f.Reindex()
+			roots, complete := []string{f.Root}, "false"
+			if status == "pass" {
+				roots, complete = nil, "true"
+				for _, capture := range readinessfix.Campaign(t) {
+					roots = append(roots, capture.Root)
+				}
+			}
 			out := filepath.Join(t.TempDir(), "derived")
 			var stdout, stderr bytes.Buffer
-			code := run([]string{"codex-readiness-analyze", "--captures", f.Root, "--out", out, "--complete=false"}, &stdout, &stderr)
+			code := run([]string{"codex-readiness-analyze", "--captures", strings.Join(roots, ","), "--out", out, "--complete=" + complete}, &stdout, &stderr)
 			wantCode := 1
 			if status == "pass" {
 				wantCode = 0
@@ -57,7 +64,7 @@ func TestCodexReadinessOfflineCLI(t *testing.T) {
 			if code != wantCode || stderr.Len() != 0 || got.Status != status {
 				t.Fatalf("exit=%d verdict=%s stderr=%s", code, got.Status, &stderr)
 			}
-			want := codexreadiness.Analyze([]string{f.Root}, false)
+			want := codexreadiness.Analyze(roots, status == "pass")
 			canonical := func(v any) any {
 				b, err := json.Marshal(v)
 				if err != nil {

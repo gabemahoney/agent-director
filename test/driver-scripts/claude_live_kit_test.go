@@ -1,7 +1,9 @@
 package driverscripts_test
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -284,6 +286,137 @@ func TestClaudeLiveKitPreparation(t *testing.T) {
 				if !strings.Contains(log, want) {
 					t.Fatalf("build did not consume frozen %s", name)
 				}
+			}
+		})
+	}
+}
+
+// b.e37: inherited setgid staging directories must not affect kit headers.
+func TestClaudeLiveKitArchiveModes(t *testing.T) {
+	p := newLiveKitFixture(t, false)
+	var ordinary []byte
+	for _, setgid := range []bool{false, true} {
+		root := t.TempDir()
+		mode := os.FileMode(0700)
+		if setgid {
+			mode |= os.ModeSetgid | os.ModeSticky
+		}
+		if err := os.Chmod(root, mode); err != nil {
+			t.Fatal(err)
+		}
+		staging := filepath.Join(root, "staging")
+		if err := os.Mkdir(staging, 0700); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(staging)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode()&os.ModeSetgid != 0; got != setgid {
+			t.Fatalf("staging setgid inheritance = %v, want %v", got, setgid)
+		}
+		out := filepath.Join(t.TempDir(), "out")
+		if r := p.prepare(t, out, "TMPDIR="+staging); r.code != 0 {
+			t.Fatal(r)
+		}
+		archive := liveKitRead(t, filepath.Join(out, "claude-live-kit.tar.gz"))
+		zr, err := gzip.NewReader(bytes.NewReader(archive))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer zr.Close()
+		tr := tar.NewReader(zr)
+		directories, files := 0, 0
+		for {
+			h, err := tr.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if h.Mode&07000 != 0 {
+				t.Fatalf("special bits on %s: %04o", h.Name, h.Mode)
+			}
+			switch h.Typeflag {
+			case tar.TypeDir:
+				directories++
+			case tar.TypeReg:
+				files++
+			default:
+				t.Fatalf("unexpected member type %q on %s", h.Typeflag, h.Name)
+			}
+		}
+		if directories == 0 || files == 0 {
+			t.Fatal("archive lacks directories or regular files")
+		}
+		p.unpack(t, out)
+		if setgid {
+			if !bytes.Equal(ordinary, archive) {
+				t.Fatal("staging mode changed archive bytes")
+			}
+		} else {
+			ordinary = archive
+		}
+	}
+}
+
+func TestClaudeLiveKitArchiveRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode int64
+		kind byte
+	}{
+		{"setuid-file", 04700, tar.TypeReg},
+		{"setgid-directory", 02700, tar.TypeDir},
+		{"sticky-directory", 01600, tar.TypeDir},
+		{"symlink", 0777, tar.TypeSymlink},
+		{"hardlink", 0600, tar.TypeLink},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newLiveKitFixture(t, false)
+			var archive bytes.Buffer
+			zw := gzip.NewWriter(&archive)
+			tw := tar.NewWriter(zw)
+			h := &tar.Header{Name: "member", Mode: tc.mode, Typeflag: tc.kind}
+			if tc.kind == tar.TypeSymlink || tc.kind == tar.TypeLink {
+				h.Linkname = "target"
+			}
+			if err := tw.WriteHeader(h); err != nil {
+				t.Fatal(err)
+			}
+			if err := tw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := zw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			bad := writeFile(t, p.base, "bad.tar.gz", archive.String(), 0600)
+			realTar, err := exec.LookPath("tar")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Substitute the completed archive at the packaging boundary so the
+			// publication guard is tested independently of mode normalization.
+			writeFile(t, p.stubs, "tar", `#!/bin/bash
+set -eu
+previous=''
+for arg in "$@"; do
+    if [[ $previous == -czf && $arg == */claude-live-kit.tar.gz ]]; then
+        cp -- "$P9_BAD_ARCHIVE" "$arg"
+        exit 0
+    fi
+    previous=$arg
+done
+exec "$P9_REAL_TAR" "$@"
+`, 0755)
+			out := filepath.Join(t.TempDir(), "out")
+			r := p.prepare(t, out, "P9_REAL_TAR="+realTar, "P9_BAD_ARCHIVE="+bad)
+			if r.code != 2 || r.stderr != "kit archive contains an unsafe member type or mode\n" {
+				t.Fatalf("unsafe archive was not refused: %s", r)
+			}
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Fatalf("unsafe archive reached publication: %v", err)
 			}
 		})
 	}

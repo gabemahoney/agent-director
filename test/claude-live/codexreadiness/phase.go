@@ -372,7 +372,7 @@ func (e *exercise) send(ctx context.Context, item *Case, label, id, text string,
 	if noEnter {
 		args = append(args, "--no-enter")
 	}
-	command, data, err := e.r.AD(ctx, label+"-send", args...)
+	command, _, err := e.r.AD(ctx, label+"-send", args...)
 	item.Sends = append(item.Sends, command)
 	item.Operations = append(item.Operations, Operation{Kind: "send", Command: command.Stdout})
 	if noEnter && err != nil {
@@ -381,6 +381,10 @@ func (e *exercise) send(ctx context.Context, item *Case, label, id, text string,
 	if err != nil {
 		// An uncertain fallback may still finish its counted turn. Observe it
 		// once; never replay or convert a later reply into transport success.
+		data, readErr := runner.Read(e.r.Evidence.Root, command.Stderr)
+		if readErr != nil {
+			return errors.Join(err, readErr)
+		}
 		var outcome struct {
 			Name    string `json:"err_name"`
 			Details struct {
@@ -398,6 +402,7 @@ func (e *exercise) send(ctx context.Context, item *Case, label, id, text string,
 
 func (e *exercise) lifecycle(ctx context.Context, kind string) error {
 	id := "live-" + e.r.Manifest.RunID + "-lifecycle"
+	var first Case
 	var baseline *Capture
 	if kind != "fresh" {
 		seedKind := kind
@@ -408,22 +413,41 @@ func (e *exercise) lifecycle(ctx context.Context, kind string) error {
 			return err
 		}
 		if kind == "resume" {
-			b := e.b.Cases[len(e.b.Cases)-1].Ended
+			first = e.b.Cases[len(e.b.Cases)-1]
+			b := first.Ended
 			baseline = &b
 		}
 	}
-	first, err := e.start(ctx, id, kind, "none", "lifecycle-start", baseline, "")
-	if err != nil {
-		return err
+	// A zero-input seed may save no conversation. Keep that seed as the first
+	// Start and record the resume refusal below without owning a phantom launch.
+	if kind != "resume" || first.Ended.Identity.Session != "" {
+		var err error
+		first, err = e.start(ctx, id, kind, "none", "lifecycle-start", baseline, "")
+		if err != nil {
+			return err
+		}
 	}
 	l := Lifecycle{Kind: kind, Start: first.ID}
 	defer func() { e.b.Lifecycles = append(e.b.Lifecycles, l) }()
 	if first.Ended.Identity.Session == "" {
+		// Even an errored resume may have launched. Canonical cleanup must
+		// bind and stop it, or retain this unresolved obligation and runtime.
+		ownedIndex := len(e.r.Manifest.Owned)
+		e.r.Manifest.Owned = append(e.r.Manifest.Owned, runner.Owned{Agent: "codex", InstanceID: id, Socket: e.r.Socket, CWD: e.c.CWD, Started: e.r.Now().UTC()})
 		command, _, callErr := e.r.AD(ctx, "lifecycle-no-session", "resume", "--instance-id", id)
 		l.NoSession = &command
 		if callErr == nil {
 			return errors.New("resume unexpectedly succeeded without a session; inspect before continuation")
 		}
+		proven, readErr := provenNoSessionRefusal(command, func(ref string) ([]byte, error) {
+			return runner.Read(e.r.Evidence.Root, ref)
+		})
+		if !proven {
+			return errors.Join(callErr, readErr, errors.New("resume refusal unproven; inspect before continuation"))
+		}
+		// ErrNoSessionId is returned before a launch is created. Only that
+		// proven refusal removes the provisional owner; no phantom is saved.
+		e.r.Manifest.Owned = e.r.Manifest.Owned[:ownedIndex]
 	} else {
 		resumed, err := e.start(ctx, id, "resume", "none", "lifecycle-resumed", &first.Ended, "")
 		l.Resume = resumed.ID
@@ -588,18 +612,26 @@ func (e *exercise) closeCampaign(ctx context.Context) error {
 		if err = readJSON(filepath.Join(e.c.Root, "attempts"), entry.Name(), &started); err != nil || started.Schema != Schema || started.Attempt != attempt || started.Campaign != e.c.ID || started.Evidence == "" || started.Finished || started.Exited {
 			return errors.New("prior phase start receipt is invalid; configuration retained")
 		}
-		if err = readJSON(filepath.Join(e.c.Root, "attempts"), attempt+"-finished.json", &receipt); err != nil || receipt.Schema != Schema || receipt.Attempt != attempt || receipt.Evidence != started.Evidence || !receipt.Finished || !receipt.Exited || receipt.Campaign != e.c.ID {
+		if err = readJSON(filepath.Join(e.c.Root, "attempts"), attempt+"-finished.json", &receipt); err != nil || receipt.Schema != Schema || receipt.Attempt != attempt || receipt.Evidence != started.Evidence || !receipt.Finished || receipt.Campaign != e.c.ID {
 			return errors.New("prior phase has unresolved owned processes; configuration retained")
 		}
 		loaded, err := loadCleanupForHome(receipt.Evidence, e.c, attempt, e.o.expectedHome())
 		if err != nil {
-			return err
+			return errors.Join(errors.New("prior phase has unresolved owned processes; configuration retained"), err)
 		}
-		for _, owned := range loaded.Manifest.Owned {
+		receiptResolved := receipt.Exited
+		for i, owned := range loaded.Manifest.Owned {
+			if ownedNeverLaunched(loaded, i) {
+				receiptResolved = true
+				continue
+			}
 			gone, err := runner.ProcessGone(owned.PID, owned.ProcessStart)
 			if err != nil || !gone || !owned.Exited {
 				return errors.New("prior owned process exit cannot be verified")
 			}
+		}
+		if !receiptResolved {
+			return errors.New("prior phase has unresolved owned processes; configuration retained")
 		}
 	}
 	if ctx.Err() != nil {

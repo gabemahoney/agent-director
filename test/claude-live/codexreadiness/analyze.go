@@ -3,6 +3,7 @@ package codexreadiness
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -84,6 +85,7 @@ func analyzeForHome(roots []string, complete bool, home string) Report {
 	resultAttempts := map[string]string{}
 	completeAttempts := map[string]string{}
 	cleanupObligations := map[string]bool{}
+	var pendingCleanup, cleanupRuns []Loaded
 	add := func(attempt, phase string, result runner.Result) {
 		// A shared seed/case name in another phase is not a repair of this
 		// phase. Cleanup obligations stay unique to their original attempt.
@@ -103,8 +105,32 @@ func analyzeForHome(roots []string, complete bool, home string) Report {
 	seenLaunches := map[string]bool{}
 	seenAttempts := map[string]string{}
 	var waitingSkips, concurrentPhases []string
+	// Choose the reference campaign and process its history independently of
+	// import order. Load once, then use recorded start time with a path tie-break;
+	// captures without a start time follow those with one. Unattributable or
+	// contradictory loads retain their diagnostics and cannot select a campaign.
+	type captureImport struct {
+		loaded Loaded
+		err    error
+	}
+	imports := make([]captureImport, 0, len(roots))
 	for _, root := range roots {
 		l, loadErr := loadForHome(root, home)
+		imports = append(imports, captureImport{l, loadErr})
+	}
+	sort.Slice(imports, func(i, j int) bool {
+		a, b := imports[i].loaded, imports[j].loaded
+		if a.Manifest.Started.IsZero() != b.Manifest.Started.IsZero() {
+			return !a.Manifest.Started.IsZero()
+		}
+		if !a.Manifest.Started.Equal(b.Manifest.Started) {
+			return a.Manifest.Started.Before(b.Manifest.Started)
+		}
+		return a.Root < b.Root
+	})
+	for _, capture := range imports {
+		l, loadErr := capture.loaded, capture.err
+		root := l.Root
 		if loadErr != nil && (!l.Attributable || !isMissing(loadErr)) {
 			add(root, "load", verdictResult("load/"+root, "complete compatible indexed evidence", nil, loadErr))
 			for _, problem := range l.Manifest.Problems {
@@ -152,7 +178,11 @@ func analyzeForHome(roots []string, complete bool, home string) Report {
 		}
 		if !b.Cleanup {
 			cleanupObligations["cleanup/"+b.Attempt] = true
-			add(b.Attempt, b.Phase, verdictResult("cleanup/"+b.Attempt, "all owned processes exited", false, ErrMissing))
+			pendingCleanup = append(pendingCleanup, l)
+			add(b.Attempt, b.Phase, verdictResult("cleanup/"+b.Attempt, "owned processes exited or proven never launched at campaign close", false, ErrMissing))
+		}
+		if b.Phase == "cleanup" {
+			cleanupRuns = append(cleanupRuns, l)
 		}
 		if b.Phase == "setup" || b.Phase == "cleanup" {
 			add(b.Attempt, b.Phase, verdictResult(b.Phase, "phase completed with retained evidence", b.Campaign.ID, nil))
@@ -269,7 +299,7 @@ func analyzeForHome(roots []string, complete bool, home string) Report {
 		}
 		for _, life := range b.Lifecycles {
 			err := checkLifecycle(l, life)
-			add(b.Attempt, b.Phase, verdictResult("lifecycle-"+life.Kind+"/item4", "pause/verified exit, same-thread resume, new reuse waiting", life, err))
+			add(b.Attempt, b.Phase, verdictResult("lifecycle-"+life.Kind+"/item4", "pause/verified exit of first Start (resume's seed if it has no session); same-thread resume or explicit null session/transcript, no rollout and ErrNoSessionId; same-ID no-input reuse waiting", life, err))
 			cov := report.Coverage[life.Kind]
 			cov.Lifecycle = cov.Lifecycle || err == nil
 			report.Coverage[life.Kind] = cov
@@ -347,6 +377,27 @@ func analyzeForHome(roots []string, complete bool, home string) Report {
 	for _, row := range report.Attempts {
 		if row.Result.Status != "pass" {
 			delete(completeAttempts, row.Attempt)
+		}
+	}
+	// Resolving a never-launched owner requires a later successful campaign
+	// close, whose canonical path rechecked every other owned process. A
+	// passing lifecycle repair alone never removes this attempt's obligation.
+	for _, prior := range pendingCleanup {
+		if checkCleanupOwnership(prior) != nil {
+			continue
+		}
+		var closed *Loaded
+		for i := range cleanupRuns {
+			candidate := &cleanupRuns[i]
+			if completeAttempts[candidate.Bundle.Attempt] != "cleanup" || !candidate.Manifest.Started.After(prior.Manifest.Finished) || checkCleanupOwnership(*candidate) != nil {
+				continue
+			}
+			if closed == nil || candidate.Bundle.Attempt < closed.Bundle.Attempt {
+				closed = candidate
+			}
+		}
+		if closed != nil {
+			add(closed.Bundle.Attempt, "cleanup", verdictResult("cleanup/"+prior.Bundle.Attempt, "owned processes exited or proven never launched at campaign close", closed.Bundle.Attempt, nil, filepath.Join(prior.Root, "manifest.json"), filepath.Join(prior.Root, "commands.jsonl"), filepath.Join(closed.Root, "manifest.json")))
 		}
 	}
 	completePhases := map[string]string{}
@@ -683,7 +734,7 @@ func checkInputCommand(l Loaded, c Case, index int, command runner.Command) erro
 			problems = append(problems, errors.New("waiting input took another first-read path"))
 		}
 	}
-	data, err := l.read(command.Stdout)
+	data, err := l.commandReply(command)
 	problems = append(problems, err)
 	form := "ordinary"
 	if c.Form == "separate-enter" {
@@ -756,28 +807,45 @@ func checkLifecycle(l Loaded, life Lifecycle) error {
 	if !haveFirst {
 		problems = append(problems, ErrMissing)
 	} else {
-		if first.Role != "lifecycle-start" || first.Kind != life.Kind {
+		// Only resume's no-session branch can use this phase's Codex seed
+		// instead of a lifecycle Start; all of its evidence checks still apply.
+		noSessionSeed := life.Kind == "resume" && life.NoSession != nil && first.Role == "seed-codex" && first.Kind == "fresh"
+		if !noSessionSeed && (first.Role != "lifecycle-start" || first.Kind != life.Kind) {
 			problems = append(problems, errors.New("wrong lifecycle first Start"))
 		}
 		problems = append(problems, checkCaseIdentity(l, first), checkNoInput(l, first), checkExit(l, first))
-		if first.Ended.Identity.Session == "" || first.Ended.Identity.Transcript == "" || first.Ended.RolloutRef == "" {
+		if life.NoSession != nil {
+			problems = append(problems, checkNoSessionEvidence(l, first))
+		} else if first.Ended.Identity.Session == "" || first.Ended.Identity.Transcript == "" || first.Ended.RolloutRef == "" {
 			problems = append(problems, ErrMissing)
 		}
 	}
 	if life.NoSession != nil {
 		problems = append(problems, checkCommandEvidence(l, *life.NoSession))
-		data, err := l.read(life.NoSession.Stdout)
+		if life.NoSession.Timeout || life.NoSession.SpawnError != "" || life.NoSession.ExitCode < 0 {
+			problems = append(problems, ErrMissing)
+		}
+		if checkCommandRecord(l, *life.NoSession) == nil && life.NoSession.ExitCode == 0 {
+			problems = append(problems, errors.New("no-session branch contradicts saved conversation or public result"))
+		}
+		if checkCommandRecord(l, *life.NoSession) == nil && haveFirst {
+			args := []string{filepath.Join(l.Bundle.Campaign.Home, ".config/agent-director/bin/agent-director"), "resume", "--instance-id", first.Ended.Identity.Instance}
+			if !reflect.DeepEqual(life.NoSession.Argv, args) {
+				problems = append(problems, errors.New("no-session command did not resume the ended instance"))
+			}
+		}
+		data, err := l.read(life.NoSession.Stderr)
 		problems = append(problems, err)
 		if err == nil {
 			var reply struct {
 				Name string `json:"err_name"`
 			}
-			if haveFirst && first.Ended.Identity.Session != "" || life.NoSession.ExitCode == 0 || json.Unmarshal(data, &reply) != nil || reply.Name != "ErrNoSessionId" {
+			if json.Unmarshal(data, &reply) != nil || reply.Name != "ErrNoSessionId" {
 				problems = append(problems, errors.New("no-session branch contradicts saved conversation or public result"))
 			}
 		}
-		// The fallback cannot replace saved empty-conversation evidence.
-		problems = append(problems, ErrMissing)
+		// Explicit absence plus ErrNoSessionId covers a Start (or resume's seed)
+		// with no saved conversation; a saved seed still requires a resume Start.
 	} else if resumed, ok := cases[life.Resume]; !ok {
 		problems = append(problems, ErrMissing)
 	} else {
@@ -793,6 +861,45 @@ func checkLifecycle(l Loaded, life Lifecycle) error {
 			problems = append(problems, errors.New("lifecycle reuse targets another instance"))
 		}
 		problems = append(problems, checkCaseIdentity(l, reused), checkNoInput(l, reused), checkExit(l, reused))
+	}
+	return errors.Join(problems...)
+}
+
+func checkNoSessionEvidence(l Loaded, c Case) error {
+	var problems []error
+	// Normalized identities turn both missing fields and nulls into empty
+	// strings. Only explicit nulls in the bound raw row prove absence.
+	data, err := l.read(c.Ended.IdentityRef)
+	problems = append(problems, err)
+	if err == nil {
+		var snapshot runner.Snapshot
+		if json.Unmarshal(data, &snapshot) != nil || len(snapshot.Tables["spawns"]) != 1 {
+			problems = append(problems, errors.New("invalid identity snapshot"))
+		} else {
+			for _, field := range []string{"session_id", "jsonl_path"} {
+				if value, present := snapshot.Tables["spawns"][0][field]; !present || value != nil {
+					problems = append(problems, ErrMissing)
+				}
+			}
+		}
+	}
+	for _, cap := range []*Capture{c.Before, &c.After, &c.Ended} {
+		if cap == nil {
+			problems = append(problems, ErrMissing)
+			continue
+		}
+		problems = append(problems, checkCaptureEvidence(l, *cap))
+		if cap.Identity.Session != "" || cap.Identity.Transcript != "" {
+			problems = append(problems, errors.New("no-session branch contradicts saved conversation or public result"))
+		}
+		if cap.RolloutRef != "" || cap.RolloutBytes != 0 {
+			problems = append(problems, errors.New("no-session Start recorded a rollout"))
+		}
+		if !cap.RolloutAbsent || cap.Started.IsZero() || cap.Ended.IsZero() || c.Start.Started.IsZero() || c.ExitedAt.IsZero() {
+			problems = append(problems, ErrMissing)
+		} else if cap.Started.Before(c.Start.Started) || cap.Ended.Before(cap.Started) || cap.Ended.After(c.ExitedAt) {
+			problems = append(problems, errors.New("no-session rollout boundary is outside the Start window"))
+		}
 	}
 	return errors.Join(problems...)
 }

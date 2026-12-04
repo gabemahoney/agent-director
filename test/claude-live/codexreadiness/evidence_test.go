@@ -56,7 +56,7 @@ func TestCodexReadinessEnvelopeAndPrerequisites(t *testing.T) {
 				if err := os.Remove(filepath.Join(f.Root, login)); err != nil {
 					t.Fatal(err)
 				}
-				f.Put(f.command(t, "runtime-version").Stdout, []byte("{\"version\":\"wrong\",\"commit\":\"wrong\"}\n"))
+				f.Put(f.command(t, "verify-agent-director").Stdout, []byte("{\"version\":\"wrong\",\"commit\":\"wrong\"}\n"))
 				want = "fail"
 			case "additive":
 				want = "pass"
@@ -337,133 +337,149 @@ func TestCodexReadinessMetadataInventory(t *testing.T) {
 	}
 }
 
-func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
-	kit := readinessKit(t)
+// Reuse the setup gate's synthetic command seam for phases with real receipts.
+// The store, installed files, campaign and private runtime are real temp resources.
+type readinessSetupFixture struct {
+	o            Options
+	phase        bool
+	caseCommands int
+	keeperCalls  int
+	newRun       func(string) *runner.Run
+}
+
+func setupReadinessFixture(t *testing.T, kit, mode string) *readinessSetupFixture {
+	t.Helper()
 	k, err := runner.VerifyKit(kit)
 	if err != nil {
 		t.Fatal(err)
 	}
+	scope := t.TempDir()
+	home := filepath.Join(scope, "home")
+	if err := os.Mkdir(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	bin := filepath.Join(scope, "prerequisites")
+	for _, name := range []string{"claude", "tmux", "sqlite3", "bash", "cp", "jq"} {
+		path := filepath.Join(bin, name)
+		putTestFile(t, path, []byte("#!/bin/sh\nexit 99\n"))
+		if err := os.Chmod(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	payload, err := os.ReadFile(filepath.Join(kit, "payload/agent-director-linux-"+runtime.GOARCH))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := Options{testRoot: scope, Root: filepath.Join(scope, "campaign"), Backup: filepath.Join(scope, "backup"), CodexSource: filepath.Join(scope, "native"), Maintenance: true, Attempt: "setup"}
+	if mode == "setup-native" {
+		payload = []byte("#!/bin/sh\nexit 0\n")
+	}
+	putTestFile(t, o.CodexSource, payload)
+	o.CodexSHA256 = runner.Digest(payload)
+	if mode == "setup-hash" {
+		o.CodexSHA256 = strings.Repeat("0", 64)
+	}
+	if mode == "setup-profile" {
+		name := "readiness/docs/caller-contract.md"
+		original, err := runner.Read(kit, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifest, err := runner.Read(kit, "kit.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			putTestFile(t, filepath.Join(kit, name), original)
+			putTestFile(t, filepath.Join(kit, "kit.json"), manifest)
+		})
+		changed := append(append([]byte{}, original...), []byte("\nunsupported contract edit\n")...)
+		putTestFile(t, filepath.Join(kit, name), changed)
+		var altered runner.Kit
+		if err := json.Unmarshal(manifest, &altered); err != nil {
+			t.Fatal(err)
+		}
+		altered.Files[name] = runner.Artifact{SHA256: runner.Digest(changed), Bytes: int64(len(changed))}
+		putTestJSON(t, filepath.Join(kit, "kit.json"), altered)
+	}
+	f := &readinessSetupFixture{o: o}
+	gatePassed := errors.New("controlled stop after campaign gate")
+	execute := func(_ context.Context, argv, _ []string, out, _ io.Writer) (int, error) {
+		verb := argv[1]
+		text := "{}"
+		switch {
+		case argv[0] == "claude" && verb == "auth":
+			text = `{"loggedIn":true,"subscriptionType":"synthetic","account":"setup-secret-canary"}`
+		case argv[0] == "claude" && verb == "--version":
+			text = "synthetic-claude-version"
+		case argv[0] == "tmux":
+			f.keeperCalls++
+			return 1, gatePassed
+		case argv[0] == "bash":
+			for _, component := range []string{"agent-director", "agent-director-admin"} {
+				b, err := os.ReadFile(filepath.Join(kit, "payload", component+"-linux-"+runtime.GOARCH))
+				if err != nil {
+					return 1, err
+				}
+				dir := "bin"
+				if component == "agent-director-admin" {
+					dir = "admin"
+				}
+				putTestFile(t, filepath.Join(home, ".config/agent-director", dir, component), b)
+			}
+			putTestFile(t, filepath.Join(home, ".config/agent-director/config.toml"), []byte("[launch]\n"))
+		case verb == "version":
+			text = fmt.Sprintf(`{"version":%q,"commit":%q}`, k.Version, k.CommitStamp)
+		case verb == "--version":
+			text = CodexVersion
+			if mode == "setup-version" || f.phase && mode == "phase-version" {
+				text = "codex-cli 0.166.1"
+			}
+		case verb == "login":
+			text = "Logged in using ChatGPT"
+			if mode == "setup-subscription" || f.phase && mode == "phase-subscription" {
+				text = "Not logged in: setup-secret-canary"
+			}
+		case verb == "list":
+			if _, err := apitest.InitStore(filepath.Join(home, ".config/agent-director/state.db")); err != nil {
+				return 1, err
+			}
+		case verb == "make-template":
+			body := apitest.TemplateBody(apitest.TemplateFields{Agent: argValue(argv, "--agent"), CWD: argValue(argv, "--cwd")})
+			if _, err := apitest.SeedTemplate(filepath.Join(home, ".config/agent-director/templates"), argValue(argv, "--name"), body); err != nil {
+				return 1, err
+			}
+		case verb == "spawn" || verb == "resume" || verb == "send-keys":
+			f.caseCommands++
+			return 1, errors.New("prerequisite refusal reached a case")
+		default:
+			return 1, fmt.Errorf("unexpected setup command %v", argv)
+		}
+		_, err := io.WriteString(out, text)
+		return 0, err
+	}
+	f.newRun = func(label string) *runner.Run {
+		r, err := runner.NewRunForTest(scope, home, kit, filepath.Join(scope, label+"-evidence"), "codex-readiness-"+label, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Commands.Execute = execute
+		return r
+	}
+	return f
+}
+
+func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
+	kit := readinessKit(t)
 	for _, mode := range []string{"valid", "setup-version", "setup-subscription", "setup-profile", "setup-native", "setup-hash", "phase-version", "phase-subscription", "phase-candidate", "phase-executable", "phase-config", "phase-store"} {
 		t.Run(mode, func(t *testing.T) {
-			scope := t.TempDir()
-			home := filepath.Join(scope, "home")
-			if err := os.Mkdir(home, 0700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("HOME", home)
-			t.Setenv("CLAUDE_CONFIG_DIR", "")
-			t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
-			bin := filepath.Join(scope, "prerequisites")
-			for _, name := range []string{"claude", "tmux", "sqlite3", "bash", "cp", "jq"} {
-				path := filepath.Join(bin, name)
-				putTestFile(t, path, []byte("#!/bin/sh\nexit 99\n"))
-				if err := os.Chmod(path, 0700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			t.Setenv("PATH", bin)
-			payload, err := os.ReadFile(filepath.Join(kit, "payload/agent-director-linux-"+runtime.GOARCH))
-			if err != nil {
-				t.Fatal(err)
-			}
-			o := Options{testRoot: scope, Root: filepath.Join(scope, "campaign"), Backup: filepath.Join(scope, "backup"), CodexSource: filepath.Join(scope, "native"), Maintenance: true, Attempt: "setup"}
-			if mode == "setup-native" {
-				payload = []byte("#!/bin/sh\nexit 0\n")
-			}
-			putTestFile(t, o.CodexSource, payload)
-			o.CodexSHA256 = runner.Digest(payload)
-			if mode == "setup-hash" {
-				o.CodexSHA256 = strings.Repeat("0", 64)
-			}
-			if mode == "setup-profile" {
-				name := "readiness/docs/caller-contract.md"
-				original, err := runner.Read(kit, name)
-				if err != nil {
-					t.Fatal(err)
-				}
-				manifest, err := runner.Read(kit, "kit.json")
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() {
-					putTestFile(t, filepath.Join(kit, name), original)
-					putTestFile(t, filepath.Join(kit, "kit.json"), manifest)
-				})
-				changed := append(append([]byte{}, original...), []byte("\nunsupported contract edit\n")...)
-				putTestFile(t, filepath.Join(kit, name), changed)
-				var altered runner.Kit
-				if err := json.Unmarshal(manifest, &altered); err != nil {
-					t.Fatal(err)
-				}
-				altered.Files[name] = runner.Artifact{SHA256: runner.Digest(changed), Bytes: int64(len(changed))}
-				putTestJSON(t, filepath.Join(kit, "kit.json"), altered)
-			}
-			phase := false
-			caseCommands, keeperCalls := 0, 0
-			gatePassed := errors.New("controlled stop after campaign gate")
-			execute := func(_ context.Context, argv, _ []string, out, _ io.Writer) (int, error) {
-				verb := argv[1]
-				text := "{}"
-				switch {
-				case argv[0] == "claude" && verb == "auth":
-					text = `{"loggedIn":true,"subscriptionType":"synthetic","account":"setup-secret-canary"}`
-				case argv[0] == "claude" && verb == "--version":
-					text = "synthetic-claude-version"
-				case argv[0] == "tmux":
-					keeperCalls++
-					return 1, gatePassed
-				case argv[0] == "bash":
-					for _, component := range []string{"agent-director", "agent-director-admin"} {
-						b, err := os.ReadFile(filepath.Join(kit, "payload", component+"-linux-"+runtime.GOARCH))
-						if err != nil {
-							return 1, err
-						}
-						dir := "bin"
-						if component == "agent-director-admin" {
-							dir = "admin"
-						}
-						putTestFile(t, filepath.Join(home, ".config/agent-director", dir, component), b)
-					}
-					putTestFile(t, filepath.Join(home, ".config/agent-director/config.toml"), []byte("[launch]\n"))
-				case verb == "version":
-					text = fmt.Sprintf(`{"version":%q,"commit":%q}`, k.Version, k.CommitStamp)
-				case verb == "--version":
-					text = CodexVersion
-					if mode == "setup-version" || phase && mode == "phase-version" {
-						text = "codex-cli 0.166.1"
-					}
-				case verb == "login":
-					text = "Logged in using ChatGPT"
-					if mode == "setup-subscription" || phase && mode == "phase-subscription" {
-						text = "Not logged in: setup-secret-canary"
-					}
-				case verb == "list":
-					if _, err := apitest.InitStore(filepath.Join(home, ".config/agent-director/state.db")); err != nil {
-						return 1, err
-					}
-				case verb == "make-template":
-					body := apitest.TemplateBody(apitest.TemplateFields{Agent: argValue(argv, "--agent"), CWD: argValue(argv, "--cwd")})
-					if _, err := apitest.SeedTemplate(filepath.Join(home, ".config/agent-director/templates"), argValue(argv, "--name"), body); err != nil {
-						return 1, err
-					}
-				case verb == "spawn" || verb == "resume" || verb == "send-keys":
-					caseCommands++
-					return 1, errors.New("prerequisite refusal reached a case")
-				default:
-					return 1, fmt.Errorf("unexpected setup command %v", argv)
-				}
-				_, err := io.WriteString(out, text)
-				return 0, err
-			}
-			newRun := func(label string) *runner.Run {
-				r, err := runner.NewRunForTest(scope, home, kit, filepath.Join(scope, label+"-evidence"), "codex-readiness-"+label, 0)
-				if err != nil {
-					t.Fatal(err)
-				}
-				r.Commands.Execute = execute
-				return r
-			}
-			r := newRun("setup")
+			f := setupReadinessFixture(t, kit, mode)
+			o := f.o
+			r := f.newRun("setup")
 			v, err := RunSetup(context.Background(), r, o)
 			if err != nil {
 				t.Fatal(err)
@@ -472,23 +488,23 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 			if strings.HasPrefix(mode, "setup-") {
 				want = "not_completed"
 			}
-			if v.Status != want || caseCommands != 0 || keeperCalls != 0 {
-				t.Fatalf("setup gate: status=%s want=%s cases=%d keeper=%d results=%+v", v.Status, want, caseCommands, keeperCalls, v.Results)
+			if v.Status != want || f.caseCommands != 0 || f.keeperCalls != 0 {
+				t.Fatalf("setup gate: status=%s want=%s cases=%d keeper=%d results=%+v", v.Status, want, f.caseCommands, f.keeperCalls, v.Results)
 			}
 			if want == "pass" {
-				c, err := loadCampaignAt(scope, o.Root)
+				c, err := loadCampaignAt(o.testRoot, o.Root)
 				if err != nil {
 					t.Fatal(err)
 				}
 				switch mode {
 				case "phase-candidate":
-					putTestFile(t, filepath.Join(home, ".config/agent-director/bin/agent-director"), []byte("changed candidate"))
+					putTestFile(t, filepath.Join(o.expectedHome(), ".config/agent-director/bin/agent-director"), []byte("changed candidate"))
 				case "phase-executable":
 					putTestFile(t, c.CodexPath, []byte("changed Codex payload"))
 				case "phase-config":
-					putTestFile(t, filepath.Join(home, ".config/agent-director/config.toml"), []byte("# changed overlay\n"))
+					putTestFile(t, filepath.Join(o.expectedHome(), ".config/agent-director/config.toml"), []byte("# changed overlay\n"))
 				case "phase-store":
-					path := filepath.Join(home, ".config/agent-director/state.db")
+					path := filepath.Join(o.expectedHome(), ".config/agent-director/state.db")
 					if err := os.Remove(path); err != nil {
 						t.Fatal(err)
 					}
@@ -496,15 +512,15 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				phase = true
+				f.phase = true
 				o.Phase, o.Attempt = "fresh-ordinary", "phase"
-				r = newRun(o.Phase)
+				r = f.newRun(o.Phase)
 				v, err = RunPhase(context.Background(), r, o)
-				if err != nil || v.Status != "not_completed" || caseCommands != 0 {
-					t.Fatalf("pre-dispatch gate: %v %+v cases=%d", err, v, caseCommands)
+				if err != nil || v.Status != "not_completed" || f.caseCommands != 0 {
+					t.Fatalf("pre-dispatch gate: %v %+v cases=%d", err, v, f.caseCommands)
 				}
-				if (keeperCalls > 0) != (mode == "valid") {
-					t.Fatalf("gate dispatched keeper on refused prerequisite: %d", keeperCalls)
+				if (f.keeperCalls > 0) != (mode == "valid") {
+					t.Fatalf("gate dispatched keeper on refused prerequisite: %d", f.keeperCalls)
 				}
 				n, err := LoadCounts(c)
 				if err != nil || n.Codex != 0 || n.Claude != 0 || len(n.Charges) != 0 {

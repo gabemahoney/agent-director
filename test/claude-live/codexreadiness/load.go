@@ -203,6 +203,14 @@ func checkCommandEvidence(l Loaded, c runner.Command) error {
 	return errors.Join(clockErr, err)
 }
 
+// The CLI writes successful replies to stdout and error replies to stderr.
+func (l Loaded) commandReply(c runner.Command) ([]byte, error) {
+	if c.ExitCode != 0 {
+		return l.read(c.Stderr)
+	}
+	return l.read(c.Stdout)
+}
+
 func checkSampleEvidence(l Loaded, sample Sample) error {
 	commandErr := checkCommandEvidence(l, sample.Command)
 	if sample.Error != "" {

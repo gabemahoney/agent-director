@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -26,29 +27,46 @@ func loadCleanupForHome(root string, campaign Campaign, attempt, home string) (L
 	if !l.Attributable || !reflect.DeepEqual(l.Bundle.Campaign, campaign) || l.Bundle.Attempt != attempt {
 		return l, errors.New("cleanup evidence belongs to another campaign or attempt")
 	}
-	if !l.Bundle.Cleanup || l.Manifest.RunID == "" || l.Manifest.Started.IsZero() || l.Manifest.Finished.IsZero() || l.Manifest.Finished.Before(l.Manifest.Started) {
-		return l, errors.New("prior phase cleanup was not verified")
+	return l, checkCleanupOwnership(l)
+}
+
+// checkCleanupOwnership validates retained authority only. A never-launched
+// owner can explain an old false cleanup flag, but cannot prove campaign close.
+func checkCleanupOwnership(l Loaded) error {
+	if l.Manifest.RunID == "" || l.Manifest.Started.IsZero() || l.Manifest.Finished.IsZero() || l.Manifest.Finished.Before(l.Manifest.Started) {
+		return errors.New("prior phase cleanup was not verified")
 	}
 	seen := map[string]bool{}
-	for _, owned := range l.Manifest.Owned {
+	neverLaunched := false
+	for i, owned := range l.Manifest.Owned {
+		if !strings.HasPrefix(owned.InstanceID, "live-"+l.Manifest.RunID+"-") || owned.Socket == "" || owned.CWD != l.Bundle.Campaign.CWD {
+			return errors.New("prior phase ownership is incomplete or conflicting")
+		}
+		if ownedNeverLaunched(l, i) {
+			neverLaunched = true
+			continue
+		}
 		key := owned.InstanceID + "/" + owned.LaunchToken
-		if seen[key] || !strings.HasPrefix(owned.InstanceID, "live-"+l.Manifest.RunID+"-") || owned.LaunchToken == "" || owned.Socket == "" || owned.CWD != campaign.CWD {
-			return l, errors.New("prior phase ownership is incomplete or conflicting")
+		if seen[key] || owned.LaunchToken == "" {
+			return errors.New("prior phase ownership is incomplete or conflicting")
 		}
 		seen[key] = true
 		if !owned.Exited || owned.PID <= 0 || owned.ProcessStart == "" || owned.Started.IsZero() || owned.StoppedAt.Before(owned.Started) || owned.StoppedAt.After(l.Manifest.Finished) {
-			return l, errors.New("prior owned process exit was not verified")
+			return errors.New("prior owned process exit was not verified")
 		}
 		if _, err := strconv.ParseUint(owned.ProcessStart, 10, 64); err != nil {
-			return l, errors.New("prior owned process start identity is invalid")
+			return errors.New("prior owned process start identity is invalid")
 		}
 		if owned.Native {
 			if err := checkKeeperOwnership(l, owned); err != nil {
-				return l, err
+				return err
 			}
 		} else if err := checkCleanupIdentity(l, owned); err != nil {
-			return l, err
+			return err
 		}
+	}
+	if !l.Bundle.Cleanup && !neverLaunched {
+		return errors.New("prior phase cleanup was not verified")
 	}
 	// Every retained Start must still have an ownership entry, including a
 	// failed Start whose process binding was never completed.
@@ -61,10 +79,70 @@ func loadCleanupForHome(root string, campaign Campaign, attempt, home string) (L
 			}
 		}
 		if !found {
-			return l, errors.New("prior Start has no retained owned process")
+			return errors.New("prior Start has no retained owned process")
 		}
 	}
-	return l, nil
+	return nil
+}
+
+// provenNoSessionRefusal is shared by live dispatch and retained cleanup.
+// The reader supplies either current command artifacts or sealed, indexed ones.
+func provenNoSessionRefusal(command runner.Command, read func(string) ([]byte, error)) (bool, error) {
+	data, err := read(command.Stderr)
+	var reply struct {
+		Name string `json:"err_name"`
+	}
+	return command.ExitCode > 0 && !command.Timeout && command.SpawnError == "" && err == nil && json.Unmarshal(data, &reply) == nil && reply.Name == "ErrNoSessionId", err
+}
+
+// ownedNeverLaunched binds only the unique resume between this registration
+// and the next same-instance owner or non-resume command. Command log rows are
+// completion-ordered, so use their start times, not their slice positions.
+// Multiple resumes in that window are ambiguous; never choose a convenient one.
+func ownedNeverLaunched(l Loaded, index int) bool {
+	owned := l.Manifest.Owned[index]
+	if owned.Exited || owned.Native || (owned.Agent != "codex" && owned.Agent != "claude") || owned.PID != 0 || owned.ProcessStart != "" || owned.Started.IsZero() || owned.Started.Before(l.Manifest.Started) || !owned.Started.Before(l.Manifest.Finished) || l.Manifest.Artifacts == nil {
+		return false
+	}
+	until := l.Manifest.Finished
+	for i, other := range l.Manifest.Owned {
+		if i == index || other.InstanceID != owned.InstanceID {
+			continue
+		}
+		if other.Started.IsZero() || i < index && !other.Started.Before(owned.Started) || i > index && !other.Started.After(owned.Started) {
+			return false
+		}
+		if i > index && other.Started.Before(until) {
+			until = other.Started
+		}
+	}
+	args := []string{filepath.Join(l.Bundle.Campaign.Home, ".config/agent-director/bin/agent-director"), "resume", "--instance-id", owned.InstanceID}
+	for _, command := range l.Commands {
+		if !hasArg(command.Argv, owned.InstanceID) && !hasArg(command.Argv, "--instance-id="+owned.InstanceID) {
+			continue
+		}
+		if command.Started.IsZero() || command.Started.Before(l.Manifest.Started) || command.Ended.Before(command.Started) || command.Ended.After(l.Manifest.Finished) || command.ClockJump {
+			return false
+		}
+		if !command.Started.Before(owned.Started) && command.Started.Before(until) && !reflect.DeepEqual(command.Argv, args) {
+			until = command.Started
+		}
+	}
+	var bound *runner.Command
+	for i := range l.Commands {
+		command := &l.Commands[i]
+		if reflect.DeepEqual(command.Argv, args) && !command.Started.Before(owned.Started) && command.Started.Before(until) {
+			if bound != nil {
+				return false
+			}
+			bound = command
+		}
+	}
+	if bound == nil || checkCommandEvidence(l, *bound) != nil {
+		return false
+	}
+	proven, _ := provenNoSessionRefusal(*bound, l.read)
+	return proven
 }
 
 func checkCleanupIdentity(l Loaded, owned runner.Owned) error {

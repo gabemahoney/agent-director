@@ -24,12 +24,14 @@ func TestCodexReadinessTranscriptControls(t *testing.T) {
 			return append(rows[:2], rows[3:]...)
 		}},
 		{"split", "first input was duplicated, split, truncated or joined", func(rows []map[string]any) []map[string]any {
-			rows[1]["payload"].(map[string]any)["message"] = "Remember "
-			rows[2] = map[string]any{"type": "event_msg", "payload": map[string]any{"type": "user_message", "message": "saffron. Reply only saffron."}}
+			text := rows[1]["payload"].(map[string]any)["message"].(string)
+			rows[1]["payload"].(map[string]any)["message"] = text[:len(text)/2]
+			rows[2] = map[string]any{"type": "event_msg", "payload": map[string]any{"type": "user_message", "message": text[len(text)/2:]}}
 			return rows
 		}},
 		{"joined", "first input was duplicated, split, truncated or joined", func(rows []map[string]any) []map[string]any {
-			rows[1]["payload"].(map[string]any)["message"] = "Remember saffron. Reply only saffron. extra input"
+			payload := rows[1]["payload"].(map[string]any)
+			payload["message"] = payload["message"].(string) + " extra input"
 			return append(rows[:2], rows[3:]...)
 		}},
 		{"projection-mismatch", "rollout user representations differ", func(rows []map[string]any) []map[string]any {
@@ -71,6 +73,24 @@ func TestCodexReadinessTranscriptControls(t *testing.T) {
 					}
 					rows = append(rows, row)
 				}
+				// This capture has native response_item input. Add its equivalent
+				// event projection only in this adapter control, never in testdata.
+				var header, input, completion map[string]any
+				for _, row := range rows {
+					payload := row["payload"].(map[string]any)
+					if row["type"] == "session_meta" {
+						header = row
+					} else if row["type"] == "response_item" && payload["role"] == "user" {
+						input = row
+					} else if row["type"] == "event_msg" && payload["type"] == "task_complete" {
+						completion = row
+					}
+				}
+				if header == nil || input == nil || completion == nil {
+					t.Fatal("capture lacks the controlled native input/completion")
+				}
+				event := map[string]any{"type": "event_msg", "timestamp": input["timestamp"], "payload": map[string]any{"type": "user_message", "message": c.Prompt}}
+				rows = []map[string]any{header, event, input, completion}
 				var out []byte
 				for _, row := range tc.change(rows) {
 					b, err := json.Marshal(row)
@@ -113,12 +133,15 @@ func TestCodexReadinessResumedReplyAndPartialLine(t *testing.T) {
 			case "wrong-reply-missing-samples":
 				c.Samples = nil
 				f.rollout(&c.After, func(b []byte) []byte {
-					at := bytes.LastIndex(b, []byte("saffron"))
-					return append(append(append([]byte{}, b[:at]...), []byte("cobalt")...), b[at+len("saffron"):]...)
+					at := bytes.LastIndex(b, []byte(c.Nonce))
+					if at < 0 {
+						t.Fatal("captured completion lacks the remembered word")
+					}
+					return append(append(append([]byte{}, b[:at]...), []byte("wrong-word")...), b[at+len(c.Nonce):]...)
 				})
 			case "changed-prefix":
 				f.rollout(&c.After, func(b []byte) []byte {
-					return bytes.Replace(b, []byte("Remember saffron"), []byte("Remember cobalt"), 1)
+					return bytes.Replace(b, []byte(c.Nonce), []byte("changed-seed"), 1)
 				})
 			case "missing-baseline":
 				c.Baseline = nil
@@ -155,7 +178,12 @@ func TestCodexReadinessFirstReadContract(t *testing.T) {
 			f := specimenFor(t, "fresh-immediate")
 			c := &f.b.Cases[0]
 			c.Sends[0].ExitCode = tc.exit
-			f.Put(c.Sends[0].Stdout, []byte(tc.reply+"\n"))
+			ref := c.Sends[0].Stdout
+			if tc.exit != 0 {
+				f.Put(ref, nil)
+				ref = c.Sends[0].Stderr
+			}
+			f.Put(ref, []byte(tc.reply+"\n"))
 			f.trail(c, func(events []TrailEvent) []TrailEvent {
 				for i := range events {
 					if events[i].Event == "ad.send_keys.called" {

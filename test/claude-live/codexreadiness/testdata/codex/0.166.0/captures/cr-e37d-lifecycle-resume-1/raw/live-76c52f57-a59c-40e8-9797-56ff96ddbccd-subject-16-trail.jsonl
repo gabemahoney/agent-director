@@ -1,0 +1,4 @@
+{"cause":"codex_tui_readiness_marker","event":"ad.spawn.state_transition","instance_id":"live-76c52f57-a59c-40e8-9797-56ff96ddbccd-subject-16","new_state":"waiting","prior_state":"pending","triggering_event_name":"codex_ready","ts":"2026-12-04T00:08:40.635Z"}
+{"event":"ad.find_missing.tick","instance_id":"live-76c52f57-a59c-40e8-9797-56ff96ddbccd-subject-16","new_state":"ended","prior_state":"waiting","ts":"2026-12-04T00:08:46.156Z"}
+{"caller_pid":2181094,"event":"ad.kill.called","instance_id":"live-76c52f57-a59c-40e8-9797-56ff96ddbccd-subject-16","outcome":"ok","ts":"2026-12-04T00:08:46.239Z"}
+{"caller_pid":2190077,"event":"ad.kill.called","instance_id":"live-76c52f57-a59c-40e8-9797-56ff96ddbccd-subject-16","outcome":"ok","ts":"2026-12-04T00:08:56.337Z"}

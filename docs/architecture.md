@@ -23787,9 +23787,10 @@ path, `CodexSubscription`, `MakeAgentTemplate`, bounded commands and owned
 cleanup. Setup selects a supplied hash-checked native payload through the
 installation's temporary `[launch] codex_path`; templates hold launch arguments
 and CWD. Campaign cleanup restores the backed-up config only after retained
-ownership and fresh process-exit checks. It leaves the candidate and fresh store
-installed. Future setup must reuse these helpers, not add another installer,
-login probe or template writer.
+ownership and fresh exit checks for actual processes; historical unexited owners
+require the [runbook's proof of no launch](../test/claude-live/README.md#stop-and-cleanup-rules).
+It leaves the candidate and fresh store installed. Future setup must reuse
+these helpers, not add another installer, login probe or template writer.
 
 `ReadIdentity`/`Collect` bind immutable readiness, log, trail and rollout
 boundaries to each Start before reclaim. `InventoryLogFolder` records bounded
@@ -23800,26 +23801,40 @@ poller cannot gate an immediate send. `Load`/`Analyze`, `ParseRollout`/
 results, four-kind immediate coverage, source-bound first-read result profiles,
 logical input integrity, delay summaries and validated size evidence. Reuse
 these adapters for later cases rather than a second rollout parser or oracle.
-Compatible repairs retain attempt history; contradictions and original cleanup
-obligations survive. A selected-phase or complete items-1–5 pass never claims
-full qualification.
+Compatible repairs retain attempt history; contradictions and unresolved cleanup
+obligations survive. Proven never-launched owners require a later, compatible,
+fully passing campaign cleanup to resolve their obligations; the original
+incomplete records remain. A selected-phase or complete items-1–5 pass never
+claims full qualification.
 
 ### Codex readiness specimens (reusable test fixture)
 
 Callable and CLI tests MUST reuse `test/claude-live/internal/readinessfix`,
-whose package comment identifies the shared file-only copier. `New` loads a
-named phase from `codexreadiness/testdata/codex/0.166.0/specimens.json` into
-`t.TempDir()`; `Read`, `Decode`, `Put`, `JSON` and `Reindex` share controlled
-mutations without deriving expected verdicts. Do not edit the catalog in tests
-or introduce a second loader.
+whose package comment defines capture registration and provenance retention.
+`New` accepts only real captures registered in the versioned `specimens.json`,
+verifies their scrubbed index, copies them to `t.TempDir()`, rebinds the public
+HOME alias at equal byte length and reindexes the temporary copy. `Campaign`
+loads all 19 retained `cr-e37d` attempts, including original refusals, authorized
+repairs and both cleanup outcomes. `Read`, `Decode`, `Put`, `JSON` and `Reindex`
+share controlled mutations without deriving expected verdicts. Do not edit the
+catalog in tests or introduce a second loader.
 
-The catalog contains 15 interim **synthetic** specimens, with invented times,
-identities, transcripts and sizes; [INTERIM.md](../test/claude-live/codexreadiness/testdata/codex/0.166.0/INTERIM.md)
-states their scope. There is no real readiness capture or `provenance.json`
-yet. The loader also accepts a relative `capture` directory and copies its
-indexed artifacts and manifest without regenerating provenance. Register an
-actual scrubbed capture only after the authorized live run; synthetic positives
-and altered-copy tests establish no live qualification.
+The [0.166.0 catalog](../test/claude-live/codexreadiness/testdata/codex/0.166.0/specimens.json)
+has 35 registrations pointing to those 19 real captures. Register retained
+versions under `codexreadiness/testdata/codex/<version>/` with only
+`{"capture":"relative-directory"}` entries. Keep original hashes,
+kit/product/version/schema/source identities and the explicit allowlist policy
+in [provenance.json](../test/claude-live/codexreadiness/testdata/codex/0.166.0/provenance.json).
+Scrub identifiers consistently across paths and records, preserve controlled
+text and clock precision, and recalculate only artifact/rollout byte accounting.
+Keep private originals outside git; preserve absent metadata as absent.
+
+The complete campaign passed readiness items 1–5 only. Its immediate sends
+supplied readiness-move overlap and its no-input lifecycle took the no-session
+branch. Saved-empty lifecycle and zero-turn controls are modeled temporary
+mutations, never registered live captures. Inventory sizes describe the original
+live files, not the projected fixture files. Altered-copy checks establish no
+additional live qualification.
 
 ### Claude signal capture (reusable test fixture)
 

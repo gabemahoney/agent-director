@@ -84,7 +84,16 @@ done < "$work/kit-files"
 jq -n --arg base "$base" --arg tree "$tree" --arg source "$source_hash" --arg diff "$diff_hash" --argjson dirty "$dirty" --arg version "$version" --arg platform "$target" --slurpfile files "$work/files.json" \
     '{schema:1,base_commit:$base,snapshot_tree:$tree,source_sha256:$source,diff_sha256:$diff,dirty:$dirty,version:$version,commit_stamp:$base,platform:$platform,files:$files[0]}' > "$kit/kit.json"
 "$kit/bin/claude-live" verify-kit --kit "$kit" > "$work/verified.json"
-tar -C "$kit" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf "$work/claude-live-kit.tar.gz" bin payload skills docs qualification readiness kit.json
+# Staging directories can inherit setgid from TMPDIR; preserve ordinary
+# permissions but clear every special bit in the archive headers.
+tar -C "$kit" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode='a-s,a-t' -czf "$work/claude-live-kit.tar.gz" bin payload skills docs qualification readiness kit.json
+# Check the completed archive before publishing anything. Read a saved listing
+# so a failed tar cannot be hidden by a successful loop/process substitution.
+LC_ALL=C tar --numeric-owner -tvzf "$work/claude-live-kit.tar.gz" > "$work/archive-members"
+[[ -s $work/archive-members ]] || { echo 'kit archive has no members' >&2; exit 2; }
+while IFS=' ' read -r member_mode member_details; do
+    [[ $member_mode =~ ^[-d][rwx-]{9}$ ]] || { echo 'kit archive contains an unsafe member type or mode' >&2; exit 2; }
+done < "$work/archive-members"
 archive_hash=$(sha256sum < "$work/claude-live-kit.tar.gz"); archive_hash=${archive_hash%% *}
 printf '%s  claude-live-kit.tar.gz\n' "$archive_hash" > "$work/claude-live-kit.tar.gz.sha256"
 cp "$kit/kit.json" "$work/kit.json"
