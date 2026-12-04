@@ -47,4 +47,5 @@ idle-screen
 droid-lane
 busy-send-uncovered
 busy-send-claude-wait-turn
+claude-hookless-turn
 long-launch

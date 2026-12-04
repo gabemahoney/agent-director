@@ -756,6 +756,9 @@ type busySendSighter interface {
 func claudeTurnGate(gate *store.HookGate, res ClassifyResult) {
 	gate.ClaudeTurnStart = res.Agent == store.AgentClaude && res.EventName == "UserPromptSubmit" && res.AgentID == "" &&
 		res.SessionID != "" && !res.UnknownEvent
+	if gate.ClaudeTurnStart {
+		gate.ClaudePromptID = res.PromptID
+	}
 }
 
 // recordClaudeSighting is an owned main-agent Claude UserPromptSubmit's take

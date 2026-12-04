@@ -51,6 +51,7 @@ type HookGate struct {
 	// SessionID is its recorded session or it records none. Recorded only,
 	// never a gate: it changes no hook outcome.
 	ClaudeTurnStart bool
+	ClaudePromptID  string // optional current prompt, recorded atomically with ClaudeTurnStart
 }
 
 // HookApplied says whether a gated hook write applied (SR-22.9; Appendix

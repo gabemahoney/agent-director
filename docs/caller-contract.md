@@ -195,7 +195,8 @@ matches the filter; it neither refills limit slots nor adds newly matching rows.
 Invalid filters are refused before checks. Reading a parent does not check
 hidden children; [family reporting](#family-reporting-limits) uses stored facts.
 
-Checks can reconcile process or gateway loss, missed Codex turn endings,
+Checks can reconcile process or gateway loss, missed Codex or
+[qualified Claude turn endings](#lost-end-of-turn-reports),
 stale permission state, display observations, newly available transcripts
 and late exact input proof; a check of the agent process also records
 [`process_liveness`](#confirmations). Each runs only with applicable evidence and
@@ -213,9 +214,11 @@ for the bounds and refusal details.
 Work is bounded per call (per ID for [`get-many`](#reading-many-agents)),
 and writes recheck the sampled identity. A stale sample, unavailable provider or unconfirmed commit is not
 successful recovery; a successful read does not prove every check ran or
-committed. Checks never
-deliver input or permission answers, replay a submission, signal or restart
-an agent. Commands keep their own preconditions. Nothing runs between calls
+committed. Checks never deliver input or permission answers, replay a submission
+or restart an agent. Their sole signalling exception is the conditional
+[covered-Claude wake touch after confirmed turn recovery](#lost-end-of-turn-reports);
+only the owned `FileChanged` callback delivers. Commands keep their own
+preconditions. Nothing runs between calls
 unless an operator [schedules the sweeps](maintenance.md#scheduling-the-sweeps).
 
 `status`, `get`, `get-many`, `list`, `sweep` and `find-missing` can fail with
@@ -936,7 +939,9 @@ registers the wake path, startup makes one bounded wake attempt so an idle
 resumed agent receives Held Messages without another send or turn. A spawn
 without a startup prompt gets the same wake; with a startup prompt, its first
 turn's end enables delivery. A failed startup wake is logged and leaves
-Messages Held for the next eligible event. `sweep` and reads deliver nothing.
+Messages Held for the next eligible event. `sweep` and reads can
+[notify the wake after confirmed Claude turn recovery](#lost-end-of-turn-reports);
+only the owned callback delivers.
 A failed launch leaves them Held, waiting `launch_ended`.
 
 A reuse starts a new conversation. Until it is published, sends still go to
@@ -3058,27 +3063,42 @@ only soft-refreshes the row; it supplies no turn-end proof. Claude's
 `last_turn_errored` stays `null`: `waiting` reports lifecycle state, not a
 successful outcome.
 
-Claude Code arms the idle-prompt Notification only after a composer submit;
-a wake-only covered agent depends on `Stop` or `StopFailure`. Some turn ends
-fire no hook: the local "Prompt is too long" blocking limit, model consent
-or policy refusals, internal query errors and pre-request replacements
+Claude Code arms the idle-prompt Notification only after a composer submit.
+Some turn ends fire no hook: the local "Prompt is too long" blocking limit,
+model consent or policy refusals, internal query errors and pre-request replacements
 ([upstream issue](https://github.com/anthropics/claude-code/issues/104951)).
-Those rows stay `working` until a later hook or check changes them; checks
-do not reconstruct the missing turn end.
+For Claude Code 2.1.335, shared recovery checks can move a raw `working` row
+to `waiting` when its current main-turn transcript ends in a qualified synthetic
+API-error leaf with `apiError` `prompt_too_long` or `autocompact_thrashing`.
+The transcript's prompt must match the optional `prompt_id` recorded by the
+main `UserPromptSubmit`. The confirmation has
+`confirmations.state.source: "transcript"`. Recovery supplies no permission
+`turn_end` proof, prompt sighting or steer admission evidence.
+
+After a confirmed recovery, the check touches the current covered-Claude wake
+file once only when Held > 0, Awaiting = 0, and no dialog, active force or pause
+hold applies. Only the owned `FileChanged` callback delivers; the touch grants
+no delivery authority. This hint is best effort, not durable: a lost touch
+leaves Messages Held until a later eligible event. Repeated reads do not
+retry the touch for the recovered turn.
+
+Other hookless families and Claude Code 2.1.280 are not recognised. Missing
+correlation, or malformed, partial, oversized or ambiguous current-turn evidence,
+leaves the row `working` until another eligible event changes it.
 
 `StopFailure` is asynchronous and has no fixed write deadline. A delayed
-report can land after a newer turn started by pane input a person submits or
-by explicitly forced delivery. Only ordinary covered sends stay Held for
-`turn_running` while the row remains `working`, until the failure report
-writes and re-signals them.
+report from turn A can land after turn B starts through pane input, explicitly
+forced delivery, or ordinary delivery woken by A's transcript recovery. That
+uncorrelated late report can overwrite B with `waiting` and run its usual
+turn-end effects. Transcript recovery does not fence late end hooks.
 
-If Claude's applicable turn-end hook and idle-prompt Notification are lost,
-the row can stay `working` while idle, and permission holds can keep input waiting until
-someone inspects the pane. Use
+If Claude's applicable turn-end hook and idle-prompt Notification are lost
+and transcript recovery is unavailable, the row can stay `working` while idle.
+Permission holds can keep input waiting until someone inspects the pane. Use
 [inspected input](#inspected-input-past-a-dialog-hold) for an uncovered row,
 or [keyless pause](#keyless-pause-of-a-covered-agent) for covered Claude.
-[Shared recovery checks](#bounded-recovery-on-state-reads) do not reconstruct
-lost hooks or supply missing dialog proof. Relay delivery is derived when a
+[Shared recovery checks](#bounded-recovery-on-state-reads) supply no missing
+dialog proof or other lost-hook effects. Relay delivery is derived when a
 request is read; it does not wait for a sweep.
 
 A hook that ends a turn proves gone only the requests recorded before the

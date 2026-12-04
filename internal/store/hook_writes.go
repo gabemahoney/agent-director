@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/gabemahoney/agent-director/internal/trail"
 )
@@ -189,6 +190,15 @@ func (s *Store) ApplyHookTransitionResult(instanceID string, gate HookGate, newS
 			evidence, evidenceArgs := currentStateEvidenceSet(newState, EvidenceAgentEvent)
 			stateSet = hookStateValueSet + `, ` + evidence
 			stateArgs = append(s.hookStateValueArgs(newState), evidenceArgs...)
+		}
+		if gate.ClaudeTurnStart {
+			// Wrap only the evidence expression and its own arguments; the
+			// raw-state/settle placeholders must keep their existing order.
+			evidence, evidenceArgs := currentStateEvidenceSet(newState, EvidenceAgentEvent)
+			evidence, evidenceArgs = claudeStartEvidenceSet(evidence, evidenceArgs, gate)
+			stateSet, stateArgs = s.hookWriteStateSet(newState)
+			stateSet += ", " + evidence
+			stateArgs = append(stateArgs, evidenceArgs...)
 		}
 		set = stateSet + `, last_seen_at = CURRENT_TIMESTAMP, ended_at = NULL, ` + idleClear
 		if newState != StatePending {
@@ -671,7 +681,10 @@ func (s *Store) reportWorkingHeld(instanceID string, gate HookGate, triggeringEv
 		turn := nullableStringArg(gate.CodexTurn)
 		q, args = codexHeldTurnSQL, append([]any{turn, instanceID, turn}, hookGateArgs(gate)...)
 	case gate.ClaudeTurnStart:
-		q, args = claudeHeldTurnSQL, append([]any{gate.SessionID, instanceID, gate.SessionID}, hookGateArgs(gate)...)
+		evidence, evidenceArgs := claudeStartEvidenceSet("state_evidence = CASE WHEN json_valid(state_evidence) THEN state_evidence END", nil, gate)
+		q = strings.Replace(claudeHeldTurnSQL, "SET ", "SET "+evidence+", ", 1)
+		args = append(evidenceArgs, gate.SessionID, instanceID, gate.SessionID)
+		args = append(args, hookGateArgs(gate)...)
 	}
 	if _, err := s.execBusySendEstablished(instanceID, q, args...); err != nil {
 		return UpsertError, HookApplied{}, fmt.Errorf("store: working transition hold idle clear: %w", err)
@@ -799,6 +812,11 @@ func (s *Store) RecordSessionStartIdentity(instanceID string, gate HookGate, jso
 	stateSet, stateArgs := s.hookWriteStateEvidenceSet(StateWaiting, EvidenceAgentEvent)
 	if softRefresh {
 		stateSet, stateArgs = "", nil
+		if !sameSession {
+			// A compact/session rotation is not evidence that the old
+			// prompt belongs to the new transcript.
+			stateSet = `state_evidence = CASE WHEN json_valid(state_evidence) THEN json_remove(state_evidence, '$.claude_turn') END, `
+		}
 		trailNew = prior.state
 	} else {
 		stateSet += ",\n             " + idleClear + ",\n             "

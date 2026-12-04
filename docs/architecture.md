@@ -5706,9 +5706,10 @@ The checker reuses the following adapters and guarded stores:
   `MarkCursorMissingIfSameLaunch` for guarded gateway-loss projection and
   deferred terminal persistence; see the
   [Cursor binding contract](#cursor-gateway-and-current-launch-binding).
-- `CodexTurnSamples` / `EndCodexTurnSample` and
-  `ProvisionalTranscriptsFor` / `HealProvisionalTranscript` for selected turn
-  completion and newly available Claude transcripts. Pending grace skips
+- `CodexTurnSamples` / `EndCodexTurnSample`, `ClaudeTurnSamples` /
+  `EndClaudeTurnSample`, and `ProvisionalTranscriptsFor` /
+  `HealProvisionalTranscript` for selected turn completion and newly available
+  Claude transcripts. Pending grace skips
   live-agent checks, except exact Cursor gateway loss, but still permits
   eligible transcript healing.
 - `activePermissionReader`, `repairCheckPermissionRow` /
@@ -5797,8 +5798,10 @@ Narrow exported helpers use only capabilities they receive. Without
 `RecoveryRows`, a legacy `FindMissingStore` supplies live identities and its
 provisional-transcript seam, not an all-agent snapshot or unavailable adapters.
 No provider is manufactured from the host environment. Reads never wait for a
-state change and do not send input, answer requests, replay, signal, restart or
-schedule work. Other read surfaces retain their existing scoped checks.
+state change, send input, answer requests, replay, restart or schedule work.
+Their sole signalling exception is the conditional covered-Claude wake hint
+after a confirmed transcript turn recovery (see "The Claude turn" below).
+Only the owned callback delivers. Other read surfaces retain their scoped checks.
 
 `activeReadStore.sweepChecks` in `pkg/api/sweep.go` filters the original sorted
 selection by raw live state, then projects each retained identity's final checked
@@ -6858,6 +6861,53 @@ hook's session id, the rollout of a thread Codex starts inside the session
 more than the payload and one `stat`, and any failure leaves the row as it
 was (fail-open).
 
+**The Claude turn (`internal/store/claude_turn.go`, `pkg/api/claude_turn.go`).**
+After provisional transcript healing, the shared active checker can recover a
+selected raw `working` Claude row whose current main turn lacks an end report.
+It uses structured transcript records, never error prose or pane content.
+
+- *Correlation.* A main `UserPromptSubmit`'s optional valid UUID `prompt_id`
+  is stored atomically with its counted start as `state_evidence.claude_turn`
+  (`prompt_id`, `session_id`, `turn_starts`), including a start held by a dialog.
+  It replaces the prior prompt even on an already-working row; missing or invalid
+  identity clears it. Same-turn working, permission and question transitions,
+  including permission repair back to working, preserve it. Waiting/end and
+  session/launch/life boundaries clear it. This is an optional member of existing
+  JSON: no schema change, migration or backfill. An older writer may erase it;
+  absent or mismatched metadata disables recovery until a valid new start.
+- *Bounded detector.* `claudeTranscriptEndsTurn` reads at most the final 1 MiB
+  through the shared `openTurnTranscript` opener. **Must reuse** that nonblocking,
+  identity-checked regular-file opener for bounded Claude/Codex turn observations;
+  keep each provider's record semantics in its own detector. Claude requires
+  stable file identity, size and modification time across the read, complete
+  records and one correlated prompt. Only that prompt's main chain and following
+  records must qualify; unrelated earlier history does not veto it. The supported
+  version is 2.1.335, and the terminal leaf must be a synthetic assistant
+  `isApiErrorMessage` with `apiError` `prompt_too_long` or
+  `autocompact_thrashing`, no `apiErrorStatus`, `failedResponseHadNoToolCall:true`,
+  text-only content, `stop_reason:stop_sequence` and zero usage. Unknown versions,
+  partial/oversized candidate chains, branches, compaction within the turn and
+  later continuations remain unconfirmed.
+- *Guarded commit.* **Must use** the original `ClaudeTurnSamples` sample across
+  file access and pass it to `EndClaudeTurnSample`. The UPDATE rechecks the full
+  sampled evidence, row snapshot, life, launch identity, session/path, start
+  counter, observation version and permission epoch while still raw `working`.
+  It writes `waiting` with transcript confirmation through normal settle handling,
+  advances the row version, refreshes families and drains display exits in one
+  transaction, without changing `last_seen_at`. A confirmed commit emits one
+  `ad.spawn.state_transition` with `triggering_event_name:claude_terminal_error`
+  and `cause:claude_transcript_terminal_error`. It supplies no permission proof,
+  prompt sighting or steer admission; Claude `last_turn_errored` stays null.
+- *Wake hint.* The committing transaction selects the current covered-Claude
+  wake path only with Held > 0, Awaiting = 0 and no dialog, active force or pause
+  hold. Only a confirmed commit returns the hint; the checker touches it once,
+  and only the owned `FileChanged` callback can deliver. Failed or ambiguous
+  commits grant no hint. A lost touch is not retried by later reads of that ended
+  turn; Held work waits for another eligible event. This is the one read-side
+  signalling exception, not a durable wake obligation. The retained late-end-hook
+  race and unsupported hookless cases are documented in
+  [Lost end-of-turn reports](caller-contract.md#lost-end-of-turn-reports).
+
 **The Codex turn (b.x72; `internal/store/codex_turn.go`,
 `pkg/api/codex_turn.go`).** Codex runs no `Stop` hook for a turn that ends
 in an error (`server_overloaded`, for one), but at every turn end it writes
@@ -6905,10 +6955,9 @@ unique.
   missed end without an intervening read. `codexRolloutEndsTurn` uses the shared
   `codexRolloutLastTurn` tail scanner, separate
   from the context reader's (see [Experimental context
-  readers](#experimental-context-readers)). It opens the rollout as
-  `readCodexContext` does (absolute path whose base name carries the
-  session id, `Lstat` regular file, `O_NONBLOCK` open, `SameFile`) and scans
-  it backward from the end in rounds of 64 KiB doubling to 1 MiB, each
+  readers](#experimental-context-readers)). It uses the shared `openTurnTranscript`
+  opener (absolute path whose base name carries the session id, `Lstat` regular
+  file, `O_NONBLOCK` open, `SameFile`), then scans backward from the end in rounds of 64 KiB doubling to 1 MiB, each
   round reading only the bytes before the last, at most 1 MiB in all. The
   last `event_msg` `task_started` or `task_complete` decides, and only a
   `task_complete` of the row's turn ends it; a short read past the first
@@ -9890,8 +9939,10 @@ provider dependency.
 **A finite, event-owned invocation.** `Deliver` runs only when a route's own
 eligible event for the current Launch calls it, and first finishes the
 agent's [abandoned force](#the-force-protocol), before the route's wait
-decision. Admission's wake touch is a
-hint, and reads, Lookup, store open, sweep and elapsed time never deliver.
+decision. Admission and confirmed Claude turn recovery can touch the wake as a
+best-effort hint; only the owned callback delivers from that touch (see "The
+Claude turn" above). Reads, Lookup, store open, sweep and elapsed time never
+invoke delivery themselves.
 `Budgets` fixes the issue, job and cleanup phases once, at the start; nothing
 renews them, and nothing is retried or runs in the background. Messages have
 no age timeout. A waiting Message records its cause and when it began, kept
@@ -18600,7 +18651,7 @@ agent-aware hook classifier](#the-agent-aware-hook-classifier)) calls.
 | `ad.hook.fired` | `ad_hook` | One per `agent-director hook` invocation — records the hook payload and caller identity (SR-A-2.1, Epic 1) |
 | `ad.hook.ignored` | `ad_hook` | Exactly one per state-tracking hook SR-22.9 did not apply (see [Hooks move a row only for its own agent](#hooks-move-a-row-only-for-its-own-agent)); never for the owned `FileChanged` or `PostToolBatch` ([The Claude route](#the-claude-route)). Fail-open: a trail-write failure changes nothing and the hook still exits 0. Emitted by `emitIgnored` (`internal/hook/gate.go`) on the hook path and by `emitNoExecForm` (`internal/hook/noexec.go`, called from `cmd/agent-director`'s no-verb run through `hook.HandleNoExecForm`); both build the fields with `ignoredFields`. Carries `instance_id`, `hook_event`, `reason` (one of four: `pid_mismatch`: the hook's parent process, with its start time, is not the row's recorded pane process; `no_pane_recorded`: the row records no pane, for a SessionStart only after its bounded wait for the launch's identity write; `subagent_event`: a SessionStart or SessionEnd whose payload carries a non-empty `agent_id`, decided before any write; `no_exec_form`: a no-verb run given a hook payload on stdin, from a Claude Code that does not run exec-form hooks, written with no store access, so `row_session_id` and `row_pane_pid` are always null and `instance_id` is null when the environment has none or an invalid one), `parent_pid`, `parent_command` (the parent's command name from `probe.CommandNameReader`, read only for this record; null when unreadable), `hook_session_id` (null when the payload gives none), `row_session_id` and `row_pane_pid` (from one read of the row; null when the row records none or the read fails). On the hook path, not written for a hook whose id has no row (`subagent_event` included), or for a SessionStart that lost to a changed row twice; `no_exec_form` reads no row and is always written. No `ad.hook.fired` accompanies a `no_exec_form` record. Never another row's id or any session-environment content (SR-14, SR-15) |
 | `ad.hook.pane_is_grandparent` | `ad_hook` | One per SessionStart refused with `pid_mismatch` on a `pending` row whose pane process is the hook's grandparent (b.9n6, b.zde; see "Pane is the hook's grandparent" in [Hooks move a row only for its own agent](#hooks-move-a-row-only-for-its-own-agent)), written by `emitPaneIsGrandparent` (`internal/hook/gate.go`) right after that hook's `ad.hook.ignored`; not once-only. Carries `instance_id`, `pane_pid` (the row's pane process), `pane_command` (its command name; null when unreadable), `parent_pid` and `parent_command` (the `ad.hook.ignored` record's values), `advice` and `source`. The event name is the contract and claims only that structure; `advice` is supplementary English naming both causes (a launcher that does not exec, a hook run through a shell), chosen by the row's agent: a Claude row's also names `[launch] claude_path`, a Codex row's names the `codex` program, the launcher case and `[launch] codex_path`. Fail-open; it changes nothing else. Never another row's id or any session-environment content (SR-14, SR-15) |
-| `ad.spawn.state_transition` | `ad_spawn_store` | One per applied hook write, including same-state and soft-refresh writes, per authenticated `InsertCursorRequest` admission after COMMIT (prior state to `check_permission`, `PermissionRequest`, `soft_refresh=false`), per Cursor tool proof that moves its row after COMMIT (`CommitCursorProof` through `proveCursorTool`, only while a prompt turn is open and no rotation is under way, and never for a request whose retained decision is deny: `check_permission` to `working`, `PostToolUse`, or `PostToolUseFailure` for validated failed MCP invocation (`Ran=false`), `soft_refresh=false`; no `ad.hook.fired` accompanies it), and per sampled Codex turn end after COMMIT (`EndCodexTurnSample`, from a selected read or `find-missing`: `working` to `waiting`, `task_complete`, `soft_refresh=false`, plus `cause` `codex_rollout_task_complete`, the one record of this event that carries `cause`; see "The Codex turn" under [The agent-aware hook classifier](#the-agent-aware-hook-classifier)). Ignored hooks and failed admissions emit none. Ack/timeout writes do not change state. Spawn insert, terminal liveness moves, resume and reuse keep their own event contracts. |
+| `ad.spawn.state_transition` | `ad_spawn_store` | One per applied hook write, including same-state and soft-refresh writes, per authenticated `InsertCursorRequest` admission after COMMIT (prior state to `check_permission`, `PermissionRequest`, `soft_refresh=false`), per Cursor tool proof that moves its row after COMMIT (`CommitCursorProof` through `proveCursorTool`, only while a prompt turn is open and no rotation is under way, and never for a request whose retained decision is deny: `check_permission` to `working`, `PostToolUse`, or `PostToolUseFailure` for validated failed MCP invocation (`Ran=false`), `soft_refresh=false`; no `ad.hook.fired` accompanies it), and per sampled Codex turn end after COMMIT (`EndCodexTurnSample`, from a selected read or `find-missing`: `working` to `waiting`, `task_complete`, `soft_refresh=false`, plus `cause` `codex_rollout_task_complete`; see "The Codex turn" under [The agent-aware hook classifier](#the-agent-aware-hook-classifier)). A sampled Claude turn end also emits one after confirmed COMMIT (`EndClaudeTurnSample`: `working` to `waiting`, `claude_terminal_error`, `soft_refresh=false`, `cause` `claude_transcript_terminal_error`; see "The Claude turn" above). Ignored hooks and failed admissions emit none. Ack/timeout writes do not change state. Spawn insert, terminal liveness moves, resume and reuse keep their own event contracts. |
 | `ad.row_mutation.committed` | `ad_store` | After COMMIT, one per request insert and established decision mutation, with final persisted request id/token/tool/decision/reason. `writer_process` uses the closed `WriterProcess*` set: `hook`, `cursor_host`, `decide`, `find_missing`, `send_keys`, `record_pane_answer`, `resume`. Actual gateway admission, timeout, native claim and exact-tool proof use `cursor_host`; genuine hook paths retain `hook`. Cursor native/proof writes reuse `emitDecisionCommitted`; complete duplicate proof performs no UPDATE or event. Pure acknowledgement of an existing verdict, hook-gone/attempt/intent/release writes, nonmatch, errors and rollback emit no mutation event. Trail failure after COMMIT is fail-open and cannot undo the mutation. No raw ACP params or execution output is logged. |
 | `ad.decide.called` | `ad_decide` | One per `Client.Decide` call past the closed, empty-ID and capability checks, on every return path. The CLI also emits for its flag-validation refusals, including an empty ID; direct package-level `Decide` calls emit none. Carries an `outcome` field set to the canonical err_name (or `ok`). Recognized failure outcomes include the no-op refusals `ErrAlreadyDecided` and `ErrRelayFallenBack` (a fallen-back refusal is a recognized outcome, not `ErrInternal`), `ErrStoreBusy` (a `max_wait_ms` bound reached before the verdict was recorded) and `ErrInvalidFlags` (a negative `max_wait_ms`); a successful call is `ok` whether its `delivery` is `delivered` or `not_confirmed` (SR-A-2.4, Epic 4) |
 | `ad.find_missing.tick` | `ad_find_missing` / `ad_recovery` | Written by shared recovery adapters (also reused by Codex `pause`) only for a guarded write that applied (see [Degraded-mode reconciliation + cron user](#degraded-mode-reconciliation--cron-user)); fail-open. The event name is retained. Source selection must reuse `Store.WithRecoveryTickSource` for close-out ticks and `recoveryTickTrail` for API ticks, with the defaults in [Shared active checks](#shared-active-checks). Every tick carries `instance_id`, `prior_state`, `new_state`, `reconciliation_reason` and `source`. **Codex-move ticks** (`markEndedSameLife`, `pkg/api/find_missing_writes.go`): exactly one per applied move of a Codex row to `ended`, made by a shared active check or by `pause`, `prior_state` the row's state before the move, `new_state` `ended`, `reconciliation_reason` `proc_absent`, source chosen by the invoking path above and no extra field; the move's close-out ticks and denies are as a mark's. **Mark ticks** (`markMissingSameLife`, `pkg/api/find_missing_writes.go`): exactly one per applied mark, `prior_state` the row's state before the mark and `new_state` `missing`, with `reconciliation_reason` one of `proc_absent` (the agent process, from the SessionStart identity or the pane identity, recorded or adopted, is gone; no extra field), `tmux_absent` (the lookup found no session of the row's current launch and no session holds the recorded name, or an Ours row that records no pane has no pane carrying its launch token; plus `lookup_outcome`, the lookup's outcome token: `gone`, `leftover` or `ours`) or `tmux_name_held` (as `tmux_absent`, but a session holds the recorded name; plus `lookup_outcome` and `tmux_session_name`, the recorded name). **Close-out ticks** (`MarkMissingIfSameLife`, `MarkEndedIfSameLife` and waiting-keys pause's `MarkPauseEndedIfSameLifeFrom`, `internal/store/find_missing_writes.go`, through `emitOrphanCloseoutTick` in `internal/store/recovery.go`): one `permission_orphan_closeout` per permission request the mark's transaction closed (each request still awaiting an answer: denied when undecided, or only closed when decided but unacked), written once it commits, in request-id order, each after that request's `ad.row_mutation.committed` when the mark denied it, and all before the mark's own tick, carrying `request_token`, `prior_state` and `new_state` null. **Note ticks** (`writeLivenessNote`, and `writeUnreportedNote` for the `unreported` note of a live `pending` row, b.kdf; both through `emitNoteTick`): `prior_state` and `new_state` null, `reconciliation_reason` the note (`probe_eacces`, `process_not_seen_session_present`, `process_not_seen_tmux_unchecked`, `tmux_server_changed`, `provenance_conflict`, `unreported`, or one of the unusable-recorded-name notes `tmux_session_name_empty`, `tmux_session_name_control_char` and `tmux_session_name_rewritten`, which carry no extra field), at most one per applied note write, and only when the row goes from no note to a note or enters `provenance_conflict` from no note or another note. So the `unreported` note ticks once, reason `unreported`, when it is written onto a row with no note, and not when it replaces another note; it writes no state, so it never has a state tick, and a check that finds the row already noted `unreported` writes and ticks nothing. No tick for a clear, for a note equal to the one the sweep read, for any other change of note, or for a write that found the row changed or absent or failed in the store (SR-11.4, SR-11.6, SR-14). A mark is a check's judgement on available evidence, not proof that the agent has exited (SR-18.2). **Repair ticks** (`repairCheckPermissionRow`, `pkg/api/find_missing_repair.go`; b.146 rule 9): exactly one per applied repair of a relayed row left in `check_permission`, `prior_state` `check_permission`, `new_state` the state written (`waiting` or `working`) and `reconciliation_reason` `stale_check_permission`, with no extra field. There is no global-refusal tick. (SR-A-2.5) |
@@ -18625,7 +18676,7 @@ The `source` field identifies which emitter wrote the line:
 | Value | Emitter |
 |-------|---------|
 | `ad_hook` | `internal/hook/handler.go` — the hook ingestion handler (`ad.hook.fired`); `internal/hook/gate.go` — `ad.hook.ignored` on the hook path (`emitIgnored`) and `ad.hook.pane_is_grandparent` (`emitPaneIsGrandparent`); `internal/hook/noexec.go` — `ad.hook.ignored` `no_exec_form` (`emitNoExecForm`), called from the no-verb run in `cmd/agent-director/noverb.go` |
-| `ad_spawn_store` | `internal/store/cursor_permission.go` — authenticated Cursor admission and a tool proof's move to `working` (`ad.spawn.state_transition`); `internal/store/codex_turn.go` — the sampled Codex turn end (`ad.spawn.state_transition`, `EndCodexTurnSample`); `internal/store/hook_writes.go` — the gated hook writes (`ad.spawn.state_transition`, and SessionStart's `ad.session.archived` / `ad.session.archive_failed`); `internal/store/session_history.go` — `ad.session.jsonl_healed` (for Claude active checks and Claude/Codex hook heals) |
+| `ad_spawn_store` | `internal/store/cursor_permission.go` — authenticated Cursor admission and a tool proof's move to `working` (`ad.spawn.state_transition`); `internal/store/codex_turn.go` — the sampled Codex turn end (`ad.spawn.state_transition`, `EndCodexTurnSample`); `internal/store/claude_turn.go` — the sampled Claude turn end (`ad.spawn.state_transition`, `EndClaudeTurnSample`); `internal/store/hook_writes.go` — the gated hook writes (`ad.spawn.state_transition`, and SessionStart's `ad.session.archived` / `ad.session.archive_failed`); `internal/store/session_history.go` — `ad.session.jsonl_healed` (for Claude active checks and Claude/Codex hook heals) |
 | `ad_store` | `internal/store/permission.go` — shared permission mutation emitter and writer constants; `internal/store/cursor_permission.go` — gateway admission, timeout, native and proof mutations |
 | `ad_decide` | `pkg/api/decide.go` and `cmd/agent-director/spawn_cmd.go` — decide verb |
 | `ad_find_missing` | Shared active recovery: `pkg/api/find_missing_writes.go` — sweep/find-missing mark, Codex-move and note ticks (`markMissingSameLife`, `markEndedSameLife`, `writeLivenessNote`, `writeUnreportedNote`); `internal/store/find_missing_writes.go` — sweep/find-missing `permission_orphan_closeout` ticks of the requests its mark or Codex move closed (`MarkMissingIfSameLife`, `MarkEndedIfSameLife`, after its commit, through `emitOrphanCloseoutTick` in `internal/store/recovery.go`); `pkg/api/find_missing_lookup.go` — the `ad.launch.name_held` record through `emitNameHeld` (`emitRowNameHeld`); `pkg/api/find_missing.go` — the `ad.provenance.disagree` records through `pkg/api/provenance_disagree.go` (`emitDisagree`) |
