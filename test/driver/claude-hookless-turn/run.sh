@@ -3,7 +3,7 @@
 set -euo pipefail
 . /opt/driver/busy-send-claude.sh hookless
 
-agent-director spawn --agent claude --cwd "$work" --instance-id "$id" \
+covered_spawn --cwd "$work" --instance-id "$id" \
     --tmux-session-name "cd-hookless-$tag" >/dev/null
 launched spawn startup
 prompt_id=22222222-2222-4222-8222-222222222222
