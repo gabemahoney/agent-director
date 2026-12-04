@@ -113,6 +113,12 @@ or use a template that names its `Agent`. `MakeTemplateParams.Agent` sets the
 template's agent. Argument merging is defined in
 [Settings](../../docs/settings.md#templates-and-per-call-merge).
 
+`SpawnParams`, `ResumeParams` and `MakeTemplateParams` each have
+`Delivery *string` (`json:"delivery,omitempty"`): nil omits it.
+Values, precedence, switches and refusals are in
+[Delivery Setting](../../docs/caller-contract.md#delivery-setting).
+`ErrDeliveryUnsupported` is an exported sentinel; use `errors.Is` to match it.
+
 Go applications launching or resuming Cursor require an installed
 `$HOME/.config/agent-director/bin/agent-director` whose resolved target is a
 regular executable. See [Installation](../../docs/install.md). Cursor uses
@@ -133,8 +139,10 @@ and [input refusals](../../docs/caller-contract.md#spawn-and-template-input-refu
 timeout in whole seconds (0 for none); its range and lifecycle are in
 [Configuration](../../docs/configuration.md#idle-screen-timeout-state).
 
-Claude's defaults are Wait Turn and unconfirmed delivery; resume carries Held
-Messages without replaying startup input.
+Covered Claude's defaults are Wait Turn and unconfirmed delivery. A resume
+without a delivery switch carries Held Messages; every resume preserves the
+agent's conversation without replaying startup input. See
+[resume and switching](../../docs/caller-contract.md#launch-end-resume-and-reuse).
 
 `SpawnParams`, `ResumeParams` and `MakeTemplateParams` take the Agent Defaults
 `SendMode` and `ConfirmedDelivery` and the experimental
@@ -394,8 +402,8 @@ if lookup.Result != nil {
 The default is unconfirmed: no pair and no lookup. Result semantics and safe
 repeat rules live in the [caller contract](../../docs/caller-contract.md#message-results).
 
-Uncovered Codex, Cursor and pane-only agents keep their native/manual paths.
-For those agents CR is stripped, LF preserved and one Enter appended unless
+Typed Claude and uncovered Codex, Cursor and pane-only agents use their
+native/manual paths. CR is stripped, LF preserved and one Enter appended unless
 `NoEnter`; empty `Text` sends Enter only and `Key` sends one key alone.
 `ExpectPaneSHA256`, with the inspected `ReadPane`'s `NLines`, guards that
 exact screen. A supported native Codex send returns `Outcome: "submitted"`
@@ -588,8 +596,10 @@ in any live state. It preserves Held Messages for resume and returns
 [keyless pause](../../docs/caller-contract.md#keyless-pause-of-a-covered-agent).
 For busy uncovered Codex it uses [keyless signal pause](../../docs/caller-contract.md#keyless-pause-of-busy-uncovered-codex),
 with the same `NotPausableDetails` on shutdown refusal.
-For waiting uncovered agents it types exit and can return
-`ErrPauseTimeout` (see [Errors](#errors)). A finished row is a no-op, unless
+For waiting uncovered agents, typed Claude included, it types `/exit` and
+can return `ErrPauseTimeout`; see
+[pause outcomes](../../docs/caller-contract.md#when-pause-cannot-confirm-exit).
+A finished row is a no-op, unless
 a [pause claim](../../docs/caller-contract.md#standing-pause-claims) still
 stands or `OnlyIfWaiting` is refused below.
 

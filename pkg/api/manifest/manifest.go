@@ -394,10 +394,10 @@ func coveredOnlyLaunch(value string) string {
 }
 
 // coveredOnlyTemplate is the same for make-template, whose agent-less
-// template defers the decision to the spawn that uses it.
+// template defers the decision to the spawn that uses it unless delivery is typed.
 func coveredOnlyTemplate(value string) string {
 	return "Covered Agents only: for a template whose agent busy send does not cover, setting it" + included(value) +
-		" is refused with ErrCantSend, reason agent_not_covered (a send_mode that agent is not offered: steer_unsupported), and nothing is written; a template with no agent stores it, and the spawn that uses it decides."
+		" is refused with ErrCantSend, reason agent_not_covered (a send_mode that agent is not offered: steer_unsupported), and nothing is written; a template with no agent stores it for spawn to decide, unless delivery is typed, which refuses it with ErrCantSend, reason agent_not_covered."
 }
 
 // agentDefaultParams are the Agent Defaults and confirm_from_transcripts

@@ -2833,7 +2833,7 @@ Claude-specific capacity provenance (see
   under [The agent-aware hook classifier](#the-agent-aware-hook-classifier)), the
   nullable v19 evidence columns `state_evidence`, `settled_evidence` and
   `process_evidence`, followed by v20's `display_evidence` and `observation_writer` and v21's
-  `busy_send`, `busy_conversation_id` and `turn_starts` (see below), the agent's arguments
+  `busy_send`, `busy_conversation_id`, `turn_starts` and `template_name` (see below), the agent's arguments
   (`agent_args`) and session id (`session_id`), tmux + relay metadata, and a
   JSON-encoded `labels` blob. Indexed on `state`, `last_seen_at`, and
   `parent_id`.
@@ -3699,7 +3699,8 @@ still the one it read, so it knows the row has not changed since. As built:
   `missing` row; that is harmless, since the owner is read only on a
   `pending` row and the next launch overwrites it.
 - Resume's writes (SR-8.3, SR-8.5; `internal/store/resume_writes.go`;
-  called only by `resume`, see [Resume](#resume)). `MoveToPending` moves
+  called only by `resume`, see [Resume](#resume)). `MoveToPendingWithLaunch`
+  (also reached through `MoveToPending` and its defaults/exit wrappers) moves
   an `ended` or `missing` row whose `RowSnapshot` still equals the
   examined one to `pending`: it sets the launch start, `launch_token`, `tmux_socket`, `parent_id`, `subagent_tracking` (by the row's agent: 1 for `claude`, 0 for other agents, `subagentTrackedColumnSQL`), `turn_starts` 0 and the launch owner (its `owner` parameter, the resuming process), and clears `pid`,
   `proc_starttime`, `ended_at`, the liveness columns, `end_reported_at` and the
@@ -3722,7 +3723,10 @@ still the one it read, so it knows the row has not changed since. As built:
   as `ResumePrior.EndReportedAtMillis`, `subagent_tracking` as
   `ResumePrior.SubagentTracking`, `turn_starts` as `ResumePrior.TurnStarts`, token,
   socket, identity; `parent_id` keeps the move's value) and clears the
-  launch start; it does not reopen a request or an entry the move closed. The move
+  launch start; it does not reopen a request or an entry the move closed.
+  Both leave `template_name` unchanged. Candidate staging, publication and
+  failure closure follow [Launch coverage](#launch-coverage), including
+  [Switching Resume](#switching-resume). The move
   emits one `ad.row_mutation.committed` (writer `resume`, `decision_reason`
   `ended`) per request it denied, after its commit; neither emits any other
   trail event.
@@ -3742,7 +3746,7 @@ still the one it read, so it knows the row has not changed since. As built:
     writes back, each selected as `typeof(col), +col` so the stored value
     and storage class come back unparsed (NULL distinct from empty, a
     zero-length blob kept a blob; `agent`, `end_reported_at`,
-    `subagent_tracking` and `turn_starts` included). It
+    `subagent_tracking`, `turn_starts` and `template_name` included). It
     never decodes `labels`, `agent_args` or `extra_env`, and no stored timestamp, token or
     pre-trust value fails it, so a hand-edited malformed row can be reused
     and restored byte for byte. No row: `found` false, no error.
@@ -3767,7 +3771,8 @@ still the one it read, so it knows the row has not changed since. As built:
     `started_at` and `last_seen_at` from `fresh.StartedAt` in the store's
     layout; `launch_started_at` from `fresh.LaunchStartedAtMillis`; the
     request fields and `parent_id` from `fresh`; `no_pre_trust` from this
-    call; `launch_token` and `tmux_socket` from `fresh.Identity`; the three
+    call; `template_name` from `fresh.TemplateName` (NULL when empty);
+    `launch_token` and `tmux_socket` from `fresh.Identity`; the three
     launch-owner columns from `fresh.LaunchOwner` (the reusing process);
     `agent` from `fresh.Agent`, refused before anything is written, with an
     error holding `ErrRowAgentInvalid`, when it is not exactly `claude`,
@@ -3793,7 +3798,8 @@ still the one it read, so it knows the row has not changed since. As built:
     stored (state, `life_number`, `no_pre_trust`, the session id and path,
     pid and start time, `started_at`, `last_seen_at`, the liveness
     columns, the request fields, token, socket, the six identity
-    columns, the three launch-owner columns, `agent`, `end_reported_at`, `subagent_tracking`, `turn_starts` and the process record), but
+    columns, the three launch-owner columns, `agent`, `end_reported_at`,
+    `subagent_tracking`, `turn_starts`, `template_name` and the process record), but
     not the state record or its interval (see "v19 columns" below); `ended_at` as stored, or
     `failedAt` when it was NULL;
     `parent_id` only while that row still exists (else NULL, decided in
@@ -4381,7 +4387,7 @@ The observer and lifecycle rules are in [Displayed State reporting](#displayed-s
 
 **v21: the permanent busy-send core.**
 [`internal/store/busy_send_schema.go`](../internal/store/busy_send_schema.go)
-declares the core tables and indexes, three `spawns` columns and the
+declares the core tables and indexes, four `spawns` columns and the
 `store_meta` identity `busy_send_core` = `busy-send-core-v1:<store_id>`. Its
 Go comments give every column's meaning, owner and revision rule beside the
 DDL, and `busy_send_records.go` holds the custody code sets and shared
@@ -4401,12 +4407,14 @@ for `pause`. The tables hold:
 - **Identity.** A conversation (`busy_conversations`: an opaque id and a
   per-instance generation, independent of `life_number` and the provider
   session) is distinct from a Launch (`busy_send_launches`: life, launch
-  token, provider, kind and phase). A resume keeps the conversation; a fresh
-  reuse creates a new one even at the same life. A candidate conversation or
+  token, provider, kind and phase). A resume without a delivery switch keeps
+  the conversation; a fresh reuse or [Switching Resume](#switching-resume)
+  creates a new one even at the same life. A candidate conversation or
   Launch stays apart from the published one and the current Launch.
   `spawns.busy_conversation_id` binds the row to its published conversation.
   The conversation also holds its Agent Defaults, last accepted sequence and
-  held reservations; a resume Launch holds its staged default overrides.
+  held reservations; a resume Launch on that record holds its staged default
+  overrides.
 - **Admission capabilities.** A covered Launch holds its held limits, with
   per-mode children in `busy_send_launch_modes` and ordered literal escapes
   in `busy_send_launch_escapes`. The covering version writes the complete
@@ -4521,6 +4529,19 @@ defensive guard that leaves custody Held, never a way to narrow this promise.
   with `ErrSchemaMismatch` rather than rebuilding it. The
   [migration guide](migration-guide.md#current-schema-facts-v20--v21) owns
   what it checks, the hop, its gate and its recovery.
+
+**Template on record.** `spawns.template_name` (`Spawn.TemplateName`) is
+nullable, default-free `TEXT`, appended after `turn_starts` in fresh v21 DDL
+and the v20→v21 hop. It holds the latest spawn/reuse's Template name as given
+and accepted by `config.ValidateTemplateName`, or NULL when none was named.
+`ComposeLaunch.Row` passes it to `InsertPending` and `ResetForReuse`; reuse
+without a Template clears it. `RawLife` and `RestoreAfterFailedReuse` restore
+the earlier value if that reset fails. Resume, its failure restore, recovery,
+sweep and other writers leave it unchanged. Full-row reads carry it, but only
+Claude resume uses it, and no public response exposes it. Call-supplied
+delivery values are never persisted. Migrated rows have NULL; an earlier
+prerelease v21 declaration lacking the column refuses at open, with no v22
+hop or repair. See the [schema inventory](migration-guide.md#current-schema-facts-v20--v21).
 
 **Turn Start counter.** `spawns.turn_starts` (`Spawn.TurnStarts`) is the
 current Launch's Turn Start counter. It is store-internal: no verb, view or
@@ -8674,6 +8695,16 @@ checks in the shared verb layer (the explicit id, then the
 row, followed by the label scan before the launch. The boundaries exist
 so each stage can be tested in isolation against synthesized input.
 
+`Resolve` takes a stated call `delivery` over the Template's value. After
+`Validate` resolves the agent, the verb refuses delivery on another agent
+before the Agent Default gate. That gate and `ComposeLaunch` share
+`spawn.LaunchCoverage`: for Claude, `busy_send` selects covered delivery and
+`typed` selects uncovered delivery. Composition passes the result through
+`Row.LaunchCoverage` to the insert or reuse staging, and uses the same choice
+for [Claude hooks](#the-claude-route). Storage does not recompute production
+launch coverage from agent membership. The [caller contract](caller-contract.md)
+owns the setting's public rules.
+
 ```
   caller params         (CLI flags / MCP tool input / Go / TS client)
        │
@@ -9670,7 +9701,8 @@ the rule or its texts also changes `invalidExtraEnvKey` and
 template directory or file, in this order:
 
 1. `spawn.CheckExperimental` gates a named pane-only agent before the name check.
-2. `config.ValidateTemplateName`, then `relay_mode`.
+2. `config.ValidateTemplateName`, then `relay_mode`, `send_mode` and `delivery`.
+   Invalid Send Mode or Delivery Setting values are `ErrTemplateMalformed`.
 3. `validateTemplateAgent`: a non-empty value outside `claude`, `codex`,
    `cursor`, `droid` and `opencode` is `ErrTemplateMalformed`; `agent_args` without an
    agent is `ErrTemplateAgentMissing`. Pane-only templates use
@@ -9681,10 +9713,16 @@ template directory or file, in this order:
 4. `ValidateExtraEnv(env, agent)`: the pane-only per-agent control exclusions,
    then `HOME`, the `AGENT_DIRECTOR_` prefix and malformed keys; refusals use
    `ErrReservedEnvKey`.
+5. A stated `delivery` with a named non-Claude agent is `ErrDeliveryUnsupported`.
+6. `busySendDefaultsGate` checks Agent Defaults against coverage and offered
+   Send Modes when an agent is named or delivery is `typed`. Typed delivery
+   is uncovered, so any Agent Default (explicit false included) is refused
+   `ErrCantSend`, reason `agent_not_covered`, even without an agent. See
+   [Launch coverage](#launch-coverage).
 
-The template's `agent` is written only when given; agent-specific checks on
-a template that names none wait until spawn resolves its agent. All checks
-run before `config.EnsureTemplatesDir`, so a refused call creates no
+The template's `agent` is written only when given. A template naming no agent
+defers the Agent Default gate until spawn resolves its agent only when delivery
+is not `typed`. All checks run before `config.EnsureTemplatesDir`, so a refused call creates no
 templates directory and writes or replaces no file, whatever
 `Overwrite` is. The error and its description are the ones spawn gives
 for that `extra_env`. The CLI and MCP `make-template` go through
@@ -9719,8 +9757,10 @@ sequence by hand. In the TypeScript client, a builder that passes
 `BusySendCoveredAgents()` (a copy), `BusySendCoverageForAgent(agent)` and
 the permanent `covered` / `not_covered` codes. The set is exactly Claude Code.
 Migration covers existing Claude Launches without fabricating a route or wake;
-they hold Messages until a new launch supplies its route. Membership serves migration, new-Launch recording and a new
-Launch's [settings composition](#the-claude-route) only.
+they hold Messages until a covered launch supplies its route. Membership says
+what this version can cover. A Claude launch's Delivery Setting selects its
+coverage through `spawn.LaunchCoverage`; non-Claude launches, migration,
+non-Claude template gates and resume delegation retain the membership helper.
 `spawns.busy_send` records the published current Launch's coverage;
 `busy_conversation_id` binds its separate conversation. Full-row readers
 fill `Spawn.BusySend` and `Spawn.BusyConversationID`; `get` and `get-many`
@@ -9736,14 +9776,16 @@ admission and touch only its recorded content-free wake endpoint. They perform
 no local delivery, typing or delegation.
 
 `InsertPending` atomically publishes a fresh conversation, current Launch
-and binding. `ResetForReuse` stages a fresh candidate conversation and
-Launch from the resolved agent's membership, including same-agent reuse
-that retains life/history. `MoveToPending` stages a resume Launch for the
-retained conversation: `ResumeLaunchCoverage` preserves covered conversation
-status and can raise coverage from launch-time membership. Both staging writes
-are atomic with their guarded Launch-start transaction. Conversation coverage
-never decreases; each Launch's recorded coverage stays fixed
-through reads, hooks, lifecycle changes and Launch End.
+and binding with the coverage composition passes. `ResetForReuse` stages a
+fresh candidate conversation and Launch with that choice, including same-agent
+reuse that retains life/history. `MoveToPendingWithLaunch` stages a resume
+Launch: matching Claude delivery retains the published record; differing
+delivery stages a replacement ([Switching Resume](#switching-resume)).
+Non-Claude resumes use `ResumeLaunchCoverage`, preserving covered conversation
+status and allowing membership to raise it. Staging is atomic with its guarded
+Launch-start transaction. Coverage never decreases on the same published
+record; an explicit switch changes it by replacement. Each Launch's recorded
+coverage stays fixed through reads, hooks, lifecycle changes and Launch End.
 
 Until a candidate is published, the earlier coverage and binding stay visible,
 including while creation is pending or uncertain. A lost delegated response
@@ -9755,8 +9797,8 @@ identity adoption or authenticated report-in atomically publishes the candidate.
 `busy_send_launch_writes.go` for that step:
 it matches the candidate token to the row and compares captured core
 revisions under the write lock, preserving intervening conversation facts.
-Publication supersedes the earlier current Launch and, on reuse, retires
-the earlier conversation; a covered one publishes only under [exit
+Publication supersedes the earlier current Launch and, on reuse or a Switching
+Resume, retires the earlier conversation; a covered one publishes only under [exit
 evidence](#lifecycle-custody-and-exit-evidence). Repeated publication is a no-op; stale callbacks
 after replacement, restoration or deletion cannot promote a candidate.
 Reads, timers and transcript healing do not publish candidates. Publication
@@ -9794,9 +9836,11 @@ under existing Launch/revision guards. Never infer coverage from `Agent`,
 conversation coverage or the running binary's list. The persisted reader
 performs no Active Checks, provider observation or writes; a missing row
 returns `ErrSpawnNotFound`, and store/corruption failures remain errors, never
-`not_covered`. New-resume preflight reads
-`GetBusySendConversationCoverage` before any write and applies
-`ResumeLaunchCoverage`; fresh spawn/reuse uses the new agent's membership.
+`not_covered`. Resume preflight reuses `GetBusySendConversationBinding` before
+any write: Claude resolves its Delivery Setting through `planResumeBusySend`;
+other agents apply `ResumeLaunchCoverage`. Fresh spawn/reuse passes
+`spawn.LaunchCoverage` through composition. Never substitute agent membership
+for a current Launch's persisted coverage.
 
 **Must use: force attempts and durable lookups.** A force decides and binds
 from one read: `Store.GetBusySendPublishedLaunch(instanceID)` (or
@@ -9894,8 +9938,10 @@ defaults, provider and binding are published together. A launch's choice
 travels as `store.BusySendDefaultsChoice` (nil apart from an explicit false):
 `InsertPending` publishes it over `BusySendOutOfBoxDefaults` with the new
 conversation, `ResetForReuse` stages it on the candidate conversation, and
-`MoveToPendingWithDefaults` stages a resume's overrides in the candidate
-Launch's nullable `override_*` columns (only a `resume` Launch may carry them).
+`MoveToPendingWithLaunch` stages overrides for a resume without a switch in
+the candidate Launch's nullable `override_*` columns. A
+[Switching Resume](#switching-resume) instead stages fresh defaults on its
+replacement record and carries no Launch overrides.
 `publishBusySendCandidate` applies those in the same guarded conversation
 update that publishes the Launch, whichever writer publishes it; a failed,
 uncertain or replaced candidate never applies them. `busySendDefaultsGate`
@@ -10226,9 +10272,11 @@ state-tracking entries. Every Claude Launch registers `StopFailure` with native
 shutdown sweep of running hook commands; it has no fixed write deadline
 ([execution limits](hooks.md#api-error-turn-ends)). An uncovered Launch adds
 neither busy-send entry.
-`ComposeLaunch` sets it from the agent's coverage, and `ComposeRelaunch` from
-`RelaunchInput.BusySendCoverage` (`resumeBusySendCoverage` in
-`pkg/api/resume.go`: `ResumeLaunchCoverage` of the published conversation).
+`ComposeLaunch` sets it from `spawn.LaunchCoverage(agent, delivery)`, and
+`ComposeRelaunch` from `RelaunchInput.BusySendCoverage`, the one decision made
+by `planResumeBusySend` before the defaults gate. Both pass the chosen
+coverage to storage. Typed startup uses argv only, with no busy-send hooks,
+route or wake; covered startup ordering remains the route's responsibility.
 Resume stays prompt-free. `insertBusySendLaunch` records a covered Claude
 Launch's route in the Launch's own transaction
 (`recordBusySendClaudeRoute`): kind `claude_hooks`, route id = Launch id,
@@ -10588,18 +10636,20 @@ Launch), judges it with `judgeBusySendExit` through `busySendExitFor`
   in-scope fence (`exitBusySendLaunches`, which also keeps the judged agent
   identity as the Launch's `agent` process row, so a later judgement covers
   it after the row moves on).
-- Resume (`MoveToPendingWithExit`) and reuse (`Spawn.BusySendExit`, for
+- Resume (`MoveToPendingWithLaunch`) and reuse (`Spawn.BusySendExit`, for
   `ResetForReuse`) validate it before the write clears the row's identities
   (`prepareBusySendExit`), and `stageBusySendLaunch` records End and Exit
   before the candidate exists. A covered conversation's staging without it
   writes nothing.
 - `publishBusySendCandidate` publishes a covered conversation's candidate
   only once its current Launch is ended with no open hand-over
-  (`busySendLaunchExited`); otherwise the candidate stays. A resume keeps the
-  conversation, so Held Messages carry in accepted order with their options.
-  A reuse retires the old conversation and, in the same commit, finalizes
-  its never-emitted custody, Messages accepted while the reuse was pending
-  included, as Final `not_started` `conversation_replaced`
+  (`busySendLaunchExited`); otherwise the candidate stays. A resume without a
+  switch keeps the conversation, so Held Messages carry in accepted order
+  with their options. Reuse and [Switching Resume](#switching-resume) share
+  `replaceBusySendConversation`: in the publication commit they retire the
+  old record and finalize its never-emitted custody, Messages accepted while
+  pending included, as Final `not_started` with `conversation_replaced`
+  for reuse or `delivery_switched` for a switch
   (`retireBusySendCustody`, reservations freed), which refuses, rolling the
   write back, if claimed or issued custody remains.
 - Covered deletion is [`delete`](#delete)'s; `DeleteSpawn` refuses a covered
@@ -18935,12 +18985,23 @@ authority; fresh reuse and switching use the shared
 
 ### Verb (`pkg/api/resume.go`)
 
-`Client.Resume` first rejects malformed parameters (including Send Mode) and
-unknown targets, then reads the validated published conversation binding
-([Launch coverage](#launch-coverage)). A covered provider outside this binary's
+`Client.Resume` first rejects malformed parameters (including Send Mode and
+delivery) and unknown targets. Immediately after the row read, a non-Claude
+row with call-supplied delivery refuses `ErrDeliveryUnsupported`, before any
+delegation; it reads no Template. Resume then reads the validated published
+conversation binding ([Launch coverage](#launch-coverage)). A covered provider outside this binary's
 table delegates the whole call as described below, even without option
-overrides. Supported and uncovered conversations keep the local path: the
-Agent Defaults gate (`ErrCantSend`) and then the pane-only capability refusal
+overrides. Supported and uncovered conversations keep the local path. A
+Claude row (recorded agent `claude`, empty or NULL) resolves delivery through
+`planResumeBusySend` / `resumeDelivery`: the call's value first, otherwise the
+current delivery of its recorded Template. This precedes the Agent Defaults
+gate and every later preflight. Template load errors other than not found
+return unchanged, as for spawn. The resolved value is compared with the
+published record's coverage before any write; a store unable to read that
+binding or stage the chosen coverage refuses rather than infer membership.
+Resume reads the Template only for delivery and, on a switch to `busy_send`,
+Agent Defaults; other settings stay row-derived. See [Switching Resume](#switching-resume).
+The Agent Defaults gate (`ErrCantSend`) and then the pane-only capability refusal
 (`ErrAgentCapabilityUnsupported`) precede the state guard.
 The selected recipient runs those remaining checks and launch work; the
 sender performs no local defaults, state/session/transcript, trust, tmux,
@@ -19194,8 +19255,8 @@ No create occurs before the move:
     or `skipped` for saved `NoPreTrust`. Best effort: its outcome never changes
     resume's control flow or error. See
     [Workspace-trust pre-write](#workspace-trust-pre-write).
-11. The move to `pending` (`MoveToPendingWithExit` with step 8's exit evidence
-    and the independently staged Agent Defaults from `resumeDeps.defaults`,
+11. The move to `pending` (`MoveToPendingWithLaunch` with step 8's exit evidence
+    and the coverage and defaults in `resumeDeps.busySend.launch`,
     SR-8.3): one conditional write guarded on the row's `RowSnapshot` as
     read. It sets the launch start
     (one read of the Client's clock), the new token, the launch's socket,
@@ -19204,8 +19265,11 @@ No create occurs before the move:
     this process (`spawn.CurrentLaunchOwner`, b.kdf). It clears `pid`,
     `proc_starttime`, `ended_at`, the liveness note and the server and
     pane identity, and keeps the session id, transcript path, life,
-    pre-trust choice and history. The allow list is never an Agent Default or
-    part of the candidate's stored data. In the same transaction it closes the
+    pre-trust choice, recorded Template and history. The move stages the
+    resume Launch on the retained or replacement Busy-Send Record as
+    [Switching Resume](#switching-resume) describes. `MoveToPendingWithExit`
+    remains a wrapper with no explicit coverage choice. The allow list is
+    never an Agent Default or part of the candidate's stored data. In the same transaction it closes the
     row's running subagent entries (`lost`, `agent_gone`, at the launch
     start it sets) and deletes its claimable launches (see
     [The liveness close of subagent entries](#the-liveness-close-of-subagent-entries)). This is resume's only parent-id write.
@@ -19284,6 +19348,50 @@ no tmux call. A Claude row's pre-trust's wait for a config lock held by
 another process (a Codex row's takes no lock), at most `[pre_trust] lock_wait_seconds` (12 s by default; see
 [Workspace-trust pre-write](#workspace-trust-pre-write)), is separate
 and comes on top.
+
+### Switching Resume
+
+A Claude resume whose resolved delivery differs from its published Busy-Send
+Record's coverage replaces that record while continuing the agent's own
+conversation: same instance, cwd, session and transcript, recorded Template
+kept, no startup replay. Matching delivery retains the record, Held order and
+Message options, with call overrides staged over its saved Agent Defaults.
+
+For a switch, `planResumeBusySend` chooses fresh defaults: to `typed`, none,
+so saved defaults cannot refuse the switch; named busy-send defaults on the
+call still refuse `agent_not_covered`. To `busy_send`, call values override
+the recorded Template's current defaults, then `BusySendOutOfBoxDefaults`.
+Explicit false wins. No Template on record or a deleted Template supplies no
+defaults; any other load error refuses before writes, and existing
+`steer_unsupported` validation applies.
+
+Old-issuer exclusion (`resumeBusySendExit`) still judges the published covered
+record before staging, including a switch to typed. `MoveToPendingWithLaunch`
+revalidates that evidence before clearing identities; `stageBusySendLaunch`
+records Launch End and Exit, then stages a new candidate record and a Launch
+of kind `resume`. The candidate record holds its defaults; that Launch has
+no `override_*` values. **Must use:** switches and fresh reuse share
+`stageBusySendLaunch`, `publishBusySendCandidate`, `replaceBusySendConversation`
+and `retireBusySendCustody`; do not add a separate replacement writer.
+
+Publication atomically makes the candidate record published and its Launch
+current, retires the old record with `retired_reason` `conversation_replaced`
+and `replaced_by` the new id, and rebinds the row's coverage. Never-handed-over
+Messages on the old record, including admissions while pending, become Final
+`not_started` with reason `delivery_switched`; already handed-over Messages
+keep Launch End's Results (`sent_unconfirmed`). Reservations are freed. The
+old Launch's standing pause claim ends at publication unless exit evidence
+already ended it. The guard against lowering coverage on the same published
+record remains; a switch uses replacement instead.
+
+Until publication, sends and `get` use the earlier published facts. Refusal or
+guarded failure restore preserves that record, its Messages and defaults;
+`closeBusySendCandidate` retains the failed Launch and abandons its candidate
+record. Uncertain creation keeps unresolved candidate evidence for later
+eligible publication or guarded replacement. An explicit switch is separate
+from [covering-version delegation](#covering-version-resume), which never
+silently falls back. Public outcomes belong in the
+[caller contract](caller-contract.md#launch-end-resume-and-reuse).
 
 ### Covering-version resume
 

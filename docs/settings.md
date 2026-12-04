@@ -214,6 +214,7 @@ agent's native settings merge.
 | Field | Rule |
 | --- | --- |
 | Scalars (`cwd`, `relay_mode`, `agent`) | Non-empty per-call value replaces the template; empty falls back |
+| `delivery` | Stated per-call value replaces the Template for that launch; omitted inherits; empty is invalid |
 | Maps (`extra_env`, `labels`) | Merge keys; per-call keys win |
 | `permissions.allow`, `deny`, `ask` | Concatenate template entries then per-call entries |
 | `agent_args` | Supplied per-call list replaces the template's entire list; otherwise inherit for the same agent |
@@ -222,6 +223,8 @@ Omitted permission lists inherit unchanged. `extra_env` keys must be valid
 environment names; `HOME` and `AGENT_DIRECTOR_*` are reserved.
 For account selection, use [Multi-Account](multi-account.md).
 Input refusals belong to the [caller contract](caller-contract.md#spawn-and-template-input-refusals).
+Delivery validation and resume's current-Template rule are in
+[Delivery Setting](caller-contract.md#delivery-setting).
 
 ### The agent and its arguments
 
