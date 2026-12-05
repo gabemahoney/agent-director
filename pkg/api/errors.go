@@ -68,6 +68,12 @@ var ErrSubmissionUnconfirmed = errors.New("ErrSubmissionUnconfirmed")
 // source: the call and/or Template. It carries no err_details.
 var ErrDeliveryUnsupported = errors.New("ErrDeliveryUnsupported")
 
+// ErrDeliveryMissing means a Claude launch or named-Claude Template has no
+// delivery setting. State delivery as busy_send or typed in the Template or
+// on the call; a resume with no Template on record needs it on the call.
+// Nothing was written or launched. It carries no err_details.
+var ErrDeliveryMissing = errors.New("ErrDeliveryMissing")
+
 // ErrCantSend is a busy-send refusal (SR-9.4): nothing was stored, sent or
 // typed. Its err_details (CantSendDetails) carry class cant_send, the
 // machine-readable reason, resend_safe and retry_with. Reason
@@ -143,7 +149,8 @@ var ErrPauseTimeout = errors.New("ErrPauseTimeout")
 // still shows no session id, spawn the id again, opting in to reuse
 // (SpawnParams.ReuseFinished, --reuse-finished) and passing the row's agent
 // (SpawnParams.Agent, --agent; the description names the row's recorded one),
-// since there is no conversation to resume. Cursor instead preserves the
+// since there is no conversation to resume. For Claude, state delivery as
+// busy_send or typed in the Template or on the call. Cursor instead preserves the
 // original row and artifacts and starts a fresh unique instance with --agent
 // cursor. It is also returned when resume
 // loses a race: the row changed between resume's read and its move to
@@ -160,6 +167,7 @@ var ErrSpawnNotResumable = errors.New("ErrSpawnNotResumable")
 // To recover, spawn again with the same id, opting in to reuse
 // (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent,
 // which get shows) to start a fresh conversation in the retained life.
+// For Claude, state delivery as busy_send or typed in the Template or on the call.
 // Cursor instead preserves the original row/session/transcript/artifacts and
 // starts a fresh unique instance: from the intended project directory run
 // agent-director spawn --agent cursor --cwd "$PWD", omitting instance_id.
@@ -184,7 +192,8 @@ var ErrNoSessionId = errors.New("ErrNoSessionId")
 // opting in to reuse
 // (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent,
 // which get shows) for a fresh conversation in the retained life; older
-// sessions remain listed for inspection only. An agent switch or switch back starts
+// sessions remain listed for inspection only. For Claude, state delivery as
+// busy_send or typed in the Template or on the call. An agent switch or switch back starts
 // a new life with no memory of the earlier one.
 var ErrJsonlMissing = errors.New("ErrJsonlMissing")
 
@@ -199,6 +208,7 @@ var ErrJsonlMissing = errors.New("ErrJsonlMissing")
 // (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent,
 // which get shows) for a fresh conversation in the retained life. An agent
 // switch or switch back starts a new life with no memory of the earlier one.
+// For Claude, state delivery as busy_send or typed in the Template or on the call.
 var ErrJsonlNeverWritten = errors.New("ErrJsonlNeverWritten")
 
 // ErrSendKeysWhileRelayed is returned by send-keys, plain or a pane answer

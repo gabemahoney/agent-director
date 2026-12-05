@@ -51,7 +51,7 @@ func reuseExitError(instanceID, why, when string) error {
 	if when != "" {
 		when = " " + when
 	}
-	return fmt.Errorf("%w: spawn of instance %s: %s, so its earlier Launch cannot be shown unable to deliver and %s; spawn again%s",
+	return fmt.Errorf("%w: spawn of instance %s: %s, so its earlier Launch cannot be shown unable to deliver and %s; spawn again%s; for Claude, state delivery as busy_send or typed in the Template or on the call",
 		spawn.ErrInstanceIdCollision, instanceID, why, reuseNothingChanged, when)
 }
 

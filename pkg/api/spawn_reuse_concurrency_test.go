@@ -233,7 +233,7 @@ func TestSpawnReuseAgainstResume(t *testing.T) {
 			run: func(t *testing.T, s *rrsScene) (reuseErr, resumeErr error) {
 				var before writesSnapshot
 				w := &hookedResumeStore{st: s.e.st}
-				w.afterGet(func() { reuseErr, before = s.reuse(t, nil), s.snap(t, "resume") })
+				w.afterExamination(func() { reuseErr, before = s.reuse(t, nil), s.snap(t, "resume") })
 				resumeErr = s.resume(w)
 				s.loser(t, before, 1)
 				return reuseErr, resumeErr

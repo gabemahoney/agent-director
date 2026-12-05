@@ -32,6 +32,7 @@ func TestCursorFreshComposition(t *testing.T) {
 			e := newLaunchEnv(t)
 			installCompositionGateway(t)
 			e.r.Agent = store.AgentCursor
+			e.r.Delivery = nil
 			e.r.AgentArgs = []string{"--model", "model-x", "first\n多行 🦋"}
 			e.cfg.Launch.CursorPath = path
 			c, err := ComposeLaunch(e.r, e.cfg)
@@ -101,6 +102,7 @@ func TestCursorInstalledGatewaySelection(t *testing.T) {
 				}
 			}
 			e.r.Agent = store.AgentCursor
+			e.r.Delivery = nil
 			e.r.AgentArgs = nil
 			before, _ := json.Marshal(e.r)
 			c, err := ComposeLaunch(e.r, e.cfg)
@@ -209,6 +211,7 @@ func TestCursorRequestedModeComposition(t *testing.T) {
 			e := newLaunchEnv(t)
 			installCompositionGateway(t)
 			e.r.Agent = store.AgentCursor
+			e.r.Delivery = nil
 			e.r.AgentArgs = append(slices.Clone(tc.args), "--model=account/模型:β", "--", "--resume\n多行 🦋")
 			before := slices.Clone(e.r.AgentArgs)
 			err := Validate(&e.r)

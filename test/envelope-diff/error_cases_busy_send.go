@@ -25,6 +25,30 @@ var cantSendDetails = map[string]any{"class": "cant_send", "reason": "agent_not_
 
 var busySendErrorCases = append([]errorCase{
 	acceptedForceFailureRow(),
+	// Deliberately raw params/argv: generic runners must not supply delivery.
+	busySendRow("make-template", "ErrDeliveryMissing", busySendSeedNone,
+		map[string]any{"name": "missing-delivery", "agent": "claude"},
+		[]string{"make-template", "--name", "missing-delivery", "--agent", "claude"},
+		nil, "make-template of agent claude: state delivery as busy_send or typed on the call; nothing was written or launched"),
+	busySendRow("spawn", "ErrDeliveryMissing", busySendSeedNone,
+		map[string]any{"cwd": "/tmp", "agent": "claude"},
+		[]string{"spawn", "--cwd", "/tmp", "--agent", "claude"},
+		nil, "spawn of agent claude: state delivery as busy_send or typed on the call; nothing was written or launched"),
+	busySendRow("spawn", "ErrDeliveryMissing", func(t *testing.T) string {
+		t.Helper()
+		return seedBusyRow(t, "id-missing-reuse", store.StateEnded, apitest.WithAgent("claude"))
+	},
+		map[string]any{"cwd": "/tmp", "agent": "claude", "instance_id": "id-missing-reuse", "reuse_finished": true},
+		[]string{"spawn", "--cwd", "/tmp", "--agent", "claude", "--instance-id", "id-missing-reuse", "--reuse-finished"},
+		nil, "spawn of agent claude: state delivery as busy_send or typed on the call; nothing was written or launched"),
+	busySendRow("resume", "ErrDeliveryMissing", func(t *testing.T) string {
+		t.Helper()
+		// SeedSpawn leaves template_name NULL, as on a pre-release row.
+		return seedBusyRow(t, "id-missing-resume", store.StateEnded, apitest.WithAgent("claude"))
+	},
+		map[string]any{"instance_id": "id-missing-resume"},
+		[]string{"resume", "--instance-id", "id-missing-resume"},
+		nil, "resume id-missing-resume: state delivery as busy_send or typed on the call; nothing was written or launched"),
 	busySendRow("spawn", "ErrDeliveryUnsupported", busySendSeedNone,
 		map[string]any{"cwd": "/tmp", "agent": "codex", "delivery": "typed"},
 		[]string{"spawn", "--cwd", "/tmp", "--agent", "codex", "--delivery", "typed"},

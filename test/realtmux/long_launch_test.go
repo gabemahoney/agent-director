@@ -48,7 +48,12 @@ func TestLongLaunchProcessDelivery(t *testing.T) {
 					}
 				}
 				if verb == "resume" {
-					if _, err := f.API.Resume(api.ResumeParams{InstanceID: p.InstanceID}); err != nil {
+					var delivery *string
+					if p.Agent == "claude" {
+						busy := "busy_send"
+						delivery = &busy
+					}
+					if _, err := f.API.Resume(api.ResumeParams{InstanceID: p.InstanceID, Delivery: delivery}); err != nil {
 						t.Fatalf("long resume must succeed: %s", describe(err))
 					}
 					f.launched(t, p.InstanceID)

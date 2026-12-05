@@ -64,7 +64,9 @@ error:
   session to a human; never end it yourself.
 - After a tmux-create timeout in `spawn` or `resume` the row stays `pending`: do not retry
   until `get` shows `ended` or `missing`, then `spawn --instance-id`
-  with `--reuse-finished` and the row's agent (`get` shows it). For Cursor,
+  with `--reuse-finished` and the row's agent (`get` shows it).
+  For Claude, state [delivery](#delivery-setting) on the new call unless
+  its Template supplies it. For Cursor,
   inspect the latest session and follow the
   [resume or fresh-instance boundary](#cursor-operation-boundaries). A row noted `unreported` has a running agent: use it
   or end it first (see [Maintenance](maintenance.md)).
@@ -123,14 +125,20 @@ To end a live row (`pending` included) and relaunch its id:
    [resume or fresh-instance boundary](#cursor-operation-boundaries). For Claude
    or Codex:
    - with a session id, to get the conversation back:
+     Claude: `agent-director resume --instance-id <id> --delivery busy_send`;
+     Codex:
      `agent-director resume --instance-id <id>`
    - otherwise, a reuse (a fresh conversation with no memory of the old one), with
      the row's agent, which `get` shows:
-     `agent-director spawn --instance-id <id> --reuse-finished --agent <agent> --cwd <dir>`
+     Claude: `agent-director spawn --instance-id <id> --reuse-finished --agent claude --cwd <dir> --delivery busy_send`;
+     Codex:
+     `agent-director spawn --instance-id <id> --reuse-finished --agent codex --cwd <dir>`
 
    A caller whose ids agent-director mints spawns fresh instead. A Covered
    Agent's `resume` or reuse also checks that its earlier launch can no
    longer deliver ([Launch end, resume and reuse](#launch-end-resume-and-reuse)).
+   For every Claude route above, state [delivery](#delivery-setting) on the
+   new call unless its Template supplies it.
 
 ## CLI arguments
 
@@ -239,12 +247,14 @@ committed observations recorded.
 
 ## Delivery Setting
 
-`delivery` selects `busy_send` or `typed` for a Claude launch. These exact
+`delivery` is required for a Claude launch, with no default: choose `busy_send`
+or `typed` on the call or in the applicable Template. These exact
 strings are accepted in a Template file, by `make-template`, and on `spawn`
 (reuse included) and `resume`: CLI `--delivery`, MCP/JSON `delivery`.
 
 A value on a spawn, reuse or resume call overrides the Template for that
-launch only; it is never saved. Omitted spawn/reuse values inherit the named
+launch only; it is never saved and does not attach a Template to the row.
+Omitted spawn/reuse values inherit the named
 Template. With no call value, a Claude resume reads the current `delivery` of
 the Template named by the latest spawn or reuse. It
 does not repeat an earlier call's override. Other saved launch settings come
@@ -254,15 +264,26 @@ the Template's Agent Defaults.
 ### Validation and recovery
 
 These refusals write and launch nothing; `make-template` leaves an existing
-file unchanged:
+file unchanged, and a refused resume preserves the row, Busy-Send Record and
+Messages:
 
 | Input | Error |
 |---|---|
+| Claude spawn/reuse with neither a call value nor a Template supplying `delivery` | `ErrDeliveryMissing`, with no `err_details`. |
+| Claude resume without a call value and with no recorded Template, a deleted/renamed Template, or one lacking `delivery` | `ErrDeliveryMissing`, with no `err_details`. |
+| `make-template` naming `claude` without `delivery` | `ErrDeliveryMissing`, with no `err_details`. |
 | Empty or unknown `delivery` on `spawn` or `resume` | `ErrInvalidFlags` |
 | Explicit MCP `null` on any of the three verbs | `ErrInvalidFlags`; omit the key to inherit where applicable. |
 | Empty or unknown value on `make-template` or in a Template file | `ErrTemplateMalformed` |
 | A Template file naming a non-Claude agent and carrying `delivery` | `ErrTemplateMalformed` |
 | A non-Claude launch, or `make-template` naming a non-Claude agent, carrying `delivery` | `ErrDeliveryUnsupported`, with no `err_details`. |
+
+For `ErrDeliveryMissing`, state `busy_send` or `typed` on the same call. For
+spawn/reuse, setting it in the existing named Template also resolves omission.
+For resume, set it in the recorded Template, restoring that name if needed,
+or supply it on the call. A row with no Template on record needs delivery on
+every resume call; a call override is not remembered. For `make-template`,
+supply delivery on that call. An agentless Template may omit delivery.
 
 A Template naming no agent may supply `delivery`. For
 `ErrDeliveryUnsupported`, remove it from every supplying source named by the
@@ -961,6 +982,7 @@ error (`ErrStoreBusy` when a bounded read runs out of time), never `unknown`.
 
 ### Launch end, resume and reuse
 
+For the required Claude setting, see [Delivery Setting](#delivery-setting).
 For launch limits and preflight recovery, see
 [Launch size and representation](#launch-size-and-representation).
 
@@ -1950,6 +1972,9 @@ sent. Manual interference remains recorded and does not clear native uncertainty
 
 ## Transcript recovery
 
+Claude resume and reuse also require [delivery](#delivery-setting) from the
+call or the applicable Template.
+
 For Claude and Codex, `resume` continues only the row's current session with its recorded agent.
 Cursor is covered by [Cursor operation boundaries](#cursor-operation-boundaries).
 It never selects an older session from `prior_sessions`, even if its file
@@ -2671,6 +2696,8 @@ explicit environment entry cannot be repaired by changing ambient values or
 the stack limit; resume cannot replace those saved inputs. Keep the saved row
 and history intact. If a fresh conversation is acceptable, spawn a new
 instance with corrected inputs; otherwise surface the inability to resume.
+For Claude, state [delivery](#delivery-setting) on the new call unless its
+Template supplies it.
 Cursor fresh launches must also follow the
 [fresh-instance recovery restrictions](#cursor-operation-boundaries).
 

@@ -51,8 +51,10 @@ func newLaunchEnv(t *testing.T) *launchEnv {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	e.s = s
+	delivery := config.DeliveryBusySend
 	e.r = Resolved{SpawnParams: SpawnParams{
 		Agent:               config.AgentClaude,
+		Delivery:            &delivery,
 		CWD:                 t.TempDir(),
 		InstanceID:          "id-launch-1",
 		TmuxSessionName:     "cd-launch-1",

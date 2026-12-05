@@ -61,7 +61,7 @@ func TestQualificationOwnedTranscriptAbsence(t *testing.T) {
 			} else if kind != "reuse-without-operation" {
 				ref := "raw/unit-fresh-reuse.json"
 				f.Put(ref, runner.Row{"instance_id": o.InstanceID})
-				cmd := runner.Command{Name: "unit-fresh-reuse", Stdout: ref, Argv: []string{"ad", "spawn", "--instance-id", o.InstanceID, "--reuse-finished"}, Started: at, Ended: at.Add(200 * time.Millisecond)}
+				cmd := runner.Command{Name: "unit-fresh-reuse", Stdout: ref, Argv: []string{"ad", "spawn", "--instance-id", o.InstanceID, "--reuse-finished", "--delivery", "busy_send"}, Started: at, Ended: at.Add(200 * time.Millisecond)}
 				b, _ := json.Marshal(cmd)
 				f.PutBytes("commands.jsonl", append(f.Read("commands.jsonl"), append(b, '\n')...))
 				f.Put("raw/qualification-observations.json", []q.Observation{{Instance: o.InstanceID, Kind: "resume", Command: ref}})

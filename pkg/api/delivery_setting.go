@@ -14,6 +14,16 @@ func checkDelivery(verb string, delivery *string) error {
 	return fmt.Errorf("%w: %s: delivery %q must be busy_send or typed; nothing was written or launched", ErrInvalidFlags, verb, *delivery)
 }
 
+// deliveryMissingError offers Template recovery only when one is applicable.
+// In particular, a resume with no Template on record must state it on the call.
+func deliveryMissingError(target string, template bool) error {
+	where := "on the call"
+	if template {
+		where = "in the Template or on the call"
+	}
+	return fmt.Errorf("%w: %s: state delivery as busy_send or typed %s; nothing was written or launched", ErrDeliveryMissing, target, where)
+}
+
 // deliveryUnsupportedError names every contributing source, including a
 // Template overridden by the call: omitting the call cannot suppress inheritance.
 func deliveryUnsupportedError(target string, call bool, template string) error {

@@ -8813,14 +8813,22 @@ row, followed by the label scan before the launch. The boundaries exist
 so each stage can be tested in isolation against synthesized input.
 
 `Resolve` takes a stated call `delivery` over the Template's value. After
-`Validate` resolves the agent, the verb refuses delivery on another agent
-before the Agent Default gate. That gate and `ComposeLaunch` share
+`Validate` resolves the agent, the verb refuses Claude without delivery
+(`ErrDeliveryMissing`), then delivery on another agent
+(`ErrDeliveryUnsupported`), before the Agent Default gate. The Template loader
+still accepts a Claude Template without delivery, allowing a call to supply it.
+The Agent Default gate and `ComposeLaunch` share
 `spawn.LaunchCoverage`: for Claude, `busy_send` selects covered delivery and
 `typed` selects uncovered delivery. Composition passes the result through
 `Row.LaunchCoverage` to the insert or reuse staging, and uses the same choice
 for [Claude hooks](#the-claude-route). Storage does not recompute production
 launch coverage from agent membership. The [caller contract](caller-contract.md)
 owns the setting's public rules.
+
+**Must use:** missing-setting refusals in spawn/reuse, resume and make-template
+use `deliveryMissingError` (`pkg/api/delivery_setting.go`). It wraps
+`ErrDeliveryMissing` and offers the Template remedy only when applicable;
+otherwise it offers the call alone. All paths refuse before writes or launch.
 
 ```
   caller params         (CLI flags / MCP tool input / Go / TS client)
@@ -9830,7 +9838,9 @@ template directory or file, in this order:
 4. `ValidateExtraEnv(env, agent)`: the pane-only per-agent control exclusions,
    then `HOME`, the `AGENT_DIRECTOR_` prefix and malformed keys; refusals use
    `ErrReservedEnvKey`.
-5. A stated `delivery` with a named non-Claude agent is `ErrDeliveryUnsupported`.
+5. A named Claude agent without `delivery` is `ErrDeliveryMissing`; supply it
+   on the make-template call. Then a stated `delivery` with a named non-Claude
+   agent is `ErrDeliveryUnsupported`. An agentless Template may omit delivery.
 6. `busySendDefaultsGate` checks Agent Defaults against coverage and offered
    Send Modes when an agent is named or delivery is `typed`. Typed delivery
    is uncovered, so any Agent Default (explicit false included) is refused
@@ -19102,6 +19112,10 @@ authority; fresh reuse and switching use the shared
 
 ### Verb (`pkg/api/resume.go`)
 
+For every Claude recovery below that makes a new spawn, reuse or resume call,
+state [delivery](caller-contract.md#delivery-setting) on that call unless its
+Template supplies it.
+
 `Client.Resume` first rejects malformed parameters (including Send Mode and
 delivery) and unknown targets. Immediately after the row read, a non-Claude
 row with call-supplied delivery refuses `ErrDeliveryUnsupported`, before any
@@ -19111,9 +19125,16 @@ table delegates the whole call as described below, even without option
 overrides. Supported and uncovered conversations keep the local path. A
 Claude row (recorded agent `claude`, empty or NULL) resolves delivery through
 `planResumeBusySend` / `resumeDelivery`: the call's value first, otherwise the
-current delivery of its recorded Template. This precedes the Agent Defaults
-gate and every later preflight. Template load errors other than not found
-return unchanged, as for spawn. The resolved value is compared with the
+current delivery of its recorded Template. Without a call value, each of
+three cases returns `ErrDeliveryMissing`: no Template recorded; its file
+absent (deleted or renamed); or a loaded Template without delivery. The call
+resolves any of these; restoring delivery in the recorded Template also
+resolves the latter two. A call value is not persisted or attached to a
+Template, so a row without a recorded Template needs it on every resume.
+These checks precede the Agent Defaults gate and every later preflight,
+preserving the prior row, Busy-Send Record and Messages. Template load errors
+other than not found return unchanged, as for spawn; the loader still accepts
+omitted delivery. The resolved value is compared with the
 published record's coverage before any write; a store unable to read that
 binding or stage the chosen coverage refuses rather than infer membership.
 Resume reads the Template only for delivery and, on a switch to `busy_send`,
@@ -19285,6 +19306,10 @@ No create occurs before the move:
    - `ErrJsonlMissing`: otherwise, even if a visible older transcript exists.
      Recovery is the same fresh spawn, with no memory of the old conversation,
      which cannot be resumed through agent-director afterwards.
+
+   For either Claude recovery, state
+   [delivery](caller-contract.md#delivery-setting) on the new call unless its
+   Template supplies it.
 
    History is read only for classification, never statted for it. A
    same-agent reuse followed by a session with no transcript can therefore
@@ -19834,6 +19859,10 @@ this section names no command for them.
   with the reuse opt-in `reuse_finished` (`--reuse-finished` on the CLI)
   and a different explicit session name. (SR-18.5 lists no such case; WD
   2026-09-29 STORE.)
+
+For either Claude respawn alternative above, state
+[delivery](caller-contract.md#delivery-setting) on the new call unless its
+Template supplies it.
 
 Cursor supports same-agent reuse and agent switches under the
 [finished-id reuse](#reuse-of-a-finished-id) and [life rules](usage.md#naming-the-agent).
@@ -21249,6 +21278,8 @@ refuse and `expire` keeps; docs/operator-actions.md gives the
 procedure), not a cleanup or recovery step: `expire` removes finished
 rows, and a finished id is spawned again with the reuse opt-in
 `reuse_finished` (`--reuse-finished` on the CLI).
+For Claude, state [delivery](caller-contract.md#delivery-setting) on that
+new call unless its Template supplies it.
 
 ### Cron user invariant
 
@@ -21323,11 +21354,25 @@ reuse and switches follow the shared finished-row lifecycle.
 
 ```
 agent-director find-missing        # reconcile frozen rows → ended or missing
-agent-director resume --instance-id <id>   # relaunch the latest saved session
+```
+
+For Claude, choose the wanted [delivery](caller-contract.md#delivery-setting):
+
+```sh
+agent-director resume --instance-id <id> --delivery busy_send
+```
+
+For other agents:
+
+```sh
+agent-director resume --instance-id <id>
 ```
 
 **`ErrJsonlNeverWritten` vs `ErrJsonlMissing` (b.v2c).** A resume can fail two
-ways for Claude/Codex, and the errors mean different things:
+ways for Claude/Codex, and the errors mean different things.
+For each Claude spawn/reuse recovery below, state
+[delivery](caller-contract.md#delivery-setting) on the new call unless its
+Template supplies it:
 
 - `ErrJsonlNeverWritten` — the row has a session id but no transcript path is
   recorded in its current life (persisted `jsonl_path` NULL and an empty
@@ -21365,7 +21410,9 @@ may inspect an older transcript independently in the agent's own tools;
 agent-director offers no historical-session recovery verb.
 
 **Claude/Codex recovery is `find-missing` → `resume`, or a reuse.** `find-missing`
-then `resume` brings the conversation back. When `resume` cannot
+then `resume` brings the conversation back. For either Claude route, state
+[delivery](caller-contract.md#delivery-setting) on the new call unless its
+Template supplies it. When `resume` cannot
 (`ErrNoSessionId`, `ErrJsonlNeverWritten`, `ErrJsonlMissing`, or
 `ErrReservedEnvKey` for a row whose stored `extra_env` sets `HOME` or
 has a malformed key; see [Reserved `HOME` in
@@ -21458,6 +21505,8 @@ adds it here.
   opt-in once the name is free, and, when the row was not ended, only
   after `get` shows it `ended` or `missing`; a plain spawn of the id
   collides with the finished row.
+  For Claude, state [delivery](caller-contract.md#delivery-setting) on the
+  new call unless its Template supplies it.
 - The own-id conflict: `ErrTmuxSessionConflict` "this row's own id" means
   the row's own session, at least the starting-session bound old, on a
   row that ended at least the stopping window ago (or the row's agent
@@ -21587,6 +21636,8 @@ adds it here.
   `ErrTmuxUnresponsive` of a `resume` or reuse after "duplicate session"
   whose restore left the row changed or `pending` (see
   [After "duplicate session"](#after-duplicate-session)).
+  For Claude, state [delivery](caller-contract.md#delivery-setting) on the
+  new call unless its Template supplies it.
 - A caller retries no more often than it needs to; for UNAVAILABLE, with
   backoff and a cap, and it alerts when the cap is reached.
 
@@ -21924,6 +21975,9 @@ back unnoticed.
    its latest conversation back; a reuse starts a fresh conversation with
    no memory of the old conversation. Same-agent history stays inspectable,
    but no archived session can be resumed through agent-director.
+   For every Claude route above, state
+   [delivery](caller-contract.md#delivery-setting) on the new call unless its
+   Template supplies it.
 
 ## Known limitations
 
@@ -23616,8 +23670,8 @@ except to assert that such a hook is ignored. Instead:
   every resume that should relaunch it:
 
   ```bash
-  id="$(PATH="/opt/driver/stand-in-claude:$PATH" agent-director spawn --cwd /tmp --agent claude | jq -r '.instance_id')"
-  PATH="/opt/driver/stand-in-claude:$PATH" agent-director resume --instance-id "$id"
+  id="$(PATH="/opt/driver/stand-in-claude:$PATH" agent-director spawn --cwd /tmp --agent claude --delivery busy_send | jq -r '.instance_id')"
+  PATH="/opt/driver/stand-in-claude:$PATH" agent-director resume --instance-id "$id" --delivery busy_send
   ```
 
   Not `--extra-env PATH=…`: tmux (3.3a in the image) gives a new pane the

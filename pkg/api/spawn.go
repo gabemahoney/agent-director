@@ -148,6 +148,9 @@ func runSpawnWithReuseStore(s *store.Store, collisions spawn.CollisionChecker, r
 	if err := spawn.Validate(&r); err != nil {
 		return SpawnResult{}, err
 	}
+	if r.Agent == config.AgentClaude && r.Delivery == nil {
+		return SpawnResult{}, deliveryMissingError("spawn of agent claude", r.Template != "")
+	}
 	if r.Agent != config.AgentClaude && r.Delivery != nil {
 		template := ""
 		if r.TemplateDeliverySupplied {
@@ -281,7 +284,8 @@ func hasControlChar(id string) bool {
 // id would start a second agent. Then retry an explicit InstanceID with
 // ReuseFinished and the row's agent (SpawnParams.Agent; the error's
 // description names it, and get shows it): without ReuseFinished, the spawn
-// collides with the id's finished row (ErrInstanceIdCollision).
+// collides with the id's finished row (ErrInstanceIdCollision). For Claude,
+// state delivery as busy_send or typed in the Template or on each call.
 //
 // The spawn names its agent (case-sensitive): SpawnParams.Agent,
 // else the template's agent, else the call is refused with ErrAgentMissing; no
@@ -291,7 +295,7 @@ func hasControlChar(id string) bool {
 // supplied list, an empty one included, replaces the template's and is never
 // refused for its owner. A codex agent launches the interactive Codex program
 // in the same tmux session, with the same row, labels and delivery contract as
-// a claude one; every refusal below applies to it, and agent-director's own
+// a claude one; the agent-independent refusals below apply to it, and agent-director's own
 // per-launch settings (hooks, hook trust, the typing setting) are passed on its
 // command line, never written to a Codex folder.
 //
@@ -410,6 +414,9 @@ func hasControlChar(id string) bool {
 //     exceeds the exec-size preflight budget or contains NUL. Refused before
 //     pre-trust, launch files, the insert or reuse reset; no row is inserted or
 //     changed and nothing is launched.
+//   - ErrDeliveryMissing: the resolved Agent is Claude without delivery from
+//     the call or Template. State delivery as busy_send or typed in the
+//     Template or on the call; nothing is written or launched.
 //   - ErrDeliveryUnsupported: the resolved Agent is not Claude and delivery
 //     (busy_send or typed) comes from the call, Template or both. Leave it
 //     off the call and, if the Template states it, name a Template without

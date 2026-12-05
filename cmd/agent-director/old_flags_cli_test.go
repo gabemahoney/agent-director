@@ -172,7 +172,7 @@ func oldIDVerbs() []oldIDVerb {
 		{verb: "send-keys", state: store.StateWaiting, pane: true, flags: only("send-keys", "--text", "hi"), value: rowID},
 		{verb: "kill", state: store.StateWaiting, pane: true, flags: only("kill"), value: rowID},
 		{verb: "pause", state: store.StateEnded, flags: only("pause"), value: rowID},
-		{verb: "resume", state: store.StateEnded, flags: only("resume"), value: rowID},
+		{verb: "resume", state: store.StateEnded, flags: only("resume", "--delivery", "busy_send"), value: rowID},
 		// A Codex row: force-delivery succeeds on an uncovered agent (refused,
 		// agent_not_covered), while a covered one's force is E5's.
 		{verb: "force-delivery", state: store.StateEnded, opts: []apitest.SpawnOption{apitest.WithAgent("codex")},

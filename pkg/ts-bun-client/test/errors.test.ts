@@ -27,6 +27,7 @@ import {
   ErrAgentInvalid,
   ErrAgentMissing,
   ErrCantSend,
+  ErrDeliveryMissing,
   ErrDeliveryUnsupported,
   ErrSendAcceptedForceFailed,
   ErrOldLayout,
@@ -80,12 +81,18 @@ test.each([
   ["ErrSubmissionUnconfirmed", ErrSubmissionUnconfirmed, "send-keys"],
   ["ErrCantSend", ErrCantSend, "send-keys"],
   ["ErrDeliveryUnsupported", ErrDeliveryUnsupported, "spawn"],
+  ["ErrDeliveryMissing", ErrDeliveryMissing, "spawn"],
   ["ErrSendAcceptedForceFailed", ErrSendAcceptedForceFailed, "send-keys"],
 ] as const)("%s: the exported class is what both factories build from its err_name", (name, Class, verb) => {
-  const thrown = thrownBy(() => throwFromEnvelope(verb, { err_name: name, err_description: "d" }));
-  for (const err of [errorFromEnvelope(verb, name, "d"), thrown]) {
+  const description = name === "ErrDeliveryMissing"
+    ? "spawn of agent claude: state delivery as busy_send or typed on the call; nothing was written or launched"
+    : "d";
+  const envelope = JSON.parse(JSON.stringify({ err_name: name, err_description: description }));
+  const thrown = thrownBy(() => throwFromEnvelope(verb, envelope));
+  for (const err of [errorFromEnvelope(verb, envelope.err_name, envelope.err_description), thrown]) {
     expect(err).toBeInstanceOf(Class);
     expect((err as AgentDirectorError).verb).toBe(verb);
+    expect((err as AgentDirectorError).errDescription).toBe(description);
     expect((err as AgentDirectorError).errDetails).toBeNull();
     expect(err).not.toBeInstanceOf(ErrUnknownErrorName);
   }

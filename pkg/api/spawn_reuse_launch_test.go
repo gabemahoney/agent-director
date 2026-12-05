@@ -184,6 +184,7 @@ func TestDroidRulesRefusalWritesNothing(t *testing.T) {
 					c, logs := e.configClient(t, body)
 					p := reuseParams(t, r, reuseRequest{Args: paneOnlyArgs("droid", "model")})
 					p.Agent = "droid"
+					p.Delivery = ordinaryDelivery(p.Agent)
 					roots := []string{filepath.Join(adConfigDir(home), "launch"), filepath.Join(adConfigDir(home), "templates")}
 					files, before := snapshotTrees(t, roots), e.snapshotReuse(t, r)
 					_, err = c.Spawn(p)
@@ -644,6 +645,7 @@ func TestSpawnReuseLabelStep(t *testing.T) {
 
 			p := reuseParams(t, r, reuseRequest{})
 			p.Agent = tc.agent
+			p.Delivery = ordinaryDelivery(p.Agent)
 			_, _, err := e.reuse(t, p)
 			c := rlOneCreate(t, e, r.Socket, tc.want...)
 			l := e.rec.SocketCallsOf(label)[0]
@@ -1084,6 +1086,7 @@ func TestDroidGuardRefusalWritesNothing(t *testing.T) {
 					c, log := e.configClient(t, body)
 					p := reuseParams(t, r, reuseRequest{Args: paneOnlyArgs("droid", "model")})
 					p.Agent = "droid"
+					p.Delivery = ordinaryDelivery(p.Agent)
 					roots := []string{filepath.Join(adConfigDir(home), "launch"), filepath.Join(adConfigDir(home), "templates")}
 					files, before := snapshotTrees(t, roots), e.snapshotReuse(t, r)
 					err = invoke(c, p)
@@ -1183,7 +1186,7 @@ func TestDroidGuardReadAtEachLaunch(t *testing.T) {
 	assertLaneOverlay(t, retained, false)
 }
 
-// TestDeliveryLaunchCoverage (b.7ff SR-4.1, SR-4.2, SR-6.3, SR-2.1, SR-1.5):
+// TestAdviceFollow_A37_DeliveryLaunchCoverage (b.7ff SR-4.1, SR-4.2, SR-6.3, SR-2.1, SR-1.5):
 // a Claude fresh spawn's or reuse's Delivery Setting, from the call or its
 // Template (the call's over the Template's), decides its Launch throughout:
 // busy send's owned wake and steer hooks in its settings, the coverage on the
@@ -1192,8 +1195,11 @@ func TestDroidGuardReadAtEachLaunch(t *testing.T) {
 // way the startup prompt is an agent argument and nothing is typed. The row
 // records the Template the call named, as spelt, or none, replacing a reused
 // row's; no public response shows it.
-func TestDeliveryLaunchCoverage(t *testing.T) {
+func TestAdviceFollow_A37_DeliveryLaunchCoverage(t *testing.T) {
 	// Serial: it sets HOME with t.Setenv.
+	adviceAssertManifest(t, "spawn", "", "Claude needs delivery busy_send/typed via call/Template.")
+	adviceAssertManifest(t, "spawn", "delivery", "Claude requires delivery busy_send or typed on the call or in the Template, else ErrDeliveryMissing before writes/launch.")
+	adviceAssertGoDoc(t, "spawn.go", "Spawn", "State delivery as busy_send or typed in the Template or on the call; nothing is written or launched.")
 	const named, prior = "Delivery.Mixed_Case-1", deliveryPriorTemplate
 	args := []string{"--model", "sonnet", "startup prompt: say hi"}
 	for _, tc := range []struct {
@@ -1201,6 +1207,9 @@ func TestDeliveryLaunchCoverage(t *testing.T) {
 		reuse, wasTyped bool   // a reuse, of a row whose Launch was typed
 		call, template  string // the call's and the Template's delivery; template "": no Template
 		covered         bool
+		missing         bool
+		oldAgent        string // an old Template without delivery; "agentless" leaves agent absent
+		repairTemplate  bool
 	}{
 		{name: "spawn/call typed", call: "typed"},
 		{name: "spawn/call busy_send", call: "busy_send", covered: true},
@@ -1209,19 +1218,34 @@ func TestDeliveryLaunchCoverage(t *testing.T) {
 		{name: "reuse/call typed", reuse: true, call: "typed"},
 		{name: "reuse of a typed row/Template busy_send", reuse: true, wasTyped: true, template: "busy_send", covered: true},
 		{name: "reuse/call typed over Template busy_send", reuse: true, call: "typed", template: "busy_send"},
+		{name: "spawn/missing no Template/call", missing: true, call: "typed"},
+		{name: "reuse/missing no Template/call", reuse: true, missing: true, call: "busy_send", covered: true},
+		{name: "spawn/missing old Claude Template/call", missing: true, oldAgent: "claude", call: "busy_send", covered: true},
+		{name: "reuse/missing old Claude Template/call", reuse: true, missing: true, oldAgent: "claude", call: "typed"},
+		{name: "spawn/missing agentless Template/call", missing: true, oldAgent: "agentless", call: "typed"},
+		{name: "reuse/missing agentless Template/call", reuse: true, missing: true, oldAgent: "agentless", call: "busy_send", covered: true},
+		{name: "spawn/missing old Claude Template/Template", missing: true, oldAgent: "claude", repairTemplate: true, template: "typed"},
+		{name: "reuse/missing old Claude Template/Template", reuse: true, missing: true, oldAgent: "claude", repairTemplate: true, template: "busy_send", covered: true},
+		{name: "spawn/missing agentless Template/Template", missing: true, oldAgent: "agentless", repairTemplate: true, template: "busy_send", covered: true},
+		{name: "reuse/missing agentless Template/Template", reuse: true, missing: true, oldAgent: "agentless", repairTemplate: true, template: "typed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			e := newReuseEnv(t)
 			c, _ := e.client(t)
 			p, kind := api.SpawnParams{Agent: "claude", CWD: t.TempDir(), NoPreTrust: true, AgentArgs: args}, "spawn"
-			if tc.reuse {
+			var r reuseRow
+			if tc.reuse || tc.missing {
 				opts := []apitest.SpawnOption{apitest.WithTemplateName(prior)}
 				if tc.wasTyped {
 					opts = append(opts, apitest.WithBusySendCapabilities(nil))
 				}
-				p, kind = reuseParams(t, e.seedReusable(t, agentGone, reuseRowSpec{Opts: opts}), reuseRequest{Args: args}), "reuse"
+				r = e.seedReusable(t, agentGone, reuseRowSpec{Opts: opts})
 			}
+			if tc.reuse {
+				p, kind = reuseParams(t, r, reuseRequest{Args: args}), "reuse"
+			}
+			p.Delivery = nil // Preserve the Template-only cases after ordinary reuse setup.
 			if tc.call != "" {
 				p.Delivery = ptr(tc.call)
 			}
@@ -1233,9 +1257,44 @@ func TestDeliveryLaunchCoverage(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if tc.missing {
+				// A37: "state delivery as busy_send or typed in the Template
+				// or on the call". The refused request names neither value.
+				p.Delivery, p.NoPreTrust = nil, false
+				old := apitest.TemplateFields{Delivery: nil}
+				if tc.oldAgent != "" {
+					if tc.oldAgent != "agentless" {
+						old.Agent = tc.oldAgent
+					}
+					p.Template, wantName = named, named
+					if _, err := apitest.SeedTemplate(config.TemplatesDir(), named, apitest.TemplateBody(old)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before := e.snapshotBusy(t, "spawn", r.resumeRow)
+				files := delegateFiles(t, os.Getenv("HOME"))
+				_, err := c.Spawn(p)
+				assertDeliveryMissing(t, err, p.Template != "")
+				e.assertBusyRefusedAs(t, before, "", "ErrDeliveryMissing")
+				if got := delegateFiles(t, os.Getenv("HOME")); !reflect.DeepEqual(got, files) {
+					t.Error("missing delivery changed files")
+				}
+				if tc.repairTemplate {
+					old.Delivery = ptr(tc.template)
+					if _, err := apitest.SeedTemplate(config.TemplatesDir(), named, apitest.TemplateBody(old)); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					p.Delivery = ptr(tc.call)
+				}
+			}
+			templates := snapshotTrees(t, []string{config.TemplatesDir()})
 			res, err := c.Spawn(p)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if got := snapshotTrees(t, []string{config.TemplatesDir()}); !reflect.DeepEqual(got, templates) {
+				t.Error("launch rewrote Template files")
 			}
 			id := res.InstanceID
 
@@ -1489,6 +1548,7 @@ func TestAdviceFollow_A36_TypedLaunchDefaults(t *testing.T) {
 func deliveryParams(t *testing.T, r reuseRow, op string) api.SpawnParams {
 	t.Helper()
 	p := reuseParams(t, r, reuseRequest{})
+	p.Delivery = nil // The caller tests delivery resolution, including omission.
 	if op == "spawn" {
 		p.InstanceID, p.ReuseFinished, p.TmuxSessionName, p.CWD = "typed-"+uuid.NewString()[:8], false, "", t.TempDir()
 	}

@@ -30,7 +30,7 @@ import (
 // resumeRemovedRetry is resume's retry sentence after "duplicate session"
 // once the restore found the row removed (b.gu6): a retried resume finds no
 // row, and a later spawn of the id starts afresh.
-const resumeRemovedRetry = "there is no row left to resume; later, a spawn of the id starts afresh"
+const resumeRemovedRetry = "there is no row left to resume; later, a spawn of the id starts afresh; for Claude, state delivery as busy_send or typed in the Template or on the call"
 
 // heldRetry is the retry sentence an unanswered or transient case ends with
 // after "duplicate session", by the restore's result (b.gu6): "retry later"

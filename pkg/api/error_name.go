@@ -137,6 +137,8 @@ func errorName(err error) string {
 		return "ErrSubmissionUnconfirmed"
 	case errors.Is(err, ErrDeliveryUnsupported):
 		return "ErrDeliveryUnsupported"
+	case errors.Is(err, ErrDeliveryMissing):
+		return "ErrDeliveryMissing"
 	case errors.Is(err, ErrCantSend):
 		return "ErrCantSend"
 	case errors.Is(err, ErrSendAcceptedForceFailed):

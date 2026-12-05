@@ -281,6 +281,9 @@ Inspect each session (steps 1 to 3), then:
   ended its own row: spawn again with `--reuse-finished`, the row's agent
   (`get` shows it) as `--agent`, and another `--tmux-session-name`.
 
+For a Claude recovery above, also supply delivery on the call or in its
+applicable Template; see [Delivery Setting](caller-contract.md#delivery-setting).
+
 ## A session of another agent-director store
 
 `ErrTmuxSessionConflict` ("another agent-director store"), or a label whose last
@@ -401,6 +404,8 @@ session's label (steps 1 and 2), list its panes (step 4b), look (step 3), then:
 
 - Nothing of value runs there: end the session (steps 4 and 5); a recovery check
   (a state read or `sweep`) then marks the row; resume or reuse the id.
+  For Claude, state [delivery](caller-contract.md#delivery-setting) on the
+  new call unless its Template supplies it.
 - Another program someone uses runs there: leave it, remove only its claim with
   `tmux -u -S '<socket>' set-option -t '<session id>' -u @ad_owner`, and tell
   its owner; a recovery check (a state read or `sweep`) then settles the row.
@@ -419,6 +424,8 @@ panes (step 4b), the agent's `@ad_pane` is `<token> <pane id>`.
   the row `missing` though the agent may still run. End the session with
   `agent-director kill` while the row is live, by hand once `missing`
   (steps 4 and 5), then resume or reuse the id.
+  For Claude, state [delivery](caller-contract.md#delivery-setting) on the
+  new call unless its Template supplies it.
 
 ## A `pending` row with no launch start or token
 
@@ -432,6 +439,8 @@ agent-director process started before it.
    Wanted, or someone else's: leave it; a recovery check (a state read or
    `sweep`) marks the row `missing` once nothing of it runs. Then resume or
    reuse the id.
+   For Claude, state [delivery](caller-contract.md#delivery-setting) on the
+   new call unless its Template supplies it.
 
 ## Stopping a set of agents before a binary change
 
@@ -795,6 +804,8 @@ migrated store. Stop the caller and whatever starts agents (step 1 of
    fields do not exclude a pre-upgrade agent.
 2. Deploy the caller's version; it resumes or reuses those rows (never delete
    them: `resume` needs their current session and launch settings).
+   For Claude, state [delivery](caller-contract.md#delivery-setting) on the
+   new call unless its Template supplies it.
 
 **Back** (the caller's version cannot be deployed): follow
 [Going back to the previous release](#going-back-to-the-previous-release); it

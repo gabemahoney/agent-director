@@ -85,6 +85,8 @@ func TestDeliveryResumeBoundary(t *testing.T) {
 	// explicit empty agent. The API must treat that representation as Claude.
 	for _, agent := range []string{"claude", ""} {
 		r := e.seedRow(t, resumableSpec{State: store.StateWorking, Opts: []apitest.SpawnOption{apitest.WithAgent(agent)}})
+		_, missing := e.c.Resume(api.ResumeParams{InstanceID: r.ID, ConfirmedDelivery: ptr(false)})
+		assertDeliveryMissing(t, missing, false)
 		for _, value := range []string{"busy_send", "typed"} {
 			_, err := e.c.Resume(api.ResumeParams{InstanceID: r.ID, Delivery: ptr(value)})
 			assertOneSentinel(t, err, api.ErrSpawnNotResumable)
@@ -252,7 +254,7 @@ func TestResumeDelegationGates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = e.c.Resume(api.ResumeParams{InstanceID: id})
+		_, err = e.c.Resume(api.ResumeParams{InstanceID: id, Delivery: ordinaryDelivery(agent)})
 		assertOneName(t, err, "ErrSpawnNotResumable")
 		if !strings.Contains(err.Error(), "state=working") || api.ErrDetails(err) != nil {
 			t.Fatalf("local gate = %v, %+v", err, api.ErrDetails(err))

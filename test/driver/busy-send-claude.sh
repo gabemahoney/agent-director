@@ -71,6 +71,12 @@ steered='["sent_unconfirmed",true,"handed_over_not_proven"]'
 
 fail() { echo "FAIL: $*"; exit 1; }
 
+# Covered Claude launches only: later arguments retain caller overrides. Keep
+# typed, inherited and missing-setting cases on the literal CLI, not these
+# helpers. A call's delivery is not saved, so every covered resume states it.
+covered_spawn() { agent-director spawn --agent claude --delivery busy_send "$@"; }
+covered_resume() { agent-director resume --delivery busy_send "$@"; }
+
 config_toml="$HOME/.config/agent-director/config.toml"
 wrote_config=""
 

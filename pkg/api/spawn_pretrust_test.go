@@ -146,6 +146,7 @@ func TestSpawnReuseAsCodexPreTrust(t *testing.T) {
 				folder := tc.seed(t, home)
 				p := reuseParams(t, r, reuseRequest{NoPreTrust: tc.noPreTrust})
 				p.Agent = "codex"
+				p.Delivery = nil
 				p.ExtraEnv = folder.extraEnv()
 				if tc.give != nil {
 					p.ExtraEnv = tc.give
@@ -234,7 +235,7 @@ func TestSpawnRecordsNoPreTrust(t *testing.T) {
 
 			var res api.SpawnResult
 			warn := captureStderr(t, func() {
-				res, err = env.c.Spawn(api.SpawnParams{
+				res, err = env.c.Spawn(api.SpawnParams{Delivery: ptr("busy_send"),
 					Agent:      "claude",
 					CWD:        cwd,
 					InstanceID: "pretrust-" + uuid.NewString()[:8],

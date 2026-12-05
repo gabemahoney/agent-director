@@ -175,6 +175,9 @@ func runCLI(t *testing.T, binPath, dbPath string, args ...string) (envelope []by
 	if err := cmd.Run(); err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
+			if stdout.Len() != 0 {
+				t.Errorf("CLI error wrote stdout: %q; want only the stderr envelope", stdout.String())
+			}
 			return stderr.Bytes(), ee.ExitCode()
 		}
 		t.Fatalf("runCLI: unexpected exec error: %v", err)

@@ -24,7 +24,7 @@ func TestCLISpawnGlobalWordsAfterSeparator(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, cwd, decoy := t.TempDir(), t.TempDir(), t.TempDir()
-			args := []string{"spawn", "--cwd", cwd, "--agent", "claude", "--no-pre-trust"}
+			args := []string{"spawn", "--cwd", cwd, "--agent", "claude", "--delivery", "busy_send", "--no-pre-trust"}
 			if tc.template {
 				seedTemplate(t, home, "T", apitest.TemplateFields{Agent: "claude", AgentArgs: []string{"--model", "template-model"}})
 				args = append(args, "--template", "T")

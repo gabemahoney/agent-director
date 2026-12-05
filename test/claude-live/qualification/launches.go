@@ -113,8 +113,15 @@ func (e *Exercise) spawnConfigured(ctx context.Context, id, prompt string, optio
 		relay = "on"
 	}
 	args := []string{"spawn", "--agent", "claude", "--cwd", work, "--instance-id", iid, "--tmux-session-name", iid, "--relay-mode", relay}
-	if options.Delivery != "" {
-		args = append(args, "--delivery", options.Delivery)
+	// The released setup-launches binary predates the delivery flag.
+	if !options.Legacy {
+		delivery := options.Delivery
+		if delivery == "" && options.Template == "" {
+			delivery = "busy_send"
+		}
+		if delivery != "" {
+			args = append(args, "--delivery", delivery)
+		}
 	}
 	if options.Template != "" {
 		args = append(args, "--template", options.Template)

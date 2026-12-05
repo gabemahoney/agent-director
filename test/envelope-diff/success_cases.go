@@ -120,10 +120,10 @@ var successCases = append([]successCase{
 			return dir, map[string]any{"cwd": "/tmp"}
 		},
 		params: func(ctx map[string]any) map[string]any {
-			return map[string]any{"cwd": ctx["cwd"], "agent": "claude"}
+			return map[string]any{"cwd": ctx["cwd"], "agent": "claude", "delivery": "busy_send"}
 		},
 		cliArgv: func(ctx map[string]any) []string {
-			return []string{"spawn", "--agent", "claude", "--cwd", ctx["cwd"].(string)}
+			return []string{"spawn", "--agent", "claude", "--cwd", ctx["cwd"].(string), "--delivery", "busy_send"}
 		},
 		extraSetup:   plantClaudeJSON,
 		wantPreTrust: "ok",
@@ -362,12 +362,10 @@ var successCases = append([]successCase{
 			}
 		},
 		params: func(ctx map[string]any) map[string]any {
-			return map[string]any{"instance_id": ctx["id"]}
+			return resumeParams(ctx["id"].(string))
 		},
 		cliArgv: func(ctx map[string]any) []string {
-			return []string{"resume",
-				"--instance-id", ctx["id"].(string),
-			}
+			return resumeArgv(ctx["id"].(string))
 		},
 		extraSetup: func(t *testing.T, homeDir string, ctx map[string]any) {
 			// HOME has been pointed at homeDir by the test driver before

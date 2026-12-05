@@ -42,7 +42,8 @@ func advResumeNoSessionAdvice(agent string) string {
 	return "if the agent reports in, the row becomes live, and if the launch was abandoned or failed, find-missing marks the row missing " +
 		"once the pending grace period has passed since its launch start; the row has no session id, so there is no conversation to resume: " +
 		"once a shared check marks it missing, if get still shows no session id, spawn the id again with the reuse opt-in reuse_finished " +
-		"(--reuse-finished on the CLI) and agent " + agent + " (--agent " + agent + " on the CLI); nothing was written"
+		"(--reuse-finished on the CLI) and agent " + agent + " (--agent " + agent + " on the CLI)" +
+		advReuseDelivery(agent) + "; nothing was written"
 }
 
 // advResumeRowAgents are the agents a row the recourse tests seed records.
@@ -168,6 +169,8 @@ func TestAdviceFollow_B1_LaunchInProgressFindMissing(t *testing.T) {
 	t.Parallel()
 	adviceAssertGoDoc(t, "resume.go", "Resume", advResumeLaunchInProgressDoc)
 	adviceAssertGoDoc(t, "errors.go", "ErrSpawnNotResumable", advResumeLaunchNoSessionErrDoc)
+	adviceAssertGoDoc(t, "resume.go", "Resume", "For Claude, state delivery as busy_send or typed in the Template or on the call.")
+	adviceAssertGoDoc(t, "errors.go", "ErrSpawnNotResumable", "For Claude, state delivery as busy_send or typed in the Template or on the call.")
 	for _, o := range advResumePendings() {
 		t.Run(o.name, func(t *testing.T) {
 			e := newKillEnv(t)
@@ -309,7 +312,7 @@ func TestAdviceFollow_B3_LostRaceGetThenAct(t *testing.T) {
 			var raced apitest.SpawnColumns
 			var racedPresent bool
 			var creates int
-			s.afterGet(func() {
+			s.afterExamination(func() {
 				tc.race(t, e, r.ID, other)
 				raced, racedPresent = advResumeRow(t, e, r.ID)
 				creates = len(e.rec.SocketCallsOf(tmux.CallCreate))
@@ -358,6 +361,7 @@ func advResumeRecourse(t *testing.T, e *killEnv, r reuseRow, want error, agent s
 
 	p := reuseParams(t, r, reuseRequest{})
 	p.Agent = agent
+	p.Delivery = ordinaryDelivery(p.Agent)
 	res, logs, err := e.reuse(t, p)
 	if err != nil || res.InstanceID != r.ID {
 		t.Fatalf("spawn of %s with the reuse opt-in = %+v, %v (log %q); want it launched", r.ID, res, err, logs)
@@ -375,6 +379,7 @@ func advResumeRecourse(t *testing.T, e *killEnv, r reuseRow, want error, agent s
 func TestAdviceFollow_B4_NoSessionIdSpawnWithReuse(t *testing.T) {
 	// Serial: it checks every record written to the shared trail since its mark.
 	adviceAssertGoDoc(t, "errors.go", "ErrNoSessionId", "To recover, spawn again with the same id, opting in to reuse (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent, which get shows) to start a fresh conversation in the retained life")
+	adviceAssertGoDoc(t, "errors.go", "ErrNoSessionId", "For Claude, state delivery as busy_send or typed in the Template or on the call.")
 	for _, agent := range advResumeRowAgents {
 		t.Run(agent+" row", func(t *testing.T) {
 			e := newKillEnv(t)
@@ -389,6 +394,7 @@ func TestAdviceFollow_B4_NoSessionIdSpawnWithReuse(t *testing.T) {
 func TestAdviceFollow_B5_JsonlMissingSpawnWithReuse(t *testing.T) {
 	// Serial: it checks every record written to the shared trail since its mark.
 	adviceAssertGoDoc(t, "errors.go", "ErrJsonlMissing", "To recover, spawn again with the same id, opting in to reuse (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent, which get shows) for a fresh conversation in the retained life")
+	adviceAssertGoDoc(t, "errors.go", "ErrJsonlMissing", "For Claude, state delivery as busy_send or typed in the Template or on the call.")
 	for _, agent := range advResumeRowAgents {
 		t.Run(agent+" row", func(t *testing.T) {
 			e := newKillEnv(t)
@@ -406,6 +412,7 @@ func TestAdviceFollow_B5_JsonlMissingSpawnWithReuse(t *testing.T) {
 func TestAdviceFollow_B6_JsonlNeverWrittenSpawnWithReuse(t *testing.T) {
 	// Serial: it checks every record written to the shared trail since its mark.
 	adviceAssertGoDoc(t, "errors.go", "ErrJsonlNeverWritten", "To recover, spawn again with the same id, opting in to reuse (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent, which get shows) for a fresh conversation in the retained life")
+	adviceAssertGoDoc(t, "errors.go", "ErrJsonlNeverWritten", "For Claude, state delivery as busy_send or typed in the Template or on the call.")
 	for _, agent := range advResumeRowAgents {
 		t.Run(agent+" row", func(t *testing.T) {
 			e := newKillEnv(t)

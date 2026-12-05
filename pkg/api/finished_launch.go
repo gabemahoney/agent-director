@@ -121,7 +121,7 @@ func ownerReleaser(s any, owner LaunchOwner) launchOwnerReleaser {
 // because the condition behind the ErrTmuxUnresponsive (a session still
 // stopping, an unanswered re-lookup) may persist, and an immediate spawn
 // could meet it as a name conflict.
-const resumeRemovedRetry = "there is no row left to resume; later, a spawn of the id starts afresh"
+const resumeRemovedRetry = "there is no row left to resume; later, a spawn of the id starts afresh; for Claude, state delivery as busy_send or typed in the Template or on the call"
 
 // finishedLaunch is one launch onto a row examined as finished, after the
 // write that began it applied and the create returned: the verb's values;

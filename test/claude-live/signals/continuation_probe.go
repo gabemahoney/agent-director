@@ -26,7 +26,7 @@ func probeContinuation(ctx context.Context, r *runner.Run) (err error) {
 	}
 	owner := len(r.Manifest.Owned)
 	r.Manifest.Owned = append(r.Manifest.Owned, runner.Owned{InstanceID: id, CWD: work, Socket: r.Socket, Started: r.Now().UTC()})
-	cmd, _, err := r.AD(ctx, "spawn-continuation", "spawn", "--agent", "claude", "--cwd", work, "--instance-id", id, "--tmux-session-name", id, "--relay-mode", "on", "--send-mode", "wait_turn", "--confirmed-delivery", "--", "--model", "claude-sonnet-5-5", "--effort", "medium", "--allowedTools", "Bash", "--append-system-prompt", "You are a terse test agent. Follow this harmless bounded probe literally. Never use subagents or background tools. Permit exactly the requested foreground Bash loops in the launch prompt, one sibling Stop continuation, and the later wake. Do not read other files.", ContinuationStartupOrder)
+	cmd, _, err := r.AD(ctx, "spawn-continuation", "spawn", "--agent", "claude", "--delivery", "busy_send", "--cwd", work, "--instance-id", id, "--tmux-session-name", id, "--relay-mode", "on", "--send-mode", "wait_turn", "--confirmed-delivery", "--", "--model", "claude-sonnet-5-5", "--effort", "medium", "--allowedTools", "Bash", "--append-system-prompt", "You are a terse test agent. Follow this harmless bounded probe literally. Never use subagents or background tools. Permit exactly the requested foreground Bash loops in the launch prompt, one sibling Stop continuation, and the later wake. Do not read other files.", ContinuationStartupOrder)
 	r.Manifest.Cases = append(r.Manifest.Cases, runner.Case{ID: "startup-continuation", Text: ContinuationStartupOrder, InstanceID: id, Started: cmd.Started, Command: cmd.Stdout, Ready: err == nil})
 	if err != nil {
 		return err

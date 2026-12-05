@@ -42,9 +42,25 @@ func assertDeliveryUnsupported(t *testing.T, err error) {
 	}
 }
 
+// assertDeliveryMissing pins the public identity and the applicable remedy.
+func assertDeliveryMissing(t *testing.T, err error, template bool) {
+	t.Helper()
+	assertOneName(t, err, "ErrDeliveryMissing")
+	where := "on the call"
+	if template {
+		where = "in the Template or on the call"
+	}
+	adviceAssertAdvice(t, err, api.ErrDeliveryMissing, "state delivery as busy_send or typed "+where+"; nothing was written or launched")
+	if api.ErrDetails(err) != nil {
+		t.Errorf("missing delivery has err_details: %#v", api.ErrDetails(err))
+	}
+}
+
 // Each delivery refusal precedes directory creation and atomic overwrite.
 func TestDeliveryMakeTemplateRefusals(t *testing.T) {
 	// Serial: scratch HOME and whole-trail snapshots.
+	adviceAssertManifest(t, "make-template", "", "Claude needs delivery busy_send or typed.")
+	adviceAssertManifest(t, "make-template", "delivery", "A named Claude agent requires it (ErrDeliveryMissing before writes)", "an agent-less Template may omit it, storing no key.")
 	for _, tc := range []struct {
 		name                  string
 		p                     api.MakeTemplateParams
@@ -56,6 +72,10 @@ func TestDeliveryMakeTemplateRefusals(t *testing.T) {
 		{"agent-first", api.MakeTemplateParams{Agent: "unknown", Delivery: ptr("busy_send")}, "ErrTemplateMalformed", "", "agent"},
 		{"args-owner-first", api.MakeTemplateParams{AgentArgs: []string{"--model", "x"}, Delivery: ptr("typed")}, "ErrTemplateAgentMissing", "", "agent_args"},
 		{"extra-env-first", api.MakeTemplateParams{Agent: "codex", Delivery: ptr("typed"), ExtraEnv: map[string]string{"HOME": "/elsewhere"}}, "ErrReservedEnvKey", "", "HOME"},
+		{"missing-extra-env-first", api.MakeTemplateParams{Agent: "claude", ExtraEnv: map[string]string{"HOME": "/elsewhere"}}, "ErrReservedEnvKey", "", "HOME"},
+		{"missing-agent-first", api.MakeTemplateParams{Agent: "unknown"}, "ErrTemplateMalformed", "", "agent"},
+		{"missing", api.MakeTemplateParams{Agent: "claude"}, "ErrDeliveryMissing", "", ""},
+		{"missing-before-default", api.MakeTemplateParams{Agent: "claude", ConfirmedDelivery: ptr(false)}, "ErrDeliveryMissing", "", ""},
 		{"codex-before-default", api.MakeTemplateParams{Agent: "codex", Delivery: ptr("busy_send"), ConfirmedDelivery: ptr(false)}, "ErrDeliveryUnsupported", "", ""},
 		{"cursor", api.MakeTemplateParams{Agent: "cursor", Delivery: ptr("typed")}, "ErrDeliveryUnsupported", "", ""},
 		{"droid", api.MakeTemplateParams{Agent: "droid", Delivery: ptr("busy_send")}, "ErrDeliveryUnsupported", "", ""},
@@ -77,12 +97,17 @@ func TestDeliveryMakeTemplateRefusals(t *testing.T) {
 					if _, err := apitest.SeedTemplate(config.TemplatesDir(), p.Name, body); err != nil {
 						t.Fatal(err)
 					}
+					if _, err := apitest.SeedTemplate(config.TemplatesDir(), "sibling", apitest.TemplateBody(apitest.TemplateFields{})); err != nil {
+						t.Fatal(err)
+					}
 				}
 				before := delegateFiles(t, os.Getenv("HOME"))
 				_, err := c.MakeTemplate(p)
 				switch tc.want {
 				case "ErrDeliveryUnsupported":
 					assertDeliveryUnsupported(t, err)
+				case "ErrDeliveryMissing":
+					assertDeliveryMissing(t, err, false)
 				case "ErrCantSend":
 					assertCantSend(t, err, tc.options)
 				default:
@@ -94,13 +119,29 @@ func TestDeliveryMakeTemplateRefusals(t *testing.T) {
 				if got := delegateFiles(t, os.Getenv("HOME")); !reflect.DeepEqual(got, before) {
 					t.Errorf("refusal changed files: got %v; want %v", got, before)
 				}
+				assertNoTmuxCalls(t, e.rec)
 				entries, statErr := os.ReadDir(config.TemplatesDir())
 				if !overwrite {
 					if !os.IsNotExist(statErr) {
 						t.Errorf("first save created templates directory: %v", statErr)
 					}
-				} else if statErr != nil || len(entries) != 1 || entries[0].Name() != "delivery.toml" {
-					t.Errorf("overwrite siblings = %v, %v; want only delivery.toml", entries, statErr)
+				} else if statErr != nil || len(entries) != 2 || entries[0].Name() != "delivery.toml" || entries[1].Name() != "sibling.toml" {
+					t.Errorf("overwrite siblings = %v, %v; want delivery.toml and sibling.toml", entries, statErr)
+				}
+			}
+			if tc.name == "missing" {
+				// A37: change only delivery, keeping the overwrite and the name.
+				p.Delivery = ptr("typed")
+				if _, err := c.MakeTemplate(p); err != nil {
+					t.Fatalf("literal overwrite recovery: %v", err)
+				}
+				p.Name, p.Overwrite = "new-delivery", false
+				p.Delivery = nil
+				_, err := c.MakeTemplate(p)
+				assertDeliveryMissing(t, err, false)
+				p.Delivery = ptr("busy_send")
+				if _, err := c.MakeTemplate(p); err != nil {
+					t.Fatalf("literal first-save recovery: %v", err)
 				}
 			}
 		})
@@ -120,10 +161,14 @@ func TestDeliveryMakeTemplateRoundTrip(t *testing.T) {
 		{"claude-typed", "claude", "typed", false},
 		{"agentless-busy", "", "busy_send", true},
 		{"agentless-typed", "", "typed", false},
+		{"agentless-omitted", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := api.MakeTemplateParams{Name: tc.name, Agent: tc.agent, Delivery: ptr(tc.delivery)}
 			f := apitest.TemplateFields{Agent: tc.agent, Delivery: ptr(tc.delivery)}
+			if tc.delivery == "" {
+				p.Delivery, f.Delivery = nil, nil
+			}
 			if tc.defaults {
 				p.SendMode, p.ConfirmedDelivery, p.ConfirmFromTranscripts = ptr("wait_turn"), ptr(false), ptr(false)
 				if tc.agent == "claude" {
@@ -180,10 +225,14 @@ func TestDeliverySpawnRefusalOrder(t *testing.T) {
 			{"missing-template", api.SpawnParams{Template: "missing"}, "ErrTemplateNotFound", "", false},
 			{"missing-template-with-call", api.SpawnParams{Template: "missing", Delivery: ptr("typed")}, "ErrTemplateNotFound", "", false},
 			{"unreadable-template-with-call", api.SpawnParams{Template: "unreadable", Delivery: ptr("busy_send")}, "ErrInternal", "read template unreadable", false},
+			{"unreadable-template", api.SpawnParams{Template: "unreadable"}, "ErrInternal", "read template unreadable", false},
 			{"malformed-template-with-call", api.SpawnParams{Template: "malformed", Delivery: ptr("typed")}, "ErrTemplateMalformed", "delivery", false},
 			{"named-nonclaude-template", api.SpawnParams{Template: "named", Delivery: ptr("typed")}, "ErrTemplateMalformed", "requires agent claude or no agent", false},
 			{"missing-agent", api.SpawnParams{Template: "inherit"}, "ErrAgentMissing", "", false},
 			{"invalid-agent", api.SpawnParams{Agent: "unknown", Delivery: ptr("typed")}, "ErrAgentInvalid", "", false},
+			{"missing-invalid-agent-first", api.SpawnParams{Agent: "unknown"}, "ErrAgentInvalid", "", false},
+			{"missing-extra-env-first", api.SpawnParams{Agent: "claude", ExtraEnv: map[string]string{"HOME": "/elsewhere"}}, "ErrReservedEnvKey", "", false},
+			{"missing-before-default", api.SpawnParams{Agent: "claude", ConfirmedDelivery: ptr(false)}, "ErrDeliveryMissing", "", false},
 			{"foreign-args", api.SpawnParams{Agent: "codex", Template: "foreign-args", Delivery: ptr("typed")}, "ErrAgentArgsMismatch", "", false},
 			{"permissions-first", api.SpawnParams{Agent: "cursor", Delivery: ptr("typed"), Permissions: &api.Permissions{Allow: []string{"Read"}}}, "ErrPermissionsUnsupported", "", false},
 			{"extra-env-first", api.SpawnParams{Agent: "codex", Delivery: ptr("typed"), ExtraEnv: map[string]string{"HOME": "/elsewhere"}}, "ErrReservedEnvKey", "", false},
@@ -211,6 +260,8 @@ func TestDeliverySpawnRefusalOrder(t *testing.T) {
 				_, err := client.Spawn(p)
 				if tc.want == "ErrDeliveryUnsupported" {
 					assertDeliveryUnsupported(t, err)
+				} else if tc.want == "ErrDeliveryMissing" {
+					assertDeliveryMissing(t, err, p.Template != "")
 				} else {
 					assertOneName(t, err, tc.want)
 				}
@@ -540,9 +591,9 @@ func TestBusySendOptionOrder(t *testing.T) {
 		{"resume of a live row", waiting, resume(e.st, api.ResumeParams{InstanceID: waiting.ID, ConfirmFromTranscripts: ptr(false)}), "ErrCantSend", "confirm_from_transcripts"},
 		{"resume malformed send_mode before the lookup", waiting, resume(e.st, api.ResumeParams{InstanceID: unknown, SendMode: ptr("")}), "ErrInvalidFlags", ""},
 		{"resume of an unknown id", waiting, resume(e.st, api.ResumeParams{InstanceID: unknown, ConfirmedDelivery: ptr(false)}), "ErrSpawnNotFound", ""},
-		{"resume through a store that cannot read coverage", done, resume(&hookedResumeStore{st: e.st}, api.ResumeParams{InstanceID: done.ID, SendMode: ptr("wait_turn")}), "", ""},
-		{"spawn id with a control character", waiting, spawn(c, api.SpawnParams{Agent: "claude", InstanceID: "bad\x01id", SendMode: ptr("wait_turn")}), "ErrInvalidFlags", ""},
-		{"spawn malformed send_mode", waiting, spawn(c, api.SpawnParams{Agent: "claude", SendMode: ptr("")}), "ErrInvalidFlags", ""},
+		{"resume through a store that cannot read coverage", done, resume(struct{ api.ResumeStore }{&hookedResumeStore{st: e.st}}, api.ResumeParams{InstanceID: done.ID, SendMode: ptr("wait_turn")}), "", ""},
+		{"spawn id with a control character", waiting, spawn(c, api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", InstanceID: "bad\x01id", SendMode: ptr("wait_turn")}), "ErrInvalidFlags", ""},
+		{"spawn malformed send_mode", waiting, spawn(c, api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", SendMode: ptr("")}), "ErrInvalidFlags", ""},
 		{"spawn of a disabled experimental agent", waiting, spawn(plain, api.SpawnParams{Agent: "droid", AgentArgs: busyAgentArgs("droid"), ConfirmedDelivery: ptr(false)}), "ErrExperimentalAgentDisabled", ""},
 		{"make-template malformed send_mode", waiting, makeTemplate(api.MakeTemplateParams{Name: "order", SendMode: ptr("now")}), "ErrTemplateMalformed", ""},
 		{"make-template unknown agent", waiting, makeTemplate(api.MakeTemplateParams{Name: "order", Agent: "nope", ConfirmedDelivery: ptr(false)}), "ErrTemplateMalformed", ""},
@@ -609,7 +660,7 @@ func TestBusySendTemplateDeferredDecision(t *testing.T) {
 		{"agent-less template with droid", "ErrCantSend", "send_mode, confirmed_delivery, confirm_from_transcripts",
 			api.SpawnParams{Template: "agentless", Agent: "droid", AgentArgs: busyAgentArgs("droid")}},
 		{"template naming cursor", "ErrCantSend", "confirmed_delivery", api.SpawnParams{Template: "named"}},
-		{"empty send_mode in the template", "ErrTemplateMalformed", "", api.SpawnParams{Template: "empty-mode", Agent: "claude"}},
+		{"empty send_mode in the template", "ErrTemplateMalformed", "", api.SpawnParams{Delivery: ptr("busy_send"), Template: "empty-mode", Agent: "claude"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.p.CWD = t.TempDir()

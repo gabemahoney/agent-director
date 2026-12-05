@@ -7,7 +7,7 @@ set -euo pipefail
 . /opt/driver/busy-send-claude.sh lehrec
 . /opt/driver/late-end-hook/lateend.sh
 
-agent-director spawn --agent claude --cwd "$work" --instance-id "$id" \
+covered_spawn --cwd "$work" --instance-id "$id" \
     --tmux-session-name "cd-lehr-$tag" >/dev/null
 launched spawn startup
 fixture_a=22222222-2222-4222-8222-222222222222   # the fixture's own prompt id

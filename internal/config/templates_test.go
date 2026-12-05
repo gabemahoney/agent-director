@@ -303,8 +303,9 @@ func TestLoadTemplateLoadsAgent(t *testing.T) {
 // checks run in load order, relay_mode then agent then agent_args without an
 // agent, so each row beside an earlier failure reports the earlier one.
 func TestLoadTemplateRefusesAgent(t *testing.T) {
+	const deliveryAdvice = "; for a Claude launch, also state delivery as busy_send or typed in the template or on the call"
 	const missingText = "agent_args are set but the template names no agent; " +
-		`add agent = "claude", "codex" or "cursor", or remove agent_args`
+		`add agent = "claude", "codex" or "cursor", or remove agent_args` + deliveryAdvice
 	args := []string{"--model", "opus"}
 	cases := []struct {
 		name   string
@@ -312,17 +313,17 @@ func TestLoadTemplateRefusesAgent(t *testing.T) {
 		want   error
 		text   string // what follows "<name>: "
 	}{
-		{"droid_wrong_case", apitest.TemplateFields{Agent: "Droid"}, config.ErrTemplateMalformed, `agent="Droid" (want claude, codex or cursor)`},
-		{"opencode_wrong_case", apitest.TemplateFields{Agent: "OpenCode"}, config.ErrTemplateMalformed, `agent="OpenCode" (want claude, codex or cursor)`},
-		{"opencode_padded", apitest.TemplateFields{Agent: " opencode"}, config.ErrTemplateMalformed, `agent=" opencode" (want claude, codex or cursor)`},
-		{"cursor_wrong_case", apitest.TemplateFields{Agent: "Cursor"}, config.ErrTemplateMalformed, `agent="Cursor" (want claude, codex or cursor)`},
-		{"wrong_case", apitest.TemplateFields{Agent: "Claude"}, config.ErrTemplateMalformed, `agent="Claude" (want claude, codex or cursor)`},
-		{"upper_case_value", apitest.TemplateFields{Agent: "CODEX"}, config.ErrTemplateMalformed, `agent="CODEX" (want claude, codex or cursor)`},
-		{"padded_before", apitest.TemplateFields{Agent: " claude"}, config.ErrTemplateMalformed, `agent=" claude" (want claude, codex or cursor)`},
-		{"padded_after", apitest.TemplateFields{Agent: "codex "}, config.ErrTemplateMalformed, `agent="codex " (want claude, codex or cursor)`},
-		{"unknown", apitest.TemplateFields{Agent: "gpt"}, config.ErrTemplateMalformed, `agent="gpt" (want claude, codex or cursor)`},
+		{"droid_wrong_case", apitest.TemplateFields{Agent: "Droid"}, config.ErrTemplateMalformed, `agent="Droid" (want claude, codex or cursor)` + deliveryAdvice},
+		{"opencode_wrong_case", apitest.TemplateFields{Agent: "OpenCode"}, config.ErrTemplateMalformed, `agent="OpenCode" (want claude, codex or cursor)` + deliveryAdvice},
+		{"opencode_padded", apitest.TemplateFields{Agent: " opencode"}, config.ErrTemplateMalformed, `agent=" opencode" (want claude, codex or cursor)` + deliveryAdvice},
+		{"cursor_wrong_case", apitest.TemplateFields{Agent: "Cursor"}, config.ErrTemplateMalformed, `agent="Cursor" (want claude, codex or cursor)` + deliveryAdvice},
+		{"wrong_case", apitest.TemplateFields{Agent: "Claude"}, config.ErrTemplateMalformed, `agent="Claude" (want claude, codex or cursor)` + deliveryAdvice},
+		{"upper_case_value", apitest.TemplateFields{Agent: "CODEX"}, config.ErrTemplateMalformed, `agent="CODEX" (want claude, codex or cursor)` + deliveryAdvice},
+		{"padded_before", apitest.TemplateFields{Agent: " claude"}, config.ErrTemplateMalformed, `agent=" claude" (want claude, codex or cursor)` + deliveryAdvice},
+		{"padded_after", apitest.TemplateFields{Agent: "codex "}, config.ErrTemplateMalformed, `agent="codex " (want claude, codex or cursor)` + deliveryAdvice},
+		{"unknown", apitest.TemplateFields{Agent: "gpt"}, config.ErrTemplateMalformed, `agent="gpt" (want claude, codex or cursor)` + deliveryAdvice},
 		{"unknown_with_agent_args", apitest.TemplateFields{Agent: "gpt", AgentArgs: args}, config.ErrTemplateMalformed,
-			`agent="gpt" (want claude, codex or cursor)`},
+			`agent="gpt" (want claude, codex or cursor)` + deliveryAdvice},
 		{"agent_args_without_agent", apitest.TemplateFields{AgentArgs: args}, config.ErrTemplateAgentMissing, missingText},
 		{"agent_args_beside_empty_agent", apitest.TemplateFields{AgentArgs: args, RawKeys: []string{`agent = ""`}},
 			config.ErrTemplateAgentMissing, missingText},

@@ -285,13 +285,16 @@ var ErrTmuxCaptureFailed = tmux.ErrTmuxCaptureFailed
 // gives none (SpawnParams.Agent; agent over MCP and in the TypeScript client;
 // --agent on the CLI) and its template names none. The caller names claude,
 // codex or cursor in the call or in the template; no config key, environment variable
-// or default supplies one. Nothing was written or launched.
+// or default supplies one. Nothing was written or launched. For a Claude
+// launch, also state delivery as busy_send or typed in the template or on the call.
 var ErrAgentMissing = spawn.ErrAgentMissing
 
 // ErrAgentInvalid is returned by spawn when the call's agent is unrecognized
 // (compared case-sensitively; the empty string is not a
 // value, it is no agent given). The description quotes the value. Nothing was
 // written or launched. A bad agent in a template is ErrTemplateMalformed.
+// When correcting the launch to Claude, also state delivery as busy_send or
+// typed in the template or on the call.
 var ErrAgentInvalid = spawn.ErrAgentInvalid
 
 // ErrAgentArgsMismatch is returned by spawn when it would inherit a non-empty
@@ -302,7 +305,8 @@ var ErrAgentInvalid = spawn.ErrAgentInvalid
 // the template's and leave nothing to inherit. The advice says non-empty
 // because the CLI and the TS client count an empty list as none supplied; a Go
 // or MCP caller that supplies an explicit empty list also inherits nothing.
-// Nothing was written or launched.
+// Nothing was written or launched. For a Claude launch by either recovery
+// route, also state delivery as busy_send or typed in the template or on the call.
 var ErrAgentArgsMismatch = spawn.ErrAgentArgsMismatch
 
 // ErrPermissionsUnsupported is returned by spawn for a codex agent given an
@@ -317,7 +321,9 @@ var ErrPermissionsUnsupported = spawn.ErrPermissionsUnsupported
 // agent_args with no agent, and by spawn for a template that holds a non-empty
 // agent_args and names no agent (whatever agent the call gives): the arguments
 // need an owner. Give the template its agent, or remove its agent_args.
-// Nothing was written or launched.
+// Nothing was written or launched. For a template naming claude,
+// make-template also needs delivery as busy_send or typed on the call. For a
+// Claude spawn, state it in the template or on the call.
 var ErrTemplateAgentMissing = config.ErrTemplateAgentMissing
 
 // ErrExperimentalAgentDisabled means the requested experimental agent is disabled.

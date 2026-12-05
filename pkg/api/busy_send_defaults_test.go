@@ -372,11 +372,11 @@ func TestBusySendCoveredLaunchDefaults(t *testing.T) {
 	on, steer := true, "steer_turn"
 	e := newKillEnv(t)
 	c := e.busyClient(t)
-	if _, err := c.MakeTemplate(api.MakeTemplateParams{Name: "covered", Agent: "claude", SendMode: &steer, ConfirmedDelivery: &on,
+	if _, err := c.MakeTemplate(api.MakeTemplateParams{Delivery: ptr("busy_send"), Name: "covered", Agent: "claude", SendMode: &steer, ConfirmedDelivery: &on,
 		ConfirmFromTranscripts: &on}); err != nil {
 		t.Fatal(err)
 	}
-	body := apitest.TemplateBody(apitest.TemplateFields{Agent: "claude", SendMode: &steer, ConfirmedDelivery: &on, ConfirmFromTranscripts: &on})
+	body := apitest.TemplateBody(apitest.TemplateFields{Delivery: ptr("busy_send"), Agent: "claude", SendMode: &steer, ConfirmedDelivery: &on, ConfirmFromTranscripts: &on})
 	if raw, err := os.ReadFile(filepath.Join(config.TemplatesDir(), "covered.toml")); err != nil || string(raw) != body {
 		t.Errorf("saved template = %q, %v; want %q", raw, err, body)
 	}
@@ -402,7 +402,7 @@ func TestBusySendCoveredLaunchDefaults(t *testing.T) {
 		{"fresh spawn naming wait_turn", false, ptr("wait_turn"), store.BusySendWaitTurn},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := api.SpawnParams{Agent: "claude", CWD: t.TempDir(), NoPreTrust: true}
+			p := api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", CWD: t.TempDir(), NoPreTrust: true}
 			if tc.reuse {
 				p = reuseParams(t, e.seedReusable(t, agentGone, reuseRowSpec{}), reuseRequest{})
 			}

@@ -25,6 +25,7 @@ func TestAdviceFollow_A25_B14_CursorReuseFinished(t *testing.T) {
 				prior := rlfRow(t, e, r.ID)
 				p := reuseParams(t, r, reuseRequest{})
 				p.Agent = target
+				p.Delivery = ordinaryDelivery(p.Agent)
 				if target != prior.Agent {
 					life++
 				}
@@ -98,6 +99,7 @@ func TestSpawnReuseCursorSelectorsStartFresh(t *testing.T) {
 			r := e.seedReusable(t, agentGone, reuseRowSpec{Bare: true, NoSessionID: true})
 			p := reuseParams(t, r, reuseRequest{Args: slices.Clone(tc.args)})
 			p.Agent = "cursor"
+			p.Delivery = ordinaryDelivery(p.Agent)
 			mark := trailMark(t)
 			res, _, err := e.reuse(t, p)
 			if err != nil {
@@ -136,6 +138,7 @@ func TestSpawnReuseCursorSelectorAuthority(t *testing.T) {
 			r := e.seedReusable(t, agentGone, reuseRowSpec{State: state, Opts: agentRowOpts(old)})
 			p := reuseParams(t, r, reuseRequest{Args: []string{"--resume", "old"}})
 			p.Agent = "cursor"
+			p.Delivery = ordinaryDelivery(p.Agent)
 			if path == "plain" {
 				p.ReuseFinished = false
 			}
@@ -184,6 +187,7 @@ func TestSpawnReuseCursorPermissionListsRefuseBeforeReset(t *testing.T) {
 			r := e.seedReusable(t, agentGone, reuseRowSpec{Bare: true, Opts: agentRowOpts("cursor")})
 			p := reuseParams(t, r, reuseRequest{Args: []string{"--plan", "replacement initial"}})
 			p.Agent = "cursor"
+			p.Delivery = ordinaryDelivery(p.Agent)
 			p.Permissions = &api.Permissions{}
 			switch kind {
 			case "allow":

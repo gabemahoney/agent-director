@@ -34,7 +34,7 @@ const advSpawnHeldName = "adv-held"
 // requesting name unless it is "".
 func advSpawnParams(t *testing.T, id, name string) api.SpawnParams {
 	t.Helper()
-	p := api.SpawnParams{Agent: "claude", CWD: t.TempDir(), InstanceID: id}
+	p := api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", CWD: t.TempDir(), InstanceID: id}
 	if name != "" {
 		p.TmuxSessionName, p.TmuxSessionNameSupplied = name, true
 	}
@@ -85,7 +85,7 @@ func advSpawnNextLife(cols apitest.SpawnColumns) any {
 // finished (b.1qq), the opt-in in its one spelling (b.c4u); after "duplicate
 // session" it waits for the name too, and an unended row waits first.
 const (
-	advSpawnReuseRetry    = "a retry with this id uses the reuse opt-in reuse_finished (--reuse-finished on the CLI) and agent claude (--agent claude on the CLI)"
+	advSpawnReuseRetry    = "a retry with this id uses the reuse opt-in reuse_finished (--reuse-finished on the CLI) and agent claude (--agent claude on the CLI) and delivery busy_send or typed in the Template or on the call"
 	advSpawnReuseOnceFree = advSpawnReuseRetry + " once the name is free, since a plain spawn of the id now collides"
 	advSpawnWaitThenReuse = "do not retry until get shows the row ended or missing; then " + advSpawnReuseOnceFree
 )
@@ -140,6 +140,7 @@ func TestAdviceFollow_A1_LaunchTimeoutRetryAfterFinished(t *testing.T) {
 				"would start a second agent; then retry an explicit id with the reuse opt-in and the row's agent, which get shows")
 			adviceAssertGoDoc(t, "spawn.go", "Spawn", "do not retry until get shows the row ended or missing, since a retried spawn without an "+
 				"explicit id would start a second agent. Then retry an explicit InstanceID with ReuseFinished and the row's agent (SpawnParams.Agent; the error's description names it, and get shows it)")
+			adviceAssertGoDoc(t, "spawn.go", "Spawn", "For Claude, state delivery as busy_send or typed in the Template or on each call.")
 			id := e.rec.SocketCallsOf(tmux.CallCreate)[0].InstanceID
 			adviceAwaitFinished(t, e.c, e.clock, id, nil)
 			if tc.id != "" {

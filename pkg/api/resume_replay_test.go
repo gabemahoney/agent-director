@@ -52,7 +52,7 @@ func TestResumeStoredReplay(t *testing.T) {
 				opts = append(opts, apitest.WithJsonlPath(path), apitest.WithExtraEnv(map[string]string{"CODEX_HOME": home}))
 			}
 			r := e.seedRow(t, resumableSpec{SessionID: latest, Opts: opts})
-			res, err := e.c.Resume(api.ResumeParams{InstanceID: r.ID})
+			res, err := e.c.Resume(api.ResumeParams{InstanceID: r.ID, Delivery: ordinaryDelivery(tc.agent)})
 			if err != nil {
 				t.Fatalf("public Resume: %v", err)
 			}

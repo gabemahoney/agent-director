@@ -175,6 +175,11 @@
     "description": ""
   },
   {
+    "name": "ErrDeliveryMissing",
+    "package": "api",
+    "description": "Claude requires delivery: state busy_send or typed in the Template or on the call; a resume with no Template on record needs it on the call. Nothing was written or launched; no err_details."
+  },
+  {
     "name": "ErrCantSend",
     "package": "api",
     "description": ""

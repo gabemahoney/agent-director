@@ -105,7 +105,7 @@ func TestResumeRefusesLaunchInProgress(t *testing.T) {
 		{"plain spawn whose launch failed", func(t *testing.T, e *resumeEnv, p string) (string, *pendRefusal, int64) {
 			e.rec.Script(e.socket, tmuxfix.Script{Failure: tmux.FailUnrecognized, ExitStatus: 1, Times: 1}, tmux.CallCreate)
 			id := uuid.NewString()
-			if _, err := e.c.Spawn(api.SpawnParams{Agent: "claude", InstanceID: id, CWD: t.TempDir()}); !errors.Is(err, api.ErrTmuxSessionCreate) {
+			if _, err := e.c.Spawn(api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", InstanceID: id, CWD: t.TempDir()}); !errors.Is(err, api.ErrTmuxSessionCreate) {
 				t.Fatalf("Spawn = %v; want ErrTmuxSessionCreate", err)
 			}
 			start, _ := e.columns(t, id).LaunchStartedAt.(int64)
@@ -161,7 +161,7 @@ func TestResumeLoserRowDeletedBeforeReRead(t *testing.T) {
 	e.seedHolder(t, r.killRow, holderOld)
 	w := &hookedResumeStore{st: e.st}
 	w.failMove(nil) // a move would return the injected store error instead
-	w.afterGet(func() {
+	w.afterExamination(func() {
 		if err := storefix.DeleteWithExit(t, e.st, r.ID); err != nil {
 			t.Fatalf("DeleteSpawn: %v", err)
 		}

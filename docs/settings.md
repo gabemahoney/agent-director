@@ -196,7 +196,7 @@ Pass Claude Code's `--setting-sources` through `agent_args` to exclude selected
 user, project or local settings:
 
 ```sh
-agent-director spawn --cwd /tmp --agent claude -- --setting-sources project,local
+agent-director spawn --cwd /tmp --agent claude --delivery busy_send -- --setting-sources project,local
 ```
 
 This excludes user settings but keeps project and local settings.
@@ -256,6 +256,7 @@ Keys within `[extra_env]` and `[labels]` remain case-sensitive:
 cwd        = "/home/me/repos/widget"
 relay_mode = "off"
 agent      = "claude"
+delivery   = "busy_send"
 agent_args = ["--model", "opus"]
 
 [labels]
@@ -270,6 +271,6 @@ deny  = ["Bash(rm)"]
 agent-director spawn --template dev --label env=dev --allow 'Bash(jq)'
 ```
 
-The spawn inherits the cwd, agent, arguments and deny list. Its labels are
-`project=widget` and `env=dev`; its allow list contains `Bash(npm test)` and
-`Bash(jq)`.
+The spawn inherits the cwd, agent, delivery, arguments and deny list. Its
+labels are `project=widget` and `env=dev`; its allow list contains
+`Bash(npm test)` and `Bash(jq)`.

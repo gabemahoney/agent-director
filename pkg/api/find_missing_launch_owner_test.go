@@ -126,6 +126,7 @@ func TestFindMissingSparesALaunchInProgress(t *testing.T) {
 		r := e.seedReusable(t, agentGone, reuseRowSpec{Age: rlkSettled(e), Opts: agentRowOpts("cursor")})
 		p := reuseParams(t, r, reuseRequest{})
 		p.Agent = "cursor"
+		p.Delivery = nil
 		return r.ID, func() error { _, _, err := e.reuse(t, p); return err }
 	}})
 	creates := []struct {

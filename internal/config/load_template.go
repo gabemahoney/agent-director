@@ -101,12 +101,12 @@ func LoadTemplate(name string) (TemplateFile, error) {
 	}
 
 	if tf.Agent != "" && !ValidAgent(tf.Agent) {
-		return TemplateFile{}, fmt.Errorf("%w: %s: agent=%q (want %s, %s or %s)",
+		return TemplateFile{}, fmt.Errorf("%w: %s: agent=%q (want %s, %s or %s); for a Claude launch, also state delivery as busy_send or typed in the template or on the call",
 			ErrTemplateMalformed, name, tf.Agent, AgentClaude, AgentCodex, AgentCursor)
 	}
 	if tf.Agent == "" && len(tf.AgentArgs) > 0 {
 		return TemplateFile{}, fmt.Errorf("%w: %s: agent_args are set but the template names no agent; "+
-			"add agent = %q, %q or %q, or remove agent_args",
+			"add agent = %q, %q or %q, or remove agent_args; for a Claude launch, also state delivery as busy_send or typed in the template or on the call",
 			ErrTemplateAgentMissing, name, AgentClaude, AgentCodex, AgentCursor)
 	}
 

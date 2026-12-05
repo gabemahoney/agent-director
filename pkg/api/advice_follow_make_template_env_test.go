@@ -60,7 +60,7 @@ func adviceFollowTemplateEnvKey(t *testing.T, env spawnEnv, cfg trustConfig, a a
 	if err != nil {
 		t.Fatalf("EvalSymlinks: %v", err)
 	}
-	p := api.MakeTemplateParams{Name: "adv-env", Agent: a.agent, ExtraEnv: map[string]string{key: value}}
+	p := api.MakeTemplateParams{Delivery: ordinaryDelivery(a.agent), Name: "adv-env", Agent: a.agent, ExtraEnv: map[string]string{key: value}}
 
 	_, err = env.c.MakeTemplate(p)
 

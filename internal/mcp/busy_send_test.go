@@ -125,6 +125,16 @@ func TestBusySendMCPOptionsReachTheVerb(t *testing.T) {
 	}
 }
 
+// Omission must reach the shared refusal, never an MCP-injected default.
+func TestDeliveryMCPOmission(t *testing.T) {
+	e := newEnv(t)
+	data := toolErrorData(t, callTool(t, e.d, "make_template", `{"name":"missing-delivery","agent":"claude"}`))
+	const want = "ErrDeliveryMissing: make-template of agent claude: state delivery as busy_send or typed on the call; nothing was written or launched"
+	if data.ErrName != "ErrDeliveryMissing" || data.ErrDescription != want || data.ErrDetails != nil {
+		t.Fatalf("make_template omission = %+v; want ErrDeliveryMissing, %q and no details", data, want)
+	}
+}
+
 // TestBusySendMCPConditionalPause (SR-6.5; M2 P-C4.1, P-C4.5, P-C4.6): pause's
 // only_if_waiting true reaches the shared API through the live dispatcher, so a
 // covered Claude row in each apitest.PauseSurfaces shape is ErrSpawnNotPausable

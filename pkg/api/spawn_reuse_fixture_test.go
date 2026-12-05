@@ -263,6 +263,25 @@ func (e *killEnv) seedRequest(t *testing.T, id string) string {
 	return req.RequestToken
 }
 
+// ordinaryDelivery states covered intent only for a resolved Claude agent.
+// Callers resolving an omitted agent through a Template pass that agent here.
+func ordinaryDelivery(agent string) *string {
+	if agent == "claude" || agent == "" {
+		return ptr("busy_send")
+	}
+	return nil
+}
+
+// ordinaryResumeParams states delivery for the recorded agent, including legacy Claude.
+// Explicit ResumeParams bypass this factory so inheritance/typed/omission tests stay literal.
+func ordinaryResumeParams(st *store.Store, id string) api.ResumeParams {
+	p := api.ResumeParams{InstanceID: id}
+	if row, err := st.GetSpawn(id); err == nil && row.TemplateName == "" {
+		p.Delivery = ordinaryDelivery(row.Agent)
+	}
+	return p
+}
+
 // reuseRequest is a reuse call's request beyond the row's id and the opt-in.
 type reuseRequest struct {
 	Name       string            // the requested session name; "" = the row's recorded name
@@ -280,7 +299,7 @@ type reuseRequest struct {
 // (setenvIfChanged: with no parent, as TestMain leaves it, nothing is set).
 func reuseParams(t *testing.T, r reuseRow, q reuseRequest) api.SpawnParams {
 	setenvIfChanged(t, "AGENT_DIRECTOR_INSTANCE_ID", q.Parent)
-	p := api.SpawnParams{Agent: "claude", InstanceID: r.ID, ReuseFinished: true, TmuxSessionName: q.Name, CWD: q.CWD,
+	p := api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", InstanceID: r.ID, ReuseFinished: true, TmuxSessionName: q.Name, CWD: q.CWD,
 		AgentArgs: q.Args, AgentDirectorLabels: q.Labels, NoPreTrust: q.NoPreTrust, ExtraEnv: r.Trust.extraEnv(),
 		IdleScreenTimeoutSeconds: q.Timeout}
 	if p.TmuxSessionName == "" {
@@ -525,7 +544,7 @@ func (e *killEnv) plainSpawnHeld(t *testing.T, k holderKind, late bool) (reuseRo
 	})
 	t.Setenv("AGENT_DIRECTOR_INSTANCE_ID", "")
 	c, _ := e.client(t)
-	_, err := c.Spawn(api.SpawnParams{Agent: "claude", InstanceID: r.ID, TmuxSessionName: r.Name, TmuxSessionNameSupplied: true,
+	_, err := c.Spawn(api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", InstanceID: r.ID, TmuxSessionName: r.Name, TmuxSessionNameSupplied: true,
 		CWD: r.CWD, ExtraEnv: r.Trust.extraEnv()})
 	if len(placed) == 0 {
 		t.Fatalf("no holder of %q was placed on %s", r.Name, r.Socket)
