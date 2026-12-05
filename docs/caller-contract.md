@@ -64,7 +64,9 @@ error:
   session to a human; never end it yourself.
 - After a tmux-create timeout in `spawn` or `resume` the row stays `pending`: do not retry
   until `get` shows `ended` or `missing`, then `spawn --instance-id`
-  with `--reuse-finished` and the row's agent (`get` shows it). For Cursor,
+  with `--reuse-finished` and the row's agent (`get` shows it).
+  For Claude, state [delivery](#delivery-setting) on the new call unless
+  its Template supplies it. For Cursor,
   inspect the latest session and follow the
   [resume or fresh-instance boundary](#cursor-operation-boundaries). A row noted `unreported` has a running agent: use it
   or end it first (see [Maintenance](maintenance.md)).
@@ -132,10 +134,11 @@ To end a live row (`pending` included) and relaunch its id:
      Codex:
      `agent-director spawn --instance-id <id> --reuse-finished --agent codex --cwd <dir>`
 
-   For Claude, select `busy_send` or `typed` under [Delivery Setting](#delivery-setting).
    A caller whose ids agent-director mints spawns fresh instead. A Covered
    Agent's `resume` or reuse also checks that its earlier launch can no
    longer deliver ([Launch end, resume and reuse](#launch-end-resume-and-reuse)).
+   For every Claude route above, state [delivery](#delivery-setting) on the
+   new call unless its Template supplies it.
 
 ## CLI arguments
 
@@ -2693,6 +2696,8 @@ explicit environment entry cannot be repaired by changing ambient values or
 the stack limit; resume cannot replace those saved inputs. Keep the saved row
 and history intact. If a fresh conversation is acceptable, spawn a new
 instance with corrected inputs; otherwise surface the inability to resume.
+For Claude, state [delivery](#delivery-setting) on the new call unless its
+Template supplies it.
 Cursor fresh launches must also follow the
 [fresh-instance recovery restrictions](#cursor-operation-boundaries).
 

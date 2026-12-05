@@ -19112,6 +19112,10 @@ authority; fresh reuse and switching use the shared
 
 ### Verb (`pkg/api/resume.go`)
 
+For every Claude recovery below that makes a new spawn, reuse or resume call,
+state [delivery](caller-contract.md#delivery-setting) on that call unless its
+Template supplies it.
+
 `Client.Resume` first rejects malformed parameters (including Send Mode and
 delivery) and unknown targets. Immediately after the row read, a non-Claude
 row with call-supplied delivery refuses `ErrDeliveryUnsupported`, before any
@@ -19302,6 +19306,10 @@ No create occurs before the move:
    - `ErrJsonlMissing`: otherwise, even if a visible older transcript exists.
      Recovery is the same fresh spawn, with no memory of the old conversation,
      which cannot be resumed through agent-director afterwards.
+
+   For either Claude recovery, state
+   [delivery](caller-contract.md#delivery-setting) on the new call unless its
+   Template supplies it.
 
    History is read only for classification, never statted for it. A
    same-agent reuse followed by a session with no transcript can therefore
@@ -19851,6 +19859,10 @@ this section names no command for them.
   with the reuse opt-in `reuse_finished` (`--reuse-finished` on the CLI)
   and a different explicit session name. (SR-18.5 lists no such case; WD
   2026-09-29 STORE.)
+
+For either Claude respawn alternative above, state
+[delivery](caller-contract.md#delivery-setting) on the new call unless its
+Template supplies it.
 
 Cursor supports same-agent reuse and agent switches under the
 [finished-id reuse](#reuse-of-a-finished-id) and [life rules](usage.md#naming-the-agent).
@@ -21266,6 +21278,8 @@ refuse and `expire` keeps; docs/operator-actions.md gives the
 procedure), not a cleanup or recovery step: `expire` removes finished
 rows, and a finished id is spawned again with the reuse opt-in
 `reuse_finished` (`--reuse-finished` on the CLI).
+For Claude, state [delivery](caller-contract.md#delivery-setting) on that
+new call unless its Template supplies it.
 
 ### Cron user invariant
 
@@ -21355,7 +21369,10 @@ agent-director resume --instance-id <id>
 ```
 
 **`ErrJsonlNeverWritten` vs `ErrJsonlMissing` (b.v2c).** A resume can fail two
-ways for Claude/Codex, and the errors mean different things:
+ways for Claude/Codex, and the errors mean different things.
+For each Claude spawn/reuse recovery below, state
+[delivery](caller-contract.md#delivery-setting) on the new call unless its
+Template supplies it:
 
 - `ErrJsonlNeverWritten` — the row has a session id but no transcript path is
   recorded in its current life (persisted `jsonl_path` NULL and an empty
@@ -21393,7 +21410,9 @@ may inspect an older transcript independently in the agent's own tools;
 agent-director offers no historical-session recovery verb.
 
 **Claude/Codex recovery is `find-missing` → `resume`, or a reuse.** `find-missing`
-then `resume` brings the conversation back. When `resume` cannot
+then `resume` brings the conversation back. For either Claude route, state
+[delivery](caller-contract.md#delivery-setting) on the new call unless its
+Template supplies it. When `resume` cannot
 (`ErrNoSessionId`, `ErrJsonlNeverWritten`, `ErrJsonlMissing`, or
 `ErrReservedEnvKey` for a row whose stored `extra_env` sets `HOME` or
 has a malformed key; see [Reserved `HOME` in
@@ -21486,6 +21505,8 @@ adds it here.
   opt-in once the name is free, and, when the row was not ended, only
   after `get` shows it `ended` or `missing`; a plain spawn of the id
   collides with the finished row.
+  For Claude, state [delivery](caller-contract.md#delivery-setting) on the
+  new call unless its Template supplies it.
 - The own-id conflict: `ErrTmuxSessionConflict` "this row's own id" means
   the row's own session, at least the starting-session bound old, on a
   row that ended at least the stopping window ago (or the row's agent
@@ -21615,6 +21636,8 @@ adds it here.
   `ErrTmuxUnresponsive` of a `resume` or reuse after "duplicate session"
   whose restore left the row changed or `pending` (see
   [After "duplicate session"](#after-duplicate-session)).
+  For Claude, state [delivery](caller-contract.md#delivery-setting) on the
+  new call unless its Template supplies it.
 - A caller retries no more often than it needs to; for UNAVAILABLE, with
   backoff and a cap, and it alerts when the cap is reached.
 
@@ -21952,6 +21975,9 @@ back unnoticed.
    its latest conversation back; a reuse starts a fresh conversation with
    no memory of the old conversation. Same-agent history stays inspectable,
    but no archived session can be resumed through agent-director.
+   For every Claude route above, state
+   [delivery](caller-contract.md#delivery-setting) on the new call unless its
+   Template supplies it.
 
 ## Known limitations
 
