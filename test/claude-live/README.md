@@ -60,6 +60,9 @@ delivery checks `not_completed`. Negative schedules cover lost tool/custody,
 pause/provider refusal, unbound starts before DS6 and late/over-budget usage
 without duplicate charges. The provider-refusal case retains its diagnostic snapshot
 and the later canonical transcript/trail.
+Typed cases cover raw-mode cutoffs before input, pending input and missing
+submission proof without retries, and incomplete live transcript appends while
+malformed complete rows and read errors remain terminal.
 Before a kit is built, replay must also cover the local permission guards and
 DS5's prompted, denied Read before DS6, including inherited grants, absent
 permission requests and unconfirmed denial. Source/replay checks alone close
@@ -226,7 +229,8 @@ Follow [the install contract](../../docs/install.md#choose-the-upgrade-path)
 and [operator recovery](../../docs/operator-actions.md#recovering-a-versioned-install).
 Choose the preparation branch **before installing the candidate**:
 
-- **Signal-only, shakedown or delivery-switch:** use the standalone candidate installation below.
+- **Signal-only or shakedown:** use the standalone candidate installation below.
+- **Delivery-switch A1:** follow [its preparation and HOME restoration](#delivery-switch-run-once).
 - **MI full qualification:** skip that installation. Prepare the latest released
   AD and a store compatible with that release in the scoped test HOME, following
   [Install from a release](../../docs/install.md#install-from-a-release) and its
@@ -250,8 +254,8 @@ relocated stores or unexpected layouts stop for inspection.
 
 ### Signal-only and shakedown installation
 
-Delivery-switch uses this same standalone path, with the scoped v21 authorization
-specified in [its procedure](#delivery-switch-run-once).
+Delivery-switch A1 uses the separate preparation and required HOME restoration
+in [its procedure](#delivery-switch-run-once).
 
 ```sh
 ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live install --kit /home/horde/ad-test/ci-kit-KEY/kit --home /home/horde/ad-test/home --evidence /home/horde/ad-test/ci-install-KEY --backup /home/horde/ad-test/ci-backup-KEY --maintenance-window'"
@@ -550,10 +554,12 @@ Every DS spawn, including the Template start and reuse, passes Claude Code's
 `--permission-mode default` after agent-director's `--` separator. Resumes retain
 those saved native arguments.
 
-Delivery completion and refusal polls tolerate a not-yet-written transcript
-within their existing 75-second wait; permanent absence times out without new
-input, and other read errors stop the wait. Pre-input local guards and final
-refusal proof still require readable evidence.
+Raw-mode and DS1/DS3 submission waits each have a 75-second cap within the
+existing phase deadline. Post-wait pane inspection uses only that deadline's
+remaining time. Completion and refusal polls also tolerate a not-yet-written
+transcript within their existing 75-second wait; permanent absence times out
+without new input, and other read errors stop the wait. Pre-input local guards
+and final refusal proof still require readable evidence.
 
 **Decision for this run:** the MI's 2026-12-04 decision requires a permission
 request and once-only denial of the same memory Read without the resume-time
@@ -568,11 +574,38 @@ Use [Build one identified kit](#build-one-identified-kit) and
 [Transfer, verify and install](#transfer-verify-and-install). Keep `source.diff`
 and `source-tree.records` from the frozen build input inside or beside the
 identified kit, with its source inventory, hashes and build job; retain them
-separately when absent from the archive. Use the
-authorized throwaway-v21 branch of the [standalone installation](#signal-only-and-shakedown-installation),
-with both `--maintenance-window` and `--recreate-v21`. Verify the passing install,
-`install/` and `state.db` backups and retained `original-store/`; keep them on the
-VM. This authorization grants no general migration permission.
+separately when absent from the archive.
+
+**A1 preparation:** when the test HOME already holds an anchored install with a
+different v21 core, the MI-authorized path keeps HOME at
+`/home/horde/ad-test/home` and installs fresh after moving the prior config aside.
+This is a temporary install with mandatory [HOME restoration](#a1-home-restoration),
+including after a stop; it grants no general migration permission.
+
+1. Before changing HOME, inspect the kit's installer and install path as text to
+   enumerate every file, directory and link they touch, including
+   `.config/agent-director`, `.local/bin`, native settings/hooks and any other
+   affected paths. Include a path if its use is uncertain. Record a whole-HOME
+   manifest in `/home/horde/ad-test/ci-backup-KEY-pre/manifest.txt`: path, type,
+   mode, size, mtime, file SHA-256 and symlink target. Copy every affected item
+   with `cp -a` into that directory's `pre-run/`, including the complete AD config
+   tree, and retain the store-file hashes as the baseline. Never open, print or
+   copy credential files; record only their metadata and SHA-256.
+2. With unrelated writers excluded, rename
+   `/home/horde/ad-test/home/.config/agent-director` to the previously absent
+   `/home/horde/ad-test/home/.config/agent-director-A1-KEY`. Verify the old path is
+   gone and the moved tree is complete.
+3. Install fresh with `--maintenance-window`, **without `--recreate-v21`**, using
+   the verified kit and existing Claude login. Keep the pre-run copies separate
+   from `/home/horde/ad-test/ci-backup-KEY`, which the installer creates itself.
+
+```sh
+ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live install --kit /home/horde/ad-test/ci-kit-KEY/kit --home /home/horde/ad-test/home --evidence /home/horde/ad-test/ci-install-KEY --backup /home/horde/ad-test/ci-backup-KEY --maintenance-window'"
+```
+
+Require a passing install verdict before the invocation below. An install or
+authentication refusal, or a request for human action, stops the run and still
+requires restoration. A1 does not use the obsolete-store `original-store/` path.
 
 Use a fresh `KEY`, attempt `a1`, and the `CANDIDATE`, `PRODUCT`, complete
 `PROVIDER` and `KIT_SHA256` identities [defined above](#prepare-qualification-authority-and-evidence),
@@ -596,9 +629,50 @@ across new Launches. There are five planned starts and one contingent reserve:
 | DS1 | Spawn with `--delivery typed`; `get` and `get-many` show `busy_send: not_covered`. One typed send arrives exactly once, plain or in the accepted `<pasted_content>` form. |
 | DS2 | Create a run-owned Template with `--delivery busy_send --confirmed-delivery`, then spawn from it: `covered`, `agent_defaults.confirmed_delivery: true`. Send the foreground-tool trigger. |
 | DS3 | While DS2's tool runs, enqueue confirmed `DS-held`; `get-delivery` proves it Held and never handed over before and after a keyless pause. `resume --delivery typed` yields `not_covered`; the same pair becomes Final `not_started`, `reason: delivery_switched`, `resend_safe: true`, `retry_with: new_id`. Do not resend it. One new typed send arrives. |
-| DS4 | Once waiting, reserve for the typed pause's `/exit`; reconcile actual 0 or 1. |
+| DS4 | Once waiting, reserve for the typed pause's `/exit` and require the raw-mode precondition below. Proof is verified exit of the exact owned process and its recorded descendants; no model turn is required. Reconcile actual 0 or 1. |
 | DS5 | Resume omitting delivery and Agent Default overrides; the recorded Template restores `covered` and `confirmed_delivery: true`. Create `work-memory-<run UUID>/memory.txt` under the evidence root, outside the bot's cwd, with an independent nonce. After the local guard, one covered send requests that exact Read without the rule or supplied nonce. Require the native permission request, one request-scoped deny, and proof of denial with no read before proceeding. |
 | DS6 | Pause keylessly while covered and resume the same conversation with `--allow 'Read(//absolute/path/to/memory.txt)'` for that file only. Repeat the local guard before one Read request naming the path but not the nonce. Require the correlated Read call/result with that nonce, no permission request in hook/public evidence, retained before/after panes, and unchanged other permissions and saved native arguments. |
+
+Before DS1, resumed DS3 and DS4's typed pause, the runner waits for the owned row
+to be `waiting` and observes its pane's tty through the isolated kit socket. Raw mode means
+`ICANON`, `ECHO` and `ICRNL` are all off. This is the MI-selected OS precondition,
+not a guarantee of TUI readiness or submission. Neither a display capability nor
+elapsed time proves readiness; no fixed settle is added.
+
+DS1 and DS3 require independent exact submission proof before continuing: an
+owned parent `UserPromptSubmit` with prompt identity and matching text, or one
+physical main-thread user transcript row matching that text. Proof must belong
+to that Launch, after input began and before the bounded wait ends. A successful
+`send-keys` response alone is insufficient; model intake and completion remain
+separate requirements. Post-input `read-pane` inspection is fail-closed:
+matching text left in the final input box stops the
+phase, even with submission evidence. An empty or unrecognized box never proves
+submission; historical text above it is not pending input. An unavailable pane
+also stops the phase.
+
+Live submission observation parses only newline-terminated transcript rows.
+An incomplete final append is pending evidence; exact hook proof can still be
+used, even with no complete rows. Without exact proof, the same bounded wait
+continues. Malformed complete rows and read errors other than a not-yet-written
+file remain terminal, as do ownership failures and duplicate starts or user
+rows. Sealed transcript parsing stays strict.
+
+These harness outcomes stop the phase as `not_completed`; independent provider,
+ownership, permission and accounting failures retain their own causes:
+
+| Outcome | Meaning |
+|---|---|
+| `typed-readiness-timeout` | The raw-mode precondition was not established before the bounded wait expired; no input was sent. |
+| `typed-readiness-unavailable` | The owned pane/tty could not be inspected reliably; no input was sent. |
+| `typed-input-pending` | Sent text remains in the final input box. |
+| `typed-submission-unconfirmed` | Exact submission proof is missing, the send failed or the post-input pane is unavailable; for an attempted DS4 pause, exit was not proved. |
+
+A readiness stop reconciles its reservation to actual zero when no start
+occurred. Retain `delivery-switch-raw-mode` observations for each typed action,
+including the Launch/socket, pane/tty, flags, times and indexed tmux outputs. DS1/DS3 also
+retain `delivery-switch-submission` proof times/references and indexed post-input
+pane output. Offline analysis checks those bindings and rejects an otherwise
+successful send with no turn and text left in the input box.
 
 The local guard runs before DS5 and again before DS6. It requires exactly one
 native `--permission-mode default` option and observed `permissionMode: default`
@@ -649,11 +723,13 @@ also refuses a repeat after a zero-start preflight stop.
 **Stop for the MI on every nonpass:** any pause refusal (including
 `owned_process_running`), lost foreground window before Held custody, refused
 reservation, unexpected start, mismatched evidence, product finding or kit
-fault. No replacement input, pause retry, extra `/exit`, repair run or additional
-phase is authorized. E8's continuation/rerun procedures do not apply. Canonical
-finalization still owns cleanup and durable evidence/accounting; afterward
-preserve its resulting ledger, evidence, install and backups unchanged. Do not
-perform another closing/sealing step, manual settlement or qualification closure.
+fault. No resend, extra Enter, replacement input, pause retry, extra `/exit`,
+repair run or additional phase is authorized. E8's continuation/rerun procedures
+do not apply. Canonical finalization still owns cleanup and durable
+evidence/accounting; preserve its resulting ledger, evidence and backups
+unchanged. It does not restore HOME. After collecting evidence, perform
+[A1 HOME restoration](#a1-home-restoration) even on nonpass. Do not perform another
+closing/sealing step, manual settlement or qualification closure.
 
 Fetch the resulting capture and ledger even on nonpass, following the privacy
 rules in [Collect, summarize and rerun](#collect-summarize-and-rerun). Copy only
@@ -667,7 +743,8 @@ scp -r -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o Rem
 Analyze the copied capture in a scheduler container with the same kit, using
 the [file-only analysis command](#collect-summarize-and-rerun) with the capture
 at `/opt/capture` and kit at `/opt/claude-live-kit`. Keep its job ID, output and
-exit status. A nonpass ends with that diagnostic report, not a new summary seal.
+exit status. On nonpass, retain that diagnostic report without a new summary
+seal, then restore HOME below.
 Only after phase and offline analysis pass, export the existing summary on the VM:
 
 ```sh
@@ -682,6 +759,34 @@ including late/unexpected starts without double charging, and owned exits are
 verified. Retain raw VM paths, identities, kit/build/analysis job IDs and verdicts.
 The isolated summary requires all four checks and reports only selected scope;
 `full_status` and `b3_measurement_status` stay `not_completed` even on pass.
+
+### A1 HOME restoration
+
+This operator step is required after the run or any stop after A1 preparation
+changed HOME. Collect and copy the available evidence and ledger first, as above.
+The cleanup finalizer does not perform this restoration.
+
+1. Confirm no run-owned session or process remains. If exit cannot be verified,
+   stop for a human decision before changing HOME.
+2. Move the E4 `.config/agent-director` tree, if created, to
+   `/home/horde/ad-test/ci-backup-KEY/e4-install/` as evidence outside HOME; do not
+   delete it. Reverse the preparation rename, moving
+   `/home/horde/ad-test/home/.config/agent-director-A1-KEY` back to
+   `/home/horde/ad-test/home/.config/agent-director`.
+3. Restore every recorded item changed by the install from `pre-run/` with
+   `cp -a`. Remove only paths created by this run that were absent from the
+   pre-run manifest, recording each removal. Keep the E4 evidence and backups.
+4. Verify the restored store against its baseline hashes and check
+   `user_version` = 21 and `quick_check` = `ok` with `sqlite3 -readonly`.
+   Regenerate the whole-HOME manifest: it must be byte-identical to the pre-run
+   manifest, including path, type, mode, size, SHA-256 and link target, with only
+   the `state.db-shm` mtime change from the read-only open permitted. Any other
+   mismatch stops further changes for a human decision; report
+   `MI DECISION NEEDED – restore mismatch` with the affected paths.
+
+Record whether HOME was restored and the VM is free. For A1, retaining the E4
+install as evidence outside HOME and restoring the prior HOME replaces the
+generic instruction to leave the candidate installed.
 
 ## Invoke qualification phases once
 
@@ -887,7 +992,9 @@ process start identities have exited before reuse/resume and removes
 only exact owned recorder/fixture entries and private runtime resources, and
 preserves unrelated settings. Unverified exit retains runtime for inspection;
 report leftovers instead of removing them by hand. No owned live session may
-cross a phase boundary. Leave the candidate installed, with backups/evidence.
+cross a phase boundary. Leave the candidate installed, with backups/evidence,
+except for delivery-switch A1: after evidence collection, perform its separate
+[HOME restoration](#a1-home-restoration).
 
 ### Named provider refusal
 

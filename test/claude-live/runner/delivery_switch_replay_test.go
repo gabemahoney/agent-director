@@ -48,6 +48,9 @@ func TestDeliverySwitchReplay(t *testing.T) {
 			d.staleIdle = tc.Name == "stale-idle-before-intake"
 			d.freshTranscript = tc.Name == "fresh-start-transcript-later"
 			s.delivery = d
+			d.rawDelayed = tc.Name == "raw-mode-later"
+			d.delayNext = d.rawDelayed
+			replayDecode(t, "testdata/delivery-switch-run-c.json", &d.runC)
 			s.r.Now = w.clock.Now
 			s.r.Commands.Now = s.r.Now
 			s.r.Sleep = func(ctx context.Context, dur time.Duration) error {
@@ -55,6 +58,10 @@ func TestDeliverySwitchReplay(t *testing.T) {
 					return err
 				}
 				w.clock.Advance(dur)
+				if dur == 200*time.Millisecond && d.waitingRaw {
+					d.rawWaits++
+					d.waitingRaw = false
+				}
 				if d.pending != nil && dur == 200*time.Millisecond {
 					publish := d.pending
 					d.pending = nil
@@ -71,7 +78,12 @@ func TestDeliverySwitchReplay(t *testing.T) {
 					}
 					now := time.Now()
 					start := deadline.Add(-75 * time.Second)
-					if start.Before(d.missingWall) || start.After(now) {
+					validStart := !start.Before(d.missingWall) && !start.After(now)
+					if strings.HasPrefix(d.fault, "raw-") {
+						// The raw probe runs just after the 75s wait is created.
+						validStart = !start.After(d.missingWall) && d.missingWall.Sub(start) < time.Second
+					}
+					if !validStart {
 						t.Fatalf("missing-evidence poll deadline = %s; want 75s after a start between %s and %s", deadline, d.missingWall, now)
 					}
 					// Translate that observed deadline onto the injected clock using
@@ -129,6 +141,18 @@ func TestDeliverySwitchReplay(t *testing.T) {
 			if tc.Fault == "pause-refusal" && phaseErr.Error() != "owned_process_running" {
 				t.Errorf("pause refusal lost its stopping cause: %v", phaseErr)
 			}
+			if tc.Fault == "submission-tail" {
+				if phaseErr.Error() != "synthetic stop after DS1 submission" || d.tailInspected != 1 {
+					t.Fatalf("CR10-1: unfinished tail stopped submission: %v; inspections=%d", phaseErr, d.tailInspected)
+				}
+				i := slices.IndexFunc(s.r.Manifest.Cases, func(x runner.Case) bool { return x.ID == "DS1" })
+				if i < 0 || !s.r.Manifest.Cases[i].Ready {
+					t.Errorf("CR10-1: exact UPS did not establish DS1 submission: %+v", s.r.Manifest.Cases)
+				}
+			}
+			if tc.Fault == "submission-malformed" && (!strings.Contains(phaseErr.Error(), "unexpected end of JSON input") || d.tailInspected != 0) {
+				t.Errorf("complete malformed row was not terminal: %v; inspections=%d", phaseErr, d.tailInspected)
+			}
 			if v.Status == "pass" || tc.Fault == "" && v.Status != "not_completed" {
 				t.Fatalf("synthetic prefix verdict: %+v", v)
 			}
@@ -137,6 +161,14 @@ func TestDeliverySwitchReplay(t *testing.T) {
 			}
 			if d.denies != tc.Denies {
 				t.Errorf("deny attempts = %d want %d", d.denies, tc.Denies)
+			}
+			if d.rawDelayed && d.rawWaits != 3 {
+				t.Errorf("raw mode wait count = %d, want one before each of DS1, DS3 and DS4", d.rawWaits)
+			}
+			if strings.HasPrefix(tc.Fault, "raw-") || tc.Fault == "run-c" || tc.Fault == "submission-no-proof" {
+				if !d.missingTimeout || d.missingDeadline.IsZero() || w.clock.Now().Before(d.missingDeadline) {
+					t.Error("raw/submission absence did not reach its bounded deadline")
+				}
 			}
 			if (d.staleIdle || d.freshTranscript) && d.staleWaits != 1 {
 				t.Errorf("stale idle wait = %d want 1", d.staleWaits)
@@ -283,6 +315,18 @@ type deliveryProcess struct {
 	toolStart string
 }
 type deliveryReplay struct {
+	tty        *os.File
+	rawReady   bool
+	rawDelayed bool
+	delayNext  bool
+	rawWaits   int
+	waitingRaw bool
+	runC       struct {
+		Get, Send    runner.Row
+		Pane, Reason string
+	}
+	pendingText              string
+	tailInspected            int
 	s                        *setupReplay
 	w                        *workloadReplay
 	fault                    string
@@ -517,12 +561,18 @@ func (d *deliveryReplay) deny(p *replayParent) {
 	d.s.sql("UPDATE spawns SET state='waiting' WHERE instance_id=?", p.id)
 }
 func (d *deliveryReplay) command(ctx context.Context, argv []string, out io.Writer) (bool, int, error) {
+	if handled, code, err := d.terminal(ctx, argv, out); handled {
+		return true, code, err
+	}
 	if len(argv) < 2 || argv[0] != filepath.Join(d.s.r.Home, ".config/agent-director/bin/agent-director") {
 		return false, 0, nil
 	}
 	write := func(v any) (bool, int, error) { return true, 0, json.NewEncoder(out).Encode(v) }
 	switch argv[1] {
 	case "make-template":
+		if d.fault == "submission-tail" {
+			return true, 1, errors.New("synthetic stop after DS1 submission")
+		}
 		d.template = filepath.Join(d.s.r.Home, ".config/agent-director/templates", replayArg(argv, "--name")+".toml")
 		confirmed, delivery := true, "busy_send"
 		replayWrite(d.s.t, d.template, []byte(apitest.TemplateBody(apitest.TemplateFields{Agent: "claude", ConfirmedDelivery: &confirmed, Delivery: &delivery})))
@@ -533,11 +583,27 @@ func (d *deliveryReplay) command(ctx context.Context, argv []string, out io.Writ
 			id = argv[2]
 		}
 		row := d.public(d.current(id))
+		if d.fault == "run-c" {
+			for key, value := range d.runC.Get {
+				row[key] = value
+			}
+		}
 		if argv[1] == "get-many" {
 			return write(runner.Row{"spawns": []runner.Row{row}, "not_found": []string{}})
 		}
 		return write(row)
 	case "read-pane":
+		if (d.fault == "submission-tail" || d.fault == "submission-malformed") && d.tailInspected == 0 {
+			// A submission pane read is reached only after the completed UPS
+			// has been evaluated with the incomplete transcript still present.
+			if d.fault == "submission-tail" {
+				d.tailInspected++
+			}
+			d.w.flush(d.current(replayArg(argv, "--instance-id")))
+		}
+		if d.fault == "run-c" {
+			return write(runner.Row{"pane": strings.ReplaceAll(d.runC.Pane, "$TEXT", d.pendingText)})
+		}
 		if d.fault == "late-start" && !d.injected && len(d.inputs) == 6 {
 			d.injected = true
 			d.w.ups(d.current(replayArg(argv, "--instance-id")), "late unplanned")
@@ -561,7 +627,19 @@ func (d *deliveryReplay) command(ctx context.Context, argv []string, out io.Writ
 		if typed {
 			id = strings.Fields(text)[0]
 		}
+		if typed {
+			if !d.rawReady {
+				d.s.t.Fatal("typed input without a fresh raw observation", argv)
+			}
+			d.rawReady, d.waitingRaw = false, false
+			d.delayNext = d.rawDelayed
+		}
 		d.inputs = append(d.inputs, id)
+		if d.fault == "run-c" || d.fault == "submission-no-proof" {
+			d.pendingText = text
+			d.missingSince, d.missingWall = d.w.clock.Now(), time.Now()
+			return write(d.runC.Send)
+		}
 		if id == "DS-held" {
 			d.w.enqueue(p, id, text, "wait_turn")
 			if d.fault == "held-start" {
@@ -591,6 +669,15 @@ func (d *deliveryReplay) command(ctx context.Context, argv []string, out io.Writ
 			if err != nil {
 				d.s.t.Fatal(err)
 			}
+		}
+		if id == "DS1" && (d.fault == "submission-tail" || d.fault == "submission-malformed") {
+			// CR10-1: intake has already completed its exact UPS receipt and
+			// valid transcript records. Only this final row is still appending.
+			tail := []byte(`{"type":`)
+			if d.fault == "submission-malformed" {
+				tail = append(tail, '\n')
+			}
+			replayWrite(d.s.t, p.transcript, append(replayRead(d.s.t, p.transcript), tail...))
 		}
 		if id == "DS5" && d.s.tc.name == "refusal-transcript-later" {
 			if err := os.Remove(p.transcript); err != nil {
@@ -653,6 +740,13 @@ func (d *deliveryReplay) command(ctx context.Context, argv []string, out io.Writ
 	case "pause":
 		d.pauses++
 		p := d.current(replayArg(argv, "--instance-id"))
+		if d.mode[p.id] == "typed" {
+			if !d.rawReady {
+				d.s.t.Fatal("typed pause without a fresh raw observation")
+			}
+			d.rawReady, d.waitingRaw = false, false
+			d.delayNext = d.rawDelayed
+		}
 		if d.fault == "pause-refusal" {
 			return true, 1, errors.New("owned_process_running")
 		}
@@ -840,6 +934,12 @@ func (d *deliveryReplay) assertFinalization(phaseErr error, saved runner.Manifes
 		allow("unexpected-start", "fail", "unexpected owned parent start retained and charged; no further input")
 	case "tool-lost":
 		allow("workload/precondition-not-established", "not_completed", "precondition-not-established: short foreground tool finished before Held custody; no replacement input")
+	case "raw-canonical", "raw-echo", "raw-crnl":
+		allow("workload/typed-readiness-timeout", "not_completed", "typed-readiness-timeout: owned pane did not establish raw mode; no input sent")
+	case "submission-no-proof":
+		allow("workload/typed-submission-unconfirmed", "not_completed", "typed-submission-unconfirmed: no exact submission proof before the bounded wait ended; no retry")
+	case "run-c":
+		allow("workload/typed-input-pending", "not_completed", "typed-input-pending: sent text remains in the input box; no retry or extra Enter")
 	case "provider-refusal":
 		// Its exact facts, reason and diagnostic are checked separately below.
 		allow("provider_refusal", "not_completed", phaseErr.Error())
@@ -1068,7 +1168,7 @@ func (d *deliveryReplay) assertSequence(want []string) {
 		}
 	}
 	b := replayRead(t, filepath.Join(d.s.r.Evidence.Root, "commands.jsonl"))
-	var lifecycle []string
+	var lifecycle, inputs []string
 	spawns, pauses, resumes := 0, 0, 0
 	for _, name := range want {
 		switch {
@@ -1087,6 +1187,12 @@ func (d *deliveryReplay) assertSequence(want []string) {
 		}
 		if len(c.Argv) > 1 && slices.Contains([]string{"spawn", "pause", "resume"}, c.Argv[1]) {
 			lifecycle = append(lifecycle, c.Name)
+		}
+		if len(c.Argv) > 1 && c.Argv[1] == "send-keys" {
+			inputs = append(inputs, c.Name)
+			if replayArg(c.Argv, "--text") == "" {
+				t.Error("extra Enter or empty input in command log")
+			}
 		}
 		if c.Name == "DS-template" && (replayArg(c.Argv, "--delivery") != "busy_send" || !slices.Contains(c.Argv, "--confirmed-delivery")) {
 			t.Error("Template argv lacks its delivery/default")
@@ -1118,6 +1224,9 @@ func (d *deliveryReplay) assertSequence(want []string) {
 	}
 	if !reflect.DeepEqual(lifecycle, want) {
 		t.Errorf("lifecycle crossed cutoff: got %v want %v", lifecycle, want)
+	}
+	if !slices.Equal(inputs, d.inputs) {
+		t.Errorf("persisted inputs = %v, executed = %v", inputs, d.inputs)
 	}
 	if d.pauses != pauses || d.resumes != resumes || len(d.s.parents) != spawns+resumes || len(d.s.r.Manifest.Owned) != spawns+resumes {
 		t.Errorf("pause/resume/launch/owned counts = %d/%d/%d/%d, want %d/%d/%d/%d", d.pauses, d.resumes, len(d.s.parents), len(d.s.r.Manifest.Owned), pauses, resumes, spawns+resumes, spawns+resumes)

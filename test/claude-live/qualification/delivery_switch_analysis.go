@@ -17,7 +17,7 @@ import (
 // Only this adapter reads files. The public judgments below accept an in-memory
 // Capture and never consult HOME, a live database, the filesystem or commands.
 func analyzeDeliverySwitch(c Capture) []runner.Result {
-	var out []runner.Result
+	out := deliveryTypedEvidence(&c)
 	doc, docErr := c.read("raw/docs/caller-contract.md")
 	var saved DeliverySwitchContract
 	savedErr := c.json("raw/delivery-switch-contract.json", &saved)
@@ -353,7 +353,11 @@ func deliveryIntakeCheck(c Capture, id string, typed bool) runner.Result {
 	if !deliveryHasCharge(c, id) {
 		physicalErr = deliveryErrors(physicalErr, absent("case %s is not reconciled", id))
 	}
-	return combine(id, deliveryJudgment(id+"/intake", err, in), deliveryJudgment(id+"/command", commandErr, cmd, cmd.Stdout), deliveryJudgment(id+"/start", physicalErr, nil))
+	checks := []runner.Result{deliveryJudgment(id+"/intake", err, in), deliveryJudgment(id+"/command", commandErr, cmd, cmd.Stdout), deliveryJudgment(id+"/start", physicalErr, nil)}
+	if typed {
+		checks = append(checks, deliveryRawCheck(c, id, cmd), deliveryTypedSubmissionCheck(c, id))
+	}
+	return combine(id, checks...)
 }
 func deliveryHasCharge(c Capture, id string) bool {
 	for _, ch := range c.After.Charges {
@@ -622,7 +626,7 @@ func CheckSwitchToTyped(c Capture, contract DeliverySwitchContract) runner.Resul
 
 // CheckSwitchToBusySend is a pure judgment; DS4 honestly permits zero or one UPS.
 func CheckSwitchToBusySend(c Capture, contract DeliverySwitchContract) runner.Result {
-	return combine("switch-to-busy-send", deliveryPauseCheck(c, "DS4", true), deliveryResumeCheck(c, "DS-resume-busy", ""), deliveryCoverageCheck(c, "DS-switched-busy", contract, true), deliveryIntakeCheck(c, "DS5", false))
+	return combine("switch-to-busy-send", deliveryTypedPauseRawCheck(c), deliveryPauseCheck(c, "DS4", true), deliveryResumeCheck(c, "DS-resume-busy", ""), deliveryCoverageCheck(c, "DS-switched-busy", contract, true), deliveryIntakeCheck(c, "DS5", false))
 }
 
 func deliveryPermissionDelta(p DeliverySwitchMemory) error {

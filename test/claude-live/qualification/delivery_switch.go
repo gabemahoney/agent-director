@@ -246,6 +246,11 @@ func (e *Exercise) deliverySend(ctx context.Context, iid, id, text string, typed
 	if err := e.deliveryInputGuard(ctx); err != nil {
 		return err
 	}
+	if typed {
+		if err := e.deliveryTypedReady(ctx, iid, id); err != nil {
+			return err
+		}
+	}
 	args := []string{"send-keys", "--instance-id", iid, "--text", text}
 	mode := "typed"
 	if !typed {
@@ -253,9 +258,22 @@ func (e *Exercise) deliverySend(ctx context.Context, iid, id, text string, typed
 		args = append(args, "--send-mode", mode, "--confirmed-delivery", "--caller-uuid", e.Run.Manifest.RunID, "--delivery-request-id", id)
 	}
 	c, b, err := e.deliveryCommand(ctx, iid, id, args...)
-	e.Run.Manifest.Cases = append(e.Run.Manifest.Cases, runner.Case{ID: id, InstanceID: iid, Text: text, Mode: mode, RequestID: id, Started: c.Started, Ended: c.Ended, Command: c.Stdout, Ready: err == nil})
+	e.Run.Manifest.Cases = append(e.Run.Manifest.Cases, runner.Case{ID: id, InstanceID: iid, Text: text, Mode: mode, RequestID: id, Started: c.Started, Ended: c.Ended, Command: c.Stdout, Ready: err == nil && !typed})
 	if err != nil {
+		if typed {
+			return errors.Join(e.workload("typed-submission-unconfirmed", iid, id, "typed send did not confirm submission; no retry", c.Stdout), err)
+		}
 		return err
+	}
+	if typed {
+		// Reconcile starts before AwaitStateChecked's counter guard can stop
+		// the wait, retaining the exact unexpected-start accounting outcome.
+		if err = e.deliveryGuard(ctx); err != nil {
+			return err
+		}
+		if err = e.deliveryTypedSubmission(ctx, iid, id); err != nil {
+			return err
+		}
 	}
 	if !typed {
 		var v api.DeliveryResult
@@ -612,9 +630,18 @@ func (e *Exercise) deliveryPause(ctx context.Context, iid, label string, typed b
 		if err = e.reserve("DS4"); err != nil {
 			return err
 		}
+		if err = e.deliveryTypedReady(ctx, iid, "DS4"); err != nil {
+			return err
+		}
 		e.Run.Manifest.Cases = append(e.Run.Manifest.Cases, runner.Case{ID: "DS4", InstanceID: iid, Text: "/exit", Mode: "typed", Started: e.Run.Now().UTC()})
 	}
 	if err = e.stop(ctx, iid, label, true); err != nil {
+		attempted := slices.ContainsFunc(e.Observations, func(ob Observation) bool {
+			return ob.Case == label && ob.Kind == "delivery-switch-public"
+		})
+		if typed && attempted {
+			return errors.Join(e.deliverySubmissionPane(ctx, iid, label, "/exit"), e.workload("typed-submission-unconfirmed", iid, label, "typed pause did not prove exit; no retry"), err)
+		}
 		return err
 	} // Any refusal is terminal.
 	for i := range proof.Processes {

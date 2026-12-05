@@ -120,6 +120,9 @@ func (u *deliveryUnit) coverage(index int, label string, at int64, covered bool)
 }
 func (u *deliveryUnit) pause(index int, label string, at int64) {
 	o := u.c.Owners[index].Owner
+	if label == "DS4" {
+		u.typedRaw(index, label, at)
+	}
 	u.command(label, "pause", at, runner.Row{}, "--instance-id", o.InstanceID)
 	u.observation(label, "delivery-switch-exit", at, q.DeliverySwitchExit{Owner: o, Before: evidenceTime(at), After: evidenceTime(at + 2), Processes: []q.DeliverySwitchProcess{{PID: o.PID, Start: o.ProcessStart, Gone: true}}})
 }
@@ -128,6 +131,9 @@ func (u *deliveryUnit) input(index int, id, text string, at int64, typed bool) {
 	o := oe.Owner
 	mode, input := "typed", text
 	args := []string{"--instance-id", o.InstanceID, "--text", text}
+	if typed {
+		u.typedRaw(index, id, at)
+	}
 	if !typed {
 		mode = "wait_turn"
 		args = append(args, "--send-mode", mode, "--confirmed-delivery", "--caller-uuid", u.c.Manifest.RunID, "--delivery-request-id", id)
@@ -165,6 +171,31 @@ func (u *deliveryUnit) input(index int, id, text string, at int64, typed bool) {
 		u.t.Fatal(err)
 	}
 	u.f.PutBytes(oe.TranscriptRef, b)
+	if typed {
+		u.command(id+"-submission-pane", "read-pane", at+3, runner.Row{"pane": "────────────\n❯\n────────────"}, "--instance-id", o.InstanceID, "--n-lines", "80")
+		u.observation(id, "delivery-switch-submission", at+4, []string{h.Reference, oe.TranscriptRef})
+		u.c.Observations[len(u.c.Observations)-1].Instance = o.InstanceID
+	}
+}
+
+func (u *deliveryUnit) typedRaw(index int, id string, at int64) {
+	o := u.c.Owners[index].Owner
+	o.Exited, o.StoppedAt = false, time.Time{}
+	p := q.DeliverySwitchRawMode{Owner: o, Pane: "%1", TTY: "/dev/pts/1", Raw: true, At: evidenceTime(at - 1)}
+	p.LookupOutput = fmt.Sprintf("%%1\t%d\t%s %%1\n", o.PID, o.LaunchToken)
+	p.TerminalOutput = p.TTY + "\n"
+	p.Lookup = runner.Command{Name: id + "-raw-owner", Argv: []string{"tmux", "-S", o.Socket, "display-message", "-p", "-t", "=" + o.InstanceID, "#{pane_id}\t#{pane_pid}\t#{@ad_pane}"}, Started: evidenceTime(at - 3), Ended: evidenceTime(at - 2), Stdout: "raw/" + id + "-owner.stdout"}
+	p.Terminal = runner.Command{Name: id + "-raw-tty", Argv: []string{"tmux", "-S", o.Socket, "display-message", "-p", "-t", p.Pane, "#{pane_tty}"}, Started: evidenceTime(at - 2), Ended: evidenceTime(at - 1), Stdout: "raw/" + id + "-tty.stdout"}
+	for _, pair := range []struct {
+		cmd    runner.Command
+		output string
+	}{{p.Lookup, p.LookupOutput}, {p.Terminal, p.TerminalOutput}} {
+		u.c.Commands[pair.cmd.Stdout] = pair.cmd
+		u.f.PutBytes(pair.cmd.Stdout, []byte(pair.output))
+	}
+	u.observation(id, "delivery-switch-raw-mode", at-1, p)
+	ob := &u.c.Observations[len(u.c.Observations)-1]
+	ob.Instance, ob.Command, ob.Started = o.InstanceID, p.Terminal.Stdout, p.Lookup.Started
 }
 func newDeliveryUnit(t *testing.T) *deliveryUnit {
 	t.Helper()
@@ -205,7 +236,7 @@ func newDeliveryUnit(t *testing.T) *deliveryUnit {
 		if i == 0 {
 			suffix = "typed"
 		}
-		o := runner.Owned{Agent: "claude", InstanceID: "live-" + c.Manifest.RunID + "-" + suffix, SessionID: "synthetic-" + suffix, LaunchID: fmt.Sprint("launch-", i), LaunchToken: fmt.Sprint("token-", i), CWD: "/unit/" + suffix, Transcript: "/unit/home/.claude/projects/" + suffix + "/journal", PID: i + 1, ProcessStart: "synthetic", Started: evidenceTime(interval[0]), StoppedAt: evidenceTime(interval[1]), Exited: true}
+		o := runner.Owned{Agent: "claude", InstanceID: "live-" + c.Manifest.RunID + "-" + suffix, SessionID: "synthetic-" + suffix, LaunchID: fmt.Sprint("launch-", i), LaunchToken: fmt.Sprint("token-", i), CWD: "/unit/" + suffix, Transcript: "/unit/home/.claude/projects/" + suffix + "/journal", Socket: "/unit/kit.sock", PID: i + 1, ProcessStart: "synthetic", Started: evidenceTime(interval[0]), StoppedAt: evidenceTime(interval[1]), Exited: true}
 		prefix := o.InstanceID + "-" + o.LaunchToken
 		s := runner.Snapshot{InstanceID: o.InstanceID, Observed: evidenceTime(interval[1] - 1), ReadCompleted: evidenceTime(interval[1]), Tables: map[string][]runner.Row{"spawns": {{"instance_id": o.InstanceID, "session_id": o.SessionID, "launch_token": o.LaunchToken, "state": "waiting"}}}}
 		u.c.Owners = append(u.c.Owners, q.OwnerEvidence{Owner: o, Snapshot: s, SnapshotRef: "raw/final-" + prefix + "-store.json", TranscriptRef: "raw/" + prefix + "-transcript.jsonl"})

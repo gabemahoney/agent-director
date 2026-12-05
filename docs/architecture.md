@@ -24116,6 +24116,28 @@ another profile while preserving v1 for retained evidence. Indexed file adapters
 verify raw public-command copies and memory bytes before those judgments;
 missing evidence remains incomplete and independent contradictions still fail.
 
+Typed delivery-switch actions MUST reuse `deliveryTypedReady` before DS1, DS3
+and DS4's pause, and DS1/DS3 MUST reuse `deliveryTypedSubmission` before any later
+input. The first records the MI-selected raw-tty OS precondition on the exact
+owned Launch and kit socket; it makes no TUI-readiness or submission guarantee.
+The second requires exact owned parent prompt-hook or physical main-thread user
+transcript proof, independently of model intake/completion. Pane inspection is
+negative evidence only: pending sent text or an unavailable pane stops progress;
+absence of text proves nothing. Both waits retain the shared guards and phase
+deadline, with no fixed settle, resend or extra Enter. DS4 instead proves local
+`/exit` through exact owned-process/descendant exit and permits zero or one start.
+The [delivery-switch procedure](../test/claude-live/README.md#delivery-switch-run-once)
+owns the raw flags, wait bounds, named stop outcomes and retained evidence.
+
+Live submission parsing uses only complete newline-terminated transcript rows;
+an unfinished final append or not-yet-written file remains pending and does not
+suppress exact hook proof. Other read errors and malformed complete rows remain
+terminal. Sealed parsing stays strict. `deliveryTypedEvidence` binds copied tmux
+and pane output to indexed bytes; pure typed judgments MUST reuse
+`deliveryRawCheck` and `deliveryTypedSubmissionCheck` to verify ownership, pre-input raw observation,
+bounded proof and post-input pane evidence. Missing evidence stays incomplete,
+including successful command output with pending text and no submitted turn.
+
 `CheckResumeAllowMemoryRead` MUST require `deliveryLocalCheck` and
 `deliveryRefusalCheck` alongside DS5 intake and the DS6 proof. The two sealed
 `DeliveryLocalGuard` observations bind permission-only local projections to the

@@ -751,6 +751,115 @@
         "spawn-DS-typed"
       ],
       "denies": 0
+    },
+    {
+      "name": "raw-mode-later",
+      "exit_starts": 0,
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5",
+        "DS6"
+      ],
+      "actual": 5,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy",
+        "DS-pause-memory",
+        "DS-resume-memory"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "raw-canonical",
+      "fault": "raw-canonical",
+      "exit_starts": 0,
+      "inputs": null,
+      "actual": 0,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "raw-echo",
+      "fault": "raw-echo",
+      "exit_starts": 0,
+      "inputs": null,
+      "actual": 0,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "raw-crnl",
+      "fault": "raw-crnl",
+      "exit_starts": 0,
+      "inputs": null,
+      "actual": 0,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "run-c",
+      "fault": "run-c",
+      "exit_starts": 0,
+      "inputs": [
+        "DS1"
+      ],
+      "actual": 0,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "submission-no-proof",
+      "fault": "submission-no-proof",
+      "exit_starts": 0,
+      "inputs": [
+        "DS1"
+      ],
+      "actual": 0,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "submission-tail",
+      "fault": "submission-tail",
+      "exit_starts": 0,
+      "inputs": [
+        "DS1"
+      ],
+      "actual": 1,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "submission-malformed",
+      "fault": "submission-malformed",
+      "exit_starts": 0,
+      "inputs": [
+        "DS1"
+      ],
+      "actual": 1,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
     }
   ]
 }
