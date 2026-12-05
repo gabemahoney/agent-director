@@ -139,6 +139,7 @@ type setupReplay struct {
 	cleanupStarted    time.Time
 	cleanupUPS        bool
 	workload          *workloadReplay
+	delivery          *deliveryReplay
 	drivers           []replayGateDriver
 	openRaw           func(string) (*sql.DB, error)
 }
@@ -281,7 +282,11 @@ func newSetupReplay(t *testing.T, kit string, tc replayCase) *setupReplay {
 	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
 	id := q.Identity{Run: r.Manifest.RunID, Attempt: "synthetic-replay", Candidate: s.kit.BaseCommit + "/" + s.kit.SnapshotTree,
 		Product: s.product.Product, Provider: fixture.Manifest.ProviderVersion, Kit: runner.Digest(replayRead(t, filepath.Join(filepath.Dir(kit), "claude-live-kit.tar.gz")))}
-	l, err := q.NewLedger(id, "full", q.SignalCharge{})
+	kind := "full"
+	if tc.phase == q.DeliverySwitchPhase {
+		kind = q.DeliverySwitchPhase
+	}
+	l, err := q.NewLedger(id, kind, q.SignalCharge{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,6 +456,9 @@ func (s *setupReplay) spawn(argv []string, native bool) *replayParent {
 	// A real, harmless owned process makes cleanup's PID/start checks meaningful.
 	// Outlive the phase plus cleanup; the replay explicitly reaps this process.
 	p.child = exec.Command("/bin/sleep", fmt.Sprint(int((runner.PhaseLimit+runner.CleanupReserve)/time.Second)))
+	if s.delivery != nil {
+		p.child = s.delivery.process("")
+	}
 	if err := p.child.Start(); err != nil {
 		s.t.Fatal(err)
 	}
@@ -470,6 +478,10 @@ func (s *setupReplay) spawn(argv []string, native bool) *replayParent {
 		if err != nil {
 			s.t.Fatal(err)
 		}
+	}
+	if s.delivery != nil {
+		s.delivery.spawn(p)
+		return p
 	}
 	if s.workload != nil {
 		s.workload.spawn(p, native)
@@ -762,6 +774,11 @@ func (s *setupReplay) execute(ctx context.Context, argv, _ []string, out, _ io.W
 	write := func(v any) (int, error) { return 0, json.NewEncoder(out).Encode(v) }
 	if err := ctx.Err(); err != nil {
 		return -1, err
+	}
+	if s.delivery != nil {
+		if handled, code, err := s.delivery.command(ctx, argv, out); handled {
+			return code, err
+		}
 	}
 	if s.workload != nil {
 		if handled, code, err := s.workload.command(ctx, argv, out); handled {

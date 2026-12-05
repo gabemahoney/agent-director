@@ -24040,6 +24040,40 @@ new allowance. Charges, failed history and original identities survive; a
 selected phase without its current-attempt capture remains incomplete. Reuse
 these interfaces rather than a second budget or rerun implementation.
 
+The isolated `delivery-switch` ledger kind selects only its six-start phase,
+with zero E8 historical, ci or prior charges. Existing shakedown/full kinds and
+their ceilings are unchanged; E8 selection and coverage exclude this phase.
+It MUST reuse `NewLedger`, `Reserve`, `Reconcile`, `AccountTurns` and
+`UpdateLedger`: durable invocation claiming forbids a repeat, a seventh slot is
+refused before input, and unexpected usage survives reconciliation/finalization.
+An unused reservation cannot cover an observed start without a bound occurrence.
+Reuse `LoadCapture`/`AnalyzePhase` and `AggregateQualification`/
+`WriteQualificationSummary`; the isolated selected verdict leaves full and b3
+statuses incomplete. The [delivery-switch procedure](../test/claude-live/README.md#delivery-switch-run-once)
+owns the schedule, commands and stop rules.
+
+Delivery judgments MUST reuse `ParseDeliverySwitchContract` and the pure
+`CheckTypedClaudeDelivery`, `CheckSwitchToTyped`, `CheckSwitchToBusySend` and
+`CheckResumeAllowMemoryRead` boundary. `delivery-switch-v1` parses expectations
+from the kit's packaged caller contract; its profile and interpreted section/row
+digests are retained as run evidence only. No source/test digest constants or
+whole-document pin: wording-only edits need no repin; changed expectations need
+another profile while preserving v1 for retained evidence. Indexed file adapters
+verify raw public-command copies and memory bytes before those judgments;
+missing evidence remains incomplete and independent contradictions still fail.
+
+`CheckResumeAllowMemoryRead` MUST require `deliveryLocalCheck` and
+`deliveryRefusalCheck` alongside DS5 intake and the DS6 proof. The two sealed
+`DeliveryLocalGuard` observations bind permission-only local projections to the
+owned Launches before their inputs and require unchanged inherited settings
+across resume. They are conservative stop guards, not an effective-policy export.
+The behavioral baseline shares DS5's covered start: one exact Read without the
+rule, a native PermissionRequest, one acknowledged request-scoped relay deny and
+a correlated error result with no read. Reuse that judgment over canonical
+transcript/hooks and indexed public evidence; acknowledgement alone is not proof.
+Missing or unexpected baseline evidence remains incomplete, never a retry or
+permission to spend DS6. Pause/cleanup owns final transcript collection.
+
 ### Claude qualification recordings (reusable test fixture)
 
 Future qualification analyzer/CLI tests MUST reuse

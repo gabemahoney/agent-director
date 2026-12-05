@@ -26,6 +26,9 @@ type Observation struct {
 	Command  string    `json:"command,omitempty"`
 	Snapshot string    `json:"snapshot,omitempty"`
 	Trigger  string    `json:"trigger,omitempty"`
+	// Data retains phase-specific facts in memory for pure sealed judgments.
+	// Public-command copies are checked against their indexed raw output.
+	Data string `json:"data,omitempty"`
 }
 
 type Exercise struct {
@@ -46,6 +49,8 @@ type Activity struct {
 	Evidence []string `json:"evidence"`
 }
 type LaunchOptions struct {
+	Delivery   string
+	Template   string
 	Legacy     bool
 	Relay      string
 	Permission string
@@ -108,7 +113,13 @@ func (e *Exercise) spawnConfigured(ctx context.Context, id, prompt string, optio
 		relay = "on"
 	}
 	args := []string{"spawn", "--agent", "claude", "--cwd", work, "--instance-id", iid, "--tmux-session-name", iid, "--relay-mode", relay}
-	if !options.Legacy {
+	if options.Delivery != "" {
+		args = append(args, "--delivery", options.Delivery)
+	}
+	if options.Template != "" {
+		args = append(args, "--template", options.Template)
+	}
+	if !options.Legacy && options.Delivery != "typed" && options.Template == "" {
 		args = append(args, "--send-mode", "wait_turn", "--confirmed-delivery")
 	}
 	args = append(args, extra...)
@@ -124,7 +135,10 @@ func (e *Exercise) spawnConfigured(ctx context.Context, id, prompt string, optio
 	if prompt != "" {
 		args = append(args, prompt)
 	}
-	c, _, err := r.AD(ctx, "spawn-"+id, args...)
+	c, output, err := r.AD(ctx, "spawn-"+id, args...)
+	if r.Manifest.Phase == DeliverySwitchPhase {
+		e.deliveryPublic(c, iid, output)
+	}
 	r.Manifest.Cases = append(r.Manifest.Cases, runner.Case{ID: id, Text: prompt, InstanceID: iid, Command: c.Stdout, Started: c.Started, Ended: c.Ended, Ready: err == nil})
 	e.Observations = append(e.Observations, Observation{Case: id, Instance: iid, Kind: "startup", Text: prompt, Started: c.Started, Ended: c.Ended, Command: c.Stdout})
 	return iid, err
@@ -287,7 +301,11 @@ func StartExercise(ctx context.Context, r *runner.Run, ledger string, body func(
 	if err = PreparePhase(ctx, r, ledger); err != nil {
 		return err
 	}
-	if err = r.StartRecorder([]string{"SessionStart", "FileChanged", "PostToolBatch", "UserPromptSubmit", "Stop", "PreToolUse", "Notification", "PreCompact", "PostCompact", "PermissionRequest", "SubagentStart", "SubagentStop"}); err != nil {
+	events := []string{"SessionStart", "FileChanged", "PostToolBatch", "UserPromptSubmit", "Stop", "PreToolUse", "Notification", "PreCompact", "PostCompact", "PermissionRequest", "SubagentStart", "SubagentStop"}
+	if r.Manifest.Phase == DeliverySwitchPhase {
+		events = append(events, "PostToolUse", "PostToolUseFailure")
+	}
+	if err = r.StartRecorder(events); err != nil {
 		return err
 	}
 	e := NewExercise(r, ledger)
