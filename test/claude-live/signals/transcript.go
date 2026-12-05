@@ -25,6 +25,7 @@ type TranscriptRow struct {
 	ParentUUID     string               `json:"parentUuid"`
 	Type           string               `json:"type"`
 	SessionID      string               `json:"sessionId"`
+	PermissionMode string               `json:"permissionMode"`
 	OtherSessionID string               `json:"session_id"`
 	Timestamp      time.Time            `json:"timestamp"`
 	Hash           string               `json:"hash"`

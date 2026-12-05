@@ -2,6 +2,30 @@
   "provenance": "Synthetic command/provider schedule; no native or live qualification evidence",
   "cases": [
     {
+      "name": "fresh-start-transcript-later",
+      "exit_starts": 0,
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5",
+        "DS6"
+      ],
+      "actual": 5,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy",
+        "DS-pause-memory",
+        "DS-resume-memory"
+      ],
+      "denies": 1
+    },
+    {
       "name": "DS4-zero",
       "exit_starts": 0,
       "inputs": [
@@ -639,6 +663,94 @@
         "DS-resume-memory"
       ],
       "denies": 1
+    },
+    {
+      "name": "refusal-transcript-later",
+      "exit_starts": 0,
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5",
+        "DS6"
+      ],
+      "actual": 5,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy",
+        "DS-pause-memory",
+        "DS-resume-memory"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "memory-auto-mode",
+      "fault": "memory-auto-mode",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3"
+      ],
+      "actual": 3,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "memory-missing-mode",
+      "fault": "memory-missing-mode",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3"
+      ],
+      "actual": 3,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "transcript-never",
+      "fault": "transcript-never",
+      "inputs": [
+        "DS1"
+      ],
+      "actual": 1,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "transcript-unreadable",
+      "fault": "transcript-unreadable",
+      "inputs": [
+        "DS1"
+      ],
+      "actual": 1,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
     }
   ]
 }

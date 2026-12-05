@@ -546,6 +546,15 @@ foreground `sleep 12`, whose actual tool window and owner/descendant exit must b
 observed within the pause timeout. A smaller timeout stops before launch without
 changing configuration.
 
+Every DS spawn, including the Template start and reuse, passes Claude Code's
+`--permission-mode default` after agent-director's `--` separator. Resumes retain
+those saved native arguments.
+
+Delivery completion and refusal polls tolerate a not-yet-written transcript
+within their existing 75-second wait; permanent absence times out without new
+input, and other read errors stop the wait. Pre-input local guards and final
+refusal proof still require readable evidence.
+
 **Decision for this run:** the MI's 2026-12-04 decision requires a permission
 request and once-only denial of the same memory Read without the resume-time
 rule; finding no local grant alone cannot prove the rule was needed. Develop-epic's
@@ -591,12 +600,19 @@ across new Launches. There are five planned starts and one contingent reserve:
 | DS5 | Resume omitting delivery and Agent Default overrides; the recorded Template restores `covered` and `confirmed_delivery: true`. Create `work-memory-<run UUID>/memory.txt` under the evidence root, outside the bot's cwd, with an independent nonce. After the local guard, one covered send requests that exact Read without the rule or supplied nonce. Require the native permission request, one request-scoped deny, and proof of denial with no read before proceeding. |
 | DS6 | Pause keylessly while covered and resume the same conversation with `--allow 'Read(//absolute/path/to/memory.txt)'` for that file only. Repeat the local guard before one Read request naming the path but not the nonce. Require the correlated Read call/result with that nonce, no permission request in hook/public evidence, retained before/after panes, and unchanged other permissions and saved native arguments. |
 
-The local guard runs before DS5 and again before DS6. It records only permission
-projections from the isolated HOME's `.claude/settings.json` and
-`.claude/remote-settings.json`, cwd/ancestor `.claude/settings.json` and
-`.claude/settings.local.json`, `/etc/claude-code/managed-settings.json` and the
-JSON fragments in `/etc/claude-code/managed-settings.d`, plus inline `--settings`
-and permission-related native options. Any inherited Read-type or wildcard tool
+The local guard runs before DS5 and again before DS6. It requires exactly one
+native `--permission-mode default` option and observed `permissionMode: default`
+on the latest parent user text turn in the owned session at or before the scan
+starts. Empty permission settings alone are insufficient. Missing or non-default
+mode evidence stops as `not_completed` before reserving the next start or sending
+its input.
+
+It also records permission-only projections from the isolated HOME's
+`.claude/settings.json` and `.claude/remote-settings.json`, cwd/ancestor
+`.claude/settings.json` and `.claude/settings.local.json`,
+`/etc/claude-code/managed-settings.json` and the JSON fragments in
+`/etc/claude-code/managed-settings.d`, plus inline `--settings` and
+permission-related native options. Any inherited Read-type or wildcard tool
 allow, non-default mode, additional directory, unsupported override or incomplete/
 unreadable source stops as `not_completed`. After resume, inherited inputs must
 be unchanged and only the single exact new rule may be added to inline permissions.

@@ -46,6 +46,7 @@ func TestDeliverySwitchReplay(t *testing.T) {
 			w := &workloadReplay{s: s, clock: tmuxfix.NewClock(s.r.Manifest.Started), starts: map[string]int64{}, journal: map[string][]runner.Row{}, blobs: map[string]bool{}, messages: map[string]workloadMessage{}, calls: map[string][]string{}}
 			d := &deliveryReplay{s: s, w: w, fault: tc.Fault, exitStarts: tc.ExitStarts, procs: map[*exec.Cmd]*deliveryProcess{}, mode: map[string]string{}}
 			d.staleIdle = tc.Name == "stale-idle-before-intake"
+			d.freshTranscript = tc.Name == "fresh-start-transcript-later"
 			s.delivery = d
 			s.r.Now = w.clock.Now
 			s.r.Commands.Now = s.r.Now
@@ -54,16 +55,29 @@ func TestDeliverySwitchReplay(t *testing.T) {
 					return err
 				}
 				w.clock.Advance(dur)
-				if d.pending != nil {
+				if d.pending != nil && dur == 200*time.Millisecond {
 					publish := d.pending
 					d.pending = nil
 					publish()
 					d.staleWaits++
 				}
-				// After the missing-evidence predicate blocks, deliver its deadline
-				// through the injected sleeper. Never inject it into recorder drain.
+				// TR6-1: validate the production poll's deadline before simulating
+				// expiry. Its real start is between fault injection and this sleep.
+				// Never inject the deadline into recorder drain.
 				if dur == 200*time.Millisecond && !d.missingTimeout && !d.missingSince.IsZero() {
-					if remaining := 75*time.Second - w.clock.Now().Sub(d.missingSince); remaining > 0 {
+					deadline, ok := ctx.Deadline()
+					if !ok {
+						t.Fatal("missing-evidence poll context has no deadline; want 75s")
+					}
+					now := time.Now()
+					start := deadline.Add(-75 * time.Second)
+					if start.Before(d.missingWall) || start.After(now) {
+						t.Fatalf("missing-evidence poll deadline = %s; want 75s after a start between %s and %s", deadline, d.missingWall, now)
+					}
+					// Translate that observed deadline onto the injected clock using
+					// the real/simulated timestamps paired at fault injection.
+					d.missingDeadline = d.missingSince.Add(deadline.Sub(d.missingWall))
+					if remaining := d.missingDeadline.Sub(w.clock.Now()); remaining > 0 {
 						w.clock.Advance(remaining)
 					}
 					d.missingTimeout = true
@@ -124,13 +138,22 @@ func TestDeliverySwitchReplay(t *testing.T) {
 			if d.denies != tc.Denies {
 				t.Errorf("deny attempts = %d want %d", d.denies, tc.Denies)
 			}
-			if d.staleIdle && d.staleWaits != 1 {
+			if (d.staleIdle || d.freshTranscript) && d.staleWaits != 1 {
 				t.Errorf("stale idle wait = %d want 1", d.staleWaits)
 			}
-			if tc.Fault == "memory-no-prompt" || tc.Fault == "memory-missing-error" {
-				if !d.missingTimeout || d.missingSince.IsZero() || w.clock.Now().Sub(d.missingSince) < 75*time.Second {
+			if tc.Fault == "transcript-never" || tc.Fault == "memory-no-prompt" || tc.Fault == "memory-missing-error" {
+				if !d.missingTimeout || d.missingDeadline.IsZero() || w.clock.Now().Before(d.missingDeadline) {
 					t.Error("missing evidence did not wait for its bounded deadline")
 				}
+			}
+			if tc.Fault == "transcript-never" && !errors.Is(phaseErr, context.DeadlineExceeded) {
+				t.Errorf("missing transcript did not reach its deadline: %v", phaseErr)
+			}
+			if tc.Fault == "transcript-unreadable" && (!errors.Is(phaseErr, os.ErrPermission) || d.missingTimeout) {
+				t.Errorf("non-not-exist read error was not terminal: %v", phaseErr)
+			}
+			if tc.Name == "refusal-transcript-later" && d.staleWaits != 1 {
+				t.Errorf("refusal transcript absence was not polled: waits=%d", d.staleWaits)
 			}
 			// Synthetic execution supplies no live qualification judgments.
 			for _, id := range []string{"typed-claude-delivery", "switch-to-typed", "switch-to-busy-send", "resume-allow-memory-read"} {
@@ -160,7 +183,7 @@ func TestDeliverySwitchReplay(t *testing.T) {
 				t.Errorf("isolated authority lost: %+v", l)
 			}
 			for _, ch := range l.Charges {
-				if tc.Fault == "memory-inherited-Read" && (ch.ID == "DS5" || ch.ID == "DS6") {
+				if slices.Contains([]string{"memory-inherited-Read", "memory-auto-mode", "memory-missing-mode"}, tc.Fault) && (ch.ID == "DS5" || ch.ID == "DS6") {
 					t.Errorf("preauthorized memory reserved input: %+v", ch)
 				}
 				if strings.HasPrefix(tc.Fault, "memory-") && ch.ID == "DS6" {
@@ -266,6 +289,7 @@ type deliveryReplay struct {
 	exitStarts               int
 	procs                    map[*exec.Cmd]*deliveryProcess
 	mode                     map[string]string
+	native                   map[string][]string
 	template                 string
 	inputs                   []string
 	lookups, resumes, pauses int
@@ -276,12 +300,15 @@ type deliveryReplay struct {
 	denies, staleWaits       int
 	deniedAt                 time.Time
 	staleIdle                bool
+	freshTranscript          bool
 	pending                  func()
 	missingSince             time.Time
+	missingWall              time.Time
+	missingDeadline          time.Time
 	missingTimeout           bool
 }
 
-func (d *deliveryReplay) process(rule string) *exec.Cmd {
+func (d *deliveryReplay) process(rule string, native []string) *exec.Cmd {
 	permissions := runner.Row{"allow": []string{"Bash(sleep *)"}, "deny": []string{"Read(//synthetic-secret)"}}
 	if rule != "" {
 		permissions["allow"] = []string{"Bash(sleep *)", rule}
@@ -289,6 +316,7 @@ func (d *deliveryReplay) process(rule string) *exec.Cmd {
 	b, _ := json.Marshal(runner.Row{"permissions": permissions})
 	// Real owner and descendant; a pipe closes both deterministically, no sleeps.
 	cmd := exec.Command("/usr/bin/python3", "-c", "import subprocess,sys\np=subprocess.Popen(['/bin/sleep','600'])\nprint(p.pid,flush=True)\nsys.stdin.readline()\np.terminate()\np.wait()", "--settings", string(b))
+	cmd.Args = append(cmd.Args, native...)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		d.s.t.Fatal(err)
@@ -353,7 +381,7 @@ func (d *deliveryReplay) current(id string) *replayParent {
 	return nil
 }
 func (d *deliveryReplay) public(p *replayParent) runner.Row {
-	row := runner.Row{"instance_id": p.id, "session_id": p.session, "cwd": p.cwd, "jsonl_path": p.transcript, "agent": "claude", "state": "waiting", "busy_send": "not_covered", "agent_args": []string{"--model", "claude-sonnet-5-5", "--effort", "medium"}, "permission_requests": []any{}}
+	row := runner.Row{"instance_id": p.id, "session_id": p.session, "cwd": p.cwd, "jsonl_path": p.transcript, "agent": "claude", "state": "waiting", "busy_send": "not_covered", "agent_args": d.native[p.id], "permission_requests": []any{}}
 	if d.mode[p.id] == "busy_send" {
 		row["busy_send"] = "covered"
 		row["agent_defaults"] = runner.Row{"confirmed_delivery": true}
@@ -373,7 +401,16 @@ func (d *deliveryReplay) intake(p *replayParent, id, text string, typed bool) {
 		input = q.Transform(string(store.RenderBusySendPromptBody([][]byte{[]byte(text)})), "wait_turn")
 	}
 	d.w.ups(p, input)
-	d.w.journal[p.id] = append(d.w.journal[p.id], runner.Row{"type": "user", "sessionId": p.session, "uuid": id + "-user", "timestamp": d.w.tick(), "message": runner.Row{"role": "user", "content": input}})
+	turn := runner.Row{"type": "user", "sessionId": p.session, "uuid": id + "-user", "timestamp": d.w.tick(), "permissionMode": "default", "message": runner.Row{"role": "user", "content": input}}
+	if id == "DS3" {
+		switch d.fault {
+		case "memory-auto-mode":
+			turn["permissionMode"] = "auto"
+		case "memory-missing-mode":
+			delete(turn, "permissionMode")
+		}
+	}
+	d.w.journal[p.id] = append(d.w.journal[p.id], turn)
 	modelInput := input
 	if !typed {
 		modelInput = signals.NativeWake(input)
@@ -432,6 +469,7 @@ func (d *deliveryReplay) refusal(p *replayParent) {
 	}
 	if d.fault == "memory-no-prompt" {
 		d.missingSince = d.w.clock.Now()
+		d.missingWall = time.Now()
 		return
 	}
 	d.w.hook(p, "PermissionRequest", runner.Row{"tool_name": "Read", "tool_input": runner.Row{"file_path": path}})
@@ -449,6 +487,7 @@ func (d *deliveryReplay) deny(p *replayParent) {
 	d.deniedAt = d.w.clock.Now().Truncate(time.Second)
 	if d.fault == "memory-missing-error" {
 		d.missingSince = d.w.clock.Now()
+		d.missingWall = time.Now()
 	}
 	path := filepath.Join(d.s.r.Evidence.Root, "work-memory-"+d.s.r.Manifest.RunID, "memory.txt")
 	if d.fault != "memory-missing-error" {
@@ -528,10 +567,36 @@ func (d *deliveryReplay) command(ctx context.Context, argv []string, out io.Writ
 			if d.fault == "held-start" {
 				d.w.ups(p, text)
 			}
+		} else if id == "DS1" && d.freshTranscript {
+			// t2.xci.bi.qy / b.7ff: an idle fresh row can precede its first
+			// transcript. Publish intake only after the first completion poll.
+			if err := os.Remove(p.transcript); err != nil {
+				d.s.t.Fatal(err)
+			}
+			d.pending = func() { d.intake(p, id, text, typed) }
 		} else if id == "DS5" && d.staleIdle {
 			d.pending = func() { d.intake(p, id, text, typed) }
 		} else {
 			d.intake(p, id, text, typed)
+		}
+		if id == "DS1" && (d.fault == "transcript-never" || d.fault == "transcript-unreadable") {
+			d.missingSince = d.w.clock.Now()
+			d.missingWall = time.Now()
+			var err error
+			if d.fault == "transcript-never" {
+				err = os.Remove(p.transcript)
+			} else {
+				err = os.Chmod(p.transcript, 0000)
+			}
+			if err != nil {
+				d.s.t.Fatal(err)
+			}
+		}
+		if id == "DS5" && d.s.tc.name == "refusal-transcript-later" {
+			if err := os.Remove(p.transcript); err != nil {
+				d.s.t.Fatal(err)
+			}
+			d.pending = func() { d.w.flush(p) }
 		}
 		if d.fault == "unexpected" && id == "DS1" {
 			d.w.ups(p, "unplanned start")
@@ -604,7 +669,7 @@ func (d *deliveryReplay) command(ctx context.Context, argv []string, out io.Writ
 		p := *old
 		p.exited = false
 		p.token = fmt.Sprintf("%016x", len(d.s.parents)+1)
-		p.child = d.process(replayArg(argv, "--allow"))
+		p.child = d.process(replayArg(argv, "--allow"), d.native[p.id])
 		if err := p.child.Start(); err != nil {
 			d.s.t.Fatal(err)
 		}
@@ -634,6 +699,17 @@ func (d *deliveryReplay) command(ctx context.Context, argv []string, out io.Writ
 		}
 		return write(runner.Row{"instance_id": p.id})
 	case "kill":
+		if d.fault == "transcript-never" || d.fault == "transcript-unreadable" {
+			// Restore only after the phase stopped, so cleanup can export its
+			// final evidence without obscuring the polling outcome under test.
+			p := d.current(replayArg(argv, "--instance-id"))
+			if d.fault == "transcript-unreadable" {
+				if err := os.Chmod(p.transcript, 0600); err != nil {
+					d.s.t.Fatal(err)
+				}
+			}
+			d.w.flush(p)
+		}
 		if d.fault == "counter-only" && d.injected {
 			d.s.hook(d.lateParent, "UserPromptSubmit", d.lateAt, "invocation-counter-only", nil, true)
 		}
@@ -725,6 +801,8 @@ func (d *deliveryReplay) assertFinalization(phaseErr error, saved runner.Manifes
 			wantReason = fmt.Sprintf("owned Launch %s has 1 observed parent starts but only 0 bound occurrences; no further input", d.lateParent.token)
 		case "memory-inherited-Read":
 			wantReason = "local Read-type allow; no refusal request authorized"
+		case "memory-auto-mode", "memory-missing-mode":
+			wantReason = "session permission mode is missing or not default; no memory request authorized"
 		case "memory-wrong-path", "memory-wrong-tool", "memory-read-retry", "memory-another-tool":
 			wantReason = "refusal attempted another tool/file or retried"
 		case "memory-already-readable", "memory-nonce-exposure":
@@ -1015,7 +1093,7 @@ func (d *deliveryReplay) assertSequence(want []string) {
 		}
 		if strings.HasPrefix(c.Name, "spawn-DS-") {
 			sep := slices.Index(c.Argv, "--")
-			if replayArg(c.Argv, "--agent") != "claude" || replayArg(c.Argv, "--model") != "claude-sonnet-5-5" || replayArg(c.Argv, "--effort") != "medium" || sep < 0 || len(c.Argv)-sep-1 != 8 {
+			if replayArg(c.Argv, "--agent") != "claude" || replayArg(c.Argv, "--model") != "claude-sonnet-5-5" || replayArg(c.Argv, "--effort") != "medium" || sep < 0 || len(c.Argv)-sep-1 != 10 || replayArg(c.Argv[sep+1:], "--permission-mode") != "default" {
 				t.Errorf("unexpected provider/native startup argv: %v", c.Argv)
 			}
 			if slices.Contains(c.Argv, "--confirmed-delivery") || slices.Contains(c.Argv, "--send-mode") {

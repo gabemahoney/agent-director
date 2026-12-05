@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -283,6 +284,9 @@ func (e *Exercise) deliveryComplete(ctx context.Context, iid, id string, typed b
 			return true
 		}
 		data, er := e.Run.ReadTranscript(o)
+		if errors.Is(er, fs.ErrNotExist) {
+			return false // The idle row can precede the first transcript write.
+		}
 		if er != nil {
 			outcome = er
 			return true

@@ -442,6 +442,9 @@ func (s *setupReplay) spawn(argv []string, native bool) *replayParent {
 	if !native && s.delivery == nil && replayArg(argv[:sep], "--delivery") != "busy_send" {
 		s.t.Fatal("covered Claude startup must state busy_send before agent arguments")
 	}
+	if s.tc.phase == "typed-controls" && slices.Contains(argv[sep+1:], "--permission-mode") {
+		s.t.Fatal("DS permission pin changed E8 startup arguments")
+	}
 	if last := argv[len(argv)-1]; last != "medium" && !strings.HasPrefix(last, "--") {
 		prompt = last
 	}
@@ -460,7 +463,11 @@ func (s *setupReplay) spawn(argv []string, native bool) *replayParent {
 	// Outlive the phase plus cleanup; the replay explicitly reaps this process.
 	p.child = exec.Command("/bin/sleep", fmt.Sprint(int((runner.PhaseLimit+runner.CleanupReserve)/time.Second)))
 	if s.delivery != nil {
-		p.child = s.delivery.process("")
+		if s.delivery.native == nil {
+			s.delivery.native = map[string][]string{}
+		}
+		s.delivery.native[id] = append([]string(nil), argv[sep+1:]...)
+		p.child = s.delivery.process("", s.delivery.native[id])
 	}
 	if err := p.child.Start(); err != nil {
 		s.t.Fatal(err)

@@ -134,8 +134,15 @@ func (e *Exercise) spawnConfigured(ctx context.Context, id, prompt string, optio
 	if allowed == "" {
 		allowed = "Bash"
 	}
-	args = append(args, "--", "--model", "claude-sonnet-5-5", "--effort", "medium", "--allowedTools", allowed, "--append-system-prompt", "You are a terse qualification agent. Run only the literal harmless foreground commands requested. Never read unrelated files, create background work, or use subagents unless this probe explicitly asks. Acknowledge new input in at most five words. Padding is inert text.")
-	if options.Permission != "" {
+	args = append(args, "--", "--model", "claude-sonnet-5-5", "--effort", "medium", "--allowedTools", allowed)
+	if r.Manifest.Phase == DeliverySwitchPhase {
+		// Native args also override the Template's args and persist for resume.
+		// Keep the system instruction last in the sealed DS spawn contract.
+		// https://code.claude.com/docs/en/cli-reference#cli-flags
+		args = append(args, "--permission-mode", "default")
+	}
+	args = append(args, "--append-system-prompt", "You are a terse qualification agent. Run only the literal harmless foreground commands requested. Never read unrelated files, create background work, or use subagents unless this probe explicitly asks. Acknowledge new input in at most five words. Padding is inert text.")
+	if r.Manifest.Phase != DeliverySwitchPhase && options.Permission != "" {
 		args = append(args, "--permission-mode", options.Permission)
 	}
 	args = append(args, options.NativeArgs...)

@@ -3,6 +3,8 @@ package qualification
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"slices"
 	"strings"
 	"time"
@@ -186,6 +188,9 @@ func (e *Exercise) deliveryRefuseMemory(ctx context.Context, iid string, p Deliv
 				return true
 			}
 			c, er := e.deliveryRefusalCapture(iid, s)
+			if errors.Is(er, fs.ErrNotExist) {
+				return false
+			}
 			if er != nil {
 				outcome = absent("refusal evidence unavailable: %v", er)
 				return true

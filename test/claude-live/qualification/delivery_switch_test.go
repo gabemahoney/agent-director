@@ -108,7 +108,7 @@ func (u *deliveryUnit) observation(name, kind string, at int64, value any) {
 }
 func (u *deliveryUnit) coverage(index int, label string, at int64, covered bool) {
 	o := u.c.Owners[index].Owner
-	row := runner.Row{"instance_id": o.InstanceID, "agent": "claude", "session_id": o.SessionID, "cwd": o.CWD, "jsonl_path": o.Transcript, "busy_send": "not_covered", "agent_args": []string{"--model", "claude-sonnet-5-5", "--effort", "medium"}}
+	row := runner.Row{"instance_id": o.InstanceID, "agent": "claude", "session_id": o.SessionID, "cwd": o.CWD, "jsonl_path": o.Transcript, "busy_send": "not_covered", "agent_args": []string{"--model", "claude-sonnet-5-5", "--effort", "medium", "--permission-mode", "default"}}
 	if covered {
 		row["busy_send"] = "covered"
 		row["agent_defaults"] = runner.Row{"confirmed_delivery": true}
@@ -154,8 +154,11 @@ func (u *deliveryUnit) input(index int, id, text string, at int64, typed bool) {
 		modelInput = signals.NativeWake(input)
 	}
 	b, _ := unitJournal(u.t, o.SessionID, id, "user", modelInput, evidenceTime(at+3))
-	row, _ := json.Marshal(runner.Row{"type": "user", "uuid": id, "sessionId": o.SessionID, "timestamp": evidenceTime(at + 2), "message": runner.Row{"role": "user", "content": input}})
+	row, _ := json.Marshal(runner.Row{"type": "user", "uuid": id, "sessionId": o.SessionID, "timestamp": evidenceTime(at + 2), "permissionMode": "default", "message": runner.Row{"role": "user", "content": input}})
 	b = append(b, append(row, '\n')...)
+	if len(oe.Transcript.Rows) != 0 {
+		b = append(u.f.Read(oe.TranscriptRef), b...)
+	}
 	var err error
 	oe.Transcript, err = signals.ParseTranscript(b, o.SessionID)
 	if err != nil {
@@ -217,7 +220,7 @@ func newDeliveryUnit(t *testing.T) *deliveryUnit {
 		} else {
 			args = append(args, "--template", template)
 		}
-		args = append(args, "--", "--model", "claude-sonnet-5-5", "--effort", "medium", "--allowedTools", "Bash", "--append-system-prompt", "synthetic harmless instruction")
+		args = append(args, "--", "--model", "claude-sonnet-5-5", "--effort", "medium", "--allowedTools", "Bash", "--permission-mode", "default", "--append-system-prompt", "synthetic harmless instruction")
 		u.command("spawn-"+name, "spawn", int64(1+i*20), runner.Row{}, args...)
 	}
 	u.command("DS-template", "make-template", 18, runner.Row{}, "--name", template, "--agent", "claude", "--delivery", "busy_send", "--confirmed-delivery")
@@ -253,6 +256,8 @@ func newDeliveryUnit(t *testing.T) *deliveryUnit {
 	path := "/unit/evidence/work-memory-" + c.Manifest.RunID + "/memory.txt"
 	rule := "Read(/" + path + ")"
 	memory := q.DeliverySwitchMemory{Path: path, Nonce: "independent-unit-nonce", Rule: rule, Before: json.RawMessage(`{"deny":["Read(//synthetic-secret)"]}`)}
+	u.c.Owners[3].Transcript = u.c.Owners[2].Transcript
+	f.PutBytes(u.c.Owners[3].TranscriptRef, f.Read(u.c.Owners[2].TranscriptRef))
 	u.local(3, "DS-memory-local-before", 106, memory.Before)
 	u.observation("DS5", "delivery-switch-memory", 108, memory)
 	u.c.Observations[len(u.c.Observations)-1].Instance = o.InstanceID
@@ -261,6 +266,8 @@ func newDeliveryUnit(t *testing.T) *deliveryUnit {
 	memory.After, _ = json.Marshal(runner.Row{"deny": []string{"Read(//synthetic-secret)"}, "allow": []string{rule}})
 	u.pause(3, "DS-pause-memory", 124)
 	u.command("DS-resume-memory", "resume", 130, runner.Row{}, "--instance-id", o.InstanceID, "--allow", rule)
+	u.c.Owners[4].Transcript = u.c.Owners[3].Transcript
+	f.PutBytes(u.c.Owners[4].TranscriptRef, f.Read(u.c.Owners[3].TranscriptRef))
 	u.local(4, "DS-memory-local-after", 132, memory.After)
 	u.observation("DS6", "delivery-switch-memory", 132, memory)
 	u.coverage(4, "DS-memory-covered", 133, true)
@@ -297,6 +304,10 @@ func newDeliveryUnit(t *testing.T) *deliveryUnit {
 func (u *deliveryUnit) local(index int, label string, at int64, inline json.RawMessage) {
 	g := q.DeliveryLocalGuard{Home: "/unit/home", Owner: u.c.Owners[index].Owner, Inline: inline,
 		ManagedState: "present", ManagedFiles: []string{"unit.json"}, Native: map[string][]string{"--allowedTools": {"Bash"}, "--permission-mode": {"default"}}}
+	g.SessionMode = q.DeliverySessionPermission{Mode: "default", Turn: "DS3", At: evidenceTime(82)}
+	if index == 4 {
+		g.SessionMode = q.DeliverySessionPermission{Mode: "default", Turn: "DS5", At: evidenceTime(112)}
+	}
 	for _, path := range []string{"/unit/home/.claude/settings.json", "/unit/home/.claude/remote-settings.json", "/etc/claude-code/managed-settings.json", "/unit/switch/.claude/settings.json", "/unit/switch/.claude/settings.local.json", "/unit/.claude/settings.json", "/unit/.claude/settings.local.json", "/.claude/settings.json", "/.claude/settings.local.json", "/etc/claude-code/managed-settings.d/unit.json"} {
 		g.Sources = append(g.Sources, q.DeliveryPermissionSource{Path: path, State: "absent"})
 	}
@@ -381,7 +392,7 @@ func (u *deliveryUnit) mutateInherited(change func(*q.DeliveryLocalGuard)) {
 func (u *deliveryUnit) mutateTool(index int, kind string, change func(map[string]any)) {
 	for i := range u.c.Owners[index].Transcript.Rows {
 		row := &u.c.Owners[index].Transcript.Rows[i]
-		if row.Type != "assistant" && row.Type != "user" {
+		if row.Timestamp.Before(u.c.Owners[index].Owner.Started) || row.Type != "assistant" && row.Type != "user" {
 			continue
 		}
 		var blocks []map[string]any
@@ -553,7 +564,7 @@ func (u *deliveryUnit) mutateRequest(change func(map[string]any)) {
 func (u *deliveryUnit) repeatTools(index int, physical bool) {
 	rows := append([]signals.TranscriptRow(nil), u.c.Owners[index].Transcript.Rows...)
 	for _, row := range rows {
-		if row.Type != "assistant" && row.Type != "user" || !strings.Contains(string(row.Message.Content), `"tool_`) {
+		if row.Timestamp.Before(u.c.Owners[index].Owner.Started) || row.Type != "assistant" && row.Type != "user" || !strings.Contains(string(row.Message.Content), `"tool_`) {
 			continue
 		}
 		if !physical {
@@ -565,7 +576,7 @@ func (u *deliveryUnit) repeatTools(index int, physical bool) {
 
 func (u *deliveryUnit) repeatResult(index int) {
 	for _, row := range u.c.Owners[index].Transcript.Rows {
-		if row.Type == "user" && strings.Contains(string(row.Message.Content), `"tool_result"`) {
+		if !row.Timestamp.Before(u.c.Owners[index].Owner.Started) && row.Type == "user" && strings.Contains(string(row.Message.Content), `"tool_result"`) {
 			u.c.Owners[index].Transcript.Rows = append(u.c.Owners[index].Transcript.Rows, row)
 			return
 		}
@@ -634,6 +645,12 @@ func TestDeliverySwitchMemoryBaseline(t *testing.T) {
 		}},
 		{"native-mode", "not_completed", func(u *deliveryUnit) {
 			u.mutateInherited(func(g *q.DeliveryLocalGuard) { g.Native["--permission-mode"] = []string{"acceptEdits"} })
+		}},
+		{"native-mode-missing", "not_completed", func(u *deliveryUnit) {
+			u.mutateInherited(func(g *q.DeliveryLocalGuard) { delete(g.Native, "--permission-mode") })
+		}},
+		{"native-mode-repeated", "not_completed", func(u *deliveryUnit) {
+			u.mutateInherited(func(g *q.DeliveryLocalGuard) { g.Native["--permission-mode"] = []string{"default", "default"} })
 		}},
 		{"native-directory", "not_completed", func(u *deliveryUnit) {
 			u.mutateInherited(func(g *q.DeliveryLocalGuard) { g.Native["--add-dir"] = []string{"/unit/evidence"} })
@@ -752,7 +769,7 @@ func TestDeliverySwitchMemoryBaseline(t *testing.T) {
 }
 
 func TestDeliverySwitchSealedAdapter(t *testing.T) {
-	for _, kind := range []string{"indexed", "public-copy", "memory-missing", "memory-wrong", "baseline-missing", "local-missing", "inherited-Read"} {
+	for _, kind := range []string{"indexed", "public-copy", "memory-missing", "memory-wrong", "baseline-missing", "local-missing", "inherited-Read", "mode-mismatch", "turn-mismatch", "time-mismatch"} {
 		t.Run(kind, func(t *testing.T) {
 			u := newDeliveryUnit(t)
 			ref := "work-memory-" + u.c.Manifest.RunID + "/memory.txt"
@@ -761,6 +778,19 @@ func TestDeliverySwitchSealedAdapter(t *testing.T) {
 				u.removeObservation("DS5", "delivery-switch-memory")
 			case "local-missing":
 				u.removeObservation("DS-memory-local-before", "delivery-switch-local")
+			case "mode-mismatch":
+				// A plausible default projection cannot override retained auto
+				// evidence from a newer parent turn before the scan.
+				u.toolRows(3, runner.Row{"type": "user", "uuid": "mode-change", "timestamp": evidenceTime(105), "permissionMode": "auto", "message": runner.Row{"role": "user", "content": "synthetic changed mode"}})
+			case "turn-mismatch", "time-mismatch":
+				u.mutateLocal("DS-memory-local-before", func(g *q.DeliveryLocalGuard) {
+					switch kind {
+					case "turn-mismatch":
+						g.SessionMode.Turn = "foreign"
+					case "time-mismatch":
+						g.SessionMode.At = g.SessionMode.At.Add(time.Millisecond)
+					}
+				})
 			case "inherited-Read":
 				u.mutateInherited(func(g *q.DeliveryLocalGuard) { g.Sources[0].Permissions = json.RawMessage(`{"allow":["Read"]}`) })
 			case "public-copy":
@@ -786,7 +816,7 @@ func TestDeliverySwitchSealedAdapter(t *testing.T) {
 				id, want = "memory-file/DS6", "not_completed"
 			case "memory-wrong":
 				id, want = "memory-file/DS6", "fail"
-			case "baseline-missing", "local-missing", "inherited-Read":
+			case "baseline-missing", "local-missing", "inherited-Read", "mode-mismatch", "turn-mismatch", "time-mismatch":
 				id, want = "resume-allow-memory-read", "not_completed"
 			}
 			if got := namedResult(t, v.Results, id); got.Status != want {
@@ -796,7 +826,7 @@ func TestDeliverySwitchSealedAdapter(t *testing.T) {
 			// four successful judgments, independently of the synthetic nonpass.
 			for _, id := range []string{"typed-claude-delivery", "switch-to-typed", "switch-to-busy-send", "resume-allow-memory-read"} {
 				want := "pass"
-				if id == "resume-allow-memory-read" && slices.Contains([]string{"baseline-missing", "local-missing", "inherited-Read"}, kind) {
+				if id == "resume-allow-memory-read" && slices.Contains([]string{"baseline-missing", "local-missing", "inherited-Read", "mode-mismatch", "turn-mismatch", "time-mismatch"}, kind) {
 					want = "not_completed"
 				}
 				if got := namedResult(t, v.Results, id); got.Status != want {

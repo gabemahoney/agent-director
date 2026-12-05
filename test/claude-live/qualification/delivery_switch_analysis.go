@@ -238,16 +238,23 @@ func deliverySpawnCheck(c Capture, name string, typed bool) runner.Result {
 		} else if !typed && (deliveryArg(cmd.Argv, "--template") != "live-"+c.Manifest.RunID+"-delivery-switch" || hasFlag(cmd.Argv, "--delivery") || !deliveryNoDefaults(cmd.Argv)) {
 			err = corrupt("covered spawn does not inherit the exact run Template/default")
 		}
-		// The shared helper's final argument is its harmless system instruction.
-		// No positional startup prompt may follow it (nor --print or -p).
+		// Match spawnConfigured's exact DS native options, including one split
+		// permission-mode pair before the final system instruction. No extra
+		// option or positional startup prompt may replace or follow them.
 		for _, x := range c.Manifest.Cases {
 			if x.Command == cmd.Stdout && x.Text != "" {
 				err = corrupt("delivery-switch spawned a startup prompt")
 			}
 		}
 		separator := slices.Index(cmd.Argv, "--")
-		if separator < 0 || len(cmd.Argv)-separator-1 != 8 {
+		nativePrefix := []string{"--model", "claude-sonnet-5-5", "--effort", "medium", "--allowedTools", "Bash", "--permission-mode", "default", "--append-system-prompt"}
+		if separator < 0 || len(cmd.Argv)-separator-1 != len(nativePrefix)+1 {
 			err = corrupt("spawn contains unexpected native options or a startup prompt")
+		} else {
+			native := cmd.Argv[separator+1:]
+			if !slices.Equal(native[:len(nativePrefix)], nativePrefix) || native[len(nativePrefix)] == "" || strings.HasPrefix(native[len(nativePrefix)], "-") {
+				err = corrupt("spawn contains unexpected native options or a startup prompt")
+			}
 		}
 		if hasFlag(cmd.Argv, "--print") || hasFlag(cmd.Argv, "-p") {
 			err = corrupt("delivery-switch spawn carries prompt mode")

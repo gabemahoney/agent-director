@@ -24120,7 +24120,15 @@ missing evidence remains incomplete and independent contradictions still fail.
 `deliveryRefusalCheck` alongside DS5 intake and the DS6 proof. The two sealed
 `DeliveryLocalGuard` observations bind permission-only local projections to the
 owned Launches before their inputs and require unchanged inherited settings
-across resume. They are conservative stop guards, not an effective-policy export.
+across resume. Each retains `session_permission_mode` with the observed mode,
+turn UUID and timestamp from the latest same-session parent user text turn at or
+before the scan's start. Sidechains, future rows and tool-result-only rows cannot
+supply this evidence; a latest turn missing its mode cannot fall back to an older
+one. `deliveryLocalCheck` independently recomputes that projection from the sealed
+transcript at the same cutoff and requires an exact match. Both guards require
+mode `default` and exactly one explicit native default-mode option before
+reserving or sending DS5/DS6. A sealed guard without this projection remains
+incomplete. These are conservative stop guards, not an effective-policy export.
 The behavioral baseline shares DS5's covered start: one exact Read without the
 rule, a native PermissionRequest, one acknowledged request-scoped relay deny and
 a correlated error result with no read. Reuse that judgment over canonical

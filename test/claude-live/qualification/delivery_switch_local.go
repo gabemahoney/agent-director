@@ -8,8 +8,10 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
+	"github.com/gabemahoney/agent-director/test/claude-live/signals"
 )
 
 const deliveryManagedDirectory = "/etc/claude-code/managed-settings.d"
@@ -22,6 +24,14 @@ type DeliveryPermissionSource struct {
 	Permissions json.RawMessage `json:"permissions,omitempty"`
 }
 
+// The latest parent user turn carries the session's observed permission mode.
+// Keep its identity so sealed analysis can verify the pre-input observation.
+type DeliverySessionPermission struct {
+	Mode string    `json:"mode"`
+	Turn string    `json:"turn"`
+	At   time.Time `json:"at"`
+}
+
 type DeliveryLocalGuard struct {
 	Home         string                     `json:"home"`
 	Owner        runner.Owned               `json:"owner"`
@@ -30,7 +40,32 @@ type DeliveryLocalGuard struct {
 	ManagedFiles []string                   `json:"managed_files"`
 	Inline       json.RawMessage            `json:"inline_permissions"`
 	Native       map[string][]string        `json:"native_permissions"`
+	SessionMode  DeliverySessionPermission  `json:"session_permission_mode"`
 	Issue        string                     `json:"issue,omitempty"`
+}
+
+func deliverySessionPermission(tr signals.Transcript, session string, before time.Time) (DeliverySessionPermission, error) {
+	var latest DeliverySessionPermission
+	for _, row := range tr.Rows {
+		if row.Sidechain || row.Type != "user" || row.SessionID != session || row.Timestamp.After(before) {
+			continue
+		}
+		texts, err := signals.Texts(row.Message)
+		if err != nil {
+			return latest, absent("session permission turn content unavailable")
+		}
+		if len(texts) == 0 {
+			continue // Tool results are user rows, but do not carry turn mode.
+		}
+		if row.Timestamp.IsZero() || row.UUID == "" {
+			return latest, absent("session permission turn identity unavailable")
+		}
+		if !row.Timestamp.Before(latest.At) {
+			// Do not skip a latest turn with missing mode and trust an older one.
+			latest = DeliverySessionPermission{Mode: row.PermissionMode, Turn: row.UUID, At: row.Timestamp}
+		}
+	}
+	return latest, nil
 }
 
 func deliveryLocalPaths(home, cwd string) []string {
@@ -161,10 +196,18 @@ func (e *Exercise) deliveryLocal(ctx context.Context, iid, label, addedRule stri
 			}
 		}
 	}
+	data, err := e.Run.ReadTranscript(o)
+	if err != nil {
+		g.Issue = "session permission transcript unavailable"
+	} else if tr, er := signals.ParseSessionTranscript(data, o.SessionID); er != nil {
+		g.Issue = "session permission transcript invalid"
+	} else if g.SessionMode, er = deliverySessionPermission(tr, o.SessionID, start); er != nil {
+		g.Issue = er.Error()
+	}
 	if gone, er := runner.ProcessGone(o.PID, o.ProcessStart); er != nil || gone {
 		g.Issue = "permission owner exited during local scan"
 	}
-	data, err := json.Marshal(g)
+	data, err = json.Marshal(g)
 	if err != nil {
 		return g, err
 	}
@@ -218,6 +261,9 @@ func deliveryLocalValid(g DeliveryLocalGuard, addedRule string) error {
 	if g.Issue != "" {
 		return absent("local permission scan incomplete: %s", g.Issue)
 	}
+	if g.SessionMode.Mode != "default" || g.SessionMode.Turn == "" || g.SessionMode.At.IsZero() {
+		return absent("session permission mode is missing or not default; no memory request authorized")
+	}
 	if !filepath.IsAbs(g.Home) || filepath.Clean(g.Home) != g.Home || !filepath.IsAbs(g.Owner.CWD) || g.Owner.CWD != filepath.Clean(g.Owner.CWD) || !strings.HasPrefix(g.Owner.Transcript, filepath.Join(g.Home, ".claude/projects")+"/") {
 		return absent("local scan lacks the owned test HOME/cwd identity")
 	}
@@ -252,6 +298,9 @@ func deliveryLocalValid(g DeliveryLocalGuard, addedRule string) error {
 	}
 	if g.Native == nil {
 		return absent("native permission options not inspected")
+	}
+	if !slices.Equal(g.Native["--permission-mode"], []string{"default"}) {
+		return absent("owned launch lacks one explicit default permission mode")
 	}
 	for key, values := range g.Native {
 		if len(values) == 0 {
@@ -301,6 +350,10 @@ func deliveryLocalCheck(c Capture, p DeliverySwitchMemory) runner.Result {
 		}
 		if !reflect.DeepEqual(g.Inline, inline) {
 			errs = append(errs, absent("local inline projection differs from memory evidence"))
+		}
+		mode, err := deliverySessionPermission(o.Transcript, o.Owner.SessionID, ob.Started)
+		if err != nil || o.TranscriptError != nil || !reflect.DeepEqual(g.SessionMode, mode) {
+			errs = append(errs, absent("local session permission mode differs from the pre-input transcript"))
 		}
 		errs = append(errs, deliveryLocalValid(g, rule))
 		guards = append(guards, g)
