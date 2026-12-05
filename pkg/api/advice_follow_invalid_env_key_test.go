@@ -29,7 +29,7 @@ const (
 // opt-in and that agent word, then an extra_env without it.
 func advResumeEnvKeyReuse(agent string) string {
 	return "nothing was written and nothing was launched; to run the agent again, spawn the id with the reuse opt-in reuse_finished " +
-		"(--reuse-finished on the CLI) and agent " + agent + " (--agent " + agent + " on the CLI) and an extra_env without "
+		"(--reuse-finished on the CLI) and agent " + agent + " (--agent " + agent + " on the CLI)" + advReuseDelivery(agent) + " and an extra_env without "
 }
 
 // TestAdviceFollow_A15_InvalidEnvKeyNameTheVariable: the same spawn with the key
@@ -75,6 +75,7 @@ func TestAdviceFollow_A15_InvalidEnvKeyNameTheVariable(t *testing.T) {
 func TestAdviceFollow_B12_InvalidEnvKeySpawnWithReuse(t *testing.T) {
 	// Serial: it checks every record written to the shared trail since its mark.
 	adviceAssertGoDoc(t, "resume.go", "Resume", advResumeEnvKeyGoDoc)
+	adviceAssertGoDoc(t, "resume.go", "Resume", "For Claude, state delivery as busy_send or typed in the Template or on the call.")
 	for _, a := range advHomeAgents {
 		t.Run(a.agent+" row", func(t *testing.T) {
 			e := newKillEnv(t)

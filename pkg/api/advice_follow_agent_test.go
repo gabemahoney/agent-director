@@ -242,6 +242,8 @@ func TestAdviceFollow_A16_AgentMissingPassAgent(t *testing.T) {
 	// Serial: it sets AGENT_DIRECTOR_INSTANCE_ID, HOME, TMUX, TMUX_TMPDIR with t.Setenv.
 	adviceAssertGoDoc(t, "spawn.go", "Spawn", "ErrAgentMissing: the call gives no Agent and its template names none")
 	adviceAssertManifest(t, "spawn", "agent", "claude", "codex")
+	adviceAssertGoDoc(t, "../../internal/spawn/errors.go", "ErrAgentMissing", "For a Claude launch, also state delivery as busy_send or typed in the template or on the call.")
+	adviceAssertGoDoc(t, "aliases.go", "ErrAgentMissing", "For a Claude launch, also state delivery as busy_send or typed in the template or on the call.")
 	for _, f := range advAgentFollows {
 		for _, viaTemplate := range []bool{false, true} {
 			name := f.name + " passed by the call"
@@ -250,7 +252,7 @@ func TestAdviceFollow_A16_AgentMissingPassAgent(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				env := newSpawnEnv(t)
-				p := api.SpawnParams{Delivery: ordinaryDelivery(f.agent), CWD: t.TempDir(), NoPreTrust: true}
+				p := api.SpawnParams{CWD: t.TempDir(), NoPreTrust: true}
 				want := agentMissingText
 				if config.IsPaneOnly(f.agent) {
 					t.Setenv("OPENROUTER_API_KEY", "synthetic-advice-key")
@@ -268,9 +270,9 @@ func TestAdviceFollow_A16_AgentMissingPassAgent(t *testing.T) {
 				adviceAssertAdvice(t, refused, api.ErrAgentMissing, want)
 				assertNoTmuxCalls(t, env.rec)
 				if viaTemplate {
-					seedAgentTemplate(t, env, apitest.TemplateFields{RelayMode: "on", Agent: f.agent})
+					seedAgentTemplate(t, env, apitest.TemplateFields{RelayMode: "on", Agent: f.agent, Delivery: ordinaryDelivery(f.agent)})
 				} else {
-					p.Agent = f.agent
+					p.Agent, p.Delivery = f.agent, ordinaryDelivery(f.agent)
 				}
 				advAgentSpawn(t, env, p, f.agent)
 			})
@@ -281,14 +283,18 @@ func TestAdviceFollow_A16_AgentMissingPassAgent(t *testing.T) {
 // TestAdviceFollow_A17_AgentInvalidNameClaudeOrCodex: an unrecognized agent is
 // refused with its value quoted; retrying with a listed agent launches.
 // The enabled cases list Droid; the default cases omit it.
-// A17 (SR-4.4): "agent \"gemini\" (want claude, codex or cursor)"
+// A17 (SR-4.4): "agent \"gemini\" (want claude, codex or cursor)"; Claude correction adds delivery only on the follow.
 func TestAdviceFollow_A17_AgentInvalidNameClaudeOrCodex(t *testing.T) {
 	// Serial: it sets AGENT_DIRECTOR_INSTANCE_ID, HOME, TMUX, TMUX_TMPDIR with t.Setenv.
+	adviceAssertGoDoc(t, "../../internal/spawn/errors.go", "ErrAgentInvalid",
+		"When correcting the launch to Claude, also state delivery as busy_send or typed in the template or on the call.")
+	adviceAssertGoDoc(t, "aliases.go", "ErrAgentInvalid",
+		"When correcting the launch to Claude, also state delivery as busy_send or typed in the template or on the call.")
 	for _, bad := range []string{"gemini", "Claude", "CODEX"} {
 		for _, f := range advAgentFollows {
 			t.Run(bad+" then "+f.name, func(t *testing.T) {
 				env := newSpawnEnv(t)
-				p := api.SpawnParams{Delivery: ordinaryDelivery(f.agent), Agent: bad, CWD: t.TempDir(), NoPreTrust: true}
+				p := api.SpawnParams{Agent: bad, CWD: t.TempDir(), NoPreTrust: true}
 				want := fmt.Sprintf(agentInvalidTextFmt, bad)
 				if config.IsPaneOnly(f.agent) {
 					t.Setenv("OPENROUTER_API_KEY", "synthetic-advice-key")
@@ -301,7 +307,7 @@ func TestAdviceFollow_A17_AgentInvalidNameClaudeOrCodex(t *testing.T) {
 
 				adviceAssertAdvice(t, refused, api.ErrAgentInvalid, want)
 				assertNoTmuxCalls(t, env.rec)
-				p.Agent = f.agent
+				p.Agent, p.Delivery = f.agent, ordinaryDelivery(f.agent)
 				advAgentSpawn(t, env, p, f.agent)
 			})
 		}
@@ -315,29 +321,35 @@ func TestAdviceFollow_A17_AgentInvalidNameClaudeOrCodex(t *testing.T) {
 func TestAdviceFollow_A18_AgentArgsMismatchOwnArgsOrTemplateAgent(t *testing.T) {
 	// Serial: it sets AGENT_DIRECTOR_INSTANCE_ID, HOME, TMUX, TMUX_TMPDIR with t.Setenv.
 	adviceAssertGoDoc(t, "spawn.go", "Spawn", "ErrAgentArgsMismatch: the template's agent_args are for another agent")
+	adviceAssertGoDoc(t, "../../internal/spawn/errors.go", "ErrAgentArgsMismatch", "For a Claude launch by either recovery route, also state delivery as busy_send or typed in the template or on the call.")
+	adviceAssertGoDoc(t, "aliases.go", "ErrAgentArgsMismatch", "For a Claude launch by either recovery route, also state delivery as busy_send or typed in the template or on the call.")
 	remedies := []struct {
-		name  string
-		agent string // the agent the remedy spawns
-		args  []string
+		name    string
+		agent   string // the agent the remedy spawns
+		args    []string
+		reverse bool
 	}{
-		{"spawn the template's agent", "claude", nil},
-		{"the call's own arguments", "codex", []string{"--model", "gpt"}},
+		{"spawn the template's agent", "claude", nil, false},
+		{"the call's own arguments", "codex", []string{"--model", "gpt"}, false},
+		{"spawn the Codex Template's agent", "codex", nil, true},
+		{"the Claude call's own arguments", "claude", []string{"--model", "opus"}, true},
 	}
 	for _, r := range remedies {
 		t.Run(r.name, func(t *testing.T) {
 			env := newSpawnEnv(t)
-			fields := apitest.TemplateFields{Agent: "claude", AgentArgs: []string{"--model", "opus"}}
-			if r.agent == "claude" {
-				fields.Delivery = ptr("busy_send")
+			templateAgent, callAgent := "claude", "codex"
+			if r.reverse {
+				templateAgent, callAgent = callAgent, templateAgent
 			}
+			fields := apitest.TemplateFields{Agent: templateAgent, AgentArgs: []string{"--model", "model"}}
 			seedAgentTemplate(t, env, fields)
-			p := api.SpawnParams{Agent: "codex", CWD: t.TempDir(), Template: "t", NoPreTrust: true}
+			p := api.SpawnParams{Agent: callAgent, CWD: t.TempDir(), Template: "t", NoPreTrust: true}
 
 			_, refused := env.c.Spawn(p)
 
-			adviceAssertAdvice(t, refused, api.ErrAgentArgsMismatch, fmt.Sprintf(agentArgsMismatchStart, "claude", "codex", "claude"))
+			adviceAssertAdvice(t, refused, api.ErrAgentArgsMismatch, fmt.Sprintf(agentArgsMismatchStart, templateAgent, callAgent, templateAgent))
 			assertNoTmuxCalls(t, env.rec)
-			p.Agent, p.AgentArgs = r.agent, r.args
+			p.Agent, p.AgentArgs, p.Delivery = r.agent, r.args, ordinaryDelivery(r.agent)
 			advAgentSpawn(t, env, p, r.agent)
 		})
 	}
@@ -347,9 +359,12 @@ func TestAdviceFollow_A18_AgentArgsMismatchOwnArgsOrTemplateAgent(t *testing.T) 
 // refused at spawn, whatever agent the call names; adding agent to the template, or removing agent_args, as the
 // advice says, lets the spawn through. The enabled Droid case additionally
 // preserves raw support even though template-load advice has no loaded config.
-// A19 (SR-4.4): "add agent = \"claude\", \"codex\" or \"cursor\", or remove agent_args"
+// A19 (SR-4.4): "add agent = \"claude\", \"codex\" or \"cursor\", or remove agent_args".
+// Claude follows also state delivery in the Template or on the call, as advised.
 func TestAdviceFollow_A19_TemplateAgentMissingAddAgentOrDropArgs(t *testing.T) {
 	// Serial: it sets AGENT_DIRECTOR_INSTANCE_ID, HOME, TMUX, TMUX_TMPDIR with t.Setenv.
+	adviceAssertGoDoc(t, "../../internal/config/templates.go", "ErrTemplateAgentMissing", "For a Claude spawn, state it in the template or on the call.")
+	adviceAssertGoDoc(t, "aliases.go", "ErrTemplateAgentMissing", "For a Claude spawn, state it in the template or on the call.")
 	broken := apitest.TemplateFields{AgentArgs: []string{"--model", "opus"}}
 	fixes := []struct {
 		name  string
@@ -373,7 +388,7 @@ func TestAdviceFollow_A19_TemplateAgentMissingAddAgentOrDropArgs(t *testing.T) {
 				brokenForAgent.AgentArgs = paneOnlyArgs(fix.agent, "opus")
 			}
 			seedAgentTemplate(t, env, brokenForAgent)
-			p := api.SpawnParams{Delivery: ordinaryDelivery(fix.agent), Agent: fix.agent, CWD: t.TempDir(), Template: "t", NoPreTrust: true}
+			p := api.SpawnParams{Agent: fix.agent, CWD: t.TempDir(), Template: "t", NoPreTrust: true}
 			if config.IsPaneOnly(fix.agent) {
 				t.Setenv("OPENROUTER_API_KEY", "synthetic-template-advice-key")
 				env.c = agentClientWithConfig(t, env, droidRulesConfig(t, "", "", fix.agent))
@@ -383,7 +398,15 @@ func TestAdviceFollow_A19_TemplateAgentMissingAddAgentOrDropArgs(t *testing.T) {
 
 			adviceAssertAdvice(t, refused, api.ErrTemplateAgentMissing, templateNoAgentText)
 			assertNoTmuxCalls(t, env.rec)
-			seedAgentTemplate(t, env, fix.fixed)
+			fixed := fix.fixed
+			if fix.agent == "claude" {
+				if fixed.Agent == "claude" {
+					p.Delivery = ptr("busy_send")
+				} else {
+					fixed.Delivery = ptr("typed")
+				}
+			}
+			seedAgentTemplate(t, env, fixed)
 			advAgentSpawn(t, env, p, fix.agent)
 		})
 	}
@@ -393,10 +416,16 @@ func TestAdviceFollow_A19_TemplateAgentMissingAddAgentOrDropArgs(t *testing.T) {
 // refused and writes no templates dir; passing agent claude, codex or cursor, or removing agent_args, as the advice
 // says, saves the template. The enabled Droid case preserves raw support;
 // package-level missing-agent validation does not load the experimental flag.
-// A20 (SR-4.4): "pass agent claude, codex or cursor, or remove agent_args"
+// A20 (SR-4.4): "pass agent claude, codex or cursor, or remove agent_args".
+// Only a follow that names Claude also states delivery on the call.
 func TestAdviceFollow_A20_MakeTemplateAgentMissingAddAgentOrDropArgs(t *testing.T) {
 	// Serial: it sets HOME with t.Setenv.
 	adviceAssertGoDoc(t, "make_template.go", "MakeTemplate", "ErrTemplateAgentMissing")
+	adviceAssertGoDoc(t, "make_template.go", "MakeTemplate", "For a template naming claude, also state delivery as busy_send or typed on the call.")
+	adviceAssertGoDoc(t, "../../internal/config/templates.go", "ErrTemplateAgentMissing",
+		"For a template naming claude, make-template also needs delivery as busy_send or typed on the call.")
+	adviceAssertGoDoc(t, "aliases.go", "ErrTemplateAgentMissing",
+		"For a template naming claude, make-template also needs delivery as busy_send or typed on the call.")
 	fixes := []struct {
 		name string
 		fix  func(p *api.MakeTemplateParams)
@@ -413,9 +442,6 @@ func TestAdviceFollow_A20_MakeTemplateAgentMissingAddAgentOrDropArgs(t *testing.
 		t.Run(fix.name, func(t *testing.T) {
 			home := withTempHome(t)
 			p := api.MakeTemplateParams{Name: "adv-agent", AgentArgs: []string{"--model", "x"}}
-			if fix.want.Agent == "claude" {
-				p.Delivery = ptr("busy_send")
-			}
 			if fix.want.Agent == "opencode" {
 				p.AgentArgs = paneOnlyArgs(fix.want.Agent, "x")
 			}
@@ -430,6 +456,9 @@ func TestAdviceFollow_A20_MakeTemplateAgentMissingAddAgentOrDropArgs(t *testing.
 				t.Errorf("templates dir holds %v after the refusal; want none created", entries)
 			}
 			fix.fix(&p)
+			if p.Agent == "claude" {
+				p.Delivery = ptr("busy_send")
+			}
 			if _, err := api.MakeTemplate(p); err != nil {
 				t.Fatalf("followed make-template: %v; want it saved", err)
 			}

@@ -489,6 +489,8 @@ export class ErrSendKeysWhileRelayed extends AgentDirectorError {}
 export class ErrCantSend extends AgentDirectorError {}
 /** Mirrors ErrDeliveryUnsupported: remove delivery (busy_send or typed) from each named source for a non-Claude launch. */
 export class ErrDeliveryUnsupported extends AgentDirectorError {}
+/** Mirrors ErrDeliveryMissing: state delivery as busy_send or typed in the Template or on the call; a resume with no recorded Template needs it on the call. Nothing was written or launched; no err_details. */
+export class ErrDeliveryMissing extends AgentDirectorError {}
 /**
  * Mirrors ErrSendAcceptedForceFailed (package: api): the Message was accepted or its pair
  * repeated, but its separate force step failed. `errDetails` is a
@@ -699,6 +701,7 @@ const ERROR_TABLE = {
   ErrSpawnNotInteractive,
   ErrSubmissionUnconfirmed,
   ErrDeliveryUnsupported,
+  ErrDeliveryMissing,
   ErrCantSend,
   ErrSendAcceptedForceFailed,
   ErrSendKeysWhileRelayed,

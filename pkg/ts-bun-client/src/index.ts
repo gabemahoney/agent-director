@@ -34,7 +34,7 @@ export {
   ErrCallTimeout,
   ErrUnknownErrorName,
   errorFromEnvelope,
-  // Catalog-derived subclasses (69 entries from pkg/api/errnames/catalog.json).
+  // Catalog-derived subclasses from pkg/api/errnames/catalog.json.
   ErrCwdMissing,
   ErrCwdNotAPath,
   ErrCwdNotFound,
@@ -67,6 +67,7 @@ export {
   ErrSpawnNotInteractive,
   ErrSubmissionUnconfirmed,
   ErrDeliveryUnsupported,
+  ErrDeliveryMissing,
   ErrCantSend,
   ErrSendAcceptedForceFailed,
   ErrSendKeysWhileRelayed,

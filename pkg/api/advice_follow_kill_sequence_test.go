@@ -30,7 +30,7 @@ var advKillSteps = []string{
 	"3. Run sweep, then check status; repeat about 5 s apart until ended or missing, at most three runs.",
 	"4. Still live: kill once more, wait about 5 s, run sweep once more and check.",
 	"5. Still live: escalate to a human.",
-	"6. Then resume the row if it has a session id and the caller wants the conversation back; otherwise spawn with reuse_finished (--reuse-finished on the CLI) and the row's agent, which get shows; callers whose ids agent-director mints spawn fresh.",
+	"6. Then resume the row if it has a session id and the caller wants the conversation back; otherwise spawn with reuse_finished (--reuse-finished on the CLI) and the row's agent, which get shows; callers whose ids agent-director mints spawn fresh. For Claude, state delivery busy_send or typed in the Template or on the call.",
 }
 
 // advKillScene is a row to end and relaunch: its id and what happens in the

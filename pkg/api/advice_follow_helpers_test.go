@@ -27,6 +27,14 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api/manifest"
 )
 
+// advReuseDelivery is the Claude-only setting clause shared reuse advice adds.
+func advReuseDelivery(agent string) string {
+	if agent == "claude" {
+		return " and delivery busy_send or typed in the Template or on the call"
+	}
+	return ""
+}
+
 // adviceAssertPhrase fails unless err's description carries phrase word for word.
 func adviceAssertPhrase(t *testing.T, err error, phrase string) {
 	t.Helper()

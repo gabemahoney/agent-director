@@ -206,7 +206,8 @@ test("K5 spawn with no agent: passing agent as advised launches a row that runs 
   });
 }, 10_000);
 
-// K6 (SR-1.6): make-template's "agent_args are set but no agent is given; pass agent claude, codex or cursor, or remove agent_args"
+// K6 (SR-1.6): follow make-template's agent/removal remedy; only the named-Claude
+// remedy also adds delivery on the call, as the refusal now instructs.
 const k6Fixes: [string, { agent?: string; delivery?: "busy_send"; agent_args?: string[] }][] = [
   ["pass agent", { agent: "claude", delivery: "busy_send", agent_args: ["--model", "opus"] }],
   ["pass cursor", { agent: "cursor", agent_args: ["--plan", "--", "--resume\n多行 🦋"] }],
@@ -215,14 +216,13 @@ const k6Fixes: [string, { agent?: string; delivery?: "busy_send"; agent_args?: s
 test.each(k6Fixes)("K6 make-template agent_args with no agent: to %s, as advised, saves the template", async (_label, fix) => {
   await withTempHome(async (homeDir) => {
     using client = await openClient(homeStore(homeDir));
-    const params = { name: "k6", cwd: homeDir, agent_args: ["--model", "opus"],
-      ...(fix.delivery ? { delivery: fix.delivery } : {}) };
+    const params = { name: "k6", cwd: homeDir, agent_args: fix.agent_args ?? ["--model", "opus"] };
 
     const refusal = await rejection(client.makeTemplate(params));
 
     expect(refusal).toBeInstanceOf(ErrTemplateAgentMissing);
     expect((refusal as ErrTemplateAgentMissing).errDescription).toContain(
-      "agent_args are set but no agent is given; pass agent claude, codex or cursor, or remove agent_args",
+      "agent_args are set but no agent is given; pass agent claude, codex or cursor, or remove agent_args; for a template naming claude, also state delivery as busy_send or typed on the call",
     );
     const saved = await client.makeTemplate({ ...params, ...fix, agent_args: fix.agent_args });
     expect(fs.existsSync(saved.path)).toBe(true);

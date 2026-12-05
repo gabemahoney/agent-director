@@ -17,15 +17,15 @@ import (
 // move (store.BusySendResumeLaunch) all use it, so they agree.
 type resumeBusySend struct {
 	// coverage is the coverage the resumed Launch records: a Claude resume's
-	// Delivery Setting's (spawn.LaunchCoverage); with no setting, and for
-	// every other agent, store.ResumeLaunchCoverage of the published record's
+	// Delivery Setting's (spawn.LaunchCoverage); for every other agent,
+	// store.ResumeLaunchCoverage of the published record's
 	// coverage and the row's agent. "" when no setting applies and the store
 	// cannot read the published record: the launch then composes the agent's
 	// own coverage, a call's Agent Default is refused, and the move applies
 	// its own rule.
 	coverage store.BusySendCoverage
-	// delivery is the Delivery Setting a Claude resume uses; "" with none
-	// (resumeDelivery's missing-setting paths) and for every other agent.
+	// delivery is the Delivery Setting a Claude resume uses; "" for every
+	// other agent. A Claude resume without one is refused.
 	delivery string
 	// launch is what the move stages: the coverage when a Delivery Setting
 	// decided it ("" otherwise), and the Agent Default choice.
@@ -36,10 +36,10 @@ type resumeBusySend struct {
 // after the row's binding read (binding; nil when the store cannot read it)
 // and its delegation, and before resumeDefaultsGate and every later check.
 //
-// A row that is not a Claude row (its recorded agent is claude, or empty for a
-// legacy row) reads no Template: its Launch keeps ResumeLaunchCoverage of the
-// published record, with the call's Agent Defaults staged as overrides. So
-// does a Claude resume with no Delivery Setting (resumeDelivery).
+// A row that is not a Claude row (Claude's recorded agent is claude, or empty
+// for a legacy row) reads no Template: its Launch keeps ResumeLaunchCoverage
+// of the published record, with the call's Agent Defaults staged as overrides.
+// A Claude resume without a Delivery Setting is refused (resumeDelivery).
 //
 // A Claude resume with one compares its coverage with the published record's
 // (SR-5.1). Equal, it is today's resume (SR-4.4): the published record, its
@@ -64,7 +64,7 @@ func planResumeBusySend(s ResumeStore, row Spawn, params ResumeParams, binding *
 		return plan, nil
 	}
 	delivery, tmpl, err := resumeDelivery(row, params.Delivery)
-	if err != nil || delivery == "" {
+	if err != nil {
 		return plan, err
 	}
 	if binding == nil {
@@ -113,26 +113,24 @@ func planResumeBusySend(s ResumeStore, row Spawn, params ResumeParams, binding *
 // other launch setting is the row's. The call's value is never saved.
 //
 // Any load error other than ErrTemplateNotFound is returned as a spawn naming
-// the Template gets it, before anything is written. The three missing-setting
-// branches below return "" with no error: today's path, the published
-// record's ResumeLaunchCoverage with no switch. They are kept together so
-// that requiring the setting replaces exactly them.
+// the Template gets it, before anything is written. No Template on record,
+// one deleted or renamed, or one without delivery gives ErrDeliveryMissing.
 func resumeDelivery(row Spawn, call *string) (delivery string, tmpl *config.TemplateFile, err error) {
 	if call != nil {
 		return *call, nil, nil
 	}
 	if row.TemplateName == "" {
-		return "", nil, nil // missing setting: no Template on record
+		return "", nil, deliveryMissingError("resume "+row.InstanceID, false)
 	}
 	tf, err := config.LoadTemplate(row.TemplateName)
 	if errors.Is(err, config.ErrTemplateNotFound) {
-		return "", nil, nil // missing setting: the Template was deleted or renamed
+		return "", nil, deliveryMissingError("resume "+row.InstanceID, true)
 	}
 	if err != nil {
 		return "", nil, err
 	}
 	if tf.Delivery == nil {
-		return "", nil, nil // missing setting: the Template states none
+		return "", nil, deliveryMissingError("resume "+row.InstanceID, true)
 	}
 	return *tf.Delivery, &tf, nil
 }

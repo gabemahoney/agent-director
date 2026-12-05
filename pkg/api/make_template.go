@@ -66,7 +66,8 @@ type MakeTemplateParams struct {
 	// run identically on both branches; Overwrite is consulted only at the
 	// write step, so a refused template never replaces an existing one.
 	Overwrite bool
-	// Delivery selects busy_send or typed for Claude; nil stores no key.
+	// Delivery selects busy_send or typed for Claude; required when Agent is
+	// claude. An agent-less Template may omit it; nil stores no key.
 	Delivery *string `json:"delivery,omitempty"`
 
 	// SendMode (wait_turn or steer_turn) and ConfirmedDelivery are the Agent
@@ -145,7 +146,8 @@ type MakeTemplateResult struct {
 //   - Delivery, when supplied, must be busy_send or typed, otherwise
 //     ErrTemplateMalformed beside the SendMode check. After ExtraEnv, a
 //     named non-Claude agent with Delivery is ErrDeliveryUnsupported; leave
-//     delivery off the call. A Claude template may omit it.
+//     delivery off the call. A named Claude template without Delivery is
+//     ErrDeliveryMissing: state delivery as busy_send or typed on the call.
 //   - These checks run before the templates dir is created and before any
 //     write, so a refused call creates, writes and replaces nothing,
 //     whatever Overwrite is.
@@ -193,6 +195,9 @@ func makeTemplate(params MakeTemplateParams, cfg config.Config) (MakeTemplateRes
 	}
 	if err := spawn.ValidateExtraEnv(params.ExtraEnv, params.Agent); err != nil {
 		return MakeTemplateResult{}, err
+	}
+	if params.Agent == config.AgentClaude && params.Delivery == nil {
+		return MakeTemplateResult{}, deliveryMissingError("make-template of agent claude", false)
 	}
 	if params.Delivery != nil && params.Agent != "" && params.Agent != config.AgentClaude {
 		return MakeTemplateResult{}, deliveryUnsupportedError("make-template of agent "+params.Agent, true, "")
@@ -311,11 +316,11 @@ func makeTemplate(params MakeTemplateParams, cfg config.Config) (MakeTemplateRes
 // writes nothing.
 func validateTemplateAgent(params MakeTemplateParams, experimental config.Experimental) error {
 	if params.Agent != "" && !config.ValidAgent(params.Agent) {
-		return fmt.Errorf("%w: agent %q (want %s)", config.ErrTemplateMalformed,
+		return fmt.Errorf("%w: agent %q (want %s); for a template naming claude, also state delivery as busy_send or typed on the call", config.ErrTemplateMalformed,
 			params.Agent, config.AgentChoices(experimental))
 	}
 	if params.Agent == "" && len(params.AgentArgs) > 0 {
-		return fmt.Errorf("%w: agent_args are set but no agent is given; pass agent %s, or remove agent_args",
+		return fmt.Errorf("%w: agent_args are set but no agent is given; pass agent %s, or remove agent_args; for a template naming claude, also state delivery as busy_send or typed on the call",
 			config.ErrTemplateAgentMissing, config.AgentChoices(experimental))
 	}
 	if spawn.IsPaneOnly(params.Agent) {
@@ -364,7 +369,10 @@ func validateTemplateRelayMode(m string) error {
 //   - ErrTemplateMalformed: RelayMode is not "on", "off", or "", SendMode is
 //     set to neither wait_turn nor steer_turn, Delivery is set to neither
 //     busy_send nor typed, or Agent is non-empty and
-//     unrecognized (the message quotes the value).
+//     unrecognized (the message quotes the value). When correcting the agent
+//     to claude, also state delivery as busy_send or typed on the call.
+//   - ErrDeliveryMissing: Agent is claude without Delivery. State delivery
+//     as busy_send or typed on the call; nothing is written or replaced.
 //   - ErrDeliveryUnsupported: a named non-Claude Agent with Delivery
 //     (busy_send or typed); leave delivery off the call. Nothing is written.
 //   - ErrCantSend: SendMode, ConfirmedDelivery or ConfirmFromTranscripts is
@@ -374,6 +382,8 @@ func validateTemplateRelayMode(m string) error {
 //     steer_unsupported ([CantSendDetails]); nothing is written or replaced.
 //   - ErrTemplateAgentMissing: AgentArgs is non-empty and Agent is empty;
 //     nothing is written. Give the template's agent or drop AgentArgs.
+//     For a template naming claude, also state delivery as busy_send or typed
+//     on the call.
 //   - ErrExperimentalAgentDisabled: the template's experimental agent is
 //     disabled; enable its [experimental] flag before creating the template.
 //   - ErrAgentCapabilityUnsupported: a pane-only template requests RelayMode

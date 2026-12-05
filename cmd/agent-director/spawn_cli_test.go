@@ -237,7 +237,7 @@ func TestSpawnCLIAgentRefusals(t *testing.T) {
 		name, errName, desc string
 		flags               []string
 	}{
-		{"wrong case", "ErrAgentInvalid", `agent "Claude" (want claude, codex or cursor)`, []string{"--agent", "Claude"}},
+		{"wrong case", "ErrAgentInvalid", `agent "Claude" (want claude, codex or cursor); for a Claude launch, also state delivery as busy_send or typed in the template or on the call`, []string{"--agent", "Claude"}},
 		{"empty counts as not given", "ErrAgentMissing", "--agent on the CLI", []string{"--agent="}},
 		{"codex allow", "ErrPermissionsUnsupported", noPerms, []string{"--agent", "codex", "--allow", "Bash"}},
 		{"codex deny", "ErrPermissionsUnsupported", noPerms, []string{"--agent", "codex", "--deny", "Bash"}},

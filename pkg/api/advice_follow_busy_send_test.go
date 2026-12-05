@@ -21,12 +21,171 @@ import (
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/resumedelegate"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/sqliteobserve"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// B26 (b.7ff): "state delivery as busy_send or typed ...; nothing was written
+// or launched". Each omitted source shares its refusal and literal recovery.
+func TestAdviceFollow_B26_DeliveryMissingResumeSources(t *testing.T) {
+	// Serial: scratch HOME and whole-trail snapshots.
+	adviceAssertManifest(t, "resume", "", "Claude needs delivery busy_send/typed via call/recorded Template.")
+	adviceAssertManifest(t, "resume", "delivery", "None on record, missing or without delivery: ErrDeliveryMissing before writes/launch; state it on the call, or in that Template when applicable.")
+	adviceAssertGoDoc(t, "resume.go", "Resume", "With no setting (no Template on record, one deleted or renamed, or one without delivery), ErrDeliveryMissing refuses before writes or launch: state delivery as busy_send or typed in the recorded Template or on the call (on the call with no Template on record).")
+	for _, tc := range []struct {
+		name, source, agent, delivery string
+		typed, templateFix            bool
+	}{
+		{name: "pre-release NULL Template", agent: "claude", delivery: "busy_send"},
+		{name: "legacy empty agent typed", agent: "", typed: true, delivery: "typed"},
+		{name: "deleted", source: "deleted", agent: "claude", delivery: "busy_send"},
+		{name: "renamed typed", source: "renamed", agent: "", typed: true, delivery: "typed"},
+		{name: "stripped/call", source: "stripped", agent: "claude", delivery: "busy_send"},
+		{name: "stripped/Template", source: "stripped", agent: "", typed: true, delivery: "typed", templateFix: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			name := ""
+			fields := apitest.TemplateFields{Delivery: ptr("busy_send")}
+			if tc.source != "" {
+				name = seedRecordTemplate(t, fields)
+				path := filepath.Join(config.TemplatesDir(), name+".toml")
+				switch tc.source {
+				case "deleted":
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				case "renamed":
+					if err := os.Rename(path, path+".renamed"); err != nil {
+						t.Fatal(err)
+					}
+				case "stripped":
+					fields.Delivery = nil
+					writeRecordTemplate(t, name, fields)
+				}
+			}
+			opts := []apitest.SpawnOption{apitest.WithTemplateName(name), apitest.WithAgent(tc.agent)}
+			if tc.typed {
+				opts = append(opts, apitest.WithBusySendCapabilities(nil))
+			}
+			var e *killEnv
+			var r resumeRow
+			var lifecycle *lcEnv
+			var issued, held api.DeliveryResult
+			if tc.name == "pre-release NULL Template" {
+				lifecycle = newLifecycleEnv(t, killRowSpec{State: store.StateWaiting, NoSession: true, Opts: opts}, procfix.Gone())
+				e, r = lifecycle.killEnv, lifecycle.r
+				if err := apitest.SeedBusySendDefaults(e.dbPath, r.ID, store.BusySendAgentDefaults{SendMode: store.BusySendSteerTurn,
+					Confirmed: true, ConfirmFromTranscripts: true}); err != nil {
+					t.Fatal(err)
+				}
+				e.endBySessionEnd(t, r.killRow)
+				issued, held = lcLookup(t, lifecycle.c, "lc-0"), lcLookup(t, lifecycle.c, "lc-2")
+				if !issued.Final || held.Class != "held" || held.Final || held.Wait == nil || len(lifecycle.held(t)) != 2 {
+					t.Fatalf("arrangement: terminal %+v, confirmed Held %+v, Messages %+v; want Final and two Held", issued, held, lifecycle.held(t))
+				}
+			} else {
+				e = newKillEnv(t)
+				r = e.seedResumable(t, time.Hour, agentGone, opts...)
+			}
+			assertResultsUnchanged := func() {
+				if lifecycle == nil {
+					return
+				}
+				for _, want := range []api.DeliveryResult{issued, held} {
+					if got := lcLookup(t, lifecycle.c, want.RequestID); !reflect.DeepEqual(got, want) {
+						t.Errorf("refusal changed Result %s: %+v; want %+v", want.RequestID, got, want)
+					}
+				}
+			}
+			w := &hookedResumeStore{st: e.st}
+			reads := 0
+			w.afterExamination(func() { reads++ })
+			w.failMove(nil)
+			w.failPublication(nil)
+			p := api.ResumeParams{InstanceID: r.ID}
+			// Missing wins over defaults, even explicit false on a typed row.
+			ordered := p
+			ordered.ConfirmedDelivery = ptr(false)
+			before := e.snapshotBusy(t, "resume", r)
+			files := delegateFiles(t, os.Getenv("HOME"))
+			templates := snapshotTrees(t, []string{config.TemplatesDir()})
+			_, err := e.resumeWith(w, r.ID, ordered)
+			assertDeliveryMissing(t, err, name != "")
+			assertResultsUnchanged()
+			e.assertBusyRefusedAs(t, before, "", "ErrDeliveryMissing")
+			if reads != 1 || w.moveToken != "" || w.publications != 0 {
+				t.Fatalf("binding reads %d, move token %q, publications %d; want 1, empty, 0", reads, w.moveToken, w.publications)
+			}
+			// The recoverable flow has otherwise-valid inputs, unchanged on retry.
+			_, err = e.resumeWith(e.st, r.ID, p)
+			assertDeliveryMissing(t, err, name != "")
+			assertResultsUnchanged()
+			e.assertBusyRefusedAs(t, before, "", "ErrDeliveryMissing")
+			if got := delegateFiles(t, os.Getenv("HOME")); !reflect.DeepEqual(got, files) {
+				t.Error("missing delivery changed launch or Template files")
+			}
+			if tc.agent == "" {
+				// v9BackfillSQL migrates empty agents to claude; recover that reachable spelling.
+				r = e.seedResumable(t, time.Hour, agentGone, append(opts, apitest.WithAgent("claude"))...)
+				p.InstanceID = r.ID
+				before = e.snapshotBusy(t, "resume", r)
+				_, err = e.resumeWith(e.st, r.ID, p)
+				assertDeliveryMissing(t, err, name != "")
+				assertResultsUnchanged()
+				e.assertBusyRefusedAs(t, before, "", "ErrDeliveryMissing")
+			}
+			if tc.templateFix {
+				fields.Delivery = ptr(tc.delivery)
+				writeRecordTemplate(t, name, fields)
+			} else {
+				p.Delivery = ptr(tc.delivery)
+			}
+			if _, err := e.resumeWith(e.st, r.ID, p); err != nil {
+				t.Fatalf("literal recovery: %v", err)
+			}
+			want := store.BusySendNotCovered
+			if tc.delivery == "busy_send" {
+				want = store.BusySendCovered
+			}
+			if facts := busyFacts(t, e.dbPath, r.ID); facts.Coverage != want {
+				t.Errorf("recovered coverage = %s; want %s", facts.Coverage, want)
+			}
+			if row := e.columns(t, r.ID); row.TemplateName != before.cols.TemplateName {
+				t.Errorf("call recovery saved a Template link: %v; want %v", row.TemplateName, before.cols.TemplateName)
+			}
+			if !tc.templateFix {
+				if got := snapshotTrees(t, []string{config.TemplatesDir()}); !reflect.DeepEqual(got, templates) {
+					// Launch files may change, but no recovery rewrites a Template.
+					t.Error("call recovery changed Template files")
+				}
+			}
+			if lifecycle != nil {
+				if got := lcLookup(t, lifecycle.c, "lc-0"); !reflect.DeepEqual(got, issued) {
+					t.Errorf("recovery changed Final Result: %+v; want %+v", got, issued)
+				}
+				if got := recordedDefaults(t, e.dbPath, r.ID); got != (store.BusySendAgentDefaults{SendMode: store.BusySendSteerTurn,
+					Confirmed: true, ConfirmFromTranscripts: true}) {
+					t.Errorf("recovery changed saved defaults: %+v", got)
+				}
+				lifecycle.endResumed(t)
+				// Arrange an untrusted file for the later omission; the successful
+				// resume legitimately trusted it, and this fixture pins seed bytes.
+				r.Trust.reset(t)
+				issued, held = lcLookup(t, lifecycle.c, "lc-0"), lcLookup(t, lifecycle.c, "lc-2")
+				beforeAgain := e.snapshotBusy(t, "resume", r)
+				_, err := lifecycle.c.Resume(api.ResumeParams{InstanceID: r.ID})
+				assertDeliveryMissing(t, err, false)
+				assertResultsUnchanged()
+				e.assertBusyRefusedAs(t, beforeAgain, "", "ErrDeliveryMissing")
+			}
+		})
+	}
+}
 
 // A35: "leave delivery off the call" and "name a Template without delivery,
 // remove delivery from that Template, or launch without the Template".

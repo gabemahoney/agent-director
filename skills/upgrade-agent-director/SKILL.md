@@ -456,6 +456,22 @@ resume first.
 Every agent must restart on the exempt release, including any still running
 from before the install; do not carry an old launch across the exempt hop.
 
+Before resuming each stopped row, read that row's own agent and busy-send
+coverage, including rows from before this release with no Template on record:
+
+```sh
+~/.config/agent-director/bin/agent-director get --instance-id <id>
+```
+
+For a Claude row (agent `claude`, or an empty legacy agent), append
+`--delivery busy_send` to its applicable resume command below when its own
+`get` shows `busy_send: covered`, or `--delivery typed` when it shows
+`busy_send: not_covered`. This explicitly preserves its delivery even without
+a recorded Template; do not choose from its parent's coverage or its Template.
+If the row's agent or coverage cannot be determined, stop and hand the
+operator the output. For every non-Claude agent, keep the resume command
+unchanged, with no `--delivery`.
+
 With no recorded parent, use the first resume command below. With a recorded
 parent, check its row first:
 

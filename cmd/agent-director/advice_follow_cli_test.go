@@ -433,11 +433,12 @@ func TestAdviceFollow_H7_TrailEmitNegativeBytes(t *testing.T) {
 }
 
 // TestAdviceFollow_I4_CLILiteralReuseSpelling: I4 (CLI half) A4's "a retry with this id uses the reuse opt-in
-// reuse_finished (--reuse-finished on the CLI) and agent claude (--agent claude on the CLI) once the name is free",
+// reuse_finished (--reuse-finished on the CLI) and agent claude (--agent claude on the CLI)",
+// including its delivery requirement, once the name is free,
 // both flags in their parentheses copied literally, the agent the ended row's.
 func TestAdviceFollow_I4_CLILiteralReuseSpelling(t *testing.T) {
 	const advice = "a retry with this id uses the reuse opt-in reuse_finished (--reuse-finished on the CLI) " +
-		"and agent claude (--agent claude on the CLI) once the name is free"
+		"and agent claude (--agent claude on the CLI) and delivery busy_send or typed in the Template or on the call once the name is free"
 	fakeDir := buildFakeTmux(t)
 	home := t.TempDir()
 	socket, _ := heldHome(t, home)
@@ -474,7 +475,7 @@ func TestAdviceFollow_I4_CLILiteralReuseSpelling(t *testing.T) {
 // A spawn naming no agent is refused with nothing written; re-run with the flag
 // copied from the parenthesis and the first agent listed, it launches that agent.
 func TestAdviceFollow_H10_AgentMissingFlag(t *testing.T) {
-	const advice = "pass agent claude, codex or cursor (--agent on the CLI)"
+	const advice = "pass agent claude, codex or cursor (--agent on the CLI), or put agent in the template; for a Claude launch, also state delivery as busy_send or typed in the template or on the call"
 	fakeDir := buildFakeTmux(t)
 	home := t.TempDir()
 	argv := []string{"spawn", "--cwd", t.TempDir(), "--delivery", "busy_send", "--no-pre-trust"}

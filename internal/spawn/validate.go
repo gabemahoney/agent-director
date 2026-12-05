@@ -167,10 +167,10 @@ func Validate(r *Resolved) error {
 func validateAgent(r *Resolved) error {
 	switch {
 	case r.Agent == "":
-		return fmt.Errorf("%w: the call gives no agent and its template names none; pass agent %s (--agent on the CLI), or put agent in the template",
+		return fmt.Errorf("%w: the call gives no agent and its template names none; pass agent %s (--agent on the CLI), or put agent in the template; for a Claude launch, also state delivery as busy_send or typed in the template or on the call",
 			ErrAgentMissing, config.AgentChoices(r.Experimental))
 	case !config.ValidAgent(r.Agent):
-		return fmt.Errorf("%w: agent %q (want %s)", ErrAgentInvalid, r.Agent, config.AgentChoices(r.Experimental))
+		return fmt.Errorf("%w: agent %q (want %s); for a Claude launch, also state delivery as busy_send or typed in the template or on the call", ErrAgentInvalid, r.Agent, config.AgentChoices(r.Experimental))
 	}
 	return nil
 }
@@ -185,7 +185,7 @@ func validateArgsOwnership(r *Resolved) error {
 	if r.InheritedArgsAgent == "" || r.InheritedArgsAgent == r.Agent {
 		return nil
 	}
-	return fmt.Errorf("%w: template %q's agent_args are for agent %s and this spawn's agent is %s, so they are not inherited; spawn agent %s, or pass this call's own non-empty agent_args, which replace the template's",
+	return fmt.Errorf("%w: template %q's agent_args are for agent %s and this spawn's agent is %s, so they are not inherited; spawn agent %s, or pass this call's own non-empty agent_args, which replace the template's; for a Claude launch, also state delivery as busy_send or typed in the template or on the call",
 		ErrAgentArgsMismatch, r.Template, r.InheritedArgsAgent, r.Agent, r.InheritedArgsAgent)
 }
 

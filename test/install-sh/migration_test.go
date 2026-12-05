@@ -361,6 +361,17 @@ func TestMigrationRerunOverMigratedFiles(t *testing.T) {
 // agent_args array. Read as top-level lines it would be refused.
 const migLater = "name = \"later\"\nagent_args = [\n  \"--model\",\n  \"opus\",\n]\n"
 
+// These are user-owned bytes, including old files without a delivery key.
+// An upgrade must neither parse/normalize them nor backfill that key.
+func migDeliveryTemplates() []migFile {
+	return []migFile{
+		migTemplate("pre-setting", "# old Claude preset: keep spacing\nagent = 'claude'  # no delivery\nagent_args = [ '--model', 'opus' ]\n"),
+		migTemplate("agent-less", "# resolve the agent on the call\nagent_args = [\n  '--model', 'opus',\n]\n"),
+		migTemplate("typed", "# operator chose typed\nagent = 'claude'\ndelivery  = 'typed' # keep me\n"),
+		migTemplate("covered", "# operator chose hooks\nagent='claude'\ndelivery = 'busy_send'\n\n[labels]\npurpose = 'preserve bytes'\n"),
+	}
+}
+
 func TestMigrationGate(t *testing.T) {
 	later, old := migTemplate("later", migLater), migTemplate("old", migShapes[0].old)
 	rows := []struct {
@@ -370,7 +381,7 @@ func TestMigrationGate(t *testing.T) {
 	}{
 		{"v9-reads-no-template", migStoreV9, []migFile{later, old}},
 		{"v10-reads-no-template", migStoreV10, []migFile{later, old}},
-		{"current-reads-no-template", migStoreAt, []migFile{later, old}},
+		{"current-reads-no-template", migStoreAt, append([]migFile{later, old}, migDeliveryTemplates()...)},
 		{"no-store-reads-and-changes-nothing", migNoStore, []migFile{later, old}},
 	}
 	for _, row := range rows {
@@ -487,8 +498,17 @@ func TestMigrationExemptCoreHop(t *testing.T) {
 		"VALUES ('kept', 'ended', '/work/kept', 'ad-kept', 'off', 'codex', 2, '0123456789abcdef');")
 	current := moveCurrentVersion(t, h)
 	sentinel := filepath.Join(h.New, "migrate-authorized")
+	// The historical binary is finished before files with the new key exist.
+	for _, f := range migDeliveryTemplates() {
+		h.Write(filepath.Join(h.New, f.Name), f.Text, 0o600)
+	}
+	templates := h.Snapshot()
 
 	res := moveMustInstall(t, h)
+	migUnchanged(t, templates, h.Snapshot(), moveNewRel+"/templates")
+	if backups := h.migBackupsUnder(h.New); len(backups) != 0 {
+		t.Errorf("core-hop upgrade created Template migration backups: %v", backups)
+	}
 	for _, line := range []string{"  schema  : authorized migration v20→v" + current + " (sentinel " + sentinel + ")",
 		"  schema  : migration verified — state.db now at v" + current} {
 		if !strings.Contains(res.Stdout, line+"\n") {
@@ -524,6 +544,7 @@ func TestMigrationExemptCoreHop(t *testing.T) {
 
 	migrated := h.Sqlite(db, ".dump")
 	res = moveMustInstall(t, h)
+	migUnchanged(t, templates, h.Snapshot(), moveNewRel+"/templates")
 	if line := "  schema  : not inspected (file-only upgrade)"; !strings.Contains(res.Stdout, line+"\n") {
 		t.Errorf("the second install's stdout lacks %q:\n%s", line, res.Stdout)
 	}

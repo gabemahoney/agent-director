@@ -122,7 +122,8 @@ type ResumeParams struct {
 	// after the resumable-state and session-ID checks.
 	Allow []string `json:"allow,omitempty"`
 	// Delivery selects busy_send or typed for this Claude launch only.
-	// Nil is omitted; non-Claude rows refuse a supplied setting.
+	// Nil reads the recorded Template; Claude refuses if neither states it.
+	// Non-Claude rows refuse a supplied setting.
 	Delivery *string `json:"delivery,omitempty"`
 
 	// SendMode (wait_turn or steer_turn), ConfirmedDelivery and
@@ -349,8 +350,9 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 //     Then a Claude row's Delivery Setting is resolved and compared with the
 //     published record's coverage (planResumeBusySend, b.7ff SR-3.4, SR-5.1):
 //     the call's, else that of the Template on record. Its load error other
-//     than not found refuses, as a spawn naming the Template gets it; so does
-//     a store that cannot read the published record or stage the setting.
+//     than not found refuses, as a spawn naming the Template gets it; a
+//     missing setting gives ErrDeliveryMissing. A store that cannot read the
+//     published record or stage the setting also refuses.
 //  3. A resume setting an Agent Default or confirm_from_transcripts is
 //     decided (resumeDefaultsGate): busy send not covering the new Launch,
 //     a resume to typed included → ErrCantSend, reason agent_not_covered
@@ -705,7 +707,7 @@ func savedCwdError(row Spawn) error {
 		return fmt.Errorf("%w: resume of instance %s: the row's cwd %q %s; nothing was written and nothing was launched; %s and resume again, or %s",
 			sentinel, row.InstanceID, row.CWD, problem, fix, cursorFreshRecovery)
 	}
-	return fmt.Errorf("%w: resume of instance %s: the row's cwd %q %s; nothing was written and nothing was launched; %s and resume again, or spawn the id with %s and an existing cwd (same-agent reuse starts a fresh conversation in the retained life; older sessions remain listed for inspection only)",
+	return fmt.Errorf("%w: resume of instance %s: the row's cwd %q %s; nothing was written and nothing was launched; %s and resume again (for Claude, state delivery as busy_send or typed on the call or in the recorded Template), or spawn the id with %s and an existing cwd (same-agent reuse starts a fresh conversation in the retained life; older sessions remain listed for inspection only)",
 		sentinel, row.InstanceID, row.CWD, problem, fix, spawn.ReuseSpawn(row.Agent))
 }
 
@@ -953,7 +955,7 @@ func resumeBusySendExit(d resumeDeps, id string) (*store.BusySendExitEvidence, e
 		return nil, fmt.Errorf("resume of instance %s: reading its busy-send exit scope failed, so nothing was written and nothing was launched: %v", id, err)
 	}
 	if refusal != nil {
-		return nil, fmt.Errorf("%w: spawn %s: %s, so the earlier Launch cannot be shown unable to deliver; nothing was written and nothing was launched; retry resume %s",
+		return nil, fmt.Errorf("%w: spawn %s: %s, so the earlier Launch cannot be shown unable to deliver; nothing was written and nothing was launched; retry resume %s; for Claude, state delivery as busy_send or typed on the call or in the recorded Template",
 			ErrSpawnNotResumable, id, refusal.describe(), refusal.clears())
 	}
 	return exit, nil
@@ -985,7 +987,7 @@ func resumePriorOf(row Spawn) ResumePrior {
 func resumeMoveError(id string, res CondResult, err error) error {
 	switch {
 	case errors.Is(err, store.ErrBusySendExitNotEstablished):
-		return fmt.Errorf("%w: spawn %s: the processes its earlier Launch owns changed after resume checked them; nothing was written and nothing was launched; retry resume",
+		return fmt.Errorf("%w: spawn %s: the processes its earlier Launch owns changed after resume checked them; nothing was written and nothing was launched; retry resume; for Claude, state delivery as busy_send or typed on the call or in the recorded Template",
 			ErrSpawnNotResumable, id)
 	case err != nil:
 		return fmt.Errorf("resume of instance %s: recording the launch failed and nothing was launched: %v", id, err)
@@ -1076,9 +1078,10 @@ func launchInProgressError(row Spawn) error {
 // anything is written; that Template's load error, unless it no longer
 // exists, is returned as a spawn naming it gets it (ErrTemplateMalformed,
 // say). The call's setting is never saved. With no setting (no Template on
-// record, one deleted or renamed, or one without delivery), the resumed
-// Launch keeps the conversation's busy-send coverage, as before. A setting
-// that matches the conversation's coverage keeps its Held Messages, in order,
+// record, one deleted or renamed, or one without delivery), ErrDeliveryMissing
+// refuses before writes or launch: state delivery as busy_send or typed in
+// the recorded Template or on the call (on the call with no Template on record).
+// A setting matching the conversation's coverage keeps its Held Messages, in order,
 // and its saved Agent Defaults. One that differs switches the conversation's
 // delivery: the resumed Launch gets a fresh busy-send record, which replaces
 // the earlier one only when the Launch is published, ending the earlier
@@ -1178,6 +1181,10 @@ func launchInProgressError(row Spawn) error {
 //   - [ErrInvalidFlags]: instance_id is empty, or SendMode is neither
 //     wait_turn nor steer_turn, or Delivery is neither busy_send nor typed;
 //     nothing was read, written or launched.
+//   - [ErrDeliveryMissing]: Claude has no delivery on the call or in its
+//     recorded Template (none on record, absent or without delivery). State
+//     busy_send or typed in that Template or on the call; with none on record,
+//     on the call. Nothing is written or launched.
 //   - [ErrDeliveryUnsupported]: Delivery (busy_send or typed) is supplied
 //     for a non-Claude row; leave delivery off the call. Refused immediately
 //     after reading the row, before delegation or any write or launch.
@@ -1216,7 +1223,8 @@ func launchInProgressError(row Spawn) error {
 //     resume would return ErrNoSessionId, is spawned again with the same id,
 //     opting in to reuse (SpawnParams.ReuseFinished) and passing the row's
 //     agent (SpawnParams.Agent, the row's recorded one), if get still shows
-//     no session id, as its description says. Cursor instead preserves the original
+//     no session id, as its description says. For Claude, state delivery as
+//     busy_send or typed in the Template or on the call. Cursor instead preserves the original
 //     row and artifacts; fresh recovery follows cursorFreshRecovery, preserving
 //     caller-known supported account/configuration intent or stopping for a human.
 //     Nothing was written. Also a lost race: the row changed after resume examined it
@@ -1231,8 +1239,9 @@ func launchInProgressError(row Spawn) error {
 //     and follows cursorFreshRecovery for a fresh unique instance with the
 //     caller-known intended account/configuration, or stops for a human.
 //     Older sessions remain listed
-//     for inspection only; resume never chooses them. An agent switch or switch back starts a new life with no memory
-//     of the earlier one.
+//     for inspection only; resume never chooses them. For Claude, state delivery
+//     as busy_send or typed in the Template or on the call. An agent switch or
+//     switch back starts a new life with no memory of the earlier one.
 //   - [ErrPermissionsUnsupported]: a Codex or Cursor row has any per-call
 //     Allow entry, after the state and session-ID checks but before saved
 //     environment validation, transcript processing, tmux or pre-trust.
@@ -1240,6 +1249,7 @@ func launchInProgressError(row Spawn) error {
 //   - ErrReservedEnvKey: the row's stored extra env sets HOME, or has an
 //     invalid env-var key. Nothing is written or launched. Spawn the same id
 //     with the reuse opt-in, the row's agent and extra env without that key.
+//     For Claude, state delivery as busy_send or typed in the Template or on the call.
 //     That starts a fresh conversation in the retained life. An absolute
 //     CLAUDE_CONFIG_DIR gives Claude its own config; CODEX_HOME gives Codex
 //     its own config (the error names the row's agent's variable). Cursor keeps
@@ -1256,7 +1266,9 @@ func launchInProgressError(row Spawn) error {
 //     search permission). Nothing is written or launched. Recreate the
 //     directory at that path and resume again, or spawn the same id with the
 //     reuse opt-in, the row's agent and an existing cwd, which starts a fresh
-//     conversation in the retained life. For a permission failure, make the
+//     conversation in the retained life. For Claude, state delivery as busy_send
+//     or typed on the call or in the applicable Template for either launch.
+//     For a permission failure, make the
 //     directory enterable by that user instead of recreating it. Cursor
 //     instead follows cursorFreshRecovery.
 //   - ErrCwdNotADirectory: the row's saved cwd is not a directory. Nothing is
@@ -1270,13 +1282,15 @@ func launchInProgressError(row Spawn) error {
 //     same id, opting in to reuse
 //     (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent,
 //     which get shows) to start a fresh conversation in the retained life;
-//     resume never chooses an older session. An agent switch or switch back
+//     For Claude, state delivery as busy_send or typed in the Template or on
+//     the call. Resume never chooses an older session. An agent switch or switch back
 //     starts a new life with no memory of the earlier one.
 //   - [ErrJsonlNeverWritten]: the recorded path and visible history are empty,
 //     and no current-session candidate exists. To recover, spawn again with
 //     the same id, opting in to reuse
 //     (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent,
 //     which get shows) for a fresh conversation in the retained life.
+//     For Claude, state delivery as busy_send or typed in the Template or on the call.
 //     Switching agents instead starts a new life with no memory of the
 //     earlier one; switching back also starts a new life.
 //   - ErrTmuxNotAvailable: ENVIRONMENT. At the pre-launch lookup, before
@@ -1318,8 +1332,9 @@ func launchInProgressError(row Spawn) error {
 //     the restore: retry later if the row was restored; if it could not be
 //     restored, or changed after the move, do not retry until get shows the
 //     row ended or missing; if it was removed, there is no row to resume,
-//     and later a spawn of the id starts afresh. Or the session-creating call
-//     timed out or gave a reply that does not parse with a non-zero exit:
+//     and later a spawn of the id starts afresh; for Claude, state delivery
+//     as busy_send or typed in the Template or on the call. Or the
+//     session-creating call timed out or gave a reply that does not parse with a non-zero exit:
 //     the session may have been created and the row stays pending; do not
 //     retry until get shows the row ended or missing.
 //

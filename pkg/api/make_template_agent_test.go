@@ -22,8 +22,8 @@ import (
 // The make-template descriptions that open each refusal.
 const (
 	mtRelayStart      = `ErrTemplateMalformed: relay_mode "maybe" (want on/off)`
-	mtAgentStart      = `ErrTemplateMalformed: agent "gemini" (want claude, codex or cursor)`
-	mtAgentMissingTxt = "ErrTemplateAgentMissing: agent_args are set but no agent is given; pass agent claude, codex or cursor, or remove agent_args"
+	mtAgentStart      = `ErrTemplateMalformed: agent "gemini" (want claude, codex or cursor); for a template naming claude, also state delivery as busy_send or typed on the call`
+	mtAgentMissingTxt = "ErrTemplateAgentMissing: agent_args are set but no agent is given; pass agent claude, codex or cursor, or remove agent_args; for a template naming claude, also state delivery as busy_send or typed on the call"
 	mtReservedHome    = `ErrReservedEnvKey: extra_env key "HOME" sets HOME, which is reserved: `
 )
 
@@ -91,6 +91,8 @@ func TestPaneOnlyMakeTemplateRefusalsWriteNothing(t *testing.T) {
 // Client advice lists an experimental agent only after its flag is enabled.
 func TestMakeTemplateAgentChoicesFollowExperimentalFlag(t *testing.T) {
 	// Serial: it sets HOME and checks all trail writes around each refusal.
+	adviceAssertGoDoc(t, "make_template.go", "MakeTemplate",
+		"When correcting the agent to claude, also state delivery as busy_send or typed on the call.")
 	for _, tc := range []struct{ enabled, choices string }{
 		{"false", "claude, codex or cursor"},
 		{"true", "claude, codex, cursor or droid"},
@@ -98,13 +100,22 @@ func TestMakeTemplateAgentChoicesFollowExperimentalFlag(t *testing.T) {
 		t.Run(tc.enabled, func(t *testing.T) {
 			e := newSpawnEnv(t)
 			c := agentClientWithConfig(t, e, "[experimental]\ndroid = "+tc.enabled+"\n")
+			p := api.MakeTemplateParams{Name: "choices", Agent: "gemini"}
 			err := e.checkCreationWrites(t, func() error {
-				_, err := c.MakeTemplate(api.MakeTemplateParams{Name: "choices", Agent: "gemini"})
+				_, err := c.MakeTemplate(p)
 				return err
 			})
 			assertOneName(t, err, "ErrTemplateMalformed")
-			if want := `ErrTemplateMalformed: agent "gemini" (want ` + tc.choices + `)`; errText(err) != want {
+			if want := `ErrTemplateMalformed: agent "gemini" (want ` + tc.choices + `); for a template naming claude, also state delivery as busy_send or typed on the call`; errText(err) != want {
 				t.Errorf("refusal = %q; want %q", errText(err), want)
+			}
+			// A17: correct the named agent and add only its advised call setting.
+			p.Agent, p.Delivery = "claude", ptr("typed")
+			if _, err := c.MakeTemplate(p); err != nil {
+				t.Fatalf("followed make-template: %v", err)
+			}
+			if got, err := config.LoadTemplate(p.Name); err != nil || got.Agent != "claude" || got.Delivery == nil || *got.Delivery != "typed" {
+				t.Errorf("corrected Template = %+v, %v; want claude with delivery typed", got, err)
 			}
 		})
 	}

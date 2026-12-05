@@ -87,7 +87,7 @@ func TestMCPSpawnAgentReachesRow(t *testing.T) {
 
 		data := toolErrorData(t, callTool(t, e.d, "spawn", spawnArgs(t, t.TempDir(), c, map[string]any{"agent": "Claude"})))
 
-		if want := `agent "Claude" (want claude, codex or cursor)`; data.ErrName != "ErrAgentInvalid" || !strings.Contains(data.ErrDescription, want) {
+		if want := `agent "Claude" (want claude, codex or cursor); for a Claude launch, also state delivery as busy_send or typed in the template or on the call`; data.ErrName != "ErrAgentInvalid" || !strings.Contains(data.ErrDescription, want) {
 			t.Errorf("refusal = %s: %q; want ErrAgentInvalid carrying %q", data.ErrName, data.ErrDescription, want)
 		}
 		assertNothingCreated(t, e.d, e.rec)

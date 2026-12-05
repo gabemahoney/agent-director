@@ -205,9 +205,9 @@ func TestCodexLaunchWritesNoClaudeJSON(t *testing.T) {
 func TestReuseRetryNamesTheAgent(t *testing.T) {
 	const optIn = "a retry with this id uses the reuse opt-in reuse_finished (--reuse-finished on the CLI) and "
 	for agent, tail := range map[string]string{
-		"claude": "agent claude (--agent claude on the CLI)",
+		"claude": "agent claude (--agent claude on the CLI) and delivery busy_send or typed in the Template or on the call",
 		"codex":  "agent codex (--agent codex on the CLI)",
-		"":       "the row's agent, which get shows",
+		"":       "the row's agent, which get shows and, for Claude, delivery busy_send or typed in the Template or on the call",
 	} {
 		if got := ReuseRetry(agent); got != optIn+tail {
 			t.Errorf("ReuseRetry(%q) = %q; want %q", agent, got, optIn+tail)
