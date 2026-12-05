@@ -24004,8 +24004,8 @@ the shared exercise and verdict, described under
 
 ### Codex readiness (reusable qualification family)
 
-Future readiness cases, the remaining qualification cases and First Prompt
-setup MUST reuse `test/claude-live/codexreadiness` on the
+Future readiness cases and First Prompt setup MUST reuse
+`test/claude-live/codexreadiness` on the
 [shared live runner](#claude-live-runner-reusable-qualification-fixture).
 Its package comment requires reuse of the campaign, collectors, cumulative
 send budget and file-only analyzer. The
@@ -24037,6 +24037,55 @@ fully passing campaign cleanup to resolve their obligations; the original
 incomplete records remain. A selected-phase or complete items-1–5 pass never
 claims full qualification.
 
+Startup and goal cases MUST reuse those lifecycle/collection helpers and
+`checkWholeInputThroughExit`: a one-prompt fixture remains exactly one completed
+input/turn through exit, preserving its rollout prefix and bound conversation.
+`PersonStep`/`AnswerPersonRevision` reuse the stable-draw and revision-bound
+publication path: immutable selections, no-input re-observations and one
+unchanged deadline per logical step. Only that explicit person boundary reads
+panes. `checkPersonSend` admits the documented accepted-key/unconfirmed result
+without replay, while machine readiness and zero-turn checks remain mandatory.
+Machine-only stop inspection uses `NoPaneStops`. The sole unloaded-thread goal
+adapter, `setGoal`, uses `Commands.RunDialogue` and its existing `Execute` seam for sanitized local
+set/get receipts. Reuse it without loading a thread or starting a turn, and arm
+`KeylessInstances` before any paused-goal resume so every cleanup path excludes
+pause/input. Completed-goal coverage reuses the no-input lifecycle chain.
+
+Eligible no-input goal Starts MUST reuse `goalNoInputCase`,
+`captureResumeArgv` and the indexed `launch_process`/`before_agent` validators.
+The pane root's argv/process proof is separate from a SQL NULL agent identity;
+late actual agent records require fresh complete captures and preserve earlier
+bytes. Real agent identity takes precedence. Live and retained cleanup reuse
+`BindOwned`/`OwnedProcessGone`: pane fallback requires explicit opt-in, no agent
+identity, the same launch's `process_exited` and a fresh process check.
+`RunPhase` enables `LaunchArtifacts`; `OwnedPrefix` separates immutable final
+snapshots by instance and launch token. Caller fixtures must enable the same
+policy across resumes/reuse. Retained cleanup recovery grants no missing
+behavioral proof.
+
+Whole-family exports MUST reuse `Qualify`/`WriteQualification`, preserving each
+run's recorded profile, identities, attempt history and persisted counts.
+Matrix and added-case selections may name one campaign; source validation still
+covers every actual kit in its captures. Historical specimens supply no
+carry-over without the same product-source proof.
+Budget admission and issue MUST reuse `checkTaskTwoAllowance`/`ChargeSend` and
+the five single-use Task 2 shares under the shared campaign cap. Contingencies
+require their original charged fixture and eligible verdict; the paused load
+exception additionally revalidates the sealed RPC through
+`checkPausedContingencyLoad`/`readMatchingGoalRPC`. A reason string cannot replace
+that proof or erase a measured failure.
+Whole-family exports consume the shared analyzer's complete per-kind immediate
+adjacency/path map rather than adding a validator, and reuse its loader, timing
+and size judgments. Source comparison binds inventory/diff and Git entry modes/types to
+the actual snapshots through `readSourceTree`; supplemental historical receipts
+leave original kits/captures unchanged. Observed item-4 coverage stays distinct
+from modeled controls. Tests MUST reuse the
+[controlled specimen loader](#codex-readiness-specimens-reusable-test-fixture),
+retaining truthful captured-versus-altered provenance and scope; synthetic or
+altered evidence establishes no additional live coverage. The
+[whole-family runbook](../test/claude-live/README.md#codex-whole-qualification-and-release-handoff)
+owns operation and the unpublished handoff.
+
 ### Codex readiness specimens (reusable test fixture)
 
 Callable and CLI tests MUST reuse `test/claude-live/internal/readinessfix`,
@@ -24044,27 +24093,49 @@ whose package comment defines capture registration and provenance retention.
 `New` accepts only real captures registered in the versioned `specimens.json`,
 verifies their scrubbed index, copies them to `t.TempDir()`, rebinds the public
 HOME alias at equal byte length and reindexes the temporary copy. `Campaign`
-loads all 19 retained `cr-e37d` attempts, including original refusals, authorized
-repairs and both cleanup outcomes. `Read`, `Decode`, `Put`, `JSON` and `Reindex`
-share controlled mutations without deriving expected verdicts. Do not edit the
+supplies the historical `cr-e37d` v1 matrix evidence; `FinalCampaign` supplies
+the registered `cr-e37i` v2 attempts, including non-PASS history and cleanup.
+`FinalRecords` reads `records/cr-e37i.json` for the actual ledger, closeout and
+immutable attempt receipts. `Read`, `Decode`, `Put`, `JSON` and `Reindex` share
+controlled mutations without deriving expected verdicts. Do not edit the
 catalog in tests or introduce a second loader.
 
 The [0.166.0 catalog](../test/claude-live/codexreadiness/testdata/codex/0.166.0/specimens.json)
-has 35 registrations pointing to those 19 real captures. Register retained
-versions under `codexreadiness/testdata/codex/<version>/` with only
+registers real captures from both campaigns. Register retained versions under
+`codexreadiness/testdata/codex/<version>/` with only
 `{"capture":"relative-directory"}` entries. Keep original hashes,
 kit/product/version/schema/source identities and the explicit allowlist policy
 in [provenance.json](../test/claude-live/codexreadiness/testdata/codex/0.166.0/provenance.json).
 Scrub identifiers consistently across paths and records, preserve controlled
-text and clock precision, and recalculate only artifact/rollout byte accounting.
-Keep private originals outside git; preserve absent metadata as absent.
+text, observation windows and clock precision, and reconcile artifact/rollout
+byte accounting plus derived pane/wrapper hashes after scrubbing or HOME
+rebinding. Keep original hashes in provenance and preserve product/profile
+pins. Retain only indexed, rule-consumed artifacts under the allowlist; keep
+private originals, account data and secrets outside git. Preserve absent
+metadata as absent.
 
-The complete campaign passed readiness items 1–5 only. Its immediate sends
-supplied readiness-move overlap and its no-input lifecycle took the no-session
-branch. Saved-empty lifecycle and zero-turn controls are modeled temporary
-mutations, never registered live captures. Inventory sizes describe the original
-live files, not the projected fixture files. Altered-copy checks establish no
-additional live qualification.
+Startup and goal positives MUST use their registered real `cr-e37i` captures,
+including RPC, helper exit and the no-input resume/reuse chain. Complete-campaign
+replay preserves original partial observations, non-PASS history, counts,
+closeout and independent goal threads; aggregate PASS does not require every
+partial attempt to load without missing evidence.
+
+Portable whole-qualification and CLI tests MUST reuse `AlteredSources` in
+`internal/readinessfix/sources.go`: it rebinds private real-capture copies to
+explicitly labelled generated TEST source kits while preserving observations,
+profile, history and counts. These receipts exercise identical/docs-only
+acceptance, product/build-asset rejection, missing-evidence handling and exact
+callable/CLI export agreement. They do not represent the real live kits or
+prove their source equivalence. The live Epic qualification artifact named in
+the runbook holds the actual four-kit comparison; do not copy full repository
+source diffs into the portable fixture.
+
+The retained `cr-e37d` campaign covers items 1–5 only; its immediate sends supply
+readiness-move overlap and its no-input lifecycle takes the no-session branch.
+Saved-empty lifecycle and zero-turn controls remain explicitly modeled
+temporary mutations. Inventory sizes describe original live files, not the
+projected fixture files. Altered-copy checks establish no additional live
+qualification.
 
 ### Claude signal capture (reusable test fixture)
 

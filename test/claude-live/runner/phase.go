@@ -37,9 +37,20 @@ type Run struct {
 	StopOnUnreserved  bool
 	LaunchArtifacts   bool
 	AllowOwnedInstall bool
-	runtimeDir        string
-	runRoot           string
-	runtimeFiles      []string
+
+	// NoPaneStops is for machine-only qualifications. Explicit person steps
+	// may still read panes; stop/cleanup inspection uses get and identity only.
+	NoPaneStops bool
+
+	// KeylessInstances is armed before a launch that must never receive input,
+	// including error paths. Cleanup already uses kill exclusively.
+	// Future excluded-launch cases and tests must reuse this rather than adding
+	// another input-suppression policy.
+	KeylessInstances map[string]bool
+
+	runtimeDir   string
+	runRoot      string
+	runtimeFiles []string
 }
 
 func Sleep(ctx context.Context, d time.Duration) error {
@@ -133,6 +144,9 @@ func (r *Run) AD(ctx context.Context, name string, args ...string) (Command, []b
 		if args[i] == "--instance-id" {
 			id = args[i+1]
 		}
+	}
+	if len(args) > 0 && r.KeylessInstances[id] && (args[0] == "pause" || args[0] == "send-keys") {
+		return Command{}, nil, errors.New("owned launch permits keyless cleanup only")
 	}
 	if len(args) > 0 && args[0] == "kill" {
 		if err := r.inspectBeforeStop(ctx, name+"-inspection", id); err != nil {

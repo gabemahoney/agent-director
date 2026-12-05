@@ -38,6 +38,17 @@ func (r *Run) inspectBeforeStop(ctx context.Context, name, id string) error {
 	if err != nil {
 		return err
 	}
+	if r.NoPaneStops {
+		get, _, getErr := r.AD(ctx, name+"-get", "get", "--instance-id", id)
+		if err = r.Evidence.JSON(fmt.Sprintf("raw/commands/%04d-keyless-inspection.json", get.Sequence), struct {
+			Owned Owned   `json:"owned"`
+			Get   Command `json:"get"`
+		}{owned, get}); err != nil {
+			return errors.Join(err, getErr)
+		}
+		_, _, err = r.refreshOwned(ctx, index)
+		return errors.Join(getErr, err)
+	}
 	// Read the pane first: get performs recovery and can change the row state.
 	pane, _, paneErr := r.AD(ctx, name+"-pane", "read-pane", "--instance-id", id, "--n-lines", "80")
 	get, _, getErr := r.AD(ctx, name+"-get", "get", "--instance-id", id)

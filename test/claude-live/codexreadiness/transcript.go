@@ -23,6 +23,8 @@ type Transcript struct {
 	Session         string    `json:"session"`
 	Users           []Message `json:"users"`
 	Assistant       []Message `json:"assistant"`
+	TurnStarts      int       `json:"turn_starts"`
+	CompletedTurns  int       `json:"completed_turns"`
 	Completed       bool      `json:"completed"`
 	CompletedOffset int       `json:"completed_offset"`
 }
@@ -75,11 +77,14 @@ func ParseRollout(data []byte, baseline int, session, cwd string) (Transcript, e
 			p := r.Payload
 			if r.Type == "event_msg" {
 				switch p.Type {
+				case "task_started":
+					out.TurnStarts++
 				case "user_message":
 					eventUsers = append(eventUsers, Message{p.Message, r.Timestamp, offset})
 				case "agent_message":
 					out.Assistant = append(out.Assistant, Message{p.Message, r.Timestamp, offset})
 				case "task_complete":
+					out.CompletedTurns++
 					out.Completed = true
 					out.CompletedOffset = offset
 					if p.LastMessage != "" {
@@ -166,6 +171,9 @@ func VerifyWholeInput(root string, campaign Campaign, c Case) error {
 }
 
 func verifyTranscriptInput(t Transcript, c Case) error {
+	if t.TurnStarts > 1 || t.CompletedTurns > 1 {
+		return errors.New("unexpected additional model turn in a one-prompt fixture")
+	}
 	if len(t.Users) == 0 {
 		return ErrMissing
 	}
@@ -188,4 +196,31 @@ func verifyTranscriptInput(t Transcript, c Case) error {
 		}
 	}
 	return nil
+}
+
+// checkWholeInputThroughExit closes a one-prompt fixture at its final retained
+// boundary. Ended must extend After byte-for-byte and still contain exactly the
+// expected completed input/turn; later controls may not adopt extra activity as
+// baseline history. This validates evidence only and never changes send counts.
+// Future one-prompt cases and tests must reuse this rather than adding another
+// through-exit transcript check.
+func checkWholeInputThroughExit(l Loaded, c Case) error {
+	bindingErr := errors.Join(checkCaptureBinding(l, c.After), checkCaptureBinding(l, c.Ended))
+	problems := []error{bindingErr, checkWholeInput(l, c), checkCaptureEvidence(l, c.Ended)}
+	after, afterErr := l.read(c.After.RolloutRef)
+	ended, endedErr := l.read(c.Ended.RolloutRef)
+	problems = append(problems, afterErr, endedErr)
+	if bindingErr == nil && afterErr == nil && endedErr == nil && !bytes.HasPrefix(ended, after) {
+		problems = append(problems, errors.New("ended fixture rollout no longer preserves its completed-input prefix"))
+	}
+	a, b := c.After.Identity, c.Ended.Identity
+	if bindingErr == nil && (!a.SameStart(b) || a.Session != b.Session || a.Transcript != b.Transcript) {
+		problems = append(problems, errors.New("ended fixture changed its Start/session/transcript"))
+	}
+	if a.Session == "" || b.Session == "" || a.Transcript == "" || b.Transcript == "" {
+		problems = append(problems, ErrMissing)
+	}
+	t, err := checkedRollout(l, c, c.Ended)
+	problems = append(problems, err, verifyTranscriptInput(t, c))
+	return errors.Join(problems...)
 }

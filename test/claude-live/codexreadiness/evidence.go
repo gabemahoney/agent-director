@@ -61,21 +61,23 @@ func (i Identity) SameStart(j Identity) bool {
 }
 
 type Capture struct {
-	Identity      Identity                    `json:"identity"`
-	IdentityRef   string                      `json:"identity_ref,omitempty"`
-	Started       time.Time                   `json:"started"`
-	Ended         time.Time                   `json:"ended"`
-	Record        *spawn.CodexReadinessRecord `json:"record,omitempty"`
-	RecordRef     string                      `json:"record_ref,omitempty"`
-	LogRef        string                      `json:"log_ref,omitempty"`
-	Marker        *time.Time                  `json:"marker,omitempty"`
-	MarkerLine    string                      `json:"marker_line,omitempty"`
-	Ready         bool                        `json:"ready"`
-	TrailRef      string                      `json:"trail_ref,omitempty"`
-	RolloutRef    string                      `json:"rollout_ref,omitempty"`
-	RolloutBytes  int64                       `json:"rollout_bytes"`
-	RolloutAbsent bool                        `json:"rollout_absent"`
-	Errors        []string                    `json:"errors,omitempty"`
+	Identity        Identity                    `json:"identity"`
+	IdentityRef     string                      `json:"identity_ref,omitempty"`
+	Started         time.Time                   `json:"started"`
+	Ended           time.Time                   `json:"ended"`
+	RecordAbsent    bool                        `json:"record_absent,omitempty"`
+	LogFolderAbsent bool                        `json:"log_folder_absent,omitempty"`
+	Record          *spawn.CodexReadinessRecord `json:"record,omitempty"`
+	RecordRef       string                      `json:"record_ref,omitempty"`
+	LogRef          string                      `json:"log_ref,omitempty"`
+	Marker          *time.Time                  `json:"marker,omitempty"`
+	MarkerLine      string                      `json:"marker_line,omitempty"`
+	Ready           bool                        `json:"ready"`
+	TrailRef        string                      `json:"trail_ref,omitempty"`
+	RolloutRef      string                      `json:"rollout_ref,omitempty"`
+	RolloutBytes    int64                       `json:"rollout_bytes"`
+	RolloutAbsent   bool                        `json:"rollout_absent"`
+	Errors          []string                    `json:"errors,omitempty"`
 }
 
 type Sample struct {
@@ -104,38 +106,57 @@ type Charge struct {
 }
 
 type Counts struct {
-	Schema   int      `json:"schema"`
-	Campaign string   `json:"campaign"`
-	Planned  int      `json:"planned"`
-	Waiting  int      `json:"waiting"`
-	Repair   int      `json:"repair"`
-	Codex    int      `json:"codex"`
-	Claude   int      `json:"claude"`
-	Charges  []Charge `json:"charges"`
+	Schema             int      `json:"schema"`
+	Campaign           string   `json:"campaign"`
+	Planned            int      `json:"planned"`
+	Waiting            int      `json:"waiting"`
+	Repair             int      `json:"repair"`
+	Startup            int      `json:"startup_prompt,omitempty"`
+	Paused             int      `json:"paused_goal_prompt,omitempty"`
+	Complete           int      `json:"completed_goal_prompt,omitempty"`
+	StartupContingency int      `json:"startup_contingency,omitempty"`
+	PausedContingency  int      `json:"paused_goal_contingency,omitempty"`
+	Codex              int      `json:"codex"`
+	Claude             int      `json:"claude"`
+	Charges            []Charge `json:"charges"`
+}
+
+// LaunchProcess binds pane-root argv to indexed launch snapshots without
+// claiming an agent PID. Future no-input goal cases/tests must reuse this proof.
+type LaunchProcess struct {
+	Source            string `json:"source"`
+	PID               int    `json:"pid"`
+	ProcessStart      string `json:"process_start"`
+	BeforeIdentityRef string `json:"before_identity_ref"`
+	AfterIdentityRef  string `json:"after_identity_ref"`
 }
 
 type Case struct {
-	ID         string           `json:"id"`
-	Kind       string           `json:"kind"`
-	Form       string           `json:"form"`
-	Role       string           `json:"role"`
-	Prompt     string           `json:"prompt"`
-	Nonce      string           `json:"nonce"`
-	Start      runner.Command   `json:"start"`
-	Sends      []runner.Command `json:"sends"`
-	Operations []Operation      `json:"operations"`
-	Samples    []Sample         `json:"samples"`
-	Baseline   *Capture         `json:"baseline,omitempty"`
-	Before     *Capture         `json:"before,omitempty"`
-	AfterText  *Capture         `json:"after_text,omitempty"`
-	After      Capture          `json:"after"`
-	Pause      runner.Command   `json:"pause"`
-	Ended      Capture          `json:"ended"`
-	Exited     bool             `json:"exited"`
-	ExitedAt   time.Time        `json:"exited_at,omitempty"`
-	Count      *Charge          `json:"count,omitempty"`
-	Size       *Inventory       `json:"size,omitempty"`
-	Problem    string           `json:"problem,omitempty"`
+	ID            string           `json:"id"`
+	Kind          string           `json:"kind"`
+	Form          string           `json:"form"`
+	Role          string           `json:"role"`
+	Prompt        string           `json:"prompt"`
+	Nonce         string           `json:"nonce"`
+	Start         runner.Command   `json:"start"`
+	Sends         []runner.Command `json:"sends"`
+	Operations    []Operation      `json:"operations"`
+	Samples       []Sample         `json:"samples"`
+	Baseline      *Capture         `json:"baseline,omitempty"`
+	Before        *Capture         `json:"before,omitempty"`
+	AfterText     *Capture         `json:"after_text,omitempty"`
+	BeforeAgent   *Capture         `json:"before_agent,omitempty"`
+	After         Capture          `json:"after"`
+	Pause         runner.Command   `json:"pause"`
+	Ended         Capture          `json:"ended"`
+	Exited        bool             `json:"exited"`
+	ExitedAt      time.Time        `json:"exited_at,omitempty"`
+	Count         *Charge          `json:"count,omitempty"`
+	Size          *Inventory       `json:"size,omitempty"`
+	Problem       string           `json:"problem,omitempty"`
+	LaunchArgvRef string           `json:"launch_argv_ref,omitempty"`
+	LaunchProcess *LaunchProcess   `json:"launch_process,omitempty"`
+	Startup       *StartupEvidence `json:"startup,omitempty"`
 }
 
 type Lifecycle struct {
@@ -159,6 +180,7 @@ type Bundle struct {
 	Lifecycles       []Lifecycle                 `json:"lifecycles,omitempty"`
 	Counts           Counts                      `json:"counts"`
 	Skipped          string                      `json:"skipped,omitempty"`
+	Goal             *GoalEvidence               `json:"goal,omitempty"`
 	Cleanup          bool                        `json:"cleanup"`
 }
 

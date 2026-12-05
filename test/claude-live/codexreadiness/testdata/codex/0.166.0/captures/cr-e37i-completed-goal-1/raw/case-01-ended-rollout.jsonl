@@ -1,0 +1,4 @@
+{"timestamp":"2026-12-05T05:36:29.083Z","type":"session_meta","payload":{"id":"30000000-0000-4000-8000-000000000015","cwd":"/home/tests/ad-test/cr-e37i/work","cli_version":"0.166.0"}}
+{"timestamp":"2026-12-05T05:36:29.083Z","type":"event_msg","payload":{"type":"task_started"}}
+{"timestamp":"2026-12-05T05:36:29.750Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Remember the word wordf55ba015. Reply with only wordf55ba015. Do not use tools."}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}
+{"timestamp":"2026-12-05T05:36:30.818Z","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"wordf55ba015"}}

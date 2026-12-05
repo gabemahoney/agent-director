@@ -268,20 +268,73 @@ this is not a general schema migration or downgrade procedure.
 
 ## Codex readiness matrix
 
-This procedure covers Codex 0.166.0 readiness items 1–5. The retained
-`cr-e37d` campaign's complete analysis passes across 19 captures, including
-authorized repairs and cleanup. It used 13 Codex sends (12 planned, one waiting,
-zero repair) and zero Claude sends. Its [provenance](codexreadiness/testdata/codex/0.166.0/provenance.json)
-records the candidate, Codex 0.166.0, Claude 2.1.311 and each kit's identity.
-This is not full qualification or a release decision: the remaining
-startup/trust/login/version/goal cases belong to later qualification work.
+This procedure covers Codex 0.166.0 readiness qualification. Campaign `cr-e37i`
+(`9cf94db0-b060-469b-88f9-2684c10fba3b`) passed whole-SR-7.2 on the final build,
+including matrix items 1–5, waiting, lifecycle and all six startup/goal phases.
+Complete analysis passed 286/286 signals over all 28 captures; whole
+qualification passed all eight added signals, all four item-4 kinds, budget and
+independent-goal checks. The campaign used profile `codex-0166-fallback-20s-v2`
+and agent-director `0.0.0-live.f58e28161fe7`, stamp `7948d94e`.
 
-All four immediate sends first read pending and supplied readiness-move
+The four kits were `e37i`, `e37j`, `e37k` and `e37l`. Qualification compared
+their source receipts: one identical tree and three
+`test-material-and-docs-only` comparisons. No `cr-e37d` capture or supplemental
+receipt supplied this qualification: the main-branch merge changed product
+source, so `cr-e37i` reran the matrix on the final build. A qualification PASS
+does not publish release notes or decide a release.
+
+The retained `cr-e37d` v1 evidence remains historical: complete items-1–5
+analysis passed across 19 captures with 13 Codex sends (12 planned, one waiting,
+zero repair) and zero Claude sends. Its
+[provenance](codexreadiness/testdata/codex/0.166.0/provenance.json) records its
+candidate, Codex 0.166.0, Claude 2.1.311 and kit identities.
+
+In `cr-e37d`, all four immediate sends first read pending and supplied readiness-move
 overlap; the planned waiting-path prompt supplied waiting coverage. The
 no-input lifecycle used the no-session branch. Saved-empty lifecycle and
 zero-turn branches remain modeled controls, with no live observations in
-this campaign. The [registered fixture and loader](../../docs/architecture.md#codex-readiness-specimens-reusable-test-fixture)
+that historical campaign. The [registered fixture and loader](../../docs/architecture.md#codex-readiness-specimens-reusable-test-fixture)
 retain original refusals, repairs and both cleanup outcomes.
+
+Campaign `cr-e37i` completed these repaired phases on kit `e37l`, tree
+`2662163c495619be5a28f20a6b8772b83595435e`, version
+`0.0.0-live.f58e28161fe7`, stamp `7948d94e` (Codex 0.166.0):
+
+| Attempt | Verdict | Passing signals | Charged share | Campaign send |
+|---|---|---:|---|---:|
+| `pre-trust-off-4` | PASS; folder-trust person step answered | 4 | none | 0 new sends |
+| `startup-prompt-2` | PASS | 4 | `startup-contingency` | 16 |
+| `paused-goal-2` | PASS | 6 | `paused-goal-contingency` | 17 |
+| `completed-goal-1` | PASS, including fixture and item 4 | 8 | `completed-goal` | 18 |
+
+The persisted totals are planned 12, waiting 1, repair 0, and one each for
+`startup`, `paused-goal`, `completed-goal`, `startup-contingency` and
+`paused-goal-contingency`: Codex 18, Claude 0. No send remains. Retain
+`pre-trust-off-1`/`-2` (`not_completed`), `pre-trust-off-3` (`fail`),
+`startup-prompt-1` (`not_completed`) and `paused-goal-1` (RPC-load `fail`),
+alongside `not-signed-in-1` (`not_completed`), `not-signed-in-2` (PASS) and
+`version-unqualified-1` (PASS), each with its original verdict and kit identity.
+The repaired combined analysis retains the non-PASS attempts as incomplete or
+superseded history and resolves their cleanup obligations through `cleanup-1`;
+the original per-attempt verdict files remain unchanged.
+Evidence directories on the VM were `/home/horde/ad-test/cr-e37i-ATTEMPT`.
+`cleanup-1` passed and wrote `closed.json` at 06:27:57Z on 2026-12-05, restored
+the configuration and left no owned Codex processes. The private raw evidence
+was collected to the lead's host at
+`/home/horde/projects/agent-director-project/.scratch/b.e37/e3/cr-e37i-final/`;
+keep it uncommitted. The durable Epic handoff is
+`t1.hm7.k7: artifacts/qualification-cr-e37i/README.md`.
+
+The shared specimen catalog retains scrubbed `cr-e37i` attempts, including the
+non-PASS history, alongside the historical `cr-e37d` v1 evidence.
+[Campaign records](codexreadiness/testdata/codex/0.166.0/records/cr-e37i.json)
+retain the actual counts, closeout and immutable attempt receipts. Startup and
+goal positives and complete-campaign replay use the recorded observations.
+Portable whole-PASS and qualification CLI tests rebind private copies to
+explicitly labelled generated test-only source kits; they check source policy
+and matching callable/CLI exports. Those kits do not represent `e37i`–`e37l`;
+the real four-kit source comparison belongs to the live Epic handoff above.
+Altered copies and modeled controls add no live coverage.
 
 Use the [shared kit build](#build-one-identified-kit) for the final product
 source plus the frozen Task snapshot, or the release assignment's candidate
@@ -341,7 +394,7 @@ Templates have no executable field. Setup copies the hash-checked native
 payload to `<run-root>/bin/codex` and points the test installation's
 [`[launch] codex_path`](../../docs/configuration.md#keys) at it. The signed-in
 Codex home stays the same. The VM default `/usr/local/bin/codex` (0.170.0)
-is not selected; qualifying it is outside this campaign. Run templates contain
+is not selected; qualifying it is outside this campaign. Base templates contain
 no Startup Prompt: Codex uses `gpt-6.1-sol` at low effort, and prompt-free Claude
 seeds use `claude-sonnet-5-5` at low effort.
 
@@ -386,6 +439,12 @@ campaign lock. Selection is a registry phase, not an arbitrary case list:
 | `lifecycle-fresh`, `lifecycle-reuse-codex`, `lifecycle-reuse-claude`, `lifecycle-resume` | No-input pause/resume/reuse chains | 0 |
 | `waiting-path` | Conditional fresh waiting-origin `allow_pending` input | 0 or 1 |
 | `concurrent` | Up to four separately labeled zero-turn attempts | 0 |
+| `pre-trust-off` | `pre-trust-off`, with bounded person continuation | 0 |
+| `not-signed-in` | `not-signed-in`, private empty-home negative fixture | 0 |
+| `startup-prompt` | `startup-prompt`, prompt in template arguments | 1 |
+| `version-unqualified` | `version-unqualified`, version-only wrapper | 0 |
+| `paused-goal` | `paused-goal-fixture`, `goal-resumed-resume-none` | 1 |
+| `completed-goal` | `completed-goal-fixture`, `goal-resumed-resume-none`, `goal-later-resume-none`, `goal-reused-reuse-codex-none` | 1 |
 | `cleanup` | Restore configuration after all cleanup obligations are resolved | 0 |
 
 Run the nine prompt phases with a distinct evidence directory and attempt ID
@@ -467,7 +526,7 @@ waiting-path observation.
 | Planned First Inputs: three per Start kind | 12 |
 | Conditional planned waiting-path input, once per campaign | 1 |
 | Affected-case reruns after harness repairs | 5 |
-| Total across phases and reruns | 18 |
+| Campaign cap, including the startup/goal shares below | 18 |
 
 Claude's cap is zero. Every prompt requests one word. The run-root
 `counts.json` checks share/total limits and persists each charge before issuing
@@ -477,7 +536,30 @@ charge. Counts never reset or decrease across phases/attempts. This is a
 cumulative send count, not provider reconciliation; independent message checks
 still reject unexpected input.
 
-For an MI-authorized harness repair, use the same run-root, a new immutable
+Task 2 has five shares, each capped at one: `startup`, `paused-goal`,
+`completed-goal`, `startup-contingency` and `paused-goal-contingency`. The
+Managing Intelligence authorized a campaign cap of **18 Codex/0 Claude across
+matrix, waiting, repair and Task 2 combined**. Share maxima are not additive
+allowances above that cap. The same persisted `counts.json` checks admission
+and rechecks at issue, publishing one charge immediately before each
+prompt-capable command, including the Startup Prompt spawn, whatever its result.
+There is no reservation, refund, reset, provider reconstruction or borrowing.
+
+For `startup-prompt` or `paused-goal`, `--repair` selects that phase's named
+contingency. It requires the original fixture's charge, matching immutable
+started/finished receipts, sealed evidence and an eligible recorded non-PASS
+verdict. An attributable `not_completed` verdict is eligible; a paused-goal
+load-FAIL also requires its bound incomplete-phase evidence and independent
+verification of the diagnosed RPC indentation-only difference. That exception
+revalidates artifact integrity, semantic RPC equality and the complete helper
+exchange; a recorded failure reason alone grants nothing. PASS, missing proof
+and measured product failures refuse. Each contingency is single-use; it does
+not refill the original share. There is no completed-goal contingency.
+Goal RPC, person and no-input lifecycle controls add no charge. Further paid
+work outside these gates or beyond a used share/cap needs the MI; an items-1–5
+rerun also requires fresh MI authorization.
+
+For an MI-authorized matrix harness repair, use the same run-root, a new immutable
 evidence path and attempt, and add `--repair` to the affected phase command.
 Already charged cases consume repair shares; unissued cases retain planned
 shares. A fresh/resume repair repeats the pair and must fit the remaining cap.
@@ -488,8 +570,167 @@ ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o Remote
 ```
 
 There is no automatic replay, extra pending-targeting prompt or second waiting
-share. Keep failed and incomplete captures. Follow the common
+share. The same `--repair` form selects a gated startup/paused-goal contingency;
+zero-prompt startup reruns use fresh attempts without changing counts. Keep
+failed and incomplete captures. Follow the common
 [stop and cleanup rules](#stop-and-cleanup-rules) before any further attempt.
+
+### Codex startup cases and person continuation
+
+Run each added phase with the generic phase command above and a fresh attempt
+and evidence path. Startup execution has a four-minute work bound inside the
+shared nine-minute phase and cleanup reserve. Only `pre-trust-off` reads panes;
+machine records determine readiness and no-input results in every case.
+
+`pre-trust-off` creates an exclusive `untrusted-ATTEMPT` folder with
+`.readiness-trust-root`, selects that project marker, and spawns with
+`--no-pre-trust`, without a Startup Prompt. It refuses pre-existing trust entries
+for that folder and saved ancestor decisions. The pinned 0.166.0 trust path
+distinguishes folder consent from hook trust; read-only/never flags remain in
+place. A startup composer can precede folder consent and proves no bypass.
+Accepting trust may persist the owned project entry in Codex's configuration.
+After all owned exits, cleanup removes only its exact new trusted-only entry,
+preserving unrelated bytes; unexpected settings, encoding or concurrent change
+leave cleanup unresolved.
+
+Before publishing each logical person step, the phase requires a bound pane
+process, pending/watched/no-marker evidence and a nonempty actual pane whose
+digest stays unchanged for one second. A missing agent PID before report-in is
+permitted. Blank or changing draws grant no answer authority. Waiting before
+the first trust answer records `trust-screen-not-shown` as `not_completed` and
+sends nothing; waiting at the optional hook step needs no further answer.
+Keep the phase running while a second remote invocation reads its latest request:
+
+```sh
+ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c 'cat /home/horde/ad-test/cr-KEY/person-pre-trust-off-1-0-request.json'"
+ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c 'cat /home/horde/ad-test/cr-KEY-pre-trust-off-1/PANE_STDOUT_REF'"
+ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live codex-readiness-person --run-root /home/horde/ad-test/cr-KEY --attempt pre-trust-off-1 --person-step 0 --person-republish REPUBLISH --person-action trust-folder --person-text ACTUAL_SELECTION --pane-sha256 OBSERVED_DIGEST'"
+```
+
+Here the running phase used attempt `pre-trust-off-1`. Replace `PANE_STDOUT_REF`
+with that request's `pane.stdout`, `REPUBLISH` with its `republish` (omitted means
+0), and use its `pane_sha256` only after understanding the retained pane. Select
+today's folder-trust answer; never guess or send a blind Enter. The selection is
+at most eight bytes with no CR, LF or NUL; the phase supplies Enter.
+`codex-readiness-person` only publishes a complete exclusive answer. The running
+phase rechecks the pending launch and sends it once with
+`--allow-pending --expect-pane-sha256`. Each logical step has one 60-second
+deadline covering stable draws, publication, answer and requested re-observations.
+
+If the retained view needs another look, publish an `observe-again` selection
+against that current revision/digest, with empty text:
+
+```sh
+ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live codex-readiness-person --run-root /home/horde/ad-test/cr-KEY --attempt pre-trust-off-1 --person-step 0 --person-republish REPUBLISH --person-action observe-again --pane-sha256 OBSERVED_DIGEST'"
+```
+
+This sends no keys and permits at most eight additional reads per logical step.
+Reread the latest request and its new `pane.stdout` before answering. Its revision
+advances even if the actual digest is unchanged; old revisions cannot answer it.
+Neither the step nor its deadline advances. Immutable receipts use
+`person-ATTEMPT-STEP-rN-{request,answer}.json` for revisions above zero; initial
+receipts omit `-rN`. The latest request retains its unversioned filename.
+If hooks review appears, read request `person-pre-trust-off-1-1-request.json`
+and its new pane, then repeat the answer command with `--person-step 1` and
+its current revision, digest and `--person-action skip-hooks`. Never choose
+Review hooks or always allow. There are at most two logical answer steps.
+
+An exit-1 `ErrSubmissionUnconfirmed` person send may continue to observation
+only with explicit `keys_sent:true`, `submission_confirmed:false`, no
+`err_details.outcome` key (even null), and no timeout or spawn error. The
+retained JSON stderr is bounded to 16,384 bytes and integrity-checked. Never
+resend that answer. Waiting/current marker/move and zero turn starts must still
+follow; accepted keys alone prove neither readiness nor absence of a prompt.
+If the screen cannot be safely answered, leave it
+unanswered: the running phase times out and owns cleanup. Report incomplete
+evidence and any unresolved exit; do not start a replacement watcher or phase.
+
+`not-signed-in` creates a private empty `unsigned-ATTEMPT` home under the run-root,
+selects it through template `extra_env`, clears supported auth/provider selectors
+and refuses unsupported inherited settings or system/project configuration.
+Its sanitized negative login receipt must establish no login in that exact home
+and CWD. Never log in, copy credentials or answer onboarding. Observe no waiting
+through effective pending grace plus eligible 250 ms samples, retaining
+pending/`unreported`, or prove an actual earlier exit. Invalid fixtures, short
+observations and missing samples stay incomplete. Cleanup uses kill.
+
+`startup-prompt` puts its one unique, one-word-reply prompt in a run-owned
+template. The base `050aee2d` “Spawn states” oracle is packaged at
+`readiness/base-050aee2d/usage.md`; no paid base run is needed. Require sampled
+pending → working → waiting, never waiting before working, and no Readiness
+Record, `readiness_unavailable` or generated Codex Log Folder. A missed state
+remains incomplete. The exact single completed input/turn must hold through the
+ended capture after pause, preserving the completed rollout prefix and saved
+conversation; extra ended-only user or automatic turns fail.
+
+`version-unqualified` temporarily selects a run-owned wrapper through
+`launch.codex_path`. Only the single `--version` call returns `codex-cli 0.165.0`;
+all other arguments exec the real pinned 0.166.0 payload. Require
+pending/`version_unqualified` on status/get/list/get-many and no waiting through
+the recorded bound. Retain wrapper/real hashes, configuration delta, kill and
+actual-exit evidence, and exact configuration restoration before another phase.
+For the three zero-prompt startup cases, an absent agent PID can use only the
+explicitly opted-in, same-launch pane PID/start plus `process_exited` and a fresh
+process-exit check. A recorded agent identity always takes precedence. Startup
+Prompt instead binds its late recorded agent before pause and exit checks; it
+has no pane fallback. Missing or replaced identities leave evidence incomplete
+or contradictory, never a claimed exit.
+
+### Codex goal cases and kill-only cleanup
+
+Each goal phase makes its own fresh Watched Start, observes waiting, sends its
+one counted fixture prompt and waits for completion/waiting. It collects before
+pause, requires pause success/ended and actual exit with a canonical saved
+session ID/transcript, and checks the exact one-input/one-turn rollout through
+exit. The two fixtures never share a thread or use the Startup Prompt thread.
+The owned tmux keeper remains available across these pauses and resumes.
+
+Only then does the bounded local 0.166.0 `app-server` helper run in that fixture's
+same home/CWD. It uses initialize (`experimentalApi=false`), initialized,
+`thread/goal/set` with explicit `paused` or `complete` and no `origin`, then
+`thread/goal/get`. Matching set/get receipts and helper exit must precede TUI
+resume. No database edits, active goal, thread load/fork/start, turn RPC, extra
+prompt or accepted goal-resume choice is allowed. A goal rollout event is not
+required. Missing helper responses or steps that never ran stay `not_completed`;
+captured wrong identities/statuses or unexpected turns fail. Invalid fixtures
+or unsafe continuation stop for the Main Agent.
+
+No-input goal resumes, completed-goal's later resume and its reuse opt into pane
+process binding before their first ownership bind. If the agent PID/start stays
+SQL NULL, `launch_process` separately retains the actual pane root's PID/start
+and two indexed, ordered store snapshots around its live argv read. Agent fields
+remain NULL; no pane identity is copied into them. Resume argv must name the
+native executable, `resume` and the saved canonical thread; reuse argv must name
+the native executable. A real agent record takes precedence. If it arrives late,
+the original capture stays immutable: `before_agent` retains it while a fresh
+complete `after` binds the actual agent, or a later indexed `ended` capture proves
+the transition after an earlier pane argv read. Partial or replaced identities
+refuse; unavailable proof stays incomplete.
+
+For `paused-goal`, the same-thread preflight must prove `goal_paused`, then the
+resumed Start must remain pending/`resume_goal` for three seconds at 250 ms.
+An unrelated conservative location/server failure cannot supply this proof.
+**Arm kill-only cleanup before resume on every path**, including cancellation,
+timeout and uncertain/error returns. Never pause, read its pane, send text,
+send-keys or Enter to that resumed launch: Enter can start a billed goal turn.
+The runner uses the tested release's same-user/socket
+[kill/sweep/status sequence](../../docs/caller-contract.md),
+checking the original launch and actual process exit. With no recorded agent,
+the opted-in pane process also needs that same launch's `process_exited` cause
+and a fresh PID/start exit check. `missing` alone proves no exit. Final snapshots
+are immutable `raw/final-<owned prefix>-store.json`, with the prefix containing
+the instance and launch token so later Starts cannot collide. Retained old
+snapshots can recover cleanup authority only; absent historical argv/binding
+proof cannot become a behavioral pass. Unresolved cleanup blocks qualification;
+retain resources for inspection.
+
+For `completed-goal`, preflight proves `goal_complete`; resume reaches waiting
+without input and is paused successfully to ended, retaining that session ID
+and transcript. A later resume must name the same session in its actual launch,
+keep its ID, reach waiting without input and be paused again. Finally same-ID
+reuse reaches waiting without input and is paused. Collect before every reclaim
+and verify each actual exit. This chain supplies item 4 after a resume and spends
+no additional turn. The original no-session resume-seed refusal cannot supply it.
 
 ### Codex readiness evidence and verdicts
 
@@ -508,7 +749,11 @@ its already-counted turn and before pause: direct regular-file names/bytes,
 observed sidecars and total, bound to Start and charge. Traversal follows no
 symlinks, is nonrecursive, and is bounded to 256 entries and two seconds.
 Partial/unsafe/missing inventories cannot supply size coverage; this adds no
-turn.
+turn. A complete inventory may observe sidecars absent; it must include the
+0.166.0 `codex-tui.log` and `logs_2.sqlite`. Export preserves original per-file
+bytes/total, Start/session, generated folder, capture window and completeness.
+Missing, failed or partial inventory is not zero. This bounded metadata inventory
+is neither an atomic disk snapshot nor a growth bound.
 
 Delay means first waiting-status **return** minus first Readiness Marker time
 on the VM UTC clock, with a fixed 250 ms status schedule. Retain precision,
@@ -518,7 +763,25 @@ duplicate Start counting, and give per-kind count/minimum/median/maximum in
 milliseconds. Missing, negative or incomparable times are invalid evidence,
 never zero-duration samples.
 
-In the retained `fresh-ordinary-1` capture, the fresh and resumed Starts took
+The `cr-e37i` release handoff reports these delays under that convention,
+with 250 ms polling; values below are rounded to one decimal millisecond:
+
+| Start kind | n | Minimum ms | Median ms | Maximum ms |
+|---|---:|---:|---:|---:|
+| fresh | 10 | 103.8 | 183.5 | 268.1 |
+| reuse-codex | 8 | 108.0 | 147.7 | 217.6 |
+| reuse-claude | 4 | 113.3 | 209.9 | 240.1 |
+| resume | 3 | 95.6 | 160.3 | 240.5 |
+
+Its `fresh-ordinary-1` post-turn log-folder inventory was 283,686 bytes:
+`codex-tui.log` 86,374; `logs_2.sqlite` 49,152; `logs_2.sqlite-shm` 32,768;
+`logs_2.sqlite-wal` 115,392. Both sidecars were present. The complete inventory
+window was 2026-12-04 21:43:52.29198149Z–21:43:52.293974729Z, after the counted
+turn and before pause. `qualification.json` and `release-content.txt` retain
+the exact figures, Start identity and raw references.
+
+For historical comparison only, in `cr-e37d/fresh-ordinary-1` the fresh and
+resumed Starts took
 92.264968 ms and 201.046216 ms by this convention. The post-turn inventory was
 283,687 bytes: `codex-tui.log` 86,375; `logs_2.sqlite` 49,152;
 `logs_2.sqlite-shm` 32,768; `logs_2.sqlite-wal` 115,392. These are measurements
@@ -576,10 +839,10 @@ replaced by deleting the run-root:
 ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live codex-readiness-run --kit /home/horde/ad-test/ci-kit-KEY/kit --run-root /home/horde/ad-test/cr-KEY --evidence /home/horde/ad-test/cr-KEY-cleanup-1 --phase cleanup --attempt cleanup-1'"
 ```
 
-The retained `cleanup-1` refused on the historical never-launched owner;
-`cleanup-2` resolved it under the proof below, removed owned templates and
-restored configuration. The campaign closed with `store_restored:false`, as
-designed: the candidate and fresh store remain installed.
+In the retained `cr-e37d` campaign, `cleanup-1` refused on the historical
+never-launched owner; `cleanup-2` resolved it under the proof below, removed
+owned templates and restored configuration. That campaign closed with
+`store_restored:false`, as designed: the candidate and fresh store remain installed.
 
 On the development host, set `READINESS_EVIDENCE` to the assignment's fresh
 absolute private destination outside repositories (not this runbook's earlier
@@ -603,6 +866,124 @@ Main Agent durable versions, per-case verdicts, logs, measurements, counts and
 cleanup outcomes to attach through bees. Later qualification may carry these
 results only with the same product source and retained snapshot/diff identities;
 changed product source requires MI budget authorization for a new matrix.
+
+### Codex whole qualification and release handoff
+
+Campaign `cr-e37i` passed cleanup, `codex-readiness-analyze --complete=true`
+and whole `codex-readiness-qualify`; its evidence is collected. Under the private
+evidence root above, `captures/cr-e37i-report-1/` holds complete analysis and
+`captures/cr-e37i-qualification-1/` holds qualification and the unpublished
+release handoff. Both campaign selections name
+`9cf94db0-b060-469b-88f9-2684c10fba3b`; the four source roots were
+`/home/horde/ad-test/ci-kit-e37i/kit`, `ci-kit-e37j/kit`, `ci-kit-e37k/kit` and
+`ci-kit-e37l/kit` under `/home/horde/ad-test`. No historical supplemental receipt
+was used. For another final build, use the
+[identified-kit procedure](#build-one-identified-kit),
+[transfer/verification](#transfer-verify-and-install) and
+[readiness setup](#codex-readiness-setup), then select all six added phases in
+the phase table serially and run campaign cleanup. There is no all-phases verb.
+For a release candidate, repeat the authorized full family on the release
+assignment's exact verified payload and evidence destination: all matrix phases,
+conditional waiting/concurrent work, all six added phases and cleanup. A selected
+rerun uses the generic phase command with only the affected `--phase`, a fresh
+attempt/evidence directory and the same run-root counts. It grants no new share.
+
+If a future qualification carries over another campaign, require demonstrated
+equal product build inputs/toolchain/platform and compatible exact product/Codex
+versions. Preserve each run's own recorded profile and original hashes/kit
+identity. Retained `cr-e37d` v1 captures remain under their own profile; they
+did not carry over to `cr-e37i`. Supply source receipts for **every** actual kit
+used in the selected campaign or campaigns, including repair kits. Equal stamps
+or a same-source assertion cannot
+replace comparison of base/snapshot/archive/diff/full inventories and entry
+modes/types. Non-test/doc build, installer or runtime differences fail and need
+an MI-authorized items-1–5 rerun on the final build. Missing proof is incomplete.
+
+Each `--source-kits` root contains unchanged `kit.json`,
+`qualification/source-inventory.json`, exact `qualification/source.diff` matching
+the kit's recorded SHA-256, and, for differing trees,
+`qualification/source-tree.records`. New kits package these. For an old kit,
+make a separate supplemental directory beside it containing unchanged copies
+of kit.json/inventory and the retained exact diff; leave the kit and captures
+untouched. In a network-off scheduler container holding the original Git snapshot,
+write the supplemental tree receipt with:
+
+```sh
+git -C /absolute/retained/source-repository ls-tree -rz --full-tree ORIGINAL_SNAPSHOT_TREE > /absolute/supplemental-source/qualification/source-tree.records
+```
+
+Use that kit's `snapshot_tree`, never HEAD or a filtered listing. The loader
+reconstructs the full Git root before applying the build inventory's exclusions
+for `.scratch`, `tickets`, `.ad-test-ssh` and `.release-work`. This binds original
+mode/type/object IDs even when the old kit did not index the receipt. It compares
+all remaining content and entry differences; `source_proofs` retains
+`tree_entries_ref`/`tree_entries_format`, and `source_differences` names
+`changed_files`, `mode_changed`, `type_changed` and classification. An unavailable
+original snapshot/diff cannot be replaced by fabricated receipts or restamped
+metadata. Supply the supplemental directory as a source root.
+
+Import every immutable setup/phase/repair/cleanup capture from the selected
+campaign or campaigns. Matrix and other-case selections may name the same
+campaign, as in `cr-e37i`.
+Use the existing [evidence collection](#codex-readiness-evidence-and-verdicts)
+commands separately for each run; keep campaign records in distinct subdirectories
+of the assignment's `READINESS_EVIDENCE`. `CAPTURES` is their explicit
+comma-separated absolute VM paths, `SOURCE_ROOTS` the source receipt directories,
+and campaign IDs come from each `campaign.json`:
+
+```sh
+ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live codex-readiness-qualify --captures CAPTURES --source-kits SOURCE_ROOTS --matrix-campaign MATRIX_CAMPAIGN_ID --other-campaign OTHER_CAMPAIGN_ID --out /home/horde/ad-test/cr-KEY-qualification-1'"
+scp -r -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test:/home/horde/ad-test/cr-KEY-qualification-1 "$READINESS_EVIDENCE/"
+```
+
+The same file-only command may run with copied inputs in a network-off scheduler,
+never on the development host. It reruns the shared analyzer per campaign;
+duplicate imports add no sends or timing samples. Full PASS requires its complete
+passing four-kind immediate adjacency/first-read-path map and item-3 judgment,
+required pending/waiting observations and concurrent move, plus all eight added
+signals: `pre-trust-off/startup`, `not-signed-in/startup`, `startup-prompt/startup`,
+`version-unqualified/startup`, `paused-goal/fixture`, `paused-goal/resume`,
+`completed-goal/fixture`, `completed-goal/item4`. The planned waiting-path prompt
+and zero-turn attempts retain separate roles and cannot fill an immediate slot.
+No second path tally overrides the shared judgment. Observed failures retain
+precedence while incomplete reasons, attempt history and cleanup remain visible.
+
+Whole item 4 requires the captured no-session branch described above for fresh
+and both reuse kinds. A captured fresh/reuse saved-session branch fails its named
+`item4-observed` result and goes to the MI as an SR-5.1 finding. After-resume
+coverage requires the completed-goal chain. SR-5.3's saved-empty branch remains
+a modeled harness-mutation control with `live_observed:false`.
+
+The fresh output directory contains `qualification.json`, `verdict.json`,
+`release-content.txt`, `derived-index.json`, `runs/<campaign-id>/` with the four
+shared reports, and `sources/<snapshot-tree>-<diff-sha256>/` with kit.json,
+source-inventory.json, source.diff and any source-tree.records. Retain each run's
+original manifests, commands and indexed raw files alongside it: person request/
+answer boundaries, startup templates/oracle/wrapper/config delta, goal RPC/location/
+preflight, resume/reuse argv, optional `launch_process`/`before_agent`, final
+per-launch snapshots, counts and actual-exit cleanup evidence. Also collect
+each existing run-root person request/answer publication, including every
+revision; immutable versions are indexed in each capture's `raw/`. Replace
+`ATTEMPT`/`STEP` with the actual handoff, and use the campaign subdirectory from
+the shared collection procedure. Record an absent answer on abandonment:
+
+```sh
+scp -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test:/home/horde/ad-test/cr-KEY/person-ATTEMPT-STEP-request.json ad-test:/home/horde/ad-test/cr-KEY/person-ATTEMPT-STEP-answer.json "$READINESS_EVIDENCE/campaign/"
+```
+
+For revisions above zero, collect each existing
+`person-ATTEMPT-STEP-rN-answer.json` separately. The unversioned request is only
+the latest view; retain the indexed raw requests/accepted selections as well.
+
+`release-content.txt` is an unpublished handoff, even when packaging succeeds.
+Fail or `not_completed` still exits nonzero. It gives all four Start kinds'
+count/minimum/median/maximum in milliseconds, the linked 250 ms/raw-gap convention,
+exact versions/source identities, and validated original folder-size breakdown
+and capture context. `qualification.json` and per-run reports retain every
+case/item, immediate map, profile, separate Task/share counts and raw references.
+Subsets, missing evidence, invalid carry-over or unresolved cleanup cannot PASS.
+Keep private raw evidence uncommitted. The Main Agent attaches durable evidence
+and release content to the Epic through bees; this procedure publishes no notes.
 
 ## Prepare qualification authority and evidence
 
@@ -1032,8 +1413,10 @@ new qualification authority.
 
 These rules apply to every family. Codex readiness also stops for contract
 ambiguity or a Claude seed that cannot finish without a prompt, under its
-[18-Codex/0-Claude limits](#codex-readiness-phases-and-budget). Never guess
-dialog answers, replay an uncertain send, create/activate a goal or accept a
+[shared 18/0 campaign cap and per-share limits](#codex-readiness-phases-and-budget).
+The [paused-goal resume exception](#codex-goal-cases-and-kill-only-cleanup) requires
+kill-only cleanup on every path. Never guess
+dialog answers, replay an uncertain send, set a goal active or accept a
 goal-resume choice. Product mismatches go to the MI; only authorized harness
 repairs rerun affected phases with their retained cumulative counts.
 

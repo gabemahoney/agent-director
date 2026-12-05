@@ -60,6 +60,12 @@ cp "$source_dir/docs/caller-contract.md" "$kit/docs/caller-contract.md"
 cp "$source_dir/internal/spawn/launch.go" "$kit/qualification/launch.go"
 cp "$source_dir/internal/store/spawns.go" "$kit/qualification/spawns.go"
 cp "$identity" "$kit/qualification/source-inventory.json"
+# Bind every source mode/type/blob identity to the recorded Git snapshot tree.
+git -C "$source_dir" ls-tree -rz --full-tree "$tree" > "$kit/qualification/source-tree.records"
+
+# The startup-state oracle is the reviewed base documentation, not a paid run.
+mkdir -p "$kit/readiness/base-050aee2d"
+cp "$source_dir/test/claude-live/codexreadiness/startup-states-050aee2d.txt" "$kit/readiness/base-050aee2d/usage.md"
 
 # Readiness profiles bind their semantics to these candidate source bytes.
 for name in docs/caller-contract.md pkg/api/sendkeys.go pkg/api/sendkeys_trail.go pkg/api/sendkeys_legacy_submission.go pkg/api/input_admission.go; do
@@ -69,6 +75,7 @@ done
 
 git -C "$source_dir" diff --binary HEAD > "$work/source.diff"
 diff_hash=$(sha256sum < "$work/source.diff"); diff_hash=${diff_hash%% *}
+cp "$work/source.diff" "$kit/qualification/source.diff"
 head_tree=$(git -C "$source_dir" rev-parse 'HEAD^{tree}')
 dirty=false
 if [[ -s $work/source.diff || $head_tree != "$tree" ]]; then dirty=true; fi

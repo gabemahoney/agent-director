@@ -40,10 +40,18 @@ func CLI(args []string, out, errout io.Writer) int {
 	f.BoolVar(&o.Maintenance, "maintenance-window", false, "operator excluded retained-store writers")
 	f.StringVar(&o.Phase, "phase", "", "bounded phase from codex-readiness-registry")
 	f.StringVar(&o.Attempt, "attempt", "", "fresh immutable attempt identifier")
-	f.BoolVar(&o.Repair, "repair", false, "explicit affected-case rerun charged to the five-turn contingency")
+	f.BoolVar(&o.Repair, "repair", false, "explicit matrix repair, or one verdict-gated startup/paused-goal contingency; all campaign sends share the 18 Codex cap")
+	personStep := f.Int("person-step", 0, "logical startup answer step: 0 folder trust, 1 hook decline")
+	personRepublish := f.Int("person-republish", 0, "current request republish counter; re-observation does not advance person-step")
+	personAction := f.String("person-action", "", "trust-folder, skip-hooks or observe-again, selected by an intelligence reading the retained pane")
+	personText := f.String("person-text", "", "actual startup selection from that pane; empty for observe-again")
+	personDigest := f.String("pane-sha256", "", "digest of the pane the intelligence judged")
 	root := f.String("evidence", "", "fresh direct child of the VM test root")
 	kit := f.String("kit", "", "verified extracted scheduler-built kit")
 	imports := f.String("imports", "", "comma-separated immediate phase evidence for waiting-path")
+	sourceRoots := f.String("source-kits", "", "comma-separated immutable kit/source receipt directories, each with kit.json, qualification/source-inventory.json, qualification/source.diff and original qualification/source-tree.records for differing trees")
+	matrixCampaign := f.String("matrix-campaign", "", "explicit items-1-5 campaign when imports are ambiguous")
+	otherCampaign := f.String("other-campaign", "", "explicit other-case campaign when imports are ambiguous")
 	captures := f.String("captures", "", "comma-separated immutable phase directories for offline analysis")
 	destination := f.String("out", "", "fresh derived report directory")
 	complete := f.Bool("complete", true, "require the complete items-1–5 matrix")
@@ -52,6 +60,29 @@ func CLI(args []string, out, errout io.Writer) int {
 	}
 	split := func(s string) []string { return strings.FieldsFunc(s, func(c rune) bool { return c == ',' }) }
 	o.Imports = split(*imports)
+	if args[0] == "codex-readiness-person" {
+		if err := AnswerPersonRevision(o.Root, o.Attempt, *personStep, *personRepublish, *personAction, *personText, *personDigest); err != nil {
+			fmt.Fprintln(errout, err)
+			return 1
+		}
+		fmt.Fprintln(out, "{}")
+		return 0
+	}
+	if args[0] == "codex-readiness-qualify" {
+		if *captures == "" || *destination == "" {
+			fmt.Fprintln(errout, "qualify requires --captures and --out; source comparison also needs --source-kits")
+			return 2
+		}
+		report := Qualify(split(*captures), split(*sourceRoots), *matrixCampaign, *otherCampaign)
+		if err := WriteQualification(*destination, report); err != nil {
+			fmt.Fprintln(errout, err)
+			return 1
+		}
+		if json.NewEncoder(out).Encode(report.Verdict) != nil || report.Verdict.Status != "pass" {
+			return 1
+		}
+		return 0
+	}
 	if args[0] == "codex-readiness-analyze" {
 		if *captures == "" || *destination == "" {
 			fmt.Fprintln(errout, "analyze requires --captures and --out")

@@ -146,11 +146,12 @@ func socketFile(t *testing.T, path string) {
 }
 
 // Stop controls reuse real process identities and the existing SQLite factory.
-func seedStopOwner(t *testing.T, r *Run) (Owned, func()) {
+func seedStopOwner(t *testing.T, r *Run, extra ...apitest.SpawnOption) (Owned, func()) {
 	t.Helper()
 	pid, start, stop := bindingfix.Child(t)
-	_, o := seedRunner(t, r, "waiting", true, apitest.WithAgent("codex"), apitest.WithPID(pid), apitest.WithProcStarttime(start),
-		apitest.WithLaunchIdentity(store.LaunchIdentity{Token: tmuxfix.Token, Socket: r.Socket, PaneID: "%1", PanePID: pid, PaneStarttime: start}))
+	opts := []apitest.SpawnOption{apitest.WithAgent("codex"), apitest.WithPID(pid), apitest.WithProcStarttime(start),
+		apitest.WithLaunchIdentity(store.LaunchIdentity{Token: tmuxfix.Token, Socket: r.Socket, PaneID: "%1", PanePID: pid, PaneStarttime: start})}
+	_, o := seedRunner(t, r, "waiting", true, append(opts, extra...)...)
 	r.Manifest.Owned = append(r.Manifest.Owned, o)
 	s, err := r.Observe(context.Background(), o.InstanceID)
 	if err != nil {

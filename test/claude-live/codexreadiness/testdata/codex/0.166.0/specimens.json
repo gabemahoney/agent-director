@@ -103,5 +103,107 @@
   },
   "setup": {
     "capture": "captures/cr-e37d-setup-1"
+  },
+  "cr-e37i-cleanup-1": {
+    "capture": "captures/cr-e37i-cleanup-1"
+  },
+  "cr-e37i-completed-goal-1": {
+    "capture": "captures/cr-e37i-completed-goal-1"
+  },
+  "cr-e37i-fresh-immediate-1": {
+    "capture": "captures/cr-e37i-fresh-immediate-1"
+  },
+  "cr-e37i-fresh-ordinary-1": {
+    "capture": "captures/cr-e37i-fresh-ordinary-1"
+  },
+  "cr-e37i-fresh-separate-enter-1": {
+    "capture": "captures/cr-e37i-fresh-separate-enter-1"
+  },
+  "cr-e37i-lifecycle-fresh-1": {
+    "capture": "captures/cr-e37i-lifecycle-fresh-1"
+  },
+  "cr-e37i-lifecycle-resume-1": {
+    "capture": "captures/cr-e37i-lifecycle-resume-1"
+  },
+  "cr-e37i-lifecycle-reuse-claude-1": {
+    "capture": "captures/cr-e37i-lifecycle-reuse-claude-1"
+  },
+  "cr-e37i-lifecycle-reuse-codex-1": {
+    "capture": "captures/cr-e37i-lifecycle-reuse-codex-1"
+  },
+  "cr-e37i-not-signed-in-1": {
+    "capture": "captures/cr-e37i-not-signed-in-1"
+  },
+  "cr-e37i-not-signed-in-2": {
+    "capture": "captures/cr-e37i-not-signed-in-2"
+  },
+  "cr-e37i-paused-goal-1": {
+    "capture": "captures/cr-e37i-paused-goal-1"
+  },
+  "cr-e37i-paused-goal-2": {
+    "capture": "captures/cr-e37i-paused-goal-2"
+  },
+  "cr-e37i-pre-trust-off-1": {
+    "capture": "captures/cr-e37i-pre-trust-off-1"
+  },
+  "cr-e37i-pre-trust-off-2": {
+    "capture": "captures/cr-e37i-pre-trust-off-2"
+  },
+  "cr-e37i-pre-trust-off-3": {
+    "capture": "captures/cr-e37i-pre-trust-off-3"
+  },
+  "cr-e37i-pre-trust-off-4": {
+    "capture": "captures/cr-e37i-pre-trust-off-4"
+  },
+  "cr-e37i-reuse-claude-immediate-1": {
+    "capture": "captures/cr-e37i-reuse-claude-immediate-1"
+  },
+  "cr-e37i-reuse-claude-ordinary-1": {
+    "capture": "captures/cr-e37i-reuse-claude-ordinary-1"
+  },
+  "cr-e37i-reuse-claude-separate-enter-1": {
+    "capture": "captures/cr-e37i-reuse-claude-separate-enter-1"
+  },
+  "cr-e37i-reuse-codex-immediate-1": {
+    "capture": "captures/cr-e37i-reuse-codex-immediate-1"
+  },
+  "cr-e37i-reuse-codex-ordinary-1": {
+    "capture": "captures/cr-e37i-reuse-codex-ordinary-1"
+  },
+  "cr-e37i-reuse-codex-separate-enter-1": {
+    "capture": "captures/cr-e37i-reuse-codex-separate-enter-1"
+  },
+  "cr-e37i-setup-1": {
+    "capture": "captures/cr-e37i-setup-1"
+  },
+  "cr-e37i-startup-prompt-1": {
+    "capture": "captures/cr-e37i-startup-prompt-1"
+  },
+  "cr-e37i-startup-prompt-2": {
+    "capture": "captures/cr-e37i-startup-prompt-2"
+  },
+  "cr-e37i-version-unqualified-1": {
+    "capture": "captures/cr-e37i-version-unqualified-1"
+  },
+  "cr-e37i-waiting-1": {
+    "capture": "captures/cr-e37i-waiting-1"
+  },
+  "pre-trust-off": {
+    "capture": "captures/cr-e37i-pre-trust-off-4"
+  },
+  "not-signed-in": {
+    "capture": "captures/cr-e37i-not-signed-in-2"
+  },
+  "startup-prompt": {
+    "capture": "captures/cr-e37i-startup-prompt-2"
+  },
+  "version-unqualified": {
+    "capture": "captures/cr-e37i-version-unqualified-1"
+  },
+  "paused-goal": {
+    "capture": "captures/cr-e37i-paused-goal-2"
+  },
+  "completed-goal": {
+    "capture": "captures/cr-e37i-completed-goal-1"
   }
 }

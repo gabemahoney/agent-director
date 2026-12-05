@@ -22,6 +22,20 @@ type exercise struct {
 	c Campaign
 	o Options
 	b *Bundle
+
+	// goalEnvironment supplies only launch-environment observation to the real
+	// goal check. Nil uses the configured tmux client; caller tests supply
+	// their temporary launch environment rather than replacing the resolver.
+	goalEnvironment spawn.CodexGoalEnvironment
+
+	// resumeArgv reads only the live owned process's argv bytes. Nil uses the
+	// bounded no-follow procfs reader. Caller tests reuse this seam while
+	// retaining process-liveness, saved-session and evidence checks.
+	resumeArgv func(Identity) ([]byte, error)
+
+	// personBeforePublish checkpoints the real initial-request publication.
+	// Nil preserves production behavior; tests inspect the staged file here.
+	personBeforePublish func(string) error
 }
 
 type Receipt struct {
@@ -120,6 +134,12 @@ func RunPhase(ctx context.Context, r *runner.Run, o Options) (runner.Verdict, er
 }
 
 func (e *exercise) dispatch(ctx context.Context) error {
+	if goalPhase(e.o.Phase) {
+		return e.goals(ctx)
+	}
+	if startupCase(e.o.Phase) {
+		return e.startup(ctx)
+	}
 	if strings.HasPrefix(e.o.Phase, "lifecycle-") {
 		return e.lifecycle(ctx, strings.TrimPrefix(e.o.Phase, "lifecycle-"))
 	}
@@ -163,6 +183,9 @@ func (e *exercise) start(ctx context.Context, id, kind, form, role string, basel
 	if role != "matrix" {
 		caseID = role + "-" + kind + "-" + form
 	}
+	if role == "goal-fixture" {
+		caseID = e.o.Phase + "-fixture"
+	}
 	if role == "planned-waiting" {
 		caseID = "fresh-waiting-path"
 	}
@@ -193,7 +216,7 @@ func (e *exercise) start(ctx context.Context, id, kind, form, role string, basel
 	if role == "seed-claude" {
 		agent, template = "claude", e.c.ClaudeTemplate
 	}
-	r.Manifest.Owned = append(r.Manifest.Owned, runner.Owned{Agent: agent, InstanceID: id, Socket: r.Socket, CWD: e.c.CWD, Started: r.Now().UTC()})
+	r.Manifest.Owned = append(r.Manifest.Owned, runner.Owned{Agent: agent, InstanceID: id, Socket: r.Socket, CWD: e.c.CWD, Started: r.Now().UTC(), AllowPaneExit: goalNoInputCase(e.o.Phase, item)})
 	ownedIndex := len(r.Manifest.Owned) - 1
 	p := startPoller(ctx, r, e.c, id, label)
 	defer func() { item.Samples = p.stop() }()
@@ -277,6 +300,11 @@ func (e *exercise) start(ctx context.Context, id, kind, form, role string, basel
 	if len(item.After.Errors) != 0 {
 		return item, errors.New("post-input capture incomplete")
 	}
+	if goalNoInputCase(e.o.Phase, item) {
+		if err = e.captureResumeArgv(ctx, &item, label); err != nil {
+			return item, err
+		}
+	}
 	if form == "none" && agent == "codex" {
 		loaded := Loaded{Root: r.Evidence.Root, Bundle: *e.b, Manifest: r.Manifest}
 		if err = noSubmittedInput(loaded, item, item.After); err != nil {
@@ -299,6 +327,9 @@ func (e *exercise) start(ctx context.Context, id, kind, form, role string, basel
 	// Stop the poller before the pause control so no control-induced samples
 	// can be mistaken for the measured no-input/turn boundaries.
 	item.Samples = p.stop()
+	if _, err = e.rebindOwner(ctx, e.c, item.After.Identity); err != nil {
+		return item, err
+	}
 	item.Operations = append(item.Operations, Operation{Kind: "pause"})
 	item.Pause, _, err = r.AD(ctx, label+"-pause", "pause", "--instance-id", id)
 	if err != nil {
@@ -320,22 +351,9 @@ func (e *exercise) start(ctx context.Context, id, kind, form, role string, basel
 	if item.Ended.Identity.State != "ended" {
 		return item, errors.New("pause did not end owned launch")
 	}
-	if err = r.AwaitEvidence(ctx, 10*time.Second, func(context.Context) (bool, error) {
-		return runner.ProcessGone(item.Ended.Identity.PID, item.Ended.Identity.ProcessStart)
-	}); err != nil {
+	if err = e.markExited(ctx, &item, ownedIndex); err != nil {
 		return item, err
 	}
-	item.Exited = true
-	_, finalSnapshot, bindErr := ReadIdentity(ctx, e.c, id)
-	if bindErr != nil {
-		return item, bindErr
-	}
-	if err = r.BindOwned(finalSnapshot); err != nil {
-		return item, err
-	}
-	r.Manifest.Owned[ownedIndex].Exited = true
-	r.Manifest.Owned[ownedIndex].StoppedAt = r.Now().UTC()
-	item.ExitedAt = r.Manifest.Owned[ownedIndex].StoppedAt
 	if err = r.CheckTurnBudget(); err != nil {
 		return item, err
 	}
@@ -358,6 +376,9 @@ func (e *exercise) send(ctx context.Context, item *Case, label, id, text string,
 		}
 		if item.Role == "planned-waiting" {
 			share = "waiting"
+		}
+		if item.Role == "goal-fixture" {
+			share = e.taskTwoShare(e.o.Phase)
 		}
 		n, charge, err := ChargeSend(e.c, item.ID, e.o.Attempt, share, "codex", e.r.Now())
 		if err != nil {
@@ -562,6 +583,9 @@ func (e *exercise) zeroAttempt(ctx context.Context, attempt int) (err error) {
 	if err = errors.Join(checkZeroTurnSend(loaded, item), checkObservedStates(loaded, item), noSubmittedInput(loaded, item, item.After)); err != nil {
 		return err
 	}
+	if _, err = e.rebindOwner(ctx, e.c, item.After.Identity); err != nil {
+		return err
+	}
 	item.Pause, _, err = r.AD(ctx, label+"-pause", "pause", "--instance-id", id)
 	if err != nil {
 		inspection, cancel := r.InspectionContext(ctx)
@@ -576,23 +600,7 @@ func (e *exercise) zeroAttempt(ctx context.Context, attempt int) (err error) {
 	if item.Ended.Identity.State != "ended" {
 		return errors.New("zero-turn pause did not end")
 	}
-	if err = r.AwaitEvidence(ctx, 10*time.Second, func(context.Context) (bool, error) {
-		return runner.ProcessGone(item.Ended.Identity.PID, item.Ended.Identity.ProcessStart)
-	}); err != nil {
-		return err
-	}
-	_, finalSnapshot, bindErr := ReadIdentity(ctx, e.c, id)
-	if bindErr != nil {
-		return bindErr
-	}
-	if err = r.BindOwned(finalSnapshot); err != nil {
-		return err
-	}
-	item.Exited = true
-	r.Manifest.Owned[index].Exited = true
-	r.Manifest.Owned[index].StoppedAt = r.Now().UTC()
-	item.ExitedAt = r.Manifest.Owned[index].StoppedAt
-	return nil
+	return e.markExited(ctx, &item, index)
 }
 
 func (e *exercise) closeCampaign(ctx context.Context) error {
@@ -625,6 +633,18 @@ func (e *exercise) closeCampaign(ctx context.Context) error {
 				receiptResolved = true
 				continue
 			}
+			if !owned.Native && owned.PID == 0 && owned.ProcessStart == "" {
+				paneOwner, paneErr := retainedPaneOwner(loaded, owned)
+				if paneErr != nil {
+					return paneErr
+				}
+				gone, paneErr := runner.OwnedProcessGone(paneOwner)
+				if paneErr != nil || !gone {
+					return errors.Join(errors.New("retained startup pane exit cannot be verified"), paneErr)
+				}
+				receiptResolved = true
+				continue
+			}
 			gone, err := runner.ProcessGone(owned.PID, owned.ProcessStart)
 			if err != nil || !gone || !owned.Exited {
 				return errors.New("prior owned process exit cannot be verified")
@@ -632,6 +652,16 @@ func (e *exercise) closeCampaign(ctx context.Context) error {
 		}
 		if !receiptResolved {
 			return errors.New("prior phase has unresolved owned processes; configuration retained")
+		}
+		if loaded.Bundle.Phase == "pre-trust-off" {
+			cwd := filepath.Join(e.c.Root, "untrusted-"+attempt)
+			for _, c := range loaded.Bundle.Cases {
+				if c.ID == "pre-trust-off" && c.Startup != nil && c.Startup.Untrusted && c.Startup.TrustMarkerRef != "" && c.Startup.CWD == cwd {
+					if err = removeOwnedTrust(e.c, cwd); err != nil {
+						return err
+					}
+				}
+			}
 		}
 	}
 	if ctx.Err() != nil {

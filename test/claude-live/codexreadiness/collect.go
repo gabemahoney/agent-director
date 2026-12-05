@@ -33,6 +33,34 @@ func ReadIdentity(ctx context.Context, c Campaign, id string) (Identity, runner.
 	return identityFrom(c.Store, s), s, nil
 }
 
+// rebindOwner permits a late agent PID on the same owned Start. A previously
+// bound process cannot be replaced, and default owners never infer pane exit.
+func (e *exercise) rebindOwner(ctx context.Context, campaign Campaign, prior Identity) (Identity, error) {
+	current, snapshot, err := ReadIdentity(ctx, campaign, prior.Instance)
+	if err != nil {
+		return Identity{}, err
+	}
+	if !prior.SameStart(current) {
+		return Identity{}, errors.New("owned Start changed before process check")
+	}
+	for _, owned := range e.r.Manifest.Owned {
+		if owned.InstanceID != current.Instance || owned.LaunchToken != current.Launch {
+			continue
+		}
+		if owned.PID > 0 && (current.PID != owned.PID || owned.ProcessStart != "" && current.ProcessStart != owned.ProcessStart) {
+			return Identity{}, errors.New("owned agent process identity changed")
+		}
+		if err = e.r.BindOwned(snapshot); err != nil {
+			return Identity{}, err
+		}
+		if !owned.AllowPaneExit && (current.PID <= 0 || current.ProcessStart == "") {
+			return current, fmt.Errorf("%w: owned Start has not recorded an agent process identity", ErrMissing)
+		}
+		return current, nil
+	}
+	return Identity{}, errors.New("process check has no bound owner")
+}
+
 func identityFrom(store string, s runner.Snapshot) Identity {
 	if len(s.Tables["spawns"]) != 1 || s.StoreID != store {
 		return Identity{}
@@ -142,6 +170,19 @@ func Collect(ctx context.Context, r *runner.Run, c Campaign, expected Identity, 
 	if i.Agent == "codex" {
 		record, found, e := spawn.ReadCodexReadinessRecord(c.Store, i.Launch)
 		problem(e)
+		if !found && e == nil {
+			out.RecordAbsent = true
+			dir, dirErr := spawn.LaunchDirectory(c.Store, i.Launch)
+			if dirErr == nil {
+				_, statErr := os.Lstat(filepath.Join(dir, "codex-log"))
+				out.LogFolderAbsent = os.IsNotExist(statErr)
+				if statErr != nil && !os.IsNotExist(statErr) {
+					problem(statErr)
+				}
+			} else {
+				problem(dirErr)
+			}
+		}
 		if found && e == nil {
 			out.Record = &record
 			dir, e := spawn.LaunchDirectory(c.Store, i.Launch)

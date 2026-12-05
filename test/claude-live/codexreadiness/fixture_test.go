@@ -114,6 +114,12 @@ func (f *specimen) bindProcess(t *testing.T, index, pid int, start string) {
 		if c.Size != nil {
 			bind(&c.Size.Identity)
 		}
+		if g := f.b.Goal; g != nil {
+			bind(&g.RPC.Before.Identity)
+			bind(&g.RPC.After.Identity)
+			bind(&g.Location.Identity)
+			bind(&g.Preflight.Identity)
+		}
 	}
 	if owned.Native {
 		command := f.command(t, "keeper-start")
@@ -337,9 +343,11 @@ func (f *specimen) save() {
 			}
 			return value
 		}
-		f.JSON(ref, runner.Snapshot{
-			StoreID:    i.Store,
-			InstanceID: i.Instance,
+		projection := runner.Snapshot{
+			StoreID:       i.Store,
+			InstanceID:    i.Instance,
+			Observed:      prior.Observed,
+			ReadCompleted: prior.ReadCompleted,
 			Tables: map[string][]runner.Row{
 				"spawns": {{
 					"instance_id":     i.Instance,
@@ -356,7 +364,22 @@ func (f *specimen) save() {
 					"end_reported_at": i.EndReported,
 				}},
 			},
-		})
+		}
+		if len(prior.Tables["spawns"]) == 1 {
+			row, old := projection.Tables["spawns"][0], prior.Tables["spawns"][0]
+			for _, field := range []string{"pane_pid", "pane_starttime", "turn_starts", "launch_started_at"} {
+				if value, exists := old[field]; exists {
+					row[field] = value
+				}
+			}
+			if value, exists := old["pid"]; exists && value == nil && i.PID == 0 {
+				row["pid"] = nil
+			}
+			if value, exists := old["proc_starttime"]; exists && value == nil && i.ProcessStart == "" {
+				row["proc_starttime"] = nil
+			}
+		}
+		f.JSON(ref, projection)
 	}
 	for _, c := range f.b.Cases {
 		for _, cmd := range append([]runner.Command{c.Start, c.Pause}, c.Sends...) {
@@ -375,6 +398,37 @@ func (f *specimen) save() {
 		}
 		if c.Size != nil {
 			f.JSON(c.Size.Ref, c.Size)
+		}
+		if c.Startup != nil {
+			s := c.Startup
+			if s.Auth != nil {
+				commands[s.Auth.Stdout] = *s.Auth
+			}
+			for _, cmd := range s.Reads {
+				commands[cmd.Stdout] = cmd
+			}
+			for _, person := range s.People {
+				commands[person.Pane.Stdout], commands[person.Send.Stdout] = person.Pane, person.Send
+				identity(person.Before.IdentityRef, person.Before.Identity)
+			}
+			for _, person := range s.Reobserves {
+				commands[person.Pane.Stdout] = person.Pane
+				identity(person.Before.IdentityRef, person.Before.Identity)
+			}
+		}
+	}
+	if g := f.b.Goal; g != nil {
+		commands[g.RPC.Command.Stdout] = g.RPC.Command
+		identity(g.RPC.Before.IdentityRef, g.RPC.Before.Identity)
+		identity(g.RPC.After.IdentityRef, g.RPC.After.Identity)
+		if g.RPC.Ref != "" {
+			f.JSON(g.RPC.Ref, g.RPC)
+		}
+		if g.Location.Ref != "" {
+			f.JSON(g.Location.Ref, g.Location)
+		}
+		if g.Preflight.Ref != "" {
+			f.JSON(g.Preflight.Ref, g.Preflight)
 		}
 	}
 	for _, life := range f.b.Lifecycles {
@@ -401,6 +455,46 @@ func (f *specimen) save() {
 	f.JSON("raw/readiness.json", f.b)
 	f.JSON("manifest.json", f.m)
 	f.Reindex()
+}
+
+// Reload every controlled specimen through the production integrity loader;
+// assertions below this boundary concern semantic rules, never stale hashes.
+func (f *specimen) loaded(t *testing.T) Loaded {
+	t.Helper()
+	f.save()
+	l, err := Load(f.Root)
+	if err != nil {
+		t.Fatalf("controlled specimen broke integrity: %v", err)
+	}
+	return l
+}
+
+func (f *specimen) receipt(name string, at time.Time, argv []string, value any) runner.Command {
+	cmd := runner.Command{Name: name, Started: at, Ended: at.Add(time.Millisecond), DurationNS: int64(time.Millisecond),
+		Argv: argv, Stdout: "raw/" + name + ".stdout", Stderr: "raw/" + name + ".stderr"}
+	f.JSON(cmd.Stdout, value)
+	f.Put(cmd.Stderr, nil)
+	raw, err := json.Marshal(cmd)
+	if err != nil {
+		panic(err)
+	}
+	f.Put("commands.jsonl", append(f.Read("commands.jsonl"), append(raw, '\n')...))
+	return cmd
+}
+
+func (f *specimen) keepCommands(t *testing.T, keep func(runner.Command) bool) {
+	t.Helper()
+	var commands []byte
+	for _, line := range bytes.Split(bytes.TrimSpace(f.Read("commands.jsonl")), []byte{'\n'}) {
+		var command runner.Command
+		if err := json.Unmarshal(line, &command); err != nil {
+			t.Fatal(err)
+		}
+		if keep(command) {
+			commands = append(commands, append(line, '\n')...)
+		}
+	}
+	f.Put("commands.jsonl", commands)
 }
 
 func (f *specimen) rollout(cap *Capture, change func([]byte) []byte) {
@@ -467,13 +561,20 @@ func (f *specimen) inCampaign(t *testing.T, campaign Campaign) {
 	f.b.Campaign, f.b.Counts.Campaign = campaign, campaign.ID
 	// Path rebasing changes retained rollout bytes as well as identities.
 	// Keep every boundary's size projection coherent before semantic analysis.
+	resize := func(capture *Capture) {
+		if capture != nil && capture.RolloutRef != "" {
+			capture.RolloutBytes = int64(len(f.Read(capture.RolloutRef)))
+		}
+	}
 	for n := range f.b.Cases {
 		c := &f.b.Cases[n]
-		for _, capture := range []*Capture{c.Before, c.AfterText, &c.After, &c.Ended, c.Baseline} {
-			if capture != nil && capture.RolloutRef != "" {
-				capture.RolloutBytes = int64(len(f.Read(capture.RolloutRef)))
-			}
+		for _, capture := range []*Capture{c.Before, c.AfterText, c.BeforeAgent, &c.After, &c.Ended, c.Baseline} {
+			resize(capture)
 		}
+	}
+	if g := f.b.Goal; g != nil {
+		resize(&g.RPC.Before)
+		resize(&g.RPC.After)
 	}
 	for n := range f.m.Owned {
 		f.m.Owned[n].CWD = campaign.CWD
@@ -503,6 +604,13 @@ func retainDriverPrerequisites(t *testing.T, e *exercise) {
 	}
 	for _, name := range []string{"claude-auth-status-redacted", "verify-agent-director", "verify-agent-director-admin", "claude-version", "codex-version", "codex-login-status-redacted"} {
 		command := f.command(t, name)
+		if name == "codex-version" || name == "codex-login-status-redacted" {
+			if len(command.Argv) == 0 || !filepath.IsAbs(command.Argv[0]) {
+				t.Fatalf("copied Codex prerequisite lacks its native executable: %+v", command)
+			}
+			command.Argv = append([]string(nil), command.Argv...)
+			command.Argv[0] = e.c.CodexPath
+		}
 		for _, ref := range []*string{&command.Stdout, &command.Stderr} {
 			if *ref == "" {
 				continue

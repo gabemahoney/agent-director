@@ -36,7 +36,7 @@ func newLiveKitFixture(t *testing.T, native bool) *liveKitFixture {
 	p.marker = filepath.Join(p.base, "unexpected-execution")
 	p.env = []string{"HOME=" + filepath.Join(p.base, "home"), "TMPDIR=" + t.TempDir(), "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid"}
-	for _, name := range []string{"test/claude-live/prepare.sh", "test/claude-live/build-kit.sh", "test/driver/platform-env.sh", "test/driver/sql.sh", "go.mod", "go.sum", "docs/caller-contract.md", "pkg/api/sendkeys.go", "pkg/api/sendkeys_trail.go", "pkg/api/sendkeys_legacy_submission.go", "pkg/api/input_admission.go", "internal/spawn/launch.go", "internal/store/spawns.go", "skills/install-agent-director/install.sh"} {
+	for _, name := range []string{"test/claude-live/prepare.sh", "test/claude-live/build-kit.sh", "test/claude-live/codexreadiness/startup-states-050aee2d.txt", "test/driver/platform-env.sh", "test/driver/sql.sh", "go.mod", "go.sum", "docs/caller-contract.md", "pkg/api/sendkeys.go", "pkg/api/sendkeys_trail.go", "pkg/api/sendkeys_legacy_submission.go", "pkg/api/input_admission.go", "internal/spawn/launch.go", "internal/store/spawns.go", "skills/install-agent-director/install.sh"} {
 		copyRepoFile(t, p.source, name)
 	}
 	entries, err := os.ReadDir(filepath.Join(repoRoot(t), "skills/install-agent-director/schedule"))
@@ -187,8 +187,8 @@ func (p *liveKitFixture) unpack(t *testing.T, out string) (string, runner.Kit) {
 	if !bytes.Equal(files["kit.json"], liveKitRead(t, filepath.Join(out, "kit.json"))) {
 		t.Fatal("inner/outer manifest differ")
 	}
-	// The five readiness assets are indexed; kit.json is the only extra member.
-	if len(files) != 20 || len(k.Files) != 19 {
+	// Readiness and provenance assets are indexed; kit.json is the only extra member.
+	if len(files) != 23 || len(k.Files) != 22 {
 		t.Fatalf("unexpected archive membership: %d files, %d indexed", len(files), len(k.Files))
 	}
 	for _, component := range []string{"agent-director", "agent-director-admin"} {
@@ -252,8 +252,22 @@ func TestClaudeLiveKitPreparation(t *testing.T) {
 					t.Fatalf("readiness profile asset differs from frozen source: %s", name)
 				}
 			}
+			if !bytes.Equal(liveKitRead(t, filepath.Join(root, "readiness/base-050aee2d/usage.md")), liveKitRead(t, filepath.Join(p.source, "test/claude-live/codexreadiness/startup-states-050aee2d.txt"))) {
+				t.Fatal("startup state oracle differs from frozen source")
+			}
 			diff := p.git(t, "diff", "--binary", "HEAD")
-			if k.BaseCommit != p.commit || k.CommitStamp != p.commit || k.SnapshotTree != strings.TrimSpace(p.git(t, "write-tree")) || k.Dirty != dirty || k.SourceSHA256 != sha256Hex(liveKitRead(t, p.archive)) || k.DiffSHA256 != sha256Hex([]byte(diff)) || k.Version != p.version || k.Platform != runtime.GOOS+"/"+runtime.GOARCH {
+			if !bytes.Equal(liveKitRead(t, filepath.Join(root, "qualification/source.diff")), []byte(diff)) {
+				t.Fatal("packaged source diff differs from frozen source diff")
+			}
+			snapshotTree := strings.TrimSpace(p.git(t, "write-tree"))
+			treeRecords := []byte(p.git(t, "ls-tree", "-rz", "--full-tree", snapshotTree))
+			if !bytes.Equal(liveKitRead(t, filepath.Join(root, "qualification/source-tree.records")), treeRecords) {
+				t.Fatal("packaged source tree records differ from frozen snapshot tree")
+			}
+			if k.Files["qualification/source-tree.records"] != (runner.Artifact{SHA256: sha256Hex(treeRecords), Bytes: int64(len(treeRecords))}) {
+				t.Fatal("source tree records index differs from frozen snapshot tree")
+			}
+			if k.BaseCommit != p.commit || k.CommitStamp != p.commit || k.SnapshotTree != snapshotTree || k.Dirty != dirty || k.SourceSHA256 != sha256Hex(liveKitRead(t, p.archive)) || k.DiffSHA256 != sha256Hex([]byte(diff)) || k.Version != p.version || k.Platform != runtime.GOOS+"/"+runtime.GOARCH {
 				t.Fatalf("untruthful provenance: %+v", k)
 			}
 			for name := range k.Files {

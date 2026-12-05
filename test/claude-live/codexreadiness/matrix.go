@@ -14,8 +14,10 @@ type Phase struct {
 	Turns int      `json:"turns"`
 }
 
-// Registry pairs each fresh seed with its matching resume, keeping the owned
-// tmux server alive and avoiding seed prompts outside the twelve planned inputs.
+// Registry pairs each fresh matrix seed with its matching resume, keeping
+// their owned tmux server alive within the twelve planned matrix inputs.
+// Startup Prompt and the paused-goal and completed-goal fixtures each have a
+// separately counted one-prompt share.
 func Registry() []Phase {
 	var out []Phase
 	for _, form := range inputForms {
@@ -29,7 +31,7 @@ func Registry() []Phase {
 	for _, kind := range startKinds {
 		out = append(out, Phase{"lifecycle-" + kind, []string{"lifecycle-" + kind}, 0})
 	}
-	return append(out, Phase{"waiting-path", []string{"fresh-waiting-path"}, 1}, Phase{"concurrent", []string{"zero-turn-concurrent"}, 0}, Phase{"cleanup", nil, 0})
+	return append(out, Phase{"waiting-path", []string{"fresh-waiting-path"}, 1}, Phase{"concurrent", []string{"zero-turn-concurrent"}, 0}, Phase{"pre-trust-off", []string{"pre-trust-off"}, 0}, Phase{"not-signed-in", []string{"not-signed-in"}, 0}, Phase{"startup-prompt", []string{"startup-prompt"}, 1}, Phase{"version-unqualified", []string{"version-unqualified"}, 0}, Phase{"paused-goal", []string{"paused-goal-fixture", "goal-resumed-resume-none"}, 1}, Phase{"completed-goal", []string{"completed-goal-fixture", "goal-resumed-resume-none", "goal-later-resume-none", "goal-reused-reuse-codex-none"}, 1}, Phase{"cleanup", nil, 0})
 }
 
 func FindPhase(id string) (Phase, error) {

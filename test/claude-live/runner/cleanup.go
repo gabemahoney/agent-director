@@ -107,7 +107,7 @@ func (r *Run) Cleanup(ctx context.Context) error {
 				problems = append(problems, err)
 				break
 			}
-			gone, procErr := ProcessGone(o.PID, o.ProcessStart)
+			gone, procErr := OwnedProcessGone(o)
 			if gone && getErr == nil && procErr == nil {
 				r.Manifest.Owned[i].Exited = true
 				r.Manifest.Owned[i].StoppedAt = r.Now().UTC()

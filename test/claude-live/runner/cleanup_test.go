@@ -24,8 +24,192 @@ import (
 	"github.com/gabemahoney/agent-director/test/claude-live/internal/bindingfix"
 )
 
-// R11-4 differs from pending-interrupted: no PID/start/session exists at the
-// first cleanup observation. The same Launch publishes them during grace.
+// Repair 6: no-hook startup proof is narrow and never overrides agent proof.
+func TestClaudeLivePaneExit(t *testing.T) {
+	for _, mode := range []string{"exact", "missing-cause", "other-cause", "no-token", "ordinary", "native", "other-agent", "partial-pane", "reused-pane", "live-agent", "partial-agent"} {
+		t.Run(mode, func(t *testing.T) {
+			pid, start, stop := bindingfix.Child(t)
+			o := Owned{Agent: "codex", AllowPaneExit: true, LaunchToken: "0123456789abcdef", PanePID: pid, PaneStart: start, EndCause: "process_exited"}
+			if gone, err := OwnedProcessGone(o); gone || err != nil {
+				t.Fatalf("live pane was accepted as exited: gone=%t err=%v", gone, err)
+			}
+			stop()
+			switch mode {
+			case "missing-cause":
+				o.EndCause = ""
+			case "other-cause":
+				o.EndCause = "replaced"
+			case "no-token":
+				o.LaunchToken = ""
+			case "ordinary":
+				o.AllowPaneExit = false
+			case "native":
+				o.Native = true
+			case "other-agent":
+				o.Agent = "claude"
+			case "partial-pane":
+				o.PaneStart = ""
+			case "reused-pane":
+				o.PanePID = os.Getpid()
+				o.PaneStart = "not-the-current-start"
+			case "live-agent":
+				o.PID, o.ProcessStart, _ = bindingfix.Child(t)
+			case "partial-agent":
+				o.PID = os.Getpid()
+			}
+			gone, err := OwnedProcessGone(o)
+			if mode == "exact" {
+				if !gone || err != nil {
+					t.Fatalf("exact stopped/reaped pane refused: gone=%t err=%v", gone, err)
+				}
+			} else if gone || mode != "live-agent" && err == nil {
+				t.Fatalf("unproved pane fallback accepted (%s): gone=%t err=%v", mode, gone, err)
+			}
+		})
+	}
+}
+
+func TestClaudeLivePaneBinding(t *testing.T) {
+	for _, mode := range []string{"exact", "agent-cleared", "agent-changed", "pane-cleared", "pane-changed", "token", "socket", "cause-token", "cause-instance", "fill-start"} {
+		t.Run(mode, func(t *testing.T) {
+			r, _ := runnerFixture(t)
+			o, _ := seedStopOwner(t, r)
+			r.Manifest.Owned[0].AllowPaneExit = true
+			s, err := r.Observe(context.Background(), o.InstanceID)
+			if err != nil || Number(s.Tables["spawns"][0], "pane_pid") != int64(o.PID) {
+				t.Fatalf("opt-in observation omitted pane columns: %+v err=%v", s, err)
+			}
+			if err := r.BindOwned(s); err != nil {
+				t.Fatal(err)
+			}
+			row := s.Tables["spawns"][0]
+			for _, launch := range s.Tables["launches"] {
+				launch["end_cause"] = "process_exited"
+				if mode == "cause-token" {
+					launch["launch_token"] = "foreign"
+				}
+				if mode == "cause-instance" {
+					launch["instance_id"] = "foreign"
+				}
+			}
+			switch mode {
+			case "agent-cleared":
+				row["pid"], row["proc_starttime"] = nil, nil
+			case "agent-changed":
+				row["pid"] = int64(o.PID + 1)
+			case "pane-cleared":
+				row["pane_pid"], row["pane_starttime"] = nil, nil
+			case "pane-changed":
+				row["pane_starttime"] = "different"
+			case "token":
+				row["launch_token"] = "foreign"
+			case "socket":
+				row["tmux_socket"] = "foreign"
+			case "fill-start":
+				r.Manifest.Owned[0].ProcessStart, r.Manifest.Owned[0].PaneStart = "", ""
+			}
+			err = r.BindOwned(s)
+			valid := mode == "exact" || mode == "fill-start" || strings.HasPrefix(mode, "cause-")
+			if (err == nil) != valid {
+				t.Fatalf("binding (%s) err=%v", mode, err)
+			}
+			if valid {
+				bound := r.Manifest.Owned[0]
+				wantCause := "process_exited"
+				if strings.HasPrefix(mode, "cause-") {
+					wantCause = ""
+				}
+				if bound.PanePID != o.PID || bound.PaneStart != o.ProcessStart || bound.ProcessStart != o.ProcessStart || bound.EndCause != wantCause {
+					t.Fatalf("pane/agent/cause incorrectly bound: %+v", bound)
+				}
+			}
+		})
+	}
+}
+
+func TestClaudeLivePaneProcRead(t *testing.T) {
+	for _, mode := range []string{"missing", "ESRCH", "EACCES", "malformed", "short", "reused", "alive", "zombie", "exited"} {
+		t.Run(mode, func(t *testing.T) {
+			fields := append([]string{"S"}, make([]string, 18)...)
+			for n := 1; n < len(fields); n++ {
+				fields[n] = "0"
+			}
+			fields = append(fields, "987")
+			if mode == "reused" {
+				fields[19] = "988"
+			}
+			if mode == "zombie" || mode == "exited" {
+				fields[0] = map[string]string{"zombie": "Z", "exited": "X"}[mode]
+			}
+			gone, err := processGoneChecked(1234, "987", func(path string) ([]byte, error) {
+				if path != "/proc/1234/stat" {
+					t.Fatalf("proc read escaped owned PID: %s", path)
+				}
+				switch mode {
+				case "missing":
+					return nil, os.ErrNotExist
+				case "ESRCH":
+					return nil, &os.PathError{Op: "read", Path: path, Err: syscall.ESRCH}
+				case "EACCES":
+					return nil, syscall.EACCES
+				case "malformed":
+					return []byte("not a process stat"), nil
+				case "short":
+					return []byte("1234 (fixture) S 0"), nil
+				}
+				return []byte("1234 (fixture) " + strings.Join(fields, " ")), nil
+			}, true)
+			want := mode == "missing" || mode == "ESRCH" || mode == "zombie" || mode == "exited"
+			if gone != want || !want && mode != "alive" && err == nil || mode == "alive" && err != nil {
+				t.Fatalf("strict proc proof (%s) gone=%t err=%v", mode, gone, err)
+			}
+		})
+	}
+}
+
+func TestClaudeLivePaneCleanup(t *testing.T) {
+	for _, mode := range []string{"reaped", "alive", "not-opted-in"} {
+		t.Run(mode, func(t *testing.T) {
+			r, _ := runnerFixture(t)
+			o, stop := seedStopOwner(t, r, apitest.WithNoPID())
+			r.Manifest.Owned[0].Agent = "codex"
+			r.Manifest.Owned[0].AllowPaneExit = mode != "not-opted-in"
+			r.NoPaneStops = true
+			kills := 0
+			r.Commands.Execute = func(ctx context.Context, argv, _ []string, out, _ io.Writer) (int, error) {
+				if len(argv) != 4 || argv[2] != "--instance-id" || argv[3] != o.InstanceID || argv[1] != "get" && argv[1] != "kill" {
+					t.Fatalf("pane cleanup dispatched unrelated input: %q", argv)
+				}
+				if argv[1] == "kill" {
+					kills++
+					if mode != "alive" {
+						stop()
+						s, err := store.Open(filepath.Join(r.Home, ".config/agent-director/state.db"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer s.Close()
+						if _, err := s.EndBusySendLaunch(o.InstanceID, o.LaunchToken); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				_, err := io.WriteString(out, "{}")
+				return 0, err
+			}
+			err := r.Cleanup(context.Background())
+			if mode == "reaped" {
+				if err != nil || !r.Manifest.Owned[0].Exited || r.Manifest.Owned[0].PID != 0 || r.Manifest.Owned[0].PanePID <= 0 || kills != 1 {
+					t.Fatalf("exact no-agent pane cleanup refused/lost proof: %+v kills=%d err=%v", r.Manifest.Owned, kills, err)
+				}
+			} else if err == nil || r.Manifest.Owned[0].Exited {
+				t.Fatalf("unproved no-agent exit completed cleanup: %+v err=%v", r.Manifest.Owned, err)
+			}
+		})
+	}
+}
+
+// R11-4: the same Launch publishes its initially absent identity during grace.
 func TestClaudeLiveCleanupLateIdentity(t *testing.T) {
 	for _, scenario := range []string{"late-identity", "never-identity", "replaced-identity"} {
 		t.Run(scenario, func(t *testing.T) {

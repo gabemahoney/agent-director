@@ -1,0 +1,11 @@
+{"event":"ad.spawn.reused","instance_id":"live-fa2c0cce-8648-47b4-954d-d665640bcca1-subject-51","prior_state":"ended","ts":"2026-12-04T21:46:39.912Z"}
+{"cause":"codex_tui_readiness_marker","event":"ad.spawn.state_transition","instance_id":"live-fa2c0cce-8648-47b4-954d-d665640bcca1-subject-51","new_state":"waiting","prior_state":"pending","triggering_event_name":"codex_ready","ts":"2026-12-04T21:46:41.385Z"}
+{"allow_pending":false,"caller_pid":4098686,"event":"ad.send_keys.called","instance_id":"live-fa2c0cce-8648-47b4-954d-d665640bcca1-subject-51","outcome":"ok","row_state":"waiting","ts":"2026-12-04T21:46:41.468Z"}
+{"allow_pending":false,"caller_pid":4098760,"event":"ad.send_keys.called","instance_id":"live-fa2c0cce-8648-47b4-954d-d665640bcca1-subject-51","outcome":"ok","row_state":"waiting","ts":"2026-12-04T21:46:41.502Z"}
+{"event":"ad.spawn.state_transition","instance_id":"live-fa2c0cce-8648-47b4-954d-d665640bcca1-subject-51","new_state":"waiting","prior_state":"waiting","triggering_event_name":"SessionStart","ts":"2026-12-04T21:46:45.685Z"}
+{"event":"ad.hook.fired","instance_id":"live-fa2c0cce-8648-47b4-954d-d665640bcca1-subject-51","ts":"2026-12-04T21:46:45.686Z"}
+{"event":"ad.spawn.state_transition","instance_id":"live-fa2c0cce-8648-47b4-954d-d665640bcca1-subject-51","new_state":"working","prior_state":"waiting","triggering_event_name":"UserPromptSubmit","ts":"2026-12-04T21:46:45.709Z"}
+{"event":"ad.hook.fired","instance_id":"live-fa2c0cce-8648-47b4-954d-d665640bcca1-subject-51","ts":"2026-12-04T21:46:45.710Z"}
+{"event":"ad.spawn.state_transition","instance_id":"live-fa2c0cce-8648-47b4-954d-d665640bcca1-subject-51","new_state":"waiting","prior_state":"working","triggering_event_name":"Stop","ts":"2026-12-04T21:46:47.360Z"}
+{"event":"ad.hook.fired","instance_id":"live-fa2c0cce-8648-47b4-954d-d665640bcca1-subject-51","ts":"2026-12-04T21:46:47.361Z"}
+{"event":"ad.find_missing.tick","instance_id":"live-fa2c0cce-8648-47b4-954d-d665640bcca1-subject-51","new_state":"ended","prior_state":"waiting","ts":"2026-12-04T21:46:52.789Z"}

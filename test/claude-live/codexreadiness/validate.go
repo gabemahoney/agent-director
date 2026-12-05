@@ -20,6 +20,18 @@ func checkDefinition(b Bundle, c Case) error {
 	}
 	want := c.Role + "-" + c.Kind + "-" + c.Form
 	switch c.Role {
+	case "goal-fixture":
+		if !goalPhase(b.Phase) || c.Kind != "fresh" || c.Form != "ordinary" {
+			return errors.New("invalid counted goal fixture")
+		}
+		want = b.Phase + "-fixture"
+	case "goal-resumed", "goal-later", "goal-reused":
+		if !goalPhase(b.Phase) || c.Form != "none" || c.Role != "goal-reused" && c.Kind != "resume" || c.Role == "goal-reused" && c.Kind != "reuse-codex" {
+			return errors.New("invalid goal lifecycle Start")
+		}
+		if b.Phase == "paused-goal" && c.Role != "goal-resumed" {
+			return errors.New("paused goal has an unauthorized later Start")
+		}
 	case "matrix":
 		want = c.Kind + "-" + c.Form
 		if !matrixCase(want) {
@@ -74,9 +86,30 @@ func checkStart(l Loaded, c Case) error {
 	if err := checkDefinition(l.Bundle, c); err != nil {
 		return err
 	}
+	if goalNoInputCase(l.Bundle.Phase, c) {
+		if err := checkCaptureBinding(l, c.After); err != nil {
+			return err
+		}
+	}
+	if err := checkGoalBeforeAgent(l, c); err != nil {
+		return err
+	}
 	i := c.After.Identity
-	if i.PID <= 0 || i.ProcessStart == "" || i.Pane == "" || i.Socket == "" {
+	goalProcessBound := false
+	if i.Pane == "" || i.Socket == "" {
 		return ErrMissing
+	}
+	if i.PID <= 0 || i.ProcessStart == "" {
+		if !goalNoInputCase(l.Bundle.Phase, c) {
+			return ErrMissing
+		}
+		if i.PID != 0 || i.ProcessStart != "" {
+			return errors.New("goal resume has a partial agent process identity")
+		}
+		if err := checkGoalStartProcess(l, c); err != nil {
+			return err
+		}
+		goalProcessBound = true
 	}
 	agent, template := "codex", l.Bundle.Campaign.CodexTemplate
 	if c.Role == "seed-claude" {
@@ -106,7 +139,7 @@ func checkStart(l Loaded, c Case) error {
 	}
 	owned := false
 	for _, o := range l.Manifest.Owned {
-		if o.InstanceID == i.Instance && o.LaunchToken == i.Launch && o.Agent == i.Agent && o.Socket == i.Socket && o.PID == i.PID && o.ProcessStart == i.ProcessStart {
+		if o.InstanceID == i.Instance && o.LaunchToken == i.Launch && o.Agent == i.Agent && o.Socket == i.Socket && (o.PID == i.PID && o.ProcessStart == i.ProcessStart || goalProcessBound) {
 			owned = true
 		}
 	}
@@ -163,20 +196,19 @@ func checkStart(l Loaded, c Case) error {
 
 func checkExit(l Loaded, c Case) error {
 	var problems []error
-	problems = append(problems, checkCommandEvidence(l, c.Pause), checkCaptureBinding(l, c.After), checkCaptureBinding(l, c.Ended))
+	afterErr, endedErr := checkCaptureBinding(l, c.After), checkCaptureBinding(l, c.Ended)
+	problems = append(problems, checkCommandEvidence(l, c.Pause), afterErr, endedErr)
 	if !commandOK(c.Pause) || !c.Exited || c.ExitedAt.IsZero() || c.Ended.Identity.State != "ended" || len(c.Ended.Errors) != 0 {
 		problems = append(problems, ErrMissing)
 	}
-	if c.After.Identity.Launch == "" || c.Ended.Identity.Launch == "" {
-		problems = append(problems, ErrMissing)
-	} else if !c.After.Identity.SameStart(c.Ended.Identity) {
+	if afterErr == nil && endedErr == nil && !c.After.Identity.SameStart(c.Ended.Identity) {
 		problems = append(problems, errors.New("exit evidence misidentifies the stopped Start"))
 	}
 	if !c.ExitedAt.IsZero() && (c.ExitedAt.Before(c.Pause.Ended) || c.ExitedAt.Before(c.Ended.Ended)) {
 		problems = append(problems, errors.New("exit evidence predates the stopped Start"))
 	}
 	if err := checkCommandRecord(l, c.Pause); err == nil {
-		if len(c.Pause.Argv) != 4 || c.Pause.Argv[0] != filepath.Join(l.Bundle.Campaign.Home, ".config/agent-director/bin/agent-director") || c.Pause.Argv[1] != "pause" || argValue(c.Pause.Argv, "--instance-id") != c.After.Identity.Instance {
+		if len(c.Pause.Argv) != 4 || c.Pause.Argv[0] != filepath.Join(l.Bundle.Campaign.Home, ".config/agent-director/bin/agent-director") || c.Pause.Argv[1] != "pause" || afterErr == nil && argValue(c.Pause.Argv, "--instance-id") != c.After.Identity.Instance {
 			problems = append(problems, errors.New("pause did not target the owned Start"))
 		}
 		if commandOK(c.Pause) {

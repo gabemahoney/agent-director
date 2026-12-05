@@ -136,6 +136,16 @@ func loadForHome(root, home string) (_ Loaded, loadErr error) {
 	if b.Phase != "cleanup" {
 		problems = append(problems, checkPrerequisites(l))
 	}
+	if b.Goal != nil {
+		g := b.Goal
+		_, err := readMatchingGoalRPC(l, g.RPC)
+		problems = append(problems, err)
+		problems = append(problems, checkCommandEvidence(l, g.RPC.Command), checkCaptureEvidence(l, g.RPC.Before), checkCaptureEvidence(l, g.RPC.After))
+		_, err = l.read(g.Location.Ref)
+		problems = append(problems, err)
+		_, err = l.read(g.Preflight.Ref)
+		problems = append(problems, err)
+	}
 	ids := map[string]bool{}
 	for _, c := range b.Cases {
 		if c.ID == "" || ids[c.ID] {
@@ -148,9 +158,40 @@ func loadForHome(root, home string) (_ Loaded, loadErr error) {
 		for _, sample := range c.Samples {
 			problems = append(problems, checkSampleEvidence(l, sample))
 		}
-		for _, cap := range []*Capture{c.Before, c.AfterText, &c.After, &c.Ended, c.Baseline} {
+		for _, cap := range []*Capture{c.Before, c.AfterText, c.BeforeAgent, &c.After, &c.Ended, c.Baseline} {
 			if cap != nil {
 				problems = append(problems, checkCaptureEvidence(l, *cap))
+			}
+		}
+		if c.LaunchArgvRef != "" {
+			_, err := l.read(c.LaunchArgvRef)
+			problems = append(problems, err)
+		}
+		if c.LaunchProcess != nil {
+			for _, ref := range []string{c.LaunchProcess.BeforeIdentityRef, c.LaunchProcess.AfterIdentityRef} {
+				_, err := l.read(ref)
+				problems = append(problems, err)
+			}
+		}
+		if c.Startup != nil {
+			s := c.Startup
+			for _, ref := range []string{s.TemplateRef, s.OracleRef, s.WrapperRef, s.ConfigDeltaRef} {
+				if ref != "" {
+					_, err := l.read(ref)
+					problems = append(problems, err)
+				}
+			}
+			if s.Auth != nil {
+				problems = append(problems, checkCommandEvidence(l, *s.Auth))
+			}
+			for _, command := range s.Reads {
+				problems = append(problems, checkCommandEvidence(l, command))
+			}
+			for _, person := range s.Reobserves {
+				problems = append(problems, checkCommandEvidence(l, person.Pane), checkCaptureEvidence(l, person.Before))
+			}
+			for _, person := range s.People {
+				problems = append(problems, checkCommandEvidence(l, person.Pane), checkCommandEvidence(l, person.Send), checkCaptureEvidence(l, person.Before))
 			}
 		}
 		if c.Size != nil {
@@ -280,6 +321,9 @@ func checkCaptureEvidence(l Loaded, cap Capture) error {
 			_, err := l.read(ref)
 			problems = append(problems, err)
 		}
+	}
+	if cap.RecordAbsent && (cap.Record != nil || cap.RecordRef != "") || cap.LogFolderAbsent && cap.LogRef != "" {
+		problems = append(problems, errors.New("explicit readiness absence contradicts captured evidence"))
 	}
 	if cap.Record != nil {
 		problems = append(problems, checkReadinessEvidence(l, cap))
@@ -452,4 +496,22 @@ func isMissing(err error) bool {
 		return isMissing(wrapped.Unwrap())
 	}
 	return errors.Is(err, ErrMissing) || errors.Is(err, os.ErrNotExist)
+}
+
+// Both the loader and contingency admission compare the same retained values,
+// compacting RawMessage whitespace while keeping every RPC field and error.
+// Future RPC cases/tests must reuse this normalized retained-value comparison.
+func readMatchingGoalRPC(l Loaded, expected GoalRPC) (GoalRPC, error) {
+	var rpc GoalRPC
+	raw, err := l.read(expected.Ref)
+	if err != nil {
+		return rpc, err
+	}
+	decodeErr := json.Unmarshal(raw, &rpc)
+	retained, retainedErr := json.Marshal(rpc)
+	recorded, recordedErr := json.Marshal(expected)
+	if decodeErr != nil || retainedErr != nil || recordedErr != nil || !bytes.Equal(retained, recorded) {
+		return rpc, errors.Join(errors.New("goal RPC differs from retained exchange"), decodeErr, retainedErr, recordedErr)
+	}
+	return rpc, nil
 }

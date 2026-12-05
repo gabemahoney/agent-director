@@ -1,0 +1,9 @@
+{"cause":"codex_tui_readiness_marker","event":"ad.spawn.state_transition","instance_id":"live-e85248f0-855a-4c8d-b941-d08e9fbc6763-subject-47","new_state":"waiting","prior_state":"pending","triggering_event_name":"codex_ready","ts":"2026-12-04T21:45:19.784Z"}
+{"event":"ad.spawn.state_transition","instance_id":"live-e85248f0-855a-4c8d-b941-d08e9fbc6763-subject-47","new_state":"waiting","prior_state":"waiting","triggering_event_name":"SessionStart","ts":"2026-12-04T21:45:20.814Z"}
+{"event":"ad.hook.fired","instance_id":"live-e85248f0-855a-4c8d-b941-d08e9fbc6763-subject-47","ts":"2026-12-04T21:45:20.815Z"}
+{"event":"ad.spawn.state_transition","instance_id":"live-e85248f0-855a-4c8d-b941-d08e9fbc6763-subject-47","new_state":"working","prior_state":"waiting","triggering_event_name":"UserPromptSubmit","ts":"2026-12-04T21:45:20.834Z"}
+{"event":"ad.hook.fired","instance_id":"live-e85248f0-855a-4c8d-b941-d08e9fbc6763-subject-47","ts":"2026-12-04T21:45:20.835Z"}
+{"allow_pending":true,"caller_pid":4068329,"event":"ad.send_keys.called","instance_id":"live-e85248f0-855a-4c8d-b941-d08e9fbc6763-subject-47","outcome":"ok","row_state":"pending","ts":"2026-12-04T21:45:20.850Z"}
+{"event":"ad.spawn.state_transition","instance_id":"live-e85248f0-855a-4c8d-b941-d08e9fbc6763-subject-47","new_state":"waiting","prior_state":"working","triggering_event_name":"Stop","ts":"2026-12-04T21:45:22.199Z"}
+{"event":"ad.hook.fired","instance_id":"live-e85248f0-855a-4c8d-b941-d08e9fbc6763-subject-47","ts":"2026-12-04T21:45:22.200Z"}
+{"event":"ad.find_missing.tick","instance_id":"live-e85248f0-855a-4c8d-b941-d08e9fbc6763-subject-47","new_state":"ended","prior_state":"waiting","ts":"2026-12-04T21:45:27.611Z"}

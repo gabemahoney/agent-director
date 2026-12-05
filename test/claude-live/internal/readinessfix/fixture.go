@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 
@@ -20,6 +21,18 @@ import (
 type Fixture struct {
 	t    testing.TB
 	Root string
+}
+
+// FinalRecords retains the final campaign ledger, closeout and attempt receipts.
+// Future final-campaign tests must reuse this helper.
+func FinalRecords(t testing.TB) []byte {
+	t.Helper()
+	_, file, _, _ := runtime.Caller(0)
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(file), "../../codexreadiness/testdata/codex/0.166.0/records/cr-e37i.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 // Campaign copies all retained attempts, including the two authorized lifecycle
@@ -40,7 +53,38 @@ func Campaign(t testing.TB) []*Fixture {
 	return out
 }
 
-// New copies one scrubbed cr-e37d capture into a private temporary directory.
+// FinalCampaign copies all 28 cr-e37i attempts, retaining the non-PASS history.
+// Future final-campaign tests must reuse this helper.
+func FinalCampaign(t testing.TB) []*Fixture {
+	t.Helper()
+	_, file, _, _ := runtime.Caller(0)
+	base := filepath.Join(filepath.Dir(file), "../../codexreadiness/testdata/codex/0.166.0")
+	b, err := os.ReadFile(filepath.Join(base, "specimens.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog map[string]json.RawMessage
+	if err := json.Unmarshal(b, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for name := range catalog {
+		if strings.HasPrefix(name, "cr-e37i-") {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	if len(names) != 28 {
+		t.Fatalf("final campaign has %d retained attempts, want 28", len(names))
+	}
+	var out []*Fixture
+	for _, name := range names {
+		out = append(out, New(t, name))
+	}
+	return out
+}
+
+// New copies one registered scrubbed capture into a private temporary directory.
 // Semantic alterations belong in the consumer after this shared copy step.
 func New(t testing.TB, phase string) *Fixture {
 	t.Helper()
@@ -76,18 +120,48 @@ func New(t testing.TB, phase string) *Fixture {
 	if len(public) != len(canonical) {
 		t.Fatal("HOME alias must preserve recorded byte boundaries")
 	}
+	// HOME projection also changes the bytes guarded by pane/wrapper hashes.
+	// Rebind those derived guards consistently, without changing product pins.
+	guards := map[string]string{}
+	for name := range m.Artifacts {
+		raw, err := runner.Read(source, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var view struct {
+			Pane   string `json:"pane"`
+			Digest string `json:"pane_sha256"`
+		}
+		if json.Unmarshal(raw, &view) == nil && view.Digest != "" {
+			original := runner.Digest([]byte(view.Pane))
+			if view.Digest != original {
+				t.Fatalf("retained pane digest differs from original bytes: %s", name)
+			}
+			guards[original] = runner.Digest(bytes.ReplaceAll([]byte(view.Pane), public, canonical))
+		}
+		if name == "raw/version-wrapper.sh" {
+			guards[runner.Digest(raw)] = runner.Digest(bytes.ReplaceAll(raw, public, canonical))
+		}
+	}
+	rebind := func(b []byte) []byte {
+		b = bytes.ReplaceAll(b, public, canonical)
+		for before, after := range guards {
+			b = bytes.ReplaceAll(b, []byte(before), []byte(after))
+		}
+		return b
+	}
 	for name := range m.Artifacts {
 		b, err := runner.Read(source, name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.Put(name, bytes.ReplaceAll(b, public, canonical))
+		f.Put(name, rebind(b))
 	}
 	data, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.Put("manifest.json", bytes.ReplaceAll(data, public, canonical))
+	f.Put("manifest.json", rebind(data))
 	f.Reindex()
 	return f
 }

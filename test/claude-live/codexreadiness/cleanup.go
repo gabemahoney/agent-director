@@ -31,19 +31,20 @@ func loadCleanupForHome(root string, campaign Campaign, attempt, home string) (L
 }
 
 // checkCleanupOwnership validates retained authority only. A never-launched
-// owner can explain an old false cleanup flag, but cannot prove campaign close.
+// owner or bound no-agent pane can explain an old false cleanup flag, but
+// neither alone proves campaign close.
 func checkCleanupOwnership(l Loaded) error {
 	if l.Manifest.RunID == "" || l.Manifest.Started.IsZero() || l.Manifest.Finished.IsZero() || l.Manifest.Finished.Before(l.Manifest.Started) {
 		return errors.New("prior phase cleanup was not verified")
 	}
 	seen := map[string]bool{}
-	neverLaunched := false
+	deferredExit := false
 	for i, owned := range l.Manifest.Owned {
-		if !strings.HasPrefix(owned.InstanceID, "live-"+l.Manifest.RunID+"-") || owned.Socket == "" || owned.CWD != l.Bundle.Campaign.CWD {
+		if !strings.HasPrefix(owned.InstanceID, "live-"+l.Manifest.RunID+"-") || owned.Socket == "" || !cleanupCWDMatches(l, owned) {
 			return errors.New("prior phase ownership is incomplete or conflicting")
 		}
 		if ownedNeverLaunched(l, i) {
-			neverLaunched = true
+			deferredExit = true
 			continue
 		}
 		key := owned.InstanceID + "/" + owned.LaunchToken
@@ -51,6 +52,16 @@ func checkCleanupOwnership(l Loaded) error {
 			return errors.New("prior phase ownership is incomplete or conflicting")
 		}
 		seen[key] = true
+		if !owned.Native && owned.PID == 0 && owned.ProcessStart == "" {
+			if owned.Started.IsZero() || owned.Started.Before(l.Manifest.Started) || owned.Started.After(l.Manifest.Finished) {
+				return errors.New("retained startup registration lies outside its phase")
+			}
+			if _, err := retainedPaneOwner(l, owned); err != nil {
+				return err
+			}
+			deferredExit = true // A later close must still verify pane exit.
+			continue
+		}
 		if !owned.Exited || owned.PID <= 0 || owned.ProcessStart == "" || owned.Started.IsZero() || owned.StoppedAt.Before(owned.Started) || owned.StoppedAt.After(l.Manifest.Finished) {
 			return errors.New("prior owned process exit was not verified")
 		}
@@ -65,7 +76,7 @@ func checkCleanupOwnership(l Loaded) error {
 			return err
 		}
 	}
-	if !l.Bundle.Cleanup && !neverLaunched {
+	if !l.Bundle.Cleanup && !deferredExit {
 		return errors.New("prior phase cleanup was not verified")
 	}
 	// Every retained Start must still have an ownership entry, including a
@@ -248,4 +259,118 @@ func checkKeeperOwnership(l Loaded, owned runner.Owned) error {
 		return nil
 	}
 	return fmt.Errorf("%w: prior keeper creation receipt unavailable", ErrMissing)
+}
+
+// retainedPaneOwner recovers no-prompt startup and goal policies from immutable
+// original captures. It supplies cleanup authority, not exit proof: campaign
+// close still checks the exact pane process, and offline analysis waits for a
+// later successful close. Historical manifests and receipts stay unchanged.
+func retainedPaneOwner(l Loaded, owned runner.Owned) (runner.Owned, error) {
+	if owned.Native || owned.Agent != "codex" || owned.PID != 0 || owned.ProcessStart != "" {
+		return owned, ErrMissing
+	}
+	eligible := false
+	var refs []string
+	for _, c := range l.Bundle.Cases {
+		startup := c.Role == "startup" && c.ID == l.Bundle.Phase && c.Startup != nil && (c.ID == "pre-trust-off" || c.ID == "not-signed-in" || c.ID == "version-unqualified")
+		if !startup && (!goalNoInputCase(l.Bundle.Phase, c) || checkDefinition(l.Bundle, c) != nil) {
+			continue
+		}
+		if c.Prompt != "" || c.Count != nil || len(c.Sends) != 0 || argValue(c.Start.Argv, "--instance-id") != owned.InstanceID {
+			continue
+		}
+		if checkCommandEvidence(l, c.Start) != nil || !commandOK(c.Start) {
+			continue
+		}
+		eligible = true
+		for _, capture := range []Capture{c.After, c.Ended} {
+			if capture.IdentityRef != "" {
+				refs = append(refs, capture.IdentityRef)
+			}
+		}
+		for _, sample := range c.Samples {
+			refs = append(refs, sample.BeforeIdentityRef, sample.AfterIdentityRef)
+		}
+	}
+	if !eligible {
+		return owned, ErrMissing
+	}
+	bound, err := checkCleanupFinalIdentity(l, owned)
+	if err != nil || !bound {
+		return owned, errors.Join(ErrMissing, err)
+	}
+	finalRef := "raw/final-" + owned.InstanceID + "-" + owned.LaunchToken + "-store.json"
+	raw, err := l.read(finalRef)
+	if err != nil {
+		return owned, err
+	}
+	var final runner.Snapshot
+	if err = json.Unmarshal(raw, &final); err != nil {
+		return owned, err
+	}
+	ended := false
+	for _, launch := range final.Tables["launches"] {
+		if runner.Text(launch, "launch_token") == owned.LaunchToken {
+			ended = runner.Text(launch, "provider") == "codex" && runner.Text(launch, "end_cause") == "process_exited" && runner.Number(launch, "ended_at_ms") > 0
+		}
+	}
+	if !ended {
+		return owned, fmt.Errorf("%w: retained no-agent launch has no process_exited cause", ErrMissing)
+	}
+	refs = append(refs, finalRef)
+	pid, start := owned.PanePID, owned.PaneStart
+	for _, ref := range refs {
+		raw, err := l.read(ref)
+		if err != nil {
+			if isMissing(err) {
+				continue
+			}
+			return owned, err
+		}
+		var snapshot runner.Snapshot
+		if json.Unmarshal(raw, &snapshot) != nil || snapshot.InstanceID != owned.InstanceID || len(snapshot.Tables["spawns"]) != 1 {
+			return owned, errors.New("invalid retained pane identity snapshot")
+		}
+		if snapshot.StoreID != l.Bundle.Campaign.Store && (ref != finalRef || snapshot.StoreID != "") {
+			return owned, errors.New("retained pane snapshot belongs to another store")
+		}
+		row := snapshot.Tables["spawns"][0]
+		if runner.Text(row, "launch_token") != owned.LaunchToken {
+			continue // A status poll may have straddled the initial launch.
+		}
+		if runner.Text(row, "instance_id") != owned.InstanceID || runner.Text(row, "tmux_socket") != owned.Socket || runner.Number(row, "pid") != 0 || runner.Text(row, "proc_starttime") != "" {
+			return owned, errors.New("retained no-agent pane identity conflicts with its owner")
+		}
+		nextPID, nextStart := int(runner.Number(row, "pane_pid")), runner.Text(row, "pane_starttime")
+		if nextPID == 0 && nextStart == "" {
+			continue // Old full cleanup snapshots did not project pane columns.
+		}
+		if nextPID <= 0 || nextStart == "" || pid > 0 && (pid != nextPID || start != nextStart) {
+			return owned, errors.New("retained no-agent pane identity changed")
+		}
+		if _, err := strconv.ParseUint(nextStart, 10, 64); err != nil {
+			return owned, errors.New("retained no-agent pane start identity is invalid")
+		}
+		pid, start = nextPID, nextStart
+	}
+	if pid <= 0 || start == "" {
+		return owned, fmt.Errorf("%w: retained no-agent pane process unavailable", ErrMissing)
+	}
+	owned.AllowPaneExit, owned.PanePID, owned.PaneStart, owned.EndCause = true, pid, start, "process_exited"
+	return owned, nil
+}
+
+func cleanupCWDMatches(l Loaded, owned runner.Owned) bool {
+	if owned.CWD == l.Bundle.Campaign.CWD {
+		return true
+	}
+	if l.Bundle.Phase != "pre-trust-off" || owned.CWD != filepath.Join(l.Bundle.Campaign.Root, "untrusted-"+l.Bundle.Attempt) {
+		return false
+	}
+	for _, c := range l.Bundle.Cases {
+		if c.Role == "startup" && c.ID == "pre-trust-off" && c.Startup != nil && c.Startup.CWD == owned.CWD && argValue(c.Start.Argv, "--instance-id") == owned.InstanceID {
+			return true
+		}
+	}
+	return false
 }

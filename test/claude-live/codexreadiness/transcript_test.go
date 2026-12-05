@@ -3,9 +3,14 @@ package codexreadiness
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
 func TestCodexReadinessTranscriptControls(t *testing.T) {
@@ -120,6 +125,213 @@ func TestCodexReadinessTranscriptControls(t *testing.T) {
 				t.Fatal("transcript verdict did not control ordinary coverage")
 			}
 		})
+	}
+}
+
+func TestCodexReadinessEndedFixtureBoundary(t *testing.T) {
+	// CR-2q-1: activity after the completed capture must not become an
+	// unchecked goal baseline, or escape the Startup Prompt's one-turn rule.
+	for _, phase := range []string{"startup-prompt", "paused-goal", "completed-goal"} {
+		for _, mode := range []string{"valid", "automatic-turn", "second-user", "changed-prefix"} {
+			t.Run(phase+"/"+mode, func(t *testing.T) {
+				var f *specimen
+				suffix := "fixture"
+				if phase == "startup-prompt" {
+					f, suffix = startupSpecimen(t, phase), "startup"
+				} else {
+					f = goalSpecimen(t, phase)
+				}
+				c := &f.b.Cases[0]
+				counts, err := json.Marshal(f.b.Counts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				after := append([]byte(nil), f.Read(c.After.RolloutRef)...)
+				reason := ""
+				switch mode {
+				case "automatic-turn":
+					f.rollout(&c.Ended, func(raw []byte) []byte {
+						return append(raw, []byte("{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n")...)
+					})
+					reason = "unexpected additional model turn in a one-prompt fixture"
+				case "second-user":
+					ended := Case{After: c.Ended}
+					duplicateInput(f, &ended)
+					c.Ended = ended.After
+					reason = "first input was duplicated, split, truncated or joined"
+				case "changed-prefix":
+					f.rollout(&c.Ended, func(raw []byte) []byte {
+						// Only JSON whitespace changes; the parsed prompt, turn,
+						// session and metadata remain valid and unchanged.
+						return bytes.Replace(raw, []byte(`"type":`), []byte(`"type" :`), 1)
+					})
+					reason = "ended fixture rollout no longer preserves its completed-input prefix"
+				}
+				// Keep all duplicated byte-boundary projections coherent. Later
+				// semantic joins cannot hide this fixture's named ended failure.
+				for n := range f.b.Cases {
+					other := &f.b.Cases[n]
+					for _, cap := range []*Capture{other.Before, other.Baseline, &other.After, &other.Ended} {
+						if cap != nil && cap.RolloutRef == c.Ended.RolloutRef {
+							cap.RolloutBytes = c.Ended.RolloutBytes
+						}
+					}
+				}
+				if g := f.b.Goal; g != nil {
+					g.RPC.Before = c.Ended
+					if g.RPC.After.RolloutRef == c.Ended.RolloutRef {
+						g.RPC.After.RolloutBytes = c.Ended.RolloutBytes
+					}
+				}
+				l := f.loaded(t)
+				if err := checkWholeInput(l, l.Bundle.Cases[0]); err != nil || !bytes.Equal(after, f.Read(c.After.RolloutRef)) {
+					t.Fatalf("ended-only control changed the already completed input: %v", err)
+				}
+				status := "pass"
+				if mode != "valid" {
+					status = "fail"
+				}
+				row := result(t, Analyze([]string{f.Root}, false), phase+"/"+suffix, status)
+				if !strings.Contains(row.Reason, reason) {
+					t.Fatalf("wrong ended-boundary diagnosis: %+v", row)
+				}
+				got, err := json.Marshal(l.Bundle.Counts)
+				if err != nil || !bytes.Equal(got, counts) {
+					t.Fatal("rollout safety judgment changed charge history")
+				}
+			})
+		}
+	}
+}
+
+func TestCodexReadinessFixtureIdentityAvailability(t *testing.T) {
+	// CR-2q-3 Repair 3: a missing observation is not a bound row that lost
+	// its saved conversation. Exercise both sides through the real analyzer.
+	for _, phase := range []string{"startup-prompt", "paused-goal", "completed-goal"} {
+		for _, mode := range []string{"zero", "identity-missing", "descriptor-missing", "descriptor-unreadable", "session-cleared", "transcript-cleared", "both-cleared", "wrong-saved"} {
+			t.Run(phase+"/"+mode, func(t *testing.T) {
+				var f *specimen
+				if phase == "startup-prompt" {
+					f = startupSpecimen(t, phase)
+				} else {
+					f = goalSpecimen(t, phase)
+				}
+				f.loaded(t)
+				f.b.Cases = f.b.Cases[:1]
+				c := &f.b.Cases[0]
+				counts, err := json.Marshal(f.b.Counts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				after := append([]byte(nil), f.Read(c.After.RolloutRef)...)
+				// The failed collection stops before location lookup, helper or
+				// resume; none of those old controlled receipts is an issued call.
+				f.keepCommands(t, func(command runner.Command) bool { return !command.Started.After(c.Pause.Ended) })
+				var owners []runner.Owned
+				for _, owned := range f.m.Owned {
+					if owned.Native || owned.LaunchToken == c.After.Identity.Launch {
+						owners = append(owners, owned)
+					}
+				}
+				f.m.Owned = owners
+				if g := f.b.Goal; g != nil {
+					f.b.Goal = &GoalEvidence{Status: g.Status, Fixture: c.ID, Thread: g.Thread, Home: g.Home, CWD: g.CWD}
+				}
+				bound := strings.HasSuffix(mode, "-cleared") || mode == "wrong-saved"
+				switch mode {
+				case "zero":
+					c.Ended = Capture{}
+				case "identity-missing":
+					c.Ended = Capture{Errors: []string{"ended identity collection interrupted"}}
+				case "descriptor-missing", "descriptor-unreadable":
+					c.Ended.IdentityRef = "raw/unavailable-ended-identity.json"
+					c.Ended.Errors = []string{"ended identity could not be collected"}
+				case "session-cleared":
+					c.Ended.Identity.Session = ""
+				case "transcript-cleared":
+					c.Ended.Identity.Transcript = ""
+				case "both-cleared":
+					c.Ended.Identity.Session, c.Ended.Identity.Transcript = "", ""
+				case "wrong-saved":
+					c.Ended.Identity.Session = "40000000-0000-4000-8000-000000000001"
+					c.Ended.Identity.Transcript = "/controlled/another-conversation.jsonl"
+				}
+				if !bound {
+					c.Exited, c.ExitedAt, f.b.Cleanup = false, time.Time{}, false
+					owned := &f.m.Owned[f.owner(t, *c)]
+					owned.Exited, owned.StoppedAt = false, time.Time{}
+				}
+				f.save()
+				if mode == "descriptor-unreadable" {
+					// Collection never produced an indexed identity artifact. A
+					// directory makes its retained descriptor unreadable as a file
+					// under every scheduler UID, without corrupting a sealed file.
+					if err := os.Mkdir(filepath.Join(f.Root, c.Ended.IdentityRef), 0700); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := runner.Read(f.Root, c.Ended.IdentityRef); err == nil {
+						t.Fatal("unavailable identity descriptor was readable")
+					}
+				}
+				l, err := Load(f.Root)
+				if !l.Attributable || err != nil && !isMissing(err) {
+					t.Fatalf("fixture control broke attribution: %v", err)
+				}
+				if err := checkWholeInput(l, l.Bundle.Cases[0]); err != nil || !bytes.Equal(after, f.Read(c.After.RolloutRef)) {
+					t.Fatalf("fixture control changed valid After evidence: %v", err)
+				}
+				status := "not_completed"
+				reason := ""
+				if bound {
+					status = "fail"
+					if err := checkCaptureBinding(l, l.Bundle.Cases[0].Ended); err != nil {
+						t.Fatalf("saved-field loss deleted or unbound the observed row: %v", err)
+					}
+					reason = "ended fixture changed its Start/session/transcript"
+				}
+				whole := verdictResult("ended-boundary", "available bound ended conversation", nil, checkWholeInputThroughExit(l, l.Bundle.Cases[0]))
+				result(t, Report{Verdict: runner.Verdict{Results: []runner.Result{whole}}}, whole.SignalID, status)
+				r := Analyze([]string{f.Root}, false)
+				if phase == "startup-prompt" {
+					row := result(t, r, phase+"/startup", status)
+					if !strings.Contains(row.Reason, reason) {
+						t.Fatalf("startup conversation-loss diagnostic missing: %+v", row)
+					}
+				} else {
+					if bound {
+						reason = "goal fixture lost its completed conversation"
+					}
+					fixture := verdictResult("fixture-boundary", "bound completed fixture", nil, checkGoalFixture(l, l.Bundle.Cases[0], phase))
+					result(t, Report{Verdict: runner.Verdict{Results: []runner.Result{fixture}}}, fixture.SignalID, status)
+					dependent := "resume"
+					if phase == "completed-goal" {
+						dependent = "item4"
+					}
+					for _, suffix := range []string{"fixture", dependent} {
+						row := result(t, r, phase+"/"+suffix, status)
+						if !strings.Contains(row.Reason, reason) {
+							t.Fatalf("fixture conversation-loss diagnostic missing: %+v", row)
+						}
+					}
+				}
+				if !bound {
+					for _, row := range r.Verdict.Results {
+						if strings.Contains(row.Reason, "lost its completed conversation") || strings.Contains(row.Reason, "ended fixture changed") || strings.Contains(row.Reason, "lost its saved session") {
+							t.Fatalf("unavailable identity invented conversation loss: %+v", row)
+						}
+					}
+				}
+				got, err := json.Marshal(l.Bundle.Counts)
+				if err != nil || !bytes.Equal(got, counts) {
+					t.Fatal("fixture identity judgment changed the counted send ledger")
+				}
+				for _, command := range l.Commands {
+					if command.Started.After(c.Pause.Ended) || len(command.Argv) > 1 && (command.Argv[1] == "resume" || command.Argv[1] == "app-server") {
+						t.Fatalf("unverified fixture continued into local helper or resume: %+v", command)
+					}
+				}
+			})
+		}
 	}
 }
 

@@ -54,7 +54,7 @@ type Report struct {
 	TimeConvention     string                  `json:"time_convention"`
 }
 
-func verdictResult(id, expected string, observed any, err error, refs ...string) runner.Result {
+func verdictResult(id string, expected, observed any, err error, refs ...string) runner.Result {
 	r := runner.Result{SignalID: id, Status: "pass", Expected: expected, Observed: observed, Evidence: refs}
 	if err != nil {
 		r.Reason = err.Error()
@@ -194,6 +194,16 @@ func analyzeForHome(roots []string, complete bool, home string) Report {
 		caseIDs := map[string]bool{}
 		for _, c := range b.Cases {
 			caseIDs[c.ID] = true
+			if goalPhase(b.Phase) {
+				continue
+			}
+			if c.Role == "startup" {
+				add(b.Attempt, b.Phase, verdictResult(c.ID+"/startup", "owned startup fixture, required observed states, no unauthorized input and verified cleanup", c.Problem, checkStartup(l, c), c.Start.Stdout, c.After.IdentityRef))
+				if c.Startup != nil && c.Startup.PersonOutcome != "" {
+					add(b.Attempt, b.Phase, verdictResult(c.ID+"/trust-screen", "drawn trust screen before a person answer", c.Startup.PersonOutcome, checkPersonOutcome(l, c), c.Startup.PersonOutcomeRef))
+				}
+				continue
+			}
 			cov := report.Coverage[c.Kind]
 			add(b.Attempt, b.Phase, verdictResult(c.ID+"/states", "no contradictory observed states", c.Problem, checkObservedStates(l, c)))
 			if c.Before != nil && c.Before.Identity.Agent == "codex" {
@@ -297,6 +307,11 @@ func analyzeForHome(roots []string, complete bool, home string) Report {
 			}
 			report.Coverage[c.Kind] = cov
 		}
+		if goalPhase(b.Phase) {
+			for _, result := range checkGoals(l) {
+				add(b.Attempt, b.Phase, result)
+			}
+		}
 		for _, life := range b.Lifecycles {
 			err := checkLifecycle(l, life)
 			add(b.Attempt, b.Phase, verdictResult("lifecycle-"+life.Kind+"/item4", "pause/verified exit of first Start (resume's seed if it has no session); same-thread resume or explicit null session/transcript, no rollout and ErrNoSessionId; same-ID no-input reuse waiting", life, err))
@@ -379,8 +394,8 @@ func analyzeForHome(roots []string, complete bool, home string) Report {
 			delete(completeAttempts, row.Attempt)
 		}
 	}
-	// Resolving a never-launched owner requires a later successful campaign
-	// close, whose canonical path rechecked every other owned process. A
+	// Resolving a never-launched or pane-only owner requires a later successful
+	// campaign close, whose canonical path rechecked every owned process. A
 	// passing lifecycle repair alone never removes this attempt's obligation.
 	for _, prior := range pendingCleanup {
 		if checkCleanupOwnership(prior) != nil {
@@ -482,16 +497,24 @@ func checkCaseIdentity(l Loaded, c Case) error {
 	if argValue(c.Start.Argv, "--instance-id") != c.After.Identity.Instance {
 		return errors.New("Start command instance mismatch")
 	}
-	if c.Before != nil && !c.Before.Identity.SameStart(c.After.Identity) {
-		return errors.New("no-input boundary belongs to another Start")
+	var beforeErr error
+	if c.Before != nil {
+		beforeErr = errors.Join(checkCaptureBinding(l, *c.Before), checkCaptureBinding(l, c.After))
+		if beforeErr == nil && !c.Before.Identity.SameStart(c.After.Identity) {
+			return errors.New("no-input boundary belongs to another Start")
+		}
 	}
-	if c.Ended.Identity.Launch != "" && !c.Ended.Identity.SameStart(c.After.Identity) {
-		return errors.New("pause boundary belongs to another Start")
+	var endedErr error
+	if c.Ended.Identity.Launch != "" {
+		endedErr = errors.Join(checkCaptureBinding(l, c.After), checkCaptureBinding(l, c.Ended))
+		if endedErr == nil && !c.Ended.Identity.SameStart(c.After.Identity) {
+			return errors.New("pause boundary belongs to another Start")
+		}
 	}
 	if len(c.After.Errors) != 0 {
-		return errors.Join(ErrMissing, checkStart(l, c))
+		return errors.Join(ErrMissing, beforeErr, endedErr, checkStart(l, c))
 	}
-	return errors.Join(checkStart(l, c), checkCaptureBinding(l, c.After))
+	return errors.Join(beforeErr, endedErr, checkStart(l, c), checkCaptureBinding(l, c.After))
 }
 
 func checkNoInput(l Loaded, c Case) error {
@@ -599,7 +622,7 @@ func noSubmittedInput(l Loaded, c Case, cap Capture) error {
 	} else {
 		t, err := checkedRollout(l, c, cap)
 		problems = append(problems, err)
-		if (err == nil || isMissing(err)) && len(t.Users) != 0 {
+		if (err == nil || isMissing(err)) && (len(t.Users) != 0 || t.TurnStarts != 0 || t.Completed || len(t.Assistant) != 0) {
 			problems = append(problems, errors.New("unexpected user message in zero-input boundary"))
 		}
 	}
