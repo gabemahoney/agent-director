@@ -119,18 +119,26 @@ template's agent. Argument merging is defined in
 `Delivery *string` (`json:"delivery,omitempty"`): nil omits it.
 Values, precedence, switches and refusals are in
 [Delivery Setting](../../docs/caller-contract.md#delivery-setting).
-`ErrDeliveryUnsupported` is an exported sentinel; use `errors.Is` to match it.
+`ErrDeliveryMissing` and `ErrDeliveryUnsupported` are exported sentinels;
+use `errors.Is` to match them.
 
 Go applications launching or resuming Cursor require an installed
 `$HOME/.config/agent-director/bin/agent-director` whose resolved target is a
 regular executable. See [Installation](../../docs/install.md). Cursor uses
 `Options.StorePath` too; no separate gateway or store parameter is needed.
 
-`SpawnParams.ReuseFinished` starts a fresh conversation on a finished id;
-`Resume(api.ResumeParams{InstanceID: id})` continues the latest recorded
-session. See [life rules](../../docs/usage.md#naming-the-agent) and
-[Pause and resume](../../docs/usage.md#pause-and-resume). Cursor startup and
-asynchronous failures are covered by
+`SpawnParams.ReuseFinished` starts a fresh conversation on a finished id.
+For Claude, `Resume(api.ResumeParams{InstanceID: id, Delivery: &delivery})`
+continues the latest recorded session using the value above. Other agents use
+`Resume(api.ResumeParams{InstanceID: id})`. See
+[life rules](../../docs/usage.md#naming-the-agent) and
+[Pause and resume](../../docs/usage.md#pause-and-resume). If resume cannot
+recover the session, reuse the same id with `SpawnParams.ReuseFinished` and the
+row's agent (`Get` shows it), starting a fresh conversation with no memory of
+the old conversation. Claude also supplies `Delivery` on the call or through
+the named Template; other agents omit it. Recovery rules are in
+[Transcript recovery](../../docs/caller-contract.md#transcript-recovery).
+Cursor startup and asynchronous failures are covered by
 [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries).
 
 `ResumeParams.Allow []string` is an optional Claude permission list, independent

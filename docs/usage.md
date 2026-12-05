@@ -30,8 +30,8 @@ events from all lives. A switch neither hides nor stops child spawns: `list --pa
 The record rules are in [Read an agent's subagent records](#read-an-agents-subagent-records).
 
 For example, Claude runs and ends on an id, then Codex runs and ends on
-that id, then `spawn --reuse-finished --agent claude` on the same id carries
-`--resume` in its agent arguments. Claude starts fresh: the selector is
+that id, then `spawn --reuse-finished --agent claude --delivery busy_send`
+on the same id carries `--resume` in its agent arguments. Claude starts fresh: the selector is
 removed, resumes nothing, and never reopens the old Claude session. Switching
 back always starts another new life. In the reverse direction, a Codex
 `resume` or `fork` request on a finished Claude id starts Codex fresh while
@@ -104,12 +104,15 @@ and what to do are in the
 
 ## Send Modes
 
-Claude Code is covered by busy send. Every `send-keys` stores a nonempty
+Claude Code with `delivery: busy_send` is covered by busy send; `typed` is
+uncovered. See [Delivery Setting](caller-contract.md#delivery-setting) and
+[Busy-send coverage](caller-contract.md#busy-send-coverage).
+For covered Claude, every `send-keys` stores a nonempty
 ordinary Message, including while the agent works or starts; it types no keys.
 Codex, Cursor and the experimental agents keep their existing input paths.
 Read `get.busy_send` for the current launch's coverage.
 
-Claude offers two Send Modes, which decide when a Message reaches a working
+Covered Claude offers two Send Modes, which decide when a Message reaches a working
 agent:
 
 - `wait_turn` waits for the agent's turn to end.
@@ -132,7 +135,7 @@ For a worker, send a confirmed Message with your own Caller UUID and Message ID,
 then read its actual Result:
 
 ```sh
-id=$(agent-director spawn --agent claude --cwd "$PWD" | jq -r '.instance_id')
+id=$(agent-director spawn --agent claude --delivery busy_send --cwd "$PWD" | jq -r '.instance_id')
 caller=7af00f9e-f42d-4a24-9cc1-c9697d17c261
 message=review-1
 agent-director send-keys --instance-id "$id" --text 'Review the project entry points' \
@@ -145,7 +148,7 @@ A bot that steers its agent can make Steer Turn and Confirmed Delivery the
 agent's [Agent Defaults](#agent-defaults), so each send names only its pair:
 
 ```sh
-id=$(agent-director spawn --agent claude --cwd "$PWD" --send-mode steer_turn \
+id=$(agent-director spawn --agent claude --delivery busy_send --cwd "$PWD" --send-mode steer_turn \
     --confirmed-delivery | jq -r '.instance_id')
 agent-director send-keys --instance-id "$id" --text 'Finish this step, then report' \
     --caller-uuid "$caller" --delivery-request-id status-1
@@ -180,8 +183,10 @@ what a force returns in each agent state, and its limits, are in
 Covered Messages default to `send_mode: wait_turn` and
 `confirmed_delivery: false`. `spawn` and `make-template` accept
 `--send-mode` and `--confirmed-delivery`; each send can override them.
-`resume` keeps the conversation's defaults unless it supplies replacements.
-See [Agent Defaults](caller-contract.md#agent-defaults) for precedence.
+A resume without a delivery switch keeps the conversation's defaults unless
+it supplies replacements. See [Agent Defaults](caller-contract.md#agent-defaults)
+for precedence and [delivery switches](caller-contract.md#launch-end-resume-and-reuse)
+for switching resumes.
 
 For reconnection, see [Pause and resume](#pause-and-resume). For the experimental
 `confirm_from_transcripts` setting, see
@@ -340,7 +345,7 @@ Availability and persistence failures are covered by the
 `<basename(cwd)>-<id[:8]>`:
 
 ```sh
-agent-director spawn --cwd "$PWD" --agent claude --tmux-session-name status-agent
+agent-director spawn --cwd "$PWD" --agent claude --delivery busy_send --tmux-session-name status-agent
 ```
 
 The name must be non-empty, at most 64 bytes, valid UTF-8, with none of `#`,
@@ -708,7 +713,7 @@ With `--relay-mode=on`, an agent permission prompt moves the row to
 `check_permission` and waits for your `decide`:
 
 ```sh
-id=$(agent-director spawn --cwd "$PWD" --agent claude --relay-mode=on \
+id=$(agent-director spawn --cwd "$PWD" --agent claude --delivery busy_send --relay-mode=on \
        | jq -r '.instance_id')
 
 token=$(agent-director get --instance-id "$id" \
@@ -890,13 +895,14 @@ exact screen.
 
 ```sh
 agent-director make-template --name dev --cwd /repos/widget --agent claude \
+    --delivery busy_send \
     --agent-args --model --agent-args opus \
     --label project=widget --allow 'Bash(npm test)'
 
 agent-director spawn --template dev --label run=$(date +%s)
 ```
 
-The template names its agent, so that `spawn` needs no `--agent`.
+The template supplies the agent and delivery, so `spawn` needs neither flag.
 `--overwrite` replaces an existing template atomically.
 Template values receive the same [launch-size checks](caller-contract.md#launch-size-and-representation)
 as per-call arguments and environment when the agent launches.
@@ -936,9 +942,10 @@ not manufacture `waiting`. Transient queued, provisionally held and
 editable draft text are not restored. Session-selector filtering is defined in
 the [Cursor caller contract](caller-contract.md#cursor-operation-boundaries).
 
-For Claude, `send-keys` continues through busy send, carrying Held Messages in
-accepted order. The resumed launch's startup wakes an idle agent to receive
-them without another send; see [startup delivery](caller-contract.md#launch-end-resume-and-reuse).
+For covered Claude resumed without a delivery switch, `send-keys` continues
+through busy send, carrying Held Messages in accepted order. Startup wakes
+an idle agent to receive them without another send; see
+[startup delivery and switching](caller-contract.md#launch-end-resume-and-reuse).
 A migrated Claude launch without a route holds
 `route_unavailable` until reconnected. For Codex, `send-keys` uses its input fallback. Native confirmed
 [ordinary text submission](caller-contract.md#ordinary-text-submission)
@@ -983,7 +990,7 @@ pause it only if it is waiting, and resume only once that pause succeeds:
 
 ```sh
 agent-director pause --instance-id "$id" --only-if-waiting &&
-    agent-director resume --instance-id "$id"
+    agent-director resume --instance-id "$id" --delivery busy_send
 ```
 
 An error is never permission to resume: act on its
@@ -995,7 +1002,7 @@ succeeds; on a timeout, follow the
 For a Claude row, add permission rules to that resume call by repeating `--allow`:
 
 ```sh
-agent-director resume --instance-id "$id" \
+agent-director resume --instance-id "$id" --delivery busy_send \
     --allow 'Read(./notes/**)' --allow 'Read(./docs/**)'
 ```
 

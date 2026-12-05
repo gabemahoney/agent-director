@@ -170,7 +170,7 @@ unset `TMUX`, and do not pass `--store-path`:
 
 ```sh
 mkdir -p /path/to/alt-tmux
-env -u TMUX HOME=/path/to/alt-home TMUX_TMPDIR=/path/to/alt-tmux agent-director spawn --cwd <dir> --agent claude
+env -u TMUX HOME=/path/to/alt-home TMUX_TMPDIR=/path/to/alt-tmux agent-director spawn --cwd <dir> --agent claude --delivery busy_send
 ```
 
 Put that spawn's configuration in

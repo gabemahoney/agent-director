@@ -281,6 +281,9 @@ Inspect each session (steps 1 to 3), then:
   ended its own row: spawn again with `--reuse-finished`, the row's agent
   (`get` shows it) as `--agent`, and another `--tmux-session-name`.
 
+For a Claude recovery above, also supply delivery on the call or in its
+applicable Template; see [Delivery Setting](caller-contract.md#delivery-setting).
+
 ## A session of another agent-director store
 
 `ErrTmuxSessionConflict` ("another agent-director store"), or a label whose last
