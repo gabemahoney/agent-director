@@ -63,10 +63,20 @@ and the later canonical transcript/trail.
 Typed cases cover raw-mode cutoffs before input, pending input and missing
 submission proof without retries, and incomplete live transcript appends while
 malformed complete rows and read errors remain terminal.
+The sanitized `runner/testdata/delivery-switch-run-d.json` fixture covers empty
+owner fields: execution and offline analysis retain `typed-readiness-unavailable`
+with no input sent.
 Before a kit is built, replay must also cover the local permission guards and
 DS5's prompted, denied Read before DS6, including inherited grants, absent
 permission requests and unconfirmed denial. Source/replay checks alone close
 no live qualification or release gate.
+
+`TestDeliverySwitchRealTmux` in `qualification/delivery_switch_realtmux_test.go`
+uses a real tmux session on Linux, created through the product client, with a
+session name different from its instance ID. It checks the owned-pane lookup, raw/cooked
+terminal flags and the submission pane check with pending/cleared input. The
+AD command transport is synthetic; tmux, the pane process and captures are real.
+Run it in the scheduler with the package checks above; it launches no provider.
 
 `runner/qualification_prerequisite_test.go` builds complete synthetic force,
 typed and groups producers through the existing fixture adapter. Each must pass
@@ -156,6 +166,10 @@ toolchain must match `go.mod`. `kit.json` records `base_commit`,
 and admin share the version/base stamp; the snapshot and hashes distinguish
 uncommitted source. Build success proves packaging only.
 
+Before packing, `build-kit.sh` sets every kit directory to `0700`, explicitly
+clearing setuid, setgid and sticky bits, and fails if any special bit or
+group/other write bit remains. Files keep their build/copy modes.
+
 Returned files are `claude-live-kit.tar.gz`, its `.sha256`, `kit.json` and
 `platform-env.json`. The kit archive has no enclosing directory:
 
@@ -196,7 +210,7 @@ Run each command separately on the development host. In these templates,
 replace `KEY` with a fresh run key, `/absolute/kit-output` with the retrieved
 directory, and `TRUSTED_SHA256` with the digest from the successful build.
 Use the existing SSH alias; do not put the VM's host address in evidence.
-First verify archive digest and member safety as data:
+Independently verify archive digest and member safety as data for every build:
 
 ```sh
 python3 -I -c 'import hashlib,pathlib,sys,tarfile; p=pathlib.Path(sys.argv[1]); assert hashlib.sha256(p.read_bytes()).hexdigest()==sys.argv[2]; seen=set()
@@ -634,10 +648,17 @@ across new Launches. There are five planned starts and one contingent reserve:
 | DS6 | Pause keylessly while covered and resume the same conversation with `--allow 'Read(//absolute/path/to/memory.txt)'` for that file only. Repeat the local guard before one Read request naming the path but not the nonce. Require the correlated Read call/result with that nonce, no permission request in hook/public evidence, retained before/after panes, and unchanged other permissions and saved native arguments. |
 
 Before DS1, resumed DS3 and DS4's typed pause, the runner waits for the owned row
-to be `waiting` and observes its pane's tty through the isolated kit socket. Raw mode means
-`ICANON`, `ECHO` and `ICRNL` are all off. This is the MI-selected OS precondition,
-not a guarantee of TUI readiness or submission. Neither a display capability nor
-elapsed time proves readiness; no fixed settle is added.
+to be `waiting`. It takes `tmux_session_name` and `tmux_socket` from `get`, checks
+them against the owned Launch and scoped store snapshot, and requires the
+isolated kit socket. Both owner and tty queries target `=<tmux_session_name>:`.
+The complete pane ID, pane PID and `@ad_pane` label must match the recorded pane
+and Launch; the tty query repeats that identity check before reading terminal
+flags. Empty, partial or mismatched identities stop before input as
+`typed-readiness-unavailable`.
+
+Raw mode means `ICANON`, `ECHO` and `ICRNL` are all off. This is the MI-selected
+OS precondition, not a guarantee of TUI readiness or submission. Neither a display
+capability nor elapsed time proves readiness; no fixed settle is added.
 
 DS1 and DS3 require independent exact submission proof before continuing: an
 owned parent `UserPromptSubmit` with prompt identity and matching text, or one
@@ -669,10 +690,13 @@ ownership, permission and accounting failures retain their own causes:
 
 A readiness stop reconciles its reservation to actual zero when no start
 occurred. Retain `delivery-switch-raw-mode` observations for each typed action,
-including the Launch/socket, pane/tty, flags, times and indexed tmux outputs. DS1/DS3 also
+including the Launch/socket, pane/tty, flags, times, indexed `get` output,
+scoped store snapshot and indexed tmux outputs. DS1/DS3 also
 retain `delivery-switch-submission` proof times/references and indexed post-input
-pane output. Offline analysis checks those bindings and rejects an otherwise
-successful send with no turn and text left in the input box.
+pane output. Offline analysis checks indexed evidence, address/identity bindings,
+exact command arguments and pre-input order. A failed owner lookup retains
+`typed-readiness-unavailable` even when no input command followed. Analysis also
+rejects an otherwise successful send with no turn and text left in the input box.
 
 The local guard runs before DS5 and again before DS6. It requires exactly one
 native `--permission-mode default` option and observed `permissionMode: default`

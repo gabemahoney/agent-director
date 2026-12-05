@@ -236,6 +236,15 @@ func probeSnapshotReplay(t *testing.T, r *runner.Run, transcript string, shape r
 		for key := range shape.Tables[name][0] {
 			columns = append(columns, fmt.Sprintf("json_extract(value,'$.%s') AS %q", key, key))
 		}
+		if name == "spawns" {
+			// Older captures predate these projection fields. SQLite returns NULL
+			// for their absent values; do not fabricate captured pane identities.
+			for _, key := range []string{"tmux_session_name", "pane_id", "pane_pid"} {
+				if _, exists := shape.Tables[name][0][key]; !exists {
+					columns = append(columns, fmt.Sprintf("json_extract(value,'$.%s') AS %q", key, key))
+				}
+			}
+		}
 		sort.Strings(columns)
 		if name == "handovers" {
 			// Collector output is already ordered by the unexported handover_seq.

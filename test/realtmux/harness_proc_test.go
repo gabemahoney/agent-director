@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/gabemahoney/agent-director/internal/testsupport/realtmuxfix"
 )
 
 // Bounded polling and /proc readers. Waiting on tmux or process state always
@@ -58,20 +60,8 @@ func (s procStat) gone() bool { return s.state == 'Z' || s.state == 'X' }
 // readStat reads /proc/<pid>/stat; ok is false when the process does not
 // exist (or the line cannot be parsed).
 func readStat(pid int) (procStat, bool) {
-	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-	if err != nil {
-		return procStat{}, false
-	}
-	line := string(data)
-	rparen := strings.LastIndexByte(line, ')')
-	if rparen < 0 {
-		return procStat{}, false
-	}
-	fields := strings.Fields(line[rparen+1:]) // field 3 onward
-	if len(fields) < 20 || len(fields[0]) != 1 {
-		return procStat{}, false
-	}
-	return procStat{state: fields[0][0], start: fields[19]}, true
+	st, ok := realtmuxfix.ReadStat(pid)
+	return procStat{state: st.State, start: st.Start}, ok
 }
 
 // pidGone reports whether pid no longer runs: absent from /proc, or a zombie.

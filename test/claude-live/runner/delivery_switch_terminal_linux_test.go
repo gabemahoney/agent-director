@@ -24,11 +24,27 @@ func (d *deliveryReplay) terminal(ctx context.Context, argv []string, out io.Wri
 	if argv[1] != "-S" || argv[2] != d.s.r.Socket {
 		d.s.t.Fatal("raw-mode query used a foreign socket", argv)
 	}
-	if argv[7] == "#{pane_tty}" {
-		fmt.Fprintln(out, d.tty.Name())
+	id, ok := strings.CutPrefix(argv[6], "=session-")
+	if !ok || !strings.HasSuffix(id, ":") {
+		d.s.t.Fatal("query did not address the row session", argv)
+	}
+	p := d.current(strings.TrimSuffix(id, ":"))
+	panePID := d.procs[p.child].toolPID
+	if argv[7] == "#{pane_id}\t#{pane_pid}\t#{@ad_pane}\t#{pane_tty}" {
+		fmt.Fprintf(out, "%%1\t%d\t%s %%1\t%s\n", panePID, p.token, d.tty.Name())
 		return true, 0, nil
 	}
-	p := d.current(strings.TrimPrefix(argv[6], "="))
+	if argv[7] != "#{pane_id}\t#{pane_pid}\t#{@ad_pane}" {
+		d.s.t.Fatal("unexpected pane query", argv)
+	}
+	if d.fault == "run-d" {
+		var fixture struct {
+			LookupOutput string `json:"lookup_output"`
+		}
+		replayDecode(d.s.t, "testdata/delivery-switch-run-d.json", &fixture)
+		fmt.Fprint(out, fixture.LookupOutput)
+		return true, 0, nil
+	}
 	if d.tty == nil {
 		_, d.tty = ptyfix.Open(d.s.t)
 	}
@@ -64,6 +80,6 @@ func (d *deliveryReplay) terminal(ctx context.Context, argv []string, out io.Wri
 		}
 		d.missingSince, d.missingWall = d.w.clock.Now(), time.Now()
 	}
-	fmt.Fprintf(out, "%%1\t%d\t%s %%1\n", p.child.Process.Pid, p.token)
+	fmt.Fprintf(out, "%%1\t%d\t%s %%1\n", panePID, p.token)
 	return true, 0, nil
 }

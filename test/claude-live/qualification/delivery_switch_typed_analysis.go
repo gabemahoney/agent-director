@@ -23,7 +23,7 @@ func deliveryTypedEvidence(c *Capture) []runner.Result {
 			for _, pair := range []struct {
 				cmd    runner.Command
 				output string
-			}{{p.Lookup, p.LookupOutput}, {p.Terminal, p.TerminalOutput}} {
+			}{{p.Get, p.GetOutput}, {p.Lookup, p.LookupOutput}, {p.Terminal, p.TerminalOutput}} {
 				if pair.cmd.Stdout == "" {
 					continue
 				} // An unsuccessful probe may stop at lookup.
@@ -32,6 +32,19 @@ func deliveryTypedEvidence(c *Capture) []runner.Result {
 					er = corrupt("raw-mode output differs from indexed command")
 				}
 				err = deliveryErrors(err, er)
+			}
+			if p.StoreRef != "" {
+				var saved runner.Snapshot
+				er := c.json(p.StoreRef, &saved)
+				if er == nil && !reflect.DeepEqual(saved, p.Store) {
+					er = corrupt("raw-mode store differs from indexed snapshot")
+				}
+				err = deliveryErrors(err, er)
+			}
+			// A failed owner lookup has no input command to reach deliveryRawCheck.
+			// Retain its diagnostic, including older run-d captures with no Get.
+			if !p.Raw && p.Error != "" {
+				err = deliveryErrors(err, absent("typed-readiness-unavailable: %s: %s", ob.Case, p.Error))
 			}
 		}
 		if err != nil {
@@ -83,6 +96,15 @@ func deliveryRawCheck(c Capture, id string, input runner.Command) runner.Result 
 		return deliveryJudgment(id+"/raw-mode", deliveryErrors(err, absent("typed-readiness-unconfirmed: %s lacks a raw-mode observation", id)), nil)
 	}
 	p, ob := *selected, selectedOb
+	// The input guard can stop after a successful raw probe but before send.
+	// An absent or malformed input is evidence to judge, never an argv to index.
+	if reflect.DeepEqual(input, runner.Command{}) {
+		return deliveryJudgment(id+"/raw-mode", deliveryErrors(err, absent("typed-readiness-unconfirmed: %s lacks an input command", id)), p)
+	}
+	iid := deliveryArg(input.Argv, "--instance-id")
+	if len(input.Argv) < 2 || input.Argv[0] == "" || (input.Argv[1] != "send-keys" && input.Argv[1] != "pause") || iid == "" {
+		return deliveryJudgment(id+"/raw-mode", deliveryErrors(err, corrupt("raw-mode input command has invalid argv")), p)
+	}
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal([]byte(ob.Data), &fields)
 	for _, name := range []string{"canonical", "echo", "cr_to_nl", "raw"} {
@@ -90,32 +112,42 @@ func deliveryRawCheck(c Capture, id string, input runner.Command) runner.Result 
 			err = corrupt("raw-mode evidence omits terminal flag %s", name)
 		}
 	}
-	iid := deliveryArg(input.Argv, "--instance-id")
 	o, ok := c.ownerDuring(iid, input.Started, input.Ended)
 	if !ok {
 		err = deliveryErrors(err, absent("raw-mode input lacks its owned Launch"))
 	} else if p.Owner.InstanceID != iid || p.Owner.LaunchToken != o.Owner.LaunchToken || p.Owner.SessionID != o.Owner.SessionID || p.Owner.PID != o.Owner.PID || p.Owner.ProcessStart != o.Owner.ProcessStart || p.Owner.Socket != o.Owner.Socket || p.Owner.CWD != o.Owner.CWD || p.Owner.Exited || ob.Instance != iid || p.Owner.Started != o.Owner.Started {
 		err = corrupt("raw-mode evidence belongs to another Launch")
 	}
-	if p.Error != "" || p.Canonical || p.Echo || p.CRToNL || p.At.IsZero() || !p.At.Equal(ob.Ended) || !p.Lookup.Started.Equal(ob.Started) || p.At.Before(p.Terminal.Ended) || p.Terminal.Started.Before(p.Lookup.Ended) || p.Lookup.Started.Before(p.Owner.Started) || input.Started.Before(p.At) {
+	target, addressErr := deliveryPaneTarget([]byte(p.GetOutput), p.Store, p.Owner)
+	if addressErr != nil {
+		err = deliveryErrors(err, corrupt("raw-mode address is not the owned public/store identity: %v", addressErr))
+	}
+	if p.StoreRef == "" || p.Store.Observed.IsZero() || p.Store.ReadCompleted.Before(p.Store.Observed) || p.Lookup.Started.Before(p.Get.Ended) || p.Error != "" || p.Canonical || p.Echo || p.CRToNL || p.At.IsZero() || !p.At.Equal(ob.Ended) || !p.Get.Started.Equal(ob.Started) || p.At.Before(p.Terminal.Ended) || p.Terminal.Started.Before(p.Lookup.Ended) || p.Get.Started.Before(p.Owner.Started) || input.Started.Before(p.At) {
 		err = corrupt("raw-mode fact is false or outside its pre-input interval")
 	}
 	for _, pair := range []struct {
-		cmd            runner.Command
-		target, format string
-	}{{p.Lookup, "=" + iid, deliveryPaneIdentity}, {p.Terminal, p.Pane, "#{pane_tty}"}} {
+		cmd  runner.Command
+		argv []string
+	}{
+		{p.Get, []string{input.Argv[0], "get", "--instance-id", iid}},
+		{p.Lookup, []string{"tmux", "-S", p.Owner.Socket, "display-message", "-p", "-t", target, deliveryPaneIdentity}},
+		{p.Terminal, []string{"tmux", "-S", p.Owner.Socket, "display-message", "-p", "-t", target, deliveryPaneTerminal}},
+	} {
 		original, ok := c.Commands[pair.cmd.Stdout]
-		want := []string{"tmux", "-S", p.Owner.Socket, "display-message", "-p", "-t", pair.target, pair.format}
-		if !ok || !reflect.DeepEqual(original, pair.cmd) || !slices.Equal(pair.cmd.Argv, want) || pair.cmd.ExitCode != 0 || pair.cmd.Timeout || pair.cmd.SpawnError != "" || pair.cmd.Started.IsZero() || pair.cmd.Ended.Before(pair.cmd.Started) {
+		if !ok || !reflect.DeepEqual(original, pair.cmd) || !slices.Equal(pair.cmd.Argv, pair.argv) || pair.cmd.ExitCode != 0 || pair.cmd.Timeout || pair.cmd.SpawnError != "" || pair.cmd.Started.IsZero() || pair.cmd.Ended.Before(pair.cmd.Started) {
 			err = corrupt("raw-mode evidence lacks its exact successful kit-socket command")
 		}
 	}
-	pane, paneErr := deliveryOwnedPane(p.LookupOutput, p.Owner)
-	tty, ttyErr := deliveryTTY(p.TerminalOutput)
+	var spawn runner.Row
+	if len(p.Store.Tables["spawns"]) == 1 {
+		spawn = p.Store.Tables["spawns"][0]
+	}
+	pane, paneErr := deliveryOwnedPane(p.LookupOutput, p.Owner, spawn)
+	tty, ttyErr := deliveryOwnedTTY(p.TerminalOutput, p.Owner, spawn, p.Pane)
 	if paneErr != nil || ttyErr != nil || pane != p.Pane || tty != p.TTY || ob.Command != p.Terminal.Stdout {
 		err = corrupt("raw-mode pane/tty differs from its command output")
 	}
-	return deliveryJudgment(id+"/raw-mode", err, p, p.Lookup.Stdout, p.Terminal.Stdout, "raw/qualification-observations.json")
+	return deliveryJudgment(id+"/raw-mode", err, p, p.Get.Stdout, p.StoreRef, p.Lookup.Stdout, p.Terminal.Stdout, "raw/qualification-observations.json")
 }
 
 func deliveryTypedPaneCheck(c Capture, x runner.Case) error {

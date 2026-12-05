@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 	"github.com/gabemahoney/agent-director/test/claude-live/signals"
 )
@@ -19,24 +20,47 @@ import (
 // DeliverySwitchRawMode records an OS observation, not a provider readiness or
 // submission claim. The MI's option E requires this fact with no timed settle.
 type DeliverySwitchRawMode struct {
-	Owner          runner.Owned   `json:"owner"`
-	Pane           string         `json:"pane"`
-	TTY            string         `json:"tty"`
-	Canonical      bool           `json:"canonical"`
-	Echo           bool           `json:"echo"`
-	CRToNL         bool           `json:"cr_to_nl"`
-	Raw            bool           `json:"raw"`
-	At             time.Time      `json:"at"`
-	Lookup         runner.Command `json:"lookup"`
-	LookupOutput   string         `json:"lookup_output"`
-	Terminal       runner.Command `json:"terminal"`
-	TerminalOutput string         `json:"terminal_output"`
-	Error          string         `json:"error,omitempty"`
+	Owner          runner.Owned    `json:"owner"`
+	Store          runner.Snapshot `json:"store"`
+	StoreRef       string          `json:"store_ref"`
+	Get            runner.Command  `json:"get"`
+	GetOutput      string          `json:"get_output"`
+	Pane           string          `json:"pane"`
+	TTY            string          `json:"tty"`
+	Canonical      bool            `json:"canonical"`
+	Echo           bool            `json:"echo"`
+	CRToNL         bool            `json:"cr_to_nl"`
+	Raw            bool            `json:"raw"`
+	At             time.Time       `json:"at"`
+	Lookup         runner.Command  `json:"lookup"`
+	LookupOutput   string          `json:"lookup_output"`
+	Terminal       runner.Command  `json:"terminal"`
+	TerminalOutput string          `json:"terminal_output"`
+	Error          string          `json:"error,omitempty"`
 }
 
 const deliveryPaneIdentity = "#{pane_id}\t#{pane_pid}\t#{@ad_pane}"
+const deliveryPaneTerminal = deliveryPaneIdentity + "\t#{pane_tty}"
 
-func deliveryOwnedPane(output string, owner runner.Owned) (string, error) {
+// The public row supplies the address; the scoped store read binds it to the
+// Launch and its pane process, which need not equal the agent process.
+func deliveryPaneTarget(raw []byte, s runner.Snapshot, owner runner.Owned) (string, error) {
+	row, err := deliveryPublicRow(raw, "get", owner.InstanceID)
+	if err != nil {
+		return "", err
+	}
+	if err = validateSnapshot(s, owner); err != nil {
+		return "", err
+	}
+	spawn := s.Tables["spawns"][0]
+	name := runner.Text(row, "tmux_session_name")
+	if tmux.Unusable(name) != tmux.UnusableNone || name != runner.Text(spawn, "tmux_session_name") || owner.Socket == "" || runner.Text(row, "tmux_socket") != owner.Socket || runner.Text(spawn, "tmux_socket") != owner.Socket || owner.SessionID == "" || runner.Text(row, "session_id") != owner.SessionID || runner.Text(row, "cwd") != owner.CWD || runner.Text(row, "agent") != "claude" || runner.Text(row, "state") != "waiting" || runner.Text(spawn, "state") != "waiting" || owner.PID <= 0 || runner.Number(spawn, "pid") != int64(owner.PID) || owner.ProcessStart == "" || runner.Text(spawn, "proc_starttime") != owner.ProcessStart || owner.Exited {
+		return "", errors.New("typed readiness address does not belong to the live owned Launch")
+	}
+	return "=" + name + ":", nil
+}
+
+func deliveryOwnedPane(output string, owner runner.Owned, spawn runner.Row) (string, error) {
 	fields := strings.Split(strings.TrimSuffix(output, "\n"), "\t")
 	if len(fields) != 3 || len(fields[0]) < 2 || fields[0][0] != '%' {
 		return "", errors.New("typed readiness lacks an owned pane identity")
@@ -45,12 +69,22 @@ func deliveryOwnedPane(output string, owner runner.Owned) (string, error) {
 		return "", err
 	}
 	pid, err := strconv.Atoi(fields[1])
-	// The pane process can be an ancestor of the reported agent process. The
-	// exact pane-scoped launch label, not equality with the agent PID, binds it.
-	if err != nil || pid <= 0 || owner.PID <= 0 || owner.LaunchToken == "" || fields[2] != owner.LaunchToken+" "+fields[0] {
+	if err != nil || pid <= 0 || owner.PID <= 0 || owner.LaunchToken == "" || fields[0] != runner.Text(spawn, "pane_id") || int64(pid) != runner.Number(spawn, "pane_pid") || fields[2] != owner.LaunchToken+" "+fields[0] {
 		return "", errors.New("typed readiness pane does not belong to the exact Launch")
 	}
 	return fields[0], nil
+}
+
+func deliveryOwnedTTY(output string, owner runner.Owned, spawn runner.Row, pane string) (string, error) {
+	fields := strings.Split(strings.TrimSuffix(output, "\n"), "\t")
+	if len(fields) != 4 {
+		return "", errors.New("typed readiness lacks an owned terminal identity")
+	}
+	got, err := deliveryOwnedPane(strings.Join(fields[:3], "\t"), owner, spawn)
+	if err != nil || got != pane {
+		return "", errors.New("typed readiness terminal changed its owned pane")
+	}
+	return deliveryTTY(fields[3])
 }
 
 func deliveryTTY(output string) (string, error) {
@@ -75,17 +109,31 @@ func (e *Exercise) deliveryRawMode(ctx context.Context, iid, id string) (bool, e
 	e.sequence++
 	label := fmt.Sprintf("%s-raw-%04d", id, e.sequence)
 	var b []byte
-	p.Lookup, b, err = r.Commands.Run(ctx, label+"-owner", 5*time.Second, "tmux", "-S", r.Socket, "display-message", "-p", "-t", "="+iid, deliveryPaneIdentity)
-	p.LookupOutput = string(b)
+	p.Get, b, err = e.deliveryCommand(ctx, iid, label+"-get", "get", "--instance-id", iid)
+	p.GetOutput = string(b)
 	if err == nil {
-		p.Pane, err = deliveryOwnedPane(p.LookupOutput, o)
+		p.Store, err = e.observe(ctx, iid, label+"-store")
+		if err == nil {
+			p.StoreRef = e.Observations[len(e.Observations)-1].Snapshot
+		}
+	}
+	var target string
+	if err == nil {
+		target, err = deliveryPaneTarget([]byte(p.GetOutput), p.Store, o)
 	}
 	if err == nil {
-		p.Terminal, b, err = r.Commands.Run(ctx, label+"-tty", 5*time.Second, "tmux", "-S", r.Socket, "display-message", "-p", "-t", p.Pane, "#{pane_tty}")
+		p.Lookup, b, err = r.Commands.Run(ctx, label+"-owner", 5*time.Second, "tmux", "-S", o.Socket, "display-message", "-p", "-t", target, deliveryPaneIdentity)
+		p.LookupOutput = string(b)
+	}
+	if err == nil {
+		p.Pane, err = deliveryOwnedPane(p.LookupOutput, o, p.Store.Tables["spawns"][0])
+	}
+	if err == nil {
+		p.Terminal, b, err = r.Commands.Run(ctx, label+"-tty", 5*time.Second, "tmux", "-S", o.Socket, "display-message", "-p", "-t", target, deliveryPaneTerminal)
 		p.TerminalOutput = string(b)
 	}
 	if err == nil {
-		p.TTY, err = deliveryTTY(p.TerminalOutput)
+		p.TTY, err = deliveryOwnedTTY(p.TerminalOutput, o, p.Store.Tables["spawns"][0], p.Pane)
 	}
 	if err == nil {
 		p.Canonical, p.Echo, p.CRToNL, err = deliveryTerminalFlags(p.TTY)
@@ -102,7 +150,7 @@ func (e *Exercise) deliveryRawMode(ctx context.Context, iid, id string) (bool, e
 	if encodeErr != nil {
 		return false, errors.Join(err, encodeErr)
 	}
-	e.Observations = append(e.Observations, Observation{Case: id, Instance: iid, Kind: "delivery-switch-raw-mode", Started: p.Lookup.Started, Ended: p.At, Command: p.Terminal.Stdout, Data: string(data)})
+	e.Observations = append(e.Observations, Observation{Case: id, Instance: iid, Kind: "delivery-switch-raw-mode", Started: p.Get.Started, Ended: p.At, Command: p.Terminal.Stdout, Data: string(data)})
 	return p.Raw, err
 }
 

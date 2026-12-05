@@ -860,6 +860,17 @@
         "spawn-DS-typed"
       ],
       "denies": 0
+    },
+    {
+      "name": "run-d",
+      "fault": "run-d",
+      "exit_starts": 0,
+      "inputs": null,
+      "actual": 0,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
     }
   ]
 }

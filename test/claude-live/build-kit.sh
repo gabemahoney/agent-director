@@ -78,6 +78,11 @@ done < "$work/kit-files"
 jq -n --arg base "$base" --arg tree "$tree" --arg source "$source_hash" --arg diff "$diff_hash" --argjson dirty "$dirty" --arg version "$version" --arg platform "$target" --slurpfile files "$work/files.json" \
     '{schema:1,base_commit:$base,snapshot_tree:$tree,source_sha256:$source,diff_sha256:$diff,dirty:$dirty,version:$version,commit_stamp:$base,platform:$platform,files:$files[0]}' > "$kit/kit.json"
 "$kit/bin/claude-live" verify-kit --kit "$kit" > "$work/verified.json"
+# Parent directories can carry setgid even with umask 077. Clear special bits
+# explicitly (numeric chmod alone preserves setgid on directories).
+find "$kit" -type d -exec chmod u=rwx,go=,a-s,a-t {} +
+unsafe_dir=$(find "$kit" -type d -perm /7022 -print -quit)
+[[ -z $unsafe_dir ]] || { echo 'kit directory has unsafe mode bits' >&2; exit 2; }
 tar -C "$kit" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf "$work/claude-live-kit.tar.gz" bin payload skills docs qualification kit.json
 archive_hash=$(sha256sum < "$work/claude-live-kit.tar.gz"); archive_hash=${archive_hash%% *}
 printf '%s  claude-live-kit.tar.gz\n' "$archive_hash" > "$work/claude-live-kit.tar.gz.sha256"

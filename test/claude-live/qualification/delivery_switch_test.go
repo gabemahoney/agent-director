@@ -182,20 +182,33 @@ func (u *deliveryUnit) typedRaw(index int, id string, at int64) {
 	o := u.c.Owners[index].Owner
 	o.Exited, o.StoppedAt = false, time.Time{}
 	p := q.DeliverySwitchRawMode{Owner: o, Pane: "%1", TTY: "/dev/pts/1", Raw: true, At: evidenceTime(at - 1)}
-	p.LookupOutput = fmt.Sprintf("%%1\t%d\t%s %%1\n", o.PID, o.LaunchToken)
-	p.TerminalOutput = p.TTY + "\n"
-	p.Lookup = runner.Command{Name: id + "-raw-owner", Argv: []string{"tmux", "-S", o.Socket, "display-message", "-p", "-t", "=" + o.InstanceID, "#{pane_id}\t#{pane_pid}\t#{@ad_pane}"}, Started: evidenceTime(at - 3), Ended: evidenceTime(at - 2), Stdout: "raw/" + id + "-owner.stdout"}
-	p.Terminal = runner.Command{Name: id + "-raw-tty", Argv: []string{"tmux", "-S", o.Socket, "display-message", "-p", "-t", p.Pane, "#{pane_tty}"}, Started: evidenceTime(at - 2), Ended: evidenceTime(at - 1), Stdout: "raw/" + id + "-tty.stdout"}
+	name := "session-" + o.InstanceID
+	// A pane's process need not be the agent process. Keep these distinct.
+	panePID := o.PID + 100
+	p.Get = runner.Command{Name: id + "-raw-get", Argv: []string{"ad", "get", "--instance-id", o.InstanceID}, Started: evidenceTime(at - 4), Ended: evidenceTime(at - 3), Stdout: "raw/" + id + "-get.stdout"}
+	b, err := json.Marshal(runner.Row{"instance_id": o.InstanceID, "session_id": o.SessionID, "cwd": o.CWD, "agent": "claude", "state": "waiting", "tmux_session_name": name, "tmux_socket": o.Socket})
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	p.GetOutput = string(b)
+	p.Store = runner.Snapshot{InstanceID: o.InstanceID, Observed: evidenceTime(at - 3), ReadCompleted: evidenceTime(at - 3), Tables: map[string][]runner.Row{"spawns": {{"instance_id": o.InstanceID, "session_id": o.SessionID, "launch_token": o.LaunchToken, "state": "waiting", "tmux_session_name": name, "tmux_socket": o.Socket, "pid": o.PID, "proc_starttime": o.ProcessStart, "pane_id": p.Pane, "pane_pid": panePID}}}}
+	p.StoreRef = "raw/" + id + "-raw-store.json"
+	u.f.Put(p.StoreRef, p.Store)
+	u.c.Snapshots[p.StoreRef] = p.Store
+	p.LookupOutput = fmt.Sprintf("%%1\t%d\t%s %%1\n", panePID, o.LaunchToken)
+	p.TerminalOutput = strings.TrimSuffix(p.LookupOutput, "\n") + "\t" + p.TTY + "\n"
+	p.Lookup = runner.Command{Name: id + "-raw-owner", Argv: []string{"tmux", "-S", o.Socket, "display-message", "-p", "-t", "=" + name + ":", "#{pane_id}\t#{pane_pid}\t#{@ad_pane}"}, Started: evidenceTime(at - 3), Ended: evidenceTime(at - 2), Stdout: "raw/" + id + "-owner.stdout"}
+	p.Terminal = runner.Command{Name: id + "-raw-tty", Argv: []string{"tmux", "-S", o.Socket, "display-message", "-p", "-t", "=" + name + ":", "#{pane_id}\t#{pane_pid}\t#{@ad_pane}\t#{pane_tty}"}, Started: evidenceTime(at - 2), Ended: evidenceTime(at - 1), Stdout: "raw/" + id + "-tty.stdout"}
 	for _, pair := range []struct {
 		cmd    runner.Command
 		output string
-	}{{p.Lookup, p.LookupOutput}, {p.Terminal, p.TerminalOutput}} {
+	}{{p.Get, p.GetOutput}, {p.Lookup, p.LookupOutput}, {p.Terminal, p.TerminalOutput}} {
 		u.c.Commands[pair.cmd.Stdout] = pair.cmd
 		u.f.PutBytes(pair.cmd.Stdout, []byte(pair.output))
 	}
 	u.observation(id, "delivery-switch-raw-mode", at-1, p)
 	ob := &u.c.Observations[len(u.c.Observations)-1]
-	ob.Instance, ob.Command, ob.Started = o.InstanceID, p.Terminal.Stdout, p.Lookup.Started
+	ob.Instance, ob.Command, ob.Started = o.InstanceID, p.Terminal.Stdout, p.Get.Started
 }
 func newDeliveryUnit(t *testing.T) *deliveryUnit {
 	t.Helper()

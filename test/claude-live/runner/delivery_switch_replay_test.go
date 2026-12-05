@@ -156,6 +156,15 @@ func TestDeliverySwitchReplay(t *testing.T) {
 			if v.Status == "pass" || tc.Fault == "" && v.Status != "not_completed" {
 				t.Fatalf("synthetic prefix verdict: %+v", v)
 			}
+			if tc.Fault == "run-d" {
+				if v.Status != "not_completed" || d.missingTimeout {
+					t.Fatalf("run-d must fail closed immediately: %+v; timeout=%v", v, d.missingTimeout)
+				}
+				want := "typed-readiness-unavailable: owned pane did not establish raw mode; no input sent\ntyped readiness lacks an owned pane identity"
+				if phaseErr.Error() != want {
+					t.Fatalf("run-d cause: %v", phaseErr)
+				}
+			}
 			if strings.HasPrefix(tc.Fault, "memory-") && v.Status != "not_completed" {
 				t.Errorf("memory baseline fault verdict = %s", v.Status)
 			}
@@ -408,7 +417,7 @@ func (d *deliveryReplay) spawn(p *replayParent) {
 	replayWrite(d.s.t, p.transcript, nil)
 	p.prompt = ""
 	d.s.bind(p, false)
-	d.s.sql("UPDATE spawns SET state='waiting',session_id=? WHERE instance_id=?", p.session, p.id)
+	d.s.sql("UPDATE spawns SET state='waiting',session_id=?,tmux_session_name=?,pane_id='%1',pane_pid=? WHERE instance_id=?", p.session, "session-"+p.id, d.procs[p.child].toolPID, p.id)
 	d.mode[p.id] = "busy_send"
 	if strings.HasSuffix(p.id, "DS-typed") {
 		d.mode[p.id] = "typed"
@@ -425,7 +434,7 @@ func (d *deliveryReplay) current(id string) *replayParent {
 	return nil
 }
 func (d *deliveryReplay) public(p *replayParent) runner.Row {
-	row := runner.Row{"instance_id": p.id, "session_id": p.session, "cwd": p.cwd, "jsonl_path": p.transcript, "agent": "claude", "state": "waiting", "busy_send": "not_covered", "agent_args": d.native[p.id], "permission_requests": []any{}}
+	row := runner.Row{"instance_id": p.id, "session_id": p.session, "cwd": p.cwd, "jsonl_path": p.transcript, "agent": "claude", "state": "waiting", "tmux_session_name": "session-" + p.id, "tmux_socket": d.s.r.Socket, "busy_send": "not_covered", "agent_args": d.native[p.id], "permission_requests": []any{}}
 	if d.mode[p.id] == "busy_send" {
 		row["busy_send"] = "covered"
 		row["agent_defaults"] = runner.Row{"confirmed_delivery": true}
@@ -777,7 +786,7 @@ func (d *deliveryReplay) command(ctx context.Context, argv []string, out io.Writ
 		at := d.w.tick().UnixMilli()
 		d.s.sql("UPDATE busy_send_launches SET phase='superseded',ended_at_ms=?,end_cause='process_exited' WHERE instance_id=? AND phase='current'", at, p.id)
 		d.s.sql("INSERT INTO busy_send_launches (launch_id,store_id,instance_id,conversation_id,life_number,launch_token,provider,busy_send,kind,phase,recorded_at_ms,held_count_limit,held_bytes_limit) SELECT ?,store_id,instance_id,conversation_id,life_number,?,provider,busy_send,'resume','current',?,held_count_limit,held_bytes_limit FROM busy_send_launches WHERE instance_id=? AND launch_token=?", "synthetic-launch-"+p.token, p.token, at, p.id, old.token)
-		d.s.sql("UPDATE spawns SET launch_token=?,launch_started_at=?,pid=?,proc_starttime=?,state='waiting',turn_starts=0 WHERE instance_id=?", p.token, at, p.child.Process.Pid, p.start, p.id)
+		d.s.sql("UPDATE spawns SET launch_token=?,launch_started_at=?,pid=?,proc_starttime=?,pane_id='%1',pane_pid=?,state='waiting',turn_starts=0 WHERE instance_id=?", p.token, at, p.child.Process.Pid, p.start, d.procs[p.child].toolPID, p.id)
 		d.w.starts[p.id] = 0
 		d.mode[p.id] = "busy_send"
 		if replayArg(argv, "--delivery") == "typed" {
@@ -936,6 +945,8 @@ func (d *deliveryReplay) assertFinalization(phaseErr error, saved runner.Manifes
 		allow("workload/precondition-not-established", "not_completed", "precondition-not-established: short foreground tool finished before Held custody; no replacement input")
 	case "raw-canonical", "raw-echo", "raw-crnl":
 		allow("workload/typed-readiness-timeout", "not_completed", "typed-readiness-timeout: owned pane did not establish raw mode; no input sent")
+	case "run-d":
+		allow("workload/typed-readiness-unavailable", "not_completed", "typed-readiness-unavailable: owned pane did not establish raw mode; no input sent")
 	case "submission-no-proof":
 		allow("workload/typed-submission-unconfirmed", "not_completed", "typed-submission-unconfirmed: no exact submission proof before the bounded wait ended; no retry")
 	case "run-c":

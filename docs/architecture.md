@@ -24118,8 +24118,14 @@ missing evidence remains incomplete and independent contradictions still fail.
 
 Typed delivery-switch actions MUST reuse `deliveryTypedReady` before DS1, DS3
 and DS4's pause, and DS1/DS3 MUST reuse `deliveryTypedSubmission` before any later
-input. The first records the MI-selected raw-tty OS precondition on the exact
-owned Launch and kit socket; it makes no TUI-readiness or submission guarantee.
+input. The first binds `get`'s `tmux_session_name` and `tmux_socket` to the owned
+Launch's scoped store snapshot and isolated kit socket. Both owner and tty
+queries use `=<tmux_session_name>:`. Pane ID/PID must match the recorded pane,
+independently of the agent PID, and `@ad_pane` must bind that pane to the Launch.
+The tty query rechecks the same identity before reading terminal flags; empty,
+partial or mismatched identity stops before input as `typed-readiness-unavailable`.
+This records the MI-selected raw-tty OS precondition, with no TUI-readiness or
+submission guarantee.
 The second requires exact owned parent prompt-hook or physical main-thread user
 transcript proof, independently of model intake/completion. Pane inspection is
 negative evidence only: pending sent text or an unavailable pane stops progress;
@@ -24132,9 +24138,11 @@ owns the raw flags, wait bounds, named stop outcomes and retained evidence.
 Live submission parsing uses only complete newline-terminated transcript rows;
 an unfinished final append or not-yet-written file remains pending and does not
 suppress exact hook proof. Other read errors and malformed complete rows remain
-terminal. Sealed parsing stays strict. `deliveryTypedEvidence` binds copied tmux
-and pane output to indexed bytes; pure typed judgments MUST reuse
-`deliveryRawCheck` and `deliveryTypedSubmissionCheck` to verify ownership, pre-input raw observation,
+terminal. Sealed parsing stays strict. `deliveryTypedEvidence` binds copied
+`get`, tmux and pane output and the scoped store snapshot to indexed bytes,
+retaining unavailable-lookup diagnostics even without an input command. Pure
+typed judgments MUST reuse `deliveryRawCheck` and `deliveryTypedSubmissionCheck`
+to verify address/ownership, exact command arguments, pre-input raw observation,
 bounded proof and post-input pane evidence. Missing evidence stays incomplete,
 including successful command output with pending text and no submitted turn.
 
@@ -26547,11 +26555,19 @@ against recorded replies; this package proves those replies against a real
 tmux 3.3a and runs the client against it. Every observed reply is asserted
 against the same [replay catalogue](#tmux-test-doubles-replay-catalogue-recorder-and-clock-reusable-test-fixtures)
 entry the replay tests use. The package is `realtmux_test`, all `_test.go`
-files. The package doc comment is in `main_test.go`. The shared helpers are in
-`harness_test.go` (isolation, raw runner, cleanup), `harness_client_test.go`
-(production client, recording, creates, starters, generators, assertions)
-and `harness_proc_test.go` (polling, `/proc` readers). The shared lookup
-fixture is in `lookup_helpers_test.go`.
+files. The package doc comment is in `main_test.go`. The shared test-only
+isolation, bounded tmux execution and verified process cleanup live in
+`internal/testsupport/realtmuxfix`, reused by `test/realtmux` and the real-tmux
+test in `test/claude-live/qualification`. `harness_test.go` retains the real-tmux
+suite's raw-client configuration and delegates that common setup;
+`harness_client_test.go` holds the production client, recording, creates,
+starters, generators and assertions. `harness_proc_test.go` retains polling
+and process observations and delegates its stat reader to the shared support.
+The shared lookup fixture remains in `lookup_helpers_test.go`.
+
+**Must use:** tests needing real-tmux isolation, bounded raw tmux commands or
+verified process cleanup must reuse `internal/testsupport/realtmuxfix`, directly
+or through a suite wrapper.
 
 **The stand-in `codex` and its record** (`codex_standin_test.go`,
 `codex_launch_test.go`). The sandbox has no Codex, so a Codex launch's real-tmux
@@ -27019,8 +27035,8 @@ comment has the detail):
   b.vqr) and checks the row is gone from the store. It returns each candidate as a `procCandidate` (`ID`, `Class`,
   `Env`, `Ended`).
 
-**Must use:** later real-tmux tests (the lookup scenarios, then the verb
-tests per SR-20.7) add their cases to `test/realtmux`. They reuse these helpers
+**Must use:** new cases for `test/realtmux`'s client/verb contract (lookup
+scenarios and verb tests per SR-20.7) stay in that suite. They reuse these helpers
 and never shell out to tmux themselves, never pass a socket outside
 `rt.Dir`, and never spell a reply wording: it comes from the catalogue.
 Every real-tmux lookup test builds its agents, rows, lookups and
@@ -27042,9 +27058,10 @@ every `-t` target a session or pane id, as `procedureRemove` does. It checks ref
 adoption with `assertAdopted`. It observes panes by pane id through
 `rt.capture`, `idtWorld` and `idtSame`, and uses `waitPaneShows` or
 `idtSendAndSee` as a barrier, never a sleep.
-New helpers go in a `harness_*_test.go` file other than `harness_test.go`,
-or in a named fixture file such as `lookup_helpers_test.go` for a
-feature's shared fixture.
+New suite-specific helpers in `test/realtmux` go in a `harness_*_test.go` file
+other than `harness_test.go`, or in a named fixture file such as
+`lookup_helpers_test.go` for a feature's shared fixture. Shared real-tmux
+infrastructure belongs in `internal/testsupport/realtmuxfix`.
 
 ### apitest `[tmux]` config writer (reusable test fixture)
 
