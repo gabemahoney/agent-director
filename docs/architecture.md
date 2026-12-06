@@ -29999,11 +29999,12 @@ fake-tmux tables beside it are removed with it.
 
 It also exports `spawnClaude(client, params)` and
 `makeTemplateClaude(client, params)`, which call `client.spawn` and
-`client.makeTemplate` with `agent: "claude"` under the given params (the
-params may override it). A spawn must name an agent, and a template with
-`agent_args` must name one, so a TypeScript test that launches or saves a
-template uses them rather than repeating `agent: "claude"`; a test of the
-agent input itself calls the client directly.
+`client.makeTemplate` with `agent: "claude"` and, when the effective agent is
+Claude, `delivery: "busy_send"` under the given params. Explicit overrides,
+including `delivery: undefined`, pass through unchanged. A spawn must name an
+agent, and a template with `agent_args` must name one. A TypeScript test that
+launches or saves a template uses these helpers rather than repeating defaults. A test of a missing
+setting or of the agent input itself calls the client directly.
 
 Its other shared helpers, each with its must-use rule:
 

@@ -132,11 +132,7 @@ For Claude, `Resume(api.ResumeParams{InstanceID: id, Delivery: &delivery})`
 continues the latest recorded session using the value above. Other agents use
 `Resume(api.ResumeParams{InstanceID: id})`. See
 [life rules](../../docs/usage.md#naming-the-agent) and
-[Pause and resume](../../docs/usage.md#pause-and-resume). If resume cannot
-recover the session, reuse the same id with `SpawnParams.ReuseFinished` and the
-row's agent (`Get` shows it), starting a fresh conversation with no memory of
-the old conversation. Claude also supplies `Delivery` on the call or through
-the named Template; other agents omit it. Recovery rules are in
+[Pause and resume](../../docs/usage.md#pause-and-resume). For failed resume, see
 [Transcript recovery](../../docs/caller-contract.md#transcript-recovery).
 Cursor startup and asynchronous failures are covered by
 [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries).
