@@ -1,7 +1,9 @@
 package spawn
 
 import (
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/gabemahoney/agent-director/internal/config"
@@ -74,6 +76,28 @@ func composeEnv(r Resolved) map[string]string {
 		out["PATH"] = os.Getenv("PATH")
 	}
 	return out
+}
+
+// normalizeClaudeConfigEnv translates Claude's empty selection marker to the
+// pane unset policy without changing the saved selection or caller-owned data.
+// Must use at early size checks and after native preparation before creation:
+// tmux's -e KEY= sets empty, and an explicit key defeats its unset wrapper.
+func normalizeClaudeConfigEnv(req CreateRequest) CreateRequest {
+	value, selected := req.Env[envClaudeConfigDir]
+	if req.Agent != config.AgentClaude || !selected || value != "" {
+		return req
+	}
+	req.Env = maps.Clone(req.Env)
+	delete(req.Env, envClaudeConfigDir)
+	unset := req.UnsetEnv
+	if unset == nil {
+		unset = req.ExcludeEnv
+	}
+	req.UnsetEnv = slices.Clone(unset)
+	if !slices.Contains(req.UnsetEnv, envClaudeConfigDir) {
+		req.UnsetEnv = append(req.UnsetEnv, envClaudeConfigDir)
+	}
+	return req
 }
 
 // normalizeLabelKey applies SRD §7.2 step 5: uppercase, non-alphanumeric
