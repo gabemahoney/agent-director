@@ -298,6 +298,14 @@ func TestDeliverySwitchReplay(t *testing.T) {
 			var saved runner.Manifest
 			replayDecode(t, filepath.Join(s.r.Evidence.Root, "manifest.json"), &saved)
 			d.assertFinalization(phaseErr, saved, l)
+			if tc.Name == "DS4-zero" {
+				// t2.xci.bi.po: collection must retain run g's provider event.
+				b, _ := json.Marshal(l.Activities)
+				var activities []runner.Row
+				if json.Unmarshal(b, &activities) != nil || len(activities) != 1 || activities[0]["origin"] != "provider-internal" || runner.Text(activities[0], "reason") == "" {
+					t.Errorf("provider-internal activity missing from ledger: %s", b)
+				}
+			}
 			for _, x := range saved.Cases {
 				if x.Command != "" {
 					if _, ok := saved.Artifacts[x.Command]; !ok {
@@ -494,6 +502,10 @@ func (d *deliveryReplay) intake(p *replayParent, id, text string, typed bool) {
 			d.w.journal[p.id] = append(d.w.journal[p.id], row)
 		}
 		d.w.flush(p)
+		if d.s.tc.name == "DS4-zero" {
+			d.w.hook(p, "Stop", runner.Row{"stop_hook_active": false})
+			d.w.hook(p, "SubagentStop", runner.Row{"agent_id": "internal", "agent_type": "", "agent_transcript_path": filepath.Join(filepath.Dir(p.transcript), p.session, "subagents", "agent-internal.jsonl")})
+		}
 	}
 	if id == "DS5" {
 		d.refusal(p)

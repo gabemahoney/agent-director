@@ -802,6 +802,18 @@ verified. Retain raw VM paths, identities, kit/build/analysis job IDs and verdic
 The isolated summary requires all four checks and reports only selected scope;
 `full_status` and `b3_measurement_status` stay `not_completed` even on pass.
 
+Delivery-switch retains a transcript-less `SubagentStop` as `provider-internal`,
+with its hook reference and reason, only on an owned session after that launch's
+owned `Stop`, with an empty `agent_type`, no preceding `SubagentStart` for that
+agent and no preceding Agent/Task call, and a canonical or absent child transcript
+path. Accounting must pass and every recorded model request must be attributed
+to an owned parent start; an unknown or non-main request prevents this exception.
+The ledger records the transcript's absence and the classification reason.
+Offline analysis checks the same conditions from the sealed capture. Older
+captures' exact missing-file observations can be rejudged, with the original
+capture unchanged and the event retained in the verdict. Any other missing child
+transcript or independent collection error remains a failure or `not_completed`.
+
 ### A1 HOME restoration
 
 This operator step is required after the run or any stop after A1 preparation

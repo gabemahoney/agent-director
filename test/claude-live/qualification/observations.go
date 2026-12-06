@@ -212,7 +212,7 @@ func (e *Exercise) finalize(ctx context.Context) error {
 		if agent := runner.Text(h.Payload, "agent_id"); agent != "" {
 			if !agents[agent] {
 				activity, er := e.collectActivity(h)
-				if er != nil {
+				if er != nil && !activity.TranscriptAbsent {
 					r.Problem("activity-evidence", "not_completed", er)
 				}
 				activities = append(activities, activity)
@@ -413,6 +413,7 @@ func (e *Exercise) finalize(ctx context.Context) error {
 				}
 			}
 		}
+		e.classifyCollectedActivities(l, facts)
 		return nil
 	})
 	allExited := true
@@ -474,6 +475,10 @@ func (e *Exercise) collectActivity(h HookFact) (Activity, error) {
 	}
 	data, err := runner.Read(base, rel)
 	if err != nil {
+		if os.IsNotExist(err) {
+			a.TranscriptAbsent = true
+			a.Reason = "child transcript does not exist"
+		}
 		return a, err
 	}
 	ref := "raw/activity-" + a.Agent + ".jsonl"

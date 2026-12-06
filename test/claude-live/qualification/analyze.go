@@ -81,7 +81,9 @@ func AnalyzePhase(root string) runner.Verdict {
 	case "signals":
 		checks = append(checks, c.ciResults()...)
 	}
-	return PhaseResult(c.Manifest, checks)
+	manifest, activityChecks := activityEvidence(c)
+	checks = append(checks, activityChecks...)
+	return PhaseResult(manifest, checks)
 }
 
 func checkScheduledStarts(c Capture) runner.Result {

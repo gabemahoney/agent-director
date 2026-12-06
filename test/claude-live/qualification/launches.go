@@ -47,6 +47,9 @@ type Activity struct {
 	Agent    string   `json:"agent"`
 	Requests []string `json:"requests"`
 	Evidence []string `json:"evidence"`
+
+	Reason           string `json:"reason,omitempty"`
+	TranscriptAbsent bool   `json:"transcript_absent,omitempty"`
 }
 type LaunchOptions struct {
 	Delivery   string
