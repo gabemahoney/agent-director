@@ -1257,7 +1257,7 @@ var Verbs = []VerbDef{
 				AllowEmpty:    true,
 				AllowedValues: nil,
 			},
-		}, agentDefaultParams("Omitted keeps the conversation's. ", coveredOnlyLaunch)...),
+		}, agentDefaultParams("Omitted keeps the conversation's only without a delivery switch; see docs/caller-contract.md#launch-end-resume-and-reuse. ", coveredOnlyLaunch)...),
 		ResultFields: []FieldDef{
 			{Name: "instance_id", Type: "string", Description: "The same id passed in (resume keeps the instance id).", Nullable: false, AllowEmpty: false, AllowedValues: nil},
 			{
