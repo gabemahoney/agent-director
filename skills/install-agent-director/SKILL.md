@@ -336,7 +336,9 @@ Going back across an exempt schema conversion instead requires the
        API automatically.
      - **(b) Skip.** agent-director stays a CLI: a Claude can still
        call it via `Bash` (e.g. `agent-director spawn ...`), and
-       humans use it from the shell. Pick this if you don't want it
+       humans use it from the shell. Claude launches must state `delivery`
+       as `busy_send` or `typed` on the call or in their Template; other
+       agents leave it out. Pick this if you don't want it
        cluttering every session's MCP tool list, or you'll only call
        it from scripts/cron.
    - *Default:* (b) — OFF. MCP registration is the right call for

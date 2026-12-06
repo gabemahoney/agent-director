@@ -252,15 +252,18 @@ func assertDisagree(t *testing.T, recs []map[string]any, r store.LiveSpawnIdenti
 // per row, with the fields of the observation behind it and the row's settled action; two rows sharing one lookup
 // each get their own, and a second sweep writes one more per row.
 func TestFindMissingDisagreeReasons(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	for _, c := range dgCases() {
 		t.Run(c.name, func(t *testing.T) {
+			isolateFindMissingTrail(t)
 			before := trailLen(t)
 			run := dgSweep(t, "dg", c)
 			assertDisagree(t, dgRecords(t, before, run.row.InstanceID, run.st), run.row, c.want)
 		})
 	}
 	t.Run("two rows sharing one lookup, two sweeps", func(t *testing.T) {
+		isolateFindMissingTrail(t)
 		var rows []store.LiveSpawnIdentity
 		var sessions []tmuxfix.SeedSession
 		for i, sfx := range []string{"a", "b"} {
@@ -308,6 +311,7 @@ func foRuns(t *testing.T, prefix string) []string {
 // give the same result lists, writes, rows and log lines as with a working trail.
 func TestFindMissingDisagreeFailOpen(t *testing.T) {
 	// Serial: it checks every record written to the shared trail since its mark.
+	isolateFindMissingTrail(t)
 	prefix := "fo-" + uuid.NewString()[:8]
 	before := trailLen(t)
 	want := foRuns(t, prefix)

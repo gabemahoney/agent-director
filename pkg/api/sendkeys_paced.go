@@ -26,9 +26,9 @@ const (
 )
 
 // pacedTextMaxBytes is the longest text paced typing takes, so that even after
-// pending Claude's readiness wait a send is meant to end inside a 30 s client
-// timeout instead of being killed while it types. Its 64 pieces pause about
-// 7 s in all, and before each later piece and the Enter come the rechecks
+// pending or fresh waiting Claude's readiness wait a send is meant to end
+// inside a 30 s client timeout instead of being killed while it types. Its
+// 64 pieces pause about 7 s in all, and before each later piece and the Enter come the rechecks
 // (pacedStop): a row reread, the relay guard's reads, and an input-authority
 // recheck of two store reads, a process check, a tmux lookup and a pane
 // listing.
@@ -64,9 +64,9 @@ func pacedTextTooLong(agent, text string) string {
 // at most inputdelivery.ChunkBytes bytes (inputdelivery.Split: rune-aligned,
 // and cut at that size where text is not UTF-8), pausing pacedPiecePause
 // after each, then, when enter is set, pacedEnterPause more and one Enter
-// (b.vr5). send runs pending Claude's readiness wait, input admission and
-// recordManualInput before it, as before typeText; run has refused text longer
-// than pacedTextMaxBytes.
+// (b.vr5). send runs the applicable pending or fresh waiting Claude readiness
+// wait, input admission and recordManualInput before it, as before typeText;
+// run has refused text longer than pacedTextMaxBytes.
 //
 // The first piece follows a context check and beforeWrite (with an input
 // session, the full admission recheck and, with a pane hash, the hash compared

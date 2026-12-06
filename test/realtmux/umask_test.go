@@ -61,9 +61,9 @@ func TestCLIRestrictiveUmask(t *testing.T) {
 			if got := run(bin, "list"); strings.TrimSpace(got) != `{"spawns":[]}` {
 				t.Fatalf("fresh list = %s", got)
 			}
-			run(bin, "make-template", "--name", "t1", "--agent", "claude")
-			run(bin, "make-template", "--name", "t1", "--agent", "claude", "--overwrite")
-			run(bin, "spawn", "--agent", "claude", "--cwd", stub, "--instance-id", newInstanceID("umask"), "--no-pre-trust")
+			run(bin, "make-template", "--name", "t1", "--agent", "claude", "--delivery", "busy_send")
+			run(bin, "make-template", "--name", "t1", "--agent", "claude", "--delivery", "busy_send", "--overwrite")
+			run(bin, "spawn", "--agent", "claude", "--delivery", "busy_send", "--cwd", stub, "--instance-id", newInstanceID("umask"), "--no-pre-trust")
 			rt.must(t, "wait-for", channel)
 			run(bin, "list")
 			// Admin must initialize a separate fresh store under the same mask.

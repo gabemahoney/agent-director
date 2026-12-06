@@ -129,6 +129,7 @@ esac
 			t.Fatalf("constructor runtime is not private: %v", err)
 		}
 		rec := tmuxfix.NewRecorder()
+		delivery := config.DeliveryBusySend
 		id := "live-" + launch.Manifest.RunID + "-" + uuid.NewString()
 		launch.Manifest.Owned = []Owned{{InstanceID: id, CWD: launch.Home, Socket: launch.Socket, Started: launch.Now()}}
 		launch.Commands.Execute = func(ctx context.Context, argv, environment []string, out, errout io.Writer) (int, error) {
@@ -136,7 +137,7 @@ esac
 				t.Fatal("launch lost its private command environment")
 			}
 			if argv[1] == "spawn" {
-				want := []string{filepath.Join(cfg, "bin/agent-director"), "spawn", "--agent", "claude", "--instance-id", id, "--cwd", launch.Home, "--no-pre-trust"}
+				want := []string{filepath.Join(cfg, "bin/agent-director"), "spawn", "--agent", "claude", "--delivery", "busy_send", "--instance-id", id, "--cwd", launch.Home, "--no-pre-trust"}
 				if !reflect.DeepEqual(argv, want) {
 					t.Fatalf("controlled launch argv: %q", argv)
 				}
@@ -148,7 +149,7 @@ esac
 				// Exercise real launch composition/store writes with the shared tmux
 				// and process fixtures; no provider or session process is started.
 				_, _, err = spawn.Launch(s, rec, procfix.New(), spawn.Resolved{SpawnParams: spawn.SpawnParams{
-					Agent: store.AgentClaude, InstanceID: id, TmuxSessionName: id, CWD: launch.Home, RelayMode: "off", NoPreTrust: true,
+					Agent: store.AgentClaude, Delivery: &delivery, InstanceID: id, TmuxSessionName: id, CWD: launch.Home, RelayMode: "off", NoPreTrust: true,
 				}}, false, config.Default(), launch.Now, nil)
 				if err != nil {
 					return 1, err
@@ -169,7 +170,7 @@ esac
 				return err
 			}
 			registered := readFixture(t, settingsPath)
-			if _, _, err := run.AD(ctx, "controlled-spawn", "spawn", "--agent", "claude", "--instance-id", id, "--cwd", run.Home, "--no-pre-trust"); err != nil {
+			if _, _, err := run.AD(ctx, "controlled-spawn", "spawn", "--agent", "claude", "--delivery", "busy_send", "--instance-id", id, "--cwd", run.Home, "--no-pre-trust"); err != nil {
 				return err
 			}
 			creates := rec.SocketCallsOf(tmux.CallCreate)

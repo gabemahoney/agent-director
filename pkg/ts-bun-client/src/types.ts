@@ -554,6 +554,9 @@ export interface ForceStateCapability {
 // Result wire names follow the json:"..." tags on pkg/api result structs.
 // ---------------------------------------------------------------------------
 
+/** Claude launch delivery setting. */
+export type DeliverySetting = "busy_send" | "typed";
+
 /** A busy-send Send Mode. */
 export type SendMode = "wait_turn" | "steer_turn";
 
@@ -581,6 +584,8 @@ export interface AgentDefaultParams {
 
 /** Parameters for launching a tracked agent. */
 export interface SpawnParams extends AgentDefaultParams {
+  /** Claude requires busy_send or typed on the call or in the Template, else ErrDeliveryMissing. Other agents leave delivery out. */
+  delivery?: DeliverySetting;
   /** Absolute (or ~/-prefixed) path the Spawn's agent starts in. Required. */
   cwd: string;
   /** Named template under ~/.config/agent-director/templates/. */
@@ -1448,6 +1453,8 @@ export interface NotResumableDetails {
 
 /** Parameters for relaunching the latest session. */
 export interface ResumeParams extends AgentDefaultParams {
+  /** Delivery for this Claude launch only; omission reads its recorded Template. Neither states busy_send or typed: ErrDeliveryMissing. Other agents leave delivery out. */
+  delivery?: DeliverySetting;
   /** Id of the finished (ended or missing) row whose latest session is resumed. */
   instance_id: string;
   /**
@@ -1645,6 +1652,8 @@ export interface ExpireResult {
 
 /** Parameters for writing a named template. */
 export interface MakeTemplateParams extends AgentDefaultParams {
+  /** Store busy_send or typed; required when agent is claude, else ErrDeliveryMissing. Agent-less Templates may omit it; other named agents leave delivery out. */
+  delivery?: DeliverySetting;
   /** Template filename (without extension). Must be filename-safe. Required. */
   name: string;
   /** Default working directory to bake in. */

@@ -34,7 +34,7 @@ export {
   ErrCallTimeout,
   ErrUnknownErrorName,
   errorFromEnvelope,
-  // Catalog-derived subclasses (69 entries from pkg/api/errnames/catalog.json).
+  // Catalog-derived subclasses from pkg/api/errnames/catalog.json.
   ErrCwdMissing,
   ErrCwdNotAPath,
   ErrCwdNotFound,
@@ -66,6 +66,8 @@ export {
   ErrTmuxKillFailed,
   ErrSpawnNotInteractive,
   ErrSubmissionUnconfirmed,
+  ErrDeliveryUnsupported,
+  ErrDeliveryMissing,
   ErrCantSend,
   ErrSendAcceptedForceFailed,
   ErrSendKeysWhileRelayed,
@@ -174,7 +176,7 @@ export type {
   ForceDeliveryParams, ForceDeliveryResult, ForceResult, ForceOutcome, ForceReason,
   GetForceParams, GetForceResult,
   GetDeliveryParams, GetDeliveryResult, DeliveryResult, DeliveryWait, DeliveryPair, Lookup,
-  AgentDefaultParams, SendMode,
+  AgentDefaultParams, SendMode, DeliverySetting,
   AgentDefaults, DeliveryFacts, DeliveryCapabilities, DeliveryModeLimits,
   ForceCapability, ForceStateCapability, ConfirmFromTranscriptsCapability,
   VersionParams, VersionResult,

@@ -1808,7 +1808,7 @@ in `init`. The verb registry
 | `cmd/agent-director-admin` | Thin operator shim for `kill-finished`, `delete`, `migrate-journal`, `snapshot-store`, the four version-installation commands, `help` and `version`; verbs come from `internal/adminapi.Verbs`, never the public manifest. Shared global-flag parsing uses `internal/clisetup`. Only `kill-finished`/`delete` open a Client through `clisetup.Open` and call the private API hooks. Migration resolves config and calls `adminapi.MigrateJournal`; with `--check-only` it calls `adminapi.CheckJournalMigration` (arguments only) or, with an explicit `--store-path`, `adminapi.CheckJournalMigrationHolders`, loading no config and opening no store; snapshot requires an explicit source and calls `adminapi.SnapshotStore` without config or Client initialization. Version commands dispatch through file-only adminapi adapters before Client/config setup, accept only --home and reject explicit store/tmux/create overrides before Apply. Publication uses writeVersionInstallError and its separate ErrVersionInstallRefused envelope; malformed arguments remain ErrInvalidFlags. JSON results go to stdout; stderr errors carry `err_name` and `err_description`, and every `migrate-journal` error also carries `details` with its commit state, written only by `writeJournalError` (must use). Help/version and their aliases open no store and load no config. See [Operator tool `agent-director-admin`](#operator-tool-agent-director-admin). | stdlib; `internal/adminapi`; `internal/installversion` (publication result/refusal types); `internal/clisetup`; `internal/config` for migration path resolution; `internal/store` for snapshot constants and the migration result type; `internal/oldnames`; `pkg/api`; `pkg/api/errnames`. | `pkg/api/manifest`; direct SQL or store opening; direct tmux construction; business logic. |
 | `internal/adminapi` | Internal operator boundaries and metadata; row-repair hooks reach `pkg/api` (b.vqr). Declares the hooks `KillFinished(c any, id) (KillResult, error)` and `Delete(c any, ids) (DeleteResult, error)` as function variables, which `pkg/api`'s `init` (`pkg/api/admin.go`) sets to the unexported `Client.killFinished` (`kill_optin.go`) and `Client.deleteRows` (`delete.go`); a `c` that is not a non-nil `*api.Client` is an error and nothing runs. Also holds the admin binary's own verb list (`Verbs`, `Lookup`), global-flag list (`GlobalFlags`, `GlobalFlagsText`) and `ApprovalStatement`, from which its help and the generated `docs/admin-reference.md` are built. Being under `internal/`, no other module can import it, so neither action has a public Go entry point. The administrator-only `MigrateJournal` and `SnapshotStore` call typed store primitives without a public Client; `CheckJournalMigrationHolders` reuses the migration verifier for read-only pre-flight inventory; see schema versioning and install-time preflight below. VersionFacts, VersionInstallRoot, PublishVersion, RollbackVersion and ListVersions adapt compiled facts and the file-only installversion engine/readers without config, Client or store initialization; exact contracts are in docs/admin-reference.md. | stdlib; `internal/installfacts`; `internal/installversion`; `internal/layout`; `internal/store`; `internal/probe`; `golang.org/x/sys/unix`. | `pkg/api` (`pkg/api` imports it: a cycle); `pkg/api/manifest`. |
 | `internal/clisetup` | Client setup shared by both command binaries (b.vqr). `APIOptions(Overrides)` builds the `pkg/api.Options` of every Client a command binary opens: the config path, `CreateIfMissing` (true unless the overrides set it false, b.78b) and the overrides' store path and tmux command, with `Logger` nil. `Open(Overrides)` builds the `pkg/api.Client` used by public store-backed CLI verbs and admin `kill-finished`/`delete`, from `APIOptions` plus the recovery logger (the design pins: `CreateIfMissing`, the store-path precedence, the recovery logger `NewRecoveryLogger`, the returned `config.Config`). `Open` returns an `*OpenError` naming `ErrConfigMalformed`, `ErrSchemaMismatch`, `ErrSchemaMigrationRequired`, `ErrOldLayout` or `ErrStoreOpen`; it refuses with `ErrOldLayout` first (Pin 4, before the recovery logger and `errors.log`), under the rule in [Old layout (step 2b)](#pkgapi-client-lifecycle), and `ErrOldLayout` is the store's own sentinel, `store.ErrOldLayout`, re-exported by `clisetup` and `pkg/api`. `NewOpenError(err)` holds the one naming of a `pkg/api.New` failure: the `*OpenError` named `ErrSchemaMismatch` or `ErrSchemaMigrationRequired` when the store's schema refused the open, `ErrStoreOpen` otherwise; `Open` names its `pkg/api.New` failure with it, and `serve` the failure of its MCP Client's, so every Client a command binary opens names a failed open alike (b.uii). It also declares the sentinels `pkg/api/errnames.Catalog` pairs with the names the command binaries give outside any verb handler (b.vma, b.cm7): `ErrConfigMalformed`, `ErrStoreOpen`, `ErrSchemaMismatch` and `ErrSchemaMigrationRequired` (`(*OpenError).Is` matches the sentinel its `Name` names, so `errors.Is` and `errnames.Classify` recognise an `OpenError` of any of the five names); and `ErrUnknownVerb`, `ErrJSONMarshal` and `ErrTrailWrite`, which no error wraps, because the binaries write those names themselves. The two schema sentinels and `ErrOldLayout` are the store's own, `store.ErrSchemaMismatch`, `store.ErrSchemaMigrationRequired` and `store.ErrOldLayout` (`pkg/api` re-exports them under the same names), so `Classify` gives a schema or old-layout refusal the same name whether it comes as an `OpenError` or straight from `pkg/api.New` (b.x8s); the store returns them only when it opens (`ErrOldLayout`, when the open is about to begin), so no verb error wraps them. `globalflags.go` holds both global-flag stages: `ParseGlobalFlags` consumes only the prefix before the verb; `ParseVerbGlobalFlags` scans option ownership through the selected verb's `flag.FlagSet.Lookup` / `IsBoolFlag`. It requires a silent trial-parse callback for a non-nil FlagSet: when it finds a verb repeat, the callback parses the extracted argv on a fresh set with throwaway values, built by the same builder as the handler. The scan and trial parse run before client/config/store setup; a real parse error takes precedence over a verb repeat, and the command adapter owns diagnostics and help. A nil FlagSet scans only leading globals and needs no callback. Never maintain a separate arity table. A value-taking flag owns its next word even if it spells a global or `--`; inline values stay with their flag. Extraction stops at a positional word, genuine `--`, unknown flag or malformed token, preserving the suffix for the handler. Operand-only routes such as `get-many` skip it. Both stages share the four-name registry and validate every global copy. Missing or malformed globals win over global repeats; repeated globals are refused within or across stages before verb errors. `IsGlobalFlagRepeat` and `GlobalFlagScanError` preserve a pending repeat while later global positions are validated. Verb parse errors (help, unknown/old names, malformed values in any copy) win in argv order, then verb repeats, then leftover words. Repeats return name-only `ErrInvalidFlags`, exit 1, before store, config, template, tmux or trail work. `singleflags.go` supplies `TrackSingleFlag` counting wrappers, which forward `IsBoolFlag` and pass every occurrence to its original Value parser. `SingleFlagCheck` rejects repeats after a successful Parse, before parsed values are used. Repeatable Values opt out through `IsRepeatableFlag() bool`. `hook`, `get-many` operands and spawn's post-`--` tail retain their own grammars. `GlobalFlags.Apply` applies the result (`--home` sets HOME before any config load; `--store-path`, `--tmux-command` and `--create-if-missing` become `Overrides`). On this ordinary CLI path, `--create-if-missing` takes exactly `true` or `false`; any other value, or none, is `ErrInvalidFlags` with exit 1 before dispatch, `help` and `version` included (b.78b). `ExpandTilde` expands a bare `~` or a leading `~/` against `HOME` (`os.UserHomeDir`) and nothing else, never the passwd home, the store's rule (b.4uz, b.38a); it reports when there is no HOME to expand against. `Apply` expands `--home` with it, then `--tmux-command` against the new HOME (`--store-path` goes on as given; `pkg/api.New` expands it). A `--home` of `~` or `~/…` while HOME is unset or empty is refused and HOME is left as it was: ordinary paths in both binaries print `ErrInvalidFlags` (`--home "~": HOME is unset or empty, so there is no home directory to expand "~" against`) and exit 1 before dispatch, `help` and `version` included. The standalone Guard bypasses this setup; see [Guard decision boundary](#guard-decision-boundary-reusable-component). A `--tmux-command` `ExpandTilde` cannot expand goes on unexpanded. **Must use:** a command binary opens its Client through `Open` (a Client that must not log, such as `serve`'s MCP Client, takes its options from `APIOptions` and names a failed `pkg/api.New` with `NewOpenError`) and parses its global flags through `ParseGlobalFlags` / `ParseVerbGlobalFlags` / `Apply`; never a second setup, options builder, open-failure naming or flag parser. Every new flag-only FlagSet builder calls `fs.VisitAll(clisetup.TrackSingleFlag)` after registration, and its parser checks `SingleFlagCheck` after successful Parse, before leftover words, value validation or actions. Repeatable Values declare `IsRepeatableFlag`; new routes use the pre-client scan and disposable trial parser. A new override goes into `APIOptions`, so every Client a binary opens gets it. A global flag's `~` is expanded only here, never by a caller such as the TS client (see [Client lifecycle](#client-lifecycle)). | stdlib; `pkg/api`; `internal/config`; `internal/store` (error sentinels only). | `internal/mcp`; `cmd/*`; `pkg/api/errnames` (`errnames` imports `clisetup` for its sentinels: a cycle); direct `database/sql`. |
-| `pkg/api` | **Canonical verb-handler home and public surface.** Native ordinary input uses `internal/inputdelivery` through the existing backend/session seam; see [Ordinary input delivery](#ordinary-input-delivery). Opaque `Client` facade — no exported fields, construction via `New` only. Owns all verb implementations, seam interfaces (`ListStore`, `PauseStore`, etc.), params/result types, and error sentinels (the seven tmux sentinels of SR-1.1 are all re-exported in `aliases.go`). Owns store, tmux, and config internally; exposes one method per CLI verb; idempotent `Close`. Consumed by `cmd/agent-director`, `internal/mcp`, `internal/clisetup`, `internal/helptext` and `cmd/agent-director-admin`. **Operator-only actions (b.vqr):** the finished-row kill and delete are unexported (`Client.killFinished` in `kill_optin.go`, `Client.deleteRows` in `delete.go`) and reached only through the `internal/adminapi` hooks that `admin.go`'s `init` sets, so no exported method, type or field offers them. **`kill` seams** (`kill.go`): `KillStore` (`GetSpawn`, the adoption write `AdoptIdentityIfUnchanged`, `StoreID`; `*store.Store` satisfies it), `KillTmux` (`TmuxLookup`'s `Lookup` plus `ListPanes`, `KillPane`, `KillSessionID`; `TmuxClient` satisfies it) and the start-time reader `ProcChecker`; `Kill` also takes the three `[tmux]` durations, the clock and the sleep, and has no logger. **`sweep` / `find-missing` seams** (`sweep.go`, `find_missing.go`): `FindMissingStore` (the live-row read, the five same-life guarded writes, the `unreported` note of a live `pending` row `NoteUnreportedIfSameLife` among them (b.kdf), the mark closing the row's open permission requests and running subagent entries in its own transaction, and the one-method `EndedMover` (`MarkEndedIfSameLife`, the same close for a Codex row that holds an end report), embedded in `PauseStore` too, `ListProvisionalTranscripts`, `HealJsonlPath`, `StoreID`; `*store.Store` satisfies it), `FindMissingTmux` (`TmuxLookup`'s `Lookup` plus `ListPanes`) and `ProcChecker`; the exported `Sweep` and its `FindMissing` alias also take the pending grace period, the sweep budget, the clock and a `FindMissingLogger` (see [`find-missing`](#find-missing)). **Pane-verb seams** (`readpane.go`, `sendkeys.go`, `pause.go`; see [Interact](#interact-send-keys--read-pane) and [`pause`](#pause)): `ReadPaneStore` (`GetSpawn`, `StoreID`; no write) and `ReadPaneTmux` (`TmuxLookup`'s `Lookup` plus `ListPanes`, `CapturePaneID`); `SendKeysStore` (`GetSpawn`, `PermissionRequestsForSpawn`, the adoption write `AdoptIdentityIfUnchanged`, `RecordHookGone`, a pane answer's three writes `RecordPaneIntent`, `RecordPaneSent` and `ReleasePaneIntent`, `StoreID`) and `SendKeysTmux` (`Lookup`, `ListPanes`, `SendKeysPane`, `SendKeyPane` for a named key, `CapturePaneID` for `expect_pane_sha256`), plus optional `PaneTerminalTmux` (`PaneTerminalRaw`) for pending Claude ordinary fallback, with `SendKeysEnv` (the `RelayView`, the pane answer's sender reader `Self` and `IntentHold`) in place of a bare start-time reader; `RecordPaneAnswerStore` (`GetPermissionRequestByToken`, `GetSpawn`, `PermissionRequestsForSpawn`, `RecordHookGone`, `RecordPaneOutside`, `StoreID`), with `ReadPaneTmux` and `RecordPaneAnswerEnv` (`record_pane_answer.go`); `PauseStore` (`GetSpawn`, `GetSpawnState`, `PermissionRequestsForSpawn` and `RecordHookGone` for its relay guard (b.zdz), `AdoptIdentityIfUnchanged`, `EndedMover`, `StoreID`), optional private `pauseExitStore` (`MarkPauseEndedIfSameLifeFrom`, found by type assertion for report-free completion), and `PauseTmux` (`Lookup`, `ListPanes`, `SendKeyPane` for `pause`'s line clear, `C-u`, `SendKeyPaneRepeat` for a Codex row's repeated clear, `SendKeysPane`), with `PauseEnv` (the `RelayView` and `IntentHold`, as `send-keys` judges the relay) in place of a bare start-time reader. `*store.Store` and `TmuxClient` satisfy them. `SendKeys`, `RecordPaneAnswer` and `Pause` take the start-time reader in their env's `RelayView`; the exported `ReadPane` uses `probe.NewProcChecker()` and `Client.ReadPane` the Client's reader. **tmux:** `TmuxClient` (the `Options.TmuxClient` injection point, SRD Appendix F.3) carries the ten socket-taking methods (`Lookup`, `ListPanes`, `KillPane`, `KillSessionID`, `SendKeysPane`, `SendKeyPane`, `SendKeyPaneRepeat`, `CapturePaneID`, `NewSession`, `SetLabel`) beside the one name-based method left, `HasSession`, which is kept but no verb uses, and none may; the name-based send and capture are gone. `*tmux.Client` and `tmuxfix.Recorder` implement it. `tmux_aliases.go` re-exports the typed tmux API as `Tmux*` aliases (`TmuxLookupAnswer`, `TmuxSession`, `TmuxPane`, `TmuxLabel`, `TmuxCreateReply`, `TmuxCall`, `TmuxFailure`, `TmuxCallError`) and constants (`TmuxCall*`, `TmuxCallSendKey`, "key send", included; `TmuxFail*`, `TmuxLabelNone` / `TmuxLabelValid`), identical to the originals, so an external implementer never imports `internal/tmux`; it also re-exports the start-time reader interface as `ProcChecker` (`= tmux.ProcChecker`). The Client holds its clock (`time.Now`), its sleep (`time.Sleep`, the pause of `kill`'s process wait and of `decide`'s waits: for its verdict's ack, and for a request recorded before schema v7 to settle), its start-time reader (`probe.NewProcChecker()`), its own pid-namespace reader (`probe.SelfPIDNamespace`) and the reader of its own process identity a pane answer records as its sender (`paneSelf`, `selfIdentity` through those two), all set in `New`; `relayView()` hands the clock, the start-time reader, the pid-namespace reader and the effective relay window to the relay's readers and `decide` as a `RelayView`, and `sendKeysEnv()` adds the sender reader and the intent hold for `send-keys` and `record-pane-answer`; `Client.Pause` builds its `PauseEnv` from `relayView()` and the same intent hold (`paneIntentHold`). **Relay seams** (`relay_delivery.go`, `decide.go`, `get.go`, `list.go`, `get_permission.go`, `find_missing_repair.go`, with rule 7, step 2c's dialog hold and the pane answer in `sendkeys_relay.go`, `pane_answer.go` and `record_pane_answer.go`, and `err_details` in `error_details.go`; see [Permission relay](#permission-relay)): `DecideStore`, `GetStore`, `ListStore`, `GetPermissionStore`, `CheckPermissionRepairStore` and `RecordPaneAnswerStore`, which `*store.Store` satisfies, and `RelayView`, which the exported `Decide`, `Status`, `Get`, `List`, `GetPermission`, `RepairCheckPermission` and `RelayHookGone` take; a store that also has `RecordPermissionFallbacks`, else `RecordHookGone`, gets the [readers' write](#readers-never-wait-problem-4); plain spawn uses the clock and reader for the launch start and the identity write, and `kill` uses all three for its lookup, adoption and process wait; `Client.SendKeys` and `Client.Decide` take their relay verdicts on the clock (see [Permission relay](#permission-relay)); `find-missing` measures the pending grace period on the same clock, with the value from `EffectivePendingGrace`. The label scan of a plain spawn lives in `spawn_scan.go`, its held-name path after "duplicate session" (the end write, one re-lookup, the classified error) in `spawn_held.go`, the shared held-name error builder in `held_name.go` and the one `ad.launch.name_held` emitter in `name_held_trail.go` (see [Launch identity](#launch-identity)). **`resume` seams** (`resume.go`): `ResumeStore` and `ResumeTmux` (`TmuxLookup`'s `Lookup` plus `NewSession`, `SetLabel` and `KillSessionID`; no pane listing, since `resume` adopts nothing, and no name-based method; `TmuxClient` satisfies it), with the start-time reader `ProcChecker`, the configuration, the store id, the clock and the logger. Its pre-launch lookup's decision lives in `resume_lookup.go` (`decidePreLaunch`), the launch outcome, restore and path after "duplicate session" it shares with reuse in `finished_launch.go` (`finishedLaunch`) and the shared starting-session refusal in `starting_session.go` (see [Resume](#resume) and [Starting-session rule](#starting-session-rule-starting_sessiongo)). **Reuse** (`spawn` with `ReuseFinished` and an explicit id whose row is finished; `spawn_reuse.go`): the unexported `reuseStore` (`ReadForReuse`, `ResetForReuse`, `RestoreAfterFailedReuse`, `RecordLaunchIdentity`; `*store.Store` satisfies it), injected through `runSpawnWithReuseStore` (`runSpawn` passes its store), and its own descriptions in `spawn_reuse_errors.go` (see [Reuse of a finished id](#reuse-of-a-finished-id)). **`expire`'s window parser** (`older_than.go`, b.hxn): `ParseOlderThan(s) (time.Duration, bool)` takes an unsigned Go duration or decimal digits followed by `d` for days, and rejects a value in neither form, a value with a leading `+` or `-` in either form (b.c4n) and a day count above `config.MaxExpireRetentionDays` (106751); `OlderThanForm` words the accepted form for the refusals and for MCP's `tools/list` (see [`expire`](#expire)). `api.New` builds the production client as `tmux.New(opts.TmuxCommand, tmuxTimeouts(cfg.Tmux))`, taking the timeouts and pipe-close wait from `EffectiveQueryTimeout`, `EffectiveActionTimeout`, `EffectiveCreateTimeout` and `EffectivePipeCloseWait`; an injected `Options.TmuxClient` is used as given and gets no timeouts. **`list-subagents` seam** (`list_subagents.go`): `ListSubagentsStore` (`ListSubagentRecords`, no write; `*store.Store` satisfies it), taken by the exported `ListSubagents` and by `Client.ListSubagents`, with no clock, relay view or tmux (see [The `list-subagents` verb](#the-list-subagents-verb)). **Settle time (b.3ie):** `Client.Status`, `Client.Get` and `Client.List` take one `store.SettleRead` per call from `settleRead()` (the loaded config's `[state] settle_ms` and the Client's clock, read before the store read) and report the settled state through `statusSettledWithRelay`, `getSettled` and `listSettled`; the package-level `Status`, `Get` and `List` read with no settle time and sample no pane (`relayView()` gives the Client's reads the `idle_screen` timeout and a pane sampler of their own). See [Settle time](#settle-time-b3ie), [Displayed State reporting](#displayed-state-reporting) and [main-field evidence](#shared-active-checks) for settlement and confirmation projection rules. | stdlib; `internal/store`; `internal/config`; `internal/tmux`; `internal/probe`; `internal/spawn`; `internal/cursortranscript`; `internal/adminapi` (to set its hooks); `pkg/api/manifest` (metadata for `Help()` / `HelpVerb(name)`, and `TmuxSessionNameSpelling` for the list hint). | Direct `database/sql`; raw SQL strings; MCP framing. |
+| `pkg/api` | **Canonical verb-handler home and public surface.** Native ordinary input uses `internal/inputdelivery` through the existing backend/session seam; see [Ordinary input delivery](#ordinary-input-delivery). Opaque `Client` facade — no exported fields, construction via `New` only. Owns all verb implementations, seam interfaces (`ListStore`, `PauseStore`, etc.), params/result types, and error sentinels (the seven tmux sentinels of SR-1.1 are all re-exported in `aliases.go`). Owns store, tmux, and config internally; exposes one method per CLI verb; idempotent `Close`. Consumed by `cmd/agent-director`, `internal/mcp`, `internal/clisetup`, `internal/helptext` and `cmd/agent-director-admin`. **Operator-only actions (b.vqr):** the finished-row kill and delete are unexported (`Client.killFinished` in `kill_optin.go`, `Client.deleteRows` in `delete.go`) and reached only through the `internal/adminapi` hooks that `admin.go`'s `init` sets, so no exported method, type or field offers them. **`kill` seams** (`kill.go`): `KillStore` (`GetSpawn`, the adoption write `AdoptIdentityIfUnchanged`, `StoreID`; `*store.Store` satisfies it), `KillTmux` (`TmuxLookup`'s `Lookup` plus `ListPanes`, `KillPane`, `KillSessionID`; `TmuxClient` satisfies it) and the start-time reader `ProcChecker`; `Kill` also takes the three `[tmux]` durations, the clock and the sleep, and has no logger. **`sweep` / `find-missing` seams** (`sweep.go`, `find_missing.go`): `FindMissingStore` (the live-row read, the five same-life guarded writes, the `unreported` note of a live `pending` row `NoteUnreportedIfSameLife` among them (b.kdf), the mark closing the row's open permission requests and running subagent entries in its own transaction, and the one-method `EndedMover` (`MarkEndedIfSameLife`, the same close for a Codex row that holds an end report), embedded in `PauseStore` too, `ListProvisionalTranscripts`, `HealJsonlPath`, `StoreID`; `*store.Store` satisfies it), `FindMissingTmux` (`TmuxLookup`'s `Lookup` plus `ListPanes`) and `ProcChecker`; the exported `Sweep` and its `FindMissing` alias also take the pending grace period, the sweep budget, the clock and a `FindMissingLogger` (see [`find-missing`](#find-missing)). **Pane-verb seams** (`readpane.go`, `sendkeys.go`, `pause.go`; see [Interact](#interact-send-keys--read-pane) and [`pause`](#pause)): `ReadPaneStore` (`GetSpawn`, `StoreID`; no write) and `ReadPaneTmux` (`TmuxLookup`'s `Lookup` plus `ListPanes`, `CapturePaneID`); `SendKeysStore` (`GetSpawn`, `PermissionRequestsForSpawn`, the adoption write `AdoptIdentityIfUnchanged`, `RecordHookGone`, a pane answer's three writes `RecordPaneIntent`, `RecordPaneSent` and `ReleasePaneIntent`, `StoreID`) and `SendKeysTmux` (`Lookup`, `ListPanes`, `SendKeysPane`, `SendKeyPane` for a named key, `CapturePaneID` for `expect_pane_sha256`), plus optional `PaneTerminalTmux` (`PaneTerminalRaw`) for pending Claude ordinary fallback and fresh waiting Claude text with or without Enter, with `SendKeysEnv` (the `RelayView`, the pane answer's sender reader `Self` and `IntentHold`) in place of a bare start-time reader; `RecordPaneAnswerStore` (`GetPermissionRequestByToken`, `GetSpawn`, `PermissionRequestsForSpawn`, `RecordHookGone`, `RecordPaneOutside`, `StoreID`), with `ReadPaneTmux` and `RecordPaneAnswerEnv` (`record_pane_answer.go`); `PauseStore` (`GetSpawn`, `GetSpawnState`, `PermissionRequestsForSpawn` and `RecordHookGone` for its relay guard (b.zdz), `AdoptIdentityIfUnchanged`, `EndedMover`, `StoreID`), optional private `pauseExitStore` (`MarkPauseEndedIfSameLifeFrom`, found by type assertion for report-free completion), and `PauseTmux` (`Lookup`, `ListPanes`, `SendKeyPane` for `pause`'s line clear, `C-u`, `SendKeyPaneRepeat` for a Codex row's repeated clear, `SendKeysPane`), with `PauseEnv` (the `RelayView` and `IntentHold`, as `send-keys` judges the relay) in place of a bare start-time reader. `*store.Store` and `TmuxClient` satisfy them. `SendKeys`, `RecordPaneAnswer` and `Pause` take the start-time reader in their env's `RelayView`; the exported `ReadPane` uses `probe.NewProcChecker()` and `Client.ReadPane` the Client's reader. **tmux:** `TmuxClient` (the `Options.TmuxClient` injection point, SRD Appendix F.3) carries the ten socket-taking methods (`Lookup`, `ListPanes`, `KillPane`, `KillSessionID`, `SendKeysPane`, `SendKeyPane`, `SendKeyPaneRepeat`, `CapturePaneID`, `NewSession`, `SetLabel`) beside the one name-based method left, `HasSession`, which is kept but no verb uses, and none may; the name-based send and capture are gone. `*tmux.Client` and `tmuxfix.Recorder` implement it. `tmux_aliases.go` re-exports the typed tmux API as `Tmux*` aliases (`TmuxLookupAnswer`, `TmuxSession`, `TmuxPane`, `TmuxLabel`, `TmuxCreateReply`, `TmuxCall`, `TmuxFailure`, `TmuxCallError`) and constants (`TmuxCall*`, `TmuxCallSendKey`, "key send", included; `TmuxFail*`, `TmuxLabelNone` / `TmuxLabelValid`), identical to the originals, so an external implementer never imports `internal/tmux`; it also re-exports the start-time reader interface as `ProcChecker` (`= tmux.ProcChecker`). The Client holds its clock (`time.Now`), its sleep (`time.Sleep`, the pause of `kill`'s process wait and of `decide`'s waits: for its verdict's ack, and for a request recorded before schema v7 to settle), its start-time reader (`probe.NewProcChecker()`), its own pid-namespace reader (`probe.SelfPIDNamespace`) and the reader of its own process identity a pane answer records as its sender (`paneSelf`, `selfIdentity` through those two), all set in `New`; `relayView()` hands the clock, the start-time reader, the pid-namespace reader and the effective relay window to the relay's readers and `decide` as a `RelayView`, and `sendKeysEnv()` adds the sender reader and the intent hold for `send-keys` and `record-pane-answer`; `Client.Pause` builds its `PauseEnv` from `relayView()` and the same intent hold (`paneIntentHold`). **Relay seams** (`relay_delivery.go`, `decide.go`, `get.go`, `list.go`, `get_permission.go`, `find_missing_repair.go`, with rule 7, step 2c's dialog hold and the pane answer in `sendkeys_relay.go`, `pane_answer.go` and `record_pane_answer.go`, and `err_details` in `error_details.go`; see [Permission relay](#permission-relay)): `DecideStore`, `GetStore`, `ListStore`, `GetPermissionStore`, `CheckPermissionRepairStore` and `RecordPaneAnswerStore`, which `*store.Store` satisfies, and `RelayView`, which the exported `Decide`, `Status`, `Get`, `List`, `GetPermission`, `RepairCheckPermission` and `RelayHookGone` take; a store that also has `RecordPermissionFallbacks`, else `RecordHookGone`, gets the [readers' write](#readers-never-wait-problem-4); plain spawn uses the clock and reader for the launch start and the identity write, and `kill` uses all three for its lookup, adoption and process wait; `Client.SendKeys` and `Client.Decide` take their relay verdicts on the clock (see [Permission relay](#permission-relay)); `find-missing` measures the pending grace period on the same clock, with the value from `EffectivePendingGrace`. The label scan of a plain spawn lives in `spawn_scan.go`, its held-name path after "duplicate session" (the end write, one re-lookup, the classified error) in `spawn_held.go`, the shared held-name error builder in `held_name.go` and the one `ad.launch.name_held` emitter in `name_held_trail.go` (see [Launch identity](#launch-identity)). **`resume` seams** (`resume.go`): `ResumeStore` and `ResumeTmux` (`TmuxLookup`'s `Lookup` plus `NewSession`, `SetLabel` and `KillSessionID`; no pane listing, since `resume` adopts nothing, and no name-based method; `TmuxClient` satisfies it), with the start-time reader `ProcChecker`, the configuration, the store id, the clock and the logger. Its pre-launch lookup's decision lives in `resume_lookup.go` (`decidePreLaunch`), the launch outcome, restore and path after "duplicate session" it shares with reuse in `finished_launch.go` (`finishedLaunch`) and the shared starting-session refusal in `starting_session.go` (see [Resume](#resume) and [Starting-session rule](#starting-session-rule-starting_sessiongo)). **Reuse** (`spawn` with `ReuseFinished` and an explicit id whose row is finished; `spawn_reuse.go`): the unexported `reuseStore` (`ReadForReuse`, `ResetForReuse`, `RestoreAfterFailedReuse`, `RecordLaunchIdentity`; `*store.Store` satisfies it), injected through `runSpawnWithReuseStore` (`runSpawn` passes its store), and its own descriptions in `spawn_reuse_errors.go` (see [Reuse of a finished id](#reuse-of-a-finished-id)). **`expire`'s window parser** (`older_than.go`, b.hxn): `ParseOlderThan(s) (time.Duration, bool)` takes an unsigned Go duration or decimal digits followed by `d` for days, and rejects a value in neither form, a value with a leading `+` or `-` in either form (b.c4n) and a day count above `config.MaxExpireRetentionDays` (106751); `OlderThanForm` words the accepted form for the refusals and for MCP's `tools/list` (see [`expire`](#expire)). `api.New` builds the production client as `tmux.New(opts.TmuxCommand, tmuxTimeouts(cfg.Tmux))`, taking the timeouts and pipe-close wait from `EffectiveQueryTimeout`, `EffectiveActionTimeout`, `EffectiveCreateTimeout` and `EffectivePipeCloseWait`; an injected `Options.TmuxClient` is used as given and gets no timeouts. **`list-subagents` seam** (`list_subagents.go`): `ListSubagentsStore` (`ListSubagentRecords`, no write; `*store.Store` satisfies it), taken by the exported `ListSubagents` and by `Client.ListSubagents`, with no clock, relay view or tmux (see [The `list-subagents` verb](#the-list-subagents-verb)). **Settle time (b.3ie):** `Client.Status`, `Client.Get` and `Client.List` take one `store.SettleRead` per call from `settleRead()` (the loaded config's `[state] settle_ms` and the Client's clock, read before the store read) and report the settled state through `statusSettledWithRelay`, `getSettled` and `listSettled`; the package-level `Status`, `Get` and `List` read with no settle time and sample no pane (`relayView()` gives the Client's reads the `idle_screen` timeout and a pane sampler of their own). See [Settle time](#settle-time-b3ie), [Displayed State reporting](#displayed-state-reporting) and [main-field evidence](#shared-active-checks) for settlement and confirmation projection rules. | stdlib; `internal/store`; `internal/config`; `internal/tmux`; `internal/probe`; `internal/spawn`; `internal/cursortranscript`; `internal/adminapi` (to set its hooks); `pkg/api/manifest` (metadata for `Help()` / `HelpVerb(name)`, and `TmuxSessionNameSpelling` for the list hint). | Direct `database/sql`; raw SQL strings; MCP framing. |
 | `internal/store` | Sole owner of the SQLite database file. Opens the DB, enforces file/dir permissions, manages schema (v21; see "Schema versioning convention" below), exposes typed CRUD primitives. Opens every connection with the busy timeout its opener passes (`OpenWithBusyTimeout`, `OpenOrInitWithBusyTimeout`; `Open` and `OpenOrInit` pass `DefaultBusyTimeoutMs`, 10000), or with `DefaultBusyTimeoutMs` in place of a value outside 1 to `math.MaxInt32`, which SQLite would take as no wait; see "Busy timeout" under [`internal/store`](#internalstore). Holds the settle time its opener passes (`SetSettleMs`, 0 by default), with which hook writes judge the state they replace, and derives the state `status`, `get` and `list` report at read time from a reader's `SettleRead` (b.3ie; see "v8 columns" under [`internal/store`](#internalstore)); the store reads no config. | stdlib (`database/sql`, `os`, `path/filepath`, `errors`, etc.); `modernc.org/sqlite` for the driver side-effect import; `internal/inputjournal` persisted records, validation and legacy import; no live-delivery dependency. | `pkg/api`; `internal/config`; `cmd/*`. |
 | `internal/inputjournal` | Neutral persisted input protocol, exact proof parser, bounded evidence reader and legacy import/lock primitives. Store and delivery must reuse it; see [Ordinary input delivery](#ordinary-input-delivery). | stdlib; UUID parsing; platform file locks. | `internal/store`; live delivery, process discovery, terminal probes or tmux. |
 | `internal/resumedelegate` | Shared private format-1 codec and `Resume` function bridge, wired by `pkg/api`; senders and recipients MUST reuse it and the common API selector/runner. See [Covering-version resume](#covering-version-resume). | stdlib only. | `pkg/api`; store/config/tmux initialization; surface-specific selection or transport. |
@@ -2953,7 +2953,7 @@ Claude-specific capacity provenance (see
   under [The agent-aware hook classifier](#the-agent-aware-hook-classifier)), the
   nullable v19 evidence columns `state_evidence`, `settled_evidence` and
   `process_evidence`, followed by v20's `display_evidence` and `observation_writer` and v21's
-  `busy_send`, `busy_conversation_id` and `turn_starts` (see below), the agent's arguments
+  `busy_send`, `busy_conversation_id`, `turn_starts` and `template_name` (see below), the agent's arguments
   (`agent_args`) and session id (`session_id`), tmux + relay metadata, and a
   JSON-encoded `labels` blob. Indexed on `state`, `last_seen_at`, and
   `parent_id`.
@@ -3822,7 +3822,8 @@ still the one it read, so it knows the row has not changed since. As built:
   `missing` row; that is harmless, since the owner is read only on a
   `pending` row and the next launch overwrites it.
 - Resume's writes (SR-8.3, SR-8.5; `internal/store/resume_writes.go`;
-  called only by `resume`, see [Resume](#resume)). `MoveToPending` moves
+  called only by `resume`, see [Resume](#resume)). `MoveToPendingWithLaunch`
+  (also reached through `MoveToPending` and its defaults/exit wrappers) moves
   an `ended` or `missing` row whose `RowSnapshot` still equals the
   examined one to `pending`: it sets the launch start, `launch_token`, `tmux_socket`, `parent_id`, `subagent_tracking` (by the row's agent: 1 for `claude`, 0 for other agents, `subagentTrackedColumnSQL`), `turn_starts` 0 and the launch owner (its `owner` parameter, the resuming process), and clears `pid`,
   `proc_starttime`, `ended_at`, the liveness columns, `end_reported_at` and the
@@ -3845,7 +3846,10 @@ still the one it read, so it knows the row has not changed since. As built:
   as `ResumePrior.EndReportedAtMillis`, `subagent_tracking` as
   `ResumePrior.SubagentTracking`, `turn_starts` as `ResumePrior.TurnStarts`, token,
   socket, identity; `parent_id` keeps the move's value) and clears the
-  launch start; it does not reopen a request or an entry the move closed. The move
+  launch start; it does not reopen a request or an entry the move closed.
+  Both leave `template_name` unchanged. Candidate staging, publication and
+  failure closure follow [Launch coverage](#launch-coverage), including
+  [Switching Resume](#switching-resume). The move
   emits one `ad.row_mutation.committed` (writer `resume`, `decision_reason`
   `ended`) per request it denied, after its commit; neither emits any other
   trail event.
@@ -3865,7 +3869,7 @@ still the one it read, so it knows the row has not changed since. As built:
     writes back, each selected as `typeof(col), +col` so the stored value
     and storage class come back unparsed (NULL distinct from empty, a
     zero-length blob kept a blob; `agent`, `end_reported_at`,
-    `subagent_tracking` and `turn_starts` included). It
+    `subagent_tracking`, `turn_starts` and `template_name` included). It
     never decodes `labels`, `agent_args` or `extra_env`, and no stored timestamp, token or
     pre-trust value fails it, so a hand-edited malformed row can be reused
     and restored byte for byte. No row: `found` false, no error.
@@ -3890,7 +3894,8 @@ still the one it read, so it knows the row has not changed since. As built:
     `started_at` and `last_seen_at` from `fresh.StartedAt` in the store's
     layout; `launch_started_at` from `fresh.LaunchStartedAtMillis`; the
     request fields and `parent_id` from `fresh`; `no_pre_trust` from this
-    call; `launch_token` and `tmux_socket` from `fresh.Identity`; the three
+    call; `template_name` from `fresh.TemplateName` (NULL when empty);
+    `launch_token` and `tmux_socket` from `fresh.Identity`; the three
     launch-owner columns from `fresh.LaunchOwner` (the reusing process);
     `agent` from `fresh.Agent`, refused before anything is written, with an
     error holding `ErrRowAgentInvalid`, when it is not exactly `claude`,
@@ -3916,7 +3921,8 @@ still the one it read, so it knows the row has not changed since. As built:
     stored (state, `life_number`, `no_pre_trust`, the session id and path,
     pid and start time, `started_at`, `last_seen_at`, the liveness
     columns, the request fields, token, socket, the six identity
-    columns, the three launch-owner columns, `agent`, `end_reported_at`, `subagent_tracking`, `turn_starts` and the process record), but
+    columns, the three launch-owner columns, `agent`, `end_reported_at`,
+    `subagent_tracking`, `turn_starts`, `template_name` and the process record), but
     not the state record or its interval (see "v19 columns" below); `ended_at` as stored, or
     `failedAt` when it was NULL;
     `parent_id` only while that row still exists (else NULL, decided in
@@ -4505,7 +4511,7 @@ The observer and lifecycle rules are in [Displayed State reporting](#displayed-s
 
 **v21: the permanent busy-send core.**
 [`internal/store/busy_send_schema.go`](../internal/store/busy_send_schema.go)
-declares the core tables and indexes, three `spawns` columns and the
+declares the core tables and indexes, four `spawns` columns and the
 `store_meta` identity `busy_send_core` = `busy-send-core-v1:<store_id>`. Its
 Go comments give every column's meaning, owner and revision rule beside the
 DDL, and `busy_send_records.go` holds the custody code sets and shared
@@ -4525,12 +4531,14 @@ for `pause`. The tables hold:
 - **Identity.** A conversation (`busy_conversations`: an opaque id and a
   per-instance generation, independent of `life_number` and the provider
   session) is distinct from a Launch (`busy_send_launches`: life, launch
-  token, provider, kind and phase). A resume keeps the conversation; a fresh
-  reuse creates a new one even at the same life. A candidate conversation or
+  token, provider, kind and phase). A resume without a delivery switch keeps
+  the conversation; a fresh reuse or [Switching Resume](#switching-resume)
+  creates a new one even at the same life. A candidate conversation or
   Launch stays apart from the published one and the current Launch.
   `spawns.busy_conversation_id` binds the row to its published conversation.
   The conversation also holds its Agent Defaults, last accepted sequence and
-  held reservations; a resume Launch holds its staged default overrides.
+  held reservations; a resume Launch on that record holds its staged default
+  overrides.
 - **Admission capabilities.** A covered Launch holds its held limits, with
   per-mode children in `busy_send_launch_modes` and ordered literal escapes
   in `busy_send_launch_escapes`. The covering version writes the complete
@@ -4645,6 +4653,19 @@ defensive guard that leaves custody Held, never a way to narrow this promise.
   with `ErrSchemaMismatch` rather than rebuilding it. The
   [migration guide](migration-guide.md#current-schema-facts-v20--v21) owns
   what it checks, the hop, its gate and its recovery.
+
+**Template on record.** `spawns.template_name` (`Spawn.TemplateName`) is
+nullable, default-free `TEXT`, appended after `turn_starts` in fresh v21 DDL
+and the v20→v21 hop. It holds the latest spawn/reuse's Template name as given
+and accepted by `config.ValidateTemplateName`, or NULL when none was named.
+`ComposeLaunch.Row` passes it to `InsertPending` and `ResetForReuse`; reuse
+without a Template clears it. `RawLife` and `RestoreAfterFailedReuse` restore
+the earlier value if that reset fails. Resume, its failure restore, recovery,
+sweep and other writers leave it unchanged. Full-row reads carry it, but only
+Claude resume uses it, and no public response exposes it. Call-supplied
+delivery values are never persisted. Migrated rows have NULL; an earlier
+prerelease v21 declaration lacking the column refuses at open, with no v22
+hop or repair. See the [schema inventory](migration-guide.md#current-schema-facts-v20--v21).
 
 **Turn Start counter.** `spawns.turn_starts` (`Spawn.TurnStarts`) is the
 current Launch's Turn Start counter. It is store-internal: no verb, view or
@@ -8840,6 +8861,24 @@ checks in the shared verb layer (the explicit id, then the
 row, followed by the label scan before the launch. The boundaries exist
 so each stage can be tested in isolation against synthesized input.
 
+`Resolve` takes a stated call `delivery` over the Template's value. After
+`Validate` resolves the agent, the verb refuses Claude without delivery
+(`ErrDeliveryMissing`), then delivery on another agent
+(`ErrDeliveryUnsupported`), before the Agent Default gate. The Template loader
+still accepts a Claude Template without delivery, allowing a call to supply it.
+The Agent Default gate and `ComposeLaunch` share
+`spawn.LaunchCoverage`: for Claude, `busy_send` selects covered delivery and
+`typed` selects uncovered delivery. Composition passes the result through
+`Row.LaunchCoverage` to the insert or reuse staging, and uses the same choice
+for [Claude hooks](#the-claude-route). Storage does not recompute production
+launch coverage from agent membership. The [caller contract](caller-contract.md)
+owns the setting's public rules.
+
+**Must use:** missing-setting refusals in spawn/reuse, resume and make-template
+use `deliveryMissingError` (`pkg/api/delivery_setting.go`). It wraps
+`ErrDeliveryMissing` and offers the Template remedy only when applicable;
+otherwise it offers the call alone. All paths refuse before writes or launch.
+
 ```
   caller params         (CLI flags / MCP tool input / Go / TS client)
        │
@@ -9965,7 +10004,8 @@ the rule or its texts also changes `invalidExtraEnvKey` and
 template directory or file, in this order:
 
 1. `spawn.CheckExperimental` gates a named pane-only agent before the name check.
-2. `config.ValidateTemplateName`, then `relay_mode`.
+2. `config.ValidateTemplateName`, then `relay_mode`, `send_mode` and `delivery`.
+   Invalid Send Mode or Delivery Setting values are `ErrTemplateMalformed`.
 3. `validateTemplateAgent`: a non-empty value outside `claude`, `codex`,
    `cursor`, `droid` and `opencode` is `ErrTemplateMalformed`; `agent_args` without an
    agent is `ErrTemplateAgentMissing`. Pane-only templates use
@@ -9976,10 +10016,18 @@ template directory or file, in this order:
 4. `ValidateExtraEnv(env, agent)`: the pane-only per-agent control exclusions,
    then `HOME`, the `AGENT_DIRECTOR_` prefix and malformed keys; refusals use
    `ErrReservedEnvKey`.
+5. A named Claude agent without `delivery` is `ErrDeliveryMissing`; supply it
+   on the make-template call. Then a stated `delivery` with a named non-Claude
+   agent is `ErrDeliveryUnsupported`. An agentless Template may omit delivery.
+6. `busySendDefaultsGate` checks Agent Defaults against coverage and offered
+   Send Modes when an agent is named or delivery is `typed`. Typed delivery
+   is uncovered, so any Agent Default (explicit false included) is refused
+   `ErrCantSend`, reason `agent_not_covered`, even without an agent. See
+   [Launch coverage](#launch-coverage).
 
-The template's `agent` is written only when given; agent-specific checks on
-a template that names none wait until spawn resolves its agent. All checks
-run before `config.EnsureTemplatesDir`, so a refused call creates no
+The template's `agent` is written only when given. A template naming no agent
+defers the Agent Default gate until spawn resolves its agent only when delivery
+is not `typed`. All checks run before `config.EnsureTemplatesDir`, so a refused call creates no
 templates directory and writes or replaces no file, whatever
 `Overwrite` is. The error and its description are the ones spawn gives
 for that `extra_env`. The CLI and MCP `make-template` go through
@@ -10014,8 +10062,10 @@ sequence by hand. In the TypeScript client, a builder that passes
 `BusySendCoveredAgents()` (a copy), `BusySendCoverageForAgent(agent)` and
 the permanent `covered` / `not_covered` codes. The set is exactly Claude Code.
 Migration covers existing Claude Launches without fabricating a route or wake;
-they hold Messages until a new launch supplies its route. Membership serves migration, new-Launch recording and a new
-Launch's [settings composition](#the-claude-route) only.
+they hold Messages until a covered launch supplies its route. Membership says
+what this version can cover. A Claude launch's Delivery Setting selects its
+coverage through `spawn.LaunchCoverage`; non-Claude launches, migration,
+non-Claude template gates and resume delegation retain the membership helper.
 `spawns.busy_send` records the published current Launch's coverage;
 `busy_conversation_id` binds its separate conversation. Full-row readers
 fill `Spawn.BusySend` and `Spawn.BusyConversationID`; `get` and `get-many`
@@ -10031,14 +10081,16 @@ admission and touch only its recorded content-free wake endpoint. They perform
 no local delivery, typing or delegation.
 
 `InsertPending` atomically publishes a fresh conversation, current Launch
-and binding. `ResetForReuse` stages a fresh candidate conversation and
-Launch from the resolved agent's membership, including same-agent reuse
-that retains life/history. `MoveToPending` stages a resume Launch for the
-retained conversation: `ResumeLaunchCoverage` preserves covered conversation
-status and can raise coverage from launch-time membership. Both staging writes
-are atomic with their guarded Launch-start transaction. Conversation coverage
-never decreases; each Launch's recorded coverage stays fixed
-through reads, hooks, lifecycle changes and Launch End.
+and binding with the coverage composition passes. `ResetForReuse` stages a
+fresh candidate conversation and Launch with that choice, including same-agent
+reuse that retains life/history. `MoveToPendingWithLaunch` stages a resume
+Launch: matching Claude delivery retains the published record; differing
+delivery stages a replacement ([Switching Resume](#switching-resume)).
+Non-Claude resumes use `ResumeLaunchCoverage`, preserving covered conversation
+status and allowing membership to raise it. Staging is atomic with its guarded
+Launch-start transaction. Coverage never decreases on the same published
+record; an explicit switch changes it by replacement. Each Launch's recorded
+coverage stays fixed through reads, hooks, lifecycle changes and Launch End.
 
 Until a candidate is published, the earlier coverage and binding stay visible,
 including while creation is pending or uncertain. A lost delegated response
@@ -10050,8 +10102,8 @@ identity adoption or authenticated report-in atomically publishes the candidate.
 `busy_send_launch_writes.go` for that step:
 it matches the candidate token to the row and compares captured core
 revisions under the write lock, preserving intervening conversation facts.
-Publication supersedes the earlier current Launch and, on reuse, retires
-the earlier conversation; a covered one publishes only under [exit
+Publication supersedes the earlier current Launch and, on reuse or a Switching
+Resume, retires the earlier conversation; a covered one publishes only under [exit
 evidence](#lifecycle-custody-and-exit-evidence). Repeated publication is a no-op; stale callbacks
 after replacement, restoration or deletion cannot promote a candidate.
 Reads, timers and transcript healing do not publish candidates. Publication
@@ -10089,9 +10141,11 @@ under existing Launch/revision guards. Never infer coverage from `Agent`,
 conversation coverage or the running binary's list. The persisted reader
 performs no Active Checks, provider observation or writes; a missing row
 returns `ErrSpawnNotFound`, and store/corruption failures remain errors, never
-`not_covered`. New-resume preflight reads
-`GetBusySendConversationCoverage` before any write and applies
-`ResumeLaunchCoverage`; fresh spawn/reuse uses the new agent's membership.
+`not_covered`. Resume preflight reuses `GetBusySendConversationBinding` before
+any write: Claude resolves its Delivery Setting through `planResumeBusySend`;
+other agents apply `ResumeLaunchCoverage`. Fresh spawn/reuse passes
+`spawn.LaunchCoverage` through composition. Never substitute agent membership
+for a current Launch's persisted coverage.
 
 **Must use: force attempts and durable lookups.** A force decides and binds
 from one read: `Store.GetBusySendPublishedLaunch(instanceID)` (or
@@ -10189,8 +10243,10 @@ defaults, provider and binding are published together. A launch's choice
 travels as `store.BusySendDefaultsChoice` (nil apart from an explicit false):
 `InsertPending` publishes it over `BusySendOutOfBoxDefaults` with the new
 conversation, `ResetForReuse` stages it on the candidate conversation, and
-`MoveToPendingWithDefaults` stages a resume's overrides in the candidate
-Launch's nullable `override_*` columns (only a `resume` Launch may carry them).
+`MoveToPendingWithLaunch` stages overrides for a resume without a switch in
+the candidate Launch's nullable `override_*` columns. A
+[Switching Resume](#switching-resume) instead stages fresh defaults on its
+replacement record and carries no Launch overrides.
 `publishBusySendCandidate` applies those in the same guarded conversation
 update that publishes the Launch, whichever writer publishes it; a failed,
 uncertain or replaced candidate never applies them. `busySendDefaultsGate`
@@ -10521,9 +10577,11 @@ state-tracking entries. Every Claude Launch registers `StopFailure` with native
 shutdown sweep of running hook commands; it has no fixed write deadline
 ([execution limits](hooks.md#api-error-turn-ends)). An uncovered Launch adds
 neither busy-send entry.
-`ComposeLaunch` sets it from the agent's coverage, and `ComposeRelaunch` from
-`RelaunchInput.BusySendCoverage` (`resumeBusySendCoverage` in
-`pkg/api/resume.go`: `ResumeLaunchCoverage` of the published conversation).
+`ComposeLaunch` sets it from `spawn.LaunchCoverage(agent, delivery)`, and
+`ComposeRelaunch` from `RelaunchInput.BusySendCoverage`, the one decision made
+by `planResumeBusySend` before the defaults gate. Both pass the chosen
+coverage to storage. Typed startup uses argv only, with no busy-send hooks,
+route or wake; covered startup ordering remains the route's responsibility.
 Resume stays prompt-free. `insertBusySendLaunch` records a covered Claude
 Launch's route in the Launch's own transaction
 (`recordBusySendClaudeRoute`): kind `claude_hooks`, route id = Launch id,
@@ -10883,18 +10941,20 @@ Launch), judges it with `judgeBusySendExit` through `busySendExitFor`
   in-scope fence (`exitBusySendLaunches`, which also keeps the judged agent
   identity as the Launch's `agent` process row, so a later judgement covers
   it after the row moves on).
-- Resume (`MoveToPendingWithExit`) and reuse (`Spawn.BusySendExit`, for
+- Resume (`MoveToPendingWithLaunch`) and reuse (`Spawn.BusySendExit`, for
   `ResetForReuse`) validate it before the write clears the row's identities
   (`prepareBusySendExit`), and `stageBusySendLaunch` records End and Exit
   before the candidate exists. A covered conversation's staging without it
   writes nothing.
 - `publishBusySendCandidate` publishes a covered conversation's candidate
   only once its current Launch is ended with no open hand-over
-  (`busySendLaunchExited`); otherwise the candidate stays. A resume keeps the
-  conversation, so Held Messages carry in accepted order with their options.
-  A reuse retires the old conversation and, in the same commit, finalizes
-  its never-emitted custody, Messages accepted while the reuse was pending
-  included, as Final `not_started` `conversation_replaced`
+  (`busySendLaunchExited`); otherwise the candidate stays. A resume without a
+  switch keeps the conversation, so Held Messages carry in accepted order
+  with their options. Reuse and [Switching Resume](#switching-resume) share
+  `replaceBusySendConversation`: in the publication commit they retire the
+  old record and finalize its never-emitted custody, Messages accepted while
+  pending included, as Final `not_started` with `conversation_replaced`
+  for reuse or `delivery_switched` for a switch
   (`retireBusySendCustody`, reservations freed), which refuses, rolling the
   write back, if claimed or issued custody remains.
 - Covered deletion is [`delete`](#delete)'s; `DeleteSpawn` refuses a covered
@@ -12407,14 +12467,14 @@ are in `pkg/api/pane_answer.go`, and the relay guard in
 `pkg/api/sendkeys_relay.go`; `pkg/api/sendkeys_submission.go` coordinates
 native ordinary delivery through `internal/inputdelivery`, described below;
 `pkg/api/sendkeys_paste.go` handles ordinary Codex fallback paste;
-`pkg/api/sendkeys_terminal.go` handles pending Claude fallback's
+`pkg/api/sendkeys_terminal.go` handles pending and fresh waiting Claude fallback's
 [readiness wait](#ordinary-input-delivery);
 `pkg/api/sendkeys_paced.go` types a macOS Claude row's long fallback text in
 [paced pieces](#ordinary-input-delivery);
 `pkg/api/sendkeys_cursor_gateway.go` reads a Cursor row's
 [gateway verdict](#cursor-gateway-verdict);
-`pkg/api/sendkeys_legacy_submission.go` checks pending Codex and Claude
-fallback input for bounded hook evidence.
+`pkg/api/sendkeys_legacy_submission.go` checks pending Codex/Claude and fresh
+waiting Claude fallback input for bounded hook evidence.
 Delivery begins with a lookup
 (the session found by its `@ad_owner` label on the row's recorded socket)
 and, on Ours, one pane listing; journal-backed delivery then revalidates that
@@ -12609,7 +12669,7 @@ manual interference. Guarded manual delivery repeats captured-admission
 physical-target checks before dispatch steps; a single lookup/listing count
 does not bound its tmux phase. Each tmux operation retains its configured
 query/action and pipe-close limits. Native readiness, write/drain and proof
-budgets, pending Claude readiness, pending Codex and Claude hook observation,
+budgets, pending/fresh Claude readiness and hook observation, pending Codex observation,
 and the original-deadline admission rules are described under
 [Ordinary input delivery](#ordinary-input-delivery); Cursor's verdict window
 under [Cursor gateway verdict](#cursor-gateway-verdict).
@@ -12664,7 +12724,7 @@ the row's socket, acquire the launch's writer lock when the row has a launch tok
 select capability and reconcile any ordinary request. These steps cannot mask
 the preceding refusals. Native framing validation, or
 Codex fallback validation and paste-capability checks, or macOS paced Claude's
-size limit and then pending Claude's terminal-capability check, follow
+size limit and then pending/fresh Claude's terminal-capability check, follow
 reconciliation. Only then perform the initial lookup.
 
 ### Ordinary input delivery
@@ -12699,7 +12759,11 @@ exact transcript confirmation. `confirmLegacySubmission`
 observes a pending Codex row for up to 20 s, or the pending Claude path below
 for up to 2 s, after a successful fallback send with Enter;
 only hook-derived `working`, `ask_user` or `check_permission` state satisfies
-that observation. A changed launch, finished row, read failure or timeout
+that pending-row observation. Fresh waiting Claude text with Enter uses the
+same 2 s allowance but requires `TurnStarts` to increase from the admitted row's
+counter, on the same life, launch token and session. A fast Stop back to
+`waiting` still qualifies; `working` alone does not. A changed launch or fresh-row
+session, a row finishing without proof, a read failure or timeout
 returns `ErrSubmissionUnconfirmed` with `KeysSent=true`,
 `SubmissionConfirmed=false` and `RowState`. Its JSON contains exactly
 `keys_sent`, `submission_confirmed` and `row_state`; structured attempt fields are
@@ -12721,19 +12785,29 @@ hook confirmation; a pending-origin `allow_pending` send racing readiness
 keeps the pending observation and result above. Manual `no_enter` followed by
 Enter-only or `key: Enter` also needs no `allow_pending` once waiting.
 
-**Must use:** ordinary Claude fallback read as `pending` goes through
-`sendKeysRun.waitTerminalRaw` in `pkg/api/sendkeys_terminal.go` and the optional
-`PaneTerminalTmux` capability. The wait runs after target lookup and the initial
+**Must use:** Claude fallback readiness goes through `sendKeysRun.waitTerminalRaw`
+in `pkg/api/sendkeys_terminal.go` and the optional `PaneTerminalTmux` capability.
+It covers ordinary text with Enter read as `pending`, and plain nonempty text
+with or without Enter read as fresh `waiting`: an uncovered, nonautomatic Claude
+row with a launch token and `TurnStarts == 0`. The counter belongs to the current
+spawn or resume; retained session/transcript history does not establish a turn
+in that launch. Key, pane-hash and permission-answer calls are outside this
+selection. The wait runs after target lookup and the initial
 pane-hash check, before `admitInput` freezes authority. Within 12 s on the
 injected clock, or the caller context's earlier deadline, it requires
 raw input, SessionStart making the same launch `waiting`, and a 1.5 s settle
-from when this call first observes `waiting`. Every 100 ms it revalidates the
+from when this call first observes `waiting`. The row has no launch-bound
+SessionStart timestamp: `last_seen_at` and `state_changed_ms` can date later
+events. The per-call first-observed time is the fallback; neither row age nor
+a prior resumed life supplies it. Every 100 ms it revalidates the
 row, even while cooked; row reads take at most one second, capped by the
 remaining budget. After the first raw sample, only the row is polled until the settle
 can finish. A fresh raw sample, another row validation, then server, session,
 pane ownership and relay/dialog checks must pass before typing. The same life,
 launch and socket must hold throughout; the row must stay `pending` or
-`waiting`, and `waiting` once observed. Row and relay reads use `inputStore(end)` for context/deadline scoping.
+`waiting`, and `waiting` once observed. Fresh waiting input additionally refuses
+any change to its captured session, turn counter or waiting state before input.
+Row and relay reads use `inputStore(end)` for context/deadline scoping.
 The context is checked before reads, after sleeps and before accepting readiness;
 the wait never checks the unadmitted input guard. All checks share the readiness deadline.
 Ownership and guard calls retain their own bounds, so the call can return after
@@ -12755,9 +12829,16 @@ and relay/dialog guards keep their own refusal errors, with nothing typed.
 Refusals during and after readiness, including a failed hook check, report the last successfully read
 `row_state`; a read failure keeps the prior
 observation, with the original launch and adopted identity still pinned.
-Literal text and one Enter follow successful checks, then hook observation
-runs as above. Claude rows read in any state other than `pending`, Enter-only,
-`no_enter`, key, pane-hash and permission-answer sends retain their existing routes.
+Text follows successful checks, with one Enter and hook observation only when
+the text call requests Enter. Fresh `no_enter` text shares readiness but never
+calls `confirmLegacySubmission`; success remains `{}` for text transport. It
+records no durable ready fact, so every still-fresh text call waits its own
+settle. A separate `key: Enter` keeps its existing transport-only result with
+no readiness or proof. Existing validation, relay, tmux, partial-input and
+cleanup errors remain possible; readiness adds only the existing pre-input
+`not_started` refusal, never a no-input label after attempted input. Pending
+handling, established rows, native/covered delivery and other manual shapes
+retain their existing routes, as do Codex and Cursor.
 
 `tmux.Client.PaneTerminalRaw(socket, paneID, maxWait)`
 (`internal/tmux/terminal*.go`) reads `#{pane_tty}` by pane id through
@@ -12772,13 +12853,13 @@ translated to LF while the agent starts. It reads no input bytes and writes
 nothing to the terminal. tmux failures are `*CallError`; device-open or
 termios failures are OS errors, and other platforms return unsupported.
 Existing tmux interfaces remain source-compatible; injected adapters need
-`PaneTerminalTmux` only for this pending Claude fallback path.
+`PaneTerminalTmux` for these pending and fresh waiting Claude fallback paths.
 
 **Must use:** on macOS, a Claude row's fallback text longer than
 `inputdelivery.ChunkBytes` (512 bytes) goes through `sendKeysRun.typePaced` in
 `pkg/api/sendkeys_paced.go`, selected by `pacedText` wherever `typeText` would
 type it: with Enter or `no_enter`, with or without a pane hash, live or after
-the pending readiness wait. A macOS Claude pane loses the start of a longer
+the pending/fresh readiness wait. A macOS Claude pane loses the start of a longer
 burst typed in one call, which reaches it in reads of about 1 KiB, so each
 piece must arrive in one read. The pieces come from `inputjournal.Split`, the
 one splitter (see the `internal/inputjournal` paragraph below). Each piece is one
@@ -13008,7 +13089,7 @@ early absent-journal read observes SQLite absence without authorizing dispatch;
 read errors or newly appearing native authority refuse. An empty native journal
 retains its exact snapshot and defers first binding to `Admit`.
 `keysRun.admitInput` makes one final bounded row read after target discovery
-and the pending-Claude wait, accepting only the same launch/target, this call's successful adoption, liveness
+and the Claude startup wait, accepting only the same launch/target, this call's successful adoption, liveness
 metadata, an initial same-process report-in or the exact Codex readiness move.
 `sameInputPreparation` accepts readiness only on the same launch and recorded
 pane with the verified PID/start time, unchanged session and no prior end
@@ -19257,12 +19338,34 @@ authority; fresh reuse and switching use the shared
 
 ### Verb (`pkg/api/resume.go`)
 
-`Client.Resume` first rejects malformed parameters (including Send Mode) and
-unknown targets, then reads the validated published conversation binding
-([Launch coverage](#launch-coverage)). A covered provider outside this binary's
+For every Claude recovery below that makes a new spawn, reuse or resume call,
+state [delivery](caller-contract.md#delivery-setting) on that call unless its
+Template supplies it.
+
+`Client.Resume` first rejects malformed parameters (including Send Mode and
+delivery) and unknown targets. Immediately after the row read, a non-Claude
+row with call-supplied delivery refuses `ErrDeliveryUnsupported`, before any
+delegation; it reads no Template. Resume then reads the validated published
+conversation binding ([Launch coverage](#launch-coverage)). A covered provider outside this binary's
 table delegates the whole call as described below, even without option
-overrides. Supported and uncovered conversations keep the local path: the
-Agent Defaults gate (`ErrCantSend`) and then the pane-only capability refusal
+overrides. Supported and uncovered conversations keep the local path. A
+Claude row (recorded agent `claude`, empty or NULL) resolves delivery through
+`planResumeBusySend` / `resumeDelivery`: the call's value first, otherwise the
+current delivery of its recorded Template. Without a call value, each of
+three cases returns `ErrDeliveryMissing`: no Template recorded; its file
+absent (deleted or renamed); or a loaded Template without delivery. The call
+resolves any of these; restoring delivery in the recorded Template also
+resolves the latter two. A call value is not persisted or attached to a
+Template, so a row without a recorded Template needs it on every resume.
+These checks precede the Agent Defaults gate and every later preflight,
+preserving the prior row, Busy-Send Record and Messages. Template load errors
+other than not found return unchanged, as for spawn; the loader still accepts
+omitted delivery. The resolved value is compared with the
+published record's coverage before any write; a store unable to read that
+binding or stage the chosen coverage refuses rather than infer membership.
+Resume reads the Template only for delivery and, on a switch to `busy_send`,
+Agent Defaults; other settings stay row-derived. See [Switching Resume](#switching-resume).
+The Agent Defaults gate (`ErrCantSend`) and then the pane-only capability refusal
 (`ErrAgentCapabilityUnsupported`) precede the state guard.
 The selected recipient runs those remaining checks and launch work; the
 sender performs no local defaults, state/session/transcript, trust, tmux,
@@ -19432,6 +19535,10 @@ pre-trust leaves that entry written, harmlessly:
      Recovery is the same fresh spawn, with no memory of the old conversation,
      which cannot be resumed through agent-director afterwards.
 
+   For either Claude recovery, state
+   [delivery](caller-contract.md#delivery-setting) on the new call unless its
+   Template supplies it.
+
    History is read only for classification, never statted for it. A
    same-agent reuse followed by a session with no transcript can therefore
    read `transcript_status` `rotated` and return `ErrJsonlMissing`. Do not
@@ -19527,8 +19634,8 @@ pre-trust leaves that entry written, harmlessly:
     or `skipped` for saved `NoPreTrust`. Best effort: its outcome never changes
     resume's control flow or error. See
     [Workspace-trust pre-write](#workspace-trust-pre-write).
-11. The move to `pending` (`MoveToPendingWithExit` with step 8's exit evidence
-    and the independently staged Agent Defaults from `resumeDeps.defaults`,
+11. The move to `pending` (`MoveToPendingWithLaunch` with step 8's exit evidence
+    and the coverage and defaults in `resumeDeps.busySend.launch`,
     SR-8.3): one conditional write guarded on the row's `RowSnapshot` as
     read. It sets the launch start
     (one read of the Client's clock), the new token, the launch's socket,
@@ -19537,8 +19644,11 @@ pre-trust leaves that entry written, harmlessly:
     this process (`spawn.CurrentLaunchOwner`, b.kdf). It clears `pid`,
     `proc_starttime`, `ended_at`, the liveness note and the server and
     pane identity, and keeps the session id, transcript path, life,
-    pre-trust choice and history. The allow list is never an Agent Default or
-    part of the candidate's stored data. In the same transaction it closes the
+    pre-trust choice, recorded Template and history. The move stages the
+    resume Launch on the retained or replacement Busy-Send Record as
+    [Switching Resume](#switching-resume) describes. `MoveToPendingWithExit`
+    remains a wrapper with no explicit coverage choice. The allow list is
+    never an Agent Default or part of the candidate's stored data. In the same transaction it closes the
     row's running subagent entries (`lost`, `agent_gone`, at the launch
     start it sets) and deletes its claimable launches (see
     [The liveness close of subagent entries](#the-liveness-close-of-subagent-entries)). This is resume's only parent-id write.
@@ -19638,6 +19748,50 @@ up to two goal-environment queries. `resumeDelegateBudget` reserves
 `2Q + 2W + 3 s` for them (the probe has a two-second limit and bounded pipe
 close), alongside its existing store/pre-trust/return allowances. Discovery
 and setup spend the same captured outer deadline; no phase resets it.
+
+### Switching Resume
+
+A Claude resume whose resolved delivery differs from its published Busy-Send
+Record's coverage replaces that record while continuing the agent's own
+conversation: same instance, cwd, session and transcript, recorded Template
+kept, no startup replay. Matching delivery retains the record, Held order and
+Message options, with call overrides staged over its saved Agent Defaults.
+
+For a switch, `planResumeBusySend` chooses fresh defaults: to `typed`, none,
+so saved defaults cannot refuse the switch; named busy-send defaults on the
+call still refuse `agent_not_covered`. To `busy_send`, call values override
+the recorded Template's current defaults, then `BusySendOutOfBoxDefaults`.
+Explicit false wins. No Template on record or a deleted Template supplies no
+defaults; any other load error refuses before writes, and existing
+`steer_unsupported` validation applies.
+
+Old-issuer exclusion (`resumeBusySendExit`) still judges the published covered
+record before staging, including a switch to typed. `MoveToPendingWithLaunch`
+revalidates that evidence before clearing identities; `stageBusySendLaunch`
+records Launch End and Exit, then stages a new candidate record and a Launch
+of kind `resume`. The candidate record holds its defaults; that Launch has
+no `override_*` values. **Must use:** switches and fresh reuse share
+`stageBusySendLaunch`, `publishBusySendCandidate`, `replaceBusySendConversation`
+and `retireBusySendCustody`; do not add a separate replacement writer.
+
+Publication atomically makes the candidate record published and its Launch
+current, retires the old record with `retired_reason` `conversation_replaced`
+and `replaced_by` the new id, and rebinds the row's coverage. Never-handed-over
+Messages on the old record, including admissions while pending, become Final
+`not_started` with reason `delivery_switched`; already handed-over Messages
+keep Launch End's Results (`sent_unconfirmed`). Reservations are freed. The
+old Launch's standing pause claim ends at publication unless exit evidence
+already ended it. The guard against lowering coverage on the same published
+record remains; a switch uses replacement instead.
+
+Until publication, sends and `get` use the earlier published facts. Refusal or
+guarded failure restore preserves that record, its Messages and defaults;
+`closeBusySendCandidate` retains the failed Launch and abandons its candidate
+record. Uncertain creation keeps unresolved candidate evidence for later
+eligible publication or guarded replacement. An explicit switch is separate
+from [covering-version delegation](#covering-version-resume), which never
+silently falls back. Public outcomes belong in the
+[caller contract](caller-contract.md#launch-end-resume-and-reuse).
 
 ### Covering-version resume
 
@@ -19963,6 +20117,10 @@ this section names no command for them.
   with the reuse opt-in `reuse_finished` (`--reuse-finished` on the CLI)
   and a different explicit session name. (SR-18.5 lists no such case; WD
   2026-09-29 STORE.)
+
+For either Claude respawn alternative above, state
+[delivery](caller-contract.md#delivery-setting) on the new call unless its
+Template supplies it.
 
 Cursor supports same-agent reuse and agent switches under the
 [finished-id reuse](#reuse-of-a-finished-id) and [life rules](usage.md#naming-the-agent).
@@ -21393,6 +21551,8 @@ refuse and `expire` keeps; docs/operator-actions.md gives the
 procedure), not a cleanup or recovery step: `expire` removes finished
 rows, and a finished id is spawned again with the reuse opt-in
 `reuse_finished` (`--reuse-finished` on the CLI).
+For Claude, state [delivery](caller-contract.md#delivery-setting) on that
+new call unless its Template supplies it.
 
 ### Cron user invariant
 
@@ -21469,11 +21629,25 @@ reuse and switches follow the shared finished-row lifecycle.
 
 ```
 agent-director find-missing        # reconcile frozen rows → ended or missing
-agent-director resume --instance-id <id>   # relaunch the latest saved session
+```
+
+For Claude, choose the wanted [delivery](caller-contract.md#delivery-setting):
+
+```sh
+agent-director resume --instance-id <id> --delivery busy_send
+```
+
+For other agents:
+
+```sh
+agent-director resume --instance-id <id>
 ```
 
 **`ErrJsonlNeverWritten` vs `ErrJsonlMissing` (b.v2c).** A resume can fail two
-ways for Claude/Codex, and the errors mean different things:
+ways for Claude/Codex, and the errors mean different things.
+For each Claude spawn/reuse recovery below, state
+[delivery](caller-contract.md#delivery-setting) on the new call unless its
+Template supplies it:
 
 - `ErrJsonlNeverWritten` — the row has a session id but no transcript path is
   recorded in its current life (persisted `jsonl_path` NULL and an empty
@@ -21511,7 +21685,9 @@ may inspect an older transcript independently in the agent's own tools;
 agent-director offers no historical-session recovery verb.
 
 **Claude/Codex recovery is `find-missing` → `resume`, or a reuse.** `find-missing`
-then `resume` brings the conversation back. When `resume` cannot
+then `resume` brings the conversation back. For either Claude route, state
+[delivery](caller-contract.md#delivery-setting) on the new call unless its
+Template supplies it. When `resume` cannot
 (`ErrNoSessionId`, `ErrJsonlNeverWritten`, `ErrJsonlMissing`, or
 `ErrReservedEnvKey` for a row whose stored `extra_env` sets `HOME` or
 has a malformed key; see [Reserved `HOME` in
@@ -21604,6 +21780,8 @@ adds it here.
   opt-in once the name is free, and, when the row was not ended, only
   after `get` shows it `ended` or `missing`; a plain spawn of the id
   collides with the finished row.
+  For Claude, state [delivery](caller-contract.md#delivery-setting) on the
+  new call unless its Template supplies it.
 - The own-id conflict: `ErrTmuxSessionConflict` "this row's own id" means
   the row's own session, at least the starting-session bound old, on a
   row that ended at least the stopping window ago (or the row's agent
@@ -21733,6 +21911,8 @@ adds it here.
   `ErrTmuxUnresponsive` of a `resume` or reuse after "duplicate session"
   whose restore left the row changed or `pending` (see
   [After "duplicate session"](#after-duplicate-session)).
+  For Claude, state [delivery](caller-contract.md#delivery-setting) on the
+  new call unless its Template supplies it.
 - A caller retries no more often than it needs to; for UNAVAILABLE, with
   backoff and a cap, and it alerts when the cap is reached.
 
@@ -22071,6 +22251,9 @@ back unnoticed.
    its latest conversation back; a reuse starts a fresh conversation with
    no memory of the old conversation. Same-agent history stays inspectable,
    but no archived session can be resumed through agent-director.
+   For every Claude route above, state
+   [delivery](caller-contract.md#delivery-setting) on the new call unless its
+   Template supplies it.
 
 ## Known limitations
 
@@ -23765,8 +23948,8 @@ except to assert that such a hook is ignored. Instead:
   every resume that should relaunch it:
 
   ```bash
-  id="$(PATH="/opt/driver/stand-in-claude:$PATH" agent-director spawn --cwd /tmp --agent claude | jq -r '.instance_id')"
-  PATH="/opt/driver/stand-in-claude:$PATH" agent-director resume --instance-id "$id"
+  id="$(PATH="/opt/driver/stand-in-claude:$PATH" agent-director spawn --cwd /tmp --agent claude --delivery busy_send | jq -r '.instance_id')"
+  PATH="/opt/driver/stand-in-claude:$PATH" agent-director resume --instance-id "$id" --delivery busy_send
   ```
 
   Not `--extra-env PATH=…`: tmux (3.3a in the image) gives a new pane the
@@ -24323,6 +24506,99 @@ replace that prior usage.
 new allowance. Charges, failed history and original identities survive; a
 selected phase without its current-attempt capture remains incomplete. Reuse
 these interfaces rather than a second budget or rerun implementation.
+
+The isolated `delivery-switch` ledger kind selects only its six-start phase,
+with zero E8 historical, ci or prior charges. Existing shakedown/full kinds and
+their ceilings are unchanged; E8 selection and coverage exclude this phase.
+It MUST reuse `NewLedger`, `Reserve`, `Reconcile`, `AccountTurns` and
+`UpdateLedger`: durable invocation claiming forbids a repeat, a seventh slot is
+refused before input, and unexpected usage survives reconciliation/finalization.
+An unused reservation cannot cover an observed start without a bound occurrence.
+Reuse `LoadCapture`/`AnalyzePhase` and `AggregateQualification`/
+`WriteQualificationSummary`; the isolated selected verdict leaves full and b3
+statuses incomplete. The [delivery-switch procedure](../test/claude-live/README.md#delivery-switch-run-once)
+owns the schedule, commands and stop rules.
+
+Delivery judgments MUST reuse `ParseDeliverySwitchContract` and the pure
+`CheckTypedClaudeDelivery`, `CheckSwitchToTyped`, `CheckSwitchToBusySend` and
+`CheckResumeAllowMemoryRead` boundary. `delivery-switch-v1` parses expectations
+from the kit's packaged caller contract; its profile and interpreted section/row
+digests are retained as run evidence only. No source/test digest constants or
+whole-document pin: wording-only edits need no repin; changed expectations need
+another profile while preserving v1 for retained evidence. Indexed file adapters
+verify raw public-command copies and memory bytes before those judgments;
+missing evidence remains incomplete and independent contradictions still fail.
+
+Failed typed DS1/DS3 sends MUST reuse `deliveryTypedRefusal`: only the existing
+legacy or pre-input `not_started` `ErrSubmissionUnconfirmed` shapes count as
+`not_completed`. The classifier binds the frozen typed case, exact arguments
+and times, unique command and owned Launch, and one response stream.
+`deliveryRefusalEvidence` hydrates indexed stderr in the file adapter; pure
+judgments retain the exact command, raw response and both output references.
+Malformed or unrelated errors and conflicting streams fail; a refusal grants
+no retry and cannot replace intake, submission or accounting checks.
+
+For an explicitly recorded missing transcript, `LoadCapture` retains an
+incomplete owner only for a failed, non-timeout DS1/DS3 send in its non-native
+owner's lifetime, without a command spawn error. The indexed `not_exist`
+observation must match instance/Launch/session and its bounded observation
+interval; the owner must have exited, with SessionStart and zero prompt starts.
+`deliveryMissingTranscriptAttempt` selects the candidate without accepting its
+response, so malformed responses still reach judgment. `AnalyzePhase` emits
+the retained absence reference and incomplete `TranscriptError`. Independent
+provenance, accounting, cleanup, command, intake and submission checks still run.
+This does not make missing transcripts generally admissible or prove
+intake; existing no-input-reuse and H1-block exceptions are unchanged.
+
+Typed delivery-switch actions MUST reuse `deliveryTypedReady` before DS1, DS3
+and DS4's pause, and DS1/DS3 MUST reuse `deliveryTypedSubmission` before any later
+input. The first binds `get`'s `tmux_session_name` and `tmux_socket` to the owned
+Launch's scoped store snapshot and isolated kit socket. Both owner and tty
+queries use `=<tmux_session_name>:`. Pane ID/PID must match the recorded pane,
+independently of the agent PID, and `@ad_pane` must bind that pane to the Launch.
+The tty query rechecks the same identity before reading terminal flags; empty,
+partial or mismatched identity stops before input as `typed-readiness-unavailable`.
+This records the MI-selected raw-tty OS precondition, with no TUI-readiness or
+submission guarantee.
+The second requires exact owned parent prompt-hook or physical main-thread user
+transcript proof, independently of model intake/completion. Pane inspection is
+negative evidence only: pending sent text or an unavailable pane stops progress;
+absence of text proves nothing. Both waits retain the shared guards and phase
+deadline, with no fixed settle, resend or extra Enter. DS4 instead proves local
+`/exit` through exact owned-process/descendant exit and permits zero or one start.
+The [delivery-switch procedure](../test/claude-live/README.md#delivery-switch-run-once)
+owns the raw flags, wait bounds, named stop outcomes and retained evidence.
+
+Live submission parsing uses only complete newline-terminated transcript rows;
+an unfinished final append or not-yet-written file remains pending and does not
+suppress exact hook proof. Other read errors and malformed complete rows remain
+terminal. Sealed parsing stays strict. `deliveryTypedEvidence` binds copied
+`get`, tmux and pane output and the scoped store snapshot to indexed bytes,
+retaining unavailable-lookup diagnostics even without an input command. Pure
+typed judgments MUST reuse `deliveryRawCheck` and `deliveryTypedSubmissionCheck`
+to verify address/ownership, exact command arguments, pre-input raw observation,
+bounded proof and post-input pane evidence. Missing evidence stays incomplete,
+including successful command output with pending text and no submitted turn.
+
+`CheckResumeAllowMemoryRead` MUST require `deliveryLocalCheck` and
+`deliveryRefusalCheck` alongside DS5 intake and the DS6 proof. The two sealed
+`DeliveryLocalGuard` observations bind permission-only local projections to the
+owned Launches before their inputs and require unchanged inherited settings
+across resume. Each retains `session_permission_mode` with the observed mode,
+turn UUID and timestamp from the latest same-session parent user text turn at or
+before the scan's start. Sidechains, future rows and tool-result-only rows cannot
+supply this evidence; a latest turn missing its mode cannot fall back to an older
+one. `deliveryLocalCheck` independently recomputes that projection from the sealed
+transcript at the same cutoff and requires an exact match. Both guards require
+mode `default` and exactly one explicit native default-mode option before
+reserving or sending DS5/DS6. A sealed guard without this projection remains
+incomplete. These are conservative stop guards, not an effective-policy export.
+The behavioral baseline shares DS5's covered start: one exact Read without the
+rule, a native PermissionRequest, one acknowledged request-scoped relay deny and
+a correlated error result with no read. Reuse that judgment over canonical
+transcript/hooks and indexed public evidence; acknowledgement alone is not proof.
+Missing or unexpected baseline evidence remains incomplete, never a retry or
+permission to spend DS6. Pause/cleanup owns final transcript collection.
 
 ### Claude qualification recordings (reusable test fixture)
 
@@ -26736,11 +27012,19 @@ against recorded replies; this package proves those replies against a real
 tmux 3.3a and runs the client against it. Every observed reply is asserted
 against the same [replay catalogue](#tmux-test-doubles-replay-catalogue-recorder-and-clock-reusable-test-fixtures)
 entry the replay tests use. The package is `realtmux_test`, all `_test.go`
-files. The package doc comment is in `main_test.go`. The shared helpers are in
-`harness_test.go` (isolation, raw runner, cleanup), `harness_client_test.go`
-(production client, recording, creates, starters, generators, assertions)
-and `harness_proc_test.go` (polling, `/proc` readers). The shared lookup
-fixture is in `lookup_helpers_test.go`.
+files. The package doc comment is in `main_test.go`. The shared test-only
+isolation, bounded tmux execution and verified process cleanup live in
+`internal/testsupport/realtmuxfix`, reused by `test/realtmux` and the real-tmux
+test in `test/claude-live/qualification`. `harness_test.go` retains the real-tmux
+suite's raw-client configuration and delegates that common setup;
+`harness_client_test.go` holds the production client, recording, creates,
+starters, generators and assertions. `harness_proc_test.go` retains polling
+and process observations and delegates its stat reader to the shared support.
+The shared lookup fixture remains in `lookup_helpers_test.go`.
+
+**Must use:** tests needing real-tmux isolation, bounded raw tmux commands or
+verified process cleanup must reuse `internal/testsupport/realtmuxfix`, directly
+or through a suite wrapper.
 
 **The stand-in `codex` and its record** (`codex_standin_test.go`,
 `codex_launch_test.go`). The sandbox has no Codex, so a Codex launch's real-tmux
@@ -27227,8 +27511,8 @@ comment has the detail):
   b.vqr) and checks the row is gone from the store. It returns each candidate as a `procCandidate` (`ID`, `Class`,
   `Env`, `Ended`).
 
-**Must use:** later real-tmux tests (the lookup scenarios, then the verb
-tests per SR-20.7) add their cases to `test/realtmux`. They reuse these helpers
+**Must use:** new cases for `test/realtmux`'s client/verb contract (lookup
+scenarios and verb tests per SR-20.7) stay in that suite. They reuse these helpers
 and never shell out to tmux themselves, never pass a socket outside
 `rt.Dir`, and never spell a reply wording: it comes from the catalogue.
 Every real-tmux lookup test builds its agents, rows, lookups and
@@ -27250,9 +27534,10 @@ every `-t` target a session or pane id, as `procedureRemove` does. It checks ref
 adoption with `assertAdopted`. It observes panes by pane id through
 `rt.capture`, `idtWorld` and `idtSame`, and uses `waitPaneShows` or
 `idtSendAndSee` as a barrier, never a sleep.
-New helpers go in a `harness_*_test.go` file other than `harness_test.go`,
-or in a named fixture file such as `lookup_helpers_test.go` for a
-feature's shared fixture.
+New suite-specific helpers in `test/realtmux` go in a `harness_*_test.go` file
+other than `harness_test.go`, or in a named fixture file such as
+`lookup_helpers_test.go` for a feature's shared fixture. Shared real-tmux
+infrastructure belongs in `internal/testsupport/realtmuxfix`.
 
 ### apitest `[tmux]` config writer (reusable test fixture)
 
@@ -27459,6 +27744,14 @@ the list path, and requires no child program. Both reuse `droidfix`.
 - Turn Start counter (schema v21): `WithTurnStarts(n int64)` stores `n` as
   `turn_starts`; without it a seeded row has the insert's 0. **Must use** it
   to seed a counter; never write the column with raw SQL.
+- Template on record (schema v21, b.7ff): `WithTemplateName(name string)`
+  stores `name` as `template_name`, the Template a Claude resume reads its
+  Delivery Setting from; without it, or with `""`, the row has none (NULL),
+  as a spawn naming no Template or a row from before the column leaves it.
+  It writes no Template file (`SeedTemplate` does). **Must use** it to seed
+  the Template on record; never write the column with raw SQL. A typed
+  (uncovered) Claude row is the default Claude row with
+  `WithBusySendCapabilities(nil)`.
 - Raw JSON columns: `WithRawLabels(text)`, `WithRawAgentArgs(text)` (the
   `agent_args` column) and
   `WithRawExtraEnv(text)`, each stored byte for byte. `WithRawExtraEnv` and
@@ -27569,8 +27862,9 @@ values, except for a row the test inserted itself.
     (`SpawnColumns.IdleSince`, as stored text) and v9's `agent`,
     `end_reported_at` and `subagent_tracking` (`SpawnColumns.Agent`,
     `SpawnColumns.EndReportedAt`, `SpawnColumns.SubagentTracking`; 1 on a
-    default seed) and v21's `turn_starts` (`SpawnColumns.TurnStarts`)
-    included; v13's context provenance is read through the store
+    default seed) and v21's `turn_starts` (`SpawnColumns.TurnStarts`) and
+    `template_name` (`SpawnColumns.TemplateName`: stored text, nil for no
+    Template on record, the default seed's) included; v13's context provenance is read through the store
     context projection, not this helper. v8's settle columns are read with
     `ReadSettle`; v12 family history uses `ReadFamilyHistory` (below); v14's
     `display_exit` is read with `ReadDisplayExit` (see
@@ -30170,11 +30464,12 @@ fake-tmux tables beside it are removed with it.
 
 It also exports `spawnClaude(client, params)` and
 `makeTemplateClaude(client, params)`, which call `client.spawn` and
-`client.makeTemplate` with `agent: "claude"` under the given params (the
-params may override it). A spawn must name an agent, and a template with
-`agent_args` must name one, so a TypeScript test that launches or saves a
-template uses them rather than repeating `agent: "claude"`; a test of the
-agent input itself calls the client directly.
+`client.makeTemplate` with `agent: "claude"` and, when the effective agent is
+Claude, `delivery: "busy_send"` under the given params. Explicit overrides,
+including `delivery: undefined`, pass through unchanged. A spawn must name an
+agent, and a template with `agent_args` must name one. A TypeScript test that
+launches or saves a template uses these helpers rather than repeating defaults. A test of a missing
+setting or of the agent input itself calls the client directly.
 
 Its other shared helpers, each with its must-use rule:
 

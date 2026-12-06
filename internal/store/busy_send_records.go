@@ -22,11 +22,12 @@ const (
 // BusySendPublication is a conversation's publication state
 // (busy_conversations.publication; SR-6.3). published is the instance's one
 // current conversation, which admissions bind to. candidate is a fresh
-// reuse's new conversation while its creation is pending or uncertain: it is
-// kept apart from the published one, which keeps admitting until the reuse
-// succeeds. retired is a published conversation that a fresh reuse replaced
-// or an administrator deletion retired. abandoned is a candidate that was
-// never published because its creation failed.
+// reuse's or Switching Resume's (b.7ff SR-5.2) new conversation while its
+// creation is pending or uncertain: it is kept apart from the published one,
+// which keeps admitting until that launch is published. retired is a
+// published conversation that a fresh reuse or Switching Resume replaced or
+// an administrator deletion retired. abandoned is a candidate that was never
+// published because its creation failed.
 type BusySendPublication string
 
 const (
@@ -38,7 +39,9 @@ const (
 
 // BusySendRetiredReason is why a conversation was retired
 // (busy_conversations.retired_reason); it is also the never-emitted custody's
-// not_started Result reason (SR-6.3).
+// not_started Result reason (SR-6.3), except after a Switching Resume, which
+// retires conversation_replaced but ends that custody delivery_switched
+// (b.7ff SR-1.6).
 type BusySendRetiredReason string
 
 const (
@@ -183,7 +186,8 @@ const (
 // wait_turn_raced (SR-3.3a) for sent_unconfirmed; launch_ended and
 // admission_unknown for the Launch End and force terminal rules (SR-4.3,
 // SR-6.2); record_deleted and conversation_replaced for never-emitted custody
-// a retirement finalized (SR-6.3).
+// a retirement finalized (SR-6.3), and delivery_switched for that of a
+// conversation a Switching Resume replaced (b.7ff SR-1.6, SR-5.2).
 type BusySendResultReason string
 
 const (
@@ -195,6 +199,7 @@ const (
 	BusySendReasonAdmissionUnknown     BusySendResultReason = "admission_unknown"
 	BusySendReasonRecordDeleted        BusySendResultReason = "record_deleted"
 	BusySendReasonConversationReplaced BusySendResultReason = "conversation_replaced"
+	BusySendReasonDeliverySwitched     BusySendResultReason = "delivery_switched"
 )
 
 // BusySendRetention is whether a confirmed Result, a Message's content or an

@@ -14,7 +14,7 @@
  *   - Optional fields are omitted when undefined / falsy.
  *   - Boolean flags (--no-pre-trust, --reuse-finished, --ansi, --overwrite,
  *     --only-if-waiting) are only appended when the field is explicitly true.
- *   - Busy send's options (send_mode, confirmed_delivery, caller_uuid, force,
+ *   - Delivery and busy send's options (send_mode, confirmed_delivery, caller_uuid, force,
  *     confirm_from_transcripts) are appended whenever the field is present
  *     (!== undefined), a boolean as --flag=true or --flag=false, so an explicit
  *     false or wait_turn reaches the verb's coverage check.
@@ -292,6 +292,7 @@ function buildSpawn(p: SpawnParams): string[] {
     for (const a of p.ask) f.push("--ask", a);
   }
 
+  if (p.delivery !== undefined) f.push("--delivery", p.delivery);
   f.push(...agentDefaultFlags(p));
 
   // agent_args go after '--' as positional args
@@ -479,6 +480,7 @@ function buildResume(p: ResumeParams): string[] {
   if (p.allow) {
     for (const a of p.allow) f.push("--allow", a);
   }
+  if (p.delivery !== undefined) f.push("--delivery", p.delivery);
   f.push(...agentDefaultFlags(p));
   return f;
 }
@@ -497,6 +499,7 @@ function buildMakeTemplate(p: MakeTemplateParams): string[] {
   if (p.relay_mode !== undefined && p.relay_mode !== "")
     f.push("--relay-mode", p.relay_mode);
   if (p.overwrite === true) f.push("--overwrite");
+  if (p.delivery !== undefined) f.push("--delivery", p.delivery);
   f.push(...agentDefaultFlags(p));
 
   // Repeatable --label k=v

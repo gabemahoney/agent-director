@@ -63,6 +63,7 @@ func TestPaneOnlyLaunchFailureFiles(t *testing.T) {
 						r := e.seedReusable(t, agentGone, reuseRowSpec{Age: time.Hour, Bare: true, Opts: agentRowOpts(agent)})
 						p = reuseParams(t, r, reuseRequest{Args: p.AgentArgs})
 						p.Agent = agent
+						p.Delivery = ordinaryDelivery(p.Agent)
 						oldPath = seedLaneResources(t, agent, e.storeID, r.Token)
 					}
 					e.rec.Script(tmuxfix.AnySocket, tc.script, tmux.CallCreate)
@@ -446,6 +447,7 @@ func TestSpawnReuseAsCodexRestoreAfterLaunchFailure(t *testing.T) {
 			e.rec.Script(r.Socket, tmuxfix.Script{Failure: tmux.FailUnrecognized, ExitStatus: 1, Times: 1}, tmux.CallCreate)
 			p := reuseParams(t, r, reuseRequest{Args: []string{"--model", "gpt"}, Env: map[string]string{"TEAM": "new"}})
 			p.Agent = pair.target
+			p.Delivery = ordinaryDelivery(p.Agent)
 
 			_, _, err := e.reuse(t, p)
 
@@ -491,6 +493,7 @@ func (e *killEnv) rrcReuse(t *testing.T, r reuseRow, act func()) rrcRun {
 	})
 	p := reuseParams(t, r, reuseRequest{})
 	p.Agent = r.Spawn.Agent
+	p.Delivery = ordinaryDelivery(p.Agent)
 	run := rrcRun{r: r, before: e.snapshotReuse(t, r)}
 	_, run.logs, run.err = e.reuseWith(t, rs, p)
 	if creates := e.rec.SocketCallsOf(tmux.CallCreate); len(creates) == 1 {

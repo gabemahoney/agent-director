@@ -19,12 +19,14 @@ import (
 // stored; an insert stores subagent_tracking by the row's agent, 1 for claude
 // and 0 for codex (the column default is 0); a
 // repeated id or a parent naming no row fails the insert; an absent
-// id is ErrSpawnNotFound.
+// id is ErrSpawnNotFound. The Template the spawn named is stored as text and
+// none as SQL NULL (b.7ff SR-2.1); both read back through GetSpawn,
+// ListSpawns, ReadForReuse's raw life and a reopened store.
 func TestInsertPendingRoundTrip(t *testing.T) {
-	s, _ := openTempStore(t)
+	s, path := openTempStore(t)
 	full := Spawn{InstanceID: "11111111-aaaa-4bbb-8ccc-000000000001", Agent: AgentClaude, CWD: "/tmp/x", TmuxSessionName: "cd-x",
 		AgentArgs: []string{"--model", "opus"}, RelayMode: "off", Labels: map[string]string{"role": "researcher"},
-		ExtraEnv: map[string]string{"CLAUDE_CONFIG_DIR": "/home/u/.claude-alt", "EMPTY": ""}}
+		ExtraEnv: map[string]string{"CLAUDE_CONFIG_DIR": "/home/u/.claude-alt", "EMPTY": ""}, TemplateName: "deep-review"}
 	bare := Spawn{InstanceID: "bare", Agent: AgentClaude, CWD: "/tmp", TmuxSessionName: "cd-bare", RelayMode: "on"}
 	for _, sp := range []Spawn{full, bare} {
 		if err := s.InsertPending(sp); err != nil {
@@ -44,6 +46,28 @@ func TestInsertPendingRoundTrip(t *testing.T) {
 	if !got.SubagentTracking || !mustGetSpawn(t, s, "bare").SubagentTracking {
 		t.Error("an inserted claude row reads SubagentTracking false; want true (the insert stores 1)")
 	}
+	// The Template on record, named and none, in storage and every read.
+	templates := map[string]string{full.InstanceID: "deep-review", "bare": ""}
+	assertTemplates := func(st *Store, when string) {
+		t.Helper()
+		for id, want := range templates {
+			if got := busyLaunchTemplate(t, st, id); got != busyLaunchQuoted(want) {
+				t.Errorf("%s: %s stored template_name %s; want %s", when, id, got, busyLaunchQuoted(want))
+			}
+			if got := mustGetSpawn(t, st, id).TemplateName; got != want {
+				t.Errorf("%s: %s GetSpawn TemplateName %q; want %q", when, id, got, want)
+			}
+			prior, found, err := st.ReadForReuse(id)
+			wantRaw := rawValue{"null", nil}
+			if want != "" {
+				wantRaw = rawValue{"text", want}
+			}
+			if err != nil || !found || !reflect.DeepEqual(prior.Life.templateName, wantRaw) {
+				t.Errorf("%s: %s ReadForReuse life template_name %+v (found %v, %v); want %+v", when, id, prior.Life.templateName, found, err, wantRaw)
+			}
+		}
+	}
+	assertTemplates(s, "inserted")
 	codex := Spawn{InstanceID: "bare-codex", Agent: AgentCodex, CWD: "/tmp", TmuxSessionName: "cd-bare-codex", RelayMode: "on"}
 	if err := s.InsertPending(codex); err != nil {
 		t.Fatalf("InsertPending(%s): %v", codex.InstanceID, err)
@@ -75,6 +99,14 @@ func TestInsertPendingRoundTrip(t *testing.T) {
 		if g := mustGetSpawn(t, s, l.InstanceID); !reflect.DeepEqual(l, g) {
 			t.Errorf("ListSpawns %+v differs from GetSpawn %+v", l, g)
 		}
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	assertTemplates(reopened, "reopened")
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := s.InsertPending(bare); err == nil {
@@ -145,10 +177,11 @@ func TestSubagentTrackingReadsNeverFail(t *testing.T) {
 // soft_refresh, a same-state write included; the ended transition sets
 // ended_at and a later one clears it; a write the gate refuses, or to an
 // absent row, emits none and changes nothing (SR-A-2.1, SR-A-2.2, SRD §3.2).
+// No hook write changes the Template on record (b.7ff SR-2.1).
 func TestHookTransitionTrailLine(t *testing.T) {
 	s, _ := openTempStore(t)
 	const id = "trail-transitions"
-	if err := insertAgentRow(s, Spawn{InstanceID: id, Agent: AgentClaude, CWD: "/tmp", TmuxSessionName: "cd-tt", RelayMode: "off"}); err != nil {
+	if err := insertAgentRow(s, Spawn{InstanceID: id, Agent: AgentClaude, CWD: "/tmp", TmuxSessionName: "cd-tt", RelayMode: "off", TemplateName: "hook-kept"}); err != nil {
 		t.Fatalf("insertAgentRow: %v", err)
 	}
 	steps := []struct {
@@ -186,6 +219,9 @@ func TestHookTransitionTrailLine(t *testing.T) {
 		got := mustGetSpawn(t, s, id)
 		if got.State != st.want || (got.EndedAt != nil) != (st.want == StateEnded) {
 			t.Errorf("after %s: state %q, ended_at %v; want %q, set only when ended", st.trigger, got.State, got.EndedAt, st.want)
+		}
+		if tmpl := busyLaunchTemplate(t, s, id); tmpl != "'hook-kept'" {
+			t.Errorf("after %s %s→%s: template_name %s; want 'hook-kept' kept", st.trigger, st.prior, st.want, tmpl)
 		}
 		if got.EndedAt != nil && time.Since(*got.EndedAt) > 5*time.Second {
 			t.Errorf("ended_at = %v; want now", got.EndedAt)
@@ -246,11 +282,12 @@ func TestStateMachineMultiRowRetention(t *testing.T) {
 
 // TestRecordSessionStartIdentity: SessionStart records the session id and
 // path, and the pane process as pid and proc_starttime (SR-22.9); a later one
-// reporting no id and no path keeps the recorded ones.
+// reporting no id and no path keeps the recorded ones, and the Template on
+// record (b.7ff SR-2.1).
 func TestRecordSessionStartIdentity(t *testing.T) {
 	s, _ := openTempStore(t)
 	const id = "ss-identity"
-	if err := insertAgentRow(s, Spawn{InstanceID: id, Agent: AgentClaude, CWD: "/tmp", TmuxSessionName: "cd-ss", RelayMode: "off"}); err != nil {
+	if err := insertAgentRow(s, Spawn{InstanceID: id, Agent: AgentClaude, CWD: "/tmp", TmuxSessionName: "cd-ss", RelayMode: "off", TemplateName: "session-kept"}); err != nil {
 		t.Fatalf("insertAgentRow: %v", err)
 	}
 	pane := testPane()
@@ -259,8 +296,8 @@ func TestRecordSessionStartIdentity(t *testing.T) {
 			t.Fatalf("SessionStart(%q): %v", in[0], err)
 		}
 		if got := mustGetSpawn(t, s, id); got.State != StateWaiting || got.SessionID != "session-abc" ||
-			got.JSONLPath != "/x/abc.jsonl" || got.PID != pane.PanePID || got.ProcStarttime != pane.PaneStarttime {
-			t.Errorf("after SessionStart(%q) = %+v; want waiting, session-abc, /x/abc.jsonl, the pane process", in[0], got)
+			got.JSONLPath != "/x/abc.jsonl" || got.PID != pane.PanePID || got.ProcStarttime != pane.PaneStarttime || got.TemplateName != "session-kept" {
+			t.Errorf("after SessionStart(%q) = %+v; want waiting, session-abc, /x/abc.jsonl, the pane process, Template session-kept", in[0], got)
 		}
 	}
 }

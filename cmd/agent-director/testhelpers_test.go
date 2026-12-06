@@ -31,6 +31,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
+	"github.com/gabemahoney/agent-director/pkg/api/manifest"
 )
 
 // binaryPath is the binary TestMain builds for every test in this package.
@@ -207,9 +208,36 @@ func fakeTmuxEnv(t *testing.T, home, fakeTmuxDir string) []string {
 }
 
 // withAgent is a spawn or make-template argv for agent after its verb; the
-// tests that need no particular agent pass claude.
+// tests that need no particular agent pass claude. Ordinary Claude calls state
+// busy_send unless rest supplies delivery. Raw argv keeps deliberate omissions.
 func withAgent(agent, verb string, rest ...string) []string {
-	return append([]string{verb, "--agent", agent}, rest...)
+	args := []string{verb, "--agent", agent}
+	if agent == "claude" && (verb == "spawn" || verb == "make-template") {
+		supplied := false
+		v, _ := manifest.Lookup(verb)
+		for i := 0; i < len(rest); i++ {
+			arg := rest[i]
+			if arg == "--" || !strings.HasPrefix(arg, "-") {
+				break
+			}
+			name, _, equals := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+			if name == "delivery" {
+				supplied = true
+				break
+			}
+			// A flag's value can itself be -- or --delivery.
+			isBool := slices.ContainsFunc(v.Params, func(p manifest.ParamDef) bool {
+				return strings.ReplaceAll(p.Name, "_", "-") == name && p.Type == "bool"
+			})
+			if !equals && !isBool {
+				i++
+			}
+		}
+		if !supplied {
+			args = append(args, "--delivery", "busy_send")
+		}
+	}
+	return append(args, rest...)
 }
 
 // errorEnvelope mirrors the JSON shape main.go emits on stderr for an error.

@@ -158,7 +158,7 @@ const liveRowSequence = "Live-row sequence (a pending row included): " +
 	"3. Run sweep, then check status; repeat about 5 s apart until ended or missing, at most three runs. " +
 	"4. Still live: kill once more, wait about 5 s, run sweep once more and check. " +
 	"5. Still live: escalate to a human. " +
-	"6. Then resume the row if it has a session id and the caller wants the conversation back; otherwise spawn with " + ReuseOptInSpelling + " and " + RowAgentPointer + "; callers whose ids agent-director mints spawn fresh."
+	"6. Then resume the row if it has a session id and the caller wants the conversation back; otherwise spawn with " + ReuseOptInSpelling + " and " + RowAgentPointer + "; callers whose ids agent-director mints spawn fresh. For Claude, state delivery busy_send or typed in the Template or on the call."
 
 // liveRowSequencePointer is SR-18.6's one-sentence pointer to the live-row
 // sequence, verbatim. It ends the sweep and spawn Descriptions (after
@@ -262,14 +262,14 @@ const reuseFinishedDescription = "Opt in to reusing an explicit instance_id whos
 
 // killDescription is kill's Description (SR-6.1, SR-1.7, SR-18.1, SR-18.2,
 // SR-18.7, SR-18.9; decision-0930b Q4), ending with the live-row sequence.
-const killDescription = "End the agent of a live row's current launch (pending included): " +
-	"kill ends the agent's pane and that launch's labelled session on the row's recorded socket, by tmux id, and succeeds only once the agent process and every other process found in the session's panes are gone; otherwise it returns ErrTmuxKillFailed. kill_sent says whether a kill was sent. " +
-	"No launch session: gone/unrecorded agent process succeeds, nothing sent; if running in another session's pane, end that pane and recheck. " +
+const killDescription = "End current live launch's agent (pending included): " +
+	"pane and labelled session by tmux id on row's recorded socket; succeeds only once the agent process and every other process found in the session's panes are gone; otherwise it returns ErrTmuxKillFailed. kill_sent says whether a kill was sent. " +
+	"No launch session: agent process gone/unrecorded succeeds, nothing sent; if in another session's pane, end it and recheck. " +
 	"On a finished row (ended or missing) kill is a no-op success with kill_sent false and no tmux call. " + missingNotProofShort + " " +
-	"kill never changes the row's state: a state read or sweep marks it once its agent process is gone. kill never signals a process itself; one the agent started can outlive a successful kill. " +
-	"Before a pending launch creates its session, kill returns kill_sent false; launch continues. kill never ends an earlier launch's session. " +
+	"kill never changes the row's state: a state read or sweep marks it once its agent process is gone. kill directly signals no process; a process the agent started may outlive success. " +
+	"Before pending session creation: kill_sent false, launch not stopped. Never end an earlier launch's session. " +
 	"Success is judged per call: after ErrTmuxKillFailed names a non-agent process outliving the kill, a retried kill checks only the agent process and its success means only that the agent is gone; the named process needs a human (see docs/operator-actions.md). If the row finishes while kill waits and the agent outlives the wait, kill returns ErrTmuxKillFailed; a retried kill is a finished-row no-op. " +
-	"Errors (for kill, GONE is success): ErrTmuxKillFailed (UNAVAILABLE): after a kill the agent process or another process of the session's panes ran past the kill exit wait, or the process cannot be checked and its labelled session remains, or no session or pane of this launch was found while the agent process runs; retry later. ErrTmuxUnresponsive (UNAVAILABLE): tmux did not answer usably, before or after a kill was sent; retry later with backoff. ErrTmuxSessionConflict (CONFLICT, permanent until a human looks): the session found is not this launch's, or tmux holds conflicting labels; no kill was sent (see docs/operator-actions.md). ErrTmuxNotAvailable (ENVIRONMENT): tmux could not be run, its socket is not accessible to this user, or this is not the agent's tmux server; an operator must fix it. A repeated kill right after the last session on its tmux server ends can get ErrTmuxUnresponsive or ErrTmuxNotAvailable while the server exits; wait and check again. None of these errors means that the agent is dead. " +
+	"Errors (for kill, GONE is success): ErrTmuxKillFailed (UNAVAILABLE): an agent or other session pane process outlived the kill exit wait, or the process cannot be checked and its labelled session remains, or no launch session/pane was found while the agent runs; retry later. ErrTmuxUnresponsive (UNAVAILABLE): tmux did not answer usably, before or after a kill was sent; retry later with backoff. ErrTmuxSessionConflict (CONFLICT, permanent until a human looks): found session is not this launch's, or tmux has conflicting labels; no kill was sent (see docs/operator-actions.md). ErrTmuxNotAvailable (ENVIRONMENT): tmux cannot run, its socket is not accessible to this user, or this is not the agent's tmux server; an operator must fix it. A repeated kill right after the last session on its tmux server ends can get ErrTmuxUnresponsive or ErrTmuxNotAvailable while the server exits; wait and check again. None of these errors means that the agent is dead. " +
 	"Run kill as the agents' user in their tmux environment. " + sameEnvConsequences + " " + expireCleanupPointer + " " +
 	"A live row whose recorded tmux session name cannot be used (empty, or containing a control character or a character tmux stores differently) gets ErrInternal with no tmux call; removing the row is a human's decision (see docs/operator-actions.md). " +
 	liveRowSequence
@@ -399,10 +399,10 @@ func coveredOnlyLaunch(value string) string {
 }
 
 // coveredOnlyTemplate is the same for make-template, whose agent-less
-// template defers the decision to the spawn that uses it.
+// template defers the decision to the spawn that uses it unless delivery is typed.
 func coveredOnlyTemplate(value string) string {
 	return "Covered Agents only: for a template whose agent busy send does not cover, setting it" + included(value) +
-		" is refused with ErrCantSend, reason agent_not_covered (a send_mode that agent is not offered: steer_unsupported), and nothing is written; a template with no agent stores it, and the spawn that uses it decides."
+		" is refused with ErrCantSend, reason agent_not_covered (a send_mode that agent is not offered: steer_unsupported), and nothing is written; a template with no agent stores it for spawn to decide, unless delivery is typed, which refuses it with ErrCantSend, reason agent_not_covered."
 }
 
 // agentDefaultParams are the Agent Defaults and confirm_from_transcripts
@@ -479,10 +479,11 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "spawn",
-		Description: "Launch in tmux. Returns instance_id and pre_trust (ok, skipped or failed). Starts pending; waiting follows report-in or watched Codex spawn/reuse readiness without a Startup Prompt. Readiness supplies no session/transcript/provenance; see docs/caller-contract.md#pending-rows-and-startup-screens. Create timeout: ErrTmuxUnresponsive (UNAVAILABLE, transient): session may have been created; row stays pending; do not retry until get shows the row ended or missing, since a retry without an explicit id would start a second agent; then retry an explicit id with the reuse opt-in and " + RowAgentPointer + ". This store's explicit-id session with no row (left over from an earlier life): ErrTmuxSessionConflict; nothing is written. Name held: spawn ends its new row at once (unless error says otherwise); ErrTmuxSessionConflict names the holder's tmux id and if its label names this id; ErrTmuxSessionCreate (LAUNCH FAILURE) if holder vanished first, ErrTmuxNotAvailable (ENVIRONMENT) or ErrTmuxUnresponsive if tmux cannot run/be read. ErrTmuxSessionConflict is CONFLICT (permanent until a human looks): another row's/store's session is another agent; never end it; a leftover of an earlier life or a session with no valid instance id is a human's to end (see docs/operator-actions.md); then, if refused for a held name, spawn the id again with " + ReuseOptInSpelling + " and the row's agent. Size/NUL check: ErrInvalidFlags; no writes. ErrInternal, nothing changed: collision pre-check cannot read the store (id use unknown), reuse's archive of the previous session or change failed (busy store included), or reused row's recorded name is unusable (see kill). " + liveRowSequencePointer,
+		Description: "Launch tmux; Claude needs delivery busy_send/typed via call/Template. Returns instance_id and pre_trust (ok, skipped or failed). Starts pending; waiting follows report-in or watched Codex spawn/reuse readiness without a Startup Prompt. Readiness supplies no session/transcript/provenance; see docs/caller-contract.md#pending-rows-and-startup-screens. Create timeout: ErrTmuxUnresponsive (UNAVAILABLE, transient): session may have been created; row stays pending; do not retry until get shows the row ended or missing, since a retry without an explicit id would start a second agent; then retry an explicit id with the reuse opt-in and " + RowAgentPointer + ". This store's explicit-id session with no row (left over from an earlier life): ErrTmuxSessionConflict; nothing is written. Name held: spawn ends its new row at once (unless error says otherwise); ErrTmuxSessionConflict names the holder's tmux id and label match to this id; ErrTmuxSessionCreate (LAUNCH FAILURE) if holder vanished first, ErrTmuxNotAvailable (ENVIRONMENT) or ErrTmuxUnresponsive if tmux fails. ErrTmuxSessionConflict is CONFLICT (permanent until a human looks): another row's/store's session is another agent; never end it; a leftover of an earlier life or a session with no valid instance id is a human's to end (see docs/operator-actions.md); then, if refused for a held name, spawn the id again with " + ReuseOptInSpelling + " and the row's agent. Size/NUL: ErrInvalidFlags; no writes. ErrInternal, nothing changed: collision pre-check cannot read the store (id use unknown), reuse's archive of the previous session or change failed (busy store included), or unusable recorded name on reuse (see kill). " + liveRowSequencePointer,
 		Callable:    true,
 		HandleFree:  false,
 		Params: append([]ParamDef{
+			{Name: "delivery", Type: "string", Description: "Claude requires delivery busy_send or typed on the call or in the Template, else ErrDeliveryMissing before writes/launch. A call value overrides the Template for this launch only; omission inherits it. Other agents refuse delivery from either source with ErrDeliveryUnsupported; remove it from the call and, if set there, name a Template without delivery, remove its delivery, or launch without the Template. Invalid call values are ErrInvalidFlags; Template load errors still come first for a valid call value.", Required: false, Nullable: false, AllowEmpty: false, AllowedValues: []string{"busy_send", "typed"}},
 			{
 				Name:          "cwd",
 				Type:          "string",
@@ -639,6 +640,8 @@ var Verbs = []VerbDef{
 			{Name: "dropped_args", Type: "[]string", Description: "Original resume arguments removed on a finished-agent switch, in argv order. Omitted when empty; starts fresh and resumes nothing.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 		},
 		ErrorNames: []string{
+			"ErrDeliveryUnsupported",
+			"ErrDeliveryMissing",
 			"ErrCwdMissing",
 			"ErrCwdNotAPath",
 			"ErrCwdNotFound",
@@ -1244,12 +1247,13 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name: "resume",
-		Description: "Resume latest ended/missing: saved args/env/cwd/transcript; new tmux. Cursor: async history loss fails; no fallback. No prompt/input/readiness/decisions/proof replay. " + missingNotProofShort + " Cwd best-effort pre-trust unless the row's latest spawn set no_pre_trust; pre-trust failure never fails the resume. Returns instance_id and pre_trust (ok, skipped or failed). Moves the row to pending, keeping its session id and history; waiting on report-in (Cursor: verified first prompt) or watched Codex logs before First Input/SessionStart. Plain First Input continues; no new session facts/typing: docs/caller-contract.md#pending-rows-and-startup-screens. Non-timeout failure restores the row's prior ended or missing state if applied; errors reported. Lost tmux reply: success; no restore/retry. ErrTmuxNotAvailable ENVIRONMENT; ErrTmuxSessionCreate LAUNCH FAILURE (preflight unchanged). Timeout: ErrTmuxUnresponsive UNAVAILABLE/transient; the session may have been created and the row stays pending; do not retry until get shows the row ended or missing. Pre-move unchanged: ErrTmuxSessionConflict, human; ErrTmuxUnresponsive (starting/stopping), retry. Held create: restore/refuse. A pending row (a launch in progress): ErrSpawnNotResumable. Cursor: keep row/session/transcript/artifacts. " +
+		Description: "Resume latest ended/missing: saved args/env/cwd/transcript; new tmux. Claude needs delivery busy_send/typed via call/recorded Template. Cursor history loss fails async; no fallback. No prompt/input/readiness/decisions/proof replay. " + missingNotProofShort + " Cwd best-effort pre-trust unless the row's latest spawn set no_pre_trust; pre-trust failure never fails the resume. Returns instance_id and pre_trust (ok, skipped or failed). Moves the row to pending, keeping its session id and history; waiting on report-in (Cursor: verified first prompt) or watched Codex logs before First Input/SessionStart. Plain First Input continues; no new session facts/typing: docs/caller-contract.md#pending-rows-and-startup-screens. Non-timeout failure restores the row's prior ended or missing state if applied; errors reported. Lost tmux reply: success; no restore/retry. ErrTmuxNotAvailable ENVIRONMENT; ErrTmuxSessionCreate LAUNCH FAILURE; preflight unchanged. Timeout: ErrTmuxUnresponsive UNAVAILABLE/transient; the session may have been created and the row stays pending; do not retry until get shows the row ended or missing. Pre-move unchanged: ErrTmuxSessionConflict, human; ErrTmuxUnresponsive (starting/stopping), retry. Held create: restore/refuse. A pending row (a launch in progress): ErrSpawnNotResumable. Cursor: keep row/session/transcript/artifacts. " +
 			"Fresh: follow kill; survivors: STOP, human (docs/operator-actions.md#inspect-and-end-a-session-by-hand); spawn agent=cursor, project cwd, omit instance_id, same HOME, supported extra_env/template intent. None: personal login/default dirs; dirs don't isolate accounts. Unavailable intent/needs protected data: STOP, human; no saved-env edit/drop credential intent. Saved credential/bad-dir: ErrReservedEnvKey pre-mutation. " +
-			"No delegate reply: ErrInternal, possible Launch; get, no retry. ErrInternal: control-character id/unusable recorded name (see kill); log failure, no tmux/launch.",
+			"No delegate reply: ErrInternal, possible Launch; get, no retry. ErrInternal: control-character id/unusable recorded name (see kill); log, no tmux/launch.",
 		Callable:   true,
 		HandleFree: false,
 		Params: append([]ParamDef{
+			{Name: "delivery", Type: "string", Description: "Claude requires delivery busy_send or typed for this launch only: the call's, else its recorded Template's. None on record, missing or without delivery: ErrDeliveryMissing before writes/launch; state it on the call, or in that Template when applicable. Other agents refuse a supplied setting with ErrDeliveryUnsupported before delegation; leave delivery off the call. Invalid values are ErrInvalidFlags before row lookup.", Required: false, Nullable: false, AllowEmpty: false, AllowedValues: []string{"busy_send", "typed"}},
 			{
 				Name:          "instance_id",
 				Type:          "string",
@@ -1268,7 +1272,7 @@ var Verbs = []VerbDef{
 				AllowEmpty:    true,
 				AllowedValues: nil,
 			},
-		}, agentDefaultParams("Omitted keeps the conversation's. ", coveredOnlyLaunch)...),
+		}, agentDefaultParams("Omitted keeps the conversation's only without a delivery switch; see docs/caller-contract.md#launch-end-resume-and-reuse. ", coveredOnlyLaunch)...),
 		ResultFields: []FieldDef{
 			{Name: "instance_id", Type: "string", Description: "The same id passed in (resume keeps the instance id).", Nullable: false, AllowEmpty: false, AllowedValues: nil},
 			{
@@ -1281,6 +1285,8 @@ var Verbs = []VerbDef{
 			},
 		},
 		ErrorNames: []string{
+			"ErrDeliveryUnsupported",
+			"ErrDeliveryMissing",
 			"ErrInvalidFlags",
 			"ErrCantSend",
 			"ErrAgentCapabilityUnsupported",
@@ -1297,6 +1303,9 @@ var Verbs = []VerbDef{
 			"ErrTmuxSessionCreate",
 			"ErrTmuxUnresponsive",
 			"ErrTmuxSessionConflict",
+			"ErrTemplateMalformed",
+			"ErrTemplateAgentMissing",
+			"ErrTemplateNameUnsafe",
 		},
 	},
 	{
@@ -1343,10 +1352,11 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "make-template",
-		Description: "Save preset ~/.config/agent-director/templates/NAME.toml. Per-invocation params (template, instance_id, tmux_session_name, reuse_finished) are refused.",
+		Description: "Save ~/.config/agent-director/templates/NAME.toml. Refuse template/instance_id/tmux_session_name/reuse_finished. Claude needs delivery busy_send or typed.",
 		Callable:    true,
 		HandleFree:  false,
 		Params: append([]ParamDef{
+			{Name: "delivery", Type: "string", Description: "Store delivery = busy_send or typed. An invalid value is ErrTemplateMalformed. A named non-Claude agent refuses it with ErrDeliveryUnsupported; leave delivery off the call. With typed, any Agent Default is ErrCantSend agent_not_covered, even without an agent. A named Claude agent requires it (ErrDeliveryMissing before writes); an agent-less Template may omit it, storing no key.", Required: false, Nullable: false, AllowEmpty: false, AllowedValues: []string{"busy_send", "typed"}},
 			{
 				Name:          "name",
 				Type:          "string",
@@ -1451,6 +1461,8 @@ var Verbs = []VerbDef{
 			{Name: "path", Type: "string", Description: "Absolute path of the written template file.", Nullable: false, AllowEmpty: false, AllowedValues: nil},
 		},
 		ErrorNames: []string{
+			"ErrDeliveryUnsupported",
+			"ErrDeliveryMissing",
 			"ErrTemplateNameUnsafe",
 			"ErrTemplateExists",
 			"ErrTemplateMalformed",

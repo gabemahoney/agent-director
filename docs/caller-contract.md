@@ -64,7 +64,9 @@ error:
   session to a human; never end it yourself.
 - After a tmux-create timeout in `spawn` or `resume` the row stays `pending`: do not retry
   until `get` shows `ended` or `missing`, then `spawn --instance-id`
-  with `--reuse-finished` and the row's agent (`get` shows it). For Cursor,
+  with `--reuse-finished` and the row's agent (`get` shows it).
+  For Claude, state [delivery](#delivery-setting) on the new call unless
+  its Template supplies it. For Cursor,
   inspect the latest session and follow the
   [resume or fresh-instance boundary](#cursor-operation-boundaries). A row noted `unreported` has a running agent: use it
   or end it first (see [Maintenance](maintenance.md)).
@@ -123,14 +125,20 @@ To end a live row (`pending` included) and relaunch its id:
    [resume or fresh-instance boundary](#cursor-operation-boundaries). For Claude
    or Codex:
    - with a session id, to get the conversation back:
+     Claude: `agent-director resume --instance-id <id> --delivery busy_send`;
+     Codex:
      `agent-director resume --instance-id <id>`
    - otherwise, a reuse (a fresh conversation with no memory of the old one), with
      the row's agent, which `get` shows:
-     `agent-director spawn --instance-id <id> --reuse-finished --agent <agent> --cwd <dir>`
+     Claude: `agent-director spawn --instance-id <id> --reuse-finished --agent claude --cwd <dir> --delivery busy_send`;
+     Codex:
+     `agent-director spawn --instance-id <id> --reuse-finished --agent codex --cwd <dir>`
 
    A caller whose ids agent-director mints spawns fresh instead. A Covered
    Agent's `resume` or reuse also checks that its earlier launch can no
    longer deliver ([Launch end, resume and reuse](#launch-end-resume-and-reuse)).
+   For every Claude route above, state [delivery](#delivery-setting) on the
+   new call unless its Template supplies it.
 
 ## CLI arguments
 
@@ -240,6 +248,84 @@ or the read's time ran out. A failure while selecting rows means that selection
 checked nothing. A later failure of `status`, `get`, `get-many` or `list` leaves
 committed observations recorded.
 
+## Delivery Setting
+
+`delivery` is required for a Claude launch, with no default: choose `busy_send`
+or `typed` on the call or in the applicable Template. These exact
+strings are accepted in a Template file, by `make-template`, and on `spawn`
+(reuse included) and `resume`: CLI `--delivery`, MCP/JSON `delivery`.
+
+A value on a spawn, reuse or resume call overrides the Template for that
+launch only; it is never saved and does not attach a Template to the row.
+Omitted spawn/reuse values inherit the named
+Template. With no call value, a Claude resume reads the current `delivery` of
+the Template named by the latest spawn or reuse. It
+does not repeat an earlier call's override. Other saved launch settings come
+from the row; [switching to busy send](#launch-end-resume-and-reuse) also reads
+the Template's Agent Defaults.
+
+### Validation and recovery
+
+These refusals write and launch nothing; `make-template` leaves an existing
+file unchanged, and a refused resume preserves the row, Busy-Send Record and
+Messages:
+
+| Input | Error |
+|---|---|
+| Claude spawn/reuse with neither a call value nor a Template supplying `delivery` | `ErrDeliveryMissing`, with no `err_details`. |
+| Claude resume without a call value and with no recorded Template, a deleted/renamed Template, or one lacking `delivery` | `ErrDeliveryMissing`, with no `err_details`. |
+| `make-template` naming `claude` without `delivery` | `ErrDeliveryMissing`, with no `err_details`. |
+| Empty or unknown `delivery` on `spawn` or `resume` | `ErrInvalidFlags` |
+| Explicit MCP `null` on any of the three verbs | `ErrInvalidFlags`; omit the key to inherit where applicable. |
+| Empty or unknown value on `make-template` or in a Template file | `ErrTemplateMalformed` |
+| A Template file naming a non-Claude agent and carrying `delivery` | `ErrTemplateMalformed` |
+| A non-Claude launch, or `make-template` naming a non-Claude agent, carrying `delivery` | `ErrDeliveryUnsupported`, with no `err_details`. |
+
+For `ErrDeliveryMissing`, state `busy_send` or `typed` on the same call. For
+spawn/reuse, setting it in the existing named Template also resolves omission.
+For resume, set it in the recorded Template, restoring that name if needed,
+or supply it on the call. A row with no Template on record needs delivery on
+every resume call; a call override is not remembered. For `make-template`,
+supply delivery on that call. An agentless Template may omit delivery.
+
+A Template naming no agent may supply `delivery`. For
+`ErrDeliveryUnsupported`, remove it from every supplying source named by the
+error: leave it off the call; if an agentless Template supplies it, choose a
+Template without it, remove it from that Template, or launch without the
+Template. If both supply it, clear both. Omitting the call value cannot
+suppress an inherited value.
+
+`typed` with any [Agent Default](#agent-defaults) supplied on `spawn`, reuse,
+`resume` or `make-template` is refused with `ErrCantSend`, reason
+`agent_not_covered`. Inherited defaults count on spawn/reuse; an agentless
+`make-template` and explicit `false` also trigger the refusal. Remove those
+defaults to use typed delivery. Saved defaults follow the
+[switch rule](#launch-end-resume-and-reuse).
+
+A spawn or reuse naming a missing Template still returns `ErrTemplateNotFound`,
+even with a valid call value; name an existing Template or omit the Template.
+A Template that exists but cannot be loaded keeps its load error. Correct
+the Template; a call override does not bypass spawn's Template load or the
+defaults load when switching to busy send.
+
+### Typed Claude
+
+A typed Claude launch has no holding, Wait Turn, Steer Turn, force, Confirmed
+Delivery with Message IDs and Lookup, Agent Defaults, Confirm From Transcripts
+or `pause` with `only_if_waiting: true`. Its sends use the existing uncovered
+results and errors. Earlier confirmed Messages remain readable under
+[durable lookups](#durable-lookups).
+
+It keeps lifecycle and state tracking, pane reads, permission relay,
+caller-requested text, raw keys and pane answers. Plain waiting `pause` types
+`/exit` and Enter. Existing readiness, permission and Dialog guards still
+apply, but typed text can reach and answer a Dialog those guards cannot detect,
+including one opening just before typing. A person's typing can join the
+message. Follow [Ordinary text submission](#ordinary-text-submission),
+[Manual input ownership](#manual-input-ownership) and
+[pause outcomes](#when-pause-cannot-confirm-exit) for outcomes and recovery.
+The first text after spawn or resume follows [Fresh Claude input](#fresh-claude-input).
+
 ## Busy-send coverage
 
 Every successful `get` and found `get-many` `spawns` entry includes
@@ -249,8 +335,10 @@ decisions; agent kind and the calling binary's version do not determine it.
 `list` and `status` do not expose `busy_send`. A failed read remains an
 error; it never fabricates a successful `not_covered` row.
 
-Resume retains the conversation and preserves its coverage; fresh reuse
-starts a new conversation even with the same agent. A candidate awaiting
+A Claude launch choosing `busy_send` is `covered`; choosing `typed` is
+`not_covered`. A resume can [switch coverage](#launch-end-resume-and-reuse)
+while retaining the agent's conversation; fresh reuse starts a new
+conversation even with the same agent. A candidate awaiting
 creation or publication keeps the earlier published coverage,
 [admission capabilities](#busy-send-refusals) and [Agent Defaults](#agent-defaults)
 visible and authoritative for sends until
@@ -258,15 +346,18 @@ the new launch is published following creation, adoption or report-in.
 A lost [delegated resume reply](#launch-end-resume-and-reuse) does not tell
 you whether that publication occurred.
 
+An uncovered row omits `agent_defaults`, the `delivery` inbox and
+`delivery_capabilities`. The response's `delivery` inbox object is separate
+from the launch's string [Delivery Setting](#delivery-setting).
+
 A covered row also shows `agent_defaults`, its [settings](#agent-defaults),
 on `get`, `get-many`, `status` and `list`; `delivery`, its inbox, on `get`,
 `get-many` and `status`; and `delivery_capabilities`, what busy send can do
 for it, on `get` and `get-many`: its
 [current launch's admission capabilities](#busy-send-refusals), its
 [force capability](#claude-code-force-capability) and its
-[Confirm From Transcripts](#confirm-from-transcripts) capability. Uncovered
-rows omit all three. Permission-request delivery fields keep their separate
-meaning.
+[Confirm From Transcripts](#confirm-from-transcripts) capability.
+Permission-request delivery fields keep their separate meaning.
 
 `delivery.held_count` and `held_bytes` count the Messages Held now. The held
 limits also count Messages handed over that could still return to Held, so
@@ -320,10 +411,10 @@ A call decides from the coverage of the launch its options apply to:
 
 - `send-keys`, `pause` and `force-delivery`: the target's current launch, the
   [`busy_send`](#busy-send-coverage) that `get` returns.
-- `resume`: its new launch, which keeps the conversation's coverage.
-- `spawn`, reuse and `make-template`: the agent they resolve. New
-  Claude Code conversations are covered; Codex, Cursor, Droid and OpenCode
-  are not.
+- `resume`, `spawn` and reuse: the chosen launch coverage, including Claude's
+  [Delivery Setting](#delivery-setting).
+- `make-template`: the template's agent and Delivery Setting. Codex, Cursor,
+  Droid and OpenCode are not covered.
 
 Where it is `covered`, `send-keys` sends a Message, `force` and
 `force-delivery` [force its Held Messages](#stored-force-attempts),
@@ -341,9 +432,8 @@ Where it is `not_covered`:
 - `pause` with `only_if_waiting: true` returns `ErrSpawnNotPausable` with
   `err_details` `{"cause": "agent_not_covered"}`, whatever the row's state.
   Nothing was sent or ended.
-- `make-template` decides for the template's `agent`. A template with no agent
-  stores the options, and each `spawn` that uses it decides for the agent it
-  resolves.
+- An agentless template defers its defaults gate to the launch, except for
+  the [`typed` refusal](#validation-and-recovery).
 
 A call naming an option never falls back to input or a launch without it.
 
@@ -353,8 +443,8 @@ is not a hyphenated hexadecimal UUID, is refused before coverage is decided:
 template's own `send_mode`. A `send-keys` to an uncovered or unknown target
 checks its other input shapes first. An unknown id is `ErrSpawnNotFound`,
 except for a [repeat](#covered-sends) of a stored pair. Then `send-keys`,
-`pause` and `resume` decide coverage before any other check of the row, such
-as its state, relay or agent capability. `spawn`, reuse and `make-template`
+`pause` and, after delivery resolution, `resume` decide coverage before the
+row's state, relay or agent capability checks. `spawn`, reuse and `make-template`
 decide it only once their other checks of the template, agent, arguments,
 environment, id and credentials pass; those keep their own errors.
 `agent_not_covered` comes before any other `ErrCantSend` reason. Store
@@ -369,11 +459,12 @@ its own:
 
 - `spawn` and reuse: the call's value, else the template's, else the
   out-of-box value. An explicit `false` or `wait_turn` overrides the template.
-- `resume`: the conversation keeps its values; a value the call names replaces
-  that one when the resumed launch is published (see
+- `resume` without a delivery switch: the conversation keeps its values; a
+  value the call names replaces that one when the resumed launch is published (see
   [Busy-send coverage](#busy-send-coverage)). Until publication the earlier
   values remain. A lost [delegated reply](#launch-end-resume-and-reuse) can
-  leave publication unknown. To change an agent's defaults, resume it with new ones.
+  leave publication unknown. A [delivery switch](#launch-end-resume-and-reuse)
+  drops or resolves defaults for the new coverage.
 - `make-template`: stored for the spawns that use the template.
 
 A `send_mode` the agent does not offer is `ErrCantSend`, reason
@@ -465,7 +556,8 @@ provider maxima. `message_bytes` counts a Message's own text; `prompt_bytes`
 counts a whole prompt with agent-director's separators and the mode's wrapping and
 escaping, and a Message within `message_bytes` always fits a prompt on its
 own, whichever boundary delivers it. Retained Held Messages remain deliverable
-whole through resume, with their original text and options.
+whole through a resume without a delivery switch, with their original text
+and options.
 Claude Code offers `wait_turn` and `steer_turn`, each allowing 8,000 Message
 bytes and 9,600 prompt bytes of
 `utf8_tab_lf` text; its held limits are 1,000 Messages and 8,000,000 bytes.
@@ -484,7 +576,7 @@ Decide from `class` and `final`:
 | `queued` | `false` | The agent's harness holds it but hasn't taken it in, so it isn't Delivered. | Observe; never resend. |
 | `delivered_confirmed` | `true` | Allowed exact evidence shows the harness took this Message in, on the right launch and session. | Never resend. |
 | `sent_unconfirmed` | `false` or `true` | Some or all of it may have reached the agent; it can't be proven Delivered. Until final, proof may still arrive. | Never resend; once final, act on `reason`. |
-| `not_started` | `true` | Accepted, then ended with nothing reaching the agent, because its conversation can no longer be resumed. | Resend with a new Message ID. |
+| `not_started` | `true` | Accepted, then ended with nothing reaching the agent: its conversation was replaced or deleted, or its delivery switched even though the agent conversation remains resumable. | Resend with a new Message ID. |
 
 Delivered means the message was passed to the harness, but not necessarily confirmed received by the LLM.
 `queued` is not Delivered.
@@ -492,7 +584,8 @@ Delivered means the message was passed to the harness, but not necessarily confi
 A final Result never changes. Its fields:
 
 - `caller_uuid`, `request_id`: the confirmed pair; omitted for an unconfirmed
-  send, whose Result is `held` or, once handed over, final `sent_unconfirmed`.
+  send, which stays `held` until hand-over (final `sent_unconfirmed`) or
+  retirement before hand-over (final `not_started`). It has no lookup.
 - `reason`: the stable machine-readable reason. Advice text is a hint.
 - `resend_safe`, `retry_with`: `true`, `new_id` only for `not_started`;
   `false`, `none` otherwise. Repeating a pair reads its Result; it never
@@ -835,7 +928,8 @@ limits can leave a force `pending` until Launch End, and ordinary delivery's
 box, that lets agent-director count a match in the agent's own transcript as
 evidence that a force was admitted, where the agent's capability allows. It
 is set ahead of the launch like the [Agent Defaults](#agent-defaults): at
-`spawn` or reuse, in a template, or at `resume`. A plain `resume` keeps it.
+`spawn` or reuse, in a template, or at `resume`. A resume without a delivery
+switch keeps it; a switch follows the [defaults rule](#launch-end-resume-and-reuse).
 Nothing changes it during a launch; a `resume` naming a new value applies it
 to the new launch, and the earlier launch's end has already finished any
 force pending there ([Launch end](#launch-end-resume-and-reuse)).
@@ -849,7 +943,7 @@ saying why. This experimental setting rests on agent internals with no
 published contract and can change without notice. Changes to the setting or
 what it reports are not breaking changes, including changes to those codes.
 
-Claude Code is `not_needed`, reason `hook_sighting_first`: agent-director's
+Covered Claude Code is `not_needed`, reason `hook_sighting_first`: agent-director's
 own [sighting](#claude-code-force-capability) came before Claude Code's
 transcript record in every state measured. Claude Code accepts the setting,
 and it changes nothing: agent-director reads no transcript to confirm a force,
@@ -892,15 +986,17 @@ error (`ErrStoreBusy` when a bounded read runs out of time), never `unknown`.
 
 ### Launch end, resume and reuse
 
+For the required Claude setting, see [Delivery Setting](#delivery-setting).
 For launch limits and preflight recovery, see
 [Launch size and representation](#launch-size-and-representation).
 
 If this process lacks a covered conversation's provider, `resume` transparently
-delegates the whole call to the newest compatible retained installed version
+delegates the call to the newest compatible retained installed version
 that covers it, independently of the published version or rollback. Results
 and named errors, descriptions and details keep their meaning through CLI,
-MCP, Go and TypeScript. This applies only to `resume`; a covered target never
-falls back to raw typing or an uncovered launch.
+MCP, Go and TypeScript. This applies only to `resume`; provider delegation
+never silently falls back to raw typing or an uncovered launch. An explicitly
+selected delivery switch follows the rule below.
 An omitted or empty `allow` list preserves this handoff. Non-empty entries
 reach the recipient unchanged for validation; a recipient without support
 refuses them rather than silently dropping them.
@@ -944,8 +1040,29 @@ Retry once the condition the error names clears, such as that process having
 exited (an agent-director hook or delivery job ends on its own within its job
 budget); on these finished rows `kill` and `sweep` end nothing.
 
-`resume` keeps the conversation: its Held Messages carry to the new launch in
-accepted order with their options, and no startup prompt is replayed. They
+Every `resume` continues the agent's own conversation: the same instance ID,
+cwd, session and transcript, with no startup prompt replayed. A Claude resume
+switches delivery when its call's or recorded Template's current
+[Delivery Setting](#delivery-setting) differs from the published coverage.
+At successful publication:
+
+- To `typed`, every never-handed-over Held Message ends Final `not_started`,
+  reason `delivery_switched`, `resend_safe: true`, `retry_with: new_id`,
+  including Messages accepted while the resume was pending. Confirmed pairs
+  remain readable through `get-delivery`; unconfirmed Messages end undelivered
+  and have no lookup. Already handed-over Messages keep their Launch End
+  results. Saved Agent Defaults are dropped; they do not refuse the resume.
+- To `busy_send`, Agent Defaults resolve from the call over the recorded
+  Template over the out-of-box values. No recorded Template, or one deleted
+  or renamed, contributes no defaults; another load error refuses the resume.
+
+Until publication, [earlier coverage and defaults](#busy-send-coverage) remain
+authoritative. A refused or failed switch leaves the earlier record, Messages
+and defaults unchanged. Uncertain creation stays unresolved; do not assume a
+switch completed or repeat the resume automatically.
+
+A resume without a delivery switch keeps saved defaults with the call's
+overrides, and carries Held Messages in accepted order with their options. They
 wait `agent_starting` while the row is `pending`. After Claude's SessionStart
 registers the wake path, startup makes one bounded wake attempt so an idle
 resumed agent receives Held Messages without another send or turn. A spawn
@@ -1728,8 +1845,9 @@ it does not establish composer readiness.
 After successful pending Codex fallback transport, the call observes the same
 launch for up to 20 s for hook-derived `working`, `ask_user` or
 `check_permission`: startup hooks can lag accepted input. Pending Claude
-fallback retains a 2 s observation after its readiness checks. An earlier
-caller deadline or cancellation ends observation sooner. Success returns `{}`
+fallback retains a 2 s observation after its readiness checks.
+[Fresh waiting Claude input](#fresh-claude-input) requires an owned turn start instead.
+An earlier caller deadline or cancellation ends observation sooner. Success returns `{}`
 without exact transcript confirmation.
 Without that activity it returns `ErrSubmissionUnconfirmed` with
 `keys_sent: true`, `submission_confirmed: false` and `row_state`, without
@@ -1795,7 +1913,7 @@ request discovers late proof for its predecessor,
 it reports `not_started`; re-issue the new request only after the predecessor
 has settled.
 
-Native delivery, Codex fallback refusals or paste-transport failures, and
+Native delivery, fallback readiness refusals or input-transport failures, and
 Cursor gateway refusals use these `ErrSubmissionUnconfirmed` details:
 
 | Field | Meaning |
@@ -1825,7 +1943,7 @@ after a crash.
 Operational input authority is in the configured SQLite database. Persisted
 intent records what may have been attempted, not provider receipt. An uncertain
 commit or released writer lock proves neither delivery nor non-delivery.
-Only exact retained transcript proof confirms submission.
+For native delivery, only exact retained transcript proof confirms submission.
 
 If cleanup fails after native submission or matching-request observation,
 `ErrInternal` carries the unchanged submitted result in `err_details`, including
@@ -1833,6 +1951,37 @@ its exact proof fields. The Go call also returns that same result. This is
 still confirmed submission: never resend because cleanup failed. An existing
 primary error keeps its classification and details, with the cleanup cause
 retained.
+
+### Fresh Claude input
+
+A Claude fallback row is fresh when it is `waiting` after spawn or resume and
+has no recorded turn start in its current launch. Retained conversation history
+does not count. Plain nonempty text, with or without Enter and without `key`,
+`request_token` or `expect_pane_sha256`, takes these startup checks.
+
+Before typing, the call waits up to 12 s for a raw terminal, SessionStart and
+a 1.5 s settle counted from when the call first observes `waiting`. An earlier
+caller deadline or cancellation shortens the wait. A readiness refusal returns
+`ErrSubmissionUnconfirmed` with `outcome: "not_started"`: nothing was typed,
+so retry after its stated condition clears.
+
+After successful text-plus-Enter transport in one call, success `{}` requires
+an owned turn start on the same launch and session within 2 s, even if the turn has
+already stopped back to `waiting`. This means submitted, not turn completion
+or exact transcript confirmation. A caller deadline or cancellation can shorten
+observation. Without proof, the call returns the legacy `ErrSubmissionUnconfirmed`
+above (`keys_sent: true`, no `outcome`); inspect state and the pane, never
+automatically replay text or Enter.
+
+A `no_enter` text call has the same readiness checks but no submission proof;
+`{}` means text transport succeeded. Each still-fresh text call waits its own
+1.5 s settle. A separate `key: Enter` has neither this wait nor submission proof;
+its `{}` remains a key-transport result. Existing validation, state, relay, tmux,
+partial-input and cleanup errors still apply; attempted input is never relabeled
+`not_started`.
+
+Established launches, pending-row handling, native and covered delivery, other
+manual input, Codex and Cursor keep their existing behavior.
 
 ### Cursor input outcomes
 
@@ -1884,7 +2033,8 @@ operations; a Covered Agent's send refuses them as
 [malformed](#covered-sends). On success they return an empty
 object and make no transcript-confirmation claim. Cursor sends with Enter also
 check for [gateway refusal](#cursor-input-outcomes). They serialize with ordinary
-delivery.
+delivery. Fresh Claude `no_enter` text also takes the
+[startup readiness checks](#fresh-claude-input).
 
 Input admission gives writers priority over proof reads: a writer allows up to
 100 ms to gain admission, then up to 2 s for a proof read already in
@@ -1943,6 +2093,9 @@ primary error rather than treating cleanup failure as proof that nothing was
 sent. Manual interference remains recorded and does not clear native uncertainty.
 
 ## Transcript recovery
+
+Claude resume and reuse also require [delivery](#delivery-setting) from the
+call or the applicable Template.
 
 For Claude and Codex, `resume` continues only the row's current session with its recorded agent.
 Cursor is covered by [Cursor operation boundaries](#cursor-operation-boundaries).
@@ -2681,6 +2834,8 @@ explicit environment entry cannot be repaired by changing ambient values or
 the stack limit; resume cannot replace those saved inputs. Keep the saved row
 and history intact. If a fresh conversation is acceptable, spawn a new
 instance with corrected inputs; otherwise surface the inability to resume.
+For Claude, state [delivery](#delivery-setting) on the new call unless its
+Template supplies it.
 Cursor fresh launches must also follow the
 [fresh-instance recovery restrictions](#cursor-operation-boundaries).
 
@@ -2695,6 +2850,8 @@ Spawn and template refusals below write no row, session, trust entry or
 template. Resume's permission-list check has its own order below. Fix the
 input and re-issue the call. How `agent` and a template's `agent_args` combine is in
 [Settings](settings.md#templates-and-per-call-merge).
+Delivery values, source-specific refusals and recovery are in
+[Delivery Setting](#delivery-setting).
 
 For effective `cursor`, `ErrReservedEnvKey` also refuses explicit
 `CURSOR_API_KEY` or `AGENT_CLI_CREDENTIAL_STORE` by presence, even empty or
@@ -2734,7 +2891,7 @@ repair that selection; follow the [fresh-instance boundary](#cursor-operation-bo
   case. Use `agent_args`, remove the reserved key and keep one spelling.
   `make-template` refuses those reserved keys with `ErrInvalidFlags`.
 - `ErrCantSend`: the call or its template sets an Agent Default or
-  `confirm_from_transcripts` for an agent busy send does not cover
+  `confirm_from_transcripts` for an uncovered launch
   (`agent_not_covered`), or a `send_mode` the agent does not offer
   (`steer_unsupported`); see [Agent Defaults](#agent-defaults).
 - `ErrInvalidFlags`: the composed spawn or reuse fails

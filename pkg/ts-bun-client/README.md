@@ -86,8 +86,16 @@ or `0x7f`). Each `extra_env` key must be nonempty with no `=` or NUL;
 reserved keys and account selection are covered by
 [Settings](../../docs/settings.md#templates-and-per-call-merge).
 
+`SpawnParams`, `ResumeParams` and `MakeTemplateParams` each accept
+`delivery?: DeliverySetting`. The exported `DeliverySetting` union is
+`"busy_send" | "typed"`; omitted or `undefined` is not sent. The existing
+`Delivery` type remains a permission request's delivery state.
+Values, precedence, switches and refusals are in
+[Delivery Setting](../../docs/caller-contract.md#delivery-setting).
+`ErrDeliveryMissing` and `ErrDeliveryUnsupported` are exported error classes.
+
 ```ts
-const result = await client.spawn({ cwd: "~/my-project", agent: "claude" });
+const result = await client.spawn({ cwd: "~/my-project", agent: "claude", delivery: "busy_send" });
 console.log(result.instance_id);
 ```
 
@@ -119,7 +127,8 @@ Agents; a new launch busy send does not cover rejects with `ErrCantSend`. See
 [Busy-send options](../../docs/caller-contract.md#busy-send-options).
 
 `reuse_finished: true` starts a fresh conversation on a finished id.
-`resume({ instance_id: id })` continues the latest recorded session.
+For Claude, `resume({ instance_id: id, delivery: "busy_send" })` continues
+the latest recorded session. Other agents use `resume({ instance_id: id })`.
 Life and replay rules are in [Usage](../../docs/usage.md#naming-the-agent)
 and [Pause and resume](../../docs/usage.md#pause-and-resume).
 Cursor startup, argument refusals and asynchronous failures are covered by
@@ -259,9 +268,11 @@ in [Read an agent's subagent records](../../docs/usage.md#read-an-agents-subagen
 
 ### sendKeys
 
-Claude defaults to Wait Turn and unconfirmed delivery. Resume carries Held
-Messages without replaying startup input; launch defaults are described under
-[Agent Defaults](../../docs/caller-contract.md#agent-defaults).
+Covered Claude defaults to Wait Turn and unconfirmed delivery. A resume without
+a delivery switch carries Held Messages; every resume preserves the agent's
+conversation without replaying startup input. See
+[Agent Defaults](../../docs/caller-contract.md#agent-defaults) and
+[resume and switching](../../docs/caller-contract.md#launch-end-resume-and-reuse).
 
 Behavior follows `get`/`getMany`'s `busy_send`. Covered Claude stores an
 ordinary Message byte for byte. CR is refused; empty text and raw-key
@@ -296,9 +307,9 @@ Default unconfirmed sends have no identity or lookup. See
 [Message Results](../../docs/caller-contract.md#message-results) for safe repeats
 and Result handling.
 
-Uncovered Codex, Cursor and pane-only agents keep native and manual input.
-CR is stripped and one Enter appended unless `no_enter`; empty text sends
-Enter only and `key` sends one key alone. Use `expect_pane_sha256` only after
+Typed Claude and uncovered Codex, Cursor and pane-only agents use native and
+manual input. CR is stripped and one Enter appended unless `no_enter`; empty
+text sends Enter only and `key` sends one key alone. Use `expect_pane_sha256` only after
 judging that exact `readPane` screen, with matching `n_lines`. Supported native
 Codex input returns receipt fields; fallback/manual success returns `{}`.
 Their `ErrSubmissionUnconfirmed` details require runtime value checks. See
@@ -384,7 +395,9 @@ Messages for resume, and refuses with structured `NotPausableDetails`. See
 [keyless pause](../../docs/caller-contract.md#keyless-pause-of-a-covered-agent).
 For busy uncovered Codex, it uses [keyless signal pause](../../docs/caller-contract.md#keyless-pause-of-busy-uncovered-codex)
 and the same `NotPausableDetails` on shutdown refusal.
-For waiting uncovered agents, it requests exit and waits within `pause.timeout_seconds`.
+For waiting uncovered agents, typed Claude included, it types `/exit` and waits
+within `pause.timeout_seconds`; see
+[pause outcomes](../../docs/caller-contract.md#when-pause-cannot-confirm-exit).
 A finished Spawn is a no-op, unless a
 [pause claim](../../docs/caller-contract.md#standing-pause-claims) still stands
 or `only_if_waiting` is refused below. Codex exit handling is defined in the
@@ -423,11 +436,11 @@ configuration failures are in
 [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries).
 Argument replacement, including TypeScript's empty-list omission, is defined in
 [Settings](../../docs/settings.md#the-agent-and-its-arguments).
-[Agent Defaults](#spawn) are decided for the template's `agent`; a template
-with no agent stores them for the spawn that uses it to decide.
+[Agent Defaults](#spawn) follow the
+[coverage and template rules](../../docs/caller-contract.md#busy-send-options).
 
 ```ts
-await client.makeTemplate({ name: "dev", cwd: "/repos/widget", agent: "claude", overwrite: true });
+await client.makeTemplate({ name: "dev", cwd: "/repos/widget", agent: "claude", delivery: "busy_send", overwrite: true });
 ```
 
 ### forceDelivery, getForce and getDelivery
@@ -732,6 +745,8 @@ and [Settings](../../docs/settings.md). Request handling is in
 | `ErrAgentArgsMismatch` | The template's `agent_args` belong to another agent. |
 | `ErrTemplateAgentMissing` | A template has `agent_args` without an `agent`. |
 | `ErrPermissionsUnsupported` | Unsupported permission entries; see the [spawn, template and resume contract](../../docs/caller-contract.md#spawn-and-template-input-refusals). |
+| `ErrDeliveryMissing` | A Claude launch or named-Claude template creation omits the required [Delivery Setting](../../docs/caller-contract.md#delivery-setting). |
+| `ErrDeliveryUnsupported` | A non-Claude launch or template creation carries the [Delivery Setting](../../docs/caller-contract.md#delivery-setting). |
 | `ErrReservedEnvKey` | An `extra_env` key is reserved or invalid. |
 | `ErrInstanceIdCollision` | Without `reuse_finished`, a row already exists for the supplied `instance_id`, in any state. With `reuse_finished: true`, the row is live (`pending` included), or it changed or was removed after this spawn examined it (a lost race); nothing was changed. |
 
@@ -756,8 +771,8 @@ and [Settings](../../docs/settings.md). Request handling is in
 | `ErrSpawnNotPausable` | Pause refused; keyless causes and `only_if_waiting` refusals carry `NotPausableDetails`. See [keyless pause](../../docs/caller-contract.md#keyless-pause-of-a-covered-agent). |
 | `ErrPauseTimeout` | Exit input was sent but `ended` was not observed; carries `PauseTimeoutDetails`. |
 | `ErrSpawnNotResumable` | The row is live, including `pending`, or changed during resume. |
-| `ErrNoSessionId` | The spawn has no `session_id`, so there is nothing to resume. For any agent, spawn the same `instance_id` again with `reuse_finished: true` and the row's `agent` (`get` shows it), starting a fresh conversation with no memory of the old conversation; see [Transcript recovery](../../docs/caller-contract.md#transcript-recovery). For an artifact-preserving fresh generated-ID alternative, follow [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries). |
-| `ErrJsonlMissing` | The current session's transcript is unavailable. Cursor requires its protected gateway transcript; native session availability is decided later during load. Older sessions are never tried. For any agent, spawn the same `instance_id` again with `reuse_finished: true` and the row's `agent` (`get` shows it), starting a fresh conversation with no memory of the old conversation; see [Transcript recovery](../../docs/caller-contract.md#transcript-recovery). For an artifact-preserving fresh generated-ID alternative, follow [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries). |
+| `ErrNoSessionId` | The spawn has no `session_id`, so there is nothing to resume. For any agent, spawn the same `instance_id` again with `reuse_finished: true` and the row's `agent` (`get` shows it), starting a fresh conversation with no memory of the old conversation. For Claude, also supply `delivery` on the call or in the named Template; other agents omit it. See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery). For an artifact-preserving fresh generated-ID alternative, follow [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries). |
+| `ErrJsonlMissing` | The current session's transcript is unavailable. Cursor requires its protected gateway transcript; native session availability is decided later during load. Older sessions are never tried. For any agent, spawn the same `instance_id` again with `reuse_finished: true` and the row's `agent` (`get` shows it), starting a fresh conversation with no memory of the old conversation. For Claude, also supply `delivery` on the call or in the named Template; other agents omit it. See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery). For an artifact-preserving fresh generated-ID alternative, follow [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries). |
 | `ErrListInvalidLabel` | A label filter is not in `key=value` form. |
 | `ErrProbeUnsupported` | Retained error class; no current verb returns it. |
 

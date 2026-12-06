@@ -280,7 +280,7 @@ func runHistCase(t *testing.T, tc histCase) {
 	mark := trailMark(t)
 
 	_, err := api.Resume(s, e.env.rec, e.env.pc, e.env.cfg, e.env.storeID, e.env.clock.Now, e.env.lg,
-		api.ResumeParams{InstanceID: e.id, Allow: tc.allow})
+		api.ResumeParams{InstanceID: e.id, Allow: tc.allow, Delivery: ordinaryDelivery(tc.row.agent)})
 
 	if tc.want != "" {
 		if err != nil {

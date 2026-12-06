@@ -24,6 +24,7 @@ import (
 // stays provisional.
 func TestFindMissingHealsProvisionalTranscript(t *testing.T) {
 	// Serial: it sets HOME with t.Setenv.
+	isolateFindMissingTrail(t)
 	cases := []struct {
 		name      string
 		configDir string
@@ -39,6 +40,7 @@ func TestFindMissingHealsProvisionalTranscript(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			isolateFindMissingTrail(t)
 			t.Setenv("HOME", t.TempDir())
 			const (
 				id      = "prov-heal-1"

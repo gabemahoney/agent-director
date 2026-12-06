@@ -514,6 +514,9 @@ func TestFieldShapes(t *testing.T) {
 		{"spawn", "instance_id", "", shape{"string", false, true, nil}},
 		{"send-keys", "text", "", shape{"string", false, true, nil}},
 		{"spawn", "reuse_finished", "", shape{"bool", false, false, nil}},
+		{"spawn", "delivery", "", shape{"string", false, false, []string{"busy_send", "typed"}}},
+		{"resume", "delivery", "", shape{"string", false, false, []string{"busy_send", "typed"}}},
+		{"make-template", "delivery", "", shape{"string", false, false, []string{"busy_send", "typed"}}},
 		{"spawn", "", "instance_id", shape{"string", false, false, nil}},
 		{"list", "", "spawns", shape{"[]Spawn", false, true, nil}},
 		{"list-subagents", "instance_id", "", shape{"string", false, false, nil}},
@@ -547,7 +550,7 @@ func TestFieldShapes(t *testing.T) {
 			if p.Name == tc.param {
 				got = append(got, shape{p.Type, p.Nullable, p.AllowEmpty, p.AllowedValues})
 				descs = append(descs, p.Description)
-				if p.Required && p.Name == "reuse_finished" {
+				if p.Required && (p.Name == "reuse_finished" || p.Name == "delivery") {
 					t.Errorf("%s param %s is required; want optional", tc.verb, p.Name)
 				}
 			}
@@ -643,7 +646,7 @@ func TestSpawnHasAllSRDErrorNames(t *testing.T) {
 		"ErrRelayModeInvalid", "ErrSpawnDeniedFlag", "ErrReservedEnvKey", "ErrInvalidFlags", "ErrInstanceIdCollision",
 		"ErrTmuxSessionNameInvalid", "ErrTmuxNotAvailable", "ErrTmuxSessionCreate", "ErrTmuxUnresponsive", "ErrTmuxSessionConflict",
 		"ErrAgentMissing", "ErrAgentInvalid", "ErrAgentArgsMismatch", "ErrPermissionsUnsupported", "ErrTemplateAgentMissing",
-		"ErrExperimentalAgentDisabled", "ErrModelMissing", "ErrAgentCapabilityUnsupported", "ErrHostCredentialMissing", "ErrCantSend", "ErrPermissionRulesRefused", "ErrLaunchGuardRefused")
+		"ErrExperimentalAgentDisabled", "ErrModelMissing", "ErrAgentCapabilityUnsupported", "ErrHostCredentialMissing", "ErrCantSend", "ErrPermissionRulesRefused", "ErrLaunchGuardRefused", "ErrDeliveryUnsupported", "ErrDeliveryMissing")
 	conflict := goDocErrorBulletText(t, "Spawn", "ErrTmuxSessionConflict")
 	for _, phrase := range []string{`after "duplicate session"`, "the new row is ended"} {
 		if !strings.Contains(conflict, phrase) {
@@ -717,21 +720,29 @@ func TestReadPaneHasInteractErrorNames(t *testing.T) {
 // saved cwd is gone or not a directory, b.vit), and busy send's: a malformed
 // send_mode (ErrInvalidFlags) and an Agent Default for a Launch busy send
 // would not cover (ErrCantSend, SR-9.2), plus non-empty per-call permissions
-// for Codex/Cursor (ErrPermissionsUnsupported, b.8gf).
+// for Codex/Cursor (ErrPermissionsUnsupported, b.8gf), delivery on a
+// non-Claude row (ErrDeliveryUnsupported, b.7ff), and the load errors of a
+// Claude row's Template on record, as a spawn naming it gets them
+// (ErrTemplateMalformed, ErrTemplateAgentMissing, ErrTemplateNameUnsafe;
+// b.7ff SR-3.4). No setting, no recorded Template or a deleted Template is
+// ErrDeliveryMissing, not ErrTemplateNotFound.
 func TestResumeHasSRDErrorNames(t *testing.T) {
 	assertErrorNames(t, "resume", "Resume", true, "ErrAgentCapabilityUnsupported", "ErrCwdNotADirectory", "ErrCwdNotFound", "ErrJsonlMissing", "ErrJsonlNeverWritten", "ErrNoSessionId",
 		"ErrReservedEnvKey", "ErrSpawnNotFound", "ErrSpawnNotResumable", "ErrTmuxNotAvailable", "ErrTmuxSessionConflict",
-		"ErrTmuxSessionCreate", "ErrTmuxUnresponsive", "ErrInvalidFlags", "ErrCantSend", "ErrPermissionsUnsupported")
+		"ErrTmuxSessionCreate", "ErrTmuxUnresponsive", "ErrInvalidFlags", "ErrCantSend", "ErrPermissionsUnsupported", "ErrDeliveryUnsupported", "ErrDeliveryMissing",
+		"ErrTemplateMalformed", "ErrTemplateAgentMissing", "ErrTemplateNameUnsafe")
 }
 
 // TestMakeTemplateHasErrorNames pins make-template's to exactly its three
 // template names, ErrReservedEnvKey, spawn's one name for every refused
 // extra_env key, reserved or malformed (b.66q), the two agent refusals
 // ErrTemplateAgentMissing and ErrPermissionsUnsupported (SR-1.6), and
-// ErrCantSend for an Agent Default of an agent busy send does not cover (SR-9.2).
+// ErrCantSend for an Agent Default of an agent busy send does not cover (SR-9.2),
+// and ErrDeliveryUnsupported for delivery on a non-Claude Template, or
+// ErrDeliveryMissing for a named Claude Template without it (b.7ff).
 func TestMakeTemplateHasErrorNames(t *testing.T) {
 	assertErrorNames(t, "make-template", "MakeTemplate", true, "ErrExperimentalAgentDisabled", "ErrAgentCapabilityUnsupported", "ErrTemplateNameUnsafe", "ErrTemplateExists",
-		"ErrTemplateMalformed", "ErrReservedEnvKey", "ErrTemplateAgentMissing", "ErrPermissionsUnsupported", "ErrSpawnDeniedFlag", "ErrCantSend")
+		"ErrTemplateMalformed", "ErrReservedEnvKey", "ErrTemplateAgentMissing", "ErrPermissionsUnsupported", "ErrSpawnDeniedFlag", "ErrCantSend", "ErrDeliveryUnsupported", "ErrDeliveryMissing")
 }
 
 // TestSendKeysHasInteractErrorNames pins send-keys' to exactly SR-1.7's seven

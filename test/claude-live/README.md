@@ -1,9 +1,9 @@
 # Claude live qualification
 
 This is the single developer runbook for the Claude signal-change check,
-qualification shakedown, final-candidate qualification and
-[Codex readiness matrix](#codex-readiness-matrix). It adds no live authorization,
-daemon or product delivery proof. The [signal dependencies and order witnesses](../../docs/architecture.md#claude-signal-qualification)
+qualification shakedown, final-candidate qualification, isolated delivery-switch
+check and [Codex readiness matrix](#codex-readiness-matrix). It adds no live
+authorization, daemon or product delivery proof. The [signal dependencies and order witnesses](../../docs/architecture.md#claude-signal-qualification)
 explain what a changed signal breaks; [qualification components](../../docs/architecture.md#claude-qualification-reusable-analysis-and-accounting)
 describe the shared judgments. Versioned measurements and release decisions
 belong to Task b3 and the MI.
@@ -11,7 +11,9 @@ belong to Task b3 and the MI.
 For Claude, follow the sections in order: offline setup replay, build, transfer/verify, choose the installation
 branch below, prepare evidence and authority, invoke the phases, then
 collect/read the summary. Full qualification starts with `setup-launches`;
-signal-only and shakedown work use the standalone candidate install.
+signal-only, shakedown and delivery-switch work use the standalone candidate install.
+For the isolated check, follow [Delivery-switch run once](#delivery-switch-run-once)
+instead of E8's authority, phase and continuation procedures.
 Codex readiness uses the shared build and transfer/verify steps, then its own
 setup and phase sequence below. Signal-only work uses [Run once and collect](#run-once-and-collect) and the
 [signal verdict](#analyze-and-read-the-verdict). All families use the same
@@ -21,9 +23,9 @@ length guideline to keep the phase families beside their shared operations.
 ## Offline phase-setup replay
 
 Before building a kit for a live attempt, run `TestQualificationSetupReplay`
-and `TestQualificationWorkloadReplay`
-in `runner/qualification_replay_test.go` on the intended source in scheduler
-containers, both normally and under `-race`. Run the independent real-clock
+and `TestQualificationWorkloadReplay` in `runner/qualification_replay_test.go`,
+and `TestDeliverySwitchReplay` in `runner/delivery_switch_replay_test.go`, on the
+intended source in scheduler containers, both normally and under `-race`. Run the independent real-clock
 K1/K2, recorded a2 paste/long-tool and a3 refusal/progress regressions alongside
 it; setup prefixes do not replace their judgments. The scheduler command is:
 
@@ -32,7 +34,7 @@ go test -count=1 -timeout=15m -json -run '^Test' ./test/claude-live/...
 go test -race -count=1 -timeout=15m -json -run '^Test' ./test/claude-live/...
 ```
 
-The six primary prefixes enter real Execute/Dispatch/preparation, checking kit,
+The seven primary prefixes enter real Execute/Dispatch/preparation, checking kit,
 installed product, ledger, imports, recorder registration, startup argv and
 canonical cleanup/accounting. External commands and provider callbacks are
 scripted; harmless child processes supply real PID/start/exit checks.
@@ -45,6 +47,7 @@ scripted; harmless child processes supply real PID/start/exit checks.
 | Groups | Wholly passing sealed synthetic force prerequisite, plans/releases and G0 first live gate/member; missing or incomplete prerequisite stops before spawn/reservation/input |
 | Text | Wholly passing sealed synthetic typed/force/groups prerequisites and native N1 setup; fresh N7 launch and N8 first-member variants without live ladder measurements |
 | Esc | E1 startup/tool/first steer, real-clock smoke and delayed/partial receipts; no Escape or recovery input |
+| Delivery-switch | Full isolated sequence through DS6; DS4 actual 0 or 1, seventh-reservation refusal before input, retained/charged unexpected starts stopping later input, real harmless owner/child exit and no non-Claude launch |
 
 `runner/testdata/qualification-replay-schedules.json` retains source hashes and
 original a2–a4 times, rebased to the constructor's current clock. Ownership and
@@ -54,6 +57,30 @@ no live provider. Every positive prefix seals `not_completed`; passing replay
 assertions establish no live readiness, intake, native size, Dialog safety,
 recovery or product qualification. Existing K1/K2 cover a1 clock behavior;
 there are no invented a1 hooks.
+
+`runner/testdata/delivery-switch-replay-schedule.json` supplies synthetic
+schedules, reusing the setup/workload fixtures. Positive sequences seal all four
+delivery checks `not_completed`. Negative schedules cover lost tool/custody,
+pause/provider refusal, unbound starts before DS6 and late/over-budget usage
+without duplicate charges. The provider-refusal case retains its diagnostic snapshot
+and the later canonical transcript/trail.
+Typed cases cover raw-mode cutoffs before input, pending input and missing
+submission proof without retries, and incomplete live transcript appends while
+malformed complete rows and read errors remain terminal.
+The sanitized `runner/testdata/delivery-switch-run-d.json` fixture covers empty
+owner fields: execution and offline analysis retain `typed-readiness-unavailable`
+with no input sent.
+Before a kit is built, replay must also cover the local permission guards and
+DS5's prompted, denied Read before DS6, including inherited grants, absent
+permission requests and unconfirmed denial. Source/replay checks alone close
+no live qualification or release gate.
+
+`TestDeliverySwitchRealTmux` in `qualification/delivery_switch_realtmux_test.go`
+uses a real tmux session on Linux, created through the product client, with a
+session name different from its instance ID. It checks the owned-pane lookup, raw/cooked
+terminal flags and the submission pane check with pending/cleared input. The
+AD command transport is synthetic; tmux, the pane process and captures are real.
+Run it in the scheduler with the package checks above; it launches no provider.
 
 `runner/qualification_prerequisite_test.go` builds complete synthetic force,
 typed and groups producers through the existing fixture adapter. Each must pass
@@ -69,7 +96,7 @@ Unit import coverage in `qualification/import_evidence_test.go` is separate:
 | Groups/import gate | `TestQualificationGroupsRetainedForce` rejects missing/substituted force evidence. `TestQualificationProducerImportGate` rejects incomplete force, partial typed-with-cap, independent accounting failure and nested gaps at operational/offline boundaries; its wholly passing signals producer is the acceptance control. |
 | Limits producer facts | `TestQualificationLimitsProducerFacts` checks cap/drain facts and each missing F1/F2/typed-cap/O1-start/O2-whole case. Partial units test selected facts without becoming passing imports. |
 
-The 32 setup cases are complemented by 53 workload cases: actual a5 skipped-tool
+The existing 32 setup cases are complemented by 53 workload cases: actual a5 skipped-tool
 replay, missing/substituted/parallel tools, partial groups/Esc schedules, Dialog
 origin/plan/Stop outcomes, F3 early ordinary delivery, N7 batch correlation and
 N8 live-driver/hold loss, refusals, cancellation and cleanup controls. Complete
@@ -80,7 +107,7 @@ fallbacks retain gaps; independent product failures and unrelated-process
 survival assertions remain required. These are synthetic offline exercises,
 not additional live measurements.
 
-Measured passing replay checks on snapshot `9ec440fb5442cc8000338bc048a068497951d061`
+Measured passing setup/workload replay checks on snapshot `9ec440fb5442cc8000338bc048a068497951d061`
 (Debian 12.15 linux/amd64, Go 1.27.3, tmux 3.3a, Bun 1.3.13, network off):
 
 | Check / job | Scheduler queue / build / run / total |
@@ -93,8 +120,8 @@ all 85 replay cases, with no failures/skips/races, and finished within 15 minute
 Setup/workload replay roots took 13.22/43.48 s non-race and 68.82/309.17 s race.
 N8's slowest race cell retained all 1,000 admissions and both refusals in
 142.01 s, within its unchanged 450 s exercise window. Suite walls include
-the unit-kit build. These offline measurements neither establish live
-qualification nor guarantee margin for the whole native/text/N8 phase; its
+the unit-kit build. These measurements predate the delivery-switch replay and
+neither establish live qualification nor guarantee margin for the whole native/text/N8 phase; its
 timeout remains a kit fault under the one-a6 rule.
 
 ## Build one identified kit
@@ -149,6 +176,10 @@ toolchain must match `go.mod`. `kit.json` records `base_commit`,
 and admin share the version/base stamp; the snapshot and hashes distinguish
 uncommitted source. Build success proves packaging only.
 
+Before packing, `build-kit.sh` sets every kit directory to `0700`, explicitly
+clearing setuid, setgid and sticky bits, and fails if any special bit or
+group/other write bit remains. Files keep their build/copy modes.
+
 Returned files are `claude-live-kit.tar.gz`, its `.sha256`, `kit.json` and
 `platform-env.json`. The kit archive has no enclosing directory:
 
@@ -193,7 +224,7 @@ Run each command separately on the development host. In these templates,
 replace `KEY` with a fresh run key, `/absolute/kit-output` with the retrieved
 directory, and `TRUSTED_SHA256` with the digest from the successful build.
 Use the existing SSH alias; do not put the VM's host address in evidence.
-First verify archive digest and member safety as data:
+Independently verify archive digest and member safety as data for every build:
 
 ```sh
 python3 -I -c 'import hashlib,pathlib,sys,tarfile; p=pathlib.Path(sys.argv[1]); assert hashlib.sha256(p.read_bytes()).hexdigest()==sys.argv[2]; seen=set()
@@ -230,6 +261,7 @@ Choose the preparation branch **before installing the candidate**:
 - **Codex readiness:** skip standalone installation and Claude full setup. Use
   [readiness setup](#codex-readiness-setup), which installs the same verified
   payload after preserving the retained store and creates a fresh store.
+- **Delivery-switch A1:** follow [its preparation and HOME restoration](#delivery-switch-run-once).
 - **MI full qualification:** skip that installation. Prepare the latest released
   AD and a store compatible with that release in the scoped test HOME, following
   [Install from a release](../../docs/install.md#install-from-a-release) and its
@@ -252,6 +284,9 @@ only to that owned Launch, not unrelated writers. Refused/uncheckable agents,
 relocated stores or unexpected layouts stop for inspection.
 
 ### Signal-only and shakedown installation
+
+Delivery-switch A1 uses the separate preparation and required HOME restoration
+in [its procedure](#delivery-switch-run-once).
 
 ```sh
 ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live install --kit /home/horde/ad-test/ci-kit-KEY/kit --home /home/horde/ad-test/home --evidence /home/horde/ad-test/ci-install-KEY --backup /home/horde/ad-test/ci-backup-KEY --maintenance-window'"
@@ -345,9 +380,10 @@ store schema are distinct from the kit's base commit, snapshot tree, archive
 hash, diff hash and dirty flag. `qualification/source.json` identifies product
 build inputs separately from harness changes; `readiness/` pins the tested
 send contract. Changing those pins requires contract review. New readiness
-setup uses profile `codex-0166-fallback-20s-v2`; retained cr-e37d evidence
-validates under its recorded `codex-0166-fallback-20s-v1` profile, with its
-original hashes and kit identities. Unknown or mixed profiles are refused.
+setup uses profile `codex-0166-fallback-20s-v3`; retained cr-e37i and cr-e37d
+evidence validates under its recorded v2 and v1 profiles, respectively, with
+original hashes and kit identities. The merged Claude delivery and fresh-input
+changes leave Codex send results unchanged. Unknown or mixed profiles are refused.
 
 The Main Agent supplies the assigned checkout and a fresh host evidence
 directory outside repositories. On the development host, freeze that checkout
@@ -987,6 +1023,9 @@ and release content to the Epic through bees; this procedure publishes no notes.
 
 ## Prepare qualification authority and evidence
 
+This section initializes E8 authority. Delivery-switch uses only
+[its isolated initialization](#delivery-switch-run-once), with no ci or prior imports.
+
 Use one fresh `KEY` for this qualification; examples use first-attempt `a1`.
 For the MI-authorized a6, replace `a1` with `a6` throughout evidence/collection
 paths and use the prior-ledger initialization below. These are template tokens,
@@ -1090,6 +1129,7 @@ and a nonpass `verdict.json`, and run the shared cleanup finalizer.
 | summary / cleanup | 0 | 0 | all reservations reconciled and owned exits verified |
 | contingency | 0 | 1, separately authorized | no implicit repair allowance |
 | **Ceiling** | **32 = 6+5+6+3+8+4** | **48 (47 planned + 1 contingency)** | planning grants no run or retry |
+| `delivery-switch` (separate authority) | excluded; isolated share **6** | excluded | `typed-claude-delivery`, `switch-to-typed`, `switch-to-busy-send`, `resume-allow-memory-read`; [one invocation](#delivery-switch-run-once) |
 
 E8's cumulative ceiling is 64 under MI decision z9 a5=A. Historical captures
 used 14, ci actual 6 is charged once (allowance at most 7), and a5 plus nested
@@ -1249,14 +1289,307 @@ A leftover receipt alone proves no live hold. Cleanup stops all provider owners
 before releasing/reaping only exact registered driver identities; uncertain
 ownership/exit retains resources for inspection.
 
+## Delivery-switch run once
+
+This is separate authority for one Claude-only invocation. The MI's go follows
+integration of the delivery-setting changes and passing scheduler checks on that
+merged source, including every `./test/claude-live/...` package normally and under
+`-race`. No Copy Mode or other-agent case is included. The runner keeps
+`claude-sonnet-5-5`, medium effort, no startup prompts and the nine-minute window.
+Its existing `pause.timeout_seconds` must be at least 15: DS2 requests one
+foreground `sleep 12`, whose actual tool window and owner/descendant exit must be
+observed within the pause timeout. A smaller timeout stops before launch without
+changing configuration.
+
+Every DS spawn, including the Template start and reuse, passes Claude Code's
+`--permission-mode default` after agent-director's `--` separator. Resumes retain
+those saved native arguments.
+
+Raw-mode and DS1/DS3 submission waits each have a 75-second cap within the
+existing phase deadline. Post-wait pane inspection uses only that deadline's
+remaining time. Completion and refusal polls also tolerate a not-yet-written
+transcript within their existing 75-second wait; permanent absence times out
+without new input, and other read errors stop the wait. Pre-input local guards
+and final refusal proof still require readable evidence.
+
+**Decision for this run:** the MI's 2026-12-04 decision requires a permission
+request and once-only denial of the same memory Read without the resume-time
+rule; finding no local grant alone cannot prove the rule was needed. Develop-epic's
+2026-12-05 budget choice uses DS5's existing covered send for that baseline,
+so DS5 serves both `switch-to-busy-send` and `resume-allow-memory-read` without
+another start. The deny answers an existing request and reserves no prompt:
+the ceiling stays six, a seventh is refused, and successful runs use five or six
+actual starts depending on DS4.
+
+Use [Build one identified kit](#build-one-identified-kit) and
+[Transfer, verify and install](#transfer-verify-and-install). Keep `source.diff`
+and `source-tree.records` from the frozen build input inside or beside the
+identified kit, with its source inventory, hashes and build job; retain them
+separately when absent from the archive.
+
+**A1 preparation:** when the test HOME already holds an anchored install with a
+different v21 core, the MI-authorized path keeps HOME at
+`/home/horde/ad-test/home` and installs fresh after moving the prior config aside.
+This is a temporary install with mandatory [HOME restoration](#a1-home-restoration),
+including after a stop; it grants no general migration permission.
+
+1. Before changing HOME, inspect the kit's installer and install path as text to
+   enumerate every file, directory and link they touch, including
+   `.config/agent-director`, `.local/bin`, native settings/hooks and any other
+   affected paths. Include a path if its use is uncertain. Record a whole-HOME
+   manifest in `/home/horde/ad-test/ci-backup-KEY-pre/manifest.txt`: path, type,
+   mode, size, mtime, file SHA-256 and symlink target. Copy every affected item
+   with `cp -a` into that directory's `pre-run/`, including the complete AD config
+   tree, and retain the store-file hashes as the baseline. Never open, print or
+   copy credential files; record only their metadata and SHA-256.
+2. With unrelated writers excluded, rename
+   `/home/horde/ad-test/home/.config/agent-director` to the previously absent
+   `/home/horde/ad-test/home/.config/agent-director-A1-KEY`. Verify the old path is
+   gone and the moved tree is complete.
+3. Install fresh with `--maintenance-window`, **without `--recreate-v21`**, using
+   the verified kit and existing Claude login. Keep the pre-run copies separate
+   from `/home/horde/ad-test/ci-backup-KEY`, which the installer creates itself.
+
+```sh
+ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live install --kit /home/horde/ad-test/ci-kit-KEY/kit --home /home/horde/ad-test/home --evidence /home/horde/ad-test/ci-install-KEY --backup /home/horde/ad-test/ci-backup-KEY --maintenance-window'"
+```
+
+Require a passing install verdict before the invocation below. An install or
+authentication refusal, or a request for human action, stops the run and still
+requires restoration. A1 does not use the obsolete-store `original-store/` path.
+
+Use a fresh `KEY`, attempt `a1`, and the `CANDIDATE`, `PRODUCT`, complete
+`PROVIDER` and `KIT_SHA256` identities [defined above](#prepare-qualification-authority-and-evidence),
+without executing that section's E8 commands. Initialize only this phase, with
+six starts and zero historical/ci/prior use. Supply no ci capture, prior ledger,
+Dialog selection, import, scheduler-evidence or rerun allowance. Run these
+development-host commands once, separately; the live binary runs through
+`ad-shell` on the VM:
+
+```sh
+ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live qualification-init --ledger /home/horde/ad-test/q-KEY-delivery-ledger.json --qualification-id KEY --attempt a1 --candidate CANDIDATE --product PRODUCT --provider \"PROVIDER\" --kit-id KIT_SHA256 --kind delivery-switch --phase delivery-switch --ci-turns 0'"
+ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live qualification-phase --kit /home/horde/ad-test/ci-kit-KEY/kit --evidence /home/horde/ad-test/q-KEY-a1-delivery --ledger /home/horde/ad-test/q-KEY-delivery-ledger.json --phase delivery-switch'"
+```
+
+The runner performs the following schedule; these are not extra manual calls.
+It owns two Claude instances and preserves the switched instance's conversation
+across new Launches. There are five planned starts and one contingent reserve:
+
+| Slot | Runner action and required evidence |
+|---|---|
+| DS1 | Spawn with `--delivery typed`; `get` and `get-many` show `busy_send: not_covered`. One typed send arrives exactly once, plain or in the accepted `<pasted_content>` form. |
+| DS2 | Create a run-owned Template with `--delivery busy_send --confirmed-delivery`, then spawn from it: `covered`, `agent_defaults.confirmed_delivery: true`. Send the foreground-tool trigger. |
+| DS3 | While DS2's tool runs, enqueue confirmed `DS-held`; `get-delivery` proves it Held and never handed over before and after a keyless pause. `resume --delivery typed` yields `not_covered`; the same pair becomes Final `not_started`, `reason: delivery_switched`, `resend_safe: true`, `retry_with: new_id`. Do not resend it. One new typed send arrives. |
+| DS4 | Once waiting, reserve for the typed pause's `/exit` and require the raw-mode precondition below. Proof is verified exit of the exact owned process and its recorded descendants; no model turn is required. Reconcile actual 0 or 1. |
+| DS5 | Resume omitting delivery and Agent Default overrides; the recorded Template restores `covered` and `confirmed_delivery: true`. Create `work-memory-<run UUID>/memory.txt` under the evidence root, outside the bot's cwd, with an independent nonce. After the local guard, one covered send requests that exact Read without the rule or supplied nonce. Require the native permission request, one request-scoped deny, and proof of denial with no read before proceeding. |
+| DS6 | Pause keylessly while covered and resume the same conversation with `--allow 'Read(//absolute/path/to/memory.txt)'` for that file only. Repeat the local guard before one Read request naming the path but not the nonce. The prompt states that read permission for that exact path has now been granted, replacing the earlier denial, and requests exactly one Read and the nonce from its result, with no other tool. Require the correlated Read call/result with that nonce, no permission request in hook/public evidence, retained before/after panes, and unchanged other permissions and saved native arguments. |
+
+Before DS1, resumed DS3 and DS4's typed pause, the runner waits for the owned row
+to be `waiting`. It takes `tmux_session_name` and `tmux_socket` from `get`, checks
+them against the owned Launch and scoped store snapshot, and requires the
+isolated kit socket. Both owner and tty queries target `=<tmux_session_name>:`.
+The complete pane ID, pane PID and `@ad_pane` label must match the recorded pane
+and Launch; the tty query repeats that identity check before reading terminal
+flags. Empty, partial or mismatched identities stop before input as
+`typed-readiness-unavailable`.
+
+Raw mode means `ICANON`, `ECHO` and `ICRNL` are all off. This is the MI-selected
+OS precondition, not a guarantee of TUI readiness or submission. Neither a display
+capability nor elapsed time proves readiness; the harness adds no fixed settle.
+The product's [fresh Claude input checks](../../docs/caller-contract.md#fresh-claude-input)
+run inside `send-keys`.
+
+DS1 and DS3 require independent exact submission proof before continuing: an
+owned parent `UserPromptSubmit` with prompt identity and matching text, or one
+physical main-thread user transcript row matching that text. Proof must belong
+to that Launch, after input began and before the bounded wait ends. A successful
+`send-keys` response alone is insufficient; model intake and completion remain
+separate requirements. Post-input `read-pane` inspection is fail-closed:
+matching text left in the final input box stops the
+phase, even with submission evidence. An empty or unrecognized box never proves
+submission; historical text above it is not pending input. An unavailable pane
+also stops the phase.
+
+Live submission observation parses only newline-terminated transcript rows.
+An incomplete final append is pending evidence; exact hook proof can still be
+used, even with no complete rows. Without exact proof, the same bounded wait
+continues. Malformed complete rows and read errors other than a not-yet-written
+file remain terminal, as do ownership failures and duplicate starts or user
+rows. Sealed transcript parsing stays strict.
+
+These harness outcomes stop the phase as `not_completed`; independent provider,
+ownership, permission and accounting failures retain their own causes:
+
+| Outcome | Meaning |
+|---|---|
+| `typed-readiness-timeout` | The raw-mode precondition was not established before the bounded wait expired; no input was sent. |
+| `typed-readiness-unavailable` | The owned pane/tty could not be inspected reliably; no input was sent. |
+| `typed-input-pending` | Sent text remains in the final input box. |
+| `typed-submission-unconfirmed` | Exact submission proof is missing, the send failed or the post-input pane is unavailable; for an attempted DS4 pause, exit was not proved. |
+
+A readiness stop reconciles its reservation to actual zero when no start
+occurred. Retain `delivery-switch-raw-mode` observations for each typed action,
+including the Launch/socket, pane/tty, flags, times, indexed `get` output,
+scoped store snapshot and indexed tmux outputs. DS1/DS3 also
+retain `delivery-switch-submission` proof times/references and indexed post-input
+pane output. Offline analysis checks indexed evidence, address/identity bindings,
+exact command arguments and pre-input order. A failed owner lookup retains
+`typed-readiness-unavailable` even when no input command followed. Analysis also
+rejects an otherwise successful send with no turn and text left in the input box.
+
+For failed typed DS1/DS3 sends, analysis classifies the existing legacy or
+pre-input `not_started` `ErrSubmissionUnconfirmed` response as `not_completed`,
+retaining the command, raw response and indexed stdout/stderr references.
+It requires the frozen request, unique owned Launch and one response stream;
+malformed or unrelated errors and conflicting streams fail. Even a product
+`not_started` refusal authorizes no retry in this one-invocation run.
+
+Sealed analysis can retain an explicitly recorded missing transcript for a
+failed DS1/DS3 send within its owned Launch, without timeout or command spawn
+error. The indexed `not_exist` record must match the exited owner's
+instance/Launch/session and observation interval, with SessionStart and zero
+prompt starts. Absence remains an explicit `not_completed` judgment, allowing
+the command classifier and independent provenance, intake, submission,
+accounting and cleanup checks to run. It never proves intake or permits a
+passing qualification; other missing transcripts keep their existing rules.
+
+The local guard runs before DS5 and again before DS6. It requires exactly one
+native `--permission-mode default` option and observed `permissionMode: default`
+on the latest parent user text turn in the owned session at or before the scan
+starts. Empty permission settings alone are insufficient. Missing or non-default
+mode evidence stops as `not_completed` before reserving the next start or sending
+its input.
+
+It also records permission-only projections from the isolated HOME's
+`.claude/settings.json` and `.claude/remote-settings.json`, cwd/ancestor
+`.claude/settings.json` and `.claude/settings.local.json`,
+`/etc/claude-code/managed-settings.json` and the JSON fragments in
+`/etc/claude-code/managed-settings.d`, plus inline `--settings` and
+permission-related native options. Any inherited Read-type or wildcard tool
+allow, non-default mode, additional directory, unsupported override or incomplete/
+unreadable source stops as `not_completed`. After resume, inherited inputs must
+be unchanged and only the single exact new rule may be added to inline permissions.
+This conservative local scan is not a complete effective-policy export; managed
+or transient policy can escape it, so the behavioral refusal is mandatory.
+
+DS5 requires one exact-path Read, matching `PreToolUse` and native
+`PermissionRequest`, and one current owned public relay request. The harness sends
+one `decide --instance-id ID --request-token TOKEN --decision deny`. It must be
+acknowledged as `delivered`, settle for the same request with
+`decision_reason: operator` and `pane_answer: none`, and precede the correlated
+`is_error` tool result. Require no nonce, successful `PostToolUse`, other tool/path
+or retry, then `waiting` with no open request. Relay acknowledgement alone proves
+neither denial nor nonexecution. No prompt, unconfirmed denial or any unexpected
+baseline outcome stops as `not_completed` before the allow resume/DS6; independent
+delivery/accounting failures still take precedence. Never retry the deny, choose
+a persistent permission, fall back to a pane answer or repair permission settings.
+
+The sealed `raw/qualification-observations.json` must retain
+`DS-memory-local-before`/`DS-memory-local-after` (`delivery-switch-local`), and
+DS5/DS6's shared path/nonce/rule (`delivery-switch-memory`). Public command evidence
+is named `DS-memory-permission`, `DS-memory-deny`, `DS-memory-denied` and
+`DS-memory-refused`; retain its indexed stdout, native callbacks under
+`raw/hooks/` and the canonical transcript collected on pause/cleanup. The required
+`resume-allow-memory-read` judgment includes `memory-local-guard`, `memory-refusal`
+and DS5 intake as well as the DS6 proof.
+
+`DS-held` has no start allowance. Any start from it is unexpected, retained and
+charged; it cannot consume DS4. A seventh reservation is refused before input.
+Every observed start must bind to a reconciled occurrence before further input;
+an unused reserve cannot explain an unbound start. The durable invocation claim
+also refuses a repeat after a zero-start preflight stop.
+
+**Stop for the MI on every nonpass:** any pause refusal (including
+`owned_process_running`), lost foreground window before Held custody, refused
+reservation, unexpected start, mismatched evidence, product finding or kit
+fault. No resend, extra Enter, replacement input, pause retry, extra `/exit`,
+repair run or additional phase is authorized. E8's continuation/rerun procedures
+do not apply. Canonical finalization still owns cleanup and durable
+evidence/accounting; preserve its resulting ledger, evidence and backups
+unchanged. It does not restore HOME. After collecting evidence, perform
+[A1 HOME restoration](#a1-home-restoration) even on nonpass. Do not perform another
+closing/sealing step, manual settlement or qualification closure.
+
+Fetch the resulting capture and ledger even on nonpass, following the privacy
+rules in [Collect, summarize and rerun](#collect-summarize-and-rerun). Copy only
+existing paths if initialization or collection stopped early:
+
+```sh
+mkdir -p -m 700 /home/horde/projects/agent-director-project/.scratch/state-audit/delivery-switch/KEY/a1
+scp -r -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test:/home/horde/ad-test/q-KEY-a1-delivery ad-test:/home/horde/ad-test/q-KEY-delivery-ledger.json ad-test:/home/horde/ad-test/ci-install-KEY /home/horde/projects/agent-director-project/.scratch/state-audit/delivery-switch/KEY/a1/
+```
+
+Analyze the copied capture in a scheduler container with the same kit, using
+the [file-only analysis command](#collect-summarize-and-rerun) with the capture
+at `/opt/capture` and kit at `/opt/claude-live-kit`. Keep its job ID, output and
+exit status. On nonpass, retain that diagnostic report without a new summary
+seal, then restore HOME below.
+Only after phase and offline analysis pass, export the existing summary on the VM:
+
+```sh
+ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live qualification-summary --ledger /home/horde/ad-test/q-KEY-delivery-ledger.json --captures /home/horde/ad-test/q-KEY-a1-delivery --out /home/horde/ad-test/q-KEY-a1-delivery-summary'"
+scp -r -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test:/home/horde/ad-test/q-KEY-a1-delivery-summary /home/horde/projects/agent-director-project/.scratch/state-audit/delivery-switch/KEY/a1/
+```
+
+Reconcile through the finalizer's ledger and the summary's `accounting`
+(`AccountTurns`), never by editing charges or adding a separate calculator.
+Check every reservation is reconciled, actual usage matches owned raw occurrences
+including late/unexpected starts without double charging, and owned exits are
+verified. Retain raw VM paths, identities, kit/build/analysis job IDs and verdicts.
+The isolated summary requires all four checks and reports only selected scope;
+`full_status` and `b3_measurement_status` stay `not_completed` even on pass.
+
+Delivery-switch retains a transcript-less `SubagentStop` as `provider-internal`,
+with its hook reference and reason, only on an owned session after that launch's
+owned `Stop`, with an empty `agent_type`, no preceding `SubagentStart` for that
+agent and no preceding Agent/Task call, and a canonical or absent child transcript
+path. Accounting must pass and every recorded model request must be attributed
+to an owned parent start; an unknown or non-main request prevents this exception.
+The ledger records the transcript's absence and the classification reason.
+Offline analysis checks the same conditions from the sealed capture. Older
+captures' exact missing-file observations can be rejudged, with the original
+capture unchanged and the event retained in the verdict. Any other missing child
+transcript or independent collection error remains a failure or `not_completed`.
+
+### A1 HOME restoration
+
+This operator step is required after the run or any stop after A1 preparation
+changed HOME. Collect and copy the available evidence and ledger first, as above.
+The cleanup finalizer does not perform this restoration.
+
+1. Confirm no run-owned session or process remains. If exit cannot be verified,
+   stop for a human decision before changing HOME.
+2. Move the E4 `.config/agent-director` tree, if created, to
+   `/home/horde/ad-test/ci-backup-KEY/e4-install/` as evidence outside HOME; do not
+   delete it. Reverse the preparation rename, moving
+   `/home/horde/ad-test/home/.config/agent-director-A1-KEY` back to
+   `/home/horde/ad-test/home/.config/agent-director`.
+3. Restore every recorded item changed by the install from `pre-run/` with
+   `cp -a`. Remove only paths created by this run that were absent from the
+   pre-run manifest, recording each removal. Keep the E4 evidence and backups.
+4. Verify the restored store against its baseline hashes and check
+   `user_version` = 21 and `quick_check` = `ok` with `sqlite3 -readonly`.
+   Regenerate the whole-HOME manifest: it must be byte-identical to the pre-run
+   manifest, including path, type, mode, size, SHA-256 and link target, with only
+   the `state.db-shm` mtime change from the read-only open permitted. Any other
+   mismatch stops further changes for a human decision; report
+   `MI DECISION NEEDED – restore mismatch` with the affected paths.
+
+Record whether HOME was restored and the VM is free. For A1, retaining the E4
+install as evidence outside HOME and restoring the prior HOME replaces the
+generic instruction to leave the candidate installed.
+
 ## Invoke qualification phases once
+
+These are E8 invocations. The isolated phase uses only
+[Delivery-switch run once](#delivery-switch-run-once).
 
 ### Full-run first phase
 
 For the MI's separate full run, complete the released-install preparation above,
 then initialize a fresh ledger with `--kind full` in place of `--kind shakedown`.
-It selects every registered phase. Before any measurement phase, run this
-development-host command with a fresh backup/evidence destination:
+It selects every E8 phase, excluding `delivery-switch`. Before any measurement
+phase, run this development-host command with a fresh backup/evidence destination:
 
 ```sh
 ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live qualification-phase --kit /home/horde/ad-test/ci-kit-KEY/kit --evidence /home/horde/ad-test/q-KEY-a1-setup --ledger /home/horde/ad-test/q-KEY-ledger.json --phase setup-launches --backup /home/horde/ad-test/q-KEY-setup-backup --maintenance-window'"
@@ -1404,6 +1737,7 @@ Exact scheduler fallback requires the preceding provenance and reason.
 | PRD Limits and traffic | registry's `prd/Limits and CSCB traffic` → text `large-backlog` plus caps/native bounds |
 | PRD Release | `prd/Release` → setup `install-resume`; b3 owns publication and final MI qualification |
 | Esc gap / both recoveries | `esc-typed-recovery`, `esc-resume-recovery`, `esc-notification`, `esc-input-placement`: actual Esc, whole steer intake before it, payload or bounded Notification absence, fresh typed+Stop and independent keyless pause/resume |
+| Isolated typed delivery and switches; `sr10.6/typed-claude-delivery`, `sr10.6/switch-to-typed`, `sr10.6/switch-to-busy-send`, `sr10.6/resume-allow-memory-read` | `delivery-switch` checks with the matching suffixes; [isolated procedure and evidence](#delivery-switch-run-once), outside E8 coverage |
 
 P-a and hook-completion order are not current qualification premises. Historical
 recordings/replays retain their identities and narrow verdicts without granting
@@ -1437,9 +1771,11 @@ Keep the configuration overlay and owned tmux keeper through all dependent
 resumes; campaign cleanup leaves the candidate, fresh store, backups and
 evidence in place. It never restores the retained store.
 
-The remaining continuation exceptions in this section are Claude-specific.
-Except for the explicit sealed continuation gate below, stop for the Main
-Agent/MI on expired login, missing tool, unexpected Dialog,
+Delivery-switch follows its [stricter nonpass stop](#delivery-switch-run-once);
+the sealed continuation gate gives it no authority. The remaining continuation
+exceptions in this section are Claude-specific. For E8, except for the explicit
+sealed continuation gate below, stop for the Main Agent/MI on expired login,
+missing tool, unexpected Dialog,
 exhausted share/deadline, product/O4 failure, evidence/identity mismatch or
 unresolved cleanup. A completed valid force-eligible exercise with uniquely
 sightable text but no required sighting, without a deliberate blocking fixture,
@@ -1462,7 +1798,7 @@ is distinct: order/admission may hold while model intake remains unproven.
 Use only supported relay-on `decide` allow-once/deny; never always-allow.
 Relay-off Dialogs are observed, then deliberately ended keylessly on their own
 Launch; never automate a pane answer, whether by AD native keys or direct tmux.
-Only the explicit typed-control, Esc and `/compact` exercises use direct test
+Only the explicit typed-control, delivery-switch, Esc and `/compact` exercises use direct test
 input. Covered AD delivery and pause remain keyless. Do not read credentials,
 dump settings/environment or change unrelated hooks. No watcher, daemon or
 product repair is authorized by this procedure.
@@ -1475,7 +1811,9 @@ process start identities have exited before reuse/resume and removes
 only exact owned recorder/fixture entries and private runtime resources, and
 preserves unrelated settings. Unverified exit retains runtime for inspection;
 report leftovers instead of removing them by hand. No owned live session may
-cross a phase boundary. Leave the candidate installed, with backups/evidence.
+cross a phase boundary. Leave the candidate installed, with backups/evidence,
+except for delivery-switch A1: after evidence collection, perform its separate
+[HOME restoration](#a1-home-restoration).
 
 ### Named provider refusal
 
@@ -1495,6 +1833,8 @@ Live waits return the named refusal instead of waiting out a generic deadline;
 sealed analysis scans both owners even if the first refusal stopped collection.
 These facts are diagnostic only: no intake, AD delivery or confirmation proof,
 no charge change and no weakening of independent failure precedence.
+Live refusal snapshots use `raw/<OwnedPrefix>-provider-refusal-transcript.jsonl`;
+pause/cleanup retains the final canonical transcript separately, including late bytes.
 
 Checks apply to operational ready/idle/tool-window/typed-completion waits,
 force sighting, group drain, Dialog gate/readiness, native startup/rungs/N7,

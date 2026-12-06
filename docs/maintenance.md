@@ -172,8 +172,8 @@ reason. A row whose recorded tmux session name cannot be used is always kept
 ([Operator actions](operator-actions.md)). So is a Covered Agent's row whose
 inbox still holds Messages (Held, or in an unfinished hand-over), with reason
 `held_messages`, however old. Result expiry neither closes that custody nor
-makes the row deletable. A `resume` carries the Held Messages, and a reuse or
-a human's `delete` ends them `not_started`
+makes the row deletable. A resume without a delivery switch carries the Held
+Messages, and a reuse or a human's `delete` ends them `not_started`
 ([Launch end, resume and reuse](caller-contract.md#launch-end-resume-and-reuse)).
 
 A run of either verb as another user, as root or against another tmux server
@@ -185,18 +185,30 @@ agents' user, in their tmux environment, against their
 
 A reboot kills every agent and tmux server; the rows survive. Run
 `sweep` for all rows, then resume each wanted latest session. Run these
-two steps in order from a startup script (use `find-missing` if the installed
-binary's `help` does not advertise `sweep`):
+two steps in order, choosing the resume for the row's agent (use `find-missing`
+if the installed binary's `help` does not advertise `sweep`):
 
 ```sh
 agent-director sweep                     # end or mark dead rows `missing`
-agent-director resume --instance-id <id>   # relaunch the latest reported session
+```
+
+For a Claude row, select [delivery](caller-contract.md#delivery-setting)
+(`busy_send` here) to relaunch the latest reported session:
+
+```sh
+agent-director resume --instance-id <id> --delivery busy_send
+```
+
+For other agents:
+
+```sh
+agent-director resume --instance-id <id>
 ```
 
 `resume` acts on a finished row (`ended` or `missing`); `sweep` first
 makes a dead live row `missing` (or `ended`, for a Codex row that reported its
-end). Neither delivers a Message: a Covered Agent's Held Messages carry to the
-resumed launch, which hands them over itself
+end). Neither delivers a Message. Without a delivery switch, a Covered Agent's
+Held Messages carry to the resumed launch, which hands them over itself
 ([Launch end, resume and reuse](caller-contract.md#launch-end-resume-and-reuse)).
 Cursor loads only its saved latest session and protected transcript;
 load may leave it `pending` until a real first prompt. Missing native session
@@ -207,10 +219,18 @@ follow the [Cursor recovery procedure](caller-contract.md#cursor-operation-bound
 For Claude and Codex, without a session id or transcript (see
 `transcript_status` in `get`), spawn the id again with reuse and the row's
 agent, which `get` shows; the new agent has no memory of the old
-conversation, and a Covered Agent's Held Messages end `not_started`:
+conversation, and a Covered Agent's Held Messages end `not_started`.
+
+For Claude:
 
 ```sh
-agent-director spawn --cwd <dir> --instance-id <id> --reuse-finished --agent <agent>
+agent-director spawn --cwd <dir> --instance-id <id> --reuse-finished --agent claude --delivery busy_send
+```
+
+For Codex:
+
+```sh
+agent-director spawn --cwd <dir> --instance-id <id> --reuse-finished --agent codex
 ```
 
 If the reboot removed a row's saved cwd (a tmpfs `/tmp` wiped, a container

@@ -108,6 +108,8 @@ var packageOf = map[string]string{
 	"ErrSpawnNotPausable":        "api",
 	"ErrPauseTimeout":            "api",
 	"ErrSubmissionUnconfirmed":   "api",
+	"ErrDeliveryUnsupported":     "api",
+	"ErrDeliveryMissing":         "api",
 	"ErrCantSend":                "api",
 	"ErrSendAcceptedForceFailed": "api",
 	"ErrListInvalidLabel":        "api",

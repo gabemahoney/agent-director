@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 	"time"
@@ -308,6 +309,9 @@ func (e *Exercise) selectToolWindow(o runner.Owned, facts []HookFact, n int, bet
 				return "", e.workload("missed-prose-window", o.InstanceID, "", "precondition-not-established: next tool started before injection into the requested prose interval", post.Reference)
 			}
 			data, err := e.Run.ReadTranscript(o)
+			if errors.Is(err, fs.ErrNotExist) {
+				return "", nil
+			}
 			if err != nil {
 				return "", err
 			}

@@ -112,7 +112,11 @@ func agentSpelling(agent string) string {
 // reuse opt-in in its one spelling (reuseOptIn), then the agent
 // (agentSpelling).
 func reuseSpawn(agent string) string {
-	return reuseOptIn + " and " + agentSpelling(agent)
+	args := reuseOptIn + " and " + agentSpelling(agent)
+	if agent == "" || agent == agentClaude {
+		args += " and delivery busy_send or typed in the Template or on the call"
+	}
+	return args
 }
 
 // heldNameFree ends the retry guidance's opted-in retry.

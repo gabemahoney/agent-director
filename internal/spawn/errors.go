@@ -87,8 +87,9 @@ var ErrReservedEnvKey = errors.New("ErrReservedEnvKey")
 // gives no agent and its template, if any, names none. No config key,
 // environment variable or default supplies one (SR-1.1), so the caller names
 // the agent, claude, codex, cursor, droid or opencode, in the call (agent; --agent on the CLI) or in
-// its template. It comes after the cwd and relay_mode checks and before
-// every check that depends on the agent, extra_env included; nothing was
+// its template. For a Claude launch, also state delivery as busy_send or
+// typed in the template or on the call. It comes after the cwd and relay_mode
+// checks and before every check that depends on the agent, extra_env included; nothing was
 // written or launched.
 var ErrAgentMissing = errors.New("ErrAgentMissing")
 
@@ -97,7 +98,9 @@ var ErrAgentMissing = errors.New("ErrAgentMissing")
 // empty string counts as no agent given (ErrAgentMissing, when the template
 // names none either). The message quotes the value and names all accepted
 // values; nothing was written or launched. A bad agent in a template is
-// ErrTemplateMalformed, whatever agent the call gives.
+// ErrTemplateMalformed, whatever agent the call gives. When correcting
+// the launch to Claude, also state delivery as busy_send or typed in the
+// template or on the call.
 var ErrAgentInvalid = errors.New("ErrAgentInvalid")
 
 // ErrAgentArgsMismatch is returned by spawn when it would inherit a non-empty
@@ -109,7 +112,9 @@ var ErrAgentInvalid = errors.New("ErrAgentInvalid")
 // template's wholesale and leave nothing to inherit. The advice says non-empty
 // because the CLI and the TS client count an empty list as none supplied; Go
 // and MCP callers that supply an explicit empty list also inherit nothing and
-// are not refused. Nothing was written or launched.
+// are not refused. For a Claude launch by either recovery route, also state
+// delivery as busy_send or typed in the template or on the call.
+// Nothing was written or launched.
 var ErrAgentArgsMismatch = errors.New("ErrAgentArgsMismatch")
 
 // ErrPermissionsUnsupported is returned when a codex agent is given

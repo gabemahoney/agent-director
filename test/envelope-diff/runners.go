@@ -175,6 +175,9 @@ func runCLI(t *testing.T, binPath, dbPath string, args ...string) (envelope []by
 	if err := cmd.Run(); err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
+			if stdout.Len() != 0 {
+				t.Errorf("CLI error wrote stdout: %q; want only the stderr envelope", stdout.String())
+			}
 			return stderr.Bytes(), ee.ExitCode()
 		}
 		t.Fatalf("runCLI: unexpected exec error: %v", err)
@@ -358,6 +361,7 @@ func dispatchSpawn(c *api.Client, params map[string]any) ([]byte, bool) {
 		AgentDirectorLabels: strMapParam(params, "labels"),
 		NoPreTrust:          boolParam(params, "no_pre_trust"),
 
+		Delivery:               optStrParam(params, "delivery"),
 		SendMode:               optStrParam(params, "send_mode"),
 		ConfirmedDelivery:      optBoolParam(params, "confirmed_delivery"),
 		ConfirmFromTranscripts: optBoolParam(params, "confirm_from_transcripts"),
@@ -580,6 +584,7 @@ func dispatchMakeTemplate(c *api.Client, params map[string]any) ([]byte, bool) {
 		AgentDirectorLabels: strMapParam(params, "labels"),
 		Overwrite:           boolParam(params, "overwrite"),
 
+		Delivery:               optStrParam(params, "delivery"),
 		SendMode:               optStrParam(params, "send_mode"),
 		ConfirmedDelivery:      optBoolParam(params, "confirmed_delivery"),
 		ConfirmFromTranscripts: optBoolParam(params, "confirm_from_transcripts"),

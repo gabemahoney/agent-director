@@ -206,6 +206,8 @@ func (e *killEnv) resumeWith(s api.ResumeStore, id string, params ...api.ResumeP
 	p := api.ResumeParams{}
 	if len(params) != 0 {
 		p = params[0]
+	} else {
+		p = ordinaryResumeParams(e.st, id)
 	}
 	p.InstanceID = id
 	return api.Resume(s, e.rec, e.pc, cfg, e.storeID, e.clock.Now, nil, p)
@@ -215,7 +217,7 @@ func (e *killEnv) resumeWith(s api.ResumeStore, id string, params ...api.ResumeP
 func (e *killEnv) resumeClient(t *testing.T, id string, settings ...apitest.TmuxSetting) (res api.ResumeResult, logs string, err error) {
 	t.Helper()
 	c, buf := e.client(t, settings...)
-	res, err = c.Resume(api.ResumeParams{InstanceID: id})
+	res, err = c.Resume(ordinaryResumeParams(e.st, id))
 	return res, buf.String(), err
 }
 

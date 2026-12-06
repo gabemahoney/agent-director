@@ -658,6 +658,8 @@ check_row() {
             return 1
         fi
         spawn_extra=(--extra-env "CODEX_HOME=$home" --extra-env "AD_CODEX_RECORD_DIR=$records")
+    elif [[ "$agent" == claude ]]; then
+        spawn_extra=(--delivery busy_send)
     fi
 
     call "$ad_bin" spawn --agent "$agent" --cwd "$cwd" --instance-id "$id" --no-pre-trust "${spawn_extra[@]}" ||
@@ -705,7 +707,7 @@ check_reuse() {
         reason="the claude row did not finish, so there is no finished id to reuse"
         return 1
     fi
-    call "$ad_bin" spawn --agent claude --cwd "$cwd" --instance-id "$id" --reuse-finished --no-pre-trust ||
+    call "$ad_bin" spawn --agent claude --cwd "$cwd" --instance-id "$id" --reuse-finished --no-pre-trust --delivery busy_send ||
         { call_failed "spawn --reuse-finished $id"; return; }
     [[ "$(jq -r .instance_id <<<"$out" 2>/dev/null)" == "$id" ]] || { reason="spawn --reuse-finished printed $(oneline "$out"); expected instance_id $id"; return 1; }
     session_start claude "$id" "$cwd" "$cwd/transcript.jsonl" || return 1

@@ -246,11 +246,12 @@ rl_real_complete() { [[ $(row_state) == waiting ]] && pc_prompts_is 1 && [[ $(pc
 rl_reuse_call() {
  local surface=$1 target=$2 args=${3:-'[]'}
  if [[ $surface == CLI ]]; then
-  local values=()
+  local values=() delivery_flags=()
+  if [[ $target == claude ]]; then delivery_flags=(--delivery busy_send); fi
   mapfile -d '' -t values < <(jq -j '.[] | ., "\u0000"' <<<"$args")
-  ad spawn --agent "$target" --instance-id "$id" --cwd "$case_dir/cwd" --reuse-finished --no-pre-trust -- "${values[@]}"
+  ad spawn --agent "$target" --instance-id "$id" --cwd "$case_dir/cwd" --reuse-finished --no-pre-trust "${delivery_flags[@]}" -- "${values[@]}"
  else
-  pc_public "$surface" spawn "$(jq -cn --arg id "$id" --arg cwd "$case_dir/cwd" --arg agent "$target" --argjson args "$args" '{instance_id:$id,cwd:$cwd,agent:$agent,agent_args:$args,reuse_finished:true,no_pre_trust:true}')"
+  pc_public "$surface" spawn "$(jq -cn --arg id "$id" --arg cwd "$case_dir/cwd" --arg agent "$target" --argjson args "$args" '{instance_id:$id,cwd:$cwd,agent:$agent,agent_args:$args,reuse_finished:true,no_pre_trust:true} | if $agent == "claude" then .delivery = "busy_send" else . end')"
  fi
 }
 rl_reuse_fixture() {
@@ -332,7 +333,7 @@ OTHERAGENT
   first=cursor; second=claude
  else first=codex; second=cursor; fi
  child="$id-child"
- AGENT_DIRECTOR_INSTANCE_ID="$id" ad spawn --agent claude --instance-id "$child" --cwd "$case_dir/cwd" --tmux-session-name "$child" --no-pre-trust >/dev/null
+ AGENT_DIRECTOR_INSTANCE_ID="$id" ad spawn --agent claude --delivery busy_send --instance-id "$child" --cwd "$case_dir/cwd" --tmux-session-name "$child" --no-pre-trust >/dev/null
  old_life=$(sql "SELECT life_number FROM spawns WHERE instance_id='$id';")
  for target in "$first" "$second"; do
   jq -cn --arg session "$older-$target-fresh" '{sessionId:$session}' > "$case_dir/scenario"

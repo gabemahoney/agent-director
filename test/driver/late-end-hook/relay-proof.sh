@@ -5,7 +5,7 @@ set -euo pipefail
 . /opt/driver/busy-send-claude.sh lehrelay
 . /opt/driver/late-end-hook/lateend.sh
 
-agent-director spawn --agent claude --cwd "$work" --instance-id "$id" \
+covered_spawn --cwd "$work" --instance-id "$id" \
     --tmux-session-name "cd-lehq-$tag" --relay-mode on >/dev/null
 launched spawn startup
 turn "$pid_a" "turn A"

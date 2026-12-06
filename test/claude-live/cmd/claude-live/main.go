@@ -68,7 +68,7 @@ func run(args []string, out, errout io.Writer) int {
 	productID := f.String("product", "", "product-code digest")
 	providerID := f.String("provider", "", "exact Claude version")
 	kitID := f.String("kit-id", "", "qualification kit digest")
-	kind := f.String("kind", "shakedown", "shakedown or MI full authority")
+	kind := f.String("kind", "shakedown", "shakedown, full or isolated delivery-switch authority")
 	ciCapture := f.String("ci-capture", "", "compatible ci capture identity")
 	ciTurns := f.Int("ci-turns", -1, "actual ci turns charged once to E8")
 	priorLedger := f.String("prior-ledger", "", "settled prior qualification ledger whose actual starts remain charged to E8")
@@ -220,12 +220,28 @@ func run(args []string, out, errout io.Writer) int {
 		return 0
 	}
 	if verb == "qualification-init" {
-		l, err := qualification.NewLedger(qualification.Identity{Run: *qualificationID, Attempt: *attemptID, Candidate: *candidateID, Product: *productID, Provider: *providerID, Kit: *kitID}, *kind, qualification.SignalCharge{Capture: *ciCapture, Product: *productID, Provider: *providerID, Actual: *ciTurns})
+		signalCharge := qualification.SignalCharge{Capture: *ciCapture, Product: *productID, Provider: *providerID, Actual: *ciTurns}
+		if *kind == qualification.DeliverySwitchPhase {
+			incompatible := *ciTurns != 0 || *ciCapture != "" || *priorLedger != "" || *allowance != 0 || *previous != "" || *phaseID != qualification.DeliverySwitchPhase
+			f.Visit(func(v *flag.Flag) {
+				if v.Name == "dialog-cases" || v.Name == "imports" {
+					incompatible = true
+				}
+			})
+			if incompatible {
+				fmt.Fprintln(errout, "delivery-switch requires --phase delivery-switch --ci-turns 0 and no ci/prior/rerun/Dialog/import authority")
+				return 2
+			}
+			signalCharge = qualification.SignalCharge{}
+		}
+		l, err := qualification.NewLedger(qualification.Identity{Run: *qualificationID, Attempt: *attemptID, Candidate: *candidateID, Product: *productID, Provider: *providerID, Kit: *kitID}, *kind, signalCharge)
 		if err != nil {
 			fmt.Fprintln(errout, err)
 			return 2
 		}
-		l.DialogCases = strings.Split(*dialogCases, ",")
+		if *kind != qualification.DeliverySwitchPhase {
+			l.DialogCases = strings.Split(*dialogCases, ",")
+		}
 		if *phaseID != "" {
 			l.Selected = strings.Split(*phaseID, ",")
 		}

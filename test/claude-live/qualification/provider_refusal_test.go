@@ -440,6 +440,19 @@ func TestQualificationProviderProgressWait(t *testing.T) {
 			if !strings.Contains(err.Error(), clip.Active.ID) || !strings.Contains(err.Error(), o.InstanceID) {
 				t.Errorf("phase error lost refusal scope: %v", err)
 			}
+			ref := "raw/" + r.OwnedPrefix(o) + "-provider-refusal-transcript.jsonl"
+			rows := refusalRows(r.Manifest.Problems)
+			if len(rows) != 1 || !reflect.DeepEqual(rows[0].Evidence, []string{ref}) {
+				t.Fatalf("live refusal lost its diagnostic reference: %+v", rows)
+			}
+			diagnostic, err := runner.Read(evidence.Root, ref)
+			if err != nil || !bytes.Equal(diagnostic, refusalJournal(t, clip.Rows)) {
+				t.Fatalf("live refusal diagnostic bytes changed: %v", err)
+			}
+			canonical := filepath.Join(evidence.Root, "raw/"+r.OwnedPrefix(o)+"-transcript.jsonl")
+			if _, err := os.Stat(canonical); !os.IsNotExist(err) {
+				t.Fatalf("live refusal consumed the final collector's canonical name: %v", err)
+			}
 		})
 	}
 }

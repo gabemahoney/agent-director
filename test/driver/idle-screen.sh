@@ -147,6 +147,7 @@ launch() {
     local spawn_extra=() hook_args=()
     status_extra='[]' list_extra='[]'
     if [[ "$agent" == claude ]]; then
+        spawn_extra=(--delivery busy_send)
         status_extra='["agent_defaults","delivery"]' list_extra='["agent_defaults"]'
     fi
     cwd="$(mktemp -d /tmp/idle-screen-XXXXXX)"
@@ -376,7 +377,7 @@ override)
     refused=0
     for bad in -1 1.5 x 9223372037; do
         id="override-refused-$refused"
-        if err="$(PATH="/opt/driver/stand-in-claude:$PATH" agent-director spawn --agent claude --cwd /tmp --instance-id "$id" \
+        if err="$(PATH="/opt/driver/stand-in-claude:$PATH" agent-director spawn --agent claude --delivery busy_send --cwd /tmp --instance-id "$id" \
             --no-pre-trust --idle-screen-timeout-seconds "$bad" 2>&1 >/dev/null)"; then
             fail "spawn accepted --idle-screen-timeout-seconds $bad"
         fi

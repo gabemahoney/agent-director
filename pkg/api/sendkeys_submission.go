@@ -406,8 +406,9 @@ var errInputDeadline = errors.New("input validation deadline exhausted")
 // inputStore scopes one validation phase's row and relay reads and writes to
 // the call context and the phase's original deadline end, so a later check
 // never spends a fresh budget. It preserves decorators around the scoped
-// store, as the decide path does. Native readiness and drain and pending Claude
-// fallback's wait share it. The caller must call the returned cancel.
+// store, as the decide path does. Native readiness and drain and pending or
+// fresh waiting Claude fallback's wait share it. The caller must call the
+// returned cancel.
 func (r *sendKeysRun) inputStore(end time.Time) (SendKeysStore, context.CancelFunc, error) {
 	ctx := r.env.Context
 	if ctx == nil {
@@ -462,10 +463,10 @@ func (r *sendKeysRun) revalidateInput(id inputdelivery.Identity, paneID string, 
 	return checkInput(r.input)
 }
 
-// revalidateInputRow is shared by native input and pending Claude fallback:
-// the same life, launch and pane must still have an ordinary composer. It
-// reads through s, the phase's scoped store (inputStore), and does not require
-// the native adapter's OS process evidence. A successful read returns the
+// revalidateInputRow is shared by native input and pending or fresh waiting
+// Claude fallback: the same life, launch and pane must still have an ordinary
+// composer. It reads through s, the phase's scoped store (inputStore), and
+// does not require the native adapter's OS process evidence. A successful read returns the
 // observed row even when validation fails; only a failed read returns a zero
 // row, so callers can retain their previous observation.
 func (r *sendKeysRun) revalidateInputRow(s SendKeysStore, id inputdelivery.Identity, maxWait time.Duration) (Spawn, error) {
@@ -486,10 +487,10 @@ func (r *sendKeysRun) revalidateInputRow(s SendKeysStore, id inputdelivery.Ident
 }
 
 // revalidateInputPane shares the tmux ownership and relay/dialog checks across
-// native input and pending Claude fallback. The caller supplies the launch
-// identity already selected for this send, including any adopted identity, the
-// phase's scoped store s and its deadline end, checked before the relay read
-// (errInputDeadline).
+// native input and pending or fresh waiting Claude fallback. The caller
+// supplies the launch identity already selected for this send, including any
+// adopted identity, the phase's scoped store s and its deadline end, checked
+// before the relay read (errInputDeadline).
 func (r *sendKeysRun) revalidateInputPane(s SendKeysStore, row Spawn, paneID string, pid int, params SendKeysParams, end time.Time) error {
 	res := tmux.Lookup(r.t, r.pc, r.launchFor(row.Identity), row.TmuxSessionName)
 	if res.Verdict != tmux.Ours {

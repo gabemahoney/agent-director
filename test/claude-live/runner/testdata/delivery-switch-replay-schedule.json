@@ -1,0 +1,876 @@
+{
+  "provenance": "Synthetic command/provider schedule; no native or live qualification evidence",
+  "cases": [
+    {
+      "name": "fresh-start-transcript-later",
+      "exit_starts": 0,
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5",
+        "DS6"
+      ],
+      "actual": 5,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy",
+        "DS-pause-memory",
+        "DS-resume-memory"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "DS4-zero",
+      "exit_starts": 0,
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5",
+        "DS6"
+      ],
+      "actual": 5,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy",
+        "DS-pause-memory",
+        "DS-resume-memory"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "DS4-one",
+      "exit_starts": 1,
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5",
+        "DS6"
+      ],
+      "actual": 6,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy",
+        "DS-pause-memory",
+        "DS-resume-memory"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "unexpected-below-ceiling",
+      "fault": "unexpected",
+      "inputs": [
+        "DS1"
+      ],
+      "actual": 2,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "Held-start",
+      "fault": "held-start",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held"
+      ],
+      "actual": 3,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "pause-refusal",
+      "fault": "pause-refusal",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held"
+      ],
+      "actual": 2,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "tool-lost",
+      "fault": "tool-lost",
+      "inputs": [
+        "DS1",
+        "DS2"
+      ],
+      "actual": 2,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "custody-lost",
+      "fault": "custody",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held"
+      ],
+      "actual": 2,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "late-start",
+      "fault": "late-start",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5",
+        "DS6"
+      ],
+      "actual": 6,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy",
+        "DS-pause-memory",
+        "DS-resume-memory"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "provider-refusal",
+      "fault": "provider-refusal",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3"
+      ],
+      "actual": 3,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "cleanup-overage",
+      "fault": "cleanup-overage",
+      "exit_starts": 1,
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5",
+        "DS6"
+      ],
+      "actual": 9,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy",
+        "DS-pause-memory",
+        "DS-resume-memory"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "CR1-unbound-before-DS6",
+      "fault": "counter-only",
+      "exit_starts": 0,
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5"
+      ],
+      "actual": 5,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy",
+        "DS-pause-memory",
+        "DS-resume-memory"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "seventh-reservation",
+      "fault": "seventh",
+      "exit_starts": 0,
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5",
+        "DS6"
+      ],
+      "actual": 5,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy",
+        "DS-pause-memory",
+        "DS-resume-memory"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "stale-idle-before-intake",
+      "exit_starts": 0,
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5",
+        "DS6"
+      ],
+      "actual": 5,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy",
+        "DS-pause-memory",
+        "DS-resume-memory"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "memory-inherited-Read",
+      "fault": "memory-inherited-Read",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3"
+      ],
+      "actual": 3,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "memory-wrong-path",
+      "fault": "memory-wrong-path",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5"
+      ],
+      "actual": 4,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "memory-wrong-tool",
+      "fault": "memory-wrong-tool",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5"
+      ],
+      "actual": 4,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "memory-already-readable",
+      "fault": "memory-already-readable",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5"
+      ],
+      "actual": 4,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "memory-no-prompt",
+      "fault": "memory-no-prompt",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5"
+      ],
+      "actual": 4,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "memory-wrong-request",
+      "fault": "memory-wrong-request",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5"
+      ],
+      "actual": 4,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "memory-missing-error",
+      "fault": "memory-missing-error",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5"
+      ],
+      "actual": 4,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "memory-success-result",
+      "fault": "memory-success-result",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5"
+      ],
+      "actual": 4,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "memory-success-callback",
+      "fault": "memory-success-callback",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5"
+      ],
+      "actual": 4,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "memory-read-retry",
+      "fault": "memory-read-retry",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5"
+      ],
+      "actual": 4,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "memory-another-tool",
+      "fault": "memory-another-tool",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5"
+      ],
+      "actual": 4,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "memory-another-request",
+      "fault": "memory-another-request",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5"
+      ],
+      "actual": 4,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "memory-nonce-exposure",
+      "fault": "memory-nonce-exposure",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5"
+      ],
+      "actual": 4,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "memory-deny-failed",
+      "fault": "memory-deny-failed",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5"
+      ],
+      "actual": 4,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "memory-deny-unconfirmed",
+      "fault": "memory-deny-unconfirmed",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5"
+      ],
+      "actual": 4,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "memory-wrong-settlement",
+      "fault": "memory-wrong-settlement",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5"
+      ],
+      "actual": 4,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "memory-pane-answer",
+      "fault": "memory-pane-answer",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5"
+      ],
+      "actual": 4,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "memory-policy-change",
+      "fault": "memory-policy-change",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5"
+      ],
+      "actual": 4,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy",
+        "DS-pause-memory",
+        "DS-resume-memory"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "refusal-transcript-later",
+      "exit_starts": 0,
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5",
+        "DS6"
+      ],
+      "actual": 5,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy",
+        "DS-pause-memory",
+        "DS-resume-memory"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "memory-auto-mode",
+      "fault": "memory-auto-mode",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3"
+      ],
+      "actual": 3,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "memory-missing-mode",
+      "fault": "memory-missing-mode",
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3"
+      ],
+      "actual": 3,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "transcript-never",
+      "fault": "transcript-never",
+      "inputs": [
+        "DS1"
+      ],
+      "actual": 1,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "transcript-unreadable",
+      "fault": "transcript-unreadable",
+      "inputs": [
+        "DS1"
+      ],
+      "actual": 1,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "raw-mode-later",
+      "exit_starts": 0,
+      "inputs": [
+        "DS1",
+        "DS2",
+        "DS-held",
+        "DS3",
+        "DS5",
+        "DS6"
+      ],
+      "actual": 5,
+      "lifecycle": [
+        "spawn-DS-typed",
+        "spawn-DS-switch",
+        "DS-pause-covered",
+        "DS-resume-typed",
+        "DS4",
+        "DS-resume-busy",
+        "DS-pause-memory",
+        "DS-resume-memory"
+      ],
+      "denies": 1
+    },
+    {
+      "name": "raw-canonical",
+      "fault": "raw-canonical",
+      "exit_starts": 0,
+      "inputs": null,
+      "actual": 0,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "raw-echo",
+      "fault": "raw-echo",
+      "exit_starts": 0,
+      "inputs": null,
+      "actual": 0,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "raw-crnl",
+      "fault": "raw-crnl",
+      "exit_starts": 0,
+      "inputs": null,
+      "actual": 0,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "run-c",
+      "fault": "run-c",
+      "exit_starts": 0,
+      "inputs": [
+        "DS1"
+      ],
+      "actual": 0,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "submission-no-proof",
+      "fault": "submission-no-proof",
+      "exit_starts": 0,
+      "inputs": [
+        "DS1"
+      ],
+      "actual": 0,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "submission-tail",
+      "fault": "submission-tail",
+      "exit_starts": 0,
+      "inputs": [
+        "DS1"
+      ],
+      "actual": 1,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "submission-malformed",
+      "fault": "submission-malformed",
+      "exit_starts": 0,
+      "inputs": [
+        "DS1"
+      ],
+      "actual": 1,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
+    },
+    {
+      "name": "run-d",
+      "fault": "run-d",
+      "exit_starts": 0,
+      "inputs": null,
+      "actual": 0,
+      "lifecycle": [
+        "spawn-DS-typed"
+      ],
+      "denies": 0
+    }
+  ]
+}

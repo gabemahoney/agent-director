@@ -23,6 +23,8 @@ const (
 // launch waiting, and claudeSessionStartSettle has passed since this call first
 // saw waiting (b.qcf). It makes no exact native-proof claim, and never retries
 // either text or Enter.
+// A fresh waiting Claude row uses the same allowance but requires an increased
+// owned TurnStarts counter, including a turn that has already stopped again.
 func (r *sendKeysRun) confirmLegacySubmission(sent Spawn) error {
 	timeout := codexLegacySubmissionTimeout
 	agent := "Codex"
@@ -58,9 +60,15 @@ func (r *sendKeysRun) confirmLegacySubmission(sent Spawn) error {
 		if cancelled() {
 			break
 		}
+		if r.freshClaude && row.SessionID != sent.SessionID {
+			return legacySubmissionUnconfirmed(sent.InstanceID, agent, state, "the session changed after the keys were sent")
+		}
+		if r.freshClaude && row.TurnStarts > sent.TurnStarts && r.j.now().Before(deadline) {
+			return nil
+		}
 		switch state {
 		case store.StateWorking, store.StateAskUser, store.StateCheckPermission:
-			if r.j.now().Before(deadline) {
+			if !r.freshClaude && r.j.now().Before(deadline) {
 				return nil
 			}
 		case store.StateEnded, store.StateMissing:
@@ -75,6 +83,9 @@ func (r *sendKeysRun) confirmLegacySubmission(sent Spawn) error {
 		}
 	}
 	reason := fmt.Sprintf("no turn activity was observed within %d seconds", timeout/time.Second)
+	if r.freshClaude {
+		reason = fmt.Sprintf("no owned turn start was observed within %d seconds", timeout/time.Second)
+	}
 	if cancelled() || callerDeadline && !r.j.now().Before(deadline) {
 		reason = "the call was cancelled or reached its deadline before submission was observed"
 	}

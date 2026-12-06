@@ -50,7 +50,7 @@ func TestMCPSpawnAgentReachesRow(t *testing.T) {
 			e.d = mcp.NewLiveDispatcher(client)
 			id := "agent-" + uuid.NewString()[:8]
 
-			callToolText(t, e.d, "spawn", agentSpawnArgs(t, t.TempDir(), c, map[string]any{"instance_id": id, "agent": agent, "no_pre_trust": true}))
+			callToolText(t, e.d, "spawn", spawnArgs(t, t.TempDir(), c, map[string]any{"instance_id": id, "agent": agent, "no_pre_trust": true}))
 
 			if got := readColumns(t, e.storePath, id).Agent; got != agent {
 				t.Errorf("row agent = %v; want %s", got, agent)
@@ -87,7 +87,7 @@ func TestMCPSpawnAgentReachesRow(t *testing.T) {
 
 		data := toolErrorData(t, callTool(t, e.d, "spawn", spawnArgs(t, t.TempDir(), c, map[string]any{"agent": "Claude"})))
 
-		if want := `agent "Claude" (want claude, codex or cursor)`; data.ErrName != "ErrAgentInvalid" || !strings.Contains(data.ErrDescription, want) {
+		if want := `agent "Claude" (want claude, codex or cursor); for a Claude launch, also state delivery as busy_send or typed in the template or on the call`; data.ErrName != "ErrAgentInvalid" || !strings.Contains(data.ErrDescription, want) {
 			t.Errorf("refusal = %s: %q; want ErrAgentInvalid carrying %q", data.ErrName, data.ErrDescription, want)
 		}
 		assertNothingCreated(t, e.d, e.rec)
@@ -129,7 +129,7 @@ func TestMCPMakeTemplateWritesAgent(t *testing.T) {
 		Path string `json:"path"`
 	}
 	text := toolText(t, callTool(t, e.d, "make_template", paramJSON(t, map[string]any{
-		"name": "agent-tpl", "agent": "claude", "agent_args": []string{"--model", "opus"}})))
+		"name": "agent-tpl", "agent": "claude", "delivery": "busy_send", "agent_args": []string{"--model", "opus"}})))
 	if err := json.Unmarshal([]byte(text), &made); err != nil {
 		t.Fatalf("parse make_template result %q: %v", text, err)
 	}
@@ -173,6 +173,9 @@ func TestMCPSpawnAgentArgsInheritance(t *testing.T) {
 			seedTemplate(t, "tpl", apitest.TemplateFields{Agent: tc.templateAgent, AgentArgs: []string{"--model", "opus"}})
 			id := "agent-" + uuid.NewString()[:8]
 			extra := map[string]any{"template": "tpl", "agent": tc.agent, "instance_id": id}
+			if tc.agent == "claude" {
+				extra["delivery"] = "busy_send"
+			}
 			if tc.agentArgs != nil {
 				extra["agent_args"] = tc.agentArgs
 			}

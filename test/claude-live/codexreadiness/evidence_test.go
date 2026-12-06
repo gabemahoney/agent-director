@@ -122,6 +122,45 @@ func TestCodexReadinessEnvelopeAndPrerequisites(t *testing.T) {
 	}
 }
 
+func TestCodexReadinessReviewedProfiles(t *testing.T) {
+	profiles := []Profile{
+		{ID: "codex-0166-fallback-20s-v1", Inputs: retainedContractInputs, PendingSeconds: 20},
+		{ID: "codex-0166-fallback-20s-v2", Inputs: retainedV2ContractInputs, PendingSeconds: 20},
+		{ID: "codex-0166-fallback-20s-v3", Inputs: contractInputs, PendingSeconds: 20},
+	}
+	for _, original := range profiles {
+		t.Run(original.ID, func(t *testing.T) {
+			if err := original.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			for _, other := range profiles {
+				if other.ID == original.ID {
+					continue
+				}
+				wrongID := original
+				wrongID.ID = other.ID
+				if wrongID.Validate() == nil {
+					t.Fatalf("%s accepted %s inputs", other.ID, original.ID)
+				}
+				mixed := original
+				mixed.Inputs = map[string]string{}
+				for name, hash := range original.Inputs {
+					mixed.Inputs[name] = hash
+				}
+				mixed.Inputs["docs/caller-contract.md"] = other.Inputs["docs/caller-contract.md"]
+				if mixed.Validate() == nil {
+					t.Fatalf("%s accepted a mixed profile with %s documentation", original.ID, other.ID)
+				}
+			}
+			unknown := original
+			unknown.ID = "codex-0166-fallback-20s-v4"
+			if unknown.Validate() == nil {
+				t.Fatal("unknown profile was accepted")
+			}
+		})
+	}
+}
+
 func putTestFile(t *testing.T, path string, data []byte) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -467,7 +506,17 @@ func setupReadinessFixture(t *testing.T, kit, mode string) *readinessSetupFixtur
 				return 1, err
 			}
 		case verb == "make-template":
-			body := apitest.TemplateBody(apitest.TemplateFields{Agent: argValue(argv, "--agent"), CWD: argValue(argv, "--cwd")})
+			agent, delivery := argValue(argv, "--agent"), argValue(argv, "--delivery")
+			fields := apitest.TemplateFields{Agent: agent, CWD: argValue(argv, "--cwd")}
+			if agent == "claude" {
+				if delivery != "busy_send" {
+					return 1, errors.New("Claude seed template must state busy_send delivery")
+				}
+				fields.Delivery = &delivery
+			} else if delivery != "" {
+				return 1, errors.New("Codex template must omit delivery")
+			}
+			body := apitest.TemplateBody(fields)
 			if _, err := apitest.SeedTemplate(filepath.Join(home, ".config/agent-director/templates"), argValue(argv, "--name"), body); err != nil {
 				return 1, err
 			}
@@ -514,7 +563,7 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if c.Contract.ID != "codex-0166-fallback-20s-v2" || c.Contract.PendingSeconds != 20 || !reflect.DeepEqual(c.Contract.Inputs, contractInputs) || c.Contract.Validate() != nil {
+				if c.Contract.ID != "codex-0166-fallback-20s-v3" || c.Contract.PendingSeconds != 20 || !reflect.DeepEqual(c.Contract.Inputs, contractInputs) || c.Contract.Validate() != nil {
 					t.Fatalf("new setup did not use the current reviewed profile: %+v", c.Contract)
 				}
 				switch mode {

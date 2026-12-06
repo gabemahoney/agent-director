@@ -45,14 +45,22 @@ export function openClient(storePath: string, extra: Record<string, unknown> = {
   } as unknown as ClientOptions);
 }
 
-/** client.spawn naming the claude agent, which a spawn must name (SR-14.4); params may override it. */
+/** Ordinary Claude spawn; agent/delivery overrides (including delivery: undefined) stay literal. */
 export function spawnClaude(client: Client, params: Parameters<Client["spawn"]>[0]): ReturnType<Client["spawn"]> {
-  return client.spawn({ agent: "claude", ...params });
+  return client.spawn({
+    agent: "claude",
+    ...((params.agent ?? "claude") === "claude" ? { delivery: "busy_send" as const } : {}),
+    ...params,
+  });
 }
 
-/** client.makeTemplate naming the claude agent, which a template with agent_args must name; params may override it. */
+/** Ordinary Claude template; use client.makeTemplate directly for agent-less templates. */
 export function makeTemplateClaude(client: Client, params: Parameters<Client["makeTemplate"]>[0]): ReturnType<Client["makeTemplate"]> {
-  return client.makeTemplate({ agent: "claude", ...params });
+  return client.makeTemplate({
+    agent: "claude",
+    ...((params.agent ?? "claude") === "claude" ? { delivery: "busy_send" as const } : {}),
+    ...params,
+  });
 }
 
 /** Runs fn with process.cwd() at dir, restoring the prior cwd afterwards. */

@@ -222,7 +222,7 @@ describe("spawn", () => {
       });
       plantClaudeJson(homeA, homeB);
       try {
-        const cli = runCli(["spawn", "--agent", "claude", "--cwd", "/tmp"], cliEnv(homeA));
+        const cli = runCli(["spawn", "--agent", "claude", "--delivery", "busy_send", "--cwd", "/tmp"], cliEnv(homeA));
         expect(cli.exitCode).toBe(0);
 
         // home: homeB keeps the Client's pre-trust on homeB's .claude.json.
@@ -1374,7 +1374,7 @@ describe("resume", () => {
 
       try {
         const cli = runCli(
-          ["resume", "--instance-id", resumeId],
+          ["resume", "--instance-id", resumeId, "--delivery", "busy_send"],
           { ...cliEnv(homeA), FAKE_TMUX_TABLES: path.join(tmuxDir, "tables-cli") }
         );
         expect(cli.exitCode).toBe(0);
@@ -1386,7 +1386,7 @@ describe("resume", () => {
             home: homeB,
             tmuxCommand: FAKE_TMUX_BIN, _cliPath: process.env.CLI_PATH
           } as any);
-          return await client.resume({ instance_id: resumeId });
+          return await client.resume({ instance_id: resumeId, delivery: "busy_send" });
         });
 
         const cliEnvelope = JSON.parse(cli.stdout) as unknown;
@@ -1416,7 +1416,7 @@ describe("resume", () => {
       });
       try {
         const cli = runCli(
-          ["resume", "--instance-id", "id-err-nr-1"],
+          ["resume", "--instance-id", "id-err-nr-1", "--delivery", "busy_send"],
           cliEnv(homeA)
         );
         expect(cli.exitCode).not.toBe(0);
@@ -1424,7 +1424,7 @@ describe("resume", () => {
         using client = await Client.create({ storePath: storeB, _cliPath: process.env.CLI_PATH } as any);
         let tsErr: unknown;
         try {
-          await client.resume({ instance_id: "id-err-nr-1" });
+          await client.resume({ instance_id: "id-err-nr-1", delivery: "busy_send" });
         } catch (e) {
           tsErr = e;
         }
@@ -1644,7 +1644,7 @@ describe("make-template", () => {
 
       try {
         const cli = runCli(
-          ["make-template", "--name", templateName, "--agent", "claude", "--agent-args", "--model"],
+          ["make-template", "--name", templateName, "--agent", "claude", "--delivery", "busy_send", "--agent-args", "--model"],
           cliEnv(homeA)
         );
         expect(cli.exitCode).toBe(0);

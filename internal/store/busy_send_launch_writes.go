@@ -23,8 +23,9 @@ import (
 // token or provider.
 type busySendPublishedRow struct {
 	// conversation and provider: the published conversation and its provider,
-	// published with it by InsertPending (spawn) or a reuse's publication
-	// (publishBusySendCandidate); a resume keeps both.
+	// published with it by InsertPending (spawn) or a reuse's or Switching
+	// Resume's publication (publishBusySendCandidate); any other resume keeps
+	// both.
 	conversation, launch, provider string
 	// token is the current Launch's own recorded launch token ("" for NULL),
 	// never spawns.launch_token, which can already name a staged candidate.
@@ -40,7 +41,8 @@ type busySendPublishedRow struct {
 	conversationRevision int64
 	launchRevision       int64
 	// defaults are the conversation's Agent Defaults, published with it by
-	// InsertPending or a reuse's publication; staging never changes them.
+	// InsertPending or a reuse's or Switching Resume's publication; staging
+	// never changes them.
 	defaults BusySendAgentDefaults
 	// acceptedSeq, reservedCount and reservedBytes are the inbox's admission
 	// facts, written by admission and the custody writers; ownerHandover is
@@ -114,8 +116,9 @@ func busySendChange(ctx context.Context, conn busySendLaunchSQL, query string, a
 }
 
 // insertBusySendConversation records a new conversation with the Agent
-// Defaults its launch resolved: published at once for a spawn, or a reuse's
-// candidate, whose defaults become visible only when it is published.
+// Defaults its launch resolved: published at once for a spawn, or a fresh
+// reuse's or Switching Resume's candidate, whose defaults become visible only
+// when it is published.
 func (s *Store) insertBusySendConversation(ctx context.Context, conn *sql.Conn, instanceID, provider string, coverage BusySendCoverage, defaults BusySendAgentDefaults, publication BusySendPublication, at int64) (string, error) {
 	id, err := uuid.NewRandom()
 	if err != nil {
@@ -135,9 +138,10 @@ func (s *Store) insertBusySendConversation(ctx context.Context, conn *sql.Conn, 
 	return id.String(), err
 }
 
-// insertBusySendLaunch records a Launch; overrides are a resume candidate's
-// staged Agent Default overrides (busy_send_launches.override_*), empty for
-// every other Launch.
+// insertBusySendLaunch records a Launch; overrides are the staged Agent
+// Default overrides (busy_send_launches.override_*) of a resume candidate on
+// the published conversation, empty for every other Launch, a Switching
+// Resume's included.
 func (s *Store) insertBusySendLaunch(ctx context.Context, conn *sql.Conn, instanceID, conversation, provider string, coverage BusySendCoverage, kind BusySendLaunchKind, phase BusySendLaunchPhase, overrides BusySendDefaultsChoice, at int64) error {
 	caps, err := newBusySendLaunchCapabilities(provider, coverage)
 	if err != nil {
@@ -201,9 +205,13 @@ func recordBusySendClaudeRoute(ctx context.Context, conn busySendLaunchSQL, stor
 
 // insertBusySendPublished is part of InsertPending: a new instance has no
 // previous conversation to retain while its first process is being created,
-// so its conversation and Agent Defaults are published at once.
+// so its conversation and Agent Defaults are published at once, with the
+// coverage the launch passes (Spawn.LaunchCoverage).
 func (s *Store) insertBusySendPublished(ctx context.Context, conn *sql.Conn, sp Spawn) error {
-	coverage := BusySendCoverageForAgent(sp.Agent)
+	coverage, err := sp.launchCoverage()
+	if err != nil {
+		return err
+	}
 	conversation, err := s.insertBusySendConversation(ctx, conn, sp.InstanceID, sp.Agent, coverage,
 		sp.BusySendDefaults.Over(BusySendOutOfBoxDefaults), BusySendPublished, sp.LaunchStartedAtMillis)
 	if err != nil {
@@ -222,11 +230,24 @@ func (s *Store) insertBusySendPublished(ctx context.Context, conn *sql.Conn, sp 
 // allow replacing an earlier uncertain creation; this helper grants no new
 // permission to proceed. Replacement proves neither exit nor old-issuer
 // exclusion, so its logical cause is candidate_replaced, never process_exited.
-// A reuse's candidate conversation carries defaults resolved over the
-// out-of-box values; a resume's candidate Launch carries defaults as its
-// overrides of the published conversation's. Either way the published
-// conversation keeps its own values until the candidate's publication
-// (SR-6.3).
+// A reuse's or Switching Resume's candidate conversation carries defaults
+// resolved over the out-of-box values; any other resume's candidate Launch
+// carries defaults as its overrides of the published conversation's. Either
+// way the published conversation keeps its own values until the candidate's
+// publication (SR-6.3).
+//
+// launchCoverage is the coverage the launch passes, which its candidate
+// Launch records (b.7ff SR-4.2), never one computed from the agent alone. A
+// reuse's (Spawn.LaunchCoverage) starts a fresh candidate conversation,
+// whatever the published conversation's coverage. A Claude resume's
+// (BusySendResumeLaunch.Coverage) keeps the published conversation when it
+// equals that conversation's coverage (SR-4.4); when it differs, the resume
+// is a Switching Resume and, like a reuse, starts a fresh candidate
+// conversation with provider claude (SR-5.2). Both comparisons read the
+// published conversation under this write lock; the move's snapshot guard
+// pins it to the one the caller examined, since every publication advances
+// row_version. Any other resume passes "" and keeps the rule it has always
+// had (ResumeLaunchCoverage of its published conversation and provider).
 //
 // exit is the covered published conversation's exit evidence, which the
 // caller validated under this write lock before its write changed the row's
@@ -237,8 +258,9 @@ func (s *Store) insertBusySendPublished(ctx context.Context, conn *sql.Conn, sp 
 // Launch ended and exited, and nothing issued to it can be taken afterwards.
 // Held Messages and claims returned to Held stay in the published
 // conversation, in accepted order with their resolved options, for the
-// candidate's publication to carry (resume) or retire (reuse).
-func (s *Store) stageBusySendLaunch(ctx context.Context, conn *sql.Conn, instanceID string, kind BusySendLaunchKind, defaults BusySendDefaultsChoice, exit *BusySendExitScope, at int64) error {
+// candidate's publication to carry (a resume on the published conversation)
+// or retire (a reuse or a Switching Resume).
+func (s *Store) stageBusySendLaunch(ctx context.Context, conn *sql.Conn, instanceID string, kind BusySendLaunchKind, launchCoverage BusySendCoverage, defaults BusySendDefaultsChoice, exit *BusySendExitScope, at int64) error {
 	p, err := readBusySendPublished(ctx, conn, instanceID)
 	if err != nil {
 		return err
@@ -268,15 +290,27 @@ func (s *Store) stageBusySendLaunch(ctx context.Context, conn *sql.Conn, instanc
 	conversation := p.conversation
 	coverage := ResumeLaunchCoverage(p.coverage, provider)
 	overrides := defaults
-	if kind == BusySendLaunchReuse {
-		coverage, overrides = BusySendCoverageForAgent(provider), BusySendDefaultsChoice{}
+	fresh := kind == BusySendLaunchReuse
+	if !fresh {
+		switch {
+		case provider != p.provider:
+			return fmt.Errorf("store: resume changes busy-send provider")
+		case launchCoverage == "":
+			// The rule above: no Delivery Setting decided this Launch.
+		case provider != AgentClaude:
+			return fmt.Errorf("store: only a Claude resume takes its coverage from its Delivery Setting")
+		default:
+			coverage = launchCoverage
+			fresh = launchCoverage != p.coverage
+		}
+	}
+	if fresh {
+		coverage, overrides = launchCoverage, BusySendDefaultsChoice{}
 		conversation, err = s.insertBusySendConversation(ctx, conn, instanceID, provider, coverage,
 			defaults.Over(BusySendOutOfBoxDefaults), BusySendCandidate, at)
 		if err != nil {
 			return err
 		}
-	} else if provider != p.provider {
-		return fmt.Errorf("store: resume changes busy-send provider")
 	}
 	return s.insertBusySendLaunch(ctx, conn, instanceID, conversation, provider, coverage, kind, BusySendLaunchCandidate, overrides, at)
 }
@@ -317,25 +351,29 @@ func closeBusySendCandidate(ctx context.Context, conn *sql.Conn, instanceID stri
 // candidate token, not the creator's obsolete spawns version, pins the Launch;
 // replacement/restoration/deletion cannot promote it. Repeated publication is
 // a no-op. The return value says whether this call promoted a candidate; its
-// caller owns the spawns version advance. A reuse's Agent Defaults publish
-// with its candidate conversation; a resume candidate's staged overrides are
-// applied to the published conversation here, in the same guarded update as
-// its coverage, whichever write publishes it (the creator, adoption or the
-// first hook report-in).
+// caller owns the spawns version advance. A reuse's or Switching Resume's
+// Agent Defaults publish with its candidate conversation; any other resume
+// candidate's staged overrides are applied to the published conversation
+// here, in the same guarded update as its coverage, which never decreases
+// there, whichever write publishes it (the creator, adoption or the first
+// hook report-in).
 //
 // Custody (SR-6.1 to SR-6.3; M1's Resume and ReusePublish): a covered
 // published conversation's current Launch must be ended and exited
 // (busySendLaunchExited), as its staging established, or nothing publishes
-// and the candidate stays for a later eligible write. A resume keeps the
-// conversation, so its Held Messages carry to the new Launch in their
-// accepted order with their resolved options, and their waits
+// and the candidate stays for a later eligible write. A resume on the
+// published conversation keeps it, so its Held Messages carry to the new
+// Launch in their accepted order with their resolved options, and their waits
 // are refreshed for it (refreshBusySendLaunchWaits: route_unavailable clears
 // once the new Launch's route is recorded, agent_starting stays while it is
-// pending). A reuse retires the old conversation and, in the same commit,
-// finalizes its never-emitted custody, Messages admitted while the reuse was
-// pending included, as not_started conversation_replaced
-// (retireBusySendCustody). Either way the old Launch's standing pause claim
-// ends (launch_published; SR-6.5). Nothing is issued here.
+// pending). A reuse, or a Switching Resume (b.7ff SR-5.2: a resume Launch on
+// a candidate conversation), replaces the old conversation
+// (replaceBusySendConversation) and, in the same commit, finalizes its
+// never-emitted custody, Messages admitted while the launch was pending
+// included, as not_started conversation_replaced, or delivery_switched for a
+// Switching Resume; Messages already handed over keep the Result their Launch
+// End gave them. Either way the old Launch's standing pause claim ends
+// (launch_published; SR-6.5). Nothing is issued here.
 func publishBusySendCandidate(ctx context.Context, conn busySendLaunchSQL, instanceID, token string, at int64) (bool, error) {
 	var launch, conversation, kind string
 	var revision int64
@@ -373,26 +411,22 @@ func publishBusySendCandidate(ctx context.Context, conn busySendLaunchSQL, insta
 			return false, nil
 		}
 	}
-	if kind == string(BusySendLaunchReuse) {
-		var candidateRevision int64
-		if err := conn.QueryRowContext(ctx, `SELECT revision FROM busy_conversations
-	        WHERE conversation_id = ? AND instance_id = ? AND publication = 'candidate'`, conversation, instanceID).Scan(&candidateRevision); err != nil {
+	switch {
+	case kind == string(BusySendLaunchReuse):
+		if err := replaceBusySendConversation(ctx, conn, instanceID, p, conversation, BusySendReasonConversationReplaced, at); err != nil {
 			return false, err
 		}
-		if err := busySendChange(ctx, conn, `UPDATE busy_conversations SET publication = 'retired', retired_at_ms = ?,
-	        retired_reason = 'conversation_replaced', replaced_by = ?, revision = revision + 1
-	        WHERE conversation_id = ? AND revision = ? AND publication = 'published'`, at, conversation, p.conversation, p.conversationRevision); err != nil {
+	case kind == string(BusySendLaunchResume) && conversation != p.conversation:
+		// A Switching Resume's candidate conversation (b.7ff SR-5.2). Its
+		// Launch carries no overrides: its conversation holds its defaults.
+		if mode != nil || confirmed != nil || fromTranscripts != nil {
+			return false, fmt.Errorf("store: invalid busy-send resume publication")
+		}
+		if err := replaceBusySendConversation(ctx, conn, instanceID, p, conversation, BusySendReasonDeliverySwitched, at); err != nil {
 			return false, err
 		}
-		if err := busySendChange(ctx, conn, `UPDATE busy_conversations SET publication = 'published', published_at_ms = ?, revision = revision + 1
-	        WHERE conversation_id = ? AND revision = ? AND publication = 'candidate'`, at, conversation, candidateRevision); err != nil {
-			return false, err
-		}
-		if err := retireBusySendCustody(ctx, conn, p.conversation, BusySendReasonConversationReplaced, at); err != nil {
-			return false, err
-		}
-	} else {
-		if kind != string(BusySendLaunchResume) || conversation != p.conversation || (p.coverage == BusySendCovered && coverage != BusySendCovered) {
+	default:
+		if kind != string(BusySendLaunchResume) || (p.coverage == BusySendCovered && coverage != BusySendCovered) {
 			return false, fmt.Errorf("store: invalid busy-send resume publication")
 		}
 		if err := busySendChange(ctx, conn, `UPDATE busy_conversations SET busy_send = ?,
@@ -424,6 +458,31 @@ func publishBusySendCandidate(ctx context.Context, conn busySendLaunchSQL, insta
 		return false, err
 	}
 	return true, refreshBusySendLaunchWaits(ctx, conn, instanceID, at)
+}
+
+// replaceBusySendConversation is a publication's replacement of the published
+// conversation p by its candidate conversation (SR-6.3; b.7ff SR-5.2), for a
+// fresh reuse and a Switching Resume alike: it retires p (retired_reason
+// conversation_replaced, replaced_by candidate), publishes the candidate, and
+// finalizes p's never-emitted custody Final not_started with reason
+// (retireBusySendCustody), each write guarded by the revision captured under
+// this write lock.
+func replaceBusySendConversation(ctx context.Context, conn busySendLaunchSQL, instanceID string, p busySendPublishedRow, candidate string, reason BusySendResultReason, at int64) error {
+	var candidateRevision int64
+	if err := conn.QueryRowContext(ctx, `SELECT revision FROM busy_conversations
+	    WHERE conversation_id = ? AND instance_id = ? AND publication = 'candidate'`, candidate, instanceID).Scan(&candidateRevision); err != nil {
+		return err
+	}
+	if err := busySendChange(ctx, conn, `UPDATE busy_conversations SET publication = 'retired', retired_at_ms = ?,
+	    retired_reason = 'conversation_replaced', replaced_by = ?, revision = revision + 1
+	    WHERE conversation_id = ? AND revision = ? AND publication = 'published'`, at, candidate, p.conversation, p.conversationRevision); err != nil {
+		return err
+	}
+	if err := busySendChange(ctx, conn, `UPDATE busy_conversations SET publication = 'published', published_at_ms = ?, revision = revision + 1
+	    WHERE conversation_id = ? AND revision = ? AND publication = 'candidate'`, at, candidate, candidateRevision); err != nil {
+		return err
+	}
+	return retireBusySendCustody(ctx, conn, p.conversation, reason, at)
 }
 
 // PublishBusySendLaunch handles a successful creation whose reply supplied no

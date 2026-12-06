@@ -745,9 +745,10 @@ func forceSQL(id string) string {
 // exact sentinel; with {"from":20,"to":21} it migrates, consumes the
 // authorization with one ad.schema.migrated line, keeps every v20 value and
 // the store identity, records the permanent core and one conversation and
-// current Launch per row (assertV21Backfill) and nothing else. Reopening with
-// no sentinel or a stale one, and re-running the hop, change nothing; the
-// migrated spawns keep the columns' CHECK clauses.
+// current Launch per row (assertV21Backfill) and nothing else, leaving every
+// row's Template on record SQL NULL (b.7ff SR-2.1). Reopening with no sentinel
+// or a stale one, and re-running the hop, change nothing; the migrated spawns
+// keep the columns' CHECK clauses.
 func TestV21MigrationRecordsEveryInstance(t *testing.T) {
 	f := makeV20Fixture(t, t.TempDir())
 	snapshot := snapshotDBBytes(t, f.path)
@@ -783,7 +784,16 @@ func TestV21MigrationRecordsEveryInstance(t *testing.T) {
 		t.Errorf("the hop changed a v20 value:\n before %v\n after  %v", f.before, got)
 	}
 	assertV21Backfill(t, f.path, f.ids...)
+	for _, id := range f.ids {
+		if got := readRawSpawn(t, f.path, id, []string{"template_name", "typeof(template_name)"}); got["template_name"] != "NULL" || got["typeof(template_name)"] != "'null'" {
+			t.Errorf("%s: migrated template_name %s (%s); want NULL", id, got["template_name"], got["typeof(template_name)"])
+		}
+	}
 	withRaw(t, f.path, func(db *sql.DB) {
+		assertColumnSpecs(t, db, v21ColumnSpecs)
+		if cols := tableColumnNames(t, db, "spawns"); len(cols) < 2 || !slices.Equal(cols[len(cols)-2:], []string{"turn_starts", "template_name"}) {
+			t.Errorf("migrated spawns columns %v; want template_name appended after turn_starts", cols)
+		}
 		for table, want := range map[string]int{"busy_conversations": len(f.ids), "busy_send_launches": len(f.ids),
 			"busy_send_launch_modes": 4, "busy_send_launch_escapes": 8,
 			"busy_send_launch_processes": 0, "busy_send_messages": 0, "busy_send_results": 0, "busy_send_handovers": 0,
@@ -1106,6 +1116,10 @@ func TestV21MigrationRefusesBeforeMutation(t *testing.T) {
 		{"Turn Start counter of another type", exec(`ALTER TABLE spawns ADD COLUMN turn_starts TEXT NOT NULL DEFAULT 0`), "incompatible spawns.turn_starts"},
 		{"Turn Start counter without its CHECK", exec(`ALTER TABLE spawns ADD COLUMN turn_starts INTEGER NOT NULL DEFAULT 0`), "incompatible spawns.turn_starts"},
 		{"Turn Start counter with another CHECK", exec(`ALTER TABLE spawns ADD COLUMN turn_starts INTEGER NOT NULL DEFAULT 0 CHECK(turn_starts >= 0)`), "incompatible spawns.turn_starts"},
+		// b.7ff D2: the Template on record is nullable TEXT, no default, no CHECK.
+		{"Template name of another type", exec(`ALTER TABLE spawns ADD COLUMN template_name INTEGER`), "incompatible spawns.template_name"},
+		{"Template name with a default", exec(`ALTER TABLE spawns ADD COLUMN template_name TEXT DEFAULT ''`), "incompatible spawns.template_name"},
+		{"Template name with a CHECK", exec(`ALTER TABLE spawns ADD COLUMN template_name TEXT CHECK(template_name <> '')`), "incompatible spawns.template_name"},
 		{"an unknown coverage code", func(t *testing.T, path string) {
 			preAddV21Core(t, path, columns...)
 			exec(`PRAGMA ignore_check_constraints = ON`, `UPDATE spawns SET busy_send = 'maybe'`)(t, path)
@@ -1114,6 +1128,11 @@ func TestV21MigrationRefusesBeforeMutation(t *testing.T) {
 			preAddV21Core(t, path, columns...)
 			exec(`PRAGMA ignore_check_constraints = ON`, `UPDATE spawns SET turn_starts = -1`)(t, path)
 		}, "invalid spawns.turn_starts"},
+		// TEXT affinity stores a number as text, so a blob is the one other value.
+		{"a Template name that is not text", func(t *testing.T, path string) {
+			preAddV21Core(t, path, columns...)
+			exec(`UPDATE spawns SET template_name = x'7265766965770a'`)(t, path)
+		}, "invalid spawns.template_name"},
 		{"a negative life", exec(`UPDATE spawns SET life_number = -1`), "spawns.life_number"},
 		{"a binding with nothing recorded", func(t *testing.T, path string) {
 			preAddV21Core(t, path, columns...)
@@ -1285,7 +1304,10 @@ func assertV21Recorded(t *testing.T, path, id string) v21Recorded {
 // a missing core table, index or spawns column, another table declaration, or
 // a spawns column whose CHECK is missing or altered (F2) refuses the ordinary
 // open with ErrSchemaMismatch "busy-send core not recognized", and open
-// rebuilds and repairs nothing (SR-7.2).
+// rebuilds and repairs nothing (SR-7.2). A store an earlier prerelease v21
+// build made, with a row but no template_name (b.7ff D2), is refused naming
+// the column, its rows, declarations and version kept, and a stale
+// authorization beside it is not consumed.
 func TestV21OpenRefusesUnrecognizedCore(t *testing.T) {
 	exec := func(q string) func(*testing.T, string) {
 		return func(t *testing.T, path string) { withRaw(t, path, func(db *sql.DB) { mustExec(t, db, q) }) }
@@ -1293,6 +1315,8 @@ func TestV21OpenRefusesUnrecognizedCore(t *testing.T) {
 	rewrite := func(table, old, new string) func(*testing.T, string) {
 		return func(t *testing.T, path string) { rewriteTableDDL(t, path, table, old, new) }
 	}
+	// The cases whose refusal must also name what is missing.
+	details := map[string]string{"pre-template v21 is never converted": "missing spawns.template_name"}
 	for _, tc := range []struct {
 		name    string
 		arrange func(*testing.T, string)
@@ -1321,6 +1345,20 @@ func TestV21OpenRefusesUnrecognizedCore(t *testing.T) {
 			})
 		}},
 		{"a spawns column missing", exec(`ALTER TABLE spawns DROP COLUMN busy_conversation_id`)},
+		{"pre-template v21 is never converted", func(t *testing.T, path string) {
+			s, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.InsertPending(Spawn{InstanceID: "pre-template", Agent: AgentClaude, CWD: "/work/pre-template", TmuxSessionName: "ad-pre-template", RelayMode: "off"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			exec(`ALTER TABLE spawns DROP COLUMN template_name`)(t, path)
+			writeSentinel(t, filepath.Dir(path), 20, schemaVersion)
+		}},
 		{"a table declared otherwise", rewrite("busy_send_pause_claims", "'standing', 'released', 'ended')", "'standing', 'released', 'ended', 'lost')")},
 		{"unreleased Cursor launch route", rewrite("busy_send_launches", "'claude_hooks', 'codex_app_server'", "'claude_hooks', 'codex_app_server', 'cursor_acp'")},
 		{"unreleased Cursor handover route", rewrite("busy_send_handovers", "'claude_hooks', 'codex_app_server'", "'claude_hooks', 'codex_app_server', 'cursor_acp'")},
@@ -1337,17 +1375,24 @@ func TestV21OpenRefusesUnrecognizedCore(t *testing.T) {
 			tc.arrange(t, path)
 			before := dbDump(t, path)
 			ddlBefore := schemaDeclarations(t, path)
+			sentinelPath := filepath.Join(filepath.Dir(path), sentinelFilename)
+			sentinel, sentinelErr := os.ReadFile(sentinelPath)
 			s, err := Open(path)
 			if s != nil {
 				s.Close()
 			}
-			if !errors.Is(err, errBusySendCoreUnrecognized) || !errors.Is(err, ErrSchemaMismatch) || !strings.Contains(err.Error(), "busy-send core not recognized") {
-				t.Fatalf("Open = %v; want ErrSchemaMismatch, busy-send core not recognized", err)
+			if !errors.Is(err, errBusySendCoreUnrecognized) || !errors.Is(err, ErrSchemaMismatch) || !strings.Contains(err.Error(), "busy-send core not recognized") ||
+				!strings.Contains(err.Error(), details[tc.name]) {
+				t.Fatalf("Open = %v; want ErrSchemaMismatch, busy-send core not recognized %s", err, details[tc.name])
 			}
 			if readUserVersion(t, path) != schemaVersion || !reflect.DeepEqual(before, dbDump(t, path)) || !slices.Equal(ddlBefore, schemaDeclarations(t, path)) {
 				t.Error("the refused open changed the store")
 			}
-			assertSentinel(t, filepath.Dir(path), false)
+			if sentinelErr != nil {
+				assertSentinel(t, filepath.Dir(path), false)
+			} else if got, err := os.ReadFile(sentinelPath); err != nil || string(got) != string(sentinel) {
+				t.Errorf("the refused open consumed or changed the authorization: %q, %v; want %q kept", got, err, sentinel)
+			}
 		})
 	}
 }

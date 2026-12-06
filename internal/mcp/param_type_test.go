@@ -99,7 +99,7 @@ func TestMCPSpawnDeclaredShapesReachLaunch(t *testing.T) {
 	env["MCP_SHAPE_ENV"] = "set"
 	args := []string{"--model", "opus"}
 
-	obj := callToolText(t, e.d, "spawn", paramJSON(t, map[string]any{"cwd": cwd, "agent": "claude", "instance_id": id, "relay_mode": "on",
+	obj := callToolText(t, e.d, "spawn", paramJSON(t, map[string]any{"cwd": cwd, "agent": "claude", "delivery": "busy_send", "instance_id": id, "relay_mode": "on",
 		"label": []string{"role=worker", "team=core"}, "agent_args": args, "extra_env": env}))
 
 	assertPreTrust(t, obj, "ok")

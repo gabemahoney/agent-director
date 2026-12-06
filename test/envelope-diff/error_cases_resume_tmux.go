@@ -31,9 +31,13 @@ const (
 	ctxLaunchToken = "launch_token"
 )
 
-// resumeParams and resumeArgv are the resume call on id for each runner.
-func resumeParams(id string) map[string]any { return map[string]any{"instance_id": id} }
-func resumeArgv(id string) []string         { return []string{"resume", "--instance-id", id} }
+// resumeParams and resumeArgv are the ordinary Claude resume call for each runner.
+func resumeParams(id string) map[string]any {
+	return map[string]any{"instance_id": id, "delivery": "busy_send"}
+}
+func resumeArgv(id string) []string {
+	return []string{"resume", "--instance-id", id, "--delivery", "busy_send"}
+}
 
 // resumeTmuxErrorCases are appended to errorCases.
 var resumeTmuxErrorCases = []errorCase{

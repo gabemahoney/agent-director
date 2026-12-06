@@ -289,6 +289,9 @@ func TestQualificationRerunNeedsCurrentCapture(t *testing.T) {
 	ledger.Identity.Previous = "unit-seal"
 	var oldSelection []string
 	for _, phase := range q.Registry() {
+		if phase.ID == q.DeliverySwitchPhase {
+			continue
+		}
 		oldSelection = append(oldSelection, phase.ID)
 	}
 	ledger.History = map[string]q.AttemptAuthority{"old": {Identity: old, Selected: oldSelection, DialogCases: ledger.DialogCases, Allowance: 48}}
@@ -296,6 +299,9 @@ func TestQualificationRerunNeedsCurrentCapture(t *testing.T) {
 	prior := q.QualificationSummary{Schema: q.Schema, Identity: old}
 	// Synthetic aggregate inputs, not recordings or assertions of live success.
 	for _, phase := range q.Registry() {
+		if phase.ID == q.DeliverySwitchPhase {
+			continue
+		}
 		var checks []runner.Result
 		for _, id := range phase.Checks {
 			checks = append(checks, runner.Result{SignalID: id, Status: "pass", Evidence: []string{"unit/old-result"}})
@@ -306,6 +312,9 @@ func TestQualificationRerunNeedsCurrentCapture(t *testing.T) {
 			}
 		}
 		prior.Phases = append(prior.Phases, q.PhaseSummary{Phase: phase.ID, Attempt: "old", Verdict: runner.Verdict{Status: "pass", Results: checks}})
+	}
+	if _, err := q.AccountTurns(ledger); err != nil {
+		t.Fatalf("invalid rerun ledger fixture: %v", err)
 	}
 	s, err := q.AggregateQualification(ledger, nil, &prior)
 	if err != nil {
@@ -410,6 +419,51 @@ func TestQualificationSelectedScopeResults(t *testing.T) {
 	}
 }
 
+func TestDeliverySwitchSummaryScope(t *testing.T) {
+	checks := []string{"typed-claude-delivery", "switch-to-typed", "switch-to-busy-send", "resume-allow-memory-read"}
+	coverage := q.ResolveCoverageEvidence(nil, nil)
+	for _, id := range checks {
+		row := coverageRow(t, coverage, "sr10.6/"+id)
+		if row.Status != "not_completed" || !reflect.DeepEqual(row.Phases, []string{"delivery-switch"}) {
+			t.Fatalf("delivery coverage: %+v", row)
+		}
+	}
+	p, err := q.FindPhase("delivery-switch")
+	if err != nil || p.Turns != 6 || !reflect.DeepEqual(p.Checks, checks) {
+		t.Fatalf("registry: %+v %v", p, err)
+	}
+	for _, state := range []string{"complete", "gap", "failure-and-gap", "cleanup", "accounting"} {
+		t.Run(state, func(t *testing.T) {
+			rows := []runner.Result{}
+			for _, id := range checks {
+				rows = append(rows, runner.Result{SignalID: id, Status: "pass", Reason: "synthetic unit outcome; no native evidence"})
+			}
+			prereq := []runner.Result{{SignalID: "accounting", Status: "pass"}, {SignalID: "cleanup", Status: "pass"}, {SignalID: "evidence", Status: "pass"}}
+			want := "pass"
+			switch state {
+			case "gap":
+				rows = rows[:3]
+				want = "not_completed"
+			case "failure-and-gap":
+				rows = rows[:3]
+				rows[0].Status = "fail"
+				want = "fail"
+			case "cleanup":
+				prereq[1].Status = "not_completed"
+				want = "not_completed"
+			case "accounting":
+				prereq[0].Status = "fail"
+				want = "fail"
+			}
+			rows = q.PhaseResult(runner.Manifest{Phase: "delivery-switch"}, rows).Results
+			got := q.AggregatePhaseResults("delivery-switch", []string{"delivery-switch"}, map[string][]runner.Result{"delivery-switch": rows}, nil, prereq)
+			if got.Status != want || got.SelectedStatus != want || got.FullStatus != "not_completed" || got.MeasurementStatus != "not_completed" {
+				t.Fatalf("isolated scopes: %+v", got)
+			}
+		})
+	}
+}
+
 // R14-3: coverage-only guards and independent nested GAPs must survive a
 // failed combined judgment. This adapts evidence, never a live qualification.
 func TestQualificationSummaryAllMeasurementGaps(t *testing.T) {
@@ -446,5 +500,25 @@ func TestQualificationSummaryAllMeasurementGaps(t *testing.T) {
 		if count != 1 {
 			t.Errorf("b3_gaps must enumerate %s once, got %d", id, count)
 		}
+	}
+}
+
+func TestDeliverySwitchPreservesFullScope(t *testing.T) {
+	// Synthetic completed judgments only; the immutable capture tests own evidence.
+	phases := map[string][]runner.Result{}
+	selected := []string{}
+	for _, p := range q.Registry() {
+		if p.ID == q.DeliverySwitchPhase {
+			continue
+		}
+		selected = append(selected, p.ID)
+		for _, id := range p.Checks {
+			phases[p.ID] = append(phases[p.ID], runner.Result{SignalID: id, Status: "pass", Reason: "synthetic E8 scope outcome"})
+		}
+	}
+	coverage := []q.CoverageEvidence{{CoverageRow: q.CoverageRow{ID: "sr10.6/typed-claude-delivery", Phases: []string{q.DeliverySwitchPhase}}, Status: "not_completed"}}
+	got := q.AggregatePhaseResults("full", selected, phases, coverage, nil)
+	if got.Status != "pass" || got.FullStatus != "pass" {
+		t.Fatalf("isolated phase changed completed E8: %+v", got)
 	}
 }

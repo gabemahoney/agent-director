@@ -19,7 +19,7 @@ with [ordinary delivery settings](settings.md#ordinary-delivery-launch-settings)
 receives `CLAUDE_CONFIG_DIR=$HOME/.claude`.
 
 ```sh
-agent-director spawn --cwd /work/project-foo --agent claude \
+agent-director spawn --cwd /work/project-foo --agent claude --delivery busy_send \
   --extra-env CLAUDE_CONFIG_DIR=/work/claude-team-a
 ```
 
@@ -41,7 +41,7 @@ details, see [Claude authentication](https://docs.claude.com/en/docs/claude-code
 ## Passing the env var at spawn time
 
 ```sh
-agent-director spawn --cwd /work/project-foo --agent claude \
+agent-director spawn --cwd /work/project-foo --agent claude --delivery busy_send \
   --extra-env ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY"
 ```
 

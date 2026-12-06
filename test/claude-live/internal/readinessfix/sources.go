@@ -18,6 +18,8 @@ import (
 // AlteredSources binds private copies of the real campaign to generated TEST
 // kits. It proves portable qualification/export behavior, never the live kits'
 // source equivalence. Captured profile, observations, history and counts stay put.
+// Profile inputs come from digest-named historical test data, never the live
+// tree; their bytes must still match the captured profile exactly.
 // Future portable qualification/export tests must reuse this helper.
 func AlteredSources(t testing.TB, fixtures []*Fixture, change string) []string {
 	t.Helper()
@@ -31,7 +33,7 @@ func AlteredSources(t testing.TB, fixtures []*Fixture, change string) []string {
 		t.Fatal(err)
 	}
 	_, file, _, _ := runtime.Caller(0)
-	repo := filepath.Clean(filepath.Join(filepath.Dir(file), "../../../.."))
+	profileInputs := filepath.Join(filepath.Dir(file), "testdata", "profile-inputs")
 	type receipt struct {
 		root    string
 		kit     runner.Kit
@@ -42,12 +44,12 @@ func AlteredSources(t testing.TB, fixtures []*Fixture, change string) []string {
 		contents := map[string][]byte{"go.mod": []byte("module test-only-source-kit\n"), "go.sum": []byte("test-only module pins\n"), "docs/test-kit.md": []byte("test-kit baseline\n"), "runtime.sh": []byte("test runtime baseline\n")}
 		k := runner.Kit{Schema: runner.Schema, BaseCommit: strings.Repeat("1", 40), Version: "0.0.0-test-only-source-kit", CommitStamp: "test-only-source-kit", Platform: "linux/amd64", Files: map[string]runner.Artifact{}}
 		for name, hash := range original.Contract.Inputs {
-			content, err := os.ReadFile(filepath.Join(repo, name))
+			content, err := os.ReadFile(filepath.Join(profileInputs, hash))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if runner.Digest(content) != hash {
-				t.Fatalf("test kit profile input changed: %s", name)
+				t.Fatalf("frozen test kit profile input changed: %s", name)
 			}
 			contents[name] = content
 			k.Files["readiness/"+name] = runner.Artifact{SHA256: hash, Bytes: int64(len(content))}
@@ -58,7 +60,13 @@ func AlteredSources(t testing.TB, fixtures []*Fixture, change string) []string {
 			if change == "product" {
 				name = "runtime.sh"
 			}
+			if change == "profile-input" {
+				name = "pkg/api/sendkeys.go"
+			}
 			contents[name] = []byte("explicitly altered test kit\n")
+			if change == "profile-input" {
+				k.Files["readiness/"+name] = runner.Artifact{SHA256: runner.Digest(contents[name]), Bytes: int64(len(contents[name]))}
+			}
 			diff = []byte(fmt.Sprintf("diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-test-kit baseline\n+explicitly altered test kit\n", name, name, name, name))
 		}
 		files := map[string]string{}

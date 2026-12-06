@@ -240,7 +240,7 @@ Pass Claude Code's `--setting-sources` through `agent_args` to exclude selected
 user, project or local settings:
 
 ```sh
-agent-director spawn --cwd /tmp --agent claude -- --setting-sources project,local
+agent-director spawn --cwd /tmp --agent claude --delivery busy_send -- --setting-sources project,local
 ```
 
 This excludes user settings but keeps project and local settings.
@@ -258,6 +258,7 @@ agent's native settings merge.
 | Field | Rule |
 | --- | --- |
 | Scalars (`cwd`, `relay_mode`, `agent`) | Non-empty per-call value replaces the template; empty falls back |
+| `delivery` | Stated per-call value replaces the Template for that launch; omitted inherits; empty is invalid |
 | Maps (`extra_env`, `labels`) | Merge keys; per-call keys win |
 | `permissions.allow`, `deny`, `ask` | Concatenate template entries then per-call entries |
 | `agent_args` | Supplied per-call list replaces the template's entire list; otherwise inherit for the same agent |
@@ -266,6 +267,8 @@ Omitted permission lists inherit unchanged. `extra_env` keys must be valid
 environment names; `HOME` and `AGENT_DIRECTOR_*` are reserved.
 For account selection, use [Multi-Account](multi-account.md).
 Input refusals belong to the [caller contract](caller-contract.md#spawn-and-template-input-refusals).
+Delivery validation and resume's current-Template rule are in
+[Delivery Setting](caller-contract.md#delivery-setting).
 
 ### The agent and its arguments
 
@@ -297,6 +300,7 @@ Keys within `[extra_env]` and `[labels]` remain case-sensitive:
 cwd        = "/home/me/repos/widget"
 relay_mode = "off"
 agent      = "claude"
+delivery   = "busy_send"
 agent_args = ["--model", "opus"]
 
 [labels]
@@ -311,6 +315,6 @@ deny  = ["Bash(rm)"]
 agent-director spawn --template dev --label env=dev --allow 'Bash(jq)'
 ```
 
-The spawn inherits the cwd, agent, arguments and deny list. Its labels are
-`project=widget` and `env=dev`; its allow list contains `Bash(npm test)` and
-`Bash(jq)`.
+The spawn inherits the cwd, agent, delivery, arguments and deny list. Its
+labels are `project=widget` and `env=dev`; its allow list contains
+`Bash(npm test)` and `Bash(jq)`.

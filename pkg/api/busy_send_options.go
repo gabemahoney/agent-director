@@ -113,10 +113,59 @@ func agentNotCoveredError(target, options string) error {
 	}
 }
 
+// launchNotCoveredError is the spawn and reuse Agent Default gate's
+// agent_not_covered refusal (SR-9.2; b.7ff SR-3.3): agentNotCoveredError's
+// err_name, reason and details, with advice the caller can follow whichever
+// source set each Agent Default, since a value the call omits is inherited
+// from its Template. named lists every Agent Default the launch resolved
+// (agentDefaultsNamed); call those the call states; template those Template
+// templateName states, whether or not the call overrides them. With only the
+// call as a source the advice is agentNotCoveredError's. typed is a Claude
+// launch whose Delivery Setting is typed, which the same call with delivery
+// busy_send would cover, so that is offered too.
+func launchNotCoveredError(target, named string, call, template []string, templateName string, typed bool) error {
+	why, advice := "busy send does not cover this agent", "make the same call without them"
+	if typed {
+		why = "busy send does not cover this launch"
+	}
+	if len(template) > 0 {
+		advice = fmt.Sprintf("name a Template without %s, remove %s from Template %q, or launch without the Template",
+			joinNames(template, "or"), joinNames(template, "and"), templateName)
+		if len(call) > 0 {
+			advice = "leave " + joinNames(call, "and") + " off the call and " + advice
+		}
+		if typed {
+			advice += "; or make the same call with delivery busy_send"
+		}
+	} else if typed {
+		advice += ", or with delivery busy_send"
+	}
+	return &DetailedError{
+		Err: fmt.Errorf("%w: %s: %s, so %s cannot apply; nothing was stored, sent, typed or launched; %s",
+			ErrCantSend, target, why, named, advice),
+		Details: CantSendDetails{Class: cantSendClass, Reason: reasonAgentNotCovered, ResendSafe: true, RetryWith: retryWithNewSend},
+	}
+}
+
+// joinNames joins names for advice text: "a", "a or b", "a, b or c" (with
+// conjunction "or"; likewise "and").
+func joinNames(names []string, conjunction string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " " + conjunction + " " + names[len(names)-1]
+}
+
 // agentDefaultsNamed lists the Agent Defaults and confirm_from_transcripts a
 // launch or template sets, in parameter order, for busySendGate's refusal;
 // "" when it sets none.
 func agentDefaultsNamed(sendMode *string, confirmed, fromTranscripts *bool) string {
+	return strings.Join(agentDefaultsList(sendMode, confirmed, fromTranscripts), ", ")
+}
+
+// agentDefaultsList is agentDefaultsNamed's names, one per element, in
+// parameter order; nil when none is set.
+func agentDefaultsList(sendMode *string, confirmed, fromTranscripts *bool) []string {
 	var named []string
 	if sendMode != nil {
 		named = append(named, "send_mode")
@@ -127,5 +176,5 @@ func agentDefaultsNamed(sendMode *string, confirmed, fromTranscripts *bool) stri
 	if fromTranscripts != nil {
 		named = append(named, "confirm_from_transcripts")
 	}
-	return strings.Join(named, ", ")
+	return named
 }

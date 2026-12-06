@@ -24,6 +24,9 @@ func (r *Run) MakeAgentTemplate(ctx context.Context, name, agent, cwd string, ar
 		return errors.New("template is not run-owned")
 	}
 	argv := []string{"make-template", "--name", name, "--agent", agent, "--cwd", cwd}
+	if agent == "claude" {
+		argv = append(argv, "--delivery", "busy_send")
+	}
 	for _, arg := range args {
 		argv = append(argv, "--agent-args="+arg)
 	}

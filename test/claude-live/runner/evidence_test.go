@@ -164,7 +164,7 @@ func TestClaudeLiveCollectorReadOnlyScopedAllowlist(t *testing.T) {
 		t.Fatal(err)
 	}
 	columns := map[string]string{
-		"spawns":    "instance_id state session_id jsonl_path pid proc_starttime launch_token tmux_socket launch_started_at turn_starts",
+		"spawns":    "instance_id state session_id jsonl_path pid proc_starttime launch_token tmux_socket tmux_session_name pane_id pane_pid launch_started_at turn_starts",
 		"launches":  "launch_id store_id instance_id launch_token phase provider route_kind route_id connection_generation wake_path recorded_at_ms ended_at_ms end_cause",
 		"messages":  "message_id instance_id text text_sha256 accepted_seq accepted_at_ms send_mode place handover_id bound_launch_id bound_session_id result_class result_reason",
 		"handovers": "handover_id instance_id launch_id launch_token session_id boundary forced force_id expected_turn_starts intent_turn_starts intent_running_turn claimed_at_ms closed_at_ms",

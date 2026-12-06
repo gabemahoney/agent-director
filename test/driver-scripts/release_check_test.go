@@ -203,11 +203,13 @@ if [ -z "$STUB_STATE" ]; then
 fi
 verb=$1
 shift
-id=$(cat "$STUB_STATE/last" 2>/dev/null) text="" records="" agent=""
+id=$(cat "$STUB_STATE/last" 2>/dev/null) text="" records="" agent="" delivery="" delivery_set=no launch=fresh
 while [ $# -gt 0 ]; do
 	case $1 in
 	--instance-id) id=$2; shift ;;
 	--agent) agent=$2; shift ;;
+	--delivery) delivery=$2; delivery_set=yes; shift ;;
+	--reuse-finished) launch=reuse ;;
 	--text) text=$2; shift ;;
 	--extra-env) case $2 in AD_CODEX_RECORD_DIR=*) records=${2#*=} ;; esac; shift ;;
 	esac
@@ -218,6 +220,11 @@ state=waiting
 first() { [ ! -e "$STUB_STATE/$1-$id" ] && touch "$STUB_STATE/$1-$id"; }
 case $verb in
 spawn)
+	case $agent in
+	claude) [ "$delivery" = busy_send ] || { echo "Claude $launch requires delivery busy_send" >&2; exit 2; } ;;
+	codex) [ "$delivery_set" = no ] || { echo "Codex must omit delivery" >&2; exit 2; } ;;
+	esac
+	printf '%s\n' "$delivery" >"$SPAWN_LOG.$agent.$launch"
 	echo "$id" >"$STUB_STATE/last"
 	echo "$agent" >"$STUB_STATE/agent-$id"
 	rm -f "$STUB_STATE/killed-$id"
@@ -397,6 +404,12 @@ esac
 				t.Errorf("the claude row's cwd %s is not in a private directory under TMPDIR %s", cwd, tmp)
 			}
 			if tc.recovered != nil {
+				for launch, want := range map[string]string{"claude.fresh": "busy_send\n", "claude.reuse": "busy_send\n", "codex.fresh": "\n"} {
+					got, err := os.ReadFile(spawnLog + "." + launch)
+					if err != nil || string(got) != want {
+						t.Errorf("%s delivery = %q (%v); want %q", launch, got, err, want)
+					}
+				}
 				return
 			}
 			wantBlock := "diagnostics claude row: begin\nreason:\n| " + spawnReason("claude") + "\n" +

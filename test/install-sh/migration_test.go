@@ -361,6 +361,17 @@ func TestMigrationRerunOverMigratedFiles(t *testing.T) {
 // agent_args array. Read as top-level lines it would be refused.
 const migLater = "name = \"later\"\nagent_args = [\n  \"--model\",\n  \"opus\",\n]\n"
 
+// These are user-owned bytes, including old files without a delivery key.
+// An upgrade must neither parse/normalize them nor backfill that key.
+func migDeliveryTemplates() []migFile {
+	return []migFile{
+		migTemplate("pre-setting", "# old Claude preset: keep spacing\nagent = 'claude'  # no delivery\nagent_args = [ '--model', 'opus' ]\n"),
+		migTemplate("agent-less", "# resolve the agent on the call\nagent_args = [\n  '--model', 'opus',\n]\n"),
+		migTemplate("typed", "# operator chose typed\nagent = 'claude'\ndelivery  = 'typed' # keep me\n"),
+		migTemplate("covered", "# operator chose hooks\nagent='claude'\ndelivery = 'busy_send'\n\n[labels]\npurpose = 'preserve bytes'\n"),
+	}
+}
+
 func TestMigrationGate(t *testing.T) {
 	later, old := migTemplate("later", migLater), migTemplate("old", migShapes[0].old)
 	rows := []struct {
@@ -370,7 +381,7 @@ func TestMigrationGate(t *testing.T) {
 	}{
 		{"v9-reads-no-template", migStoreV9, []migFile{later, old}},
 		{"v10-reads-no-template", migStoreV10, []migFile{later, old}},
-		{"current-reads-no-template", migStoreAt, []migFile{later, old}},
+		{"current-reads-no-template", migStoreAt, append([]migFile{later, old}, migDeliveryTemplates()...)},
 		{"no-store-reads-and-changes-nothing", migNoStore, []migFile{later, old}},
 	}
 	for _, row := range rows {
@@ -465,7 +476,10 @@ func TestMigrationWhileTheMoveIsDue(t *testing.T) {
 // post-v16 path: the ordinary list open with the exact sentinel step 3 writes
 // beside the resolved store, no migrate-journal. It lands at the current
 // version with the busy-send core and the row's conversation and current
-// Launch, and consumes the sentinel. A second install is file-only and
+// Launch, and consumes the sentinel. The core's spawns.template_name (b.7ff
+// SR-2.1, D2) is nullable TEXT with no default after turn_starts, NULL on every
+// migrated row, and the installed binary recognizes the core it migrated
+// (its list opens the store). A second install is file-only and
 // writes no sentinel; v0.18.4's own binary then refuses the store
 // (ErrSchemaMismatch) and leaves it as it is, so the way back is the
 // restore of docs/migration-guide.md §5.
@@ -484,8 +498,17 @@ func TestMigrationExemptCoreHop(t *testing.T) {
 		"VALUES ('kept', 'ended', '/work/kept', 'ad-kept', 'off', 'codex', 2, '0123456789abcdef');")
 	current := moveCurrentVersion(t, h)
 	sentinel := filepath.Join(h.New, "migrate-authorized")
+	// The historical binary is finished before files with the new key exist.
+	for _, f := range migDeliveryTemplates() {
+		h.Write(filepath.Join(h.New, f.Name), f.Text, 0o600)
+	}
+	templates := h.Snapshot()
 
 	res := moveMustInstall(t, h)
+	migUnchanged(t, templates, h.Snapshot(), moveNewRel+"/templates")
+	if backups := h.migBackupsUnder(h.New); len(backups) != 0 {
+		t.Errorf("core-hop upgrade created Template migration backups: %v", backups)
+	}
 	for _, line := range []string{"  schema  : authorized migration v20→v" + current + " (sentinel " + sentinel + ")",
 		"  schema  : migration verified — state.db now at v" + current} {
 		if !strings.Contains(res.Stdout, line+"\n") {
@@ -509,9 +532,19 @@ func TestMigrationExemptCoreHop(t *testing.T) {
 	if got := h.Sqlite(db, "SELECT value = 'busy-send-core-v1:' || (SELECT value FROM store_meta WHERE key = 'store_id') FROM store_meta WHERE key = 'busy_send_core';", "-readonly"); got != "1\n" {
 		t.Errorf("busy-send core identity check = %q; want 1", got)
 	}
+	const templateTail = `SELECT name || '|' || type || '|' || "notnull" || '|' || ifnull(dflt_value, 'no default') FROM pragma_table_info('spawns')
+		WHERE cid >= (SELECT cid FROM pragma_table_info('spawns') WHERE name = 'turn_starts') ORDER BY cid;`
+	if got, want := h.Sqlite(db, templateTail, "-readonly"), "turn_starts|INTEGER|1|0\ntemplate_name|TEXT|0|no default\n"; got != want {
+		t.Errorf("spawns' last columns = %q; want %q, the nullable Template name last", got, want)
+	}
+	if got := h.Sqlite(db, "SELECT count(*) > 0 AND count(*) = sum(template_name IS NULL), quote((SELECT template_name FROM spawns WHERE instance_id = 'kept')) FROM spawns;", "-readonly"); got != "1|NULL\n" {
+		t.Errorf("migrated rows' template_name check = %q; want every row NULL, kept's included (1|NULL)", got)
+	}
+	moveListHas(t, h, "kept")
 
 	migrated := h.Sqlite(db, ".dump")
 	res = moveMustInstall(t, h)
+	migUnchanged(t, templates, h.Snapshot(), moveNewRel+"/templates")
 	if line := "  schema  : not inspected (file-only upgrade)"; !strings.Contains(res.Stdout, line+"\n") {
 		t.Errorf("the second install's stdout lacks %q:\n%s", line, res.Stdout)
 	}

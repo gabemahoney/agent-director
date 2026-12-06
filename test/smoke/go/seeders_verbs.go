@@ -13,6 +13,7 @@ import (
 )
 
 func init() {
+	busySend := "busy_send"
 	// ── spawn ─────────────────────────────────────────────────────────────
 	seeders["spawn"] = seederSpec{
 		Manifest: mustVerb("spawn"),
@@ -24,6 +25,7 @@ func init() {
 				CWD:        "/tmp",
 				Agent:      "claude",
 				RelayMode:  "off",
+				Delivery:   &busySend,
 			})
 		},
 		Error: func(c *api.Client, _ context.Context) error {
@@ -153,7 +155,7 @@ func init() {
 		SeedKind: seedResumable,
 		SeedID:   "smoke-resume-id",
 		Happy: func(c *api.Client, id string, _ context.Context) (any, error) {
-			return c.Resume(api.ResumeParams{InstanceID: id})
+			return c.Resume(api.ResumeParams{InstanceID: id, Delivery: &busySend})
 		},
 		Error: func(c *api.Client, _ context.Context) error {
 			_, err := c.Resume(api.ResumeParams{InstanceID: bogusID})
@@ -270,9 +272,10 @@ func init() {
 		SeedID:   "",
 		Happy: func(c *api.Client, _ string, _ context.Context) (any, error) {
 			return c.MakeTemplate(api.MakeTemplateParams{
-				Name:  "smoke-template",
-				CWD:   "/tmp",
-				Agent: "claude",
+				Name:     "smoke-template",
+				CWD:      "/tmp",
+				Agent:    "claude",
+				Delivery: &busySend,
 			})
 		},
 		Error: func(c *api.Client, _ context.Context) error {

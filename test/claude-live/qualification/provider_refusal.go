@@ -99,7 +99,9 @@ func (e *Exercise) checkProviderProgress(ctx context.Context, iid string) error 
 	if err != nil {
 		return err
 	}
-	ref := "raw/" + e.Run.OwnedPrefix(o) + "-transcript.jsonl"
+	// Preserve the live refusal snapshot separately: pause or cleanup owns the
+	// immutable final transcript export for this Launch.
+	ref := "raw/" + e.Run.OwnedPrefix(o) + "-provider-refusal-transcript.jsonl"
 	c := Capture{Manifest: e.Run.Manifest, Observations: e.Observations, Owners: []OwnerEvidence{{Owner: o, Transcript: t, TranscriptRef: ref}}}
 	rows := providerRefusalResults(c)
 	if len(rows) == 0 {

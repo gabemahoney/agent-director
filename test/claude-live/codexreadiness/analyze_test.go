@@ -75,6 +75,19 @@ func TestCodexReadinessCompleteAndSelectedScope(t *testing.T) {
 	checkHistory(reversed)
 }
 
+func TestCodexReadinessRetainedV2Profile(t *testing.T) {
+	f := specimenFor(t, "cr-e37i-fresh-ordinary-1")
+	l, err := Load(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := l.Bundle.Campaign.Contract
+	if p.ID != "codex-0166-fallback-20s-v2" || p.PendingSeconds != 20 || !reflect.DeepEqual(p.Inputs, retainedV2ContractInputs) {
+		t.Fatalf("retained cr-e37i capture lost its recorded profile: %+v", p)
+	}
+	requireStatus(t, Analyze([]string{f.Root}, false), "pass")
+}
+
 func TestCodexReadinessSemanticControls(t *testing.T) {
 	for _, tc := range []struct {
 		name, phase, suffix, status, reason string

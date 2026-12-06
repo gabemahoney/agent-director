@@ -103,7 +103,11 @@ func (in *busySendInbox) reuse(t *testing.T, token string, ev *store.BusySendExi
 // issuer registration, a helper-slot replacement, intent persisted with no new
 // issuer or a new agent identity made stale, is refused and writes nothing; a
 // row changed since the judgement is the deletion's own not-applied outcome.
-// The same write with the scope read again applies.
+// The same write with the scope read again applies. A Switching Resume of the
+// ended covered record to typed (b.7ff SR-5.2) needs the same exclusion,
+// whatever its new delivery: incomplete evidence is refused, and a row changed
+// since its precheck is its move's not-applied outcome, each leaving no
+// candidate record, row, custody or defaults changed.
 func TestBusySendExitScopeRevalidation(t *testing.T) {
 	t.Parallel()
 	in := newBusySendInbox(t, busySendTwoPrompts...)
@@ -140,9 +144,13 @@ func TestBusySendExitScopeRevalidation(t *testing.T) {
 		}
 	}
 	other := store.BusySendIssuer{Role: store.BusySendProcessHelper, PID: 4343, StartTime: "200"}
+	endLaunch := func(t *testing.T, in *busySendInbox, _ *store.BusySendHandover) {
+		if a := storefix.ApplyAgentHook(t, in.s, in.id, "SessionEnd", in.dest.SessionID); !a.Applied {
+			t.Fatalf("SessionEnd %+v; want applied", a)
+		}
+	}
 	type write func(in *busySendInbox, examined store.RowSnapshot, ev store.BusySendExitEvidence) string
-	deleteCovered := func(in *busySendInbox, examined store.RowSnapshot, ev store.BusySendExitEvidence) string {
-		res, err := in.s.DeleteBusySendCovered(in.id, examined, ev)
+	outcome := func(res store.CondResult, err error) string {
 		switch {
 		case errors.Is(err, store.ErrBusySendExitNotEstablished):
 			return "refused"
@@ -150,6 +158,14 @@ func TestBusySendExitScopeRevalidation(t *testing.T) {
 			return err.Error()
 		}
 		return map[store.CondResult]string{store.CondApplied: "applied", store.CondChanged: "changed", store.CondAbsent: "absent"}[res]
+	}
+	deleteCovered := func(in *busySendInbox, examined store.RowSnapshot, ev store.BusySendExitEvidence) string {
+		return outcome(in.s.DeleteBusySendCovered(in.id, examined, ev))
+	}
+	switchTyped := func(in *busySendInbox, examined store.RowSnapshot, ev store.BusySendExitEvidence) string {
+		res, _, err := in.s.MoveToPendingWithLaunch(in.id, examined, 2000, "1122334455667788", "", "", store.LaunchOwner{},
+			store.BusySendResumeLaunch{Coverage: store.BusySendNotCovered}, &ev)
+		return outcome(res, err)
 	}
 	establish := func(in *busySendInbox, _ store.RowSnapshot, ev store.BusySendExitEvidence) string {
 		applied, err := in.s.EstablishBusySendExit(ev)
@@ -185,6 +201,15 @@ func TestBusySendExitScopeRevalidation(t *testing.T) {
 				t.Fatalf("UserPromptSubmit %+v; want applied", a)
 			}
 		}, write: deleteCovered, want: "changed"},
+		{name: "a switch to typed omits the issuer", judged: func(t *testing.T, in *busySendInbox, h *store.BusySendHandover) {
+			issueAs(0, &busySendHelper)(t, in, h)
+			endLaunch(t, in, h)
+		}, omit: true, write: switchTyped, want: "refused"},
+		{name: "the row changed after a switch's precheck", judged: endLaunch, after: func(t *testing.T, in *busySendInbox, _ *store.BusySendHandover) {
+			if err := in.s.SetParentID(in.id, ""); err != nil {
+				t.Fatal(err)
+			}
+		}, write: switchTyped, want: "changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -217,7 +242,8 @@ func TestBusySendExitScopeRevalidation(t *testing.T) {
 
 // TestBusySendLaunchEndIsNotExit (SR-6.2, SR-5.5; M1 G4): a Launch ended by
 // the agent's own end report, with a fenced intent and Held custody, is not
-// exited. Without exit evidence resume, reuse and plain deletion refuse, and
+// exited. Without exit evidence resume, a Switching Resume to typed included
+// (b.7ff SR-5.2), reuse and plain deletion refuse, and
 // expire keeps the row, each writing nothing; a resume whose row changed
 // since it was examined is the move's own CondChanged, not an exit refusal.
 func TestBusySendLaunchEndIsNotExit(t *testing.T) {
@@ -233,6 +259,11 @@ func TestBusySendLaunchEndIsNotExit(t *testing.T) {
 		{"resume", func() error {
 			_, _, err := in.s.MoveToPendingWithExit(in.id, row.Snapshot, 2000, "1122334455667788", "", "", store.LaunchOwner{},
 				store.BusySendDefaultsChoice{}, nil)
+			return err
+		}, store.ErrBusySendExitNotEstablished},
+		{"switching resume to typed", func() error {
+			_, _, err := in.s.MoveToPendingWithLaunch(in.id, row.Snapshot, 2000, "1122334455667788", "", "", store.LaunchOwner{},
+				store.BusySendResumeLaunch{Coverage: store.BusySendNotCovered}, nil)
 			return err
 		}, store.ErrBusySendExitNotEstablished},
 		{"reuse", func() error { _, _, err := in.reuse(t, "1122334455667788", nil); return err }, store.ErrBusySendExitNotEstablished},
@@ -342,24 +373,27 @@ func TestBusySendResumeCarriesCustody(t *testing.T) {
 }
 
 // TestBusySendRetirementFinalizesNeverEmitted (SR-6.3; M1 Retire,
-// NotStartedNeverEmitted, NotStartedAfterExit): reuse publication and covered
-// deletion, each with exit evidence, end the conversation's Held Messages
-// Final not_started (conversation_replaced, or record_deleted), a Message
-// admitted while the reuse was pending included, with their reservations
-// freed, and keep the issued Message's Final sent_unconfirmed and its Lookup.
-// A store failure at the retirement rolls back the publication or deletion
-// with it.
+// NotStartedNeverEmitted, NotStartedAfterExit): reuse publication, a
+// Switching Resume's publication (b.7ff SR-5.2) and covered deletion, each
+// with exit evidence, end the earlier conversation's Held Messages Final
+// not_started (conversation_replaced, delivery_switched, or record_deleted),
+// a Message admitted while the launch was pending, still into that
+// conversation, included, with their reservations freed, and keep the issued
+// Message's Final sent_unconfirmed and its Lookup. A store failure at the
+// retirement rolls back the publication or deletion with it.
 func TestBusySendRetirementFinalizesNeverEmitted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
-		reuse bool
+		stage string // the candidate the retirement publishes: "reuse", "switch" (a resume to typed); "" is covered deletion
 		fail  bool
 	}{
-		{"reuse publication", true, false},
-		{"covered delete", false, false},
-		{"reuse publication, retirement fails", true, true},
-		{"covered delete, retirement fails", false, true},
+		{"reuse publication", "reuse", false},
+		{"switching resume publication", "switch", false},
+		{"covered delete", "", false},
+		{"reuse publication, retirement fails", "reuse", true},
+		{"switching resume publication, retirement fails", "switch", true},
+		{"covered delete, retirement fails", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -372,21 +406,35 @@ func TestBusySendRetirementFinalizesNeverEmitted(t *testing.T) {
 				return *found.Result
 			}
 			issued := lookup()
+			earlier := in.row(t).BusyConversationID
 			const token = "1122334455667788"
 			var version int64
 			reason, held := "record_deleted", 2
-			if tc.reuse {
-				res, v, err := in.reuse(t, token, exitEvidenceForTest(t, in.s, in.id))
+			if tc.stage != "" {
+				var res store.CondResult
+				var err error
+				if tc.stage == "reuse" {
+					res, version, err = in.reuse(t, token, exitEvidenceForTest(t, in.s, in.id))
+					reason = "conversation_replaced"
+				} else {
+					res, version, err = in.s.MoveToPendingWithLaunch(in.id, in.row(t).Snapshot, 2000, token, "", "", store.LaunchOwner{},
+						store.BusySendResumeLaunch{Coverage: store.BusySendNotCovered}, exitEvidenceForTest(t, in.s, in.id))
+					reason = "delivery_switched"
+				}
 				if err != nil || res != store.CondApplied {
-					t.Fatalf("reuse %v, %v; want applied", res, err)
+					t.Fatalf("%s %v, %v; want applied", tc.stage, res, err)
 				}
 				if _, err := in.s.AdmitBusySend(store.BusySendAdmissionRequest{InstanceID: in.id, Text: []byte("fourth")}); err != nil {
 					t.Fatal(err)
 				}
-				version, reason, held = v, "conversation_replaced", 3
+				// Until publication the earlier conversation stays authoritative.
+				if accepted := readBusySendAccepted(t, in.path, in.id); accepted[len(accepted)-1][1] != earlier {
+					t.Fatalf("pending admission bound %v; want the earlier conversation %s", accepted[len(accepted)-1][1], earlier)
+				}
+				held = 3
 			}
 			retire := func() error {
-				if tc.reuse {
+				if tc.stage != "" {
 					res, err := in.s.RecordLaunchIdentity(in.id, version, token, store.LaunchIdentity{})
 					if err == nil && res != store.CondApplied {
 						t.Fatalf("publication %v; want applied", res)
@@ -421,6 +469,11 @@ func TestBusySendRetirementFinalizesNeverEmitted(t *testing.T) {
 				want = append(want, "closed not_started final "+reason)
 			}
 			wantBusySendCustody(t, in.path, in.id, want...)
+			var count, bytes int64
+			if err := openBusySendRaw(t, in.path).QueryRow(`SELECT reserved_count, reserved_bytes FROM busy_conversations WHERE conversation_id = ?`,
+				earlier).Scan(&count, &bytes); err != nil || count != 0 || bytes != 0 {
+				t.Errorf("the earlier conversation reserves %d Messages, %d bytes, %v; want none", count, bytes, err)
+			}
 			if got := lookup(); !reflect.DeepEqual(got, issued) {
 				t.Errorf("the issued Message's Lookup %+v; want it unchanged %+v", got, issued)
 			}
@@ -429,19 +482,34 @@ func TestBusySendRetirementFinalizesNeverEmitted(t *testing.T) {
 }
 
 // TestBusySendRestorationKeepsAdmissions (SR-6.3): a failed creation's
-// conditional restoration, after a covered resume or reuse staged with exit
-// evidence, keeps the Messages admitted while the row was pending Held in the
-// published conversation, in accepted order, waiting launch_ended.
+// conditional restoration, after a covered resume, Switching Resume to typed
+// (b.7ff SR-5.2) or reuse staged with exit evidence, keeps the published
+// conversation, its coverage and Agent Defaults, and the Messages admitted
+// while the row was pending Held in it, in accepted order, waiting
+// launch_ended.
 func TestBusySendRestorationKeepsAdmissions(t *testing.T) {
 	t.Parallel()
-	for _, reuse := range []bool{false, true} {
-		t.Run(map[bool]string{false: "resume", true: "reuse"}[reuse], func(t *testing.T) {
+	for _, kind := range []string{"resume", "switch", "reuse"} {
+		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
+			reuse := kind == "reuse"
 			in := newBusySendInbox(t, "first")
 			if a := storefix.ApplyAgentHook(t, in.s, in.id, "SessionEnd", in.dest.SessionID); !a.Applied {
 				t.Fatalf("SessionEnd %+v; want applied", a)
 			}
 			old := in.row(t)
+			// published is the published Busy-Send Record's identity, coverage
+			// and Agent Defaults.
+			published := func() string {
+				var r string
+				if err := openBusySendRaw(t, in.path).QueryRow(`SELECT conversation_id || ' ' || busy_send || ' ' || default_send_mode || ' ' ||
+				    default_confirmed || ' ' || confirm_from_transcripts FROM busy_conversations WHERE instance_id = ? AND publication = 'published'`,
+					in.id).Scan(&r); err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			record := published()
 			const token = "1122334455667788"
 			var res store.CondResult
 			var version int64
@@ -457,8 +525,13 @@ func TestBusySendRestorationKeepsAdmissions(t *testing.T) {
 					res, err = in.s.RestoreAfterFailedReuse(in.id, version, prior.Life, time.Unix(3, 0))
 				}
 			} else {
-				res, version, err = in.s.MoveToPendingWithExit(in.id, old.Snapshot, 2000, token, "", "", store.LaunchOwner{},
-					store.BusySendDefaultsChoice{}, exitEvidenceForTest(t, in.s, in.id))
+				if kind == "switch" {
+					res, version, err = in.s.MoveToPendingWithLaunch(in.id, old.Snapshot, 2000, token, "", "", store.LaunchOwner{},
+						store.BusySendResumeLaunch{Coverage: store.BusySendNotCovered}, exitEvidenceForTest(t, in.s, in.id))
+				} else {
+					res, version, err = in.s.MoveToPendingWithExit(in.id, old.Snapshot, 2000, token, "", "", store.LaunchOwner{},
+						store.BusySendDefaultsChoice{}, exitEvidenceForTest(t, in.s, in.id))
+				}
 				if err == nil && res == store.CondApplied {
 					admitAndWait(t, in)
 					res, err = in.s.RestoreAfterFailedResume(in.id, version, store.ResumePrior{State: old.State, Identity: old.Identity,
@@ -470,6 +543,9 @@ func TestBusySendRestorationKeepsAdmissions(t *testing.T) {
 			}
 			if got := in.row(t).BusyConversationID; got != old.BusyConversationID {
 				t.Fatalf("published conversation %s after the restore; want %s", got, old.BusyConversationID)
+			}
+			if got := published(); got != record {
+				t.Errorf("published record %s after the restore; want it unchanged, %s", got, record)
 			}
 			var got []string
 			for _, c := range readBusySendCustody(t, in.path, in.id) {
@@ -803,12 +879,14 @@ func TestBusySendPauseClaimLifetime(t *testing.T) {
 // hook, recovery and relay report-ins share. A restore, a wrong-token
 // publication and the uncertain mark end nothing, and a failure of the claim's
 // end or of the publication after it rolls both back. The new Launch is
-// claimed on its own facts alone, the old owner's ref inert.
+// claimed on its own facts alone, the old owner's ref inert. A Switching
+// Resume to typed (b.7ff SR-5.2) follows the same rule at the publication
+// that replaces its record; its typed Launch takes no claim.
 func TestBusySendPauseClaimPublication(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const token = "1122334455667788"
-	for _, kind := range []string{"resume", "reuse"} {
+	for _, kind := range []string{"resume", "switch", "reuse"} {
 		for _, entrance := range []string{"creator", "lost reply", "adoption", "restore"} {
 			t.Run(kind+"/"+entrance, func(t *testing.T) {
 				t.Parallel()
@@ -826,10 +904,14 @@ func TestBusySendPauseClaimPublication(t *testing.T) {
 				}
 				var res store.CondResult
 				var version int64
-				if kind == "resume" {
+				switch kind {
+				case "resume":
 					res, version, err = in.s.MoveToPendingWithExit(in.id, row.Snapshot, 2000, token, "", "", store.LaunchOwner{},
 						store.BusySendDefaultsChoice{}, exitEvidenceForTest(t, in.s, in.id))
-				} else {
+				case "switch":
+					res, version, err = in.s.MoveToPendingWithLaunch(in.id, row.Snapshot, 2000, token, "", "", store.LaunchOwner{},
+						store.BusySendResumeLaunch{Coverage: store.BusySendNotCovered}, exitEvidenceForTest(t, in.s, in.id))
+				default:
 					res, version, err = in.reuse(t, token, exitEvidenceForTest(t, in.s, in.id))
 				}
 				if err := applied(res, err); err != nil {
@@ -857,7 +939,7 @@ func TestBusySendPauseClaimPublication(t *testing.T) {
 						return applied(in.s.AdoptIdentityIfUnchanged(in.id, in.row(t).Snapshot,
 							store.LaunchIdentity{PaneID: "%9", PanePID: 4444, PaneStarttime: apitest.LinuxProcStarttime}))
 					}
-					if kind == "resume" {
+					if kind != "reuse" {
 						return applied(in.s.RestoreAfterFailedResume(in.id, version, store.ResumePrior{State: row.State, Identity: row.Identity,
 							TurnStarts: row.TurnStarts}))
 					}
@@ -898,13 +980,21 @@ func TestBusySendPauseClaimPublication(t *testing.T) {
 				if err != nil || pub.LaunchID == in.dest.LaunchID {
 					t.Fatalf("published %+v, %v; want the new Launch", pub, err)
 				}
-				in.dest.LaunchID, in.dest.LaunchToken = pub.LaunchID, pub.LaunchToken
-				setBusySendFact(t, in.path, `UPDATE spawns SET state = 'waiting' WHERE instance_id = ?`, in.id)
-				in.pauseClaim(t, in.pauseRequest(clock, "call-2", time.Hour))
+				claims := []string{"ended launch_end r2", "ended launch_published r2"}
+				if kind == "switch" {
+					if pub.Coverage != store.BusySendNotCovered {
+						t.Fatalf("published %+v; want the typed Launch", pub)
+					}
+				} else {
+					in.dest.LaunchID, in.dest.LaunchToken = pub.LaunchID, pub.LaunchToken
+					setBusySendFact(t, in.path, `UPDATE spawns SET state = 'waiting' WHERE instance_id = ?`, in.id)
+					in.pauseClaim(t, in.pauseRequest(clock, "call-2", time.Hour))
+					claims = append(claims, "standing r1")
+				}
 				if w, err := in.s.PersistBusySendPauseSignalWithin(ctx, store.BusySendPauseWriteRequest{Ref: old.Ref, Now: clock.Now}, time.Minute); err != nil || w.Applied {
 					t.Fatalf("the old owner's intent %+v, %v; want nothing applied", w, err)
 				}
-				wantPauseClaims(t, in, "ended launch_end r2", "ended launch_published r2", "standing r1")
+				wantPauseClaims(t, in, claims...)
 			})
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -153,6 +154,9 @@ func TestClaudeLiveProbeScheduling(t *testing.T) {
 				mu.Unlock()
 				switch op {
 				case "spawn":
+					if sep := slices.Index(argv, "--"); sep < 0 || probeFlag(argv[:sep], "--delivery") != "busy_send" {
+						return 1, errors.New("covered signal probe must state busy_send before agent arguments")
+					}
 					return write(map[string]string{"instance_id": f.Manifest.Owned[0].InstanceID})
 				case "force":
 					forceOnce.Do(func() { close(forceStarted) })
@@ -231,6 +235,15 @@ func probeSnapshotReplay(t *testing.T, r *runner.Run, transcript string, shape r
 		var columns []string
 		for key := range shape.Tables[name][0] {
 			columns = append(columns, fmt.Sprintf("json_extract(value,'$.%s') AS %q", key, key))
+		}
+		if name == "spawns" {
+			// Older captures predate these projection fields. SQLite returns NULL
+			// for their absent values; do not fabricate captured pane identities.
+			for _, key := range []string{"tmux_session_name", "pane_id", "pane_pid"} {
+				if _, exists := shape.Tables[name][0][key]; !exists {
+					columns = append(columns, fmt.Sprintf("json_extract(value,'$.%s') AS %q", key, key))
+				}
+			}
 		}
 		sort.Strings(columns)
 		if name == "handovers" {

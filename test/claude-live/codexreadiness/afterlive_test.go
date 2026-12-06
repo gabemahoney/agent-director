@@ -94,7 +94,7 @@ func TestCodexReadinessAfterLiveCapture(t *testing.T) {
 // deliberately altered TEST kits; the real four-kit comparison is the live
 // qualification-cr-e37i Epic artifact, never a portable 180 MB test fixture.
 func TestCodexReadinessAfterLiveQualification(t *testing.T) {
-	for _, mode := range []string{"identical", "docs-tests", "product", "missing-phase", "missing-source"} {
+	for _, mode := range []string{"identical", "docs-tests", "product", "profile-input", "missing-phase", "missing-source"} {
 		t.Run(mode, func(t *testing.T) {
 			fixtures := readinessfix.FinalCampaign(t)
 			original := readinessfix.Decode[Bundle](fixtures[0], "raw/readiness.json")
@@ -119,7 +119,7 @@ func TestCodexReadinessAfterLiveQualification(t *testing.T) {
 			}
 			q := Qualify(roots, sources, original.Campaign.ID, original.Campaign.ID)
 			want := "pass"
-			if mode == "product" {
+			if mode == "product" || mode == "profile-input" {
 				want = "fail"
 			}
 			if strings.HasPrefix(mode, "missing-") {
@@ -132,6 +132,18 @@ func TestCodexReadinessAfterLiveQualification(t *testing.T) {
 					}
 				}
 				t.Fatalf("qualification=%s want %s", q.Verdict.Status, want)
+			}
+			if mode == "profile-input" {
+				found := false
+				for _, row := range q.Verdict.Results {
+					if row.Status == "fail" && row.Reason == "profile does not match candidate kit assets" {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("changed profile input escaped candidate binding: %+v", q.Verdict.Results)
+				}
+				return
 			}
 			if mode == "product" {
 				found := false

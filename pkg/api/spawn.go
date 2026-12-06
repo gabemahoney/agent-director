@@ -130,6 +130,9 @@ func runSpawnWithReuseStore(s *store.Store, collisions spawn.CollisionChecker, r
 	if err := checkSendMode("spawn", params.SendMode); err != nil {
 		return SpawnResult{}, err
 	}
+	if err := checkDelivery("spawn", params.Delivery); err != nil {
+		return SpawnResult{}, err
+	}
 	r, err := spawn.Resolve(params, cfg)
 	if err != nil {
 		return SpawnResult{}, err
@@ -145,20 +148,32 @@ func runSpawnWithReuseStore(s *store.Store, collisions spawn.CollisionChecker, r
 	if err := spawn.Validate(&r); err != nil {
 		return SpawnResult{}, err
 	}
+	if r.Agent == config.AgentClaude && r.Delivery == nil {
+		return SpawnResult{}, deliveryMissingError("spawn of agent claude", r.Template != "")
+	}
+	if r.Agent != config.AgentClaude && r.Delivery != nil {
+		template := ""
+		if r.TemplateDeliverySupplied {
+			template = r.Template
+		}
+		return SpawnResult{}, deliveryUnsupportedError("spawn of agent "+r.Agent, params.Delivery != nil, template)
+	}
 	idCheck, err := spawn.ApplyDefaults(&r, cfg, collisions)
 	if err != nil {
 		return SpawnResult{}, err
 	}
 	// Agent Defaults and confirm_from_transcripts, the call's or inherited from
 	// its template, apply to the new Launch, so they are decided from the
-	// coverage that Launch would record: the resolved agent's, for a fresh
-	// spawn and for a reuse alike, since a reuse starts a fresh conversation
-	// (SR-9.1), and from that agent's offered Send Modes (SR-1.4). This comes
+	// coverage that Launch would record (spawn.LaunchCoverage, the rule
+	// ComposeLaunch records and gives its hooks by): the resolved agent's and
+	// Delivery Setting's, for a fresh spawn and for a reuse alike, since a
+	// reuse starts a fresh conversation (SR-9.1, SR-4.1), so a typed Claude
+	// launch is refused agent_not_covered (b.7ff SR-3.3); and from that
+	// agent's offered Send Modes (SR-1.4). This comes
 	// before the label scan, the reuse reset, pre-trust and the insert, so a
 	// refusal writes and launches nothing (SR-9.2). Accepted, they are
 	// published with the new conversation (store.Spawn.BusySendDefaults).
-	if err := busySendDefaultsGate("spawn of agent "+r.Agent, r.Agent, store.BusySendCoverageForAgent(r.Agent),
-		agentDefaultsNamed(r.SendMode, r.ConfirmedDelivery, r.ConfirmFromTranscripts), r.SendMode); err != nil {
+	if err := launchDefaultsGate(r, params); err != nil {
 		return SpawnResult{}, err
 	}
 	if reuse && idCheck == spawn.IDFinishedRow {
@@ -186,6 +201,29 @@ func runSpawnWithReuseStore(s *store.Store, collisions spawn.CollisionChecker, r
 		return SpawnResult{}, err
 	}
 	return SpawnResult{InstanceID: id, PreTrust: string(preTrust), DroppedArgs: r.DroppedArgs}, nil
+}
+
+// launchDefaultsGate is busySendDefaultsGate for a spawn or reuse of r, the
+// resolved request of call: the coverage the new Launch would record
+// (spawn.LaunchCoverage) judges r's Agent Defaults. Its agent_not_covered
+// refusal is launchNotCoveredError's, whose advice names the call and the
+// Template as sources (from call and r's Template fields) and, for a Claude
+// launch with delivery typed, offers delivery busy_send.
+func launchDefaultsGate(r spawn.Resolved, call spawn.SpawnParams) error {
+	target := "spawn of agent " + r.Agent
+	typed := r.Delivery != nil && *r.Delivery == config.DeliveryTyped
+	if typed {
+		target += " with delivery typed"
+	}
+	coverage := spawn.LaunchCoverage(r.Agent, r.Delivery)
+	named := agentDefaultsNamed(r.SendMode, r.ConfirmedDelivery, r.ConfirmFromTranscripts)
+	if named != "" && coverage == store.BusySendNotCovered {
+		return launchNotCoveredError(target, named,
+			agentDefaultsList(call.SendMode, call.ConfirmedDelivery, call.ConfirmFromTranscripts),
+			agentDefaultsList(r.TemplateSendMode, r.TemplateConfirmedDelivery, r.TemplateConfirmFromTranscripts),
+			r.Template, typed)
+	}
+	return busySendDefaultsGate(target, r.Agent, coverage, named, r.SendMode)
 }
 
 // validateExplicitInstanceID rejects a caller-supplied instance id that
@@ -250,7 +288,8 @@ func hasControlChar(id string) bool {
 // id would start a second agent. Then retry an explicit InstanceID with
 // ReuseFinished and the row's agent (SpawnParams.Agent; the error's
 // description names it, and get shows it): without ReuseFinished, the spawn
-// collides with the id's finished row (ErrInstanceIdCollision).
+// collides with the id's finished row (ErrInstanceIdCollision). For Claude,
+// state delivery as busy_send or typed in the Template or on each call.
 //
 // The spawn names its agent (case-sensitive): SpawnParams.Agent,
 // else the template's agent, else the call is refused with ErrAgentMissing; no
@@ -260,7 +299,7 @@ func hasControlChar(id string) bool {
 // supplied list, an empty one included, replaces the template's and is never
 // refused for its owner. A codex agent launches the interactive Codex program
 // in the same tmux session, with the same row, labels and delivery contract as
-// a claude one; every refusal below applies to it, and agent-director's own
+// a claude one; the agent-independent refusals below apply to it, and agent-director's own
 // per-launch settings (hooks, hook trust, the typing setting) are passed on its
 // command line, never written to a Codex folder.
 //
@@ -374,13 +413,28 @@ func hasControlChar(id string) bool {
 //     raw malformed key text. Nothing is written or launched.
 //   - ErrInvalidFlags: InstanceID contains an ASCII control character,
 //     IdleScreenTimeoutSeconds is negative or above 9223372036, or SendMode
-//     is neither wait_turn nor steer_turn; or the composed launch's argv/env
+//     is neither wait_turn nor steer_turn, or Delivery is neither busy_send
+//     nor typed; or the composed launch's argv/env
 //     exceeds the exec-size preflight budget or contains NUL. Refused before
 //     pre-trust, launch files, the insert or reuse reset; no row is inserted or
 //     changed and nothing is launched.
+//   - ErrDeliveryMissing: the resolved Agent is Claude without delivery from
+//     the call or Template. State delivery as busy_send or typed in the
+//     Template or on the call; nothing is written or launched.
+//   - ErrDeliveryUnsupported: the resolved Agent is not Claude and delivery
+//     (busy_send or typed) comes from the call, Template or both. Leave it
+//     off the call and, if the Template states it, name a Template without
+//     delivery, remove delivery from that Template, or launch without it.
+//     Refused after agent validation, before defaults, writes or launch.
 //   - ErrCantSend: SendMode, ConfirmedDelivery or ConfirmFromTranscripts is
-//     set, by the call or its template, and busy send does not cover the
-//     resolved agent: reason agent_not_covered; or SendMode is one the
+//     set, by the call or its template, and busy send would not cover the
+//     Launch (busy send does not cover the resolved agent, or a Claude launch
+//     uses Delivery typed, from the call or its template): reason
+//     agent_not_covered. Its description names each source: leave a value
+//     off the call; for one the template sets, name a template without it,
+//     remove it from that template, or launch without the template; for
+//     delivery typed, the same call with delivery busy_send is covered. Or
+//     SendMode is one the
 //     covered agent is not offered: reason steer_unsupported
 //     ([CantSendDetails]); after validation and before anything is written or
 //     launched. Accepted, they are published with the new conversation over

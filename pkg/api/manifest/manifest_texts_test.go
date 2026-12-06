@@ -235,6 +235,14 @@ func busySendTextCases() []textCase {
 		}
 		cases = append(cases, textCase{verb: verb, param: "confirm_from_transcripts", c: tokens("experimental", "Experimental")})
 	}
+	// b.7ff: switching delivery can replace or drop the saved Agent Defaults.
+	for _, p := range []string{"send_mode", "confirmed_delivery", "confirm_from_transcripts"} {
+		cases = append(cases, textCase{verb: "resume", param: p, c: apitest.DescCase{
+			Name:    "saved defaults only without a delivery switch",
+			Require: []string{"only without a delivery switch", "docs/caller-contract.md#launch-end-resume-and-reuse"},
+			Forbid:  []string{"Omitted keeps the conversation's."},
+		}})
+	}
 	cases = append(cases,
 		textCase{verb: "pause", param: "only_if_waiting", c: tokens("Covered Agents only, else not pausable",
 			"Covered Agents only", "ErrSpawnNotPausable, err_details cause agent_not_covered", "nothing is ended", "false or omitted: today's pause")},

@@ -24,7 +24,7 @@ const (
 	advResumeRetryLater   = "nothing was done; retry later"
 	advResumeWaitRule     = "do not retry until get shows the row ended or missing"
 	advResumeLaunchRule   = "the session may have been created; the row stays pending; " + advResumeWaitRule
-	advResumeRemovedRetry = "there is no row left to resume; later, a spawn of the id starts afresh"
+	advResumeRemovedRetry = "there is no row left to resume; later, a spawn of the id starts afresh; for Claude, state delivery as busy_send or typed in the Template or on the call"
 	advResumeHeldRetryDoc = "followed by the restore: retry later if the row was restored; if it could not be restored, or changed after the move, " + advResumeWaitRule + "; if it was removed, there is no row to resume, and later a spawn of the id starts afresh"
 )
 
@@ -246,6 +246,7 @@ func TestAdviceFollow_B9_RestoreSentenceNextStep(t *testing.T) {
 func TestAdviceFollow_B10_HeldRetryLater(t *testing.T) {
 	// Serial: it checks every record written to the shared trail since its mark.
 	adviceAssertGoDoc(t, "resume.go", "Resume", advResumeHeldRetryDoc)
+	adviceAssertGoDoc(t, "resume.go", "Resume", "later a spawn of the id starts afresh; for Claude, state delivery as busy_send or typed in the Template or on the call.")
 	for _, h := range adviceHeldFollows() {
 		for _, rs := range advResumeRestores(store.StateEnded) {
 			if h.pendingOnly && rs.after != store.StatePending {

@@ -33,7 +33,7 @@ func assertSpawnRefused(t *testing.T, r envRefusal, template bool) {
 	t.Helper()
 	env := newSpawnEnv(t)
 	own := seedTrustConfig(t, env.home, trustLacksEntry)
-	p := api.SpawnParams{Agent: "claude", CWD: t.TempDir(), ExtraEnv: r.extraEnv}
+	p := api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", CWD: t.TempDir(), ExtraEnv: r.extraEnv}
 	if template {
 		body := apitest.TemplateBody(apitest.TemplateFields{Agent: "claude", ExtraEnv: r.extraEnv})
 		if _, err := apitest.SeedTemplate(filepath.Join(adConfigDir(env.home), "templates"), "refused-env", body); err != nil {

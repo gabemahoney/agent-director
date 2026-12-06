@@ -135,7 +135,7 @@ func TestQualificationForceSightingWorkloadExit(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			u := newWorkloadUnit(t, "force-states")
-			if _, _, err := u.r.AD(context.Background(), "unit-spawn", "spawn", "--instance-id", "live-"+u.r.Manifest.RunID+"-sighting", "--cwd", t.TempDir()); err != nil {
+			if _, _, err := u.r.AD(context.Background(), "unit-spawn", "spawn", "--delivery", "busy_send", "--instance-id", "live-"+u.r.Manifest.RunID+"-sighting", "--cwd", t.TempDir()); err != nil {
 				t.Fatal(err)
 			}
 			u.r.Manifest.Owned = []runner.Owned{u.owner}
@@ -208,7 +208,7 @@ func TestQualificationToolWindowCorrelation(t *testing.T) {
 				}
 				return false, 0, nil
 			}
-			if _, _, err := u.r.AD(context.Background(), "unit-spawn", "spawn", "--instance-id", "live-"+u.r.Manifest.RunID+"-window", "--cwd", t.TempDir()); err != nil {
+			if _, _, err := u.r.AD(context.Background(), "unit-spawn", "spawn", "--delivery", "busy_send", "--instance-id", "live-"+u.r.Manifest.RunID+"-window", "--cwd", t.TempDir()); err != nil {
 				t.Fatal(err)
 			}
 			u.r.Manifest.Owned = []runner.Owned{u.owner}

@@ -194,7 +194,8 @@ func assertMarkTick(t *testing.T, mark int, r hnRow, reason, lookup string) {
 // row's held name and another store's holder are the call table's (lookup_calltable_findmissing_test.go), which
 // checks the tick reason and one record's source and row_result, not the record's other fields.
 func TestFindMissingHeldNameRecord(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	const dollarName = "held$name" // its stored forms are held$name and held\$name
 	launchSec := fmNow.Unix()
 	leftover := func(created int64) func(*hnEnv, hnRow) []tmuxfix.SeedSession {
@@ -236,6 +237,7 @@ func TestFindMissingHeldNameRecord(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			isolateFindMissingTrail(t)
 			e := newHNEnv(t)
 			var opts []apitest.SpawnOption
 			if tc.rowName != "" {
@@ -279,9 +281,11 @@ func TestFindMissingHeldNameRecord(t *testing.T) {
 // the holder is untouched.
 func TestFindMissingHeldNamePendingGrace(t *testing.T) {
 	// Serial: it checks every record written to the shared trail since its mark.
+	isolateFindMissingTrail(t)
 	for _, kind := range []struct{ name, sessionID string }{{"fresh spawn", ""}, {"resumed", uuid.NewString()}} {
 		for _, earlier := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/earlier process alive %t", kind.name, earlier), func(t *testing.T) {
+				isolateFindMissingTrail(t)
 				e := newHNEnv(t)
 				r := e.pending(t, "p-1", kind.sessionID)
 				perm, err := apitest.SeedPermissionRequest(e.dbPath, r.id, "Bash")
@@ -342,7 +346,8 @@ func TestFindMissingHeldNamePendingGrace(t *testing.T) {
 // TestFindMissingHeldNameGuard: a mark that finds the row changed or absent, or fails in the store, lists nothing,
 // ticks nothing, and leaves one record saying so (left_changed, or still_pending with store_error).
 func TestFindMissingHeldNameGuard(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	cases := []struct {
 		name      string
 		arrange   func(t *testing.T, e *hnEnv, r hnRow)
@@ -373,6 +378,7 @@ func TestFindMissingHeldNameGuard(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			isolateFindMissingTrail(t)
 			e := newHNEnv(t)
 			r := e.pending(t, "g-1", "")
 			e.rec.SeedSessions(apitest.TestSocket, hnHolder(r.name, tmux.Label{}, hnCreated))

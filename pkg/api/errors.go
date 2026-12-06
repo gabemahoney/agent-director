@@ -39,17 +39,20 @@ var ErrSpawnNotInteractive = errors.New("ErrSpawnNotInteractive")
 // unconfirmed, or manual, permission-pane or pause dispatch or input cleanup
 // could not confirm its outcome. SubmissionUnconfirmedDetails distinguishes
 // not_started, partial_input_unconfirmed and submission_unconfirmed for native
-// delivery, Codex fallback paste and that dispatch, not_started for pending
-// Claude fallback input whose terminal, SessionStart, 1.5 s settle since first
-// observing waiting, or launch and guard revalidation was not ready within
-// 12 s, whose wait was cancelled or reached the call's deadline, or whose input
-// admission then refused it (nothing typed; the same call can be made again
-// later), and gateway_refused for a Cursor row's
-// gateway refusing the submission. Native delivery requires durable exact
-// transcript proof; pending Codex and Claude fallback use bounded hook
-// observation, whose failure carries only KeysSent, SubmissionConfirmed and
-// RowState. Partial or uncertain input may still submit later; never replay
-// text or Enter automatically.
+// delivery, Codex fallback paste and that dispatch; not_started for pending
+// ordinary or fresh waiting Claude fallback text refused before input by
+// readiness or preparation checks (cancellation or missing PaneTerminalTmux
+// included); and gateway_refused for a Cursor row's gateway refusing input.
+// Fresh Claude readiness includes no_enter; only text plus Enter observes an
+// owned turn start on the same launch and session. See [SendKeys] and its
+// caller-contract link for freshness, timing and recovery. Native delivery
+// requires durable exact transcript proof. Pending Codex/Claude hook
+// observation and fresh waiting Claude turn-start observation are bounded;
+// their failure carries only KeysSent, SubmissionConfirmed and RowState.
+// Other validation, guard, transport and cleanup errors keep their existing
+// classifications. Attempted input is never relabeled not_started; partial or
+// uncertain input may still submit later. Never replay text or Enter
+// automatically.
 // Only native attempts support passive reconciliation by repeating the original
 // delivery_request_id after the state, relay, dialog and ordinary-Codex error
 // guards pass. An errored Codex row returns ErrCodexTurnErrored instead of
@@ -62,6 +65,17 @@ var ErrSpawnNotInteractive = errors.New("ErrSpawnNotInteractive")
 // get, answer or clear what holds the input before sending again, or kill and
 // resume the row.
 var ErrSubmissionUnconfirmed = errors.New("ErrSubmissionUnconfirmed")
+
+// ErrDeliveryUnsupported means a non-Claude launch or Template states delivery.
+// Only Claude accepts busy_send or typed. Remove delivery from every stated
+// source: the call and/or Template. It carries no err_details.
+var ErrDeliveryUnsupported = errors.New("ErrDeliveryUnsupported")
+
+// ErrDeliveryMissing means a Claude launch or named-Claude Template has no
+// delivery setting. State delivery as busy_send or typed in the Template or
+// on the call; a resume with no Template on record needs it on the call.
+// Nothing was written or launched. It carries no err_details.
+var ErrDeliveryMissing = errors.New("ErrDeliveryMissing")
 
 // ErrCantSend is a busy-send refusal (SR-9.4): nothing was stored, sent or
 // typed. Its err_details (CantSendDetails) carry class cant_send, the
@@ -138,7 +152,8 @@ var ErrPauseTimeout = errors.New("ErrPauseTimeout")
 // still shows no session id, spawn the id again, opting in to reuse
 // (SpawnParams.ReuseFinished, --reuse-finished) and passing the row's agent
 // (SpawnParams.Agent, --agent; the description names the row's recorded one),
-// since there is no conversation to resume. Cursor instead preserves the
+// since there is no conversation to resume. For Claude, state delivery as
+// busy_send or typed in the Template or on the call. Cursor instead preserves the
 // original row and artifacts and starts a fresh unique instance with --agent
 // cursor. It is also returned when resume
 // loses a race: the row changed between resume's read and its move to
@@ -155,6 +170,7 @@ var ErrSpawnNotResumable = errors.New("ErrSpawnNotResumable")
 // To recover, spawn again with the same id, opting in to reuse
 // (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent,
 // which get shows) to start a fresh conversation in the retained life.
+// For Claude, state delivery as busy_send or typed in the Template or on the call.
 // Cursor instead preserves the original row/session/transcript/artifacts and
 // starts a fresh unique instance: from the intended project directory run
 // agent-director spawn --agent cursor --cwd "$PWD", omitting instance_id.
@@ -179,7 +195,8 @@ var ErrNoSessionId = errors.New("ErrNoSessionId")
 // opting in to reuse
 // (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent,
 // which get shows) for a fresh conversation in the retained life; older
-// sessions remain listed for inspection only. An agent switch or switch back starts
+// sessions remain listed for inspection only. For Claude, state delivery as
+// busy_send or typed in the Template or on the call. An agent switch or switch back starts
 // a new life with no memory of the earlier one.
 var ErrJsonlMissing = errors.New("ErrJsonlMissing")
 
@@ -194,6 +211,7 @@ var ErrJsonlMissing = errors.New("ErrJsonlMissing")
 // (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent,
 // which get shows) for a fresh conversation in the retained life. An agent
 // switch or switch back starts a new life with no memory of the earlier one.
+// For Claude, state delivery as busy_send or typed in the Template or on the call.
 var ErrJsonlNeverWritten = errors.New("ErrJsonlNeverWritten")
 
 // ErrSendKeysWhileRelayed is returned by send-keys, plain or a pane answer

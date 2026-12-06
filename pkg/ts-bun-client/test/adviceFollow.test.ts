@@ -194,36 +194,37 @@ test("K5 spawn with no agent: passing agent as advised launches a row that runs 
     using client = await openClient(homeStore(homeDir));
     const phrase = "pass agent claude, codex or cursor (--agent on the CLI), or put agent in the template";
 
-    const refusal = await rejection(client.spawn({ cwd: homeDir, instance_id: "k5-id" }));
+    const refusal = await rejection(client.spawn({ cwd: homeDir, delivery: "busy_send", instance_id: "k5-id" }));
 
     expect(refusal).toBeInstanceOf(ErrAgentMissing);
     expect((refusal as ErrAgentMissing).errDescription).toContain(phrase);
     // The advice names the param ("agent") and its values; the first is passed as told.
     const [, param, value] = /pass (\w+) (\w+), codex or cursor \(--agent/.exec((refusal as ErrAgentMissing).errDescription)!;
-    const spawned = await client.spawn({ cwd: homeDir, instance_id: "k5-id", [param!]: value } as never);
+    const spawned = await client.spawn({ cwd: homeDir, delivery: "busy_send", instance_id: "k5-id", [param!]: value } as never);
     expect(spawned.instance_id).toBe("k5-id");
     expect((await client.get({ instance_id: "k5-id" })).agent).toBe(value);
   });
 }, 10_000);
 
-// K6 (SR-1.6): make-template's "agent_args are set but no agent is given; pass agent claude, codex or cursor, or remove agent_args"
-const k6Fixes: [string, { agent?: string; agent_args?: string[] }][] = [
-  ["pass agent", { agent: "claude", agent_args: ["--model", "opus"] }],
+// K6 (SR-1.6): follow make-template's agent/removal remedy; only the named-Claude
+// remedy also adds delivery on the call, as the refusal now instructs.
+const k6Fixes: [string, { agent?: string; delivery?: "busy_send"; agent_args?: string[] }][] = [
+  ["pass agent", { agent: "claude", delivery: "busy_send", agent_args: ["--model", "opus"] }],
   ["pass cursor", { agent: "cursor", agent_args: ["--plan", "--", "--resume\n多行 🦋"] }],
   ["remove agent_args", {}],
 ];
 test.each(k6Fixes)("K6 make-template agent_args with no agent: to %s, as advised, saves the template", async (_label, fix) => {
   await withTempHome(async (homeDir) => {
     using client = await openClient(homeStore(homeDir));
-    const params = { name: "k6", cwd: homeDir, agent_args: ["--model", "opus"] };
+    const params = { name: "k6", cwd: homeDir, agent_args: fix.agent_args ?? ["--model", "opus"] };
 
     const refusal = await rejection(client.makeTemplate(params));
 
     expect(refusal).toBeInstanceOf(ErrTemplateAgentMissing);
     expect((refusal as ErrTemplateAgentMissing).errDescription).toContain(
-      "agent_args are set but no agent is given; pass agent claude, codex or cursor, or remove agent_args",
+      "agent_args are set but no agent is given; pass agent claude, codex or cursor, or remove agent_args; for a template naming claude, also state delivery as busy_send or typed on the call",
     );
-    const saved = await client.makeTemplate({ name: "k6", cwd: homeDir, ...fix });
+    const saved = await client.makeTemplate({ ...params, ...fix, agent_args: fix.agent_args });
     expect(fs.existsSync(saved.path)).toBe(true);
   });
 }, 10_000);
@@ -231,8 +232,8 @@ test.each(k6Fixes)("K6 make-template agent_args with no agent: to %s, as advised
 // K7 (SR-1.6): ErrAgentArgsMismatch's "spawn agent <the template's agent>, or pass this call's own non-empty
 // agent_args, which replace the template's"
 const k7Mismatch = async (client: Client, cwd: string, templateAgent: string, callAgent: string, id: string) => {
-  await client.makeTemplate({ name: "k7", cwd, agent: templateAgent, agent_args: ["--model", "opus"] });
-  const refusal = await rejection(client.spawn({ cwd, template: "k7", agent: callAgent, instance_id: id }));
+  await makeTemplateClaude(client, { name: "k7", cwd, agent: templateAgent, agent_args: ["--model", "opus"] });
+  const refusal = await rejection(spawnClaude(client, { cwd, template: "k7", agent: callAgent, instance_id: id }));
   expect(refusal).toBeInstanceOf(ErrAgentArgsMismatch);
   expect((refusal as ErrAgentArgsMismatch).errDescription).toContain(
     ", or pass this call's own non-empty agent_args, which replace the template's",
@@ -260,7 +261,7 @@ test("K7 ErrAgentArgsMismatch: passing this call's own agent_args replaces the t
 
     await k7Mismatch(client, homeDir, "codex", "claude", "k7-own");
 
-    await client.spawn({ cwd: homeDir, template: "k7", agent: "claude", instance_id: "k7-own", agent_args: ["--model", "sonnet"] });
+    await spawnClaude(client, { cwd: homeDir, template: "k7", instance_id: "k7-own", agent_args: ["--model", "sonnet"] });
     expect(await client.get({ instance_id: "k7-own" })).toMatchObject({ agent: "claude", agent_args: ["--model", "sonnet"] });
   });
 }, 10_000);

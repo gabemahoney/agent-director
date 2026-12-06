@@ -69,7 +69,20 @@ func TestBusySendCLIFlagsReachTheVerb(t *testing.T) {
 			cases = append(cases, flagCase{verb, store.StateEnded, o.flags, "ErrCantSend", "so " + o.param + " cannot apply", cantSend})
 		}
 	}
+	for _, verb := range []string{"spawn", "resume", "make-template"} {
+		for _, value := range []string{"busy_send", "typed", "", "Busy_Send"} {
+			name, desc := "ErrDeliveryUnsupported", "delivery (busy_send or typed) from the call requires Claude; leave delivery off the call"
+			if value == "" || value == "Busy_Send" {
+				name, desc = "ErrInvalidFlags", `delivery "`+value+`" must be busy_send or typed`
+				if verb == "make-template" {
+					name, desc = "ErrTemplateMalformed", `delivery "`+value+`" (want busy_send/typed)`
+				}
+			}
+			cases = append(cases, flagCase{verb, store.StateEnded, []string{"--delivery=" + value}, name, desc, nil})
+		}
+	}
 	cases = append(cases,
+		flagCase{"reuse", store.StateEnded, []string{"--delivery=typed"}, "ErrDeliveryUnsupported", "delivery (busy_send or typed) from the call requires Claude", nil},
 		flagCase{"reuse", store.StateEnded, []string{"--confirmed-delivery"}, "ErrCantSend", "so confirmed_delivery cannot apply", cantSend},
 		flagCase{"pause", store.StateEnded, []string{"--only-if-waiting"}, "ErrSpawnNotPausable", "only_if_waiting needs a Covered Agent",
 			map[string]any{"cause": "agent_not_covered"}},
@@ -229,10 +242,10 @@ func cliRefusedForce(t *testing.T, raw json.RawMessage, reason string) string {
 }
 
 // TestBusySendCLIAgentlessTemplateKeepsExplicitFalse: make-template with no
-// agent saves --send-mode wait_turn and --confirmed-delivery=false as keys,
+// agent saves --delivery busy_send, --send-mode wait_turn and --confirmed-delivery=false as keys,
 // the explicit false included, and leaves the unnamed option unset.
 func TestBusySendCLIAgentlessTemplateKeepsExplicitFalse(t *testing.T) {
-	stdout, stderr, code := runCLI(t, "make-template", "--name", "cli-busy-tpl", "--send-mode", "wait_turn", "--confirmed-delivery=false")
+	stdout, stderr, code := runCLI(t, "make-template", "--name", "cli-busy-tpl", "--delivery", "busy_send", "--send-mode", "wait_turn", "--confirmed-delivery=false")
 	var res struct {
 		Path string `json:"path"`
 	}
@@ -240,7 +253,7 @@ func TestBusySendCLIAgentlessTemplateKeepsExplicitFalse(t *testing.T) {
 		t.Fatalf("make-template exit = %d, stdout = %q, stderr = %q; want its path", code, stdout, stderr)
 	}
 	body, err := os.ReadFile(res.Path)
-	if want := "send_mode = \"wait_turn\"\nconfirmed_delivery = false\n"; err != nil || string(body) != want {
+	if want := "delivery = \"busy_send\"\nsend_mode = \"wait_turn\"\nconfirmed_delivery = false\n"; err != nil || string(body) != want {
 		t.Errorf("template = %q (%v); want exactly %q", body, err, want)
 	}
 }
