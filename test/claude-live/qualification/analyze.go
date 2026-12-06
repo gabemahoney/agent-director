@@ -40,6 +40,13 @@ func AnalyzePhase(root string) runner.Verdict {
 		return PhaseResult(c.Manifest, []runner.Result{errorResult("evidence", err)})
 	}
 	checks := []runner.Result{checkAccounting(c), checkScheduledStarts(c), checkCleanup(c)}
+	for _, owner := range c.Owners {
+		if owner.TranscriptError != nil {
+			r := errorResult("transcript/"+owner.Owner.InstanceID+"/"+owner.Owner.LaunchToken, owner.TranscriptError)
+			r.Evidence = []string{owner.TranscriptRef}
+			checks = append(checks, r)
+		}
+	}
 	checks = append(checks, providerRefusalResults(c)...)
 	if c.Manifest.Phase != "uncovered" && c.Manifest.Phase != "signals" && c.Manifest.Phase != DeliverySwitchPhase {
 		doc, docErr := c.read("raw/caller-contract.md")

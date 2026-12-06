@@ -364,6 +364,12 @@ func TestSendKeysSubmissionApplicability(t *testing.T) {
 		{"pending Codex", codexSpec(store.StatePending, agentAlive, false), api.SendKeysParams{Text: skpText}, true, true},
 		{"pending typed Claude no_enter", killRowSpec{State: store.StatePending, Opts: agentRowOpts("claude", apitest.WithBusySendCapabilities(nil))}, api.SendKeysParams{Text: "manual $", NoEnter: true}, false, false},
 		{"pending typed Claude key", killRowSpec{State: store.StatePending, Opts: agentRowOpts("claude", apitest.WithBusySendCapabilities(nil))}, api.SendKeysParams{Key: "Enter"}, false, false},
+		// b.7gi A1: fresh no_enter text gets readiness, but never submission
+		// observation. Key, empty and hash inputs keep their existing paths.
+		{"fresh typed Claude no_enter", killRowSpec{State: store.StateWaiting, Opts: agentRowOpts("claude", apitest.WithBusySendCapabilities(nil))}, api.SendKeysParams{Text: "manual $", NoEnter: true}, false, false},
+		{"fresh typed Claude key", killRowSpec{State: store.StateWaiting, Opts: agentRowOpts("claude", apitest.WithBusySendCapabilities(nil))}, api.SendKeysParams{Key: "Enter"}, false, false},
+		{"fresh typed Claude empty", killRowSpec{State: store.StateWaiting, Opts: agentRowOpts("claude", apitest.WithBusySendCapabilities(nil))}, api.SendKeysParams{}, false, false},
+		{"fresh typed Claude hash", killRowSpec{State: store.StateWaiting, Opts: agentRowOpts("claude", apitest.WithBusySendCapabilities(nil))}, api.SendKeysParams{Text: "manual $", ExpectPaneSHA256: fmt.Sprintf("%x", sha256.Sum256(nil))}, false, false},
 		{"pending Cursor", killRowSpec{State: store.StatePending, Opts: agentRowOpts("cursor")}, api.SendKeysParams{Text: skpText}, false, false},
 		{"waiting Codex", codexSpec(store.StateWaiting, agentAlive, false), api.SendKeysParams{Text: skpText}, true, false},
 		{"working Codex", codexSpec(store.StateWorking, agentAlive, false), api.SendKeysParams{Text: skpText}, true, false},
@@ -394,8 +400,12 @@ func TestSendKeysSubmissionApplicability(t *testing.T) {
 					t.Errorf("submission reads/waits = %d/%d; want none", e.s.reads, e.waits)
 				}
 			}
-			if reads := len(e.rec.SocketCallsOf(tmux.CallPaneTerminal)); reads != 0 {
-				t.Errorf("terminal reads=%d; want none", reads)
+			wantTerminalReads := 0
+			if tc.name == "fresh typed Claude no_enter" {
+				wantTerminalReads = 2
+			}
+			if reads := len(e.rec.SocketCallsOf(tmux.CallPaneTerminal)); reads != wantTerminalReads {
+				t.Errorf("terminal reads=%d; want %d", reads, wantTerminalReads)
 			}
 			pastes := 0
 			for _, call := range e.rec.SocketCallsOf(tmux.CallSendText) {

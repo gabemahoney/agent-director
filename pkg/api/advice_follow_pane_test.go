@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1071,6 +1072,68 @@ func TestAdviceFollow_E16_CodexFallbackRequiresPasteCapability(t *testing.T) {
 	assertInputWrites(t, e.killEnv, r, skpText)
 	if !e.rec.SocketCallsOf(tmux.CallSendText)[0].Paste {
 		t.Fatal("replacement adapter did not paste")
+	}
+}
+
+// E43 (b.7gi): "the same send-keys can be retried with an adapter that supports that capability".
+func TestAdviceFollow_E43_FreshClaudeRequiresTerminalCapability(t *testing.T) {
+	t.Parallel()
+	for _, noEnter := range []bool{false, true} {
+		name := "text_enter"
+		if noEnter {
+			name = "no_enter"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newNativeSubmissionEnv(t)
+			e.env.Input = nil
+			r := e.seedRow(t, killRowSpec{State: store.StateWaiting, SessionID: "adapter-session", Opts: []apitest.SpawnOption{apitest.WithAgent(store.AgentClaude), apitest.WithBusySendCapabilities(nil)}})
+			before := e.columns(t, r.ID)
+			p := api.SendKeysParams{InstanceID: r.ID, Text: skpText, NoEnter: noEnter}
+			// Preserve the ordinary interface while hiding optional terminal reads.
+			legacy := struct{ api.SendKeysTmux }{e.rec}
+			_, err := api.SendKeys(e.s, legacy, e.env, p)
+			d := assertDeliveryError(t, err, "not_started", 0, false)
+			const reason = "the tmux adapter cannot read the agent's terminal mode, which fresh Claude fallback input waits on; nothing was typed, so the same send-keys can be retried with an adapter that supports that capability"
+			want := api.SubmissionUnconfirmedDetails{Outcome: "not_started", Phase: "pre_input", RowState: store.StateWaiting, Reason: reason}
+			if d != want {
+				t.Fatalf("capability refusal=%+v; want %+v", d, want)
+			}
+			adviceAssertAdvice(t, err, api.ErrSubmissionUnconfirmed, reason)
+			e.assertNoTmuxCall(t)
+			e.assertRowUnchanged(t, r.ID, before)
+			if e.slept != 0 {
+				t.Fatal("missing capability waited")
+			}
+			e.rec.AfterCall(tmux.CallSendKey, func(c tmuxfix.SocketCall, err error) {
+				if err == nil && c.Key == "Enter" {
+					if err := fireClaudeHook(t, e.killEnv, r.ID, r.Spawn.SessionID, "UserPromptSubmit", nil, io.Discard); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			// Follow the advice literally: identical parameters, capable adapter.
+			start := e.clock.Now()
+			res, err := api.SendKeys(e.s, e.rec, e.env, p)
+			if err != nil || jsonOf(t, res) != "{}" {
+				t.Fatalf("replacement adapter: result=%+v err=%v", res, err)
+			}
+			if elapsed := e.clock.Now().Sub(start); elapsed < 1500*time.Millisecond || elapsed > 1501*time.Millisecond {
+				t.Fatalf("replacement adapter settle=%v", elapsed)
+			}
+			wantStarts, wantState := int64(1), store.StateWorking
+			if noEnter {
+				wantStarts, wantState = 0, store.StateWaiting
+			}
+			calls := e.rec.SocketCallsOf(tmux.CallSendText)
+			if len(calls) != 1 || calls[0].Text != p.Text || calls[0].Socket != r.Socket || calls[0].Target != r.Spawn.Identity.PaneID || calls[0].PressEnter || len(ordinaryEnters(e.killEnv)) != int(wantStarts) {
+				t.Fatalf("replacement adapter input=%+v enters=%+v", calls, ordinaryEnters(e.killEnv))
+			}
+			row, err := e.st.GetSpawn(r.ID)
+			if err != nil || row.TurnStarts != wantStarts || row.State != wantState {
+				t.Fatalf("owned turn: starts=%d state=%s err=%v; want %d/%s", row.TurnStarts, row.State, err, wantStarts, wantState)
+			}
+		})
 	}
 }
 

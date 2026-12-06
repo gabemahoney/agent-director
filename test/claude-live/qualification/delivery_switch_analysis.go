@@ -18,6 +18,7 @@ import (
 // Capture and never consult HOME, a live database, the filesystem or commands.
 func analyzeDeliverySwitch(c Capture) []runner.Result {
 	out := deliveryTypedEvidence(&c)
+	out = append(out, deliveryRefusalEvidence(&c)...)
 	doc, docErr := c.read("raw/docs/caller-contract.md")
 	var saved DeliverySwitchContract
 	savedErr := c.json("raw/delivery-switch-contract.json", &saved)
@@ -116,6 +117,10 @@ func deliverySwitchCommand(c Capture, name, verb string) (runner.Command, json.R
 		return cmd, nil, corrupt("command %s has contradictory verb/time", name)
 	}
 	if cmd.ExitCode != 0 || cmd.Timeout || cmd.SpawnError != "" {
+		if verb == "send-keys" && (name == "DS1" || name == "DS3") && cmd.ExitCode > 0 && !cmd.Timeout && cmd.SpawnError == "" {
+			b, err := deliveryTypedRefusal(c, cmd)
+			return cmd, b, err
+		}
 		return cmd, nil, corrupt("command %s did not succeed; no retry is authorized", name)
 	}
 	for _, ob := range c.Observations {
@@ -334,7 +339,7 @@ func deliveryIntake(c Capture, id string, typed bool) (signals.Intake, error) {
 }
 func deliveryIntakeCheck(c Capture, id string, typed bool) runner.Result {
 	in, err := deliveryIntake(c, id, typed)
-	cmd, _, commandErr := deliverySwitchCommand(c, id, "send-keys")
+	cmd, response, commandErr := deliverySwitchCommand(c, id, "send-keys")
 	if commandErr == nil {
 		x, ok := c.caseByID(id)
 		if !ok {
@@ -353,7 +358,11 @@ func deliveryIntakeCheck(c Capture, id string, typed bool) runner.Result {
 	if !deliveryHasCharge(c, id) {
 		physicalErr = deliveryErrors(physicalErr, absent("case %s is not reconciled", id))
 	}
-	checks := []runner.Result{deliveryJudgment(id+"/intake", err, in), deliveryJudgment(id+"/command", commandErr, cmd, cmd.Stdout), deliveryJudgment(id+"/start", physicalErr, nil)}
+	commandResult := deliveryJudgment(id+"/command", commandErr, cmd, cmd.Stdout)
+	if commandErr != nil && evidenceStatus(commandErr) == "not_completed" && len(response) != 0 {
+		commandResult = result(id+"/command", "not_completed", commandErr.Error(), "confirmed typed submission", map[string]any{"command": cmd, "response": response}, cmd.Stdout, cmd.Stderr)
+	}
+	checks := []runner.Result{deliveryJudgment(id+"/intake", err, in), commandResult, deliveryJudgment(id+"/start", physicalErr, nil)}
 	if typed {
 		checks = append(checks, deliveryRawCheck(c, id, cmd), deliveryTypedSubmissionCheck(c, id))
 	}

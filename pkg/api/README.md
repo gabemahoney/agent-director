@@ -494,9 +494,15 @@ paths:
   `PasteKeysPaneGuarded(socket, paneID, text string, beforeWrite func(enter bool) error) error`.
   It invokes the guard immediately before paste and Enter and stops on refusal,
   with the same framing and error rules as `PasteKeysTmux`.
-Adapters without a needed paste capability receive a pre-input `not_started`
-refusal on that fallback path. The default client provides both.
-See their godoc for each field's contract.
+- `PaneTerminalTmux` is required for Claude fallback readiness: pending ordinary
+  text with Enter and fresh waiting text with or without Enter. See its godoc
+  for the bounded, read-only `PaneTerminalRaw` method contract, and
+  [Fresh Claude input](../../docs/caller-contract.md#fresh-claude-input) for timing
+  and recovery.
+
+Adapters without a needed capability receive a pre-input `not_started`
+refusal before anything is typed on that fallback path. The default client
+provides all three capabilities. See each interface's godoc for its contract.
 
 ---
 

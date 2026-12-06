@@ -23,7 +23,8 @@ func TestSendKeysPlainLaunchRetainsEstablishedInput(t *testing.T) {
 			for _, state := range []string{store.StateWaiting, store.StateWorking, store.StateAskUser, store.StateCheckPermission} {
 				t.Run(state, func(t *testing.T) {
 					e := newNativeSubmissionEnv(t)
-					r := e.seedRow(t, killRowSpec{State: state, Opts: agentRowOpts(agent, apitest.WithBusySendCapabilities(nil))})
+					// b.7gi: established means this launch has recorded a prior turn.
+					r := e.seedRow(t, killRowSpec{State: state, Opts: agentRowOpts(agent, apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1))})
 					e.env.Input = nil // No native launch manifest: the pane is an ordinary stand-in.
 					for _, p := range []api.SendKeysParams{
 						{InstanceID: r.ID, Text: "manual prefix", NoEnter: true},

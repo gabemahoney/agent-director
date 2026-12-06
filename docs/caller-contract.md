@@ -321,6 +321,7 @@ including one opening just before typing. A person's typing can join the
 message. Follow [Ordinary text submission](#ordinary-text-submission),
 [Manual input ownership](#manual-input-ownership) and
 [pause outcomes](#when-pause-cannot-confirm-exit) for outcomes and recovery.
+The first text after spawn or resume follows [Fresh Claude input](#fresh-claude-input).
 
 ## Busy-send coverage
 
@@ -1767,8 +1768,9 @@ it does not establish composer readiness.
 After successful pending Codex fallback transport, the call observes the same
 launch for up to 20 s for hook-derived `working`, `ask_user` or
 `check_permission`: startup hooks can lag accepted input. Pending Claude
-fallback retains a 2 s observation after its readiness checks. An earlier
-caller deadline or cancellation ends observation sooner. Success returns `{}`
+fallback retains a 2 s observation after its readiness checks.
+[Fresh waiting Claude input](#fresh-claude-input) requires an owned turn start instead.
+An earlier caller deadline or cancellation ends observation sooner. Success returns `{}`
 without exact transcript confirmation.
 Without that activity it returns `ErrSubmissionUnconfirmed` with
 `keys_sent: true`, `submission_confirmed: false` and `row_state`, without
@@ -1827,7 +1829,7 @@ request discovers late proof for its predecessor,
 it reports `not_started`; re-issue the new request only after the predecessor
 has settled.
 
-Native delivery, Codex fallback refusals or paste-transport failures, and
+Native delivery, fallback readiness refusals or input-transport failures, and
 Cursor gateway refusals use these `ErrSubmissionUnconfirmed` details:
 
 | Field | Meaning |
@@ -1857,7 +1859,7 @@ after a crash.
 Operational input authority is in the configured SQLite database. Persisted
 intent records what may have been attempted, not provider receipt. An uncertain
 commit or released writer lock proves neither delivery nor non-delivery.
-Only exact retained transcript proof confirms submission.
+For native delivery, only exact retained transcript proof confirms submission.
 
 If cleanup fails after native submission or matching-request observation,
 `ErrInternal` carries the unchanged submitted result in `err_details`, including
@@ -1865,6 +1867,37 @@ its exact proof fields. The Go call also returns that same result. This is
 still confirmed submission: never resend because cleanup failed. An existing
 primary error keeps its classification and details, with the cleanup cause
 retained.
+
+### Fresh Claude input
+
+A Claude fallback row is fresh when it is `waiting` after spawn or resume and
+has no recorded turn start in its current launch. Retained conversation history
+does not count. Plain nonempty text, with or without Enter and without `key`,
+`request_token` or `expect_pane_sha256`, takes these startup checks.
+
+Before typing, the call waits up to 12 s for a raw terminal, SessionStart and
+a 1.5 s settle counted from when the call first observes `waiting`. An earlier
+caller deadline or cancellation shortens the wait. A readiness refusal returns
+`ErrSubmissionUnconfirmed` with `outcome: "not_started"`: nothing was typed,
+so retry after its stated condition clears.
+
+After successful text-plus-Enter transport in one call, success `{}` requires
+an owned turn start on the same launch and session within 2 s, even if the turn has
+already stopped back to `waiting`. This means submitted, not turn completion
+or exact transcript confirmation. A caller deadline or cancellation can shorten
+observation. Without proof, the call returns the legacy `ErrSubmissionUnconfirmed`
+above (`keys_sent: true`, no `outcome`); inspect state and the pane, never
+automatically replay text or Enter.
+
+A `no_enter` text call has the same readiness checks but no submission proof;
+`{}` means text transport succeeded. Each still-fresh text call waits its own
+1.5 s settle. A separate `key: Enter` has neither this wait nor submission proof;
+its `{}` remains a key-transport result. Existing validation, state, relay, tmux,
+partial-input and cleanup errors still apply; attempted input is never relabeled
+`not_started`.
+
+Established launches, pending-row handling, native and covered delivery, other
+manual input, Codex and Cursor keep their existing behavior.
 
 ### Cursor input outcomes
 
@@ -1912,7 +1945,8 @@ operations; a Covered Agent's send refuses them as
 [malformed](#covered-sends). On success they return an empty
 object and make no transcript-confirmation claim. Cursor sends with Enter also
 check for [gateway refusal](#cursor-input-outcomes). They serialize with ordinary
-delivery.
+delivery. Fresh Claude `no_enter` text also takes the
+[startup readiness checks](#fresh-claude-input).
 
 Input admission gives writers priority over proof reads: a writer allows up to
 100 ms to gain admission, then up to 2 s for a proof read already in

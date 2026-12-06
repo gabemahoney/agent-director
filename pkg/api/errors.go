@@ -39,17 +39,20 @@ var ErrSpawnNotInteractive = errors.New("ErrSpawnNotInteractive")
 // unconfirmed, or manual, permission-pane or pause dispatch or input cleanup
 // could not confirm its outcome. SubmissionUnconfirmedDetails distinguishes
 // not_started, partial_input_unconfirmed and submission_unconfirmed for native
-// delivery, Codex fallback paste and that dispatch, not_started for pending
-// Claude fallback input whose terminal, SessionStart, 1.5 s settle since first
-// observing waiting, or launch and guard revalidation was not ready within
-// 12 s, whose wait was cancelled or reached the call's deadline, or whose input
-// admission then refused it (nothing typed; the same call can be made again
-// later), and gateway_refused for a Cursor row's
-// gateway refusing the submission. Native delivery requires durable exact
-// transcript proof; pending Codex and Claude fallback use bounded hook
-// observation, whose failure carries only KeysSent, SubmissionConfirmed and
-// RowState. Partial or uncertain input may still submit later; never replay
-// text or Enter automatically.
+// delivery, Codex fallback paste and that dispatch; not_started for pending
+// ordinary or fresh waiting Claude fallback text refused before input by
+// readiness or preparation checks (cancellation or missing PaneTerminalTmux
+// included); and gateway_refused for a Cursor row's gateway refusing input.
+// Fresh Claude readiness includes no_enter; only text plus Enter observes an
+// owned turn start on the same launch and session. See [SendKeys] and its
+// caller-contract link for freshness, timing and recovery. Native delivery
+// requires durable exact transcript proof. Pending Codex/Claude hook
+// observation and fresh waiting Claude turn-start observation are bounded;
+// their failure carries only KeysSent, SubmissionConfirmed and RowState.
+// Other validation, guard, transport and cleanup errors keep their existing
+// classifications. Attempted input is never relabeled not_started; partial or
+// uncertain input may still submit later. Never replay text or Enter
+// automatically.
 // Only native attempts support passive reconciliation by repeating the original
 // delivery_request_id after the state, relay, dialog and ordinary-Codex error
 // guards pass. An errored Codex row returns ErrCodexTurnErrored instead of

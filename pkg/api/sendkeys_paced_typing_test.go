@@ -9,6 +9,7 @@ package api_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -108,8 +109,28 @@ func sendPaced(t *testing.T, tc pacedSend) {
 	if tc.pending {
 		state = store.StatePending
 	}
-	r := e.seedRow(t, killRowSpec{State: state, Opts: agentRowOpts(tc.agent, apitest.WithBusySendCapabilities(nil))})
+	spec := killRowSpec{State: state, Opts: agentRowOpts(tc.agent, apitest.WithBusySendCapabilities(nil))}
+	freshClaude := tc.agent == store.AgentClaude && !tc.pending && !tc.noEnter && tc.hash == ""
+	if freshClaude {
+		spec.SessionID = "paced-session"
+	}
+	r := e.seedRow(t, spec)
 	e.env.Input = &capabilityDeliveryBackend{deliveryBackend: e.b, supported: false}
+	if freshClaude {
+		// b.7gi: these zero-turn waiting rows model the first send. Preserve
+		// the exact transport assertions and supply its owned submit hook.
+		e.rec.AfterCall(tmuxfix.AnyCall, func(c tmuxfix.SocketCall, err error) {
+			if err == nil && (c.Call == tmux.CallSendEnter || c.Call == tmux.CallSendKey && c.Key == "Enter") {
+				if err := fireClaudeHook(t, e.killEnv, r.ID, r.Spawn.SessionID, "UserPromptSubmit", map[string]any{"prompt": tc.text}, io.Discard); err != nil {
+					t.Fatal(err)
+				}
+				row, err := e.st.GetSpawn(r.ID)
+				if err != nil || row.TurnStarts != r.Spawn.TurnStarts+1 {
+					t.Fatalf("owned prompt start after Enter: turns=%d err=%v", row.TurnStarts, err)
+				}
+			}
+		})
+	}
 	if tc.pending {
 		var started time.Time
 		e.rec.SetTerminalRaw(r.Socket, r.Spawn.Identity.PaneID, false, true, true)

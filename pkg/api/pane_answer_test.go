@@ -133,7 +133,7 @@ func TestReadPaneSHA256AndSendKeysHashCheck(t *testing.T) {
 	}
 }
 
-// TestSendKeysNoEnterAndKey (b.146 rule 8): plain send-keys still types text
+// TestSendKeysNoEnterAndKey (b.146 rule 8): established plain send-keys types text
 // then presses Enter by default; no_enter types it alone; key sends that one
 // key alone, a named key by name and one character literally, never Enter.
 func TestSendKeysNoEnterAndKey(t *testing.T) {
@@ -158,7 +158,14 @@ func TestSendKeysNoEnterAndKey(t *testing.T) {
 					t.Parallel()
 					e := newKillEnv(t)
 					e.rowAgent = agent
-					r := e.seedRow(t, killRowSpec{Opts: []apitest.SpawnOption{apitest.WithBusySendCapabilities(nil)}})
+					opts := []apitest.SpawnOption{apitest.WithBusySendCapabilities(nil)}
+					if agent == "claude" && (tc.enter || tc.p.NoEnter) {
+						// These text cases exercise established byte transport.
+						// Fresh readiness is covered by TestSendKeysFreshClaudeProof;
+						// the key cases stay fresh and bypass that readiness.
+						opts = append(opts, apitest.WithTurnStarts(1))
+					}
+					r := e.seedRow(t, killRowSpec{Opts: opts})
 					p := tc.p
 					p.InstanceID = r.ID
 

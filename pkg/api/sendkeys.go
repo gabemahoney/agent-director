@@ -287,13 +287,13 @@ type SendKeysEnv struct {
 	// checked counts as in progress (paneIntentHold).
 	IntentHold time.Duration
 	// Sleep pauses between native readiness, drain and submission checks,
-	// pending Claude fallback's terminal/SessionStart readiness and settle,
-	// pending-Codex and pending-Claude hook checks, Cursor gateway verdict
-	// reads, and paced Claude typing's pieces and Enter. An injected Sleep
-	// ignores Context, so the pending Claude wait checks Context after each
-	// pause, and paced typing before each later piece and the Enter. Nil waits
-	// on a timer that Context's end cuts short, or uses time.Sleep without
-	// Context.
+	// pending or fresh waiting Claude fallback's readiness and settle,
+	// pending fallback hook checks, fresh Claude text-plus-Enter turn-start
+	// checks, Cursor gateway verdict reads, and paced Claude typing's pieces
+	// and Enter. An injected Sleep ignores Context, so Claude readiness and
+	// fallback submission observation check Context after each pause, and
+	// paced typing before each later piece and the Enter. Nil waits on a timer
+	// that Context's end cuts short, or uses time.Sleep without Context.
 	Sleep func(time.Duration)
 }
 
@@ -379,27 +379,27 @@ type sendKeysGuard struct {
 // framing before input. Ordinary unsupported Codex input uses a literal paste
 // then one Enter, refusing unsafe controls and a final dollar token before any
 // input. Every ordinary Codex fallback adapter must implement
-// GuardedPasteKeysTmux, with or without an input journal. Other launches and
-// manual calls retain the established pane input path. Fallback claims neither exact
-// transcript proof nor native request deduplication.
-// Ordinary unsupported Claude input on a pending row first waits, reading
-// every 100 ms for up to 12 s, for the agent's terminal to take raw input
-// (canonical mode, echo and CR-to-NL translation off), the same launch to
-// report waiting through SessionStart, and a 1.5 s settle since this call
-// first observed waiting. A cooked terminal turns Enter into LF, and raw mode
-// or SessionStart alone can still precede the composer accepting input (b.qcf).
-// It requires a PaneTerminalTmux adapter. Any unmet readiness condition by the
-// deadline (or the call context's earlier one), a failed read, cancellation, a
-// missing capability, a changed launch, state, pane or guard during the wait,
-// or a changed launch or authority at input admission is
-// ErrSubmissionUnconfirmed with outcome not_started and nothing typed, so the
-// same call can be made again later; admission's own state and relay/dialog
-// guard refusals keep their own errors, also with nothing typed. The row must
-// remain waiting after SessionStart. It then revalidates the server, session,
-// pane and relay/dialog guards within the same 12 s budget. Input admission
-// follows the wait and accepts only the launch's initial SessionStart report-in
-// as a row change, a resumed launch's keeping or rotating its session id;
-// journalling and typing the literal text and one Enter follow it.
+// GuardedPasteKeysTmux, with or without an input journal. Other fallback input
+// uses pane transport, with the Claude startup checks below. Fallback claims
+// neither exact transcript proof nor native request deduplication.
+//
+// Claude fallback readiness applies to ordinary text on a pending row and
+// plain nonempty text, with or without Enter, on a fresh waiting row: a row
+// with a current launch token and zero recorded TurnStarts. A key, pane answer
+// or pane hash is outside this fresh-input scope. Readiness requires a raw
+// terminal, the same launch waiting after SessionStart, and the settle counted
+// from when this call first observes waiting. Each still-fresh text call
+// settles again, including no_enter. It requires a [PaneTerminalTmux] adapter;
+// a missing capability or failed readiness returns [ErrSubmissionUnconfirmed]
+// with outcome not_started before typing. The wait revalidates the launch,
+// waiting state, pane ownership and relay/dialog guards; fresh rows also
+// retain the original session and turn count. Input admission follows.
+// Pending admission still accepts only the launch's initial SessionStart
+// report-in as a row change, a resumed launch's keeping or rotating its
+// session id. Validation, state, relay, tmux, admission and cleanup errors
+// retain their existing classifications; attempted input is
+// never relabeled not_started. See [fresh Claude input] for timing and recovery.
+//
 // On a macOS host a Claude row's plain text that does not take native delivery
 // and is longer than inputdelivery.ChunkBytes is typed in paced pieces after
 // input admission and recordManualInput: with an input session, the full input
@@ -410,11 +410,15 @@ type sendKeysGuard struct {
 // checked before each later piece and the Enter (typePaced, pacedRefusal;
 // b.vr5). Longer than pacedTextMaxBytes it is refused not_started before any
 // input or durable input record.
-// Pending Codex and Claude fallback input gets bounded hook observation. An
-// unresolved native attempt blocks fallback resends. Manual operations below
-// retain their separate contract and serialize with ordinary delivery. State,
-// relay, dialog and ordinary-Codex error guards precede the unusable-name
-// check, native setup and proof reconciliation.
+// Pending Codex and Claude fallback input gets bounded hook observation.
+// Fresh waiting Claude text plus Enter requires an owned turn-start counter
+// increase on the same launch and session, even if Stop has returned the row
+// to waiting; missing proof returns legacy [ErrSubmissionUnconfirmed] details.
+// Fresh no_enter text has readiness but no submission observation. A separate
+// key Enter has neither this readiness nor proof: its result is transport-only.
+// An unresolved native attempt blocks fallback resends. Manual operations
+// serialize with ordinary delivery. State, relay, dialog and ordinary-Codex
+// error guards precede the unusable-name check, native setup and reconciliation.
 //
 // On a Cursor row a plain text with Enter, an Enter-only send included, then
 // reads its gateway's verdict on that Enter from the row's protected gateway
@@ -575,6 +579,8 @@ type sendKeysGuard struct {
 // env carries the relay judge (its start-time reader judges the lookup's
 // server, SR-3.3, and an adopted pane, SR-3.6, too), the sender reader and
 // the intent hold.
+//
+// [fresh Claude input]: https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#fresh-claude-input
 func SendKeys(s SendKeysStore, t SendKeysTmux, env SendKeysEnv, params SendKeysParams) (SendKeysResult, error) {
 	_, res, err := sendKeys(s, t, env, params)
 	return res, err
@@ -602,7 +608,8 @@ type sendKeysFacts struct {
 // with send-keys' pending-row Leftover refusal, its own tmux surface (the
 // named key and the capture), its environment and the facts the call keeps.
 type sendKeysRun struct {
-	ordinary bool
+	freshClaude bool
+	ordinary    bool
 	keysRun
 	s              SendKeysStore
 	t              SendKeysTmux
@@ -614,7 +621,7 @@ type sendKeysRun struct {
 	paste          GuardedPasteKeysTmux
 	terminal       PaneTerminalTmux
 	deliveryResult SendKeysResult
-	// terminalState carries the last row state read during pending Claude
+	// terminalState carries the last row state read during Claude startup
 	// readiness into later refusals and hook observation. It never changes
 	// the row or launch identity used to authorize input.
 	terminalState string
@@ -678,9 +685,10 @@ func (r *sendKeysRun) run(params SendKeysParams) (resultErr error) {
 	if options := params.busySendOptions(); options != "" {
 		return busySendGate("send-keys "+row.InstanceID, options, row.BusySend)
 	}
-	// ordinary is plain nonempty text with Enter and no pane hash, the only
-	// input native delivery and the agent-specific fallback paths below take.
-	ordinary := !plan.answer && plan.key == nil && plan.hash == "" && plan.enter && plan.text != ""
+	// Fresh Claude readiness also covers plain text without Enter. Native
+	// delivery still requires ordinary text with Enter and no pane hash.
+	textInput := !plan.answer && plan.key == nil && plan.hash == "" && plan.text != ""
+	ordinary := textInput && plan.enter
 	r.ordinary = ordinary
 	paneOnly := spawn.IsPaneOnly(row.Agent)
 	if paneOnly && params.DeliveryRequestID != "" {
@@ -769,9 +777,16 @@ func (r *sendKeysRun) run(params SendKeysParams) (resultErr error) {
 	if reason := pacedTextTooLong(row.Agent, plan.text); !r.automatic && reason != "" {
 		return deliveryNotStarted(row, reason)
 	}
-	if !r.automatic && row.Agent == store.AgentClaude && row.State == store.StatePending && ordinary {
+	// Only a full launch-bound row can establish freshness; a retained
+	// session or transcript from a prior resume is not a start in this launch.
+	r.freshClaude = !r.automatic && textInput && row.Agent == store.AgentClaude &&
+		row.State == store.StateWaiting && row.Identity.Token != "" && row.TurnStarts == 0
+	if !r.automatic && row.Agent == store.AgentClaude && (ordinary && row.State == store.StatePending || r.freshClaude) {
 		terminal, ok := r.t.(PaneTerminalTmux)
 		if !ok {
+			if r.freshClaude {
+				return deliveryNotStarted(row, "the tmux adapter cannot read the agent's terminal mode, which fresh Claude fallback input waits on; nothing was typed, so the same send-keys can be retried with an adapter that supports that capability")
+			}
 			return deliveryNotStarted(row, "the tmux adapter cannot read the agent's terminal mode, which pending Claude fallback input waits on; nothing was typed, so the same send-keys can be retried later; use an adapter with that capability, or send once the row is no longer pending")
 		}
 		r.terminal = terminal
@@ -798,11 +813,14 @@ func (r *sendKeysRun) sendPrepared(plan sendKeysPlan, params SendKeysParams) err
 	if err == nil && !r.automatic && row.State == store.StatePending && plan.enter && (row.Agent == store.AgentCodex || r.terminal != nil) {
 		return r.confirmLegacySubmission(row)
 	}
+	if err == nil && r.freshClaude && plan.enter {
+		return r.confirmLegacySubmission(r.row)
+	}
 	return err
 }
 
 // send is the tmux phase: the agent's pane, the hash check when asked
-// (paneMatches), pending Claude fallback text's wait for a raw terminal,
+// (paneMatches), pending or fresh waiting Claude fallback text's raw-terminal wait,
 // SessionStart and its settle with its launch and guards revalidated within
 // the readiness budget (waitTerminalRaw), then input admission (admitInput).
 // Native ordinary delivery, a pane answer (paneAnswer), a key, fallback paste
@@ -821,7 +839,7 @@ func (r *sendKeysRun) send(plan sendKeysPlan, params SendKeysParams) error {
 			return err
 		}
 	}
-	// Pending Claude readiness precedes admission: Admit freezes the row
+	// Claude startup readiness precedes admission: Admit freezes the row
 	// guard, and the initial same-process SessionStart report-in is the only
 	// row change admission accepts (sameInputPreparation).
 	if r.terminal != nil {
@@ -1340,25 +1358,26 @@ func isInteractiveState(state string) bool {
 //     failure; a macOS Claude row's text to type in paced pieces is over
 //     32 KiB (outcome not_started, before any input or durable input record);
 //     manual or permission-pane dispatch, or input cleanup, could not confirm
-//     its outcome; pending Claude fallback did not observe raw input,
-//     SessionStart and a 1.5 s settle after first observing waiting within
-//     12 s, could not read readiness, was cancelled or reached the call's
-//     deadline, lost its launch, waiting state, pane ownership, guards or input
-//     admission, or has an adapter without PaneTerminalTmux (outcome
-//     not_started: nothing was typed, so the same call can be made again
-//     later); a macOS Claude row's paced text was cancelled or reached the
-//     call's deadline before its first piece (outcome not_started: nothing was
-//     typed, though a manual-input record may already be written); a macOS
-//     Claude row's paced text timed out on its first piece, failed after it,
-//     or was stopped before a later piece or its Enter by the row and
+//     its outcome; pending ordinary or fresh waiting Claude fallback text
+//     failed readiness or its preparation rechecks, was cancelled, reached
+//     its deadline or lacks [PaneTerminalTmux] (outcome not_started, before
+//     typing). Fresh readiness includes no_enter; see [SendKeys] and the
+//     caller contract linked there. A macOS Claude row's paced text was
+//     cancelled or reached the call's deadline before its first piece (outcome
+//     not_started: nothing was typed, though a manual-input record may already
+//     be written); a macOS Claude row's paced text timed out on its first
+//     piece, failed after it, or was stopped before a later piece or its
+//     Enter by the row and
 //     relay-guard reread, a change of input authority (launch, session, pane
 //     or process), cancellation or the call's deadline (outcome
 //     partial_input_unconfirmed: part or all of the text may be typed,
 //     unsubmitted); pending Codex or Claude fallback lacks bounded hook-derived
-//     submission observation; or a Cursor row's gateway refused the submission
-//     (outcome gateway_refused). Structured outcomes distinguish no input,
-//     partial text, possible Enter delivery and a gateway refusal, and details
-//     retain attempted input facts; failed hook observation carries only
+//     submission observation, or fresh waiting Claude text plus Enter lacks
+//     an owned turn start on the same launch and session; or a Cursor row's
+//     gateway refused the submission (outcome gateway_refused). Structured
+//     outcomes distinguish no input, partial text, possible Enter delivery
+//     and a gateway refusal. Details retain attempted input facts; failed
+//     hook observation carries only
 //     keys_sent, submission_confirmed and row_state. Never replay uncertain
 //     text, Enter or permission keys. Only native attempts support passive
 //     reconciliation with the original delivery_request_id after the guards
@@ -1406,19 +1425,24 @@ func isInteractiveState(state string) bool {
 // never reached its end.
 //
 // Nondeterminism: the relay guard depends on the clock and on whether each
-// relay hook, and a pane answer's sender, runs; pending Claude fallback on
-// when the agent's terminal takes raw input and this call observes SessionStart.
+// relay hook, and a pane answer's sender, runs; pending or fresh waiting Claude
+// readiness on the terminal's raw mode and the launch's SessionStart; fallback
+// submission observation on the owned hooks arriving within the call's budget.
 func (c *Client) SendKeys(params SendKeysParams) (SendKeysResult, error) {
 	return c.SendKeysContext(context.Background(), params)
 }
 
 // SendKeysContext carries cancellation and the context's deadline through
-// pending Claude fallback's readiness wait (not_started with nothing typed),
-// input admission, intent commits and macOS paced Claude typing's pauses and
-// between-piece checks (not_started before the first piece,
-// partial_input_unconfirmed after one), and pending fallback hook observation
-// (submission remains unknown after input). A begun transport can still be
-// ambiguous; it is never retried here.
+// pending or fresh waiting Claude fallback's readiness wait (not_started with
+// nothing typed), input admission, intent commits and macOS paced Claude
+// typing's pauses and between-piece checks (not_started before the first piece,
+// partial_input_unconfirmed after one), pending fallback hook observation and
+// fresh Claude text-plus-Enter turn-start observation (submission remains
+// unknown after input). Fresh no_enter has readiness but no submission
+// observation; a key Enter retains its transport-only result. Other errors
+// keep their existing classifications. A begun transport can still be
+// ambiguous; it is never retried here. See [SendKeys] and its caller-contract
+// link.
 func (c *Client) SendKeysContext(ctx context.Context, params SendKeysParams) (SendKeysResult, error) {
 	if err := c.checkClosed(); err != nil {
 		return SendKeysResult{}, err

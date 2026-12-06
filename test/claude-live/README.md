@@ -658,7 +658,9 @@ flags. Empty, partial or mismatched identities stop before input as
 
 Raw mode means `ICANON`, `ECHO` and `ICRNL` are all off. This is the MI-selected
 OS precondition, not a guarantee of TUI readiness or submission. Neither a display
-capability nor elapsed time proves readiness; no fixed settle is added.
+capability nor elapsed time proves readiness; the harness adds no fixed settle.
+The product's [fresh Claude input checks](../../docs/caller-contract.md#fresh-claude-input)
+run inside `send-keys`.
 
 DS1 and DS3 require independent exact submission proof before continuing: an
 owned parent `UserPromptSubmit` with prompt identity and matching text, or one
@@ -697,6 +699,22 @@ pane output. Offline analysis checks indexed evidence, address/identity bindings
 exact command arguments and pre-input order. A failed owner lookup retains
 `typed-readiness-unavailable` even when no input command followed. Analysis also
 rejects an otherwise successful send with no turn and text left in the input box.
+
+For failed typed DS1/DS3 sends, analysis classifies the existing legacy or
+pre-input `not_started` `ErrSubmissionUnconfirmed` response as `not_completed`,
+retaining the command, raw response and indexed stdout/stderr references.
+It requires the frozen request, unique owned Launch and one response stream;
+malformed or unrelated errors and conflicting streams fail. Even a product
+`not_started` refusal authorizes no retry in this one-invocation run.
+
+Sealed analysis can retain an explicitly recorded missing transcript for a
+failed DS1/DS3 send within its owned Launch, without timeout or command spawn
+error. The indexed `not_exist` record must match the exited owner's
+instance/Launch/session and observation interval, with SessionStart and zero
+prompt starts. Absence remains an explicit `not_completed` judgment, allowing
+the command classifier and independent provenance, intake, submission,
+accounting and cleanup checks to run. It never proves intake or permits a
+passing qualification; other missing transcripts keep their existing rules.
 
 The local guard runs before DS5 and again before DS6. It requires exactly one
 native `--permission-mode default` option and observed `permissionMode: default`
