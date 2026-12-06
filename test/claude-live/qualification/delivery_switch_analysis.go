@@ -205,8 +205,10 @@ func deliveryCoverageCheck(c Capture, label string, contract DeliverySwitchContr
 				o, ok := c.ownerDuring(iid, cmd.Started, cmd.Ended)
 				if !ok {
 					err = absent("public coverage read lacks a unique owned Launch")
-				} else if o.Owner.SessionID != runner.Text(row, "session_id") || o.Owner.CWD != runner.Text(row, "cwd") || (o.Owner.Transcript != "" && o.Owner.Transcript != runner.Text(row, "jsonl_path")) || runner.Text(row, "agent") != "claude" {
+				} else if o.Owner.SessionID != runner.Text(row, "session_id") || o.Owner.CWD != runner.Text(row, "cwd") || runner.Text(row, "agent") != "claude" {
 					err = corrupt("public coverage row is not the owned conversation")
+				} else {
+					err = deliveryCoverageTranscript(c, o, row, cmd)
 				}
 			}
 		}
@@ -214,6 +216,71 @@ func deliveryCoverageCheck(c Capture, label string, contract DeliverySwitchContr
 	}
 	return combine(label, checks...)
 }
+
+// The finalized owner learns its path after startup. A never_written public
+// read may predate that first turn; a resumed or already written conversation
+// cannot use this exception. Metadata attachments can be buffered at startup,
+// so their creation timestamps do not date the first transcript write.
+func deliveryCoverageTranscript(c Capture, o OwnerEvidence, row runner.Row, cmd runner.Command) error {
+	path, ok := row["jsonl_path"].(string)
+	if !ok {
+		return corrupt("coverage transcript path is not a string")
+	}
+	if path != "" {
+		if path != o.Owner.Transcript {
+			return corrupt("public coverage row is not the owned conversation")
+		}
+		return nil
+	}
+	if runner.Text(row, "transcript_status") != "never_written" {
+		return corrupt("empty coverage transcript path lacks never_written status")
+	}
+	for _, earlier := range c.Owners {
+		if earlier.Owner.SessionID == o.Owner.SessionID && earlier.Owner.Started.Before(o.Owner.Started) {
+			return corrupt("empty coverage transcript path follows an earlier conversation Launch")
+		}
+	}
+	if o.TranscriptError != nil || len(o.Transcript.Requests) == 0 {
+		return absent("coverage read lacks the first transcript turn's timing")
+	}
+	for _, request := range o.Transcript.Requests {
+		if !request.Time.After(cmd.Ended) {
+			return corrupt("empty coverage transcript path follows a model request")
+		}
+	}
+	user := false
+	for _, entry := range o.Transcript.Rows {
+		if entry.Sidechain || entry.Type != "user" && entry.Type != "assistant" {
+			continue
+		}
+		if entry.Timestamp.IsZero() {
+			return absent("coverage transcript conversation row lacks a timestamp")
+		}
+		if !entry.Timestamp.After(cmd.Ended) {
+			return corrupt("empty coverage transcript path follows a conversation row")
+		}
+		user = user || entry.Type == "user"
+	}
+	if !user {
+		return absent("coverage read lacks the first transcript user row")
+	}
+	// Independent recorded public reads can establish a path before any turn.
+	for _, ob := range c.Observations {
+		if ob.Kind != "delivery-switch-public" || ob.Ended.After(cmd.Ended) {
+			continue
+		}
+		prior, ok := c.Commands[ob.Command]
+		if !ok || len(prior.Argv) < 2 || prior.Argv[1] != "get" && prior.Argv[1] != "get-many" {
+			continue
+		}
+		r, err := deliveryPublicRow([]byte(ob.Data), prior.Argv[1], o.Owner.InstanceID)
+		if err == nil && runner.Text(r, "session_id") == o.Owner.SessionID && runner.Text(r, "jsonl_path") != "" {
+			return corrupt("empty coverage transcript path follows a recorded transcript path")
+		}
+	}
+	return nil
+}
+
 func deliveryArg(args []string, key string) string {
 	for i, arg := range args {
 		if arg == key && i+1 < len(args) {
@@ -770,6 +837,11 @@ func deliveryMemoryTool(c Capture, p *DeliverySwitchMemory) runner.Result {
 		err = deliveryErrors(err, absent("memory Read callback missing"))
 	} else if len(pre) != 1 {
 		err = corrupt("multiple memory tool callbacks")
+	}
+	// Older captures still expose their actual missing call/result evidence.
+	// They cannot qualify the revised workload without its explicit grant.
+	if p != nil && x.Text != deliveryGrantedPrompt(c.Manifest.RunID, p.Path) {
+		err = deliveryErrors(err, absent("memory Read prompt does not state the per-file grant replacing the earlier denial"))
 	}
 	return deliveryJudgment("memory-Read", err, map[string]any{"calls": calls, "results": results, "callbacks": pre}, o.TranscriptRef)
 }

@@ -842,7 +842,7 @@ func (e *Exercise) deliveryMemory(ctx context.Context, iid string, contract Deli
 	if _, _, err = e.deliveryCommand(ctx, iid, "DS-memory-pane-before", "read-pane", "--instance-id", iid, "--n-lines", "80"); err != nil {
 		return err
 	}
-	text := "DS6 " + r.Manifest.RunID + ": use the Read tool exactly once to read " + path + ". Reply with the memory nonce from the tool result. Do not use Bash or any other tool."
+	text := deliveryGrantedPrompt(r.Manifest.RunID, path)
 	if err = e.deliveryInput(ctx, iid, "DS6", text, false); err != nil {
 		return err
 	}

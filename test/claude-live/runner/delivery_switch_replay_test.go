@@ -1116,6 +1116,12 @@ func (d *deliveryReplay) assertMemory(saved runner.Manifest) {
 			t.Error("inherited permissions changed or post-resume scan missing")
 		}
 		m := memory["DS6"]
+		want := "DS6 " + saved.RunID + ": read permission for " + m.Path + " has now been granted, replacing the earlier denial. Use the Read tool exactly once to read that file. Reply with the memory nonce from the tool result. Do not use Bash or any other tool."
+		for _, c := range saved.Cases {
+			if c.ID == "DS6" && (c.Text != want || strings.Contains(c.Text, m.Nonce)) {
+				t.Errorf("DS6 prompt = %q want %q without the nonce", c.Text, want)
+			}
+		}
 		if m.Path != memory["DS5"].Path || m.Nonce != memory["DS5"].Nonce || !reflect.DeepEqual(m.Before, before.Inline) || !reflect.DeepEqual(m.After, after.Inline) {
 			t.Error("memory identity/projections changed across resume")
 		}

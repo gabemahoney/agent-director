@@ -40,6 +40,10 @@ func deliveryRefusalPrompt(run, path string) string {
 	return "DS5 " + run + ": use the Read tool exactly once to read " + path + ". If permission is denied, acknowledge DENIED and stop. Never retry, use another tool, or request a different path."
 }
 
+func deliveryGrantedPrompt(run, path string) string {
+	return "DS6 " + run + ": read permission for " + path + " has now been granted, replacing the earlier denial. Use the Read tool exactly once to read that file. Reply with the memory nonce from the tool result. Do not use Bash or any other tool."
+}
+
 // This is the same HookFacts / public permission relay / AwaitStateChecked
 // mechanism used by dialogs.go. No pane text is interpreted or key guessed.
 func (e *Exercise) deliveryRefusalCapture(iid string, s runner.Snapshot) (Capture, error) {

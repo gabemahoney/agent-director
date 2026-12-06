@@ -316,7 +316,7 @@ func newDeliveryUnit(t *testing.T) *deliveryUnit {
 	u.observation("DS6", "delivery-switch-memory", 132, memory)
 	u.coverage(4, "DS-memory-covered", 133, true)
 	u.command("DS-memory-pane-before", "read-pane", 137, runner.Row{"pane": "synthetic idle"}, "--instance-id", o.InstanceID)
-	u.input(4, "DS6", "Read "+path+" and report its nonce", 140, false)
+	u.input(4, "DS6", "DS6 "+c.Manifest.RunID+": read permission for "+path+" has now been granted, replacing the earlier denial. Use the Read tool exactly once to read that file. Reply with the memory nonce from the tool result. Do not use Bash or any other tool.", 140, false)
 	oe := &u.c.Owners[4]
 	b := f.Read(oe.TranscriptRef)
 	for _, row := range []runner.Row{
@@ -480,6 +480,113 @@ func (u *deliveryUnit) mutatePublic(name string, fn func(runner.Row)) {
 	}
 	u.t.Fatal("public observation missing", name)
 }
+
+// t2.xci.bi.61: replay both indexed public responses, not just their decoded
+// copies, so a later learned owner path cannot invalidate a fresh read.
+func TestDeliverySwitchCoverageAtReadTime(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		path         any
+		status, want string
+		evidence     string
+	}{
+		{"pre-turn", "", "never_written", "pass", ""},
+		{"wrong-path", "/foreign/transcript", "never_written", "fail", "no-request"},
+		{"no-first-request", "", "never_written", "not_completed", "no-request"},
+		{"undated-user", "", "never_written", "not_completed", "undated"},
+		{"empty-present", "", "present", "fail", ""},
+		{"empty-rotated", "", "rotated", "fail", ""},
+		{"empty-no-session", "", "no_session", "fail", ""},
+		{"empty-no-status", "", "", "fail", ""},
+		{"already-written", "", "never_written", "fail", "turn"},
+		{"known-path-before-turn", "", "never_written", "fail", "path"},
+		{"null-path", nil, "never_written", "fail", ""},
+		{"non-string-path", 17, "never_written", "fail", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := newDeliveryUnit(t)
+			for index, label := range []string{"DS-typed", "DS-covered"} {
+				for _, verb := range []string{"get", "get-many"} {
+					u.mutatePublic(label+"-"+verb, func(row runner.Row) {
+						if verb == "get-many" {
+							row = row["spawns"].([]any)[0].(map[string]any)
+						}
+						row["jsonl_path"], row["transcript_status"] = tc.path, tc.status
+					})
+				}
+				if tc.evidence == "path" {
+					o := u.c.Owners[index].Owner
+					u.command(label+"-known-path", "get", int64(index*20+1), runner.Row{"instance_id": o.InstanceID, "session_id": o.SessionID, "jsonl_path": o.Transcript}, "--instance-id", o.InstanceID)
+				}
+				if tc.evidence == "turn" {
+					u.toolRows(index, runner.Row{"type": "user", "uuid": "earlier-turn", "timestamp": evidenceTime(int64(index*20 + 2)), "message": runner.Row{"role": "user", "content": "earlier conversation"}})
+				}
+				if tc.evidence == "undated" {
+					u.toolRows(index, runner.Row{"type": "user", "uuid": "undated-turn", "message": runner.Row{"role": "user", "content": "synthetic undated conversation"}})
+				}
+				if tc.evidence == "no-request" {
+					// TR1: retain valid physical rows, but remove the request
+					// journal from both decoded and indexed evidence.
+					oe := &u.c.Owners[index]
+					var data []byte
+					for _, line := range strings.Split(strings.TrimSpace(string(u.f.Read(oe.TranscriptRef))), "\n") {
+						var row runner.Row
+						if err := json.Unmarshal([]byte(line), &row); err != nil {
+							t.Fatal(err)
+						}
+						if runner.Text(row, "type") != "api-request" {
+							data = append(data, line...)
+							data = append(data, '\n')
+						}
+					}
+					var err error
+					oe.Transcript, err = signals.ParseSessionTranscript(data, oe.Owner.SessionID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					u.f.PutBytes(oe.TranscriptRef, data)
+				}
+			}
+			// Keep the capture's indexed bytes identical to its observations.
+			for _, ob := range u.c.Observations {
+				if ob.Kind == "delivery-switch-public" {
+					u.f.PutBytes(ob.Command, []byte(ob.Data))
+				}
+			}
+			sealUnitCapture(t, u.f, u.c)
+			replay, err := q.LoadCapture(u.f.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, mode := range []struct {
+				name string
+				c    q.Capture
+			}{{"unit", u.c}, {"replay", replay}} {
+				for _, check := range []func(q.Capture, q.DeliverySwitchContract) runner.Result{q.CheckTypedClaudeDelivery, q.CheckSwitchToTyped} {
+					got := check(mode.c, u.contract)
+					label := "DS-typed"
+					if got.SignalID == "switch-to-typed" {
+						label = "DS-covered"
+					}
+					coverage := namedResult(t, got.Observed.([]runner.Result), label)
+					for _, row := range coverage.Observed.([]runner.Result) {
+						if row.Status != tc.want {
+							t.Errorf("%s %s: want %s got %s (%s)", mode.name, row.SignalID, tc.want, row.Status, row.Reason)
+						}
+						if tc.name == "wrong-path" && row.Reason != "public coverage row is not the owned conversation" {
+							t.Errorf("%s %s: missing request hid the path contradiction: %s", mode.name, row.SignalID, row.Reason)
+						}
+					}
+					if got.Status != tc.want {
+						deliveryUnitFailures(t, got)
+						t.Errorf("%s %s: want %s got %s", mode.name, got.SignalID, tc.want, got.Status)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestDeliverySwitchJudgments(t *testing.T) {
 	for _, tc := range []struct {
 		name, check, want string
