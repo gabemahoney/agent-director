@@ -142,10 +142,12 @@ type ListRow struct {
 	// except on a pending row it notes unreported and a pending row noted
 	// provenance_conflict, which keeps it) or unreported, on a pending row
 	// whose agent is alive but has not reported through any hook since its
-	// launch (b.kdf): the row stays pending, the caller reads its pane and,
+	// launch (b.kdf): without a successful Codex Readiness Move the row stays
+	// pending, the caller reads its pane and,
 	// only having looked, sends keys with allow_pending, a later sweep that
-	// finds the agent alive keeps the note, and the agent's next hook clears
-	// it; unreported never replaces provenance_conflict. Nil (omitted) when
+	// finds the agent alive keeps the note; an applied hook or a successful
+	// Codex Readiness Move clears it and LivenessUnverifiedSince.
+	// unreported never replaces provenance_conflict. Nil (omitted) when
 	// NULL in the store. Same "" == NULL mapping.
 	LivenessNote *string `json:"liveness_note,omitempty"`
 	// PermissionRequests is, as SpawnRow.PermissionRequests, the row's open

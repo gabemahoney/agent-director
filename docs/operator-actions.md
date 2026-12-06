@@ -933,10 +933,55 @@ against a folder you accept that in.
   ' sh '<lookup PATH>'
   ```
 
-  For Startup Prompt launches, use
-  `PATH='<tmux server PATH>' /bin/sh -c 'command -v codex'` instead.
   If `codex_path` is set, skip the lookup and use its configured executable.
-  Check the selected executable with the intended account and Codex folder:
+  Otherwise distinguish these results:
+
+  - **Resolved, version unqualified:** a printed path identifies the selected
+    program, provided the lookup PATH and its files have not changed since
+    launch. A failed or unqualified version probe does not discard that path.
+  - **Resolution failed, bare command kept:** no output means the lookup
+    found no executable. Follow the [launch-time fallback rule](configuration.md#keys):
+    agent-director's process PATH may lack Codex while the tmux server's has it.
+    Startup Prompt launches also use launch-time selection.
+
+  To identify the executable actually running, check the launch's labels with
+  [Inspect and end a session by hand](#inspect-and-end-a-session-by-hand), then
+  get its pane process:
+
+  ```sh
+  tmux -u -S '<socket>' display-message -p -t '<pane id>' '#{pane_pid}'
+  ps -ww -p '<pane pid>' -o pid= -o lstart=
+  ```
+
+  On Linux, read the executable path directly:
+
+  ```sh
+  readlink '/proc/<pane pid>/exe'
+  ```
+
+  On macOS, use Python 3 to read the executable file path for that PID:
+
+  ```sh
+  python3 -c '
+  import ctypes, os, sys
+  lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+  lookup = lib.proc_pidpath
+  lookup.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+  lookup.restype = ctypes.c_int
+  path = ctypes.create_string_buffer(4096)
+  if lookup(int(sys.argv[1]), path, len(path)) <= 0:
+      raise SystemExit(os.strerror(ctypes.get_errno()))
+  sys.stdout.buffer.write(path.value + b"\n")
+  ' '<pane pid>'
+  ```
+
+  Compare the PID and start time with this launch's recorded identity before
+  using the result; repeat the identity check after the path lookup.
+  If the commands return no process or path, check the owned pane for an exit
+  or startup error and check process-inspection permissions; do not substitute
+  an executable found on your current PATH. If a wrapper is still running,
+  follow the `pid_mismatch` item above to identify its Codex child.
+  Check the identified executable with the intended account and Codex folder:
 
   ```sh
   CODEX_HOME='<intended Codex folder>' '<launch executable>' --version

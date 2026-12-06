@@ -968,7 +968,8 @@ const sessionStartWaitInterval = 250 * time.Millisecond
 // result or its no_pane_recorded, with no trail record; so can any other
 // death of the hook (OOM, a crash, an overloaded host).
 //
-// Such a death leaves the row pending although its agent runs. find-missing
+// Without a successful Codex Readiness Move, such a death leaves the row
+// pending although its agent runs. find-missing
 // reports it (b.kdf): once the row is past its pending grace period and no
 // longer held by a live launch owner, a find-missing run that finds its pane
 // process alive writes liveness note unreported and leaves the row pending,
@@ -978,7 +979,9 @@ const sessionStartWaitInterval = 250 * time.Millisecond
 // its launch: it may sit at a Claude Code startup screen or idle at its
 // prompt, and only something that reads the pane can tell which. The caller
 // looks (read-pane) and only a caller that looked types (send-keys
-// with allow_pending). The agent's next applied hook clears the note: a
+// with allow_pending). A successful Codex Readiness Move clears the note
+// and its unverified time without session or transcript facts. The agent's
+// next applied hook also clears the note: a
 // SessionStart that writes later still records the session identity and
 // reports waiting unless it preserves an active state; a UserPromptSubmit
 // moves it to working. D1 (ordinary hooks follow SessionStart's write) is an

@@ -193,9 +193,11 @@ type SpawnRow struct {
 	// Or it is unreported, on a pending row past the pending grace period
 	// (b.kdf): its agent is alive, but no hook has reported since its launch,
 	// so it may sit at a Claude Code startup screen or idle at its prompt.
-	// The row stays pending; the caller reads its pane and, only having
+	// Without a successful Codex Readiness Move the row stays pending;
+	// the caller reads its pane and, only having
 	// looked, sends keys with allow_pending. A later check that finds the
-	// agent alive keeps the note, and the agent's next hook clears it.
+	// agent alive keeps the note; an applied hook or a successful Codex
+	// Readiness Move clears it and LivenessUnverifiedSince.
 	// unreported never replaces provenance_conflict. Nil (omitted) when NULL
 	// in the store. Same "" == NULL mapping.
 	LivenessNote *string `json:"liveness_note,omitempty"`

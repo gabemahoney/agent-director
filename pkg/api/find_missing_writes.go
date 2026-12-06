@@ -369,7 +369,8 @@ func noteTickReason(readNote, note string) (string, bool) {
 // examined; a store error is logged on lg and never fails the sweep. A clear
 // never ticks, and the row is in neither result list whatever the outcome
 // (Listed is always false). A pending row the sweep notes unreported never
-// comes here (aliveRow), so its note stays until the agent's next hook.
+// comes here (aliveRow); an applied hook or a successful Codex Readiness Move
+// clears its note and unverified time.
 func clearLivenessNote(s FindMissingStore, id string, examined RowSnapshot, readNote string, lg FindMissingLogger) findMissingWrite {
 	if readNote == "" {
 		return findMissingWrite{}

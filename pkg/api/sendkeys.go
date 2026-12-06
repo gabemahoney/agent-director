@@ -1220,8 +1220,8 @@ func relayGuard(s relayGuardStore, j relayJudge, hold time.Duration, row Spawn, 
 // isInteractiveState returns true iff the supplied state value belongs to
 // the set of live conversational states send-keys drives without
 // AllowPending. pending is excluded: it means a launch (spawn, reuse or
-// resume) is in progress until its agent reports in, and send-keys reaches
-// such a launch only with AllowPending (sendKeysStateGuard).
+// resume) has neither reported in nor made an eligible Codex Readiness Move.
+// Send-keys reaches such a launch only with AllowPending (sendKeysStateGuard).
 func isInteractiveState(state string) bool {
 	switch state {
 	case store.StateWaiting, store.StateWorking, store.StateAskUser, store.StateCheckPermission:
