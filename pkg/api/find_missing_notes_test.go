@@ -47,7 +47,8 @@ func guardedWritesChecker() *procfix.Checker {
 // changed or absent, or fails in the store, gets no tick and leaves the row in neither list; only a store error is
 // logged (naming the row and the error), and a later dead row is still marked.
 func TestFindMissingRefusedWriteNotListed(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	storeErr := errors.New("disk I/O error")
 	answers := []struct {
 		name string
@@ -56,6 +57,7 @@ func TestFindMissingRefusedWriteNotListed(t *testing.T) {
 	for _, w := range guardedWrites {
 		for _, ans := range answers {
 			t.Run(w.op+" "+ans.name, func(t *testing.T) {
+				isolateFindMissingTrail(t)
 				st := &fakeFindMissingStore{
 					rows:    []store.LiveSpawnIdentity{w.row("bad"), liveRow("next", withSessionStart(59, fmStart))},
 					answers: map[string]map[string]fmAnswer{w.op: {"bad": ans.a}},
@@ -99,7 +101,8 @@ func (s interleavedStore) RecoveryRows(ids []string, settle store.SettleRead) ([
 // overwrites a newer hook write; on the tmux path an adoption, note, provenance_conflict note or mark) is left as
 // the change left it: no write, tick, adopted record or log line, in neither list.
 func TestFindMissingChangedBetweenReadAndWrite(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	paned := func(opts ...apitest.SpawnOption) rowSeed {
 		return func(t *testing.T, dbPath string, create bool, sid string) {
 			seedPaneRowAt(t, dbPath, create, sid, opts...)
@@ -177,6 +180,7 @@ func TestFindMissingChangedBetweenReadAndWrite(t *testing.T) {
 				continue
 			}
 			t.Run(w.name+" after "+ch.name, func(t *testing.T) {
+				isolateFindMissingTrail(t)
 				s, dbPath := openSeeded(t, w.seed)
 				var (
 					changed    apitest.SpawnColumns

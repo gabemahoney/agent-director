@@ -38,7 +38,8 @@ func fmuReps() []unusableNameFixture {
 // with one tick; an overwrite keeps that time; the same note leaves the row untouched. Only the
 // independent recorded/default session-report lookups run for unusable rows (b.9ps).
 func TestFindMissingUnusableNameNoteRealStore(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	const since = "2026-09-01 10:00:00"
 	for _, f := range fmuReps() {
 		cases := []struct {
@@ -54,6 +55,7 @@ func TestFindMissingUnusableNameNoteRealStore(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(f.label+"/"+tc.name, func(t *testing.T) {
+				isolateFindMissingTrail(t)
 				s, dbPath := seedPaneRow(t, append([]apitest.SpawnOption{apitest.WithTmuxSessionName(f.raw)}, tc.opts...)...)
 				was := readRow(t, dbPath)
 				rec := tmuxfix.NewRecorder()

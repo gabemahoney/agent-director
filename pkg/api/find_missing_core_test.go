@@ -17,7 +17,8 @@ import (
 // (no degraded-mode refusal); a row with no identity, or a start time with no pid, takes no reader call and is
 // marked tmux_absent when its lookup is Gone.
 func TestFindMissingNullPidFallbackGuardFree(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	pc := procfix.New() // empty table: every pid answers gone
 	st := &fakeFindMissingStore{rows: []store.LiveSpawnIdentity{
 		liveRow("a", withSessionStart(401, fmStart)),

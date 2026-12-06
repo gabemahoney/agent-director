@@ -128,7 +128,8 @@ func assertNoteTick(t *testing.T, before int, id, reason string) {
 // (unreported, the note of a live pending row, included; b.kdf), is written once (never when equal) and ticks only
 // on entry from no note or into provenance_conflict (SR-11.4).
 func TestFindMissingTmuxNoteTickRules(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	for _, tc := range ntCases {
 		type transition struct {
 			from  string
@@ -152,6 +153,7 @@ func TestFindMissingTmuxNoteTickRules(t *testing.T) {
 				from = "no note"
 			}
 			t.Run(tc.name+" from "+from, func(t *testing.T) {
+				isolateFindMissingTrail(t)
 				r := tc.row("n", withNote(tr.from))
 				st := &fakeFindMissingStore{rows: []store.LiveSpawnIdentity{r}}
 				rec := tc.tmux(r, tmuxfix.StoreID)
@@ -196,7 +198,8 @@ func ntSeed(t *testing.T, opts ...apitest.SpawnOption) (*store.Store, string, st
 // provenance_conflict with one tick, repeats (duplicate or scope value) write and tick nothing, a different
 // reason overwrites without a tick, and re-entry ticks again; liveness_unverified_since keeps its first value.
 func TestFindMissingNoteConflictReentryRealStore(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	s, dbPath, r := ntSeed(t)
 	steps := []struct {
 		name  string
@@ -240,13 +243,15 @@ func TestFindMissingNoteConflictReentryRealStore(t *testing.T) {
 // unusable-name note) and unverified time are cleared at +1 version; a row without a note is not written (version
 // delta 0). Only the shared display reads and report lookup, no tick, in neither list.
 func TestFindMissingStaleNoteClearedRealStore(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	notes := append([]string{""}, ntNotes...)
 	for _, tok := range unusableNameTokens() {
 		notes = append(notes, tok.note)
 	}
 	for _, note := range notes {
 		t.Run("note "+note, func(t *testing.T) {
+			isolateFindMissingTrail(t)
 			var opts []apitest.SpawnOption
 			delta := int64(0)
 			if note != "" {
@@ -278,7 +283,8 @@ func TestFindMissingStaleNoteClearedRealStore(t *testing.T) {
 // spent, get the "not called" note by their evidence (entry ticks, overwrite does not, an equal note is not
 // rewritten) and stay in unverified_ids.
 func TestFindMissingSkippedRowsKeepNotCalledNotes(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	rows := []store.LiveSpawnIdentity{
 		ntBareRow("a"),
 		ntUnknownRow("b"),
@@ -304,6 +310,7 @@ func TestFindMissingSkippedRowsKeepNotCalledNotes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			isolateFindMissingTrail(t)
 			st := &fakeFindMissingStore{rows: rows}
 
 			res, _, before := sweepFrom(t, st, ntChecker(), fmSweep{tmux: tc.tmux, budget: tc.budget})

@@ -150,8 +150,10 @@ func TestFindMissingCodexOutcomeTable(t *testing.T) {
 // b.86d: runCxCell must see accepted move ticks even when the real writer outlasts the bounded wait.
 func TestFindMissingCodexSlowTrail(t *testing.T) {
 	// Serial: it holds the process-wide trail singleton's mutex.
+	isolateFindMissingTrail(t)
 	for _, report := range []bool{true, false} {
 		t.Run(fmt.Sprintf("end report %v", report), func(t *testing.T) {
+			isolateFindMissingTrail(t)
 			c := cxCell{row: cxRow(store.AgentCodex, store.StateWorking, report),
 				pc: mxChecker(cxPID, procfix.Gone()), reason: "proc_absent", noTmux: true}
 			if report {
@@ -380,6 +382,7 @@ func TestFindMissingCodexEndedRecords(t *testing.T) {
 // b.86d: the real-store mustFindMissing/assertMoveRecords path must wait for an accepted move tick.
 func TestFindMissingCodexEndedRecordsSlowTrail(t *testing.T) {
 	// Serial: it holds the process-wide trail singleton's mutex.
+	isolateFindMissingTrail(t)
 	id := "cx-" + uuid.NewString()
 	s, dbPath := openSeeded(t, func(t *testing.T, p string, create bool, _ string) {
 		cxSeed(t, p, create, id, store.AgentCodex, store.StateWorking, true)
@@ -435,6 +438,7 @@ func assertReadsEnded(t *testing.T, s *store.Store, id string) {
 // file sits at the Claude-composed path; a Claude row beside it is healed as before.
 func TestFindMissingCodexRowNotHealed(t *testing.T) {
 	// Serial: it sets HOME with t.Setenv.
+	isolateFindMissingTrail(t)
 	t.Setenv("HOME", t.TempDir())
 	const cwd = "/tmp/proj"
 	dbPath := t.TempDir() + "/state.db"
