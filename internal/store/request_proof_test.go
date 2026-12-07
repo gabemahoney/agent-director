@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -457,4 +458,353 @@ func (c execHookConn) ExecContext(ctx context.Context, query string, args []driv
 
 func (c execHookConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	return c.Conn.(driver.QueryerContext).QueryContext(ctx, query, args)
+}
+
+// b.5to: independent attribution, whole-second and NULL-safe launch oracles.
+// Relay-on proof/close/eviction and relay-off proof cannot consume each other.
+// b.5to/b.iyw merge: the time/id cuts do not replace the current-turn guard.
+// Commit a new start after the old end sampled its row and read the id ceiling.
+func TestRelayOffStoreProofSupersededBeforeDelete(t *testing.T) {
+	s, _ := newRelayRow(t, "off", StateWorking)
+	start := agentGate("UserPromptSubmit", "merge-session")
+	start.ClaudeTurnStart, start.ClaudePromptID = true, tokenA
+	if _, applied, err := s.ApplyHookTransitionResult(relayID, start, StateWorking, false, start.Event, "", false); err != nil || !applied.Applied {
+		t.Fatalf("first start = %+v, %v", applied, err)
+	}
+	record := recordOff(t, s, relayID, "")
+	gate := agentGate("Stop", start.SessionID)
+	var err error
+	gate.ClaudeEnd, err = s.SampleClaudeEnd(relayID)
+	if err != nil || gate.ClaudeEnd == nil {
+		t.Fatalf("end sample = %+v, %v", gate.ClaudeEnd, err)
+	}
+	gate.ClaudePromptID = tokenA
+	called := false
+	s.claudeEndBeforeEffectForTest = func(effect string) {
+		if effect != "proof" {
+			return
+		}
+		called = true
+		start.ClaudePromptID = tokenB
+		if _, applied, err := s.ApplyHookTransitionResult(relayID, start, StateWorking, false, start.Event, "", false); err != nil || !applied.Applied {
+			t.Fatalf("competing start = %+v, %v", applied, err)
+		}
+	}
+	proof := RequestProof{How: ProvenGoneTurnEnd, RecordedBefore: record.created.Add(2 * time.Second)}
+	if n, err := s.ProveRelayOffPromptsGone(relayID, gate, proof); err != nil || n != 0 || !called {
+		t.Fatalf("superseded proof = %d, %v, observed=%v; want no deletion", n, err, called)
+	}
+	wantOffRecords(t, s, relayID, record)
+}
+
+func TestRelayOffStoreProof(t *testing.T) {
+	start := time.Date(2026, 10, 9, 12, 0, 0, 900_000_000, time.FixedZone("UTC+2", 2*3600))
+	for _, tc := range []struct {
+		name, agent, child, how string
+		nullLaunch, noStart     bool
+		want                    int
+	}{
+		{"main", AgentClaude, "", ProvenGoneTurnEnd, false, false, 0},
+		{"main-null", AgentClaude, "", ProvenGoneTurnEnd, true, false, 0},
+		{"child", AgentClaude, "child", ProvenGoneTurnEnd, false, false, 1},
+		{"codex-main", AgentCodex, "", ProvenGoneTurnEnd, false, false, 0},
+		{"codex-child", AgentCodex, "child", ProvenGoneTurnEnd, false, false, -1},
+		{"tool", AgentClaude, "", ProvenGoneToolRan, false, false, -1},
+		{"missing-start", AgentClaude, "", ProvenGoneTurnEnd, false, true, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, path := newRelayRow(t, "off", StateWorking)
+			if tc.agent == AgentCodex {
+				makeRelayRowCodex(t, s, false)
+			}
+			if tc.nullLaunch {
+				mustExec(t, s.db, `UPDATE spawns SET launch_token = NULL WHERE instance_id = ?`, relayID)
+			}
+			for i, child := range []string{"", "child", "another", tc.child, tc.child, tc.child} {
+				r := recordOff(t, s, relayID, child)
+				at := start.Add(-time.Second)
+				if i == 3 {
+					at = start // same second, before the fractional hook instant
+				}
+				if i == 4 {
+					at = start.Add(time.Second)
+				}
+				ageOff(t, s, r.id, at)
+			}
+			// The last, old-launch record is otherwise eligible. Both NULL and
+			// non-NULL current tokens must exclude it without cleaning it up.
+			mustExec(t, s.db, `UPDATE relay_off_prompts SET launch_token = 'older' WHERE record_id = (SELECT MAX(record_id) FROM relay_off_prompts)`)
+			addOtherRelayRow(t, s)
+			other := recordOff(t, s, otherRelayID, tc.child)
+			before := offRecords(t, s, relayID)
+			insertRelay(t, s, mainReq(tokenA))
+			if _, err := s.ProveRequestsGone(relayID, agentGate("Stop", ""), turnEndProof()); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.inImmediateTx(relayID, func(ctx context.Context, conn *sql.Conn) error {
+				_, err := closeOrphanedRequests(ctx, conn, relayID, DecisionReasonEnded, proofAt.UnixMilli())
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, applied, err := s.InsertRelayRequest(relayID, agentGate("PermissionRequest", ""), relayReq(tokenB), 1, DefaultLockWait); err != nil || !applied.Applied {
+				t.Fatalf("relay eviction = %+v, %v", applied, err)
+			}
+			if _, err := s.GetPermissionRequest(relayID, tokenA); err == nil {
+				t.Error("relay-only setup did not evict A")
+			}
+			wantOffRecords(t, s, relayID, before...)
+			requests := requestDump(t, path)
+			proof := RequestProof{How: tc.how, AgentID: tc.child, ToolUseID: "toolu_" + tokenB[:8], RecordedBefore: start, At: proofAt}
+			if tc.noStart {
+				proof.RecordedBefore = time.Time{}
+			}
+			n, err := s.ProveRelayOffPromptsGone(relayID, agentGate("Stop", ""), proof)
+			want := append([]offRecord(nil), before...)
+			if tc.want >= 0 {
+				want = append(want[:tc.want], want[tc.want+1:]...)
+			}
+			if tc.noStart && !errors.Is(err, errTurnEndNoStart) || !tc.noStart && err != nil || n != int64(len(before)-len(want)) {
+				t.Errorf("off proof = %d, %v; want %d, no-start=%v", n, err, len(before)-len(want), tc.noStart)
+			}
+			wantOffRecords(t, s, relayID, want...)
+			wantOffRecords(t, s, otherRelayID, other)
+			if !reflect.DeepEqual(requestDump(t, path), requests) {
+				t.Error("off proof changed relay-on requests")
+			}
+		})
+	}
+}
+
+// b.5to: a second real connection commits after MAX-id was read and before
+// DELETE takes the writer. Time-eligible new rows and replaced owners survive.
+func TestRelayOffStoreProofRaces(t *testing.T) {
+	for _, race := range []string{"main-record", "child-record", "pane", "launch", "delete-fails"} {
+		t.Run(race, func(t *testing.T) {
+			s, path := newRelayRow(t, "off", StateWorking)
+			child := ""
+			if race == "child-record" {
+				child = "child"
+			}
+			a := recordOff(t, s, relayID, child)
+			proof := turnEndProof()
+			proof.AgentID = child
+			other, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			var b offRecord
+			landed := false
+			beforeEachExec(t, s, path, func(q string) {
+				if landed || !strings.HasPrefix(q, "DELETE FROM relay_off_prompts") {
+					return
+				}
+				landed = true
+				switch race {
+				case "main-record", "child-record":
+					b = recordOff(t, other, relayID, child)
+					ageOff(t, other, b.id, a.created)
+					b.created = a.created // both eligible; only the id ceiling saves B
+				case "pane":
+					mustExec(t, other.db, `UPDATE spawns SET pane_pid = pane_pid + 1 WHERE instance_id = ?`, relayID)
+				case "launch":
+					mustExec(t, other.db, `UPDATE spawns SET launch_token = 'replacement' WHERE instance_id = ?`, relayID)
+				case "delete-fails":
+					mustExec(t, other.db, `CREATE TRIGGER off_proof_failure BEFORE DELETE ON relay_off_prompts BEGIN SELECT RAISE(ABORT, 'off proof failed'); END`)
+				}
+			})
+			n, err := s.ProveRelayOffPromptsGone(relayID, agentGate("Stop", ""), proof)
+			if !landed || (err != nil) != (race == "delete-fails") {
+				t.Fatalf("proof race reached=%v, err=%v", landed, err)
+			}
+			if b.id != 0 {
+				if n != 1 {
+					t.Errorf("proof crossed MAX-id read: deleted %d; want only A", n)
+				}
+				wantOffRecords(t, s, relayID, b)
+			} else {
+				if n != 0 {
+					t.Errorf("proof ignored write-time ownership/failure: deleted %d", n)
+				}
+				wantOffRecords(t, s, relayID, a)
+			}
+		})
+	}
+}
+
+// b.5to R1-1: keep a real record transaction uncommitted through the proof's
+// pre-write read and native SQLite busy callback, then commit and finish the
+// same DELETE. The callback is observed, never replaced by a synthetic retry.
+func TestRelayOffStoreProofWaitsForWriter(t *testing.T) {
+	start := time.Date(2026, 10, 9, 12, 0, 0, 900_000_000, time.UTC)
+	for _, cut := range []string{"id", "same-second", "later"} {
+		t.Run(cut, func(t *testing.T) {
+			s, path := newRelayRow(t, "off", StateWorking)
+			var before, survivors []offRecord
+			pendingTime := start.Add(-time.Second).Truncate(time.Second)
+			if cut != "id" {
+				b := recordOff(t, s, relayID, "")
+				pendingTime = start.Truncate(time.Second)
+				if cut == "later" {
+					pendingTime = pendingTime.Add(time.Second)
+				}
+				ageOff(t, s, b.id, pendingTime)
+				b.created = pendingTime
+				before, survivors = append(before, b), append(survivors, b)
+			}
+			// A's higher ID puts B below the captured ceiling: only the time
+			// cut protects B when the contended DELETE eventually executes.
+			a := recordOff(t, s, relayID, "")
+			ageOff(t, s, a.id, start.Add(-time.Second))
+			a.created = start.Add(-time.Second).Truncate(time.Second)
+			before = append(before, a)
+			// A fixture trigger gives the pending INSERT an injected timestamp
+			// inside its transaction. In the ID case both A and C are eligible;
+			// in the time cases B and C are in the proof's second or later.
+			mustExec(t, s.db, fmt.Sprintf(`CREATE TRIGGER age_pending_off AFTER INSERT ON relay_off_prompts
+ BEGIN UPDATE relay_off_prompts SET created_at = '%s' WHERE record_id = NEW.record_id; END`, storeTimestamp(pendingTime)))
+			pending := a
+			pending.id = a.id + 1
+			pending.input = `{"pending":true}`
+			pending.created = pendingTime
+			survivors = append(survivors, pending)
+			writer, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Close()
+			boundary := installDeadlineBoundary(t, writer, path)
+			park, commit, ready := nativeBarrier(t)
+			defer commit()
+			committed := make(chan struct{})
+			boundary.before = func(_ context.Context, q string) error {
+				if q == "COMMIT" {
+					park()
+				}
+				return nil
+			}
+			boundary.afterCommit = func(context.Context) error { close(committed); return nil }
+			writerDone := make(chan error, 1)
+			go func() {
+				out, applied, err := writer.ApplyRelayOffPermission(relayID, agentGate("PermissionRequest", ""),
+					RelayOffPrompt{ToolName: pending.tool, ToolInput: pending.input}, "", false)
+				if err == nil && (out != UpsertUpdated || !applied.Applied) {
+					err = fmt.Errorf("pending record = %s, %+v; want applied", out, applied)
+				}
+				writerDone <- err
+			}()
+			awaitNativeEvent(t, ready, "pending record before COMMIT")
+			wantOffRecords(t, s, relayID, before...) // the new row is still invisible
+			attempted := make(chan struct{})
+			beforeEachExec(t, s, path, func(q string) {
+				if strings.HasPrefix(q, "DELETE FROM relay_off_prompts") {
+					select {
+					case <-committed:
+						t.Error("competing record committed before proof attempted DELETE")
+					default:
+					}
+					close(attempted)
+				}
+			})
+			type proofResult struct {
+				n   int64
+				err error
+			}
+			proofDone := make(chan proofResult, 1)
+			go func() {
+				n, err := s.ProveRelayOffPromptsGone(relayID, agentGate("Stop", ""),
+					RequestProof{How: ProvenGoneTurnEnd, RecordedBefore: start, At: proofAt})
+				proofDone <- proofResult{n, err}
+			}()
+			awaitNativeEvent(t, attempted, "proof DELETE with writer still held")
+			// Entry alone does not prove SQLite has tried the lock. Observe the
+			// real proof in its native busy callback before releasing the writer.
+			// The pinned driver's Linux nanosleep is an OS syscall, invisible to
+			// synctest; sampling the stack neither sleeps nor changes its retry.
+			watchdog := time.NewTimer(2 * time.Second)
+			defer watchdog.Stop()
+			stacks := make([]byte, 64<<10)
+			waiting := false
+			for !waiting {
+				select {
+				case <-watchdog.C:
+					t.Fatal("proof did not enter SQLite's native busy callback")
+				case got := <-proofDone:
+					t.Fatalf("proof finished before pending record COMMIT: deleted %d, err=%v", got.n, got.err)
+				default:
+				}
+				n := runtime.Stack(stacks, true)
+				if n == len(stacks) {
+					stacks = make([]byte, 2*len(stacks))
+					continue
+				}
+				for _, stack := range strings.Split(string(stacks[:n]), "\n\n") {
+					if strings.Contains(stack, "store.(*Store).ProveRelayOffPromptsGone(") &&
+						strings.Contains(stack, "sqlite/lib._sqliteDefaultBusyCallback(") {
+						waiting = true
+						break
+					}
+				}
+				runtime.Gosched()
+			}
+			select {
+			case <-committed:
+				t.Fatal("competing record committed before proof reached SQLite busy wait")
+			default:
+			}
+			commit()
+			if err := <-writerDone; err != nil {
+				t.Fatal(err)
+			}
+			got := <-proofDone
+			if got.err != nil || got.n != 1 {
+				t.Errorf("proof crossed %s cut after writer commit: deleted %d, err=%v; want only A", cut, got.n, got.err)
+			}
+			wantOffRecords(t, s, relayID, survivors...)
+		})
+	}
+}
+
+// b.5to: returning successfully while the independent writer is still held
+// proves no write was attempted; a zero DELETE count alone would not do so.
+func TestRelayOffStoreProofNoWrite(t *testing.T) {
+	for _, kind := range []string{"absent", "empty", "old-only"} {
+		t.Run(kind, func(t *testing.T) {
+			s, path := newRelayRow(t, "off", StateWorking)
+			if kind != "absent" {
+				r := recordOff(t, s, relayID, "")
+				if kind == "empty" {
+					mustExec(t, s.db, `DELETE FROM relay_off_prompts`)
+				} else {
+					mustExec(t, s.db, `UPDATE relay_off_prompts SET launch_token = NULL WHERE record_id = ?`, r.id)
+				}
+			}
+			before := dbDump(t, path)
+			release := holdStoreLock(t, path)
+			defer release()
+			type result struct {
+				n   int64
+				err error
+			}
+			done := make(chan result, 1)
+			go func() {
+				n, err := s.ProveRelayOffPromptsGone(relayID, agentGate("Stop", ""), turnEndProof())
+				done <- result{n, err}
+			}()
+			select {
+			case got := <-done:
+				if got.n != 0 || got.err != nil {
+					t.Errorf("no-match proof under writer = %+v; want no write", got)
+				}
+			case <-time.After(2 * time.Second):
+				release()
+				<-done
+				t.Fatal("no-match proof waited for writer release")
+			}
+			if !reflect.DeepEqual(dbDump(t, path), before) {
+				t.Error("no-match proof changed records or schema")
+			}
+		})
+	}
 }

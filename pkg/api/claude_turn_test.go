@@ -195,6 +195,28 @@ func TestClaudeTurnRecoveryAfterPermissionRepair(t *testing.T) {
 	}
 }
 
+// b.5to/b.x5p merge: transcript recovery reports a turn boundary, but supplies
+// no hook proof that an observational permission prompt disappeared.
+func TestClaudeTurnRecoveryRetainsRelayOffPrompts(t *testing.T) {
+	t.Parallel()
+	e := newKillEnv(t)
+	r, path := seedClaudeTurn(t, e, nil, claudeTurnPrompt, apitest.WithRelayMode("off"))
+	// An eligible main prompt must precede the proof cut; neither child
+	// attribution nor the conservative same-second exclusion may save it.
+	want := familySeedOffPrompt(t, e.st, e.dbPath, r.ID, "Bash", `{"command":"ls"}`, "", e.clock.Now().Add(-2*time.Second))
+	startClaudeTurn(t, e, r.ID, path, claudeTurnPrompt, "fixture prompt")
+	writeClaudeTurn(t, path, claudeTurnFixture(t, nil))
+	c, _ := e.client(t)
+	got, err := c.Get(r.ID)
+	if err != nil || got.State != store.StateWaiting || got.Confirmations.State.Source == nil || *got.Confirmations.State.Source != "transcript" {
+		t.Fatalf("transcript recovery = %+v, %v; want waiting/transcript", got, err)
+	}
+	assertOffRecords(t, e.dbPath, r.ID, 1)
+	if actual := jsonOf(t, got.OutstandingPrompts); actual != jsonOf(t, []api.OutstandingPrompt{want}) {
+		t.Fatalf("main relay-off prompt after transcript recovery = %s; want %s", actual, jsonOf(t, []api.OutstandingPrompt{want}))
+	}
+}
+
 // b.x5p: each public operation must itself perform the first recovery.
 // A list's working filter fixes membership before that recovery changes it.
 func TestClaudeTurnSharedRecoveryFirstCall(t *testing.T) {

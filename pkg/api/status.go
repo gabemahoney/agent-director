@@ -242,8 +242,8 @@ func withUnknownMainFields(out StatusResult, agent string) StatusResult {
 // displayed_state idle_screen. Find-missing checks also sample panes;
 // nothing else observes them.
 // idle_screen_availability says whether that can apply to the row's agent
-// (unavailable for Cursor). A permission request never yields a Displayed
-// State: its row reads check_permission however long it waits.
+// (unavailable for Cursor). A permission request never shows needs_intelligence.
+// Find open prompts through Outstanding Prompts in docs/permissions.md.
 //
 // CLI: agent-director status
 //

@@ -1109,8 +1109,12 @@ then one with more IDs than [`[get_many] id_cap`](configuration.md#keys)
 Empty and repeated IDs are named by their 1-based positions, never their text.
 On `ErrTooManyIds`, split the IDs across calls of at most `err_details.id_cap` IDs.
 
-The result is not a single snapshot: agents are read one after another, so
-`family_state` can disagree between members of one family within a result.
+The result is not a single snapshot: agents and their Family Summaries are
+read one after another, so `family_state` and summaries can disagree between
+members of one family within a result. A busy Family Read leaves that entry's
+summary null, and its own `outstanding_prompts` null for stored-relay-off
+Claude Code/Codex, without discarding other entries; see [Permission relay](#permission-relay)
+for prompt discovery with `list` followed by `get-many`.
 A large result may reach an MCP caller's model as a file.
 
 Call time grows with the number of IDs and with slow tmux calls. A tmux
@@ -1352,13 +1356,16 @@ non-delivery nor exit.
 
 ## Pending rows and startup screens
 
-Codex startup readiness applies to spawns, finished-ID reuses and resumes
+Codex startup readiness applies to fresh spawns, finished-ID reuses
+(Codex-to-Codex and Claude-to-Codex) and resumes
 qualified by the [readiness launch settings](settings.md#readiness-launch-settings).
 An eligible state read or sweep can move the current launch from `pending`
 to `waiting` when its log contains the readiness marker and its recorded
 pane process is alive at its recorded start time. A prior end report or
 provenance conflict prevents the move. It uses normal state settling and
 clears an `unreported` note; [session facts still come from hooks](hooks.md#the-session).
+The check sends no input, starts no turn, never waits for the marker and
+runs only during those calls. It supplies no [prompt proof](hooks.md#hooks-that-prove-a-requests-dialog-gone).
 
 A **Startup Screen** can show loading or a trust, sign-in, update or notice
 choice. Wait for loading; a person or LLM must inspect and answer choices.
@@ -1538,12 +1545,14 @@ Callers own any policy for compaction, replacement or unknown readings.
 
 Use [`family_state`](usage.md#family-state) as a report of currently stored
 family activity. `waiting` means neither task success nor permission or
-readiness to take an action. With [settling](configuration.md#settle-time-state),
+readiness to take an action, and never proves no prompt remains, even with
+settling off: a Native Subagent prompt can outlive its owner's main turn.
+With [settling](configuration.md#settle-time-state),
 a family change in either direction, including to `waiting` after the last
 working member stops, shows only after it has held for `settle_ms` (up to
 60 s); until then the previous settled value shows.
 
-Family freshness is unconfirmed: the value is a consistent stored projection,
+`family_state` freshness is unconfirmed: the value is a consistent stored projection,
 not evidence that every member was checked. It has no
 [confirmation](#confirmations) record, and the row's own confirmed records
 say nothing about its descendants. A stopped agent still recorded
@@ -1551,15 +1560,16 @@ as `working` keeps the raw family working until an existing detector or
 state change records otherwise. A hook payload over 1 MiB is dropped whole,
 so its state or subagent report is lost; a missing report is not proof that
 work ended. Cursor's existing per-agent read projection
-can show `missing` before its terminal write succeeds; family reporting
+can show `missing` before its terminal write succeeds; `family_state`
 continues to use stored states until that write commits.
 
-Inspect each agent's own state and requests for permission handling and
-follow each verb's existing preconditions. An ancestor's family value
-does not forward a descendant's permission details. Existing read failures
-remain errors; never treat a failed read as `waiting` or invent a third
-family value. Reading a family value adds no wait for settling or writer
-lock acquisition.
+An ancestor's `family_state` forwards no permission details. Use the
+independent Prompt Marker and Family Summary for
+[Family prompt discovery](permissions.md#outstanding-prompts), following the
+[Permission relay procedure](#permission-relay) and each verb's existing
+preconditions. Neither field changes `family_state` or its confirmation rules.
+Never treat a failed read as `waiting` or invent a third family state.
+Reading `family_state` adds no wait for settling or writer lock acquisition.
 
 ## A Codex turn that ends in an error
 
@@ -1641,9 +1651,9 @@ Every row of every agent has it, `pending` rows included; it is never `null`.
 `status` does not carry it.
 
 - **Changed since T.** To learn whether a row's state changed since a time of
-  your own, compare `state_changed_at` with it. A hook or command that changes
-  the raw state moves it; a write of the same state and a hook that only
-  refreshes `last_seen_at` leave it. Never use `last_seen_at` for this: it has
+  your own, compare `state_changed_at` with it. A hook, startup readiness move
+  or command that changes the raw state moves it; a write of the same state
+  and a hook that only refreshes `last_seen_at` leave it. Never use `last_seen_at` for this: it has
   whole-second precision and moves on every applied hook.
 - **Raw, not settled.** With a [settle time](configuration.md#settle-time-state)
   set, `state` may still show the earlier settled value, and a change that
@@ -1679,8 +1689,9 @@ a Displayed State, a report beside its state, in `displayed_state`:
 - `needs_intelligence`: an unknown prompt on the agent's screen, one that is
   not a permission request agent-director knows about. The name is defined,
   but nothing detects such prompts yet, so no row shows it. A permission
-  request never does: its row stays `check_permission` however long the
-  request waits.
+  request never does: no timer moves it to `needs_intelligence`. Monitor
+  [Outstanding Prompts](permissions.md#outstanding-prompts) even when the
+  row has left `check_permission`.
 
 Test `displayed_state`, never `state`, for `idle_screen` or
 `needs_intelligence`: `state` never holds either. `displayed_state` needs
@@ -3014,6 +3025,60 @@ pane and answer it, or relaunch with an absolute path.
 
 ## Permission relay
 
+Discover [Outstanding Prompts](permissions.md#outstanding-prompts) with `list`,
+select rows whose `prompt_marker.count` is positive, then run one `get-many`
+on those row IDs. Split IDs above `[get_many] id_cap` as
+[Reading many agents](#reading-many-agents) specifies. A null marker is
+unknown; read again rather than treating it as zero.
+
+Select the intended entry with a non-null `request` from
+`family_outstanding_prompts` by its content. Use its nested
+`request.request_token` with `get-permission` and, when eligible, `decide`,
+or the existing pane-answer procedures below, and its owning
+`instance_id` wherever a command requires one. No separate `get` of each
+owner is required. Own `outstanding_prompts` on `get` or a found `get-many`
+row remains another discovery route.
+Keep tracking known tokens with `get-permission` after they leave the array.
+Neither presence nor `kind: open` grants response authority; an
+`answered_may_still_show` entry is not automatically answerable again.
+All eligibility, refusal, pane-hash and uncertain-input rules below still apply.
+
+For a tokenless Claude/Codex relay-off entry (`request: null`), select its
+owning `instance_id`, read that owner's pane and choose an answer for that exact screen. Follow
+the covered-Claude/direct-tmux or uncovered/inspected-input procedure below.
+There is no token for `decide`, `get-permission`, a token-specific pane
+answer or `record-pane-answer`. A stale open record may show no dialog at
+inspection; its presence grants no answer authority or additional input hold.
+
+Each field is read on its own and is true as of its own reading. Where own
+prompts with recorded requests and the Family Summary disagree, the summary
+is the later reading; membership, kind or delivery facts can change between them. `list` and the
+later `get-many` are separate readings, and
+[`get-many` reads IDs sequentially](#reading-many-agents).
+Own tokenless entries come from this call's full Family Read; they do not
+come from the earlier own-request reading. Each own nested request
+equals the matching same-row `unproven_requests` entry.
+
+A summary entry with a non-null `request` records nothing and reports that
+request's stored `hook_gone_at`. A descendant's fallen-back request can keep that field null
+until its owner is read, or if the existing nonwaiting write cannot commit;
+reading an ancestor does not record it.
+Family reads never wait for the store's write lock.
+
+A busy Family Read returns null for `prompt_marker` or
+`family_outstanding_prompts`: agent-director couldn't read the Family just
+then; read again. For Claude Code or Codex with stored `relay_mode: off`,
+own `outstanding_prompts` is also null in that busy case. Every other row
+keeps its own reading; earlier row and request fields stand. The
+[Go API](../pkg/api/README.md#status) also describes unknown fields for
+custom stores without Family Read support. Any other Family Read error,
+and every own request read error, fails the call with its existing empty result; neither
+an error nor null is an all-clear. A missing `prompt_marker`,
+`outstanding_prompts` or `family_outstanding_prompts` field means an earlier
+release, never "no prompt". Require the serving binary to be **0.20.0 or later**: check
+CLI `agent-director version`, MCP `version`, TypeScript `binaryVersion`,
+or Go `Client.Version`.
+
 A Covered Agent accepts ordinary Messages while permission or dialog boundaries
 are unsafe and holds them; it never types an answer. `decide` keeps its own
 authority and lifetime rules. For Claude pane answers use
@@ -3051,9 +3116,10 @@ A request identified as a Claude or Codex subagent's remains eligible for
 or a later main turn starts. It must remain open and unproven under the same
 launch, life and session, with a live relay hook and its original time limit.
 A verdict recorded before the state change can still be acknowledged afterward;
-an unanswered request can still receive the hook's timeout deny. Follow its
-token with `get-permission`. Presence in `unproven_requests`, a delivery value
-or `hook_alive` alone does not establish response eligibility.
+an unanswered request can still receive the hook's timeout deny. Discover it
+through `outstanding_prompts` and follow its token with `get-permission`.
+Presence in `unproven_requests`, a delivery value or `hook_alive` alone
+does not establish response eligibility.
 
 Every Cursor relay reply, including timeout denial, requires its own durable
 acknowledgement. Failed or missing acknowledgement means no relay answer is
@@ -3250,9 +3316,11 @@ after `ErrNoOpenPermissionRequest`, do not answer it at the pane.
 On relay-off rows, the API does not guard `send-keys` against an open
 permission prompt: keys can reach the prompt and answer it. Cursor's gateway
 still checks prompt admission; see [Cursor input outcomes](#cursor-input-outcomes).
-Before sending, check that the row is not in
-`check_permission`, or have a person or an LLM read the pane and send with
-that read's `pane_sha256` as `--expect-pane-sha256`.
+Discover [Outstanding Prompts](permissions.md#outstanding-prompts) as above;
+state alone never proves a prompt gone. For covered Claude, inspect and use
+[direct tmux](permissions.md#answering-at-the-pane). For an uncovered row,
+have a person or an LLM read the pane and send with that read's `pane_sha256`
+as `--expect-pane-sha256`, following [inspected input](#inspected-input-past-a-dialog-hold).
 
 On relay-on rows, after a permission request, a plain `send-keys` without
 `--expect-pane-sha256` is refused with `ErrDialogMaybeOpen` until the agent's
@@ -3307,17 +3375,18 @@ On Cursor the gateway can still refuse the prompt with `gateway_refused`; follow
 [Cursor input outcomes](#cursor-input-outcomes). Never pass
 `--expect-pane-sha256` from an automatic flow.
 
-Known Codex limit: after a relay allow, the row usually continues working,
-but the request stays unproven until the turn ends. Only `turn_end` or
-`agent_gone` proves a Codex request gone; its hooks give no earlier proof.
-Until then, plain `send-keys` gets `ErrDialogMaybeOpen`. The inspected way
-through is unusable while Codex is working: its status line
-(`Working (Ns • esc to interrupt)`, with elapsed time and a spinner) changes
-every second. The hash is stale before a person or an LLM can send it, so
-the send gets `ErrPaneChanged`. Wait for the turn end (`waiting` or its
-`turn_end` proof), then send. A `waiting` state recovered after an error
-does not prove requests gone; see
-[A Codex turn that ends in an error](#a-codex-turn-that-ends-in-an-error).
+Known Codex limit: after a relay allow, the row usually continues working.
+A turn end can prove eligible main-agent requests gone under
+[The dialog hold](permissions.md#the-dialog-hold). A `waiting` state never
+substitutes for the request's proof, including
+[one recovered after an error](#a-codex-turn-that-ends-in-an-error).
+While a request remains unproven, plain `send-keys` gets `ErrDialogMaybeOpen`.
+The inspected way through is unusable while Codex is working: its status
+line (`Working (Ns • esc to interrupt)`, with elapsed time and a spinner)
+changes every second. The hash is stale before a person or an LLM can send
+it, so the send gets `ErrPaneChanged`. For requests that remain unproven,
+including Native Subagent requests after a main turn ends, follow
+[inspected input past the hold](#inspected-input-past-a-dialog-hold).
 To stop a busy Codex agent without waiting for its turn, use
 [keyless pause](#keyless-pause-of-busy-uncovered-codex).
 
@@ -3405,6 +3474,10 @@ the whole second its hook started. This time cut holds for a main-turn end (Clau
 subagent's `SubagentStop`, which covers only that subagent's requests. A
 request recorded in that second, even just before the turn ended, stays
 unproven and holds until a later proof.
+
+Tokenless Claude/Codex relay-off prompts follow the [hook proof rules](hooks.md#hooks-that-prove-a-requests-dialog-gone)
+too, but their records add no input hold. A lost proof can leave an open
+record after the pane was answered; inspect its owner's pane before acting.
 
 A shared recovery check repairs a relay-on Claude or Codex row left in
 `check_permission` once no request holds it. A Claude row goes to `waiting`

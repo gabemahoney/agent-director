@@ -535,12 +535,14 @@ func publishBusySendReportedLaunch(ctx context.Context, conn busySendLaunchSQL, 
 // execBusySendEstablished preserves a lifecycle write's original guards and
 // publishes its candidate in the same transaction, only when that write lands.
 func (s *Store) execBusySendEstablished(instanceID, query string, args ...any) (sql.Result, error) {
-	return s.execGatedHookEstablished(instanceID, HookGate{}, "", query, args...)
+	return s.execGatedHookEstablished(instanceID, HookGate{}, "", query, nil, args...)
 }
 
 // execGatedHookEstablished keeps start history and each end comparison in the
 // same write transaction as the lifecycle write and candidate publication.
-func (s *Store) execGatedHookEstablished(instanceID string, gate HookGate, effect, query string, args ...any) (sql.Result, error) {
+// after runs only when the guarded write applies, on the same connection; its
+// failure rolls back lifecycle, prompt, history and publication changes together.
+func (s *Store) execGatedHookEstablished(instanceID string, gate HookGate, effect, query string, after func(context.Context, *sql.Conn) error, args ...any) (sql.Result, error) {
 	s.beforeClaudeEndEffect(gate, effect)
 	var result sql.Result = driver.RowsAffected(0)
 	err := s.inImmediateTx(instanceID, func(ctx context.Context, conn *sql.Conn) error {
@@ -580,6 +582,11 @@ func (s *Store) execGatedHookEstablished(instanceID string, gate HookGate, effec
 			if _, err := conn.ExecContext(ctx, `UPDATE spawns SET state_evidence=json_set(
  CASE WHEN json_valid(state_evidence) THEN CASE WHEN json_type(state_evidence)='object' THEN state_evidence ELSE '{}' END ELSE '{}' END,
  '$.claude_end', json(?)) WHERE instance_id=?`, string(encoded), instanceID); err != nil {
+				return err
+			}
+		}
+		if after != nil {
+			if err := after(ctx, conn); err != nil {
 				return err
 			}
 		}

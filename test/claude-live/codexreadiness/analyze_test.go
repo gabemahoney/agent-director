@@ -3,6 +3,7 @@ package codexreadiness
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gabemahoney/agent-director/test/claude-live/internal/readinessfix"
+	"github.com/gabemahoney/agent-director/test/claude-live/qualification"
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
@@ -91,6 +93,53 @@ func TestCodexReadinessRetainedV2Profile(t *testing.T) {
 	// observation. Independent input, transport and timing remain measured.
 	result(t, r, "fresh-ordinary/item1", "not_completed")
 	result(t, r, "fresh-ordinary/item2", "pass")
+}
+
+func TestCodexReadinessSyntheticProfileControls(t *testing.T) {
+	for _, profile := range []Profile{
+		{ID: retainedV3ProfileID, Inputs: retainedV3ContractInputs, PendingSeconds: 20},
+		{ID: currentProfileID, Inputs: contractInputs, PendingSeconds: 20},
+	} {
+		t.Run(profile.ID, func(t *testing.T) {
+			// Synthetic loader controls derived only in a temporary copy. These
+			// substituted build/profile pins grant no v3/v4 live-capture credit.
+			f := specimenFor(t, "cr-e37i-fresh-ordinary-1")
+			f.b.Campaign.Contract = profile
+			f.b.Campaign.Contract.Inputs = maps.Clone(profile.Inputs)
+			for _, kit := range []*runner.Kit{&f.b.Kit, &f.b.Campaign.Kit} {
+				for name, hash := range profile.Inputs {
+					asset := kit.Files["readiness/"+name]
+					asset.SHA256 = hash
+					kit.Files["readiness/"+name] = asset
+				}
+			}
+			for _, product := range []*qualification.ProductSource{&f.b.Product, &f.b.Campaign.Product} {
+				product.Toolchain = "synthetic-profile-control"
+				for name, hash := range profile.Inputs {
+					if strings.HasPrefix(name, "pkg/") {
+						product.Files[name] = hash
+					}
+				}
+				var err error
+				product.Product, err = qualification.ProductDigest(*product)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			proof := readinessfix.Decode[runner.CandidateEvidence](f.Fixture, "raw/candidate-installed.json")
+			proof.Kit = f.b.Kit
+			f.JSON("raw/candidate-installed.json", proof)
+			f.save()
+			l, err := Load(f.Root)
+			if err != nil || !reflect.DeepEqual(l.Bundle.Campaign.Contract, profile) {
+				t.Fatalf("synthetic profile did not load unchanged: %+v %v", l.Bundle.Campaign.Contract, err)
+			}
+			r := Analyze([]string{f.Root}, false)
+			requireStatus(t, r, "not_completed")
+			result(t, r, "fresh-ordinary/item1", "not_completed")
+			result(t, r, "fresh-ordinary/item2", "pass")
+		})
+	}
 }
 
 // b.e37, t2.hm7.64.xw: both recorded snapshots enforce the directory rule,

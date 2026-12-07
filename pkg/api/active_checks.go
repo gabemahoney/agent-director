@@ -944,7 +944,7 @@ func (r *activeReadStore) checkPermissionDisplay(checked *activeCheckedRow) {
 		checked.record(activeCheckOutcome{Adapter: "permission_fallback", Result: "unavailable"})
 	}
 	if checked.judged != nil {
-		open, unproven := judgedSpawnInfos(checked.judged, j, row)
+		open, unproven, _ := judgedSpawnInfos(checked.judged, j, row)
 		slots := goneSlotsOf(nil, open, row.Agent, row.RelayMode, j.now())
 		slots = goneSlotsOf(slots, unproven, row.Agent, row.RelayMode, j.now())
 		if len(slots) == 0 {

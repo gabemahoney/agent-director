@@ -196,6 +196,43 @@ Commands judge live state, which may differ from the reported state.
 
 ### getMany
 
+Only `get`'s `GetResult` and each found `getMany` row carry the required
+`outstanding_prompts: OutstandingPrompt[] | null`.
+`OutstandingPrompt` is exported from the package root and types module:
+
+| Field | Type and meaning |
+|---|---|
+| `prompt_id` | `string`; opaque identity, stable across reads, for equality comparisons only. |
+| `kind` | `"open" \| "answered_may_still_show"`. |
+| `subagent_id` | `string \| null`; reported Native Subagent ID. |
+| `tool_name` | `string`; supplied tool name. |
+| `tool_input` | `string`; raw JSON text, not a nested object. |
+| `requested_at` | `string`; RFC3339 time when recorded. |
+| `request` | `PermissionRequestInfo \| null`; the full recorded request with its token, null for tokenless Claude/Codex relay-off prompts. |
+
+Entries are oldest first by `requested_at`, then entries with a `request`
+before tokenless entries, then record order within each group, for determinism
+rather than chronology. Each own nested `request` equals the matching
+element of the same row's `unproven_requests`, including delivery facts
+and `hook_gone_at`.
+Those rows also carry required
+`family_outstanding_prompts: FamilyPrompt[] | null`. `FamilyPrompt`, exported
+from the root and types module, extends the shape above with owning
+`instance_id: string`. Entries are ordered by `requested_at`, owner ID,
+then the same record-order tie-break as own prompts. The summary is a later
+reading than own prompts with recorded requests and can differ; its nested requests report
+stored `hook_gone_at` without recording fallback for descendants. Own
+tokenless entries come from this full Family reading and stay `open` with
+no request token.
+
+An empty array means no known counted prompt; null means unknown. See
+[Outstanding Prompts](../../docs/permissions.md#outstanding-prompts) for
+meanings and coverage, and the
+[caller contract](../../docs/caller-contract.md#permission-relay) for
+answering, minimum serving-binary version, busy-read behavior and failed reads.
+Prompt reports follow raw eligibility without a settle delay; a settled
+`state` or `family_state` of `waiting` does not empty them.
+
 `get` and each found `getMany` row expose `busy_send`; covered rows also
 include `agent_defaults`, `delivery` and `delivery_capabilities`. `status`
 has defaults and delivery facts; `list` has defaults. Reads can
@@ -246,6 +283,17 @@ values, before any `limit`, so `["working"]` keeps a working row that shows
 The result keeps those IDs even if refreshed values no longer match; it does
 not refill slots or add newly matching rows. Recovery and family freshness
 follow the [caller contract](../../docs/caller-contract.md#bounded-recovery-on-state-reads).
+
+Each row carries required `prompt_marker: PromptMarker | null`.
+`PromptMarker` is exported from the root and types module, with
+`count: number` and `owner_ids: string[]`. It counts distinct Family prompts,
+listing each owner once by its oldest counted `requested_at`, then owner ID.
+The empty marker has count 0 and `[]` owners; null means the Family Read was
+busy, so read again. Filters and limit do not shrink returned rows' Families.
+The marker carries no prompt detail; list adds no full prompt arrays. Use the
+[two-call procedure](../../docs/caller-contract.md#permission-relay) for
+summaries. Neither `get` nor `getMany` carries the marker; `status` carries
+no prompt fields.
 
 ### listSubagents
 
@@ -498,8 +546,15 @@ and has no default; it must be nonnegative and at most your deadline minus 1 s.
 The [caller contract](../../docs/caller-contract.md#permission-relay) owns
 confirmation, timing, refusal and closed-request handling.
 
-`get` and each `list` row expose still-unanswered `permission_requests`.
-Use `getPermission` to follow a request by token after it leaves those lists.
+Discover prompts through `list` markers and `getMany` summaries, or own
+`outstanding_prompts`. For entries with a non-null `request`, use `request.request_token`
+and the summary entry's owning `instance_id` (the containing row's ID for
+own prompts) wherever required. Tokenless Claude/Codex relay-off entries have `request: null` and
+need the owner's pane inspected; follow the
+[caller procedure](../../docs/caller-contract.md#permission-relay).
+`permission_requests` on `get`, `getMany` and `list` remains limited to unanswered requests while
+the raw state is `check_permission`. Use `getPermission` to follow known
+tokens after they leave those lists. Prompt presence grants no response authority.
 Cursor uses the same fields for permissions and blocking plans, with
 `hook_alive: null`; see [Cursor permissions](../../docs/permissions.md#cursor-spawns).
 

@@ -248,6 +248,43 @@ export interface PermissionRequestInfo extends RequestDelivery {
   decision_reason: string | null;
 }
 
+/** A relay-on request or relay-off record of a permission prompt that may still show. */
+export interface OutstandingPrompt {
+  /** Opaque prompt identity, stable across reads. */
+  prompt_id: string;
+  /** Relay-on: open while awaiting an answer, otherwise answered_may_still_show until proven gone.
+   * Relay-off: open until proven gone, even if already answered at the pane. */
+  kind: "open" | "answered_may_still_show";
+  /** Reported Native Subagent ID, or null when none was reported; null does not imply main-agent origin. */
+  subagent_id: string | null;
+  /** Supplied tool name. */
+  tool_name: string;
+  /** Raw JSON text of the tool input, not a nested object. */
+  tool_input: string;
+  /** RFC3339 timestamp when the prompt was recorded. */
+  requested_at: string;
+  /** Full recorded relay-on request. For an own outstanding prompt, identical to its same-row
+   * unproven_requests entry; a Family entry uses a separate later reading and keeps hook_gone_at
+   * as stored then. Relay-off entries have null with no request_token: read the owner's pane to answer them. */
+  request: PermissionRequestInfo | null;
+}
+
+/** Distinct outstanding relay-on and relay-off prompts in the whole stored Family, including own prompts
+ * and live descendants through terminal intermediates. Raw ended/missing owners contribute none. */
+export interface PromptMarker {
+  /** Number of distinct prompts, not owners. Zero means no counted prompt. */
+  count: number;
+  /** Each owner once, ordered by its oldest counted prompt then instance_id; [] when count is zero. */
+  owner_ids: string[];
+}
+
+/** An outstanding prompt of either source attributed to its owning row, with the same opaque identity,
+ * kinds and nullable attribution/request meanings as OutstandingPrompt. */
+export interface FamilyPrompt extends OutstandingPrompt {
+  /** The prompt's owner, which may differ from the row whose Family is being read. */
+  instance_id: string;
+}
+
 /**
  * Whether `idle_screen` can apply to a row's agent: `"available"` for Claude and Codex,
  * `"unavailable"` for Cursor and pane-only agents. A capability outcome, never a state.
@@ -325,7 +362,8 @@ export interface ListRow {
   /**
    * Current lifecycle state (pending/waiting/working/ask_user/check_permission/ended/missing),
    * never a Displayed State: `displayed_state` carries that beside it. A permission request
-   * keeps its row check_permission however long it waits.
+   * never shows needs_intelligence. Find open prompts through Outstanding Prompts
+   * in docs/permissions.md.
    * pending means a launch (spawn, reuse or resume) is in progress and the agent has not
    * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
    * prompt. A resumed pending row keeps its session id and history.
@@ -443,6 +481,10 @@ export interface ListRow {
    * `displayed_state`).
    */
   permission_requests: PermissionRequestInfo[];
+  /** Whole-Family marker, independent of filters and limit, read after all rows' own requests.
+   * Always present; {count: 0, owner_ids: []} means empty. Busy means null (unknown, never an
+   * all-clear); read again. See docs/caller-contract.md "Permission relay" for recovery. */
+  prompt_marker: PromptMarker | null;
   /** A covered row's published Agent Defaults; omitted for an uncovered row. */
   agent_defaults?: AgentDefaults;
 }
@@ -757,7 +799,8 @@ export interface StatusResult {
   /**
    * Current lifecycle state (pending/waiting/working/ask_user/check_permission/ended/missing),
    * never a Displayed State: `displayed_state` carries that beside it. A permission request
-   * keeps its row check_permission however long it waits.
+   * never shows needs_intelligence. Find open prompts through Outstanding Prompts
+   * in docs/permissions.md.
    * pending means a launch (spawn, reuse or resume) is in progress and the agent has not
    * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
    * prompt. A resumed pending row keeps its session id and history; a caller tells it
@@ -880,7 +923,8 @@ export interface GetResult {
   /**
    * Current lifecycle state (pending/waiting/working/ask_user/check_permission/ended/missing),
    * never a Displayed State: `displayed_state` carries that beside it. A permission request
-   * keeps its row check_permission however long it waits.
+   * never shows needs_intelligence. Find open prompts through Outstanding Prompts
+   * in docs/permissions.md.
    * pending means a launch (spawn, reuse or resume) is in progress and the agent has not
    * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
    * prompt. A resumed pending row keeps its session id and history; a non-empty
@@ -1021,6 +1065,31 @@ export interface GetResult {
    * `[state] settle_ms`, so with it set it can disagree with `state` for up to settle_ms.
    */
   unproven_requests: PermissionRequestInfo[];
+  /**
+   * The row's own relay-on and relay-off prompts, ordered by requested_at, relay-on before
+   * relay-off, then numeric record order within each source (a deterministic tie-break,
+   * not inter-source chronology). Own relay-on entries nest the identical unproven_requests
+   * facts; relay-off entries stay open with request null and no request_token.
+   * Raw ended/missing owners contribute none, without settling. Null only on a busy Family
+   * read for a Claude Code or Codex row with stored relay_mode off (unknown, never an all-clear);
+   * read again. Other rows keep their own arrays. Otherwise an array, [] when no known prompt.
+   * The family summary is read after the row's own requests and may differ if facts change.
+   * See docs/caller-contract.md "Permission relay" for recovery and tokenless answers.
+   */
+  outstanding_prompts: OutstandingPrompt[] | null;
+  /**
+   * Own and descendant prompts of both sources once each, ordered by requested_at, owner
+   * instance_id, relay-on before relay-off, then numeric source record order. Raw-live owners
+   * contribute through ended/missing intermediates; a
+   * terminal row can still have live descendants. [] means no known prompt.
+   * Busy means null (unknown, never an all-clear); read again.
+   * Earlier row/request fields stay as read; own outstanding_prompts is also null exactly for
+   * a stored relay-off Claude Code/Codex row. Other rows keep their earlier own arrays.
+   * The family summary is read after the row's own requests and may differ if facts change.
+   * Relay-off entries are open with request null and no request_token.
+   * See docs/caller-contract.md "Permission relay" for recovery and tokenless answers.
+   */
+  family_outstanding_prompts: FamilyPrompt[] | null;
 }
 
 /** The ids whose full rows are requested, in order. */

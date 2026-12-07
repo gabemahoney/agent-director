@@ -114,6 +114,27 @@ func manifestTextCases() []textCase {
 		{verb: "get", field: "launch_started_at", c: apitest.DescLaunchStartedAtField(false)},
 		{verb: "list", field: "spawns", c: apitest.DescLaunchStartedAtField(true)},
 		{verb: "list", field: "spawns", c: tokens("liveness fields", "liveness_unverified_since", "liveness_note")},
+		// t3.hm7.xu.ux.1k: neither side of the readiness/Outstanding Prompts merge
+		// may disappear from the nested row descriptions. The surface mirror
+		// and generated-doc drift checks carry these pins to their consumers.
+		{verb: "get-many", field: "spawns", c: tokens("full get rows with independent prompt reads",
+			"in input order, exactly the row get returns, including outstanding_prompts and family_outstanding_prompts",
+			"A busy Family read leaves that entry's Family field null and also its own outstanding_prompts null exactly for stored-relay-off Claude Code/Codex rows",
+			"unknown, never an all-clear", "Earlier row/request fields and other entries stand",
+			"read after the row's own requests and may differ if facts change",
+			"element shapes, kinds, ordering and nullability", "recovery and tokenless answers", "Never null; [] when none are found")},
+		{verb: "list", field: "spawns", c: tokens("readiness alongside whole-Family marker",
+			"agent_event, agent_log, caller_command", "next hook or Codex readiness",
+			"A hook, readiness move or command", "a hook-written state or readiness move",
+			"Watched Codex Starts", "before First Input and SessionStart",
+			"no session id, transcript or startup provenance", "Commands (send-keys, decide, pause, resume, kill, sweep/find-missing, expire, spawn) keep raw-state guards",
+			"nullable prompt_marker object", "number of distinct outstanding relay-on and relay-off prompts in the whole stored Family",
+			"each owner once ordered by its oldest counted prompt then instance_id", "{count: 0, owner_ids: []}",
+			"A busy Family read leaves all markers null (unknown, never an all-clear)", "Earlier row/request fields stand; other errors fail the call",
+			"Raw-live owners (neither ended nor missing) reach ancestors through retained ended/missing intermediates",
+			"Filters and limit never narrow Family membership", "parent filtering returns direct children, each with its own marker",
+			"Markers follow all rows' own request readings and may differ if facts change", "recovery and tokenless answers",
+			"List carries neither outstanding_prompts nor family_outstanding_prompts detail", "The marker changes no state filter or family_state")},
 		{verb: "get", field: "tmux_socket", c: apitest.DescTmuxSocketField()},
 		{verb: "get-permission", c: apitest.DescCase{Name: "undecided versus open",
 			Require: []string{"Undecided: decision/decided_at null", "Decided may stay open until acked"},
@@ -186,8 +207,9 @@ func manifestTextCases() []textCase {
 	// b.zpv: a permission request never shows needs_intelligence, and list's
 	// state filter matches state or displayed_state.
 	for _, s := range []struct{ verb, field string }{{"status", "state"}, {"get", "state"}, {"list", "spawns"}} {
-		cases = append(cases, textCase{verb: s.verb, field: s.field, c: tokens("no permission timer",
-			"A permission request never shows needs_intelligence, however long it waits: its row stays check_permission")})
+		cases = append(cases, textCase{verb: s.verb, field: s.field, c: apitest.DescCase{Name: "no permission timer",
+			Require: []string{"A permission request never shows needs_intelligence. Find open prompts through Outstanding Prompts in docs/permissions.md."},
+			Forbid:  []string{"its row reads check_permission however long it waits", "keeps its row check_permission however long it waits"}}})
 	}
 	cases = append(cases, textCase{verb: "list", param: "state", c: apitest.DescCase{Name: "state or displayed_state",
 		Require: []string{"A row matches when its state or its displayed_state is one of the values", "Applied before limit."},

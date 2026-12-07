@@ -38,6 +38,18 @@ type permissionPayload struct {
 	ToolUseID string          `json:"tool_use_id"`
 }
 
+// readPermissionPayload is shared by relay admission and relay-off recording.
+// Keep the fields decoded before a type error and preserve raw input bytes;
+// absent input is the JSON value null, as the relay has always recorded it.
+func readPermissionPayload(raw json.RawMessage) (permissionPayload, error) {
+	var pp permissionPayload
+	err := json.Unmarshal(raw, &pp)
+	if len(pp.ToolInput) == 0 {
+		pp.ToolInput = json.RawMessage("null")
+	}
+	return pp, err
+}
+
 // relayReserve is the time a relay hook keeps between its ack's commit and
 // its kill instant, to write its answer and exit (b.146 rule 4): it never
 // acks with less left, and a reader's settle instant for its request is its
@@ -221,16 +233,13 @@ func runRelay(ctx context.Context, stdout io.Writer, hs HookStore, hc HandleConf
 		return
 	}
 
-	var pp permissionPayload
-	if err := json.Unmarshal(in.raw, &pp); err != nil {
+	pp, err := readPermissionPayload(in.raw)
+	if err != nil {
 		// Continue with what was read, but log so a post-mortem can see why
 		// an audit row is blank.
 		logf(logger, "relay: unmarshal payload (instance=%s): %v", instanceID, err)
 	}
 	toolInput := string(pp.ToolInput)
-	if toolInput == "" {
-		toolInput = "null"
-	}
 
 	// Mint a per-request UUIDv4 token via crypto/rand. Fail closed on any
 	// error — a missing token means we can't key the DB row correctly, so

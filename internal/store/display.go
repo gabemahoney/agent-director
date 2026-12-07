@@ -242,8 +242,8 @@ func permissionCandidate(row Spawn, pr PermissionRow, sample PermissionSample, n
 
 // planPermission judges the samples of row at now: the fallback clocks to
 // establish, those of current-interval requests whose clock no write has
-// stored yet. A known permission request never yields a Displayed State,
-// however long it waits: its row reports check_permission.
+// stored yet. A known permission request never shows needs_intelligence.
+// Outstanding Prompts expose open prompts independently of the row's state.
 func planPermission(row Spawn, samples []PermissionSample, now time.Time) []PermissionSample {
 	var clocks []PermissionSample
 	for _, sample := range samples {

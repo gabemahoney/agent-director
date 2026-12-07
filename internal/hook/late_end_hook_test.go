@@ -168,6 +168,35 @@ func TestClaudeLateEndPermissionProof(t *testing.T) {
 	}
 }
 
+// b.5to/b.iyw merge: relay-off proof must use the same current-turn fence as
+// relay-on proof. Store tests separately interleave sampling and deletion.
+func TestClaudeLateEndRelayOffProof(t *testing.T) {
+	for _, end := range lateEndFixtures {
+		for _, mode := range []string{"stale", "current"} {
+			t.Run(end.event+"/"+mode, func(t *testing.T) {
+				e := lateEnv(t, lateEndCases[0], apitest.WithRelayMode("off"))
+				e.fire(t, e.payload(t, "permission-request.json", nil))
+				records := readOffPrompts(t, e.db, e.id)
+				if len(records) != 1 {
+					t.Fatalf("relay-off records = %+v; want one", records)
+				}
+				entry := records[0].Created.Add(2 * time.Second)
+				e.now = func() time.Time { return entry }
+				prompt := latePromptB
+				if mode == "stale" {
+					prompt = latePromptA
+				}
+				e.fire(t, e.payload(t, end.fixture, map[string]any{"prompt_id": prompt}))
+				if mode == "current" {
+					assertOffPrompts(t, e.db, e.id, nil)
+				} else {
+					assertOffPrompts(t, e.db, e.id, records)
+				}
+			})
+		}
+	}
+}
+
 func lateRelayEnd(t *testing.T, e *wakeEnv, fixture string, fields map[string]any) {
 	t.Helper()
 	hc := hookConfig(envHook(e.id, "on"), e.parent)

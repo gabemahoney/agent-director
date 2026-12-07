@@ -78,15 +78,45 @@ func (p RequestProof) match() (frag string, args []any, ok bool, err error) {
 		}
 		return `pr.tool_use_id = ?`, []any{p.ToolUseID}, true, nil
 	case ProvenGoneTurnEnd:
-		if p.RecordedBefore.IsZero() {
-			return "", nil, false, errTurnEndNoStart
+		cut, cutArgs, err := p.turnEndCut("pr.created_at")
+		if err != nil {
+			return "", nil, false, err
 		}
 		if p.AgentID != "" {
-			return `pr.agent_id = ? AND pr.created_at < ?`, []any{p.AgentID, storeTimestamp(p.RecordedBefore)}, true, nil
+			return `pr.agent_id = ? AND ` + cut, append([]any{p.AgentID}, cutArgs...), true, nil
 		}
-		return `pr.main_turn_end_eligible = 1 AND pr.agent_id IS NULL AND pr.created_at < ?`, []any{storeTimestamp(p.RecordedBefore)}, true, nil
+		return `pr.main_turn_end_eligible = 1 AND pr.agent_id IS NULL AND ` + cut, cutArgs, true, nil
 	}
 	return "", nil, false, fmt.Errorf("%w %q", errUnknownProof, p.How)
+}
+
+// turnEndCut owns the whole-second cut for both relay request proof and
+// relay-off deletion. Both sources MUST reuse it with their created_at column,
+// then retain the fragment in both the pre-write read and the guarded write.
+// Column names are internal SQL, never hook input; eligibility stays with each
+// source. A zero start is an error, never an unbounded proof.
+func (p RequestProof) turnEndCut(createdAtColumn string) (string, []any, error) {
+	if p.RecordedBefore.IsZero() {
+		return "", nil, errTurnEndNoStart
+	}
+	return createdAtColumn + ` < ?`, []any{storeTimestamp(p.RecordedBefore)}, nil
+}
+
+// readProofIDCut owns the second cut for both proof sources. It MUST run before
+// taking a write lock: read the newest matching id, then return the same match
+// with that ceiling for the later UPDATE/DELETE. No match means no write.
+// Callers supply source-specific SQL (not input-derived identifiers), including
+// turnEndCut where needed, and add their own write-time hook gate. q may be a
+// connection in a read transaction, but never one already holding a write lock.
+func readProofIDCut(ctx context.Context, q contextExecer, from, idColumn, where string, args []any) (string, []any, bool, error) {
+	var newest sql.NullInt64
+	if err := q.QueryRowContext(ctx, `SELECT MAX(`+idColumn+`) FROM `+from+` WHERE `+where, args...).Scan(&newest); err != nil {
+		return "", nil, false, err
+	}
+	if !newest.Valid {
+		return "", nil, false, nil
+	}
+	return where + ` AND ` + idColumn + ` <= ?`, append(args, newest.Int64), true, nil
 }
 
 // ProveRequestsGone records proof on instanceID's permission requests (b.146
@@ -146,13 +176,12 @@ func (s *Store) ProveRequestsGone(instanceID string, gate HookGate, proof Reques
 	if proof.How == ProvenGoneToolRan || proof.AgentID != "" {
 		notCursor = "agent IS NOT 'cursor' AND "
 	}
-	var newest sql.NullInt64
-	read := `SELECT MAX(pr.request_id) FROM permission_requests pr
-	  WHERE pr.instance_id = ? AND pr.proven_gone_at IS NULL AND ` + frag
-	if err := s.db.QueryRow(read, append([]any{instanceID}, matchArgs...)...).Scan(&newest); err != nil {
+	where := `pr.instance_id = ? AND pr.proven_gone_at IS NULL AND ` + frag
+	cut, cutArgs, found, err := readProofIDCut(context.Background(), s.db, "permission_requests pr", "pr.request_id", where, append([]any{instanceID}, matchArgs...))
+	if err != nil {
 		return 0, fmt.Errorf("%s: read: %w", errPrefix, err)
 	}
-	if !newest.Valid {
+	if !found {
 		return 0, nil
 	}
 	at := proof.At
@@ -161,10 +190,10 @@ func (s *Store) ProveRequestsGone(instanceID string, gate HookGate, proof Reques
 	}
 	write := `UPDATE permission_requests AS pr
 	    SET proven_gone_at = ?, proven_gone_how = ?
-	  WHERE pr.instance_id = ? AND pr.proven_gone_at IS NULL AND ` + frag + ` AND pr.request_id <= ?
+	  WHERE ` + cut + `
 	    AND EXISTS (SELECT 1 FROM spawns WHERE instance_id = ? AND ` + notCursor + hookGateSQL + `)`
-	args := append([]any{millisArg(at), proof.How, instanceID}, matchArgs...)
-	args = append(args, newest.Int64, instanceID)
+	args := append([]any{millisArg(at), proof.How}, cutArgs...)
+	args = append(args, instanceID)
 	args = append(args, hookGateArgs(gate)...)
 	var res sql.Result
 	if gate.ClaudeEnd != nil && proof.How == ProvenGoneTurnEnd && proof.AgentID == "" {

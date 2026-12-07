@@ -37,6 +37,8 @@ A Go binary (plus an off-PATH operator tool, `agent-director-admin`) that:
 - Operational native launch/current/history records and exact proof in SQLite.
 - Busy-send conversations, Messages, pairs and Results in SQLite (the
   [permanent core](#internalstore)).
+- Relay-off prompt records in a feature-owned SQLite table; see
+  [Relay-off prompt storage](#relay-off-prompt-storage).
 - Private provider diagnostics and synchronization locks under
   `~/.config/agent-director/input/<store_id>/<launch_token>/`; see
   [Ordinary input delivery](#ordinary-input-delivery).
@@ -2918,6 +2920,9 @@ The [Codex resume goal check](#codex-resume-goal-check) has a separate,
 confined read-only path in `internal/spawn/codexgoalstore.go` for Codex's
 provider store. This exception permits no other direct database access.
 
+The separately owned `relay_off_prompts` table is outside this schema and
+the permanent core; see [Relay-off prompt storage](#relay-off-prompt-storage).
+
 **Schema v21** lives in `internal/store/schema.go`, with the tables below and
 the busy-send core (see "v21: the permanent busy-send core" below). The v9 hop
 renamed agent-generic fields; v13's `claude_capacity` is deliberately
@@ -4673,7 +4678,7 @@ client reports it. An owned main-agent Claude `UserPromptSubmit` (no
 `agent_id`, a session id; `HookGate.ClaudeTurnStart`, set by `claudeTurnGate`)
 advances it by one in the same statement as its applied write
 (`claudeTurnStartSet` in `gatedHookUpdate`) or its permission-held write
-(`claudeHeldTurnSQL`, which keeps `check_permission`), on a Claude row whose
+(`claudeHeldTurnSQL`, which preserves the current state), on a Claude row whose
 recorded session is the hook's or that records none
 (`busy_send_turns.go`). Nothing else advances it; Codex turns are not counted.
 A hand-over captures it, an ordinary issue commit refuses a changed one (a
@@ -5797,7 +5802,9 @@ selects all agents through `RecoveryRows(nil, settle)`, retaining finished rows
 for late native proof recovery. Only agents whose raw state was live in that
 snapshot appear in `checks`. `activeRefresh` projects only selected IDs: it never
 reapplies filters, fills limit slots or probes hidden descendants.
-Family fields use the consistent stored projection, with unconfirmed freshness.
+`family_state` uses the consistent stored projection, with unconfirmed freshness.
+Prompt Markers and Family Summaries use the separate
+[Family Read](#family-prompt-reads).
 
 **Must reuse for get-many:** `Client.GetMany` calls Get's complete one-ID read,
 `getSettled`, once per ID in order, with a fresh `relayView()` and settle read
@@ -5865,7 +5872,8 @@ The checker reuses the following adapters and guarded stores:
   `hookWriteStateEvidenceSet` and first-SessionStart settling, advances row,
   observation and permission versions, records the verified PID/start time,
   clears launch start and idle, and clears only an `unreported` note and time.
-  Family refresh and display exits commit with the move. Session, transcript,
+  Family refresh and display exits commit with the move; it supplies no
+  request or relay-off prompt proof. Session, transcript,
   startup provenance and `last_seen_at` remain untouched; the first real
   `SessionStart` accepts a waiting row with no session or a retained resumed
   session and supplies its hook facts normally. An unchanged resumed session
@@ -7190,8 +7198,8 @@ unique.
   `pause` keep refusing with `ErrDialogMaybeOpen` on the now `waiting` row
   until a send with `expect_pane_sha256` or the next turn's `Stop` or
   `Interrupt` (see [Permission relay](#permission-relay)). A turn that
-  errors while a request holds the row leaves it `check_permission`, since
-  only raw `working` rows are checked, until
+  errors while a request holds a `check_permission` row leaves it in that
+  state, since only raw `working` rows are checked, until
   the next turn's `Stop` or `Interrupt`, as on v0.16.0; `find-missing`
   does not repair it while the request holds. The
   Codex models under `spec/tla` do not yet include the read-time turn end or
@@ -7351,8 +7359,10 @@ capture](#subagent-capture)).
   SubagentLifecycle()` is true only for those two, and the classifier is not
   loosened for the new events). They go through the gate
   as a soft refresh that also writes the subagent's entry (see [Subagent
-  capture](#subagent-capture)), and record no session id on the row. Nothing
-  in them proves a permission request gone.
+  capture](#subagent-capture)), and record no session id on the row.
+  SubagentStart proves nothing gone; Claude SubagentStop first proves only
+  that child's older prompts gone, by the agent-specific
+  [proof rules](#relay-off-prompt-storage) and dialog proof for recorded requests.
 
 **Capture.** `hook.Handle` captures the parent once, at entry, before any
 store call (`captureParent`, `internal/hook/gate.go`): the pid from
@@ -7383,7 +7393,8 @@ when the gate does not hold), the terminal SessionEnd's ended transition
 one transaction, rolled back when the gate does not hold), the PostToolUse close
 (`CloseToolRanRequests`, each request's UPDATE carrying the gate in an
 `EXISTS` over the row), a hook's proof that requests' dialogs are gone
-(`ProveRequestsGone`, its one UPDATE carrying the gate the same way), and
+(`ProveRequestsGone`, its one UPDATE carrying the gate the same way), the
+relay-off record and proof writers (see [Relay-off prompt storage](#relay-off-prompt-storage)), and
 the seeding
 `UpsertOpenPermissionRequest` / `UpsertOpenPermissionRequestResult`
 (`INSERT … SELECT … WHERE EXISTS (… AND <gate>)`), `SubagentStart` and
@@ -8300,14 +8311,20 @@ A Displayed State changes none of this: it is never read by a guard.
 
 **Not settled (accepted).**
 
+- `prompt_marker` and `family_outstanding_prompts` are independent of own-state
+  and family-state settling. Their [Family Read](#family-prompt-reads) selects
+  raw-live owners, dialog-holding requests and current-launch off records; reported `waiting` never
+  proves a prompt gone, including a Native Subagent prompt after a main turn.
 - Permission requests are never delayed: `get`'s and `list`'s
   `permission_requests` (listed while the raw state is `check_permission`)
-  and `get`'s `unproven_requests` (listed while the raw state is neither
-  `ended` nor `missing`) follow the raw state, and `get-permission` and the
+  and `get`'s `unproven_requests` and `outstanding_prompts` (listed while
+  the raw state is neither `ended` nor `missing`) follow the raw state.
+  `get-many` reuses `get`'s complete read for each ID. `get-permission` and the
   relay's delivery states never read the settled state, so a caller learns
   of a permission request at once. The settle time changes neither when
-  the lists are shown nor which requests they hold: `unproven_requests` is
-  every request that holds the dialog (`PermissionRow.HoldsDialog`): not
+  the arrays are shown nor which requests they hold: `unproven_requests`
+  and the entries in `outstanding_prompts` with a nested request cover every request that holds the dialog
+  (`PermissionRow.HoldsDialog`): not
   proven gone by the agent-specific proof rules of
   [The dialog hold](#the-dialog-hold-step-2c), including "Proofs by agent"
   (a `turn_end` proof covers only requests recorded before the second its
@@ -8316,15 +8333,18 @@ A Displayed State changes none of this: it is never read by a guard.
   `missing` (see **Hooks out of a terminal state settle** above), with an
   open request in `permission_requests`, or `check_permission` with `[]`,
   and a row its agent moved out of `ended` or `missing` can read `ended` or
-  `missing` with requests in `unproven_requests`, also for up to T. And
-  since a request proven gone no
-  longer holds the row (b.omt), the raw state can leave `check_permission`
+  `missing` with requests in `unproven_requests` and `outstanding_prompts`,
+  also for up to T. The shared projection is defined under
+  [Readers never wait](#readers-never-wait-problem-4). A proven-gone request
+  no longer holds the row (b.omt), so the raw state can leave `check_permission`
   while such a request still awaits an answer; the row can then read
-  `check_permission` for up to T with that request in neither list
+  `check_permission` for up to T with that request in none of the arrays
   (`get-permission` still reads it). Retained
   [Displayed States](#displayed-state-reporting) follow their observation rule.
-- `launch_started_at` follows the raw state: a row whose agent has reported
-  in can read `pending` without it for up to T.
+- `launch_started_at` and `readiness_unavailable` follow the raw state:
+  after report-in or startup readiness, a row can read settled `pending`
+  without either field for up to T. The readiness reason's
+  [other omission rules](caller-contract.md#pending-rows-and-startup-screens) still apply.
 - A row with no recorded settled value (`settled_state` `''`, which only a
   hand-inserted row has, since every write path sets it) reports its raw
   state. This fallback is outside the TLA+ model and touches no row a code
@@ -8430,7 +8450,7 @@ terminal exclusions. Depth and ordinary own-state settling add no delay;
 short reversals remain invisible. History survives client and process
 restarts, so the next read after T needs no intervening polling or timer.
 Clock and configuration-change semantics match own-state settling.
-Family projection adds no writer lock, write, settle wait or liveness probe.
+`family_state` projection adds no writer lock, write, settle wait or liveness probe.
 
 **Families from the observation's commit.** `ObserveNeedsIntelligenceOutcome`
 and `ObserveIdleScreenOutcome` return, with the committed display, the family of the
@@ -8455,18 +8475,187 @@ Own-state and family settling use the invocation's original clock.
 Cursor's guarded projection and row-local failure handling follow the
 [shared checker](#shared-active-checks). A projected `missing` own state does
 not remove a member from its
-stored family until the terminal write commits. Ancestor own-state and
-permission fields remain local to the ancestor; descendant `ask_user` or
-`check_permission` affects only the binary family aggregate. A stored live
+stored family until the terminal write commits. For `family_state`, ancestor
+own-state and permission fields remain local; descendant `ask_user` or
+`check_permission` contributes to the binary activity aggregate. A stored live
 working row continues to contribute until detection or state changes say
-otherwise. Family freshness is unconfirmed, with no extra marker and no
+otherwise. `family_state` freshness is unconfirmed, with no freshness marker or
 confirmation record: selected checks do not establish the state of hidden
 members, and a parent's confirmed `state`, `process_liveness` and
 `displayed_state` records do not confirm its family. Nothing derives a family
 from process or display confirmation evidence, so record-only writes refresh none; a terminal
-move's evidence commits with its family refresh. Family waiting is no
-task-success or action-safety
-guarantee, including while settling briefly retains waiting after work begins.
+move's evidence commits with its family refresh. `family_state: waiting`
+proves neither task success, action safety nor absence of prompts, even
+without settling: Native Subagent prompts can outlive the owner's main turn.
+
+### Relay-off prompt storage
+
+`internal/store/relay_off_prompts.go` alone owns `relayOffPromptsTable`,
+`relayOffPromptsInstanceIndex` and `relayOffPromptsDDL`. The feature table
+`relay_off_prompts` contains a never-reused AUTOINCREMENT `record_id`,
+`instance_id` referencing `spawns` with `ON DELETE CASCADE`, nullable
+`launch_token`, `tool_name`, raw JSON text `tool_input` (`null` when absent),
+nullable `agent_id`, durable `main_turn_end_eligible` and `created_at`
+(`TIMESTAMP DEFAULT CURRENT_TIMESTAMP`, stored as text like request times).
+`relay_off_prompts_instance_id` indexes `instance_id`; there is no retention cap.
+Eligibility is true exactly when payload `agent_id` is absent/empty, through
+`RelayRequest.mainTurnEndEligible` under the write lock; that attribution
+stores SQL NULL, without inventing a child identity.
+
+Only an applied record write creates the table/index, inside its transaction.
+Store open, fresh-store DDL, migrations, installer, schema version and
+core-identity checks neither create nor register it; older versions ignore it.
+Every other path treats absence as no records and never creates it.
+**Must reuse:** `relayOffPromptsAbsent` on the caller's connection/context,
+inside its read transaction when present, never `s.db` while that transaction
+owns the connection. Errors and wrong object kinds are not absence.
+
+The complete writer inventory is:
+
+- `ApplyRelayOffPermission` takes `RelayOffPrompt` through the existing
+  ordinary `check_permission` transaction. Hook routing follows the
+  environment's relay mode; only non-relayed Claude/Codex PermissionRequest
+  reports record. `insertRelayOffPrompt` accepts stored Claude/Codex and
+  historical NULL/empty agents, creates the table, inserts with the row's
+  raw launch token, then deletes that instance's earlier-launch records
+  with NULL-safe `IS NOT`. A refused gate creates nothing. The shared
+  `applyHookTransitionResult` / `applyGatedHookWrite` retain state construction
+  and outcomes; `execGatedHookEstablished` runs its optional `after` continuation
+  only after the guarded UPDATE applies, on its connection. Its failure rolls
+  back the state, records, turn history, candidate publication, family and display
+  work together. Ordinary gated hook writes pass nil; `execBusySendEstablished`
+  delegates with an empty gate and nil continuation.
+- `ProveRelayOffPromptsGone` deletes eligible current-launch records before
+  the hook's state write. Main `Stop`, Claude main `StopFailure`, main idle-prompt
+  Notification and Codex main `Interrupt` select eligible main records; Claude
+  SubagentStop selects that child's records, Codex SubagentStop none. Claude main
+  ends independently recheck [end-report correlation](#claude-end-report-correlation)
+  under the DELETE transaction's lock. Transcript recovery supplies no prompt
+  proof. Tool-run proof is inapplicable. **Must reuse:** `RequestProof.turnEndCut`
+  for strictly before the hook-start second, and `readProofIDCut` for the newest matching ID read
+  before waiting for the write lock. Both cuts, source ownership, NULL-safe
+  `launch_token IS` and `hookGateSQL` remain in the DELETE. Same-second and
+  later-inserted records survive. No matching current-launch record means
+  no write, including no earlier-launch cleanup. The handler's optional
+  `relayOffProver` and `proveRelayOffPromptsGone` reuse classification predicates;
+  failure logs, retains records and continues the state write (fail-open).
+- `deleteRelayOffPrompts` removes all launches' records inside the applied
+  terminal transactions of `applyEndedTransition` and `terminalMarkOnConn`,
+  beside their `closeOrphanedRequests` calls. Failure rolls back the terminal
+  write. Cleanup prevents same-launch revival from resurrecting prompts.
+  It cannot live inside `closeOrphanedRequests`: `MoveToPendingWithExit` also
+  calls that helper. Resume paths and `ResetForReuse` delete no off records;
+  a new launch token hides them and its next record write cleans them.
+  Codex SessionEnd alone remains an end report, not a terminal transition.
+- Deleting a spawn removes its records by the foreign-key cascade.
+
+The handler's optional `relayOffRecorder` selects the atomic writer; narrow
+providers retain ordinary state reporting. `readPermissionPayload` is the
+shared lenient decoder for relay-on and off payloads. Records grant no answer
+authority. Existing permission-request readers/writers, state/working/input/
+dialog and busy-send holds, permission verbs and repair read no off records;
+only the [Family Read](#family-prompt-reads) consumes them for reporting.
+
+### Family prompt reads
+
+**Reusable Family Read (must reuse).** Future Family prompt reads must use
+`internal/store/family_prompts.go`'s `familyPromptReadSQL`, composed of
+`familyPromptSourceSQL` and `familyPromptWalkSQL`. The request source (`on`)
+selects `permission_requests` that satisfy `PermissionRow.HoldsDialog` and belong to a raw-live
+owner (neither `ended` nor `missing`); Cursor uses the owner's launch token through
+the shared `cursorHoldsDialogForSQL`. It does not filter by relay mode,
+awaiting-answer status, displayed/settled state or native-subagent tracking;
+it includes recorded Cursor requests with relay off. The source name `on`
+does not establish the owner's relay mode.
+The optional off source selects records of raw-live owners whose raw
+`record.launch_token IS owner.launch_token`, including NULL/NULL. It adds
+no relay-mode filter. Both sources share the same walk.
+The walk starts once per selected owner and follows stored `parent_id` links
+upward, owner included, through rows in any state. Recursive `UNION` on
+`(owner_id, reached_id)` stops repeated pairs and cycles; dangling parents
+stop the walk. Terminal owners contribute nothing themselves but can receive
+live descendants' prompts.
+
+`ReadFamilyPromptCounts` supplies `FamilyPromptReach` identity, owner,
+recorded time and reached row, without tool/request detail or hook judgement.
+`ReadFamilyPrompts` restricts reached pairs to one target before loading
+`FamilyPromptRows`: complete `Requests []PermissionRow` through
+`permissionColumns` / `queryPermissionRows`, and separate
+`RelayOffRecords []FamilyRelayOffRecord` (ID, owner, tool/raw input, SQL-null
+attribution and time). Both slices are non-nil on success. Detail joins
+discriminate `prompt.source` as well as numeric ID; each source orders by
+`created_at`, owner and numeric insertion ID.
+
+Both forms **must reuse** `readFamilyPromptSnapshot`: `readWithin` leases
+the connection/context and starts an explicit deferred transaction containing
+`relayOffPromptsAbsent` and all data SELECTs. The absent branch never names
+the feature table. Counting uses one probe plus one data SELECT; full reads
+use one probe plus a request SELECT and, if present, an off-detail SELECT.
+BEGIN/ROLLBACK add two statements; counts are fixed independent of owners
+or results. Every path rolls back the read snapshot; a failed rollback discards
+the connection. Retries take fresh snapshots and errors return no partial
+results. There are no writes, write-lock waits or per-owner queries; a WAL
+writer alone does not block them. Reads may scan state/parent links, all
+retained requests beyond `permission_request_cap` (0 disables capping), and
+off records. Only the feature-owned instance index is added; no truncation
+or cost bound proportional only to outstanding prompts is promised.
+
+`pkg/api/family_prompts.go` owns the optional `familyPromptReader` capability
+and shared projections. Reuse `familyPromptReaderOf`, which asserts on the
+underlying Active Check `source`, following `busySendDefaultsReader`;
+`*store.Store` support is compile-time checked. Public `GetStore`/`ListStore`
+interfaces and verb signatures stay unchanged. Unsupported custom stores
+return successful nil/JSON null for `prompt_marker`, `outstanding_prompts`
+and `family_outstanding_prompts`, meaning unknown, even on terminal rows.
+
+`readPromptMarkers` takes one whole-store counting read after every projected
+Judged Request Set of a nonempty `list`, including `cursorListFallbacks`, and
+before `run.finish`. It attaches markers after final Cursor row replacements.
+Empty selections need no read. It counts distinct `(Source, RecordID)` pairs
+per target and orders unique owners by their oldest counted time, then ID.
+Filters/limits select targets without narrowing their Families.
+
+`readFamilyPromptInfos` performs a fresh full operation after Get's own Judged
+Request Set and existing `recordGone` attempt, including terminal rows and
+the non-observing-store path. It reuses the call's judge/clock through
+`readManyJudged`: read, judge each hook once, read again and project the final
+container; only the `Requests` slice is judged, so a first read without requests
+needs no second read. A request first seen in the second read keeps the
+can't-tell verdict. Reuse `permissionRequestInfo`
+and `outstandingPromptOf` for the exported `FamilyPrompt` (embedded prompt
+plus owning `InstanceID`); fixed backing storage keeps request pointers stable.
+`relayOffPromptOf` maps off records to `open`, exact payload/time/nullable
+attribution, `off:<decimal record_id>` identity and explicit `Request: nil`,
+without token or delivery facts. `prompt_id` stays opaque publicly. Reuse
+these projectors. The stable merge orders time, owner, on before off, then
+numeric insertion ID within source: the cross-source tie-break is deterministic,
+not chronological. `mergeOwnRelayOffPrompts` takes only this owner's off
+entries from the final Family container and merges them with the original
+own on projection, preserving its nested request pointers and order. No
+separate own-off query or descendant fallback write is added.
+GetMany reuses this Get path sequentially once per found ID.
+
+Every underlying read passes `readerLockWait` (0). The store has one pooled
+connection, which an earlier write's cleanup can still hold; only a Family
+Read error matching `ErrStoreBusy` becomes an unknown null marker/summary,
+preserving earlier row/request results and normal finalization (D4).
+Own `outstanding_prompts` also becomes nil only for stored `RelayMode == "off"`
+and `AgentClaude`/`AgentCodex`, even on terminal rows (D6); every other row
+keeps its own reading. Unsupported custom-store nil remains separate.
+Read again; null never means no prompt. Other Family errors and every own
+Judged Request Set error fail the call with its existing empty result (both
+prompt arrays `[]` for Get; no rows for List/GetMany). Supported successful
+empty readings allocate zero markers and empty arrays.
+
+Family projection never joins `goneSlotsOf`/`recordGone`, never writes and
+reports stored `hook_gone_at`, which can remain null until an owner read or
+when its nonwaiting write cannot commit. Each field is true as of its own
+reading: the summary is later than own entries with nested requests and can disagree in membership,
+kind or delivery; list and later get-many, and each get-many entry, are separate
+readings. State, display and family settling remain independent. The caller
+procedure and coverage limits live in
+[Permission relay](caller-contract.md#permission-relay) and
+[Outstanding Prompts](permissions.md#outstanding-prompts).
 
 ### Displayed State reporting
 
@@ -8476,11 +8665,12 @@ in `state` and never reported in place of it: `status`, `get` and every
 `displayed_state`. `idle_screen` qualifies on a raw `working` Claude or
 Codex row whose sampled pane fingerprint stayed the same for its timeout.
 `needs_intelligence` stays a defined name for an unknown prompt inferred on
-the agent's screen, but no read enters it: a permission request agent-director
-knows about never yields a Displayed State, so its row reads
-`check_permission` however long it waits, and unknown-prompt inference is
-separate future work. Displayed States are report-only and computed on
-demand by the selected `status`, `get`, `list` and `find-missing` checks;
+the agent's screen, but no read enters it: recorded permission prompts never
+become `needs_intelligence`. A Native Subagent prompt can remain after its
+owner leaves `check_permission`; use the
+[prompt projections](#readers-never-wait-problem-4), never state as proof.
+Unknown-prompt inference is separate future work. Displayed States are report-only
+and computed on demand by the selected `status`, `get`, `list` and `find-missing` checks;
 AD runs no background process or timer for them. Display detection interprets
 neither pane text nor agent logs. `confirmations.displayed_state` reports
 evidence bound to the exact display returned, including no Displayed State;
@@ -16941,7 +17131,8 @@ when uncheckable, the hook uses the time cutoff above. The
 Pre-v7 rows retain the
 [time-derived delivery rules](#requests-recorded-before-v7), even when closed. A
 closed request is omitted from the `permission_requests` lists of `get` and `list`;
-`get-permission` reads it by its token. For `get.unproven_requests`, see
+`get-permission` reads it by its token. For `get.unproven_requests` and
+`get.outstanding_prompts`, see
 [The dialog hold](#the-dialog-hold-step-2c).
 
 `relayJudge.delivery` fills a `RequestDelivery` (`delivery`, `confirm_by`,
@@ -16949,7 +17140,9 @@ closed request is omitted from the `permission_requests` lists of `get` and `lis
 `tool_use_id`, `pane_answer`, `pane_as`, and step 2c's `proven_gone_at`,
 `proven_gone_how` and `unproven_since`), which `decide`'s result,
 `get-permission`'s result, every element of `get`'s and `list`'s
-`permission_requests` and of `get`'s `unproven_requests`, and the
+`permission_requests`, of `get`'s `unproven_requests` and of each
+non-null `request` nested in an `outstanding_prompts` or `family_outstanding_prompts` entry
+(also through `get-many`), and the
 `err_details` of `ErrRelayFallenBack` and `ErrDialogMaybeOpen` embed; the
 manifest describes them once (`deliveryFactFields`,
 `permissionRequestsDescription`). `unprovenSince` is the one derivation of
@@ -17142,8 +17335,8 @@ durability. The CLI's `--max-wait-ms` (`optionalInt64Value`, so an absent flag i
 
 ### Readers never wait (problem 4)
 
-`get`, `get-many`, `list` and `get-permission` judge every request they return
-through the Client's `relayView()`. Their relay-delivery write is one
+`get`, `get-many`, `list` and `get-permission` judge requests through the
+Client's `relayView()`. Own-request relay-delivery writes make one
 eligible attempt per request through `recordGone`, with a lock wait of 0
 (`readerLockWait`): `RecordPermissionFallbacks` stores `hook_gone_at` with
 the request's first [fallback clock](#displayed-state-reporting), or, on a store
@@ -17166,15 +17359,42 @@ rows carry `permission_requests` as `get` does. Selected reads use the bounded
 `activePermissionReader`; their display observation and response share
 `readJudgedRequests`. A listed raw `check_permission` row projects actual
 open requests through `judgedOpenInfos`, preserving narrow-provider fallbacks.
-`get` (also each `get-many` read) reads a row in any state but `ended` and `missing` and projects both lists
-(`judgedSpawnInfos`), oldest first (`created_at`, then request id), each
-request judged once:
-`permission_requests`, the requests that still await an answer
-(`PermissionRow.AwaitsAnswer`, the Go form of `awaitingAnswerSQL`), only
-while the row is in `check_permission`; and `unproven_requests`, those
-holding the dialog (`PermissionRow.HoldsDialog`). Its requests from either
-list join the same one `recordGone` by the rule above. With no wait left, the
-zero-wait write still takes a free connection.
+`get` (also each `get-many` read) uses one Judged Request Set
+(`readJudgedRequests`) for a row whose raw state is neither `ended` nor
+`missing`. In one pass, `judgedSpawnInfos` projects three arrays, oldest
+first (`created_at`, then request id), with each request judged once:
+
+- `permission_requests`: requests still awaiting an answer
+  (`PermissionRow.AwaitsAnswer`, the Go form of `awaitingAnswerSQL`), shown
+  only while the raw state is `check_permission`.
+- `unproven_requests`: requests holding the dialog (`PermissionRow.HoldsDialog`).
+- the entries in `outstanding_prompts` with a nested request: the same dialog-holding requests, mapped by
+  `outstandingPromptOf` to `OutstandingPrompt`. `AwaitsAnswer` gives kind
+  `open`; otherwise it is `answered_may_still_show`. The mapping supplies
+  the opaque prompt identity, nullable recorded Native Subagent ID, tool
+  fields, recorded time and full nested `PermissionRequestInfo`.
+
+`permission_requests` and `unproven_requests` are non-nil; own
+`outstanding_prompts` follows the [Family Read's nullable-field rules](#family-prompt-reads).
+Empty Get failure results have all arrays non-nil; raw terminal
+rows have no own prompts. `GetMany` reuses `Get`'s complete read per ID and
+returns no rows on failure. A failed Judged Request Set read fails the call.
+Every own nested `request` equals its same-row `unproven_requests` element in
+full and in order, including `hook_gone_at` recorded by this call. These prompts
+point into the preallocated unproven slice, so `goneSlotsOf` and the existing
+`recordGone` update both through the same delivery slot; appends cannot
+move that slice's backing array. Requests from the projections join the
+same fallback attempt by the rule above. This own projection adds no read,
+hook judgement, store capability, write, schema change or lock wait.
+**Must use:** later prompt projections from recorded requests reuse `outstandingPromptOf` rather
+than rebuilding identity, kind, attribution or request facts. With no wait
+left, the zero-wait write still takes a free connection.
+
+The optional [Family Read](#family-prompt-reads) supplies list markers,
+Get/GetMany summaries and own relay-off entries; that section owns the merge
+and D4/D6 rules. Its projections add no fallback writes and do not weaken
+own-request read errors. Existing request readers and holds consume no
+relay-off records.
 
 The active checker retains judged requests for response assembly and
 invalidates them when refreshed row/permission identity changes. Requests first
@@ -17191,23 +17411,24 @@ settling adds no read, write or wait; the requests they list follow the
 raw state, never the settled one (see
 [Settle time (b.3ie)](#settle-time-b3ie)).
 
-Cursor gateway projection, Codex missed-turn recovery and these permission
-checks run through the [shared active checker](#shared-active-checks), after
-fixed selection. Cursor terminal persistence follows response assembly; its
+Cursor gateway projection, Codex startup readiness and missed-turn recovery,
+and these permission checks run through the
+[shared active checker](#shared-active-checks), after fixed selection. Cursor terminal persistence follows response assembly; its
 local stale-proof and genuine error handling are defined in the
 [gateway contract](#cursor-gateway-and-current-launch-binding).
 
 ### The row after the last answer (rule 9, problem 3)
 
-While any of its requests holds it, the row stays in `check_permission`
-while the agent works: the working hold (`holdWorkingTransition`) writes
-no state for a hook that would move it to `working` (it clears
-`idle_since`). No other target of `ApplyHookTransitionResult` is held
+While a request holds a move to `working`, the working hold
+(`holdWorkingTransition`) preserves the row's current state and clears
+`idle_since`. No other target of `ApplyHookTransitionResult` is held
 (b.at1): `PreToolUse(AskUserQuestion)` moves the row to `ask_user`, and
 `Stop` to `waiting`, with that request still open. `get` and `list` then
 give `[]` in `permission_requests` (filled only while the raw state is
-`check_permission`), so a caller follows a tracked request with
-`get-permission`. Holding `ask_user` too would hide the agent's question
+`check_permission`). `get` and `get-many` still expose it in
+`outstanding_prompts` through the
+[shared projection](#readers-never-wait-problem-4); `get-permission` follows
+its known token. Holding `ask_user` too would hide the agent's question
 from callers. A request holds the row while it still awaits an answer
 (`awaitingAnswerSQL`) and the agent has not proven its dialog gone
 (`proven_gone_at` NULL): `holdsRowSQL`
@@ -17315,8 +17536,9 @@ Residuals, accepted:
   turn end.
 - **An allow.** With no `tool_ran` proof (Claude's and Codex's requests
   carry no `tool_use_id`; b.wbs), a request allowed at the pane outside
-  agent-director holds the row's moves to `working` until the turn ends,
-  not until its tool runs.
+  agent-director holds the row's moves to `working` until an answer record
+  or [dialog proof](#the-dialog-hold-step-2c) releases it. Tool execution
+  alone supplies no such proof.
 - **The hook's start second.** A `turn_end` proof covers only requests
   created before the second its hook process started (see "The `turn_end`
   ordering rule" under "The dialog hold" below). A request recorded in the
@@ -17372,8 +17594,9 @@ When the hook that would move the row is lost:
   neither result list, and a store error on a row is logged and never
   fails `find-missing`.
 
-A row with the relay off is in `check_permission` while Claude Code's own
-dialog waits, with no request on record, so neither move applies to it.
+A Claude/Codex row with the relay off has no relay request holding or repairing its state,
+so neither move applies to it. Its observational records affect only
+[prompt reporting](#relay-off-prompt-storage).
 
 ### The ended transition closes the row's requests (rule 12)
 
@@ -17427,8 +17650,8 @@ as for the mark's deny. The Codex move's deny reads the same way, since its
 reason is `ended`. After a resume, a closed request no longer awaits an
 answer: it is omitted from `get` and `list`'s `permission_requests` and
 supplies no awaiting-answer hold on working transitions or repair. Its
-independent dialog hold and visibility in `get.unproven_requests` follow
-[The dialog hold](#the-dialog-hold-step-2c).
+independent dialog hold and visibility in `get.unproven_requests` and
+`get.outstanding_prompts` follow [The dialog hold](#the-dialog-hold-step-2c).
 
 These writes, and reuse's reset, also close the row's running
 subagent entries and claimable launches in that transaction (see
@@ -17581,8 +17804,8 @@ below: Claude has turn-end proofs, the main agent's and each subagent's
 (its `SubagentStop`; b.wbs), and a tool-run proof that none of its requests
 can match; Codex has main-agent `Stop` or `Interrupt` proofs and no tool-run
 proof. Both also have an agent-gone
-proof when their requests close with the Spawn; Codex's move to `ended` requires its
-verified process gone and its end report recorded. Cursor has its gateway's
+proof when their requests close with the Spawn; Codex's terminal paths are
+defined in [State Machine](#state-machine). Cursor has its gateway's
 exact-invocation tool-run proof and turn-end proof, answered or not, with the
 tool-proof exceptions in
 [Cursor authorization dataflow and authority](#cursor-authorization-dataflow-and-authority).
@@ -17668,7 +17891,7 @@ docs/engineering-guide.md).
   `RecordedBefore` and that `AgentID`; any other hook proves nothing. It goes through the
   optional `requestProver` extension of `HookStore` and is fail-open: a
   failed write logs, and the requests stay unproven (holding plain
-  `send-keys`, and the row while they await an answer) until a later proof.
+  `send-keys`, and moves to `working` while they await an answer) until a later proof.
   A request with an `agent_id` is proven only by its subagent's
   `SubagentStop` or by the agent's end, never by the main turn's: a
   background subagent can outlive the main turn. If Claude Code sends no
@@ -17726,10 +17949,12 @@ docs/engineering-guide.md).
   its `delivery` and `pane_answer`, since when its record reads closed (or
   that it still awaits an answer), how many others hold the dialog, and that
   nothing was sent; it never says a dialog is on screen.
-- **The report.** `get`'s `unproven_requests` (see "Readers never wait"
-  above) and `proven_gone_at`, `proven_gone_how` and `unproven_since` on
-  every `RequestDelivery`: a request that reads `delivered` or closed at
-  the pane but stays unproven tells a caller to look at the pane.
+- **The report.** `get` and `get-many` expose `unproven_requests` and
+  `outstanding_prompts` through the
+  [shared projection](#readers-never-wait-problem-4), with `proven_gone_at`,
+  `proven_gone_how` and `unproven_since` on every `RequestDelivery`.
+  A request that reads `delivered` or closed at the pane but stays unproven
+  tells a caller to look at the pane; its presence grants no response authority.
 **Must use:** every `ErrDialogMaybeOpen` is built by
 `dialogMaybeOpenError`; whether a request holds the dialog hold is
 `PermissionRow.HoldsDialog` (through `spawnRequests.unproven` and
@@ -17803,9 +18028,9 @@ error is new.
 - **A verdict Codex ignores.** A zsh `.zshenv`, or a file named by a
   caller-set `BASH_ENV`, that prints to stdout before Codex reads the hook's
   answer makes Codex ignore the verdict and draw its own dialog, while the
-  request reads `delivered`. The request stays unproven until the turn ends,
-  so the dialog hold keeps plain keys off the dialog (the same gap as a hook
-  that acks and dies). agent-director launches Codex with `BASH_ENV` empty
+  request reads `delivered`. Until the agent supplies
+  [dialog proof](#the-dialog-hold-step-2c), the hold keeps plain keys off
+  the dialog (the same gap as a hook that acks and dies). agent-director launches Codex with `BASH_ENV` empty
   (see hooks.md, "The shell between Codex and the hook").
 - **The `/review` thread.** Its tool and prompt hooks carry no `agent_id`;
   they write `working` through the ordinary hold, open no request and prove
@@ -17923,7 +18148,8 @@ reserve; this repair imposes no shorter bound on those retained holds.
   `parentIsStarter`. Its store surface is `RelayStore` (`PollStore` plus
   `InsertRelayRequest`, `AckRelayDecision` and `DenyRelayTimeout`); a
   `HookStore` that does not satisfy it gets a fail-closed deny for every
-  relayed PermissionRequest, with nothing written.
+  relayed PermissionRequest, with nothing written. `readPermissionPayload`
+  is also reused by [relay-off recording](#relay-off-prompt-storage).
 
 - **`internal/hook/handler.go`** — branches into `runRelay` when the
   event is `PermissionRequest` AND `AGENT_DIRECTOR_RELAY_MODE=on`, before
@@ -17944,7 +18170,9 @@ reserve; this repair imposes no shorter bound on those retained holds.
   (see "The dialog hold" above), through the optional `requestProver`
   extension of `HookStore`, and runs first; `closeToolRan` is the
   PostToolUse close (see "The PostToolUse close" above), through the
-  optional `toolRanCloser` extension of `HookStore`.
+  optional `toolRanCloser` extension of `HookStore`. Relay-off recording and
+  proof use the optional capabilities inventoried in
+  [Relay-off prompt storage](#relay-off-prompt-storage).
 
 - **`internal/store/pane_writes.go`** — the step-2b writes that close a
   request at the pane, each through `inWriteTx` but the last:
@@ -17978,7 +18206,8 @@ reserve; this repair imposes no shorter bound on those retained holds.
 - **`internal/store/request_proof.go`** — `ProveRequestsGone`,
   `RequestProof` (with `RecordedBefore`, a `turn_end` proof's cut) and its
   `match`: a hook's proof that requests' dialogs are gone (see "The dialog
-  hold" above).
+  hold" above). Both sources must reuse `turnEndCut` and `readProofIDCut`;
+  see [Relay-off prompt storage](#relay-off-prompt-storage).
 
 - **`internal/store/relay_writes.go`** — the relay's writes, each through
   a bounded `inWriteTx` (see "a bounded write for a caller with a
@@ -18017,7 +18246,8 @@ reserve; this repair imposes no shorter bound on those retained holds.
     the move to `working`'s own UPDATE, `noRequestHoldsRowSQL`, both in
     `internal/store/hook_writes.go`; b.36h), which leaves a proven request
     out (b.omt). `PermissionRequestsForSpawn`:
-    every request of the Spawn (`get`'s one read for both of its lists,
+    every request of the Spawn
+    ([get/get-many's shared request projections](#readers-never-wait-problem-4),
     `list`'s for a `check_permission` row, the send-keys guard, `record-pane-answer`, `decide`'s pre-v7 path and
     its `err_details`, `find-missing`'s repair);
     `PermissionRequestsForSpawnWithin` is
@@ -18062,9 +18292,11 @@ reserve; this repair imposes no shorter bound on those retained holds.
   `sender`, `process`), `deliveryOf`, `unprovenSince`, `RequestDelivery`,
   the `Delivery*` constants, `readOneJudged` / `readManyJudged`,
   `recordGone`, `readJudgedRequests` with `judgedOpenInfos` (`list`) and
-  `judgedSpawnInfos` (`get`), `openRequestInfos`,
-  `RelayHookGone` (see "The liveness verdict", "Derived delivery" and
-  "The dialog hold" above).
+  `judgedSpawnInfos` (`get`/`get-many`), `outstandingPromptOf`,
+  `openRequestInfos`, `RelayHookGone` (see "The liveness verdict", "Derived
+  delivery" and "The dialog hold" above). Later prompt projections must
+  reuse `outstandingPromptOf` for recorded requests, as
+  [Readers never wait](#readers-never-wait-problem-4) requires.
 
 - **`pkg/api/sendkeys_relay.go`** — rule 7, step 2c's dialog hold and the
   facts `send-keys`, `pause`, `record-pane-answer` and `decide` share:
@@ -18774,9 +19006,8 @@ according to [The dialog hold](#the-dialog-hold-step-2c), "Proofs by agent"
 main-agent `Stop` or `Interrupt`, `turn_end`; a Claude subagent's
 `SubagentStop` for its own request, `turn_end`; or an agent-specific close,
 `agent_gone`), the store's working
-hold also keeps the spawn
-in `check_permission` until a later hook moves it out or records a later
-request, and `find-missing`'s repair leaves the row alone; once it is
+hold also preserves the spawn's current state on moves to `working`,
+and `find-missing`'s repair leaves the row alone; once it is
 proven gone neither holds, though the record stays open (b.omt; see "The
 row after the last answer" and "Shown sitting on the request alone" under
 `pkg/api/decide.go` above).
@@ -18842,22 +19073,23 @@ The AD code paths that satisfy this invariant:
 ### Get-permission verb (closed-row audit)
 
 `get-permission` is the closed-row audit counterpart to `agent-director get`.
-Both verbs read `permission_requests` rows; they partition the surface by
-liveness, not by overlap:
+Both verbs read `permission_requests` rows; the row projections and token
+lookup overlap:
 
 - `get` projects only the requests that still await an answer for a
   Spawn in `check_permission` as `SpawnRow.PermissionRequests`, each with
   its `decision`, `decision_reason` and delivery facts. It is Spawn-scoped
   and never surfaces closed requests there. `list` carries the same per
-  row. `get` alone also projects, as `SpawnRow.UnprovenRequests`, every
-  request of a Spawn not `ended` or `missing` that no hook has proven
-  gone, closed in agent-director's records or not (see "The dialog hold"
-  above).
+  row. `get` and each `get-many` row also project
+  `SpawnRow.UnprovenRequests` and the entries in `SpawnRow.OutstandingPrompts` with nested requests from the
+  same Judged Request Set for a raw live row, as
+  [Readers never wait](#readers-never-wait-problem-4) defines. Closed
+  requests remain in those arrays until dialog proof releases them.
 - `get-permission` returns **one row in any state** — open, decided,
   acked, closed — selected by `request_token` alone, with its delivery
   facts. The token UUIDv4 is globally selective per SR-3.5, so no
   `instance_id` is supplied; a caller who holds the token
-  (typically captured at decide time from `get`'s plural projection) can
+  (including one discovered through `outstanding_prompts` or a Family Summary) can
   resolve the row without prior knowledge of the owning Spawn, and keeps
   following it after the Spawn leaves `check_permission`.
 
@@ -22378,8 +22610,9 @@ the section that describes it in detail.
     drawn (more than 2 s after its relay hook was found gone) each leave a
     dialog while the record reads closed. Since step 2c the request stays
     unproven, so a plain `send-keys` without a pane hash is held
-    (`ErrDialogMaybeOpen`) and `get` lists it in `unproven_requests` until
-    someone looks; a caller that passes a hash without looking re-opens
+    (`ErrDialogMaybeOpen`); `get` and `get-many` expose it through the
+    [shared prompt projection](#readers-never-wait-problem-4) until proven
+    gone. A caller that passes a hash without looking re-opens
     the window;
   - volatile bytes in the captured lines (a spinner, a clock) make the
     hash check refuse, which is safe; the caller picks `n_lines`;
@@ -22471,8 +22704,8 @@ the section that describes it in detail.
     answer is no longer in `get`'s or `list`'s `permission_requests`
     (listed only while the row's live state is `check_permission`, which
     `state` can still read for up to `[state] settle_ms`) nor in `get`'s
-    `unproven_requests`; `get-permission` still reads it, and a plain
-    `send-keys` refused on its account (`ErrRelayFallenBack` once it has
+    `unproven_requests` or `outstanding_prompts`; `get-permission` still
+    reads it, and a plain `send-keys` refused on its account (`ErrRelayFallenBack` once it has
     fallen back) names it.
 - **Accepted risks.**
   - A re-bound or different tmux server gives Can't tell
@@ -24099,6 +24332,16 @@ stand-in and fires the hook through `pane-hook.sh`; never hand-roll the
 before the identity write, which uses the delayed-create `tmux` and the
 early-hook stand-in above; never add another way to hold the create
 back.
+
+### Outstanding prompt lifecycles: `outstanding-prompts.py` (reusable driver helper)
+
+Docker prompt cases must reuse `test/driver/outstanding-prompts.py` for isolated
+launches/transcripts, bounded observations, `pane-hook.sh` transport, FIFO
+draining and failure cleanup. Invoke it after the harness's per-case DB reset
+with `--agent`, `--relay-mode`, `--scenario`, `--session-id` and `--end-reason`;
+these select the own-row or Family lifecycle and provider-specific payloads.
+It runs only in the Docker test harness and reuses the unchanged stand-ins,
+real tmux, SQLite and relay IPC.
 
 ### Claude busy-send Docker fixture
 

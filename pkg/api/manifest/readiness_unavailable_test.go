@@ -31,17 +31,33 @@ func TestReadinessUnavailableField(t *testing.T) {
 			t.Fatalf("%s lacks readiness_unavailable", name)
 		}
 	}
-	for _, phrase := range []string{"raw-pending Codex Start", "version_unqualified", "unsuccessful version probe", "Omitted", "stops waiting for waiting", "person or an LLM", "authorizes nothing"} {
+	for _, phrase := range []string{
+		"raw-pending Codex Start", "version_unqualified", "unsuccessful version probe",
+		"resume_goal", "paused, blocked or usage_limited goal", "custom SQLite home",
+		"missing/unopenable/busy store", "another schema or undecodable row",
+		"unreadable launch-socket server environment", "first resume after a host restart",
+		"Open string", "Omitted without a current Start record reason", "watched/no-record Starts",
+		"other agents and rows that have left raw pending even during settling",
+		"stops waiting for waiting", "person or an LLM", "authorizes nothing",
+	} {
 		if !strings.Contains(description, phrase) {
 			t.Fatalf("description lacks %q", phrase)
 		}
 	}
 	for _, name := range []string{"list", "get-many"} {
 		verb, _ := manifest.Lookup(name)
+		found := false
 		for _, f := range verb.ResultFields {
-			if f.Name == "spawns" && !strings.Contains(f.Description, description) {
+			if f.Name != "spawns" {
+				continue
+			}
+			found = true
+			if !strings.Contains(f.Description, description) {
 				t.Fatalf("%s lacks nested readiness description", name)
 			}
+		}
+		if !found {
+			t.Fatalf("%s lacks spawns", name)
 		}
 	}
 }

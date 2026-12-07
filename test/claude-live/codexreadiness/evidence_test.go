@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,7 +26,7 @@ import (
 )
 
 func TestCodexReadinessEnvelopeAndPrerequisites(t *testing.T) {
-	for _, mode := range []string{"wrong-version", "missing-login", "ambiguous-login", "unknown-schema", "profile", "profile-hash", "profile-current-with-retained-inputs", "profile-retained-with-current-inputs", "product", "unsafe-ref", "bad-hash", "capture-identity", "missing-login-and-runtime", "additive"} {
+	for _, mode := range []string{"wrong-version", "missing-login", "ambiguous-login", "unknown-schema", "profile", "profile-hash", "profile-current-with-retained-inputs", "profile-retained-with-current-inputs", "profile-v4-with-v3-inputs", "profile-v3-with-v4-inputs", "product", "unsafe-ref", "bad-hash", "capture-identity", "missing-login-and-runtime", "additive"} {
 		t.Run(mode, func(t *testing.T) {
 			f := specimenFor(t, "fresh-ordinary")
 			version := f.command(t, "codex-version").Stdout
@@ -53,6 +54,12 @@ func TestCodexReadinessEnvelopeAndPrerequisites(t *testing.T) {
 				want = "fail"
 			case "profile-retained-with-current-inputs":
 				f.b.Campaign.Contract.Inputs["docs/caller-contract.md"] = contractInputs["docs/caller-contract.md"]
+				want = "fail"
+			case "profile-v4-with-v3-inputs":
+				f.b.Campaign.Contract = Profile{ID: currentProfileID, Inputs: maps.Clone(retainedV3ContractInputs), PendingSeconds: 20}
+				want = "fail"
+			case "profile-v3-with-v4-inputs":
+				f.b.Campaign.Contract = Profile{ID: retainedV3ProfileID, Inputs: maps.Clone(contractInputs), PendingSeconds: 20}
 				want = "fail"
 			case "product":
 				f.b.Product.Product = strings.Repeat("0", 64)
@@ -135,7 +142,8 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 	profiles := []Profile{
 		{ID: "codex-0166-fallback-20s-v1", Inputs: retainedContractInputs, PendingSeconds: 20},
 		{ID: "codex-0166-fallback-20s-v2", Inputs: retainedV2ContractInputs, PendingSeconds: 20},
-		{ID: "codex-0166-fallback-20s-v3", Inputs: contractInputs, PendingSeconds: 20},
+		{ID: "codex-0166-fallback-20s-v3", Inputs: retainedV3ContractInputs, PendingSeconds: 20},
+		{ID: "codex-0166-fallback-20s-v4", Inputs: contractInputs, PendingSeconds: 20},
 	}
 	for _, original := range profiles {
 		t.Run(original.ID, func(t *testing.T) {
@@ -146,25 +154,42 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 				if other.ID == original.ID {
 					continue
 				}
-				wrongID := original
-				wrongID.ID = other.ID
-				if wrongID.Validate() == nil {
-					t.Fatalf("%s accepted %s inputs", other.ID, original.ID)
-				}
-				mixed := original
-				mixed.Inputs = map[string]string{}
-				for name, hash := range original.Inputs {
-					mixed.Inputs[name] = hash
-				}
-				mixed.Inputs["docs/caller-contract.md"] = other.Inputs["docs/caller-contract.md"]
-				if mixed.Validate() == nil {
-					t.Fatalf("%s accepted a mixed profile with %s documentation", original.ID, other.ID)
-				}
+				t.Run("inputs-as-"+other.ID, func(t *testing.T) {
+					wrongID := original
+					wrongID.ID = other.ID
+					if wrongID.Validate() == nil {
+						t.Fatalf("%s accepted %s inputs", other.ID, original.ID)
+					}
+				})
+				t.Run("doc-from-"+other.ID, func(t *testing.T) {
+					mixed := original
+					mixed.Inputs = maps.Clone(original.Inputs)
+					mixed.Inputs["docs/caller-contract.md"] = other.Inputs["docs/caller-contract.md"]
+					if mixed.Validate() == nil {
+						t.Fatalf("%s accepted a mixed profile with %s documentation", original.ID, other.ID)
+					}
+				})
 			}
-			unknown := original
-			unknown.ID = "codex-0166-fallback-20s-v4"
-			if unknown.Validate() == nil {
-				t.Fatal("unknown profile was accepted")
+			for _, mode := range []string{"unknown-id", "unknown-hash", "missing-input", "extra-input", "pending-duration"} {
+				t.Run(mode, func(t *testing.T) {
+					bad := original
+					bad.Inputs = maps.Clone(original.Inputs)
+					switch mode {
+					case "unknown-id":
+						bad.ID = "unsupported-profile"
+					case "unknown-hash":
+						bad.Inputs["pkg/api/sendkeys.go"] = strings.Repeat("0", 64)
+					case "missing-input":
+						delete(bad.Inputs, "pkg/api/sendkeys.go")
+					case "extra-input":
+						bad.Inputs["unreviewed.go"] = strings.Repeat("0", 64)
+					case "pending-duration":
+						bad.PendingSeconds = 21
+					}
+					if bad.Validate() == nil {
+						t.Fatalf("accepted %s profile", mode)
+					}
+				})
 			}
 		})
 	}
@@ -1041,17 +1066,28 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if c.Contract.ID != "codex-0166-fallback-20s-v3" || c.Contract.PendingSeconds != 20 || !reflect.DeepEqual(c.Contract.Inputs, contractInputs) || c.Contract.Validate() != nil {
+				if c.Contract.ID != "codex-0166-fallback-20s-v4" || c.Contract.PendingSeconds != 20 || !reflect.DeepEqual(c.Contract.Inputs, contractInputs) || c.Contract.Validate() != nil {
 					t.Fatalf("new setup did not use the current reviewed profile: %+v", c.Contract)
 				}
 				switch mode {
 				case "phase-profile":
-					c.Contract = specimenFor(t, "setup").b.Campaign.Contract
 					// Exercise the live gate without relabeling a current kit's
 					// finalized evidence as a legacy-profile campaign.
-					err := verifyCampaign(context.Background(), r, c, o)
-					if err == nil || err.Error() != "retained contract profile is for evidence only; start a new campaign" || f.caseCommands != 0 || f.keeperCalls != 0 {
-						t.Fatalf("retained profile reached live execution: %v cases=%d keeper=%d", err, f.caseCommands, f.keeperCalls)
+					for _, profile := range []Profile{
+						specimenFor(t, "setup").b.Campaign.Contract,
+						specimenFor(t, "cr-e37i-setup-1").b.Campaign.Contract,
+						{ID: retainedV3ProfileID, Inputs: maps.Clone(retainedV3ContractInputs), PendingSeconds: 20},
+					} {
+						t.Run(profile.ID, func(t *testing.T) {
+							if err := profile.Validate(); err != nil {
+								t.Fatal(err)
+							}
+							c.Contract = profile
+							err := verifyCampaign(context.Background(), r, c, o)
+							if err == nil || err.Error() != "retained contract profile is for evidence only; start a new campaign" || f.caseCommands != 0 || f.keeperCalls != 0 {
+								t.Fatalf("retained profile reached live execution: %v cases=%d keeper=%d", err, f.caseCommands, f.keeperCalls)
+							}
+						})
 					}
 					return
 				case "phase-candidate":

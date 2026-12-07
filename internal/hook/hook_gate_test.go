@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -491,4 +492,63 @@ func TestHookGateSessionEndOtherClosesNothing(t *testing.T) {
 		t.Errorf("State = %q; want working (reason other is a soft refresh)", row.State)
 	}
 	assertGateSubagentsUnchanged(t, dbPath, id, subsBefore)
+}
+
+// b.5to: ignored ordinary hooks neither record nor prove relay-off prompts.
+// The foreign case starts with a real prompt so a refused proof must retain it.
+func TestHookGateRelayOffRecords(t *testing.T) {
+	for _, kind := range []string{"foreign", "no pane", "missing"} {
+		t.Run(kind, func(t *testing.T) {
+			const id = "gate-off-record"
+			st, path := storefix.OpenTempStore(t)
+			parent := hookParent{PID: apitest.TestPanePID, Start: storefix.SeedPaneStarttime, Name: "claude"}
+			var records []offPrompt
+			var prior store.Spawn
+			if kind != "missing" {
+				opts := []apitest.SpawnOption{}
+				if kind == "no pane" {
+					opts = append(opts, gateNoPane())
+				}
+				seedGateRow(t, path, id, store.StateWorking, "", opts...)
+				if kind == "foreign" {
+					fireGate(t, st, id, agentParent(t, st, id), nil, readPayloadFixture(t, "permission-request.json"))
+					records = readOffPrompts(t, path, id)
+					if len(records) != 1 {
+						t.Fatalf("gate setup records = %v; want one", records)
+					}
+					parent = foreignParent(t, st, id)
+				}
+				prior = mustGetSpawn(t, st, id)
+			}
+			for _, fixture := range []string{"permission-request.json", "stop.json"} {
+				before := len(readTrailLines(t, trailFile()))
+				hc := hookConfig(envHook(id, "off"), parent)
+				if len(records) != 0 {
+					hc.Start = records[0].Created.Add(time.Second)
+				}
+				if out := ssgHandleWith(t, st, hc, string(readPayloadFixture(t, fixture)), newSilentLogger()); out != "" {
+					t.Fatalf("ignored stdout = %q; want empty", out)
+				}
+				assertOffPrompts(t, path, id, records)
+				assertNoRequests(t, st, id)
+				assertStr(t, hookFiredAt(t, before), "upsert_outcome", string(store.UpsertNoChange))
+				if transitions := linesAfter(t, before, "ad.spawn.state_transition", id); len(transitions) != 0 {
+					t.Fatalf("ignored transitions = %v; want none", transitions)
+				}
+				if kind == "missing" {
+					if _, err := st.GetSpawn(id); !errors.Is(err, store.ErrSpawnNotFound) {
+						t.Fatalf("missing row = %v; want ErrSpawnNotFound", err)
+					}
+					assertNoIgnored(t, before, id)
+				} else {
+					assertRowUnchanged(t, st, id, prior)
+					reason := store.HookReasonPIDMismatch
+					if kind == "no pane" {
+						reason = store.HookReasonNoPaneRecorded
+					}
+					assertStr(t, oneIgnored(t, before, id), "reason", reason)
+				}
+			}
+		})
+	}
 }

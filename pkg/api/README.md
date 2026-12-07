@@ -265,9 +265,59 @@ sample when its tmux provider supports capture. Gateway liveness checks need
 the store capabilities and `RelayView.Procs`; read-versus-write guarantees are
 in [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries).
 
+`*store.Store` supports the optional Family Read capability; the public
+store interfaces and function signatures do not require it. Successful
+package-level reads through a custom store without it return nil/JSON null
+for `ListRow.PromptMarker`, `SpawnRow.OutstandingPrompts` and
+`SpawnRow.FamilyOutstandingPrompts`, meaning unknown. Normal `Client` reads
+return a marker object and prompt arrays, including empty values, subject to
+the [busy-read rules](../../docs/caller-contract.md#permission-relay).
+Other Family Read errors and all own request read errors fail the call.
+Failed `Get` returns both prompt arrays as `[]`; failed `GetMany` has empty
+`Spawns` and `NotFound`; failed `List` has no rows.
+
 ---
 
 ### GetMany
+
+Only `Get`'s `SpawnRow` and each found `GetMany` row carry
+`OutstandingPrompts []OutstandingPrompt` (JSON `outstanding_prompts`),
+an array except under the unknown-field rules above. Entries are oldest
+first by `RequestedAt`, then entries with a `Request` before tokenless entries,
+then record order within each group, for determinism rather than chronology.
+`OutstandingPrompt` has these exported fields:
+
+| Go field | JSON key | Type and meaning |
+|---|---|---|
+| `PromptID` | `prompt_id` | `string`; opaque identity, stable across reads, for equality comparisons only. |
+| `Kind` | `kind` | `string`: `open` or `answered_may_still_show`. |
+| `SubagentID` | `subagent_id` | `*string`; reported Native Subagent ID, nil encodes as null. |
+| `ToolName` | `tool_name` | `string`; supplied tool name. |
+| `ToolInput` | `tool_input` | `string`; raw JSON text, not a nested object. |
+| `RequestedAt` | `requested_at` | `time.Time`; when recorded, encoded as RFC3339. |
+| `Request` | `request` | `*PermissionRequestInfo`; the full recorded request with its token, nil/JSON null for tokenless Claude/Codex relay-off prompts. |
+
+Each own nested `Request` equals the matching element of the same row's
+`UnprovenRequests` from that same reading, including delivery facts and
+`HookGoneAt`.
+
+Those rows also carry `FamilyOutstandingPrompts []FamilyPrompt` (JSON
+`family_outstanding_prompts`). `FamilyPrompt` embeds `OutstandingPrompt`
+with all fields above and adds `InstanceID string` (JSON `instance_id`), the
+prompt's owner. Entries are ordered by `RequestedAt`, owner ID, then the
+same record-order tie-break as own prompts. This summary is read after own
+prompts with recorded requests and can differ from them; its nested request
+reports stored `HookGoneAt` without recording fallback for descendants.
+Own tokenless entries come from this full Family reading and stay `open`
+with no request token. An empty array means no known counted prompt; nil means
+unknown under the capability and busy-read rules above. Neither `Get` nor
+`GetMany` carries a marker; `Status` carries no prompt fields.
+Prompt reports follow raw eligibility without a settle delay; a settled
+`State` or `FamilyState` of `waiting` does not empty them.
+See [Outstanding Prompts](../../docs/permissions.md#outstanding-prompts)
+for meanings and coverage, and the
+[caller contract](../../docs/caller-contract.md#permission-relay) for
+answering, minimum serving-binary version and failed reads.
 
 `Get` and each found `GetMany` row expose `BusySend`; covered rows also have
 `AgentDefaults`, `Delivery` and `DeliveryCapabilities`. `Status` has defaults
@@ -332,6 +382,17 @@ Selection and recovery follow the
 `Limit` caps the rows returned; 0 means no cap. Sentinel errors, each returned before the store is
 read: `ErrListInvalidLabel` (label not in `key=value` form) and
 `ErrInvalidFlags` (`Limit` is negative). See `(*Client).List` godoc.
+
+Each row has `PromptMarker *PromptMarker` (JSON `prompt_marker`), with
+`Count int` (`count`) and `OwnerIDs []string` (`owner_ids`). Count is the
+number of distinct Family prompts, not owners; each owner appears once,
+ordered by its oldest counted `requested_at`, then owner ID. An empty marker
+has count 0 and `[]` owners. Nil means unknown: read again after a busy
+Family Read; unsupported custom stores also return nil as described above.
+List adds no full prompt arrays. Filters and limit do not narrow returned
+rows' Families. Use the
+[two-call procedure](../../docs/caller-contract.md#permission-relay) to read
+their summaries.
 
 ---
 

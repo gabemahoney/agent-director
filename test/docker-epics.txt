@@ -50,3 +50,4 @@ busy-send-claude-wait-turn
 claude-hookless-turn
 late-end-hook
 long-launch
+outstanding-prompts

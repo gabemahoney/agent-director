@@ -211,7 +211,7 @@ func TestListRowKeySet(t *testing.T) {
 	sort.Strings(got)
 	// The row is Claude's, which busy send covers: it carries agent_defaults.
 	want := []string{"agent", "agent_defaults", "confirmations", "cwd", "ended_at", "family_state", "idle_screen_availability", "instance_id", "labels", "last_seen_at", "last_turn_errored", "liveness_note",
-		"liveness_unverified_since", "parent_id", "permission_requests", "process_liveness", "relay_mode", "started_at", "state", "state_changed_at", "tmux_session_name"}
+		"liveness_unverified_since", "parent_id", "permission_requests", "process_liveness", "prompt_marker", "relay_mode", "started_at", "state", "state_changed_at", "tmux_session_name"}
 	if !equalStrings(got, want) {
 		t.Errorf("ListRow keys = %v; want exactly %v", got, want)
 	}

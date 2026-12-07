@@ -10,6 +10,7 @@ package api_test
 
 import (
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -193,11 +194,16 @@ func TestClientSettledReadsKeepRawExtras(t *testing.T) {
 	type read struct {
 		id, state string
 		requests  int
+		prompts   int
 	}
-	reads := []read{{asking, store.StateWaiting, 1}, {stopped, store.StateCheckPermission, 0}}
+	reads := []read{{asking, store.StateWaiting, 1, 1}, {stopped, store.StateCheckPermission, 0, 1}}
 	// b.hjj: a hook's move to check_permission from any other state reads that state meanwhile.
 	for _, from := range []string{store.StateWorking, store.StateAskUser, store.StatePending, store.StateEnded, store.StateMissing} {
-		reads = append(reads, read{seed(store.StateCheckPermission, from, true), from, 1})
+		reads = append(reads, read{seed(store.StateCheckPermission, from, true), from, 1, 1})
+	}
+	// b.5to: terminal raw state wins over a live settled state for prompts.
+	for _, raw := range []string{store.StateEnded, store.StateMissing} {
+		reads = append(reads, read{seed(raw, store.StateCheckPermission, true), store.StateCheckPermission, 0, 0})
 	}
 	c := settleClientFor(t, dbPath, settleMax, tmuxfix.NewRecorder(), func() time.Time { return now })
 
@@ -206,6 +212,23 @@ func TestClientSettledReadsKeepRawExtras(t *testing.T) {
 		if row.State != tc.state || len(row.PermissionRequests) != tc.requests || len(listed.PermissionRequests) != tc.requests {
 			t.Errorf("%s: state %q, get's permission_requests %d, list's %d; want %q and %d (the raw state's)",
 				tc.id, row.State, len(row.PermissionRequests), len(listed.PermissionRequests), tc.state, tc.requests)
+		}
+		kinds := []string{}
+		if tc.prompts == 1 {
+			kinds = append(kinds, "open")
+		}
+		assertOutstanding(t, row, "", kinds...)
+		wantOwners := []string{}
+		if tc.prompts != 0 {
+			wantOwners = append(wantOwners, tc.id)
+		}
+		if !reflect.DeepEqual(listed.PromptMarker, &api.PromptMarker{Count: tc.prompts, OwnerIDs: wantOwners}) ||
+			row.FamilyOutstandingPrompts == nil || len(row.FamilyOutstandingPrompts) != tc.prompts {
+			t.Fatalf("%s: raw-state family prompts marker=%+v summary=%+v; want %d", tc.id, listed.PromptMarker, row.FamilyOutstandingPrompts, tc.prompts)
+		}
+		if tc.prompts == 1 && (row.FamilyOutstandingPrompts[0].InstanceID != tc.id ||
+			!reflect.DeepEqual(paJSON(t, row.FamilyOutstandingPrompts[0].OutstandingPrompt), paJSON(t, row.OutstandingPrompts[0]))) {
+			t.Fatalf("%s: settled family prompt differs from its own prompt", tc.id)
 		}
 	}
 	status, row, listed := clientReported(t, c, started)

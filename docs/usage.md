@@ -63,9 +63,7 @@ A fresh Codex spawn or finished-ID reuse, including Claude-to-Codex reuse,
 with no Startup Prompt, or a Codex resume that passes the
 [goal check](caller-contract.md#pending-rows-and-startup-screens), can reach
 `waiting` on the first eligible `status`, `get`, `get-many`, `list` or `sweep`
-after its current launch's readiness evidence appears. These checks type
-nothing, add nothing to the conversation, start no turn, never wait for the
-marker and do nothing between calls.
+after its current launch's readiness evidence appears, without input or a new turn.
 
 Once `waiting`, ordinary first input needs neither `allow_pending` nor pane
 inspection, subject to the
@@ -221,9 +219,12 @@ hidden by list filters or limits, using their stored contributions without
 checking those hidden members. Resume, reuse and deletion follow the
 stored relationships; deleted connecting rows are not reconstructed. Native
 helpers and subagent records are separate from AD child spawns and do not
-participate. Permissions remain per agent: a descendant's request affects
-the family value without appearing as the ancestor's state or permission
-details. See [reporting limits](caller-contract.md#family-reporting-limits)
+participate. Each agent's `state` and own-request fields (`permission_requests`,
+`unproven_requests` and `outstanding_prompts`) remain local to that agent.
+`family_state` reports activity. Neither its `waiting` nor the agent's own
+`waiting` proves no prompt remains. For own and descendant prompt detail, use the
+[Family Summary](permissions.md#outstanding-prompts).
+See [reporting limits](caller-contract.md#family-reporting-limits)
 before acting on a family value.
 
 ## Fresh Cursor use
