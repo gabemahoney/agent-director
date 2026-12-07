@@ -324,10 +324,11 @@ func installCodexAt(scope, source, destination, expected string) error {
 func overlayConfig(c *Campaign) error {
 	path := filepath.Join(c.Home, ".config/agent-director/config.toml")
 	b, err := runner.Read(filepath.Dir(path), filepath.Base(path))
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	var cfg map[string]any
+	c.ConfigAbsentBefore = os.IsNotExist(err)
+	cfg := map[string]any{}
 	if _, err = toml.Decode(string(b), &cfg); err != nil {
 		return err
 	}
@@ -344,16 +345,33 @@ func overlayConfig(c *Campaign) error {
 	if err = toml.NewEncoder(&out).Encode(cfg); err != nil {
 		return err
 	}
-	if err = writeExclusive(filepath.Join(c.Backup, "config-before-codex.toml"), b, 0600); err != nil {
-		return err
+	// A fresh install has no config file; cleanup must restore that absence
+	// rather than leave an empty replacement or invent a backup.
+	if !c.ConfigAbsentBefore {
+		if err = writeExclusive(filepath.Join(c.Backup, "config-before-codex.toml"), b, 0600); err != nil {
+			return err
+		}
+		c.ConfigBefore = runner.Digest(b)
 	}
-	c.ConfigBefore, c.ConfigOverlay = runner.Digest(b), runner.Digest(out.Bytes())
+	c.ConfigOverlay = runner.Digest(out.Bytes())
 	return atomicReplace(path, out.Bytes())
 }
 
 func restoreConfig(c Campaign) error {
 	path := filepath.Join(c.Home, ".config/agent-director/config.toml")
 	now, err := runner.Read(filepath.Dir(path), filepath.Base(path))
+	if c.ConfigAbsentBefore {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if runner.Digest(now) != c.ConfigOverlay {
+			return errors.New("configuration changed during run; operator inspection required; no removal")
+		}
+		return os.Remove(path)
+	}
 	if err != nil {
 		return err
 	}

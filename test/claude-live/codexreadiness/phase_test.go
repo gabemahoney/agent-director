@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
@@ -557,6 +558,108 @@ func TestCodexReadinessCleanupRechecksLiveProcess(t *testing.T) {
 	stop()
 	if gone, err := runner.ProcessGone(pid, start); err != nil || !gone {
 		t.Fatalf("owned child teardown: %v", err)
+	}
+}
+
+// b.e37, t2.hm7.64.xw: fresh installs need no config or invented backup;
+// cleanup restores absence only while the exact overlay remains owned.
+func TestCodexReadinessAbsentConfigOverlay(t *testing.T) {
+	c := phaseFixture(t).c
+	c.Backup = t.TempDir()
+	c.CodexPath = filepath.Join(c.Root, "bin/codex")
+	path := filepath.Join(c.Home, ".config/agent-director/config.toml")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := overlayConfig(&c); err != nil {
+		t.Fatalf("overlay of absent config failed: %v", err)
+	}
+	overlay, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if _, err := toml.Decode(string(overlay), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var campaign map[string]any
+	if err := json.Unmarshal(raw, &campaign); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(cfg, map[string]any{"launch": map[string]any{"codex_path": c.CodexPath}}) || campaign["config_absent_before"] != true || c.ConfigBefore != "" || c.ConfigOverlay != runner.Digest(overlay) {
+		t.Fatalf("fresh overlay or provenance incorrect: config=%#v campaign=%s", cfg, raw)
+	}
+	if _, err := os.Lstat(filepath.Join(c.Backup, "config-before-codex.toml")); !os.IsNotExist(err) {
+		t.Fatalf("absent config got a backup: %v", err)
+	}
+	var saved Campaign
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreConfig(saved); err != nil {
+		t.Fatalf("campaign reload lost absence restoration: %v", err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("reloaded campaign did not restore absence: %v", err)
+	}
+}
+
+// b.e37, t2.hm7.64.xw: exercise cleanup independently of overlay setup,
+// including the persisted additive flag understood only by the repaired tree.
+func TestCodexReadinessAbsentConfigRestoration(t *testing.T) {
+	for _, mode := range []string{"remove-overlay", "already-absent", "changed"} {
+		t.Run(mode, func(t *testing.T) {
+			c := phaseFixture(t).c
+			c.Backup = t.TempDir()
+			path := filepath.Join(c.Home, ".config/agent-director/config.toml")
+			overlay := []byte("[launch]\ncodex_path = \"owned-overlay\"\n")
+			putTestFile(t, path, overlay)
+			c.ConfigOverlay = runner.Digest(overlay)
+			raw, err := json.Marshal(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var campaign map[string]any
+			if err := json.Unmarshal(raw, &campaign); err != nil {
+				t.Fatal(err)
+			}
+			campaign["config_absent_before"] = true
+			raw, err = json.Marshal(campaign)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var saved Campaign
+			if err := json.Unmarshal(raw, &saved); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "already-absent" {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "changed" {
+				overlay = append(overlay, []byte("# operator edit\n")...)
+				putTestFile(t, path, overlay)
+			}
+			err = restoreConfig(saved)
+			if mode == "changed" {
+				got, readErr := os.ReadFile(path)
+				if err == nil || err.Error() != "configuration changed during run; operator inspection required; no removal" || readErr != nil || !bytes.Equal(got, overlay) {
+					t.Fatalf("changed config was not preserved: %q %v %v", got, err, readErr)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatalf("cleanup did not restore absence: %v", err)
+				}
+			}
+		})
 	}
 }
 

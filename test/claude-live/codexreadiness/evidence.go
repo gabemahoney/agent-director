@@ -17,27 +17,28 @@ const PollInterval = 250 * time.Millisecond
 const CaseLimit = 100 * time.Second
 
 type Campaign struct {
-	Schema         int                         `json:"schema"`
-	ID             string                      `json:"id"`
-	Home           string                      `json:"home"`
-	Root           string                      `json:"root"`
-	Backup         string                      `json:"backup"`
-	CWD            string                      `json:"cwd"`
-	Store          string                      `json:"store"`
-	StoreSchema    int                         `json:"store_schema"`
-	CodexPath      string                      `json:"codex_path"`
-	CodexHome      string                      `json:"codex_home"`
-	CodexSHA256    string                      `json:"codex_sha256"`
-	CodexVersion   string                      `json:"codex_version"`
-	ClaudeVersion  string                      `json:"claude_version"`
-	Kit            runner.Kit                  `json:"kit"`
-	Product        qualification.ProductSource `json:"product"`
-	Contract       Profile                     `json:"contract"`
-	ConfigBefore   string                      `json:"config_before_sha256"`
-	ConfigOverlay  string                      `json:"config_overlay_sha256"`
-	CodexTemplate  string                      `json:"codex_template"`
-	ClaudeTemplate string                      `json:"claude_template"`
-	Templates      map[string]string           `json:"templates"`
+	Schema             int                         `json:"schema"`
+	ID                 string                      `json:"id"`
+	Home               string                      `json:"home"`
+	Root               string                      `json:"root"`
+	Backup             string                      `json:"backup"`
+	CWD                string                      `json:"cwd"`
+	Store              string                      `json:"store"`
+	StoreSchema        int                         `json:"store_schema"`
+	CodexPath          string                      `json:"codex_path"`
+	CodexHome          string                      `json:"codex_home"`
+	CodexSHA256        string                      `json:"codex_sha256"`
+	CodexVersion       string                      `json:"codex_version"`
+	ClaudeVersion      string                      `json:"claude_version"`
+	Kit                runner.Kit                  `json:"kit"`
+	Product            qualification.ProductSource `json:"product"`
+	Contract           Profile                     `json:"contract"`
+	ConfigBefore       string                      `json:"config_before_sha256"`
+	ConfigOverlay      string                      `json:"config_overlay_sha256"`
+	ConfigAbsentBefore bool                        `json:"config_absent_before,omitempty"`
+	CodexTemplate      string                      `json:"codex_template"`
+	ClaudeTemplate     string                      `json:"claude_template"`
+	Templates          map[string]string           `json:"templates"`
 }
 
 type Identity struct {

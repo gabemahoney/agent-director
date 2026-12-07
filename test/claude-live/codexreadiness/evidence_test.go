@@ -303,6 +303,72 @@ func beginRolloutCollection(t *testing.T, r *runner.Run, c Campaign, i Identity,
 	return func(ctx context.Context, label string) Capture { return Collect(ctx, r, c, i, label, start.Started, o) }
 }
 
+// b.e37, t2.hm7.64.xw: Ubuntu's setgid directories remain observable only
+// when group writes belong to the observer's effective group.
+func TestCodexReadinessInventoryDirectoryGroups(t *testing.T) {
+	for _, target := range []string{".", "sessions/2026/01/01"} {
+		for _, mode := range []string{"same-group", "world-write", "private"} {
+			t.Run(target+"/"+mode, func(t *testing.T) {
+				r, c, _, _ := collectorFixture(t)
+				leaf := filepath.Join(c.CodexHome, "sessions/2026/01/01")
+				if err := os.MkdirAll(leaf, 0700); err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(c.CodexHome, target)
+				permissions := os.FileMode(0775) | os.ModeSetgid
+				if mode == "private" {
+					permissions = 0755
+				}
+				if mode == "world-write" {
+					permissions = 0777 | os.ModeSetgid
+				}
+				if err := os.Chown(path, -1, os.Getegid()); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(path, permissions); err != nil {
+					t.Fatal(err)
+				}
+				o := &rolloutObserver{baseline: RolloutBaseline{Home: c.CodexHome, CWD: c.CWD, Owner: uint32(os.Geteuid())}}
+				snap, _ := observeRollouts(context.Background(), o, true, r.Now)
+				if mode == "world-write" {
+					if snap.Complete || !reflect.DeepEqual(snap.Problems, []string{"unsafe rollout directory ownership or type"}) {
+						t.Fatalf("unsafe directory credited: %+v", snap)
+					}
+					return
+				}
+				if !snap.Complete || len(snap.Problems) != 0 {
+					t.Fatalf("safe directory rejected: %+v", snap)
+				}
+				if mode == "private" {
+					return // Strict-rule positive control, also valid on old source.
+				}
+				raw, err := json.Marshal(snap)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var projection map[string]any
+				if err := json.Unmarshal(raw, &projection); err != nil {
+					t.Fatal(err)
+				}
+				if projection["observer_egid"] != float64(os.Getegid()) {
+					t.Fatalf("same-group setgid directory rejected or egid lost: %+v", snap)
+				}
+				for _, raw := range projection["roots"].([]any) {
+					root := raw.(map[string]any)
+					if root["path"] == target {
+						file := root["file"].(map[string]any)
+						if root["absent"] == true || file["gid"] != float64(os.Getegid()) || uint32(file["mode"].(float64))&07777 != 02775 {
+							t.Fatalf("directory metadata lost: %+v", root)
+						}
+						return
+					}
+				}
+				t.Fatal("observed directory missing from projection")
+			})
+		}
+	}
+}
+
 func TestCodexReadinessProviderInventory(t *testing.T) {
 	// b.e37 CR-1: real provider files, independent discovery and saved prefixes.
 	for _, mode := range []string{"empty", "tmux-home", "unsigned-home", "sessions", "archive", "local-date", "unrelated", "resume-old-date", "resume-old-date-extra", "unsafe-home", "missing-home", "unsafe-root", "invalid-header", "future-header", "changed-old-file", "replaced-root", "entry-bound", "header-bound", "aggregate-bound", "inventory-time"} {

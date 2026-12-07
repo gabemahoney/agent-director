@@ -28,13 +28,14 @@ const rolloutInventoryLimit = 2 * time.Second
 // These observations are an optional evidence extension, independent of the
 // versioned readiness/send contract. No provider record body is retained here.
 type RolloutFile struct {
-	Owner      uint32 `json:"owner"`
-	Mode       uint32 `json:"mode"`
-	Device     uint64 `json:"device"`
-	Inode      uint64 `json:"inode"`
-	Bytes      int64  `json:"bytes"`
-	ModifiedNS int64  `json:"modified_ns"`
-	ChangedNS  int64  `json:"changed_ns"`
+	Owner      uint32  `json:"owner"`
+	GID        *uint32 `json:"gid,omitempty"`
+	Mode       uint32  `json:"mode"`
+	Device     uint64  `json:"device"`
+	Inode      uint64  `json:"inode"`
+	Bytes      int64   `json:"bytes"`
+	ModifiedNS int64   `json:"modified_ns"`
+	ChangedNS  int64   `json:"changed_ns"`
 }
 
 type RolloutRoot struct {
@@ -54,6 +55,7 @@ type RolloutCandidate struct {
 }
 
 type RolloutSnapshot struct {
+	ObserverEGID *uint32            `json:"observer_egid,omitempty"`
 	Started      time.Time          `json:"started"`
 	Ended        time.Time          `json:"ended"`
 	From         time.Time          `json:"from"`
@@ -106,10 +108,17 @@ type rolloutObserver struct {
 }
 
 func fileMetadata(st unix.Stat_t) RolloutFile {
-	return RolloutFile{Owner: st.Uid, Mode: uint32(st.Mode), Device: uint64(st.Dev), Inode: uint64(st.Ino), Bytes: st.Size, ModifiedNS: st.Mtim.Sec*1e9 + st.Mtim.Nsec, ChangedNS: st.Ctim.Sec*1e9 + st.Ctim.Nsec}
+	return RolloutFile{Owner: st.Uid, GID: &st.Gid, Mode: uint32(st.Mode), Device: uint64(st.Dev), Inode: uint64(st.Ino), Bytes: st.Size, ModifiedNS: st.Mtim.Sec*1e9 + st.Mtim.Nsec, ChangedNS: st.Ctim.Sec*1e9 + st.Ctim.Nsec}
 }
 
 func sameRolloutFile(a, b RolloutFile) bool { return a.Device == b.Device && a.Inode == b.Inode }
+
+// Group writes are safe only for the observer's effective group. Missing group
+// metadata keeps legacy evidence under the original strict permissions rule.
+func safeRolloutDirectory(file RolloutFile, owner uint32, observerEGID *uint32) bool {
+	return file.Owner == owner && file.Mode&unix.S_IFMT == unix.S_IFDIR && file.Mode&0002 == 0 &&
+		(file.Mode&0020 == 0 || file.GID != nil && observerEGID != nil && *file.GID == *observerEGID)
+}
 
 func rolloutDates(from, until time.Time, offsets []int) []string {
 	dates := map[string]bool{}
@@ -216,6 +225,8 @@ func observeRollouts(ctx context.Context, o *rolloutObserver, baseline bool, now
 	ctx, cancel := withTimeout(ctx, rolloutInventoryLimit)
 	defer cancel()
 	v.Started = now().UTC()
+	egid := uint32(os.Getegid())
+	v.ObserverEGID = &egid
 	defer func() { v.Ended = now().UTC() }()
 	v.From, v.Until = o.baseline.Snapshot.Started, v.Started
 	if baseline {
@@ -283,7 +294,7 @@ func observeRollouts(ctx context.Context, o *rolloutObserver, baseline bool, now
 			return nil, false
 		}
 		var st unix.Stat_t
-		if unix.Fstat(int(f.Fd()), &st) != nil || st.Uid != uint32(os.Geteuid()) || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Mode&0022 != 0 {
+		if unix.Fstat(int(f.Fd()), &st) != nil || !safeRolloutDirectory(fileMetadata(st), uint32(os.Geteuid()), v.ObserverEGID) {
 			f.Close()
 			problem("unsafe rollout directory ownership or type")
 			return nil, false
@@ -363,7 +374,7 @@ func observeRollouts(ctx context.Context, o *rolloutObserver, baseline bool, now
 		meta := files[name]
 		previous, existed := o.files[name]
 		resume := name == resumePath && resumePath != ""
-		if baseline && !resume || !baseline && existed && meta == previous && !resume {
+		if baseline && !resume || !baseline && existed && reflect.DeepEqual(meta, previous) && !resume {
 			v.Excluded++
 			continue
 		}
@@ -430,7 +441,7 @@ func observeRollouts(ctx context.Context, o *rolloutObserver, baseline bool, now
 		var st unix.Stat_t
 		err = unix.Fstat(int(f.Fd()), &st)
 		f.Close()
-		if err != nil || fileMetadata(st) != root.File || st.Uid != uint32(os.Geteuid()) {
+		if err != nil || !reflect.DeepEqual(fileMetadata(st), root.File) || st.Uid != uint32(os.Geteuid()) {
 			problem("rollout directory changed during observation")
 		}
 	}
@@ -480,7 +491,7 @@ func readRolloutHeaderFile(ctx context.Context, f *os.File, expected RolloutFile
 	var candidate RolloutCandidate
 	fd := int(f.Fd())
 	var st unix.Stat_t
-	if unix.Fstat(fd, &st) != nil || st.Uid != uint32(os.Geteuid()) || st.Mode&unix.S_IFMT != unix.S_IFREG || fileMetadata(st) != expected {
+	if unix.Fstat(fd, &st) != nil || st.Uid != uint32(os.Geteuid()) || st.Mode&unix.S_IFMT != unix.S_IFREG || !reflect.DeepEqual(fileMetadata(st), expected) {
 		return candidate, 0, ErrMissing
 	}
 	var raw []byte
@@ -515,7 +526,7 @@ func readRolloutHeaderFile(ctx context.Context, f *os.File, expected RolloutFile
 	if json.Unmarshal(raw, &header) != nil || header.Type != "session_meta" || !filepath.IsAbs(header.Payload.CWD) || filepath.Clean(header.Payload.CWD) != header.Payload.CWD {
 		return candidate, len(raw), ErrMissing
 	}
-	if unix.Fstat(fd, &st) != nil || fileMetadata(st) != expected {
+	if unix.Fstat(fd, &st) != nil || !reflect.DeepEqual(fileMetadata(st), expected) {
 		return candidate, len(raw), ErrMissing
 	}
 	candidate.Session, candidate.CWD, candidate.Version, candidate.Created = header.Payload.ID, header.Payload.CWD, header.Payload.Version, header.Created
@@ -659,7 +670,7 @@ func checkRolloutObservation(l Loaded, c Case, cap Capture, absent bool) error {
 				problems = append(problems, errors.New("invalid rollout directory projection"))
 			}
 			roots[root.Path] = true
-			if !root.Absent && (root.File.Owner != b.Owner || root.File.Mode&unix.S_IFMT != unix.S_IFDIR || root.File.Mode&0022 != 0) {
+			if !root.Absent && !safeRolloutDirectory(root.File, b.Owner, snap.ObserverEGID) {
 				problems = append(problems, ErrMissing)
 			}
 			homeSeen = homeSeen || root.Path == "." && !root.Absent && root.File.Inode != 0

@@ -93,6 +93,54 @@ func TestCodexReadinessRetainedV2Profile(t *testing.T) {
 	result(t, r, "fresh-ordinary/item2", "pass")
 }
 
+// b.e37, t2.hm7.64.xw: both recorded snapshots enforce the directory rule,
+// and old or partially recorded group metadata never grants new credit.
+func TestCodexReadinessProjectionDirectoryGroups(t *testing.T) {
+	for _, snapshot := range []string{"baseline", "current"} {
+		for _, mode := range []string{"same-group", "other-group", "world-write", "legacy", "missing-gid", "missing-egid", "legacy-private"} {
+			t.Run(snapshot+"/"+mode, func(t *testing.T) {
+				f := specimenFor(t, "lifecycle-fresh")
+				f.modeledObservations(t)
+				c := &f.b.Cases[0]
+				// Zero is a real group id, not an omitted-field sentinel.
+				f.alterObservation(t, &c.After, func(o map[string]any) {
+					s := o["snapshot"].(map[string]any)
+					if snapshot == "baseline" {
+						s = o["baseline"].(map[string]any)["snapshot"].(map[string]any)
+					}
+					s["observer_egid"] = 0
+					for _, raw := range s["roots"].([]any) {
+						file := raw.(map[string]any)["file"].(map[string]any)
+						file["mode"], file["gid"] = 0042775, 0
+						switch mode {
+						case "other-group":
+							file["gid"] = 1
+						case "world-write":
+							file["mode"] = 0042777
+						case "legacy", "missing-gid", "legacy-private":
+							delete(file, "gid")
+						}
+						if mode == "legacy-private" {
+							file["mode"] = 0040755
+						}
+					}
+					if mode == "legacy" || mode == "missing-egid" || mode == "legacy-private" {
+						delete(s, "observer_egid")
+					}
+				})
+				f.save()
+				want := "not_completed"
+				if mode == "same-group" || mode == "legacy-private" {
+					want = "pass"
+				}
+				r := Analyze([]string{f.Root}, false)
+				result(t, r, "lifecycle-fresh/item4", want)
+				result(t, r, caseSignal(f.b.Phase, c.ID, "zero-input"), want)
+			})
+		}
+	}
+}
+
 // b.e37 CR-1: absent product bindings cannot stand in for provider evidence.
 func TestCodexReadinessIndependentObservation(t *testing.T) {
 	for _, mode := range []string{"empty", "extra-rollout", "missing", "unknown-version", "incomplete", "start", "clock", "home", "roots", "entries", "header-bytes"} {
