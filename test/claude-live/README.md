@@ -307,29 +307,18 @@ This procedure covers Codex 0.166.0 readiness qualification. Historical campaign
 `cr-e37i` (`9cf94db0-b060-469b-88f9-2684c10fba3b`) measured candidate
 `7948d94e539ad415f53ebc3b6578e0fae74fa37c`, version
 `0.0.0-live.f58e28161fe7`, under `codex-0166-fallback-20s-v2`. Its original
-whole-family PASS and 286/286 analysis are historical verdicts. E3
-`t1.hm7.k7`, **MI decisions (2026-12-06)**, allowed retention for Epic acceptance:
-independent review found no changed Codex-row send results and the merged gate
-passed on `a6cc2053`. Those receipts did not live-qualify the merged source.
+whole-family PASS and 286/286 analysis are historical verdicts, retained for
+acceptance under E3 `t1.hm7.k7`'s MI decisions. Those receipts did not
+live-qualify the merged source.
 
 Corrected offline analysis under each original profile gives `cr-e37i` (28
 captures, v2) 209 pass/81 not credited/0 fail and `cr-e37d` (19 captures, v1)
 187 pass/76 not credited/0 fail. Both are `not_completed`: rollout-dependent
 pre-input, text-before-Enter, no-session/lifecycle and goal claims lack the new
 independent observations; missing-only repairs also cease to hide earlier
-incomplete cleanup rows. Per-signal results and analyzer identity are in
-`t1.hm7.64: artifacts/rejudge-1-summary.md`. Re-judge 2 on `50f20d6b` leaves
-those results unchanged and withdraws 25 vacuous lifecycle absence PASSes from
-`cr-e37p`: its POSIX `TZ` had no zoneinfo, so Go checked only the UTC date.
-See `t1.hm7.64: artifacts/rejudge-2-summary.md`.
-
-The MI approved setup, then `lifecycle-fresh`, `lifecycle-reuse-codex`,
-`lifecycle-reuse-claude`, `lifecycle-resume`, `completed-goal`, `pre-trust-off`
-(with its person step), `not-signed-in`, `version-unqualified`, and cleanup
-last. The campaign allowance was **one billed Codex send**, completed-goal's
-fixture First Input; every other phase and the Claude seed had zero sends.
-After `cr-e37p` spent its send, the MI separately authorized one for `cr-e37q`
-(two total in this Epic). No repair sends were authorized.
+incomplete cleanup rows. Per-signal results, analyzer identities and withdrawn
+lifecycle credit are in `t1.hm7.64: artifacts/rejudge-1-summary.md` and
+`t1.hm7.64: artifacts/rejudge-2-summary.md`.
 
 The actual selected campaign, **cr-e37q**, ran on candidate `50f20d6b` (tree
 `f5743e56`), kit SHA-256
@@ -342,38 +331,27 @@ The actual selected campaign, **cr-e37q**, ran on candidate `50f20d6b` (tree
 | completed-goal | PASS, including item 4 and the resumed/later/reused chain |
 | pre-trust-off | PASS; one person step answered `1`, no hooks step |
 | version-unqualified | PASS |
-| not-signed-in | **Not credited**; refused before launch on an ancestor `.codex/config.toml` (MI Q1 (a)) |
+| not-signed-in | **Not credited**; refused before launch on an ancestor `.codex/config.toml` |
 | cleanup | **Not credited**; cleanup-1 refused on the never-started Case defect; no cleanup-2 ran |
 
-Spend was Codex 1, Claude 0, repair 0. Offline `--complete=false` analysis of all
-10 captures, using analyzer `ac6e8880`, gives **93 pass/4 not_completed/0 fail**.
-The MI authorized an exceptional hand restoration of configuration and removal
-of the two owned templates after cleanup refused; this supplies no campaign
-cleanup credit. The defect is fixed in `ac6e8880` but awaits the release rerun.
-Per-signal, identity, spend and restoration receipts are in
-`t1.hm7.64: artifacts/cr-e37q-summary.md` and its referenced private captures.
-
-Earlier attempts in this Task:
-
-- `cr-e37m`: setup refused with `core_mismatch`; the MI authorized a fresh test-HOME install.
-- `cr-e37n`: setup failed because the fresh install had no `config.toml`.
-- `cr-e37o`: setup PASS; lifecycle-fresh incomplete because user-private-group mode 2775 was rejected.
-- `cr-e37p`: candidate `12f8c78c`, one Codex send; lifecycle absence PASSes withdrawn by re-judge 2, completed-goal incomplete, cleanup PASS; other startup phases unrun.
+Spend was Codex 1 (completed-goal's First Input), Claude 0, repair 0; total Epic
+Codex spend was 2, with no repair sends authorized. Offline `--complete=false`
+analysis of all 10 captures, using analyzer `ac6e8880`, gives
+**93 pass/4 not_completed/0 fail**.
+Per-signal, identity, authority, spend, earlier-attempt and hand-restoration
+receipts are in `t1.hm7.64: artifacts/cr-e37q-summary.md` and its referenced
+private captures. Hand restoration and harness fixes earn no new live credit.
 
 Per MI decision 3, the `fresh-*`/`reuse-*` pre-input and text-before-Enter
 claims, `waiting-path` prefix and `paused-goal` fixture prefix remain **not
-credited** and await release's exact-candidate rerun. This subset neither
-qualifies whole SR-7.2 nor re-qualifies unrelated signals. It covers **no Codex
-tool execution**: the only billed turn said “Do not use tools”; a later check
-found no `codex-code-mode-host` beside the payload binary.
+credited**. This subset neither qualifies whole SR-7.2 nor re-qualifies unrelated
+signals; the [payload coverage limit](#codex-readiness-setup) also applies.
 
 Original attempts, verdicts, counts and closeout remain in the
 [cr-e37i campaign record](codexreadiness/testdata/codex/0.166.0/records/cr-e37i.json),
 [cr-e37d provenance](codexreadiness/testdata/codex/0.166.0/provenance.json) and
 `t1.hm7.k7: artifacts/qualification-cr-e37i/README.md` (including the real
-`e37i`–`e37l` source comparison). Preserve original hashes and v1/v2 identities;
-new setup records its actual profile, currently v3, without restamping old
-evidence. The [registered specimens](../../docs/architecture.md#codex-readiness-specimens-reusable-test-fixture)
+`e37i`–`e37l` source comparison). The [registered specimens](../../docs/architecture.md#codex-readiness-specimens-reusable-test-fixture)
 and modeled controls add no missing live observations. Release still requires
 the [exact-candidate full-family rerun](#codex-whole-qualification-and-release-handoff).
 
@@ -386,9 +364,10 @@ store schema are distinct from the kit's base commit, snapshot tree, archive
 hash, diff hash and dirty flag. `qualification/source.json` identifies product
 build inputs separately from harness changes; `readiness/` pins the tested
 send contract. Changing those pins requires contract review. New readiness
-setup uses profile `codex-0166-fallback-20s-v3`; retained cr-e37i and cr-e37d
-evidence validates under its recorded v2 and v1 profiles, respectively, with
-original hashes and kit identities. Unknown or mixed profiles are refused.
+setup uses profile `codex-0166-fallback-20s-v4`; retained cr-e37q, cr-e37i and
+cr-e37d evidence validates under its recorded v3, v2 and v1 profiles,
+respectively, with original hashes and kit identities. Retained v3 campaigns
+cannot run new phases. Unknown or mixed profiles are refused.
 
 The Main Agent supplies the assigned checkout and a fresh host evidence
 directory outside repositories. On the development host, freeze that checkout
@@ -439,15 +418,51 @@ is not selected; qualifying it is outside this campaign. Base templates contain
 no Startup Prompt: Codex uses `gpt-6.1-sol` at low effort, and prompt-free Claude
 seeds use `claude-sonnet-5-5` at low effort.
 
+**Payload coverage limit:** setup stages only that executable, with no
+`codex-code-mode-host` companion. The retained campaign's only billed turn
+said “Do not use tools”; it supplies no tool-execution coverage. Keep this
+procedure within its tool-free readiness scope.
+
+**Unsigned-fixture prerequisite:** before setup, ensure the `not-signed-in`
+fixture can run with no configuration at `/etc/codex/config.toml`,
+`/etc/codex/managed_config.toml`, `/etc/codex/requirements.toml` or
+`<run-root>/work/.codex/config.toml`. The fixture checks only presence, never
+contents; a present or uncheckable checked layer stops before negative login
+or Start. Stop for the MI's environment decision if any checked layer exists
+or cannot be checked. Both the negative login check and template-based Start
+use the staged, hash-checked Codex 0.166.0 and the exact argument pair `-c`,
+`project_root_markers=[]`, bounding project discovery to the fixture CWD
+(`<run-root>/work`). An unrelated ancestor configuration, including the VM
+user's normal `~/.codex/config.toml`, does not block this invocation. Never
+read, move or change another user's or session's configuration.
+
+**Automatic install-anchor preflight:** before accessing the old store or
+moving files, setup compares validated DB-free facts from the kit's own
+runtime/admin pair with the test HOME's
+`.config/agent-director/install-contract.json`. Both `core_version` and
+`core_declarations_sha256` must match; a valid match or genuinely absent
+anchor proceeds. Mismatched, unreadable, invalid or unsafe existing anchors,
+fact failures and required-evidence failures stop there, leaving `state.db`
+and its sidecars at their original paths with unchanged bytes. Require
+`raw/install-anchor-preflight.json` in setup evidence: `outcome` is `pass`
+or `refused`, with a `reason` and available `runtime_command`/`admin_command`
+fact receipts referencing their retained outputs. On refusal or failure to
+retain that evidence, stop and hand the available evidence to the MI for its
+managed fresh-install decision. Do not move the anchor/store, repair metadata
+or retry over partial files.
+
 Exclude retained-store writers before asserting `--maintenance-window`.
 Setup refuses retained live, unknown or uncheckable agents, backs up the
 installation and SQLite store, preserves original database/sidecar files in
-`original-store/`, and installs the verified candidate with a fresh store.
-Every phase shares that store. This uses the shared installer and
-[install contract](../../docs/install.md#choose-the-upgrade-path); it neither
-migrates nor repairs the retained store and never automatically restores it.
-The candidate remains installed. A failed setup may leave partial run files,
-the candidate and backups for inspection; do not rerun setup over them.
+`<backup>/original-store/`, and installs the verified candidate with a fresh
+store. Every phase shares that store. This uses the shared installer and
+[install contract](../../docs/install.md#choose-the-upgrade-path); the installer
+still performs its own validation after a successful preflight. Installation
+is not transactional: if it fails after the move, originals remain under
+`<backup>/original-store/`, with the installation backup and partial
+run/candidate files retained for MI inspection. Setup neither migrates nor
+repairs the retained store and promises no automatic restore. The candidate
+remains installed after success.
 
 Use a fresh `KEY`. Campaign, backup and each evidence path must be distinct,
 new direct children of `/home/horde/ad-test`; setup creates them. Copy the
@@ -696,13 +711,12 @@ unanswered: the running phase times out and owns cleanup. Report incomplete
 evidence and any unresolved exit; do not start a replacement watcher or phase.
 
 `not-signed-in` creates a private empty `unsigned-ATTEMPT` home under the run-root,
-selects it through template `extra_env`, clears supported auth/provider selectors
-and refuses unsupported inherited settings or system/project configuration.
-The run root must have no `.codex/config.toml` in any ancestor; the fixture
-refuses on a box whose user's normal `~/.codex` lies above it.
+selects it as `CODEX_HOME` through template `extra_env`, clears supported
+auth/provider selectors and refuses unsupported inherited settings. It applies
+the [unsigned-fixture prerequisite and bounded invocation](#codex-readiness-setup).
 Its sanitized negative login receipt must establish no login in that exact home
-and CWD. Never log in, copy credentials or answer onboarding. Observe no waiting
-through effective pending grace plus eligible 250 ms samples, retaining
+and CWD. Never log in, copy credentials or answer onboarding. Submit no input;
+observe no waiting through effective pending grace plus eligible 250 ms samples, retaining
 pending/`unreported`, or prove an actual earlier exit. Invalid fixtures, short
 observations and missing samples stay incomplete. Cleanup uses kill.
 

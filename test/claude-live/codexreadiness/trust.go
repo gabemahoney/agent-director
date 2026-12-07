@@ -19,6 +19,7 @@ import (
 
 const startupTrustMarker = ".readiness-trust-root"
 const startupTrustMarkerBytes = "run-owned folder-trust fixture\n"
+const startupUnsignedBoundary = "project_root_markers=[]"
 
 const personLimit = 60 * time.Second
 const personStable = time.Second
@@ -26,13 +27,16 @@ const personReobserveLimit = 8
 
 var errPersonReady = errors.New("person startup already waiting")
 
-// startupFixtureArgs keeps read-only/never safety and supplies a real, isolated
-// project root for the pinned TUI's folder-consent check. Future trust cases
-// must reuse this fixture rather than relying on a projectless empty directory.
+// startupFixtureArgs keeps read-only/never safety, bounds unsigned project
+// configuration to CWD, and supplies a real, isolated project root for the
+// pinned TUI's folder-consent check. Future trust cases must reuse this fixture
+// rather than relying on a projectless empty directory.
 func startupFixtureArgs(id string) []string {
 	args := codexFixtureArgs()
 	if id == "pre-trust-off" {
 		args = append(args, "-c", "project_root_markers=[\""+startupTrustMarker+"\"]")
+	} else if id == "not-signed-in" {
+		args = append(args, "-c", startupUnsignedBoundary)
 	}
 	return args
 }

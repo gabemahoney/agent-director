@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -28,6 +29,8 @@ func TestCodexReadinessStartupFixtureArgs(t *testing.T) {
 		want := append([]string(nil), base...)
 		if phase == "pre-trust-off" {
 			want = append(want, "-c", `project_root_markers=[".readiness-trust-root"]`)
+		} else if phase == "not-signed-in" {
+			want = append(want, "-c", "project_root_markers=[]")
 		}
 		if got := startupFixtureArgs(phase); !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s fixture args = %q, want %q", phase, got, want)
@@ -482,6 +485,61 @@ func TestCodexReadinessStartupEvidence(t *testing.T) {
 			row := result(t, Analyze([]string{f.Root}, false), tc.phase+"/startup", tc.status)
 			if !strings.Contains(row.Reason, tc.reason) {
 				t.Fatalf("wrong startup diagnostic: %+v", row)
+			}
+		})
+	}
+}
+
+// b.e37 CR-R2-1: explicitly synthetic profile controls carry both command
+// projections through Load before testing the unsigned semantic boundary.
+func TestCodexReadinessStartupEvidenceUnsignedBoundary(t *testing.T) {
+	for _, mode := range []string{"synthetic-v4", "login-missing", "login-changed", "template-missing", "template-changed", "synthetic-retained-v3"} {
+		t.Run(mode, func(t *testing.T) {
+			f := startupSpecimen(t, "not-signed-in")
+			f.modeledObservations(t)
+			profile := Profile{ID: currentProfileID, Inputs: maps.Clone(contractInputs), PendingSeconds: 20}
+			if mode == "synthetic-retained-v3" {
+				profile = Profile{ID: retainedV3ProfileID, Inputs: maps.Clone(retainedV3ContractInputs), PendingSeconds: 20}
+			}
+			rebindSyntheticProfile(t, f, profile, "synthetic-unsigned-boundary-control")
+			s := f.b.Cases[0].Startup
+			loginBoundary, templateBoundary := "project_root_markers=[]", "project_root_markers=[]"
+			switch mode {
+			case "login-missing":
+				loginBoundary = ""
+			case "login-changed":
+				loginBoundary = `project_root_markers=[".git"]`
+			case "template-missing":
+				templateBoundary = ""
+			case "template-changed":
+				templateBoundary = `project_root_markers=[".git"]`
+			case "synthetic-retained-v3":
+				loginBoundary, templateBoundary = "", ""
+			}
+			s.Auth.Argv = []string{f.b.Campaign.CodexPath}
+			if loginBoundary != "" {
+				s.Auth.Argv = append(s.Auth.Argv, "-c", loginBoundary)
+			}
+			s.Auth.Argv = append(s.Auth.Argv, "login", "status")
+			args := []string{"--model", "gpt-6.1-sol", "-c", `model_reasoning_effort="low"`, "--sandbox", "read-only", "--ask-for-approval", "never"}
+			if templateBoundary != "" {
+				args = append(args, "-c", templateBoundary)
+			}
+			f.Put(s.TemplateRef, []byte(apitest.TemplateBody(apitest.TemplateFields{Agent: "codex", CWD: s.CWD, AgentArgs: args, ExtraEnv: s.ExtraEnv})))
+			loaded := f.loaded(t)
+			if !reflect.DeepEqual(loaded.Bundle.Campaign.Contract, profile) {
+				t.Fatal("synthetic profile changed during Load")
+			}
+			status, diagnostic := "pass", ""
+			if strings.HasPrefix(mode, "login-") {
+				status, diagnostic = "fail", "unsigned fixture lacks its exact-home sanitized negative login receipt"
+			}
+			if strings.HasPrefix(mode, "template-") {
+				status, diagnostic = "fail", "retained template contradicts startup fixture"
+			}
+			row := result(t, Analyze([]string{f.Root}, false), "not-signed-in/startup", status)
+			if row.Reason != diagnostic {
+				t.Fatalf("boundary rejected at wrong semantic check: got %q want %q", row.Reason, diagnostic)
 			}
 		})
 	}

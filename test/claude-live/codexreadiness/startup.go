@@ -101,7 +101,13 @@ func fixtureEnvironment(environment []string, home, cwd string) []string {
 	return append(out, "CODEX_HOME="+home, "CODEX_SQLITE_HOME=", "PWD="+cwd)
 }
 
-func (e *exercise) startup(ctx context.Context) (err error) {
+func (e *exercise) startup(ctx context.Context) error {
+	return e.startupWithConfigProbe(ctx, os.Lstat)
+}
+
+// startupWithConfigProbe keeps configuration-presence tests on the real
+// before-login/Start refusal path without changing any host configuration.
+func (e *exercise) startupWithConfigProbe(ctx context.Context, lstat func(string) (os.FileInfo, error)) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	r := e.r
@@ -218,7 +224,7 @@ func (e *exercise) startup(ctx context.Context) (err error) {
 		}
 		s.EnvironmentChecked = true
 		s.ExtraEnv = map[string]string{"CODEX_HOME": s.CodexHome, "CODEX_SQLITE_HOME": "", "OPENAI_API_KEY": "", "CODEX_API_KEY": "", "OPENAI_BASE_URL": "", "CODEX_AUTH_TOKEN": ""}
-		s.ConfigClear, err = emptyHomeConfigClear(s.CWD)
+		s.ConfigClear, err = emptyHomeConfigClear(s.CWD, lstat)
 		if err != nil || !s.ConfigClear {
 			return errors.Join(err, errors.New("unsigned fixture has inherited system/project configuration; no launch"))
 		}
@@ -228,7 +234,7 @@ func (e *exercise) startup(ctx context.Context) (err error) {
 		}
 		auth, authErr := r.Commands.CheckStatusIn(ctx, "unsigned-login-status-redacted", 15*time.Second, environment, s.CWD, 1, func(out, errout []byte) bool {
 			return strings.TrimSpace(string(out)+string(errout)) == "Not logged in"
-		}, e.c.CodexPath, "login", "status")
+		}, e.c.CodexPath, "-c", startupUnsignedBoundary, "login", "status")
 		s.Auth = &auth
 		if authErr != nil {
 			return errors.Join(authErr, errors.New("unsigned-in fixture unavailable; no onboarding input authorized"))
@@ -797,7 +803,11 @@ func checkStartup(l Loaded, c Case) error {
 				CWD         string `json:"cwd"`
 				SQLiteEmpty bool   `json:"codex_sqlite_home_empty"`
 			}
-			if err == nil && (json.Unmarshal(raw, &auth) != nil || !auth.Redacted || !auth.Accepted || auth.Home != s.CodexHome || auth.CWD != s.CWD || !auth.SQLiteEmpty || s.Auth.ExitCode != 1 || !reflect.DeepEqual(s.Auth.Argv, []string{l.Bundle.Campaign.CodexPath, "login", "status"}) || !s.Auth.Ended.Before(c.Start.Started)) {
+			argv := []string{l.Bundle.Campaign.CodexPath, "-c", startupUnsignedBoundary, "login", "status"}
+			if retainedUnsignedProfile(l.Bundle.Campaign.Contract.ID) {
+				argv = []string{l.Bundle.Campaign.CodexPath, "login", "status"}
+			}
+			if err == nil && (json.Unmarshal(raw, &auth) != nil || !auth.Redacted || !auth.Accepted || auth.Home != s.CodexHome || auth.CWD != s.CWD || !auth.SQLiteEmpty || s.Auth.ExitCode != 1 || !reflect.DeepEqual(s.Auth.Argv, argv) || !s.Auth.Ended.Before(c.Start.Started)) {
 				add(errors.New("unsigned fixture lacks its exact-home sanitized negative login receipt"))
 			}
 		}
@@ -915,6 +925,9 @@ func checkStartupIdentity(l Loaded, c Case) error {
 		return err
 	}
 	args := startupFixtureArgs(c.ID)
+	if c.ID == "not-signed-in" && retainedUnsignedProfile(l.Bundle.Campaign.Contract.ID) {
+		args = codexFixtureArgs()
+	}
 	if c.ID == "pre-trust-off" && s.TrustMarkerRef == "" {
 		// Historical projectless attempts retain their original template;
 		// the missing marker is incomplete fixture evidence, not tampering.
@@ -1150,19 +1163,24 @@ func checkPersonStartup(l Loaded, c Case) error {
 	return errors.Join(problems...)
 }
 
-// A private empty home is insufficient if another supported configuration layer
-// can choose authentication/a provider. Presence alone refuses this negative
-// fixture; no configuration content or credentials are read or copied here.
-func emptyHomeConfigClear(cwd string) (bool, error) {
-	paths := []string{"/etc/codex/config.toml", "/etc/codex/managed_config.toml", "/etc/codex/requirements.toml"}
-	for dir := cwd; ; dir = filepath.Dir(dir) {
-		paths = append(paths, filepath.Join(dir, ".codex/config.toml"))
-		if filepath.Dir(dir) == dir {
-			break
-		}
+// Only the explicitly retained profiles recorded unbounded unsigned commands.
+// Missing boundary evidence never selects the legacy expectations.
+func retainedUnsignedProfile(id string) bool {
+	switch id {
+	case retainedProfileID, retainedV2ProfileID, retainedV3ProfileID:
+		return true
 	}
+	return false
+}
+
+// With startupUnsignedBoundary, pinned Codex 0.166.0 loads project configuration
+// only from CWD (config/src/loader/mod.rs). A private empty home is insufficient
+// if a system or CWD layer can select authentication/a provider. Presence alone
+// refuses; no configuration content or credentials are read or copied here.
+func emptyHomeConfigClear(cwd string, lstat func(string) (os.FileInfo, error)) (bool, error) {
+	paths := []string{"/etc/codex/config.toml", "/etc/codex/managed_config.toml", "/etc/codex/requirements.toml", filepath.Join(cwd, ".codex/config.toml")}
 	for _, path := range paths {
-		_, err := os.Lstat(path)
+		_, err := lstat(path)
 		if err == nil {
 			return false, nil
 		}

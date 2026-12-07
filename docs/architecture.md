@@ -24414,6 +24414,13 @@ keep reads and cleanup tied to owned Launch/process identities. `Evidence`
 confines files and indexes their hashes. Reuse these interfaces rather than
 another command loop, store exporter or cleanup implementation.
 
+Fresh-store callers MUST reuse `Run.InstallWithOptions` with `FreshStore`.
+Its read-only kit-facts/install-anchor preflight runs before old-DB access or
+store movement; refusal preserves original store paths and bytes. Successful
+preflight leaves installation, publication and the installer's own validation
+with the installer. The [setup runbook](../test/claude-live/README.md#codex-readiness-setup)
+owns receipts and recovery.
+
 Provider-progress callers MUST reuse `RefreshTranscriptBindings` before the
 global recording check. It refreshes active owned Claude siblings read-only;
 `TranscriptPath` resolves checked and sibling tuples against the same explicit

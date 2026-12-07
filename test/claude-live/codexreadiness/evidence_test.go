@@ -968,10 +968,13 @@ func setupReadinessFixture(t *testing.T, kit, mode string) *readinessSetupFixtur
 	}
 	f := &readinessSetupFixture{o: o}
 	gatePassed := errors.New("controlled stop after campaign gate")
-	execute := func(_ context.Context, argv, _ []string, out, _ io.Writer) (int, error) {
+	execute := func(ctx context.Context, argv, environment []string, out, errout io.Writer) (int, error) {
 		verb := argv[1]
 		text := "{}"
 		switch {
+		case len(argv) == 2 && (argv[0] == filepath.Join(kit, "payload/agent-director-linux-"+runtime.GOARCH) && verb == "--install-version-facts" ||
+			argv[0] == filepath.Join(kit, "payload/agent-director-admin-linux-"+runtime.GOARCH) && verb == "version-facts"):
+			return runner.Exec(ctx, argv, environment, out, errout)
 		case argv[0] == "claude" && verb == "auth":
 			text = `{"loggedIn":true,"subscriptionType":"synthetic","account":"setup-secret-canary"}`
 		case argv[0] == "claude" && verb == "--version":

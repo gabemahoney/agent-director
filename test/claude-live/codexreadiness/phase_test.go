@@ -1430,7 +1430,7 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 		"startup-trust-cap", "startup-trust-cap-answer", "startup-trust-deadline-draw", "startup-trust-deadline-answer", "startup-trust-deadline-reobserve", "startup-trust-waiting-reobserve",
 		"person-valid", "person-stale", "person-expired", "person-changed-launch", "person-abandoned",
 		"person-empty-drawn", "person-waiting-draw", "person-waiting-answer", "person-empty-cancel", "person-row-changed",
-		"startup-trust-repair", "startup-unsigned-repair", "startup-version-pane", "startup-version-agent", "startup-trust-existing", "startup-trust-ancestor", "startup-trust-retain", "startup-trust-existing-folder",
+		"startup-trust-repair", "startup-unsigned-repair", "startup-unsigned-ancestor", "startup-unsigned-cwd", "startup-version-pane", "startup-version-agent", "startup-trust-existing", "startup-trust-ancestor", "startup-trust-retain", "startup-trust-existing-folder",
 	} {
 		t.Run(mode, func(t *testing.T) {
 			// TR-2q-1: exercise the callers which install/consume the guards.
@@ -1531,8 +1531,19 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 				if startupCaller {
 					r.Commands.Environment = []string{"HOME=" + e.c.Home, "TMUX=" + r.Socket + ",0,0"}
 					e.o.Attempt, e.o.Repair = "repair-fresh", true
-					if mode == "startup-unsigned-repair" {
+					if strings.HasPrefix(mode, "startup-unsigned-") {
 						e.o.Phase = "not-signed-in"
+						if mode != "startup-unsigned-repair" {
+							e.c.CWD = filepath.Join(e.c.Root, "unsigned-cwd")
+							if err := os.Mkdir(e.c.CWD, 0700); err != nil {
+								t.Fatal(err)
+							}
+							base := e.c.Root
+							if mode == "startup-unsigned-cwd" {
+								base = e.c.CWD
+							}
+							putTestFile(t, filepath.Join(base, ".codex/config.toml"), []byte("# unrelated configuration; never read or changed\n"))
+						}
 					} else if strings.HasPrefix(mode, "startup-version-") {
 						e.o.Phase = "version-unqualified"
 					} else if startupPrompt {
@@ -1546,6 +1557,10 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 						putTestFile(t, filepath.Join(r.Kit, "readiness/base-050aee2d/usage.md"), raw)
 					}
 					config := []byte("[launch]\ncodex_path = '/synthetic/pinned-codex'\n")
+					if e.o.Phase == "not-signed-in" {
+						e.c.CodexPath = filepath.Join(e.c.Root, "bin/codex")
+						config = []byte("[launch]\ncodex_path = '" + e.c.CodexPath + "'\n")
+					}
 					putTestFile(t, filepath.Join(e.c.Home, ".config/agent-director/config.toml"), config)
 					e.c.ConfigOverlay = runner.Digest(config)
 					putTestFile(t, filepath.Join(e.c.Root, "bin/.keep"), nil)
@@ -1805,7 +1820,9 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 					if call.cleanup {
 						outerCleanup = true
 					}
-					if startupCaller && reflect.DeepEqual(call.argv, []string{e.c.CodexPath, "login", "status"}) {
+					// Accept the old shape only to let the portable regression reach
+					// its literal assertions on the pre-y3 baseline.
+					if startupCaller && e.o.Phase == "not-signed-in" && (reflect.DeepEqual(call.argv, []string{e.c.CodexPath, "-c", "project_root_markers=[]", "login", "status"}) || reflect.DeepEqual(call.argv, []string{e.c.CodexPath, "login", "status"})) {
 						_, err := io.WriteString(call.out, "Not logged in")
 						return errors.Join(err, exec.CommandContext(call.ctx, "/bin/sh", "-c", "exit 1").Run())
 					}
@@ -2610,6 +2627,29 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 			}
 			run := func(ctx context.Context) error {
 				if startupCaller {
+					if e.o.Phase == "not-signed-in" {
+						execute := e.r.Commands.Execute
+						e.r.Commands.Execute = func(ctx context.Context, argv, environment []string, out, errout io.Writer) (int, error) {
+							if len(argv) > 0 && argv[0] == e.c.CodexPath {
+								values := map[string]string{}
+								for _, entry := range environment {
+									key, value, _ := strings.Cut(entry, "=")
+									values[key] = value
+								}
+								home := filepath.Join(e.c.Root, "unsigned-"+e.o.Attempt)
+								entries, err := os.ReadDir(home)
+								if err != nil || len(entries) != 0 || values["CODEX_HOME"] != home || values["PWD"] != e.c.CWD {
+									return 1, errors.New("unsigned login did not use its empty private home and exact CWD")
+								}
+								for _, key := range []string{"CODEX_SQLITE_HOME", "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "CODEX_AUTH_TOKEN"} {
+									if value, ok := values[key]; !ok || value != "" {
+										return 1, fmt.Errorf("unsigned login did not clear %s", key)
+									}
+								}
+							}
+							return execute(ctx, argv, environment, out, errout)
+						}
+					}
 					return e.startup(ctx)
 				}
 				if goalCaller {
@@ -3107,6 +3147,58 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 						t.Fatalf("startup did not retain its fresh named case/expected repair flag: %+v", retained)
 					}
 					c := retained.Cases[0]
+					if strings.HasPrefix(mode, "startup-unsigned-") {
+						if mode != "startup-unsigned-repair" {
+							base := e.c.Root
+							if mode == "startup-unsigned-cwd" {
+								base = e.c.CWD
+							}
+							raw, err := os.ReadFile(filepath.Join(base, ".codex/config.toml"))
+							if err != nil || string(raw) != "# unrelated configuration; never read or changed\n" {
+								t.Fatalf("unsigned guard changed unrelated configuration: %q %v", raw, err)
+							}
+						}
+						if mode == "startup-unsigned-cwd" {
+							if phaseErr == nil || c.Startup.Auth != nil || starts != 0 || len(callerCommands) != 0 || len(manifest.Owned) != 0 || len(c.Sends) != 0 || c.Count != nil || c.Prompt != "" || !errors.Is(checkStartup(loaded, c), ErrMissing) {
+								t.Fatalf("CWD configuration did not refuse before login/Start without input: err=%v case=%+v commands=%v", phaseErr, c, callerCommands)
+							}
+							return
+						}
+						if phaseErr != nil || starts != 1 || c.Startup.Auth == nil {
+							t.Fatalf("unsigned fixture must proceed through negative login and Start despite unrelated ancestor config: starts=%d err=%v", starts, phaseErr)
+						}
+						auth := c.Startup.Auth
+						if want := []string{e.c.CodexPath, "-c", "project_root_markers=[]", "login", "status"}; !reflect.DeepEqual(auth.Argv, want) {
+							t.Errorf("unsigned login argv = %q, want literal bounded pinned argv %q", auth.Argv, want)
+						}
+						var template struct {
+							Agent    string            `toml:"agent"`
+							CWD      string            `toml:"cwd"`
+							Args     []string          `toml:"agent_args"`
+							ExtraEnv map[string]string `toml:"extra_env"`
+						}
+						raw, err := loaded.read(c.Startup.TemplateRef)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if _, err := toml.Decode(string(raw), &template); err != nil {
+							t.Fatal(err)
+						}
+						wantArgs := []string{"--model", "gpt-6.1-sol", "-c", `model_reasoning_effort="low"`, "--sandbox", "read-only", "--ask-for-approval", "never", "-c", "project_root_markers=[]"}
+						if !reflect.DeepEqual(template.Args, wantArgs) {
+							t.Errorf("unsigned template argv = %q, want literal bounded safe argv %q", template.Args, wantArgs)
+						}
+						wantEnv := map[string]string{"CODEX_HOME": c.Startup.CodexHome, "CODEX_SQLITE_HOME": "", "OPENAI_API_KEY": "", "CODEX_API_KEY": "", "OPENAI_BASE_URL": "", "CODEX_AUTH_TOKEN": ""}
+						var receipt map[string]any
+						authRaw, err := loaded.read(auth.Stdout)
+						if err != nil || json.Unmarshal(authRaw, &receipt) != nil {
+							t.Fatalf("negative login receipt: %v", err)
+						}
+						wantReceipt := map[string]any{"redacted": true, "accepted": true, "codex_home": c.Startup.CodexHome, "cwd": e.c.CWD, "codex_sqlite_home_empty": true, "stdout_bytes": float64(len("Not logged in")), "stdout_sha256": runner.Digest([]byte("Not logged in")), "stderr_bytes": float64(0), "stderr_sha256": runner.Digest(nil)}
+						if template.Agent != "codex" || template.CWD != e.c.CWD || !reflect.DeepEqual(template.ExtraEnv, wantEnv) || !reflect.DeepEqual(receipt, wantReceipt) || auth.ExitCode != 1 || !auth.Ended.Before(c.Start.Started) || argValue(c.Start.Argv, "--template") != c.Startup.Template || hasArg(c.Start.Argv, "--") || !c.Startup.EmptyHome || !c.Startup.EnvironmentChecked || !c.Startup.ConfigClear {
+							t.Fatalf("unsigned login/template lost private environment, exact CWD, sanitized receipt or receipt-before-Start ordering: template=%+v receipt=%+v startup=%+v", template, receipt, c.Startup)
+						}
+					}
 					if startupPrompt {
 						o := manifest.Owned
 						if phaseErr != nil || verdict.Status != "pass" || !retained.Cleanup || !initialNullBound || !latePIDPublished || starts != 1 || sends != 0 || pauses != 1 || kills != 0 || outerCleanup || len(o) != 1 || o[0].AllowPaneExit || !o[0].Exited || o[0].PID != processPID || o[0].ProcessStart != processStart || !c.Exited || c.Ended.Identity.PID != processPID || c.Ended.Identity.ProcessStart != processStart {

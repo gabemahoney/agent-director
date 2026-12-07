@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/gabemahoney/agent-director/internal/installversion"
+	"github.com/gabemahoney/agent-director/internal/layout"
 )
 
 func (r *Run) Preflight(ctx context.Context) error {
@@ -69,8 +71,10 @@ func (r *Run) Install(ctx context.Context, backup string, recreateV21, maintenan
 type InstallOptions struct {
 	RecreateV21 bool
 	Maintenance bool
-	FreshStore  bool
-	NoRecorder  bool
+	// FreshStore requires an anchor preflight before any old-store access,
+	// including read-only SQLite opens which can change sidecar files.
+	FreshStore bool
+	NoRecorder bool
 
 	// Same-package scheduler tests can inject failures for the NULL-pid path.
 	// Production leaves this nil and uses ProcessGone.
@@ -130,12 +134,14 @@ func (r *Run) InstallWithOptions(ctx context.Context, backup string, options Ins
 			return err
 		}
 	}
+	var k Kit
+	var err error
 	if r.Manifest.Candidate == "" {
-		if _, err := r.VerifyCandidate(ctx, false); err != nil {
+		if k, err = r.VerifyCandidate(ctx, false); err != nil {
 			return err
 		}
 	} else {
-		k, err := VerifyKit(r.Kit)
+		k, err = VerifyKit(r.Kit)
 		if err != nil {
 			return err
 		}
@@ -155,6 +161,11 @@ func (r *Run) InstallWithOptions(ctx context.Context, backup string, options Ins
 	cfg, err := Confined(r.Home, ".config/agent-director")
 	if err != nil {
 		return err
+	}
+	if options.FreshStore {
+		if err = r.preflightInstallAnchor(ctx, cfg, k); err != nil {
+			return err
+		}
 	}
 	// Reject relocated stores rather than guessing around their recovery set.
 	config, err := os.ReadFile(filepath.Join(cfg, "config.toml"))
@@ -323,6 +334,88 @@ func (r *Run) InstallWithOptions(ctx context.Context, backup string, options Ins
 		r.Problem("installed-candidate", "fail", err)
 	}
 	return err
+}
+
+// This checks only core compatibility. The installer still owns coverage,
+// staging, publication and its own anchor validation.
+func (r *Run) preflightInstallAnchor(ctx context.Context, cfg string, k Kit) (err error) {
+	proof := struct {
+		Schema         int                          `json:"schema"`
+		Outcome        string                       `json:"outcome"`
+		Reason         string                       `json:"reason"`
+		CandidateCore  *installversion.CoreIdentity `json:"candidate_core,omitempty"`
+		AnchoredCore   *installversion.CoreIdentity `json:"anchored_core,omitempty"`
+		RuntimeCommand *Command                     `json:"runtime_command,omitempty"`
+		AdminCommand   *Command                     `json:"admin_command,omitempty"`
+	}{Schema: Schema, Outcome: "refused"}
+	defer func() {
+		if evidenceErr := r.Evidence.JSON("raw/install-anchor-preflight.json", proof); evidenceErr != nil {
+			err = errors.Join(err, fmt.Errorf("install anchor preflight evidence could not be recorded: %w", evidenceErr))
+		}
+	}()
+	var runtimeFacts installversion.Facts
+	for _, component := range []string{"agent-director", "agent-director-admin"} {
+		argument, label := installversion.RuntimeFactsArgument, "runtime"
+		if component == "agent-director-admin" {
+			argument, label = "version-facts", "admin"
+		}
+		command, raw, queryErr := r.Commands.Run(ctx, "install-anchor-"+label+"-facts", 10*time.Second,
+			filepath.Join(r.Kit, "payload", component+"-linux-"+runtime.GOARCH), argument)
+		if label == "runtime" {
+			proof.RuntimeCommand = &command
+		} else {
+			proof.AdminCommand = &command
+		}
+		if queryErr != nil {
+			proof.Reason = label + "_facts_command_failed"
+			return fmt.Errorf("install anchor preflight %s facts could not be recorded: %w", label, queryErr)
+		}
+		var facts installversion.Facts
+		if json.Unmarshal(raw, &facts) != nil || facts.Validate() != nil {
+			proof.Reason = label + "_facts_invalid"
+			return fmt.Errorf("install anchor preflight %s facts invalid", label)
+		}
+		if label == "runtime" {
+			proof.CandidateCore = &installversion.CoreIdentity{CoreVersion: facts.CoreVersion, CoreDeclarationsSHA256: facts.CoreDeclarationsSHA256}
+		}
+		if facts.Version != k.Version || facts.Commit != k.CommitStamp {
+			proof.Reason = label + "_facts_stamp_mismatch"
+			return fmt.Errorf("install anchor preflight %s facts differ from kit stamp", label)
+		}
+		if label == "runtime" {
+			runtimeFacts = facts
+		} else if !runtimeFacts.Equal(facts) {
+			proof.Reason = "facts_pair_mismatch"
+			return errors.New("install anchor preflight runtime/admin facts differ")
+		}
+	}
+	info, statErr := os.Lstat(filepath.Join(cfg, layout.InstallContract))
+	if os.IsNotExist(statErr) {
+		proof.Outcome, proof.Reason = "pass", "anchor_absent"
+		return nil
+	}
+	if statErr != nil {
+		proof.Reason = "anchor_unreadable"
+		return fmt.Errorf("install anchor preflight cannot inspect anchor: %w", statErr)
+	}
+	proof.Reason = "anchor_invalid"
+	if !info.Mode().IsRegular() {
+		return errors.New("install anchor preflight anchor is not a regular file")
+	}
+	if _, err = Confined(cfg, layout.InstallContract); err != nil {
+		return fmt.Errorf("install anchor preflight unsafe anchor: %w", err)
+	}
+	anchor, err := installversion.ReadContract(cfg)
+	if err != nil {
+		return fmt.Errorf("install anchor preflight cannot read valid anchor: %w", err)
+	}
+	proof.AnchoredCore = &installversion.CoreIdentity{CoreVersion: anchor.CoreVersion, CoreDeclarationsSHA256: anchor.CoreDeclarationsSHA256}
+	if *proof.CandidateCore != *proof.AnchoredCore {
+		proof.Reason = "core_mismatch"
+		return errors.New("install anchor preflight candidate does not match permanent core contract; stop for intelligence")
+	}
+	proof.Outcome, proof.Reason = "pass", "anchor_match"
+	return nil
 }
 
 func (r *Run) StartRecorder(events []string) error {
