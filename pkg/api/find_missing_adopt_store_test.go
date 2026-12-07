@@ -43,7 +43,8 @@ func lostReplyStoreRec(t *testing.T, dbPath string, tokenPane bool) *tmuxfix.Rec
 // TestFindMissingAdoptRealStore: the adoption records the server identity (and the token pane) at +1 version, and
 // the verdict guarded on that snapshot applies: the adopted pane's unreadable process notes, no token pane marks.
 func TestFindMissingAdoptRealStore(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	cases := []struct {
 		name      string
 		tokenPane bool
@@ -57,6 +58,7 @@ func TestFindMissingAdoptRealStore(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			isolateFindMissingTrail(t)
 			s, dbPath := openSeeded(t, seedLostReplyAt)
 			rec := lostReplyStoreRec(t, dbPath, tc.tokenPane)
 			was := readRow(t, dbPath)

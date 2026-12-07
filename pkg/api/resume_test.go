@@ -5,6 +5,7 @@ package api_test
 // Transcripts, lookup verdicts and "duplicate session" have their own files.
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -43,6 +44,8 @@ func TestResumeRefusedBeforeLookup(t *testing.T) {
 		}
 	}
 	type refusal struct {
+		params api.ResumeParams
+		later  string // competing failure after the per-call permission guard
 		name   string
 		state  string // "" ended; "unknown": no row
 		id     string // "" a fresh id
@@ -77,6 +80,26 @@ func TestResumeRefusedBeforeLookup(t *testing.T) {
 				return apitest.DescSocketDir(socket, refuse.Dir, refuse.Error())
 			}},
 	}
+
+	// b.8gf: a non-empty list must not overtake earlier guards.
+	allow := []string{"Read(/notes/**)"}
+	for i := range 5 {
+		cases[i].params.Allow = allow
+		cases[i].opts = append(cases[i].opts, apitest.WithAgent(store.AgentCodex))
+	}
+	cases = append(cases,
+		refusal{name: "allow with invalid send mode before row lookup", state: "unknown", params: api.ResumeParams{Allow: allow, SendMode: ptr("bad")}, want: "ErrInvalidFlags"},
+		refusal{name: "allow with uncovered Agent Defaults", opts: []apitest.SpawnOption{apitest.WithAgent(store.AgentCodex)}, params: api.ResumeParams{Allow: allow, ConfirmedDelivery: ptr(true)}, want: "ErrCantSend"})
+	// Each late boundary is isolated: an earlier competing failure cannot hide
+	// a guard incorrectly moved past a later one.
+	for _, agent := range []string{store.AgentCodex, store.AgentCursor} {
+		for _, later := range []string{"eligible", "HOME", "invalid key", "missing cwd", "file cwd", "missing transcript", "invalid transcript"} {
+			cases = append(cases, refusal{name: agent + " allow before " + later, later: later,
+				opts: []apitest.SpawnOption{apitest.WithAgent(agent)}, params: api.ResumeParams{Allow: allow}, want: "ErrPermissionsUnsupported"})
+		}
+	}
+	cases = append(cases, refusal{name: "cursor allow before saved selection", later: "cursor selection",
+		opts: []apitest.SpawnOption{apitest.WithAgent(store.AgentCursor)}, params: api.ResumeParams{Allow: allow}, want: "ErrPermissionsUnsupported"})
 	for _, f := range unusableNameFixtures() {
 		cases = append(cases, refusal{name: f.label, opts: []apitest.SpawnOption{apitest.WithTmuxSessionName(f.raw)},
 			want: "ErrInternal", desc: func(resumeRow, string) apitest.DescCase { return f.desc }})
@@ -88,7 +111,7 @@ func TestResumeRefusedBeforeLookup(t *testing.T) {
 			t.Setenv("AGENT_DIRECTOR_INSTANCE_ID", caller.ID)
 			if tc.state == "unknown" {
 				id, mark := "unknown-"+uuid.NewString()[:8], trailMark(t)
-				_, err := e.resume(id)
+				_, err := e.resume(id, tc.params)
 				assertOneName(t, err, tc.want)
 				e.assertKillCalls(t)
 				assertResumeEvents(t, mark, id)
@@ -111,6 +134,21 @@ func TestResumeRefusedBeforeLookup(t *testing.T) {
 			if socket != "" {
 				spec.Opts = append(spec.Opts, apitest.WithTmuxSocket(socket))
 			}
+			switch tc.later {
+			case "HOME":
+				spec.Opts = append(spec.Opts, apitest.WithExtraEnv(map[string]string{"HOME": "/saved/home"}))
+			case "invalid key":
+				spec.Opts = append(spec.Opts, apitest.WithExtraEnv(map[string]string{"INVALID=KEY": "value"}))
+			case "cursor selection":
+				spec.Opts = append(spec.Opts, apitest.WithExtraEnv(map[string]string{"CURSOR_DATA_DIR": "relative"}))
+			case "missing cwd":
+				spec.CWD = filepath.Join(t.TempDir(), "gone")
+			case "file cwd":
+				spec.CWD = filepath.Join(t.TempDir(), "file")
+				if err := os.WriteFile(spec.CWD, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var r resumeRow
 			if tc.bare {
 				r = e.seedOnServer(t, spec, e.seedRow)
@@ -118,14 +156,24 @@ func TestResumeRefusedBeforeLookup(t *testing.T) {
 				r = e.seedResumableRow(t, spec)
 			}
 			e.seedHolder(t, r.killRow, holderNone)
-			if tc.gone {
+			if tc.gone || tc.later == "missing transcript" {
 				if err := os.Remove(r.JSONLPath); err != nil {
 					t.Fatalf("remove transcript: %v", err)
 				}
 			}
+			if tc.later == "invalid transcript" {
+				if err := os.Remove(r.JSONLPath); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(r.JSONLPath, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			before := e.snapshotResume(t, r)
 
-			_, err := e.resume(r.ID)
+			p := tc.params
+			p.Delivery = ordinaryResumeParams(e.st, r.ID).Delivery
+			_, err := e.resumeWith(e.st, r.ID, p)
 
 			assertOneName(t, err, tc.want)
 			if tc.desc != nil && err != nil {
@@ -537,7 +585,7 @@ func TestResumeMoveNotApplied(t *testing.T) {
 					}
 				})
 			default:
-				e.store.afterGet(race)
+				e.store.afterExamination(race)
 			}
 
 			_, err := e.resume(r.ID)
@@ -903,5 +951,105 @@ func TestResumeRestoreReuseAfterFailedResume(t *testing.T) {
 				t.Errorf("ad.spawn.reused = %v; want one with lookup_outcome %s, prior_state %s", rs, gone, tc.prior)
 			}
 		})
+	}
+}
+
+// b.8gf: an older durable row resumes its latest conversation with only this
+// call's rules. Finish each actual fixture launch before using the same row again.
+func TestResumeAllowLifetime(t *testing.T) {
+	t.Parallel()
+	e := newResumeEnv(t)
+	cfgPath := filepath.Join(filepath.Dir(e.dbPath), "config.toml")
+	if err := os.WriteFile(cfgPath, []byte("[defaults]\ndisable_ask_user = true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := api.New(api.Options{StorePath: e.dbPath, ConfigPath: cfgPath, TmuxClient: e.rec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	api.SetClockForTest(c, e.clock.Now)
+	api.SetProcCheckerForTest(c, e.pc)
+	provider := t.TempDir()
+	providerSettings := filepath.Join(provider, "settings.json")
+	const independent = `{"permissions":{"deny":["Write(/protected/**)"]},"custom":"retained"}`
+	if err := os.WriteFile(providerSettings, []byte(independent), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := e.seedResumable(t, store.StateEnded, apitest.WithNoPreTrust(),
+		apitest.WithRawAgentArgs(`["--model","opus","old initial prompt"]`),
+		apitest.WithExtraEnv(map[string]string{"CLAUDE_CONFIG_DIR": provider, "SAVED": "value"}))
+	history, err := apitest.ReadSessionHistoryAllLives(e.dbPath, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transcripts := map[string][]byte{}
+	for _, path := range []string{r.JSONLPath, r.HistoryJSONLPath} {
+		transcripts[path], err = os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	providerBefore := delegateFiles(t, provider)
+	e.rec.AfterCall(tmux.CallCreate, func(tmuxfix.SocketCall, error) {
+		srv, _ := e.rec.Server(e.socket)
+		e.pc.Set(srv.PID, procfix.Alive(apitest.LinuxProcStarttime))
+		for _, session := range e.rec.Sessions(e.socket) {
+			e.pc.Set(session.Panes[0].PID, procfix.Alive(apitest.DarwinProcStarttime))
+		}
+	})
+	for i, allow := range [][]string{{"Read(/notes/A)"}, nil, {"Read(/notes/B)"}} {
+		result, err := c.Resume(api.ResumeParams{InstanceID: r.ID, Allow: allow, Delivery: ptr("busy_send")})
+		if err != nil || result.InstanceID != r.ID || result.PreTrust != "skipped" {
+			t.Fatalf("launch %d: %+v, %v", i, result, err)
+		}
+		creates := e.rec.SocketCallsOf(tmux.CallCreate)
+		if len(creates) != i+1 {
+			t.Fatalf("creates = %d; want %d", len(creates), i+1)
+		}
+		created := creates[i]
+		if !slices.Equal(created.Command[:4], []string{"claude", "--resume", r.SessionID, "--settings"}) ||
+			!slices.Equal(created.Command[5:], []string{"--model", "opus"}) || created.Envs["SAVED"] != "value" {
+			t.Fatalf("latest conversation/saved options changed: %+v", created)
+		}
+		var settings struct {
+			Permissions struct{ Allow, Deny []string }
+		}
+		if err := json.Unmarshal([]byte(created.Command[4]), &settings); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(settings.Permissions.Allow, allow) || !slices.Equal(settings.Permissions.Deny, []string{"AskUserQuestion"}) {
+			t.Fatalf("launch %d permissions %+v; want only %q and configured deny", i, settings.Permissions, allow)
+		}
+		for _, event := range []string{"SessionStart", "SessionEnd"} {
+			if got := apitest.ApplyAgentHook(t, e.dbPath, r.ID, event, r.SessionID, apitest.HookTranscript(r.JSONLPath, true)); !got.Applied {
+				t.Fatalf("%s: %+v", event, got)
+			}
+		}
+		current := e.columns(t, r.ID)
+		if current.State != store.StateEnded || current.SessionID != r.Before.SessionID || current.JSONLPath != r.Before.JSONLPath ||
+			current.AgentArgs != r.Before.AgentArgs || current.ExtraEnv != r.Before.ExtraEnv || current.LifeNumber != r.Before.LifeNumber {
+			t.Fatalf("launch %d changed saved conversation/inputs: %+v", i, current)
+		}
+		if got, err := apitest.ReadSessionHistoryAllLives(e.dbPath, r.ID); err != nil || !reflect.DeepEqual(got, history) {
+			t.Fatalf("history changed: %+v, %v", got, err)
+		}
+		if !reflect.DeepEqual(delegateFiles(t, provider), providerBefore) {
+			t.Fatal("provider settings changed")
+		}
+		facts, err := json.Marshal(busyFacts(t, e.dbPath, r.ID))
+		if err != nil || strings.Contains(string(facts), "Read(/notes/") {
+			t.Fatalf("allow persisted in busy-send facts: %s, %v", facts, err)
+		}
+		for path, want := range transcripts {
+			if got, err := os.ReadFile(path); err != nil || !slices.Equal(got, want) {
+				t.Fatalf("transcript %s changed: %v", path, err)
+			}
+		}
+		session := rplSessionNamed(t, e.rec, e.socket, r.Name)
+		e.pc.Set(session.Panes[0].PID, procfix.Gone())
+		if err := e.rec.KillSessionID(e.socket, session.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

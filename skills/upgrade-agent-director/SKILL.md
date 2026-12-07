@@ -147,10 +147,15 @@ if [ -n "${AGENT_DIRECTOR_INSTANCE_ID:-}" ]; then echo "started by agent-directo
 ```
 
 If it prints `started by agent-director`, stop here and hand the upgrade to the
-user or to a session agent-director did not start, saying why: your own row is
-live, so the install refuses, and your own hooks would run the new binary
-mid-upgrade. Do the same if this session has agent-director's MCP tools: their
+user or to a session agent-director did not start, saying why: schema upgrades
+refuse live rows, and your own hooks would run the new binary mid-upgrade.
+Do the same if this session has agent-director's MCP tools: their
 `agent-director serve` must stop too.
+
+For an exempt schema v16–v20 upgrade with no directory move due, the refusal
+is `ErrUpgradeRefused`, reason `agents_live` or `agent_rows_unreadable`.
+Pre-flight changes nothing. File-only upgrades follow the earlier branch and
+require no agent stops.
 
 ### Read the store schema
 
@@ -450,6 +455,22 @@ resume first.
 
 Every agent must restart on the exempt release, including any still running
 from before the install; do not carry an old launch across the exempt hop.
+
+Before resuming each stopped row, read that row's own agent and busy-send
+coverage, including rows from before this release with no Template on record:
+
+```sh
+~/.config/agent-director/bin/agent-director get --instance-id <id>
+```
+
+For a Claude row (agent `claude`, or an empty legacy agent), append
+`--delivery busy_send` to its applicable resume command below when its own
+`get` shows `busy_send: covered`, or `--delivery typed` when it shows
+`busy_send: not_covered`. This explicitly preserves its delivery even without
+a recorded Template; do not choose from its parent's coverage or its Template.
+If the row's agent or coverage cannot be determined, stop and hand the
+operator the output. For every non-Claude agent, keep the resume command
+unchanged, with no `--delivery`.
 
 With no recorded parent, use the first resume command below. With a recorded
 parent, check its row first:

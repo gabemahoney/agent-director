@@ -5,6 +5,7 @@ package main_test
 // test/envelope-diff's pause rows.
 
 import (
+	"encoding/json"
 	"reflect"
 	"regexp"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/faketmuxfix"
+	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
@@ -51,13 +53,13 @@ func TestKillCLIHappyPath(t *testing.T) {
 }
 
 // TestKillIncludeFinishedIsUnknownFlag: kill takes only --instance-id
-// (SR-6.8, b.vqr), so the former finished-row opt-in, in any form, and -h are
+// (SR-6.8, b.vqr), so the former finished-row opt-in, in any form, is
 // ErrInvalidFlags with no usage text, no tmux call and no ad.kill.called
 // line, leaving a finished row and its own session as they were (ending it is
 // agent-director-admin kill-finished's alone).
 func TestKillIncludeFinishedIsUnknownFlag(t *testing.T) {
 	usageRe := regexp.MustCompile(`(?i)usage|-instance-id`)
-	for _, flag := range []string{"--include-finished", "--include-finished=false", "-h"} {
+	for _, flag := range []string{"--include-finished", "--include-finished=false"} {
 		t.Run(flag, func(t *testing.T) {
 			home, id, socket := seedRowOnSocket(t, store.StateEnded)
 			faketmuxfix.Tables{}.Write(t, socket, fakeTable(ownSession(t, home, id, "")))
@@ -66,22 +68,52 @@ func TestKillIncludeFinishedIsUnknownFlag(t *testing.T) {
 			stdout, stderr, code := runSpawnCLI(t, home, buildFakeTmux(t), "kill", "--instance-id", id, flag)
 
 			env := assertOnlyEnvelope(t, stdout, stderr, code, "ErrInvalidFlags")
-			if flag == "-h" && apitest.OperatorActionNames.MatchString(stderr) {
-				t.Errorf("SR-6.8: kill %s names an operator action: %s", flag, stderr)
-			}
 			if usageRe.MatchString(env.ErrDescription) {
 				t.Errorf("SR-6.8: kill %s prints usage text: %q", flag, env.ErrDescription)
 			}
-			assertInvocationKinds(t, home)
-			if left := (faketmuxfix.Tables{}).Read(t, socket).Sessions; len(left) != 1 {
-				t.Errorf("sessions after kill = %+v; want the row's own session untouched", left)
-			}
-			if after := rowColumns(t, home, id); !reflect.DeepEqual(after, before) {
-				t.Errorf("row after kill = %+v; want unchanged %+v", after, before)
-			}
-			if kc := eventsOf(trailOrNil(t, home), "ad.kill.called"); len(kc) != 0 {
-				t.Errorf("kill wrote ad.kill.called %v; want none (kill did not run)", kc)
-			}
+			assertKillCLIDidNotRun(t, home, id, socket, before)
 		})
+	}
+}
+
+// b.bza: kill -h returns manifest help without exposing operator actions or running kill.
+func TestKillHelpDoesNotRun(t *testing.T) {
+	home, id, socket := seedRowOnSocket(t, store.StateEnded)
+	sessions := fakeTable(ownSession(t, home, id, ""))
+	faketmuxfix.Tables{}.Write(t, socket, sessions)
+	before := rowColumns(t, home, id)
+
+	stdout, stderr, code := runSpawnCLI(t, home, buildFakeTmux(t), "kill", "--instance-id", id, "-h")
+
+	assertVerbHelp(t, "kill", stdout, stderr, code)
+	var help api.VerbHelp
+	if err := json.Unmarshal([]byte(stdout), &help); err != nil {
+		t.Fatal(err)
+	}
+	if help.Name != "kill" || len(help.Params) != 1 || help.Params[0].Name != "instance_id" {
+		t.Errorf("kill help = %+v; want kill with only instance_id", help)
+	}
+	if apitest.OperatorActionNames.MatchString(stdout) {
+		t.Errorf("SR-6.8: kill help names an operator action: %s", stdout)
+	}
+	apitest.AssertAgentText(t, "kill help", stdout)
+	assertKillCLIDidNotRun(t, home, id, socket, before)
+	if after := (faketmuxfix.Tables{}).Read(t, socket).Sessions; !reflect.DeepEqual(after, sessions.Sessions) {
+		t.Errorf("sessions after help = %+v; want unchanged %+v", after, sessions.Sessions)
+	}
+}
+
+// assertKillCLIDidNotRun checks the shared refusal/help side-effect boundary.
+func assertKillCLIDidNotRun(t *testing.T, home, id, socket string, before apitest.SpawnColumns) {
+	t.Helper()
+	assertInvocationKinds(t, home)
+	if left := (faketmuxfix.Tables{}).Read(t, socket).Sessions; len(left) != 1 {
+		t.Errorf("sessions after kill = %+v; want the row's own session untouched", left)
+	}
+	if after := rowColumns(t, home, id); !reflect.DeepEqual(after, before) {
+		t.Errorf("row after kill = %+v; want unchanged %+v", after, before)
+	}
+	if kc := eventsOf(trailOrNil(t, home), "ad.kill.called"); len(kc) != 0 {
+		t.Errorf("kill wrote ad.kill.called %v; want none (kill did not run)", kc)
 	}
 }

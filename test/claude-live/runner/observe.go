@@ -29,7 +29,7 @@ type Snapshot struct {
 // These columns are deliberately named. Never add SELECT *, source environment,
 // config, labels, or other instances' text to a live evidence export.
 var queries = map[string]string{
-	"spawns":    `SELECT instance_id,state,session_id,jsonl_path,pid,proc_starttime,launch_token,tmux_socket,launch_started_at,turn_starts FROM spawns WHERE instance_id=?`,
+	"spawns":    `SELECT instance_id,state,session_id,jsonl_path,pid,proc_starttime,launch_token,tmux_socket,tmux_session_name,pane_id,pane_pid,launch_started_at,turn_starts FROM spawns WHERE instance_id=?`,
 	"launches":  `SELECT launch_id,store_id,instance_id,launch_token,phase,provider,route_kind,route_id,connection_generation,wake_path,recorded_at_ms,ended_at_ms,end_cause FROM busy_send_launches WHERE instance_id=? ORDER BY recorded_at_ms`,
 	"messages":  `SELECT message_id,instance_id,text,text_sha256,accepted_seq,accepted_at_ms,send_mode,place,handover_id,bound_launch_id,bound_session_id,result_class,result_reason FROM busy_send_messages WHERE instance_id=? ORDER BY accepted_seq`,
 	"handovers": `SELECT handover_id,instance_id,launch_id,launch_token,session_id,boundary,forced,force_id,expected_turn_starts,intent_turn_starts,intent_running_turn,claimed_at_ms,closed_at_ms FROM busy_send_handovers WHERE instance_id=? ORDER BY handover_seq`,

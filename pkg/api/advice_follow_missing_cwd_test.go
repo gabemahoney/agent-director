@@ -19,17 +19,17 @@ import (
 
 // The advice B16 pins, exactly as the description or Go doc words it.
 const (
-	advCwdRecreate = "nothing was written and nothing was launched; recreate that directory and resume again"
+	advCwdRecreate = "nothing was written and nothing was launched; recreate that directory and resume again (for Claude, state delivery as busy_send or typed on the call or in the recorded Template)"
 	advCwdGoDoc    = "Recreate the directory at that path and resume again, or spawn the same id with the reuse opt-in, the row's agent and an existing cwd, which starts a fresh conversation in the retained life"
 )
 
 // advCwdMakeEnterable is B16's advice for a saved cwd that cannot be entered (b.qwo).
-const advCwdMakeEnterable = "nothing was written and nothing was launched; make that directory enterable by the user agent-director runs as and resume again"
+const advCwdMakeEnterable = "nothing was written and nothing was launched; make that directory enterable by the user agent-director runs as and resume again (for Claude, state delivery as busy_send or typed on the call or in the recorded Template)"
 
 // advCwdReuse is B16's spawn-again advice for a row of agent: the reuse opt-in and that agent word, then an existing cwd.
 func advCwdReuse(agent string) string {
 	return "or spawn the id with the reuse opt-in reuse_finished (--reuse-finished on the CLI) and agent " + agent +
-		" (--agent " + agent + " on the CLI) and an existing cwd (same-agent reuse starts a fresh conversation in the retained life; older sessions remain listed for inspection only)"
+		" (--agent " + agent + " on the CLI)" + advReuseDelivery(agent) + " and an existing cwd (same-agent reuse starts a fresh conversation in the retained life; older sessions remain listed for inspection only)"
 }
 
 // TestAdviceFollow_B16_MissingCwdRecreateOrSpawnWithReuse: while the saved cwd
@@ -41,6 +41,7 @@ func advCwdReuse(agent string) string {
 func TestAdviceFollow_B16_MissingCwdRecreateOrSpawnWithReuse(t *testing.T) {
 	// Serial: it checks every record written to the shared trail since its mark.
 	adviceAssertGoDoc(t, "resume.go", "Resume", advCwdGoDoc)
+	adviceAssertGoDoc(t, "resume.go", "Resume", "For Claude, state delivery as busy_send or typed on the call or in the applicable Template for either launch.")
 	for _, agent := range []string{"claude", "codex"} {
 		t.Run(agent+" row, recreate the directory", func(t *testing.T) {
 			e := newKillEnv(t)
@@ -87,6 +88,7 @@ func TestAdviceFollow_B16_MissingCwdRecreateOrSpawnWithReuse(t *testing.T) {
 			}
 			p := reuseParams(t, r, reuseRequest{CWD: cwd})
 			p.Agent = agent
+			p.Delivery = ordinaryDelivery(p.Agent)
 			res, logs, err := e.reuse(t, p)
 			if err != nil {
 				t.Fatalf("spawn of %s with the reuse opt-in, agent %s and an existing cwd = %v (log %q); want it launched", r.ID, agent, err, logs)

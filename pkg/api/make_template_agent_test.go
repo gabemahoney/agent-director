@@ -22,8 +22,8 @@ import (
 // The make-template descriptions that open each refusal.
 const (
 	mtRelayStart      = `ErrTemplateMalformed: relay_mode "maybe" (want on/off)`
-	mtAgentStart      = `ErrTemplateMalformed: agent "gemini" (want claude, codex or cursor)`
-	mtAgentMissingTxt = "ErrTemplateAgentMissing: agent_args are set but no agent is given; pass agent claude, codex or cursor, or remove agent_args"
+	mtAgentStart      = `ErrTemplateMalformed: agent "gemini" (want claude, codex or cursor); for a template naming claude, also state delivery as busy_send or typed on the call`
+	mtAgentMissingTxt = "ErrTemplateAgentMissing: agent_args are set but no agent is given; pass agent claude, codex or cursor, or remove agent_args; for a template naming claude, also state delivery as busy_send or typed on the call"
 	mtReservedHome    = `ErrReservedEnvKey: extra_env key "HOME" sets HOME, which is reserved: `
 )
 
@@ -91,6 +91,8 @@ func TestPaneOnlyMakeTemplateRefusalsWriteNothing(t *testing.T) {
 // Client advice lists an experimental agent only after its flag is enabled.
 func TestMakeTemplateAgentChoicesFollowExperimentalFlag(t *testing.T) {
 	// Serial: it sets HOME and checks all trail writes around each refusal.
+	adviceAssertGoDoc(t, "make_template.go", "MakeTemplate",
+		"When correcting the agent to claude, also state delivery as busy_send or typed on the call.")
 	for _, tc := range []struct{ enabled, choices string }{
 		{"false", "claude, codex or cursor"},
 		{"true", "claude, codex, cursor or droid"},
@@ -98,13 +100,22 @@ func TestMakeTemplateAgentChoicesFollowExperimentalFlag(t *testing.T) {
 		t.Run(tc.enabled, func(t *testing.T) {
 			e := newSpawnEnv(t)
 			c := agentClientWithConfig(t, e, "[experimental]\ndroid = "+tc.enabled+"\n")
+			p := api.MakeTemplateParams{Name: "choices", Agent: "gemini"}
 			err := e.checkCreationWrites(t, func() error {
-				_, err := c.MakeTemplate(api.MakeTemplateParams{Name: "choices", Agent: "gemini"})
+				_, err := c.MakeTemplate(p)
 				return err
 			})
 			assertOneName(t, err, "ErrTemplateMalformed")
-			if want := `ErrTemplateMalformed: agent "gemini" (want ` + tc.choices + `)`; errText(err) != want {
+			if want := `ErrTemplateMalformed: agent "gemini" (want ` + tc.choices + `); for a template naming claude, also state delivery as busy_send or typed on the call`; errText(err) != want {
 				t.Errorf("refusal = %q; want %q", errText(err), want)
+			}
+			// A17: correct the named agent and add only its advised call setting.
+			p.Agent, p.Delivery = "claude", ptr("typed")
+			if _, err := c.MakeTemplate(p); err != nil {
+				t.Fatalf("followed make-template: %v", err)
+			}
+			if got, err := config.LoadTemplate(p.Name); err != nil || got.Agent != "claude" || got.Delivery == nil || *got.Delivery != "typed" {
+				t.Errorf("corrected Template = %+v, %v; want claude with delivery typed", got, err)
 			}
 		})
 	}
@@ -122,7 +133,7 @@ func TestMakeTemplateAgentCheckOrder(t *testing.T) {
 		name, wantName, wantText string
 		p                        api.MakeTemplateParams
 	}{
-		{"name over relay_mode", "ErrTemplateNameUnsafe", "", api.MakeTemplateParams{Name: "../x", Agent: "claude", RelayMode: "maybe"}},
+		{"name over relay_mode", "ErrTemplateNameUnsafe", "", api.MakeTemplateParams{Delivery: ptr("busy_send"), Name: "../x", Agent: "claude", RelayMode: "maybe"}},
 		{"relay_mode over an invalid agent", "ErrTemplateMalformed", mtRelayStart, api.MakeTemplateParams{Name: "n", Agent: "gemini", RelayMode: "maybe"}},
 		{"relay_mode over agent_args with no agent", "ErrTemplateMalformed", mtRelayStart, api.MakeTemplateParams{Name: "n", AgentArgs: args, RelayMode: "maybe"}},
 		{"relay_mode over codex permissions", "ErrTemplateMalformed", mtRelayStart,
@@ -138,7 +149,7 @@ func TestMakeTemplateAgentCheckOrder(t *testing.T) {
 		{"cursor ask", "ErrPermissionsUnsupported", "ErrPermissionsUnsupported:", api.MakeTemplateParams{Name: "n", Agent: "cursor", Permissions: &api.MakeTemplatePermissions{Ask: []string{"Bash"}}}},
 		{"cursor split flag before env", "ErrSpawnDeniedFlag", "ErrSpawnDeniedFlag: --sandbox", api.MakeTemplateParams{Name: "n", Agent: "cursor", AgentArgs: []string{"--sandbox", "sensitive-value"}, ExtraEnv: homeEnv}},
 		{"cursor malformed delimiter", "ErrSpawnDeniedFlag", "ErrSpawnDeniedFlag:", api.MakeTemplateParams{Name: "n", Agent: "cursor", AgentArgs: []string{"chat", "--mode", "plan", "--"}}},
-		{"a reserved env key with a valid agent", "ErrReservedEnvKey", mtReservedHome, api.MakeTemplateParams{Name: "n", Agent: "claude", ExtraEnv: homeEnv}},
+		{"a reserved env key with a valid agent", "ErrReservedEnvKey", mtReservedHome, api.MakeTemplateParams{Delivery: ptr("busy_send"), Name: "n", Agent: "claude", ExtraEnv: homeEnv}},
 		{"an upper-case agent", "ErrTemplateMalformed", `ErrTemplateMalformed: agent "Claude" (want claude, codex or cursor)`, api.MakeTemplateParams{Name: "n", Agent: "Claude"}},
 	}
 	for _, tc := range cases {
@@ -171,8 +182,8 @@ func TestMakeTemplateStoresTheAgent(t *testing.T) {
 		wantKey  bool
 		wantBody string // a line the file holds, "" = none checked
 	}{
-		{"claude with agent_args", api.MakeTemplateParams{Agent: "claude", CWD: "/w", AgentArgs: args},
-			config.TemplateFile{Agent: "claude", CWD: "/w", AgentArgs: args}, true, `agent = "claude"`},
+		{"claude with agent_args", api.MakeTemplateParams{Delivery: ptr("busy_send"), Agent: "claude", CWD: "/w", AgentArgs: args},
+			config.TemplateFile{Delivery: ptr("busy_send"), Agent: "claude", CWD: "/w", AgentArgs: args}, true, `agent = "claude"`},
 		{"codex with agent_args", api.MakeTemplateParams{Agent: "codex", CWD: "/w", AgentArgs: args},
 			config.TemplateFile{Agent: "codex", CWD: "/w", AgentArgs: args}, true, `agent = "codex"`},
 		{"codex with no lists", api.MakeTemplateParams{Agent: "codex", CWD: "/w"},

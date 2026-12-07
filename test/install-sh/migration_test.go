@@ -97,6 +97,142 @@ func TestMigrationEndToEnd(t *testing.T) {
 	}
 }
 
+// b.mte: copies can retain a rotated credential; every later install and plain
+// uninstall must name them with a warning, while keeping their bytes and modes.
+func TestMigrationCopyWarnings(t *testing.T) {
+	h := newMoveHome(t)
+	const oldValue = "decoy-old-0000-not-a-real-token"
+	const newValue = "decoy-new-1111-not-a-real-token"
+	const name = "tok,o'q\"$x`y`"
+	template := "name = \"tok\"\nclaude_args = [\"--model\", \"opus\"]\n\n[extra_env]\nSERVICE_TOKEN = \"" + oldValue + "\"\n"
+	h.migLay(h.New, migStoreBelow, migOldConfig, migFile{Name: "templates/" + name + ".toml", Text: template, Mode: 0o600})
+	live := filepath.Join(h.New, "templates", name+".toml")
+	crossing := moveMustInstall(t, h)
+
+	var copies, rels []string
+	for _, path := range []string{filepath.Join(h.New, "config.toml"), live} {
+		backups := migBackups(path)
+		if len(backups) != 1 {
+			t.Fatalf("copies of %s = %v, want exactly one", path, backups)
+		}
+		copies = append(copies, backups[0])
+		rel, err := filepath.Rel(h.Home, backups[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		rels = append(rels, rel)
+	}
+	if got := h.migRead(copies[1]); got != template {
+		t.Fatal("template copy does not hold the original bytes")
+	}
+	kept := h.Snapshot()
+	checkOutput := func(stage, stdout, stderr, phrase string) {
+		t.Helper()
+		output := stdout + "\n" + stderr
+		for _, value := range []string{oldValue, newValue} {
+			if strings.Contains(output, value) {
+				t.Errorf("%s printed a decoy credential", stage)
+			}
+		}
+		if phrase != "" {
+			if got := copiesNamed(t, output, phrase, "agent-rename copies"); !reflect.DeepEqual(got, copies) {
+				t.Errorf("%s inventory names %q; want exactly %q", stage, got, copies)
+			}
+			return
+		}
+		for _, copy := range copies {
+			quoted := h.Run(h.S.Bash, "-c", `printf '%q' "$1"`, "bash", copy)
+			if quoted.Code != 0 {
+				t.Fatalf("quoting a migration-copy path: %+v", quoted)
+			}
+			found := false
+			for _, line := range strings.Split(output, "\n") {
+				if strings.Contains(line, "migrate :") && strings.Contains(line, quoted.Stdout) && strings.Contains(line, "token") {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("%s lacks a migrate line naming %s and warning about tokens", stage, copy)
+			}
+		}
+	}
+	checkOutput("crossing install", crossing.Stdout, crossing.Stderr, "")
+
+	// Rotate only the live value. A user's similarly named file is not a
+	// migration copy, and must not be included in the later warning scans.
+	h.Write(live, strings.Replace(h.migRead(live), oldValue, newValue, 1), 0o600)
+	other := live + ".pre-agent-rename.mine"
+	h.Write(other, template, 0o600)
+	later := moveMustInstall(t, h)
+	checkOutput("later install", later.Stdout, later.Stderr, installRenameCopies)
+	if strings.Contains(later.Stdout+later.Stderr, ".pre-agent-rename.mine") {
+		t.Error("later install named a file without a migration timestamp")
+	}
+	migUnchanged(t, kept, h.Snapshot(), rels...)
+
+	out, code := uninstallExit(t, h.Home, "", "", nil)
+	if code != 0 {
+		t.Fatalf("plain uninstall exited %d:\n%s", code, out)
+	}
+	checkOutput("plain uninstall", string(out), "", uninstallRenameCopies)
+	if strings.Contains(string(out), ".pre-agent-rename.mine") {
+		t.Error("plain uninstall named a file without a migration timestamp")
+	}
+	migUnchanged(t, kept, h.Snapshot(), rels...)
+}
+
+const (
+	installRenameCopies   = "  copies  : agent-rename copies may hold tokens and can be deleted once the upgrade is confirmed:"
+	uninstallRenameCopies = "uninstall.sh: agent-rename copies may hold tokens and can be deleted once the upgrade is confirmed:"
+)
+
+// J49 (b.mte): "agent-rename copies may hold tokens and can be deleted once
+// the upgrade is confirmed:". Confirm the upgrade, shell-parse the inventory,
+// delete exactly its paths, and rerun without losing unrelated files.
+func TestAdviceFollow_J49_MigrationCopiesDeleteAndRerun(t *testing.T) {
+	h := newMoveHome(t)
+	const text = "name = \"tok\"\n"
+	const name = "tok,o'q\"$x`y`"
+	h.migLay(h.New, migStoreBelow, migOldConfig, migTemplate(name, text))
+	live := filepath.Join(h.New, "templates", name+".toml")
+	cfg := filepath.Join(h.New, "config.toml")
+	installed := moveMustInstall(t, h)
+	// A successful upgrade has the current store and the migrated live files.
+	if got, want := h.migStoreVersion(filepath.Join(h.New, "state.db")), moveCurrentVersion(t, h); got != want {
+		t.Fatalf("store version = %s; want current %s", got, want)
+	}
+	copies := append(migBackups(cfg), migBackups(live)...)
+	wantKept := map[string]string{cfg: migNewConfig, live: text + "agent = \"claude\"\n"}
+	for _, path := range []string{live + ".pre-agent-rename.mine", filepath.Join(h.New, "notes.txt")} {
+		h.Write(path, "operator-owned\n", 0o600)
+		wantKept[path] = "operator-owned\n"
+	}
+	for path, want := range wantKept {
+		if h.migRead(path) != want {
+			t.Fatalf("upgrade did not leave the expected live/user file %s", path)
+		}
+	}
+	named := copiesNamed(t, installed.Stdout, installRenameCopies, "agent-rename copies")
+	if len(copies) != 2 || !reflect.DeepEqual(named, copies) {
+		t.Fatalf("inventory names %q; want the two crossing copies %q", named, copies)
+	}
+	for _, path := range named {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rerun := moveMustInstall(t, h)
+	if strings.Contains(rerun.Stdout+rerun.Stderr, "agent-rename copies") {
+		t.Error("install still prints the copy inventory after its named paths were deleted")
+	}
+	for path, want := range wantKept {
+		if h.migRead(path) != want {
+			t.Errorf("deleting the inventory and rerunning changed unrelated file %s", path)
+		}
+	}
+}
+
 func TestMigrationBackupsBesideTheMergeBackup(t *testing.T) {
 	h := newMoveHome(t)
 	h.Flags = []string{"--no-symlink"} // hooks on: the inject_help_hook merge makes config.toml.bak.<ts>
@@ -225,6 +361,17 @@ func TestMigrationRerunOverMigratedFiles(t *testing.T) {
 // agent_args array. Read as top-level lines it would be refused.
 const migLater = "name = \"later\"\nagent_args = [\n  \"--model\",\n  \"opus\",\n]\n"
 
+// These are user-owned bytes, including old files without a delivery key.
+// An upgrade must neither parse/normalize them nor backfill that key.
+func migDeliveryTemplates() []migFile {
+	return []migFile{
+		migTemplate("pre-setting", "# old Claude preset: keep spacing\nagent = 'claude'  # no delivery\nagent_args = [ '--model', 'opus' ]\n"),
+		migTemplate("agent-less", "# resolve the agent on the call\nagent_args = [\n  '--model', 'opus',\n]\n"),
+		migTemplate("typed", "# operator chose typed\nagent = 'claude'\ndelivery  = 'typed' # keep me\n"),
+		migTemplate("covered", "# operator chose hooks\nagent='claude'\ndelivery = 'busy_send'\n\n[labels]\npurpose = 'preserve bytes'\n"),
+	}
+}
+
 func TestMigrationGate(t *testing.T) {
 	later, old := migTemplate("later", migLater), migTemplate("old", migShapes[0].old)
 	rows := []struct {
@@ -234,7 +381,7 @@ func TestMigrationGate(t *testing.T) {
 	}{
 		{"v9-reads-no-template", migStoreV9, []migFile{later, old}},
 		{"v10-reads-no-template", migStoreV10, []migFile{later, old}},
-		{"current-reads-no-template", migStoreAt, []migFile{later, old}},
+		{"current-reads-no-template", migStoreAt, append([]migFile{later, old}, migDeliveryTemplates()...)},
 		{"no-store-reads-and-changes-nothing", migNoStore, []migFile{later, old}},
 	}
 	for _, row := range rows {
@@ -329,7 +476,10 @@ func TestMigrationWhileTheMoveIsDue(t *testing.T) {
 // post-v16 path: the ordinary list open with the exact sentinel step 3 writes
 // beside the resolved store, no migrate-journal. It lands at the current
 // version with the busy-send core and the row's conversation and current
-// Launch, and consumes the sentinel. A second install is file-only and
+// Launch, and consumes the sentinel. The core's spawns.template_name (b.7ff
+// SR-2.1, D2) is nullable TEXT with no default after turn_starts, NULL on every
+// migrated row, and the installed binary recognizes the core it migrated
+// (its list opens the store). A second install is file-only and
 // writes no sentinel; v0.18.4's own binary then refuses the store
 // (ErrSchemaMismatch) and leaves it as it is, so the way back is the
 // restore of docs/migration-guide.md §5.
@@ -348,8 +498,17 @@ func TestMigrationExemptCoreHop(t *testing.T) {
 		"VALUES ('kept', 'ended', '/work/kept', 'ad-kept', 'off', 'codex', 2, '0123456789abcdef');")
 	current := moveCurrentVersion(t, h)
 	sentinel := filepath.Join(h.New, "migrate-authorized")
+	// The historical binary is finished before files with the new key exist.
+	for _, f := range migDeliveryTemplates() {
+		h.Write(filepath.Join(h.New, f.Name), f.Text, 0o600)
+	}
+	templates := h.Snapshot()
 
 	res := moveMustInstall(t, h)
+	migUnchanged(t, templates, h.Snapshot(), moveNewRel+"/templates")
+	if backups := h.migBackupsUnder(h.New); len(backups) != 0 {
+		t.Errorf("core-hop upgrade created Template migration backups: %v", backups)
+	}
 	for _, line := range []string{"  schema  : authorized migration v20→v" + current + " (sentinel " + sentinel + ")",
 		"  schema  : migration verified — state.db now at v" + current} {
 		if !strings.Contains(res.Stdout, line+"\n") {
@@ -373,9 +532,19 @@ func TestMigrationExemptCoreHop(t *testing.T) {
 	if got := h.Sqlite(db, "SELECT value = 'busy-send-core-v1:' || (SELECT value FROM store_meta WHERE key = 'store_id') FROM store_meta WHERE key = 'busy_send_core';", "-readonly"); got != "1\n" {
 		t.Errorf("busy-send core identity check = %q; want 1", got)
 	}
+	const templateTail = `SELECT name || '|' || type || '|' || "notnull" || '|' || ifnull(dflt_value, 'no default') FROM pragma_table_info('spawns')
+		WHERE cid >= (SELECT cid FROM pragma_table_info('spawns') WHERE name = 'turn_starts') ORDER BY cid;`
+	if got, want := h.Sqlite(db, templateTail, "-readonly"), "turn_starts|INTEGER|1|0\ntemplate_name|TEXT|0|no default\n"; got != want {
+		t.Errorf("spawns' last columns = %q; want %q, the nullable Template name last", got, want)
+	}
+	if got := h.Sqlite(db, "SELECT count(*) > 0 AND count(*) = sum(template_name IS NULL), quote((SELECT template_name FROM spawns WHERE instance_id = 'kept')) FROM spawns;", "-readonly"); got != "1|NULL\n" {
+		t.Errorf("migrated rows' template_name check = %q; want every row NULL, kept's included (1|NULL)", got)
+	}
+	moveListHas(t, h, "kept")
 
 	migrated := h.Sqlite(db, ".dump")
 	res = moveMustInstall(t, h)
+	migUnchanged(t, templates, h.Snapshot(), moveNewRel+"/templates")
 	if line := "  schema  : not inspected (file-only upgrade)"; !strings.Contains(res.Stdout, line+"\n") {
 		t.Errorf("the second install's stdout lacks %q:\n%s", line, res.Stdout)
 	}

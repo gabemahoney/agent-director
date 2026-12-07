@@ -111,6 +111,7 @@ func TestCursorRelayQuestionPolicyPreservesGenuineRequest(t *testing.T) {
 					t.Fatal(e)
 				}
 			} else {
+				waitForCursorPaneChoice(t, f, launch.ID, rows[0].RequestToken, "  [1] Allow once")
 				launch.rt.must(t, "send-keys", "-t", launch.Row.PaneID.(string), "-l", "--", "1")
 			}
 			waitFor(t, "independent genuine answer", func() bool { return len(relayReplies(t, r)) == 4 }, func() string { return fmt.Sprint(relayReplies(t, r)) })
@@ -124,6 +125,22 @@ func TestCursorRelayQuestionPolicyPreservesGenuineRequest(t *testing.T) {
 			}
 		})
 	}
+}
+
+// b.gfx: a complete choice line follows key binding; the request row and
+// "Connected pane choices available now" notice precede it.
+func waitForCursorPaneChoice(t *testing.T, f *spawnFix, id, token, choice string) {
+	t.Helper()
+	var pane api.ReadPaneResult
+	var err error
+	waitFor(t, "Cursor request "+token+" choice "+choice, func() bool {
+		pane, err = f.API.ReadPane(api.ReadPaneParams{InstanceID: id, NLines: 100})
+		if err != nil {
+			return false
+		}
+		_, requestPane, found := strings.Cut(strings.ReplaceAll(pane.Pane, "\r\n", "\n"), "Cursor request "+token+":")
+		return found && strings.Contains(requestPane, "\n"+choice+"\n")
+	}, func() string { return fmt.Sprintf("pane=%q err=%v", pane.Pane, err) })
 }
 
 // assertRelayPromptGuard requires a plain send-keys of text to be refused

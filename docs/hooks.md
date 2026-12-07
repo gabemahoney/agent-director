@@ -9,21 +9,23 @@ gateway. These reports supply the states returned by `status`, `get`,
 owns the permission relay. For Claude Code's own hook configuration, see its
 [hooks reference](https://docs.claude.com/en/docs/claude-code/hooks).
 
-## The eleven state-tracking hooks
+## The twelve state-tracking hooks
 
 Every Claude launch registers `SessionStart`, `UserPromptSubmit`, `PreToolUse`,
-`PostToolUse`, `PostToolUseFailure`, `Stop`, `Notification`, `SessionEnd`,
+`PostToolUse`, `PostToolUseFailure`, `Stop`, `StopFailure`, `Notification`, `SessionEnd`,
 `PermissionRequest`, `SubagentStart` and `SubagentStop` through `--settings`.
 The entries run the absolute path of `agent-director` in exec form.
 Use the Claude Code version in [Requirements](install.md#requirements).
 
 | Event | Reported state |
 | --- | --- |
-| `SessionStart` | `waiting`, except `source: "compact"` keeps `working`, `check_permission` or `ask_user`; records the current `session_id` |
+| `SessionStart` | `waiting`, except the [active-state preservation rule](#sessionstart-active-states); records the current `session_id` |
 | `UserPromptSubmit` | `working` |
 | `PreToolUse` | `working`, or `ask_user` for `AskUserQuestion` |
 | `PostToolUse`, `PostToolUseFailure` | `working` |
 | `Stop` | `waiting` |
+| Main-agent `StopFailure` (no `agent_id`) | `waiting` after an API-error turn end |
+| Child or helper-fork `StopFailure` (with `agent_id`) | State unchanged; soft refresh only |
 | Main-agent `Notification` with `notification_type: idle_prompt` | Returns `working` to `waiting`; can also release stale relay state as described below |
 | Other `Notification` | State unchanged |
 | `PermissionRequest` | `check_permission` |
@@ -35,8 +37,37 @@ An unchanged-state report refreshes `last_seen_at`. Permission requests can hold
 moves to `working`; see [PermissionRequest relay path](#permissionrequest-relay-path).
 Subagent session events do not change the main session.
 
+For Claude, a non-string value of `session_id`, `source`, `origin`,
+`turn_id`, `prompt` or `file_path` counts as missing; state and subagent
+tracking continue. This includes `null`.
+
 State reads apply the configured [settle time](configuration.md#settle-time-state).
 `ended` is visible immediately.
+
+### SessionStart active states
+
+For Claude and Codex, a `SessionStart` from the current launch keeps `working`,
+`check_permission` or `ask_user` when its non-empty session id matches the
+row's recorded id, whatever its source. `source: "compact"` also keeps these
+states across a session-id change. A preserved state starts no new settle
+time and keeps the idle evidence used by permission recovery. Session identity
+and transcript updates, and Claude's watch path and startup wake, still apply.
+
+Other cases report `waiting`, including a new launch or a different session
+such as a real `/clear`. Activity under a new session id while the row still
+records the old one does not establish a match for a later `SessionStart`.
+
+### Startup ordering limit
+
+Only `SessionStart` waits for the launch's pane identity to be recorded.
+An ordinary hook such as `UserPromptSubmit` arriving before that write is
+dropped as `no_pane_recorded` and never replayed. `SessionStart` can then
+report `waiting` while the agent processes that prompt.
+
+Correctness in this window relies on assumption D1: ordinary hooks follow
+`SessionStart`'s write. Neither agent's hook documentation guarantees this
+ordering for `UserPromptSubmit`. For caller handling, see
+[Pending rows and startup screens](caller-contract.md#pending-rows-and-startup-screens).
 
 ### Store waits can lose hook reports
 
@@ -49,7 +80,10 @@ lost-turn-end exception, see the
 
 ### The idle-prompt Notification
 
-Claude Code normally sends `idle_prompt` about 60 s after the main turn ends.
+Claude Code arms `idle_prompt` only after a composer submit and normally sends
+it about 60 s after the main turn ends. A wake-only covered agent therefore
+depends on `Stop`, `StopFailure` or
+[qualified transcript recovery](caller-contract.md#lost-end-of-turn-reports).
 Before Claude Code 2.1.288 it can fire while a background subagent is still running
 (see Limits below). A main-agent idle notification returns `working` to
 `waiting`; other states remain unchanged except for
@@ -63,11 +97,29 @@ Limits:
   moved the row to `working`, the row reads `waiting`, possibly while
   the subagent's tool still runs, until the subagent's next tool hook.
 - State can lag until this notification arrives. A tool hook arriving after
-  it can report `working` again; a notification overlapping a new turn can
-  temporarily report `waiting`.
+  it can report `working` again. A notification overlapping a new turn can
+  temporarily report `waiting` when the
+  [current-turn checks](caller-contract.md#lost-end-of-turn-reports) cannot
+  establish that it is superseded.
 
 To disable Claude Code's prompt-suggestion background work, set
 `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` through the spawn's `extra_env`.
+
+### API-error turn ends
+
+A current main-agent `StopFailure` reports `waiting`, proves eligible permission
+requests gone with `turn_end`, supplies eligible steer take evidence, closes
+stale subagent launch claims and re-signals Held Messages. An absent
+`background_tasks` field does not close running children. A child's or helper
+fork's `StopFailure` carries `agent_id` and only soft-refreshes the row; it
+supplies none of those turn-end effects.
+
+`StopFailure` runs with Claude Code's native `async: true`, keeping it out of
+Claude's shutdown sweep of running hook commands
+([upstream issue](https://github.com/anthropics/claude-code/issues/101420)).
+There is no fixed-time guarantee for its write. For the current-turn checks
+on each effect, hookless turn ends and remaining delayed-event limits, see
+[Lost end-of-turn reports](caller-contract.md#lost-end-of-turn-reports).
 
 ### Busy-send delivery to a covered Claude launch
 
@@ -77,13 +129,17 @@ state-tracking hook or reports state. The launch's main `SessionStart`
 creates the launch's private wake file and returns it in `watchPaths`.
 
 The wake file carries no content. agent-director touches it when it accepts a
-Message, and again at a main-agent `Stop` or idle-prompt `Notification` while
-Messages are Held, or claimed by a
+Message, and again at a current main-agent `Stop`, `StopFailure` or idle-prompt
+`Notification` while Messages are Held, or claimed by a
 [force call that never ended](caller-contract.md#stored-force-attempts).
 [Startup also wakes eligible launches](caller-contract.md#launch-end-resume-and-reuse).
+A confirmed [transcript turn recovery](caller-contract.md#lost-end-of-turn-reports)
+can also touch it once under the conditions in that contract. This is a
+best-effort wake hint; only the owned `FileChanged` callback delivers.
 On each touch the `FileChanged` hook checks the agent again. It either writes
 one whole prompt to stderr and exits 2, so Claude Code hands that prompt to
-the agent as its next input, or writes nothing and exits 0:
+the agent as [Stop-hook feedback](caller-contract.md#wait-turn-delivery-and-waits),
+or writes nothing and exits 0:
 
 - Ordinary delivery writes a prompt of Held Messages only when the main agent
   is idle at its prompt, no dialog is open, and agent-director has
@@ -99,6 +155,13 @@ own prompt: evidence the agent took it, and a force prompt's admission. It
 and the main `SessionStart` also finish a force call that never
 ended, once its deadline has passed: its never-issued Messages return to Held,
 and the wake file is touched when any did. Neither issues a prompt.
+
+A main `UserPromptSubmit` can also carry an optional valid UUID `prompt_id`
+for [transcript recovery and end-report correlation](caller-contract.md#lost-end-of-turn-reports).
+Main end reports can carry it too. It is separate from prompt-sighting evidence
+and grants no input or permission authority. A missing or invalid start ID
+disables transcript recovery for that turn. A missing or invalid end ID cannot
+identify a predecessor.
 
 When a batch of the main agent's tool calls finishes, the `PostToolBatch`
 hook can hand [Steer Turn](caller-contract.md#steer-turn-delivery) Messages
@@ -165,7 +228,7 @@ hooks to run; see [Codex hook configuration](operator-actions.md#a-codex-row-sta
 
 | Event | Reported state |
 | --- | --- |
-| `SessionStart` | `waiting`, except `source: "compact"` keeps `working`, `check_permission` or `ask_user`; records `session_id` |
+| `SessionStart` | `waiting`, except the [active-state preservation rule](#sessionstart-active-states); records `session_id` |
 | `UserPromptSubmit` | `working` |
 | `PreToolUse`, `PostToolUse` | `working`, subject to permission holds; a late hook from an ended main turn leaves state unchanged |
 | `Stop`, main-agent `Interrupt` | `waiting` |
@@ -185,7 +248,10 @@ the row even though Codex subagent records are not tracked.
 `Interrupt` report `waiting`; late tool hooks from an ended main turn do not
 return it to `working`.
 
-For a turn that sends no end hook, follow
+`get`, `get-many` and `list` independently observe `last_turn_errored` from
+the current rollout; the next observed turn start clears it, not a hook or
+menu answer. For that signal, the ordinary-text hold and recovery of a turn
+that sends no end hook, follow
 [A Codex turn that ends in an error](caller-contract.md#a-codex-turn-that-ends-in-an-error).
 Recovery of `waiting` is not proof that a permission dialog is gone; see
 [the Codex dialog hold](permissions.md#how-the-hold-differs-on-codex-rows).
@@ -193,9 +259,8 @@ Recovery of `waiting` is not proof that a permission dialog is gone; see
 ### The session
 
 Codex sends its first `SessionStart` at the first prompt, not when the screen
-opens. Until then the spawn stays `pending`. A `source: "compact"`
-SessionStart can also arrive mid-turn: it refreshes session information and
-keeps the active state shown above.
+opens. Until then the spawn stays `pending`. Later reports follow the
+[active-state preservation rule](#sessionstart-active-states).
 
 `/clear`, `/new`, `/fork` and `/resume` start another session in the same
 process. Its identity is recorded at the next prompt. Until then, including
@@ -205,9 +270,11 @@ for `resume`, agent-director still refers to the previous session.
 
 For recovery, a Codex spawn reaches `ended` after an end report and confirmation
 that its agent process exited. `status`, `get`, `get-many`, `list`, `sweep` or
-`pause` can confirm it. [Busy Codex pause](caller-contract.md#keyless-pause-of-busy-uncovered-codex)
-records a verified deliberate exit without an end report. `/exit` alone does not immediately change the reported
-state. See [When a Codex agent exits](caller-contract.md#when-a-codex-agent-exits)
+`pause` can confirm it. After delivering `/exit`, waiting Codex `pause` also
+records a verified same-launch process exit without an end report, as does
+[busy Codex pause](caller-contract.md#keyless-pause-of-busy-uncovered-codex).
+`/exit` alone does not immediately change the reported state.
+See [When a Codex agent exits](caller-contract.md#when-a-codex-agent-exits)
 for caller handling.
 
 ### The shell between Codex and the hook
@@ -365,9 +432,12 @@ See [A request of a finished spawn is closed](permissions.md#a-request-of-a-fini
 
 ### Hooks that prove a request's dialog gone
 
-For tokenless Claude/Codex relay-off prompts, main `Stop`, main idle-prompt `Notification`, and
-Codex main `Interrupt` prove only eligible main-agent prompts recorded
-strictly before the hook's start second. Same-second prompts survive.
+For tokenless Claude/Codex relay-off prompts, main `Stop`, Claude main
+`StopFailure`, main idle-prompt `Notification`, and Codex main `Interrupt`
+prove only eligible main-agent prompts recorded strictly before the hook's
+start second. Same-second prompts survive. Claude main ends must also pass
+the [current-turn checks](caller-contract.md#lost-end-of-turn-reports).
+Transcript recovery supplies no prompt proof.
 These reports do not prove Native Subagent prompts gone. Claude
 `SubagentStop` proves only that subagent's older prompts gone; Codex
 `SubagentStop` proves none. Tool-run reports prove no relay-off prompt gone.

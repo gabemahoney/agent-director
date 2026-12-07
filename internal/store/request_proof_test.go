@@ -462,6 +462,41 @@ func (c execHookConn) QueryContext(ctx context.Context, query string, args []dri
 
 // b.5to: independent attribution, whole-second and NULL-safe launch oracles.
 // Relay-on proof/close/eviction and relay-off proof cannot consume each other.
+// b.5to/b.iyw merge: the time/id cuts do not replace the current-turn guard.
+// Commit a new start after the old end sampled its row and read the id ceiling.
+func TestRelayOffStoreProofSupersededBeforeDelete(t *testing.T) {
+	s, _ := newRelayRow(t, "off", StateWorking)
+	start := agentGate("UserPromptSubmit", "merge-session")
+	start.ClaudeTurnStart, start.ClaudePromptID = true, tokenA
+	if _, applied, err := s.ApplyHookTransitionResult(relayID, start, StateWorking, false, start.Event, "", false); err != nil || !applied.Applied {
+		t.Fatalf("first start = %+v, %v", applied, err)
+	}
+	record := recordOff(t, s, relayID, "")
+	gate := agentGate("Stop", start.SessionID)
+	var err error
+	gate.ClaudeEnd, err = s.SampleClaudeEnd(relayID)
+	if err != nil || gate.ClaudeEnd == nil {
+		t.Fatalf("end sample = %+v, %v", gate.ClaudeEnd, err)
+	}
+	gate.ClaudePromptID = tokenA
+	called := false
+	s.claudeEndBeforeEffectForTest = func(effect string) {
+		if effect != "proof" {
+			return
+		}
+		called = true
+		start.ClaudePromptID = tokenB
+		if _, applied, err := s.ApplyHookTransitionResult(relayID, start, StateWorking, false, start.Event, "", false); err != nil || !applied.Applied {
+			t.Fatalf("competing start = %+v, %v", applied, err)
+		}
+	}
+	proof := RequestProof{How: ProvenGoneTurnEnd, RecordedBefore: record.created.Add(2 * time.Second)}
+	if n, err := s.ProveRelayOffPromptsGone(relayID, gate, proof); err != nil || n != 0 || !called {
+		t.Fatalf("superseded proof = %d, %v, observed=%v; want no deletion", n, err, called)
+	}
+	wantOffRecords(t, s, relayID, record)
+}
+
 func TestRelayOffStoreProof(t *testing.T) {
 	start := time.Date(2026, 10, 9, 12, 0, 0, 900_000_000, time.FixedZone("UTC+2", 2*3600))
 	for _, tc := range []struct {

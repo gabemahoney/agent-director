@@ -27,7 +27,7 @@ var launchPathVerbs = []struct {
 	run  func(t *testing.T, e *killEnv, c *api.Client) (argv, rest []string)
 }{
 	{"spawn", func(t *testing.T, e *killEnv, c *api.Client) ([]string, []string) {
-		if _, err := c.Spawn(api.SpawnParams{Agent: "claude", CWD: t.TempDir(), AgentArgs: launchPathArgs, NoPreTrust: true}); err != nil {
+		if _, err := c.Spawn(api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", CWD: t.TempDir(), AgentArgs: launchPathArgs, NoPreTrust: true}); err != nil {
 			t.Fatalf("Spawn: %v", err)
 		}
 		return onlyCreateArgv(t, e), launchPathArgs
@@ -41,7 +41,7 @@ var launchPathVerbs = []struct {
 	}},
 	{"resume", func(t *testing.T, e *killEnv, c *api.Client) ([]string, []string) {
 		r := seedLaunchPathResumable(t, e)
-		if _, err := c.Resume(api.ResumeParams{InstanceID: r.ID}); err != nil {
+		if _, err := c.Resume(api.ResumeParams{InstanceID: r.ID, Delivery: ptr("busy_send")}); err != nil {
 			t.Fatalf("Resume(%s): %v", r.ID, err)
 		}
 		return onlyCreateArgv(t, e), []string{"--resume", launchPathSession}
@@ -130,7 +130,7 @@ func TestLaunchClaudePathReadAtEachLaunch(t *testing.T) {
 		r := seedLaunchPathResumable(t, e)
 		before := len(e.rec.SocketCallsOf(tmux.CallCreate))
 
-		if _, err := launchClient(t, e, path).Resume(api.ResumeParams{InstanceID: r.ID}); err != nil {
+		if _, err := launchClient(t, e, path).Resume(api.ResumeParams{InstanceID: r.ID, Delivery: ptr("busy_send")}); err != nil {
 			t.Fatalf("Resume(%s) with claude_path %q: %v", r.ID, path, err)
 		}
 

@@ -73,6 +73,11 @@ type SpawnColumns struct {
 	// The schema-v21 spawns column turn_starts (b.7si SR-1.4): the current
 	// Launch's Turn Start counter. A default seed reads 0 (int64).
 	TurnStarts any
+
+	// The schema-v21 spawns column template_name (b.7ff SR-2): the Template
+	// the row's latest spawn or reuse named, as stored text; nil = none on
+	// record (NULL). A default seed reads nil; WithTemplateName stores one.
+	TemplateName any
 }
 
 // ReadSpawnColumns reads every column of instanceID's spawns row from the
@@ -134,7 +139,7 @@ func readSpawnColumns(raw *sql.DB, instanceID string) (SpawnColumns, error) {
 	                  pane_pid, pane_starttime, launch_owner_pid,
 	                  launch_owner_starttime, launch_owner_pidns, idle_since,
 		                  agent, end_reported_at, subagent_tracking,
-	                  idle_screen_timeout_seconds, turn_starts
+	                  idle_screen_timeout_seconds, turn_starts, template_name
 	             FROM spawns
 	            WHERE instance_id = ?`
 	var c SpawnColumns
@@ -149,7 +154,7 @@ func readSpawnColumns(raw *sql.DB, instanceID string) (SpawnColumns, error) {
 		&c.PanePID, &c.PaneStarttime, &c.LaunchOwnerPID,
 		&c.LaunchOwnerStarttime, &c.LaunchOwnerPIDNS, &c.IdleSince,
 		&c.Agent, &c.EndReportedAt, &c.SubagentTracking,
-		&c.IdleScreenTimeoutSeconds, &c.TurnStarts,
+		&c.IdleScreenTimeoutSeconds, &c.TurnStarts, &c.TemplateName,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SpawnColumns{}, fmt.Errorf("ReadSpawnColumns: %w: %s", store.ErrSpawnNotFound, instanceID)

@@ -1,6 +1,6 @@
 # Permissions
 
-agent-director layers per-spawn permissions over the agent's own controls.
+agent-director layers per-launch permissions over the agent's own controls.
 Claude Code merges its permission rules; Codex and Cursor use their own
 permission policies. For refusal handling and recovery, see the
 [caller contract](caller-contract.md#permission-relay).
@@ -17,9 +17,14 @@ Use [Claude Code's permission-rule grammar](https://docs.claude.com/en/docs/clau
 A bare tool name matches every invocation of that tool. `disable_ask_user`
 controls the question tool, not permission confirmations from `ask`.
 
-Codex and Cursor accept empty arrays, but not entries in these arrays.
-Use their native permission controls instead. Input refusals, including
-`ErrPermissionsUnsupported`, are in the
+Claude `resume` accepts `allow` as its only permission list, with the same rule
+meaning as spawn. agent-director preserves each string and caller order. These entries
+apply only to that resumed launch: omission or an empty list adds none and
+carries no grant from an earlier launch; a later list supplies only its own
+entries. Independently configured restrictions still apply through
+[Per-tier concatenation](#per-tier-concatenation).
+
+Codex and Cursor use their native permission controls. Input refusals are in the
 [caller contract](caller-contract.md#spawn-and-template-input-refusals).
 
 ## Cursor spawns
@@ -112,9 +117,9 @@ arrays, lower-precedence tier first. Higher tiers add entries, not replace them.
 Tiers, lowest precedence first:
 
 1. `~/.claude/settings.json` (user)
-2. `.claude/settings.json` (project, in the spawn's cwd)
+2. `.claude/settings.json` (project, in the launch's cwd)
 3. `.claude/settings.local.json` (local)
-4. agent-director's `--settings` (per-spawn)
+4. agent-director's `--settings` (per-launch)
 5. Managed policy (organization)
 
 For example, `--deny "Bash(npm publish)"` adds that entry to the spawn's
@@ -165,7 +170,7 @@ unset `TMUX`, and do not pass `--store-path`:
 
 ```sh
 mkdir -p /path/to/alt-tmux
-env -u TMUX HOME=/path/to/alt-home TMUX_TMPDIR=/path/to/alt-tmux agent-director spawn --cwd <dir> --agent claude
+env -u TMUX HOME=/path/to/alt-home TMUX_TMPDIR=/path/to/alt-tmux agent-director spawn --cwd <dir> --agent claude --delivery busy_send
 ```
 
 Put that spawn's configuration in
@@ -495,7 +500,9 @@ For Cursor turn-end recovery and gateway refusals, follow
 
 A delivery acknowledgement or pane-answer record does not prove the dialog
 gone. On covered Claude it holds ordinary Messages; keyless `pause` remains
-available. On uncovered relay-on rows, it holds plain input without a
+available. A [Claude pane denial without a turn end](caller-contract.md#claude-pane-denial-without-a-turn-end)
+can leave that hold in place indefinitely, even at an empty input prompt.
+On uncovered relay-on rows, it holds plain input without a
 pane hash and holds waiting `pause`.
 [Busy Codex pause](caller-contract.md#keyless-pause-of-busy-uncovered-codex) bypasses
 that hold. Cursor requests from an earlier launch are
@@ -551,7 +558,9 @@ tmux -u -S '<socket>' send-keys -t '<verified pane id>' Escape
 ```
 
 `Escape` is only an example: send the key you just judged appropriate for
-that exact request. If ownership is uncertain, stop for a human to
+that exact request. For Claude's `Escape` or "No" interruption and recovery,
+see [Claude pane denial without a turn end](caller-contract.md#claude-pane-denial-without-a-turn-end).
+If ownership is uncertain, stop for a human to
 [inspect the session](operator-actions.md#inspect-and-end-a-session-by-hand).
 Direct tmux has no hash guard; recheck if the pane changes and never replay
 an uncertain key. For an eligible recorded request with a token, take a

@@ -31,7 +31,7 @@ import (
 )
 
 // busySendOptions are the params whose JSON null MCP refuses (SR-8.1).
-var busySendOptions = []string{"send_mode", "confirmed_delivery", "caller_uuid", "force", "confirm_from_transcripts", "only_if_waiting"}
+var busySendOptions = []string{"delivery", "send_mode", "confirmed_delivery", "caller_uuid", "force", "confirm_from_transcripts", "only_if_waiting"}
 
 // TestBusySendMCPOptionsReachTheVerb: each busy-send option, sent alone as
 // wait_turn or false, reaches the API under its own name on every tool that
@@ -70,7 +70,21 @@ func TestBusySendMCPOptionsReachTheVerb(t *testing.T) {
 				"ErrCantSend", "so " + o.name + " cannot apply", cantSend})
 		}
 	}
+	for _, tool := range []string{"spawn", "resume", "make_template"} {
+		for _, value := range []string{"busy_send", "typed", "", "Busy_Send"} {
+			name, desc := "ErrDeliveryUnsupported", "delivery (busy_send or typed) from the call requires Claude; leave delivery off the call"
+			if value == "" || value == "Busy_Send" {
+				name, desc = "ErrInvalidFlags", `delivery "`+value+`" must be busy_send or typed`
+				if tool == "make_template" {
+					name, desc = "ErrTemplateMalformed", `delivery "`+value+`" (want busy_send/typed)`
+				}
+			}
+			cases = append(cases, busyCase{"delivery " + value, tool, store.StateEnded, `"delivery":"` + value + `"`, name, desc, nil})
+		}
+	}
 	cases = append(cases,
+		busyCase{"delivery reuse", "spawn", store.StateEnded, `"instance_id":"` + id + `","reuse_finished":true,"delivery":"typed"`,
+			"ErrDeliveryUnsupported", "delivery (busy_send or typed) from the call requires Claude", nil},
 		busyCase{"reuse", "spawn", store.StateEnded, `"instance_id":"` + id + `","reuse_finished":true,"confirmed_delivery":true`,
 			"ErrCantSend", "so confirmed_delivery cannot apply", cantSend},
 		busyCase{"only_if_waiting", "pause", store.StateEnded, `"only_if_waiting":true`,
@@ -104,10 +118,20 @@ func TestBusySendMCPOptionsReachTheVerb(t *testing.T) {
 			if data.ErrName != tc.wantName || !strings.Contains(data.ErrDescription, tc.wantDesc) {
 				t.Errorf("%s %s = %s: %q; want %s naming %q", tc.tool, args, data.ErrName, data.ErrDescription, tc.wantName, tc.wantDesc)
 			}
-			if tc.wantDetails != nil && !reflect.DeepEqual(data.ErrDetails, tc.wantDetails) {
+			if (tc.wantDetails == nil && data.ErrDetails != nil) || (tc.wantDetails != nil && !reflect.DeepEqual(data.ErrDetails, tc.wantDetails)) {
 				t.Errorf("err_details = %#v; want %#v", data.ErrDetails, tc.wantDetails)
 			}
 		})
+	}
+}
+
+// Omission must reach the shared refusal, never an MCP-injected default.
+func TestDeliveryMCPOmission(t *testing.T) {
+	e := newEnv(t)
+	data := toolErrorData(t, callTool(t, e.d, "make_template", `{"name":"missing-delivery","agent":"claude"}`))
+	const want = "ErrDeliveryMissing: make-template of agent claude: state delivery as busy_send or typed on the call; nothing was written or launched"
+	if data.ErrName != "ErrDeliveryMissing" || data.ErrDescription != want || data.ErrDetails != nil {
+		t.Fatalf("make_template omission = %+v; want ErrDeliveryMissing, %q and no details", data, want)
 	}
 }
 
@@ -258,6 +282,9 @@ func TestBusySendMCPNullRefused(t *testing.T) {
 				if p.Name == "only_if_waiting" {
 					added = "nothing was ended"
 				}
+				if p.Name == "delivery" {
+					added = "omit it to inherit delivery where applicable"
+				}
 				want := paramRefusalPrefix(v, p) + "must be " + paramShapes[p.Type].want + ", not null; " + added
 
 				data := toolErrorData(t, callTool(t, e.d, mcp.ToolName(v.Name), paramJSON(t, args)))
@@ -271,9 +298,28 @@ func TestBusySendMCPNullRefused(t *testing.T) {
 			})
 		}
 	}
-	// send-keys' four, spawn's, resume's and make-template's three, pause's one.
-	if sites != 14 {
-		t.Errorf("busy-send option sites = %d; want 14", sites)
+	// send-keys' four, spawn's, resume's and make-template's four, pause's one.
+	if sites != 17 {
+		t.Errorf("busy-send option sites = %d; want 17", sites)
+	}
+}
+
+// A successful make_template must encode the setting, rather than only
+// validating and then dropping it at the MCP boundary.
+func TestDeliveryMCPTemplateEncoding(t *testing.T) {
+	for _, value := range []string{"busy_send", "typed"} {
+		t.Run(value, func(t *testing.T) {
+			e := newEnv(t)
+			obj := callToolText(t, e.d, "make_template", paramJSON(t, map[string]any{"name": "delivery", "delivery": value}))
+			var path string
+			if err := json.Unmarshal(obj["path"], &path); err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(path)
+			if want := fmt.Sprintf("delivery = %q\n", value); err != nil || string(body) != want {
+				t.Errorf("template = %q (%v); want %q", body, err, want)
+			}
+		})
 	}
 }
 

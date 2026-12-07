@@ -138,7 +138,8 @@ func runTickOnce(t *testing.T, c trailCase) {
 // marks it with one tmux_absent tick and no note tick; Ours, Can't tell, a skipped socket or a spent budget leave it
 // unverified with one tick naming its note on entry and none on a repeat (SR-11.4).
 func TestFindMissingProbeEaccesEmitsExactlyOnceTick(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	pane, u := trailRow{panePID: 1301}, procfix.Unreadable()
 	for i, c := range []trailCase{
 		{name: "gone", row: pane, proc: u, tmux: trailNoServer, reason: "tmux_absent", outcome: "gone", marked: true},
@@ -151,6 +152,7 @@ func TestFindMissingProbeEaccesEmitsExactlyOnceTick(t *testing.T) {
 		{name: "no identity, ours, listing cant tell", tmux: trailOursUnlisted, reason: "process_not_seen_session_present"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			isolateFindMissingTrail(t)
 			c.row.id = fmt.Sprintf("pe-%d", i)
 			runTickOnce(t, c)
 		})
@@ -177,7 +179,8 @@ func (o *orderStore) MarkMissingIfSameLife(id string, examined store.RowSnapshot
 // commit, before the mark returns; the mark tick, with its path's reason and SR-11.4 fields, follows it. A held
 // name gives exactly one ad.launch.name_held.
 func TestFindMissingMarkOrderTrail(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	for _, c := range []trailCase{
 		{name: "process gone", proc: procfix.Gone(), reason: "proc_absent"},
 		{name: "lookup gone name free", proc: procfix.Unreadable(), tmux: trailNoServer, reason: "tmux_absent",
@@ -188,6 +191,7 @@ func TestFindMissingMarkOrderTrail(t *testing.T) {
 			outcome: "leftover", named: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			isolateFindMissingTrail(t)
 			c.row, c.marked = trailRow{id: "ord-" + strings.ReplaceAll(c.name, " ", "-"), ssPID: 1501}, true
 			st, dbPath, pc, rec := c.setUp(t)
 			id := c.row.id

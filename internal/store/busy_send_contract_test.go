@@ -7,11 +7,13 @@ import (
 
 // Serial: mutations of compiled declarations must finish before parallel store tests run.
 // This is separate from the 27-object SQL digest pin (PM1's unreleased v21 change).
+// The identity pin changed in place again for b.7ff D2, which appends
+// spawns.template_name to the unreleased v21 core's columns.
 func TestBusySendCoreContractIdentity(t *testing.T) {
 	objects, columns := busySendCoreObjects, busySendSpawnColumns
 	t.Cleanup(func() { busySendCoreObjects, busySendSpawnColumns = objects, columns })
 	version, digest := BusySendCoreContractIdentity()
-	if version != "busy-send-core-v1:" || digest != "48949be96b1ee5db31161ee71b9d2aa594003801298819194c64b05446612601" {
+	if version != "busy-send-core-v1:" || digest != "1ac85adca8b51496fec7e8e05c54bccfc20d5d83889e8fbe5295f9212461f70a" {
 		t.Fatalf("identity = %q, %q", version, digest)
 	}
 	check := func(t *testing.T, changed bool) {

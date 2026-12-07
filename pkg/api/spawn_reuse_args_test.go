@@ -262,6 +262,7 @@ func TestSpawnReuseKeyCaseClaudeCodexClaudeResumeStartsFresh(t *testing.T) {
 			apitest.SeedJsonlUnder(t, r.Trust.dir, r.CWD, old)
 			p := reuseParams(t, r, reuseRequest{})
 			p.Agent = "codex"
+			p.Delivery = ordinaryDelivery(p.Agent)
 			if _, _, err := e.reuse(t, p); err != nil {
 				t.Fatalf("Claude to Codex: %v", err)
 			}
@@ -337,6 +338,7 @@ func TestSpawnReuseCodexSelectorsStartFresh(t *testing.T) {
 			r := e.seedReusable(t, agentGone, reuseRowSpec{State: prior, Bare: true, NoSessionID: true})
 			p := reuseParams(t, r, reuseRequest{Args: tc.args})
 			p.Agent = "codex"
+			p.Delivery = ordinaryDelivery(p.Agent)
 			mark := trailMark(t)
 			res, _, err := e.reuse(t, p)
 			if err != nil {

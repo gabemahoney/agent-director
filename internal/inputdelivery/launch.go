@@ -115,17 +115,21 @@ func Prepare(id Identity, command []string, env map[string]string, safe bool, pe
 			if e != nil {
 				return nil, nil, e
 			}
-			configDir := envs["CLAUDE_CONFIG_DIR"]
+			selection := envs["CLAUDE_CONFIG_DIR"]
 			if _, explicit := envs["CLAUDE_CONFIG_DIR"]; !explicit {
-				configDir = os.Getenv("CLAUDE_CONFIG_DIR")
+				selection = os.Getenv("CLAUDE_CONFIG_DIR")
 			}
+			configDir := selection
 			if configDir == "" {
 				configDir = filepath.Join(home, ".claude")
 			}
 			// tmux's server can have a different environment from this caller.
-			// Its launch must use exactly the home and directory inspected below.
+			// Keep the default inspection root separate from the selection:
+			// exporting ~/.claude would relocate the global .claude.json file.
+			// Must use the launch boundary's empty-marker unset policy so a
+			// server-global directory cannot replace the configuration inspected.
 			envs["HOME"] = home
-			envs["CLAUDE_CONFIG_DIR"] = configDir
+			envs["CLAUDE_CONFIG_DIR"] = selection
 			if !filepath.IsAbs(configDir) {
 				m.Safe = false
 			}

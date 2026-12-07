@@ -77,7 +77,7 @@ func TestLaunchSizeAmbientOverridePreWrite(t *testing.T) {
 			}
 			env := trust.extraEnv()
 			env["XHH_AMBIENT_OVERRIDE"] = "small"
-			p := api.SpawnParams{Agent: store.AgentClaude, CWD: t.TempDir(), AgentArgs: args, ExtraEnv: env}
+			p := api.SpawnParams{Delivery: ptr("busy_send"), Agent: store.AgentClaude, CWD: t.TempDir(), AgentArgs: args, ExtraEnv: env}
 			var id string
 			var before reuseRowState
 			reset := &hookedReuseStore{st: e.st}
@@ -222,7 +222,7 @@ func TestLaunchSizeSpawnPreWrite(t *testing.T) {
 					trust := seedTrustConfig(t, t.TempDir(), trustLacksEntry)
 					args, env := launchSizeInput(agent, kind)
 					env["CLAUDE_CONFIG_DIR"] = trust.dir
-					p := api.SpawnParams{Agent: agent, CWD: t.TempDir(), AgentArgs: args, ExtraEnv: env}
+					p := api.SpawnParams{Delivery: ordinaryDelivery(agent), Agent: agent, CWD: t.TempDir(), AgentArgs: args, ExtraEnv: env}
 					var before reuseRowState
 					resetCalled := false
 					var err error
@@ -269,7 +269,11 @@ func TestLaunchSizeSpawnPreWrite(t *testing.T) {
 func TestLaunchSizeResumePreWrite(t *testing.T) {
 	// Serial: private HOME, Cursor gateway installation and trust configuration.
 	for _, agent := range []string{store.AgentClaude, store.AgentCodex, store.AgentCursor} {
-		for _, kind := range []string{"argument", "environment", "aggregate"} {
+		kinds := []string{"argument", "environment", "aggregate"}
+		if agent == store.AgentClaude {
+			kinds = append(kinds, "allow")
+		}
+		for _, kind := range kinds {
 			t.Run(agent+"/"+kind, func(t *testing.T) {
 				t.Setenv("HOME", t.TempDir())
 				installCursorFixtureGateway(t)
@@ -293,9 +297,14 @@ func TestLaunchSizeResumePreWrite(t *testing.T) {
 				before := readReuseRowState(t, e.dbPath, id)
 				moved := false
 				e.store.afterMove(func() { moved = true })
-				_, err = e.resume(id)
+				params, sizeKind := api.ResumeParams{Delivery: ordinaryDelivery(agent)}, kind
+				if kind == "allow" {
+					params.Allow = []string{"Read(" + strings.Repeat("private-launch-value-", 6554) + ")"}
+					sizeKind = "argument"
+				}
+				_, err = e.resume(id, params)
 				assertOneSentinel(t, err, tmux.ErrTmuxSessionCreate)
-				assertLaunchSizeDescription(t, err, kind)
+				assertLaunchSizeDescription(t, err, sizeKind)
 				if moved || e.store.moveToken != "" {
 					t.Error("size refusal called the move-to-pending seam")
 				}
@@ -320,7 +329,7 @@ func TestLaunchSizeThirtyKBAccepted(t *testing.T) {
 		t.Run(agent, func(t *testing.T) {
 			e := newSpawnEnv(t)
 			args, env := launchSizeInput(agent, "ordinary")
-			res, err := e.c.Spawn(api.SpawnParams{Agent: agent, CWD: t.TempDir(), AgentArgs: args, ExtraEnv: env, NoPreTrust: true})
+			res, err := e.c.Spawn(api.SpawnParams{Delivery: ordinaryDelivery(agent), Agent: agent, CWD: t.TempDir(), AgentArgs: args, ExtraEnv: env, NoPreTrust: true})
 			if err != nil {
 				t.Fatal(err)
 			}

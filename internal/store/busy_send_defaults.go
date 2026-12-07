@@ -26,8 +26,9 @@ type BusySendDefaultsChoice struct {
 	ConfirmFromTranscripts *bool
 }
 
-// Over resolves the choice over base: spawn and fresh reuse over
-// BusySendOutOfBoxDefaults, resume over the published conversation's values.
+// Over resolves the choice over base: spawn, fresh reuse and a Switching
+// Resume over BusySendOutOfBoxDefaults, any other resume over the published
+// conversation's values.
 func (c BusySendDefaultsChoice) Over(base BusySendAgentDefaults) BusySendAgentDefaults {
 	if c.SendMode != nil {
 		base.SendMode = *c.SendMode

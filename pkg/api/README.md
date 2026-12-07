@@ -93,7 +93,9 @@ Launch a tracked agent inside a new tmux session. `Spawn` returns immediately
 with the `instance_id`; use `Status` or `Get` to observe progress.
 
 ```go
+delivery := "busy_send"
 result, err := c.Spawn(api.SpawnParams{
+    Delivery:   &delivery,
     Agent:      "claude",
     CWD:        "/tmp",
     RelayMode:  "on",
@@ -113,24 +115,40 @@ or use a template that names its `Agent`. `MakeTemplateParams.Agent` sets the
 template's agent. Argument merging is defined in
 [Settings](../../docs/settings.md#templates-and-per-call-merge).
 
+`SpawnParams`, `ResumeParams` and `MakeTemplateParams` each have
+`Delivery *string` (`json:"delivery,omitempty"`): nil omits it.
+Values, precedence, switches and refusals are in
+[Delivery Setting](../../docs/caller-contract.md#delivery-setting).
+`ErrDeliveryMissing` and `ErrDeliveryUnsupported` are exported sentinels;
+use `errors.Is` to match them.
+
 Go applications launching or resuming Cursor require an installed
 `$HOME/.config/agent-director/bin/agent-director` whose resolved target is a
 regular executable. See [Installation](../../docs/install.md). Cursor uses
 `Options.StorePath` too; no separate gateway or store parameter is needed.
 
-`SpawnParams.ReuseFinished` starts a fresh conversation on a finished id;
-`Resume(api.ResumeParams{InstanceID: id})` continues the latest recorded
-session. See [life rules](../../docs/usage.md#naming-the-agent) and
-[Pause and resume](../../docs/usage.md#pause-and-resume). Cursor startup and
-asynchronous failures are covered by
+`SpawnParams.ReuseFinished` starts a fresh conversation on a finished id.
+For Claude, `Resume(api.ResumeParams{InstanceID: id, Delivery: &delivery})`
+continues the latest recorded session using the value above. Other agents use
+`Resume(api.ResumeParams{InstanceID: id})`. See
+[life rules](../../docs/usage.md#naming-the-agent) and
+[Pause and resume](../../docs/usage.md#pause-and-resume). For failed resume, see
+[Transcript recovery](../../docs/caller-contract.md#transcript-recovery).
+Cursor startup and asynchronous failures are covered by
 [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries).
+
+`ResumeParams.Allow []string` is an optional Claude permission list, independent
+of Agent Defaults. See [permission meaning and lifetime](../../docs/permissions.md#the-three-arrays)
+and [input refusals](../../docs/caller-contract.md#spawn-and-template-input-refusals).
 
 `SpawnParams.IdleScreenTimeoutSeconds` gives the row its own `idle_screen`
 timeout in whole seconds (0 for none); its range and lifecycle are in
 [Configuration](../../docs/configuration.md#idle-screen-timeout-state).
 
-Claude's defaults are Wait Turn and unconfirmed delivery; resume carries Held
-Messages without replaying startup input.
+Covered Claude's defaults are Wait Turn and unconfirmed delivery. A resume
+without a delivery switch carries Held Messages; every resume preserves the
+agent's conversation without replaying startup input. See
+[resume and switching](../../docs/caller-contract.md#launch-end-resume-and-reuse).
 
 `SpawnParams`, `ResumeParams` and `MakeTemplateParams` take the Agent Defaults
 `SendMode` and `ConfirmedDelivery` and the experimental
@@ -228,6 +246,12 @@ Stores without evidence report unknown records. On error, the zero result's
 `StateChangedAt time.Time` (JSON `state_changed_at`); see
 [State change time](../../docs/caller-contract.md#state-change-time).
 
+`SpawnRow` (`Get` and each `GetMany` row) and `ListRow` also expose
+`LastTurnErrored *bool` (JSON `last_turn_errored`, always present; nil encodes
+as `null`). It is absent from `StatusResult`. See
+[Codex turn errors](../../docs/caller-contract.md#a-codex-turn-that-ends-in-an-error)
+for observation semantics and the ordinary-send hold.
+
 `Client.Status`, `Client.Get`, `Client.GetMany` and `Client.List` use the config
 loaded at construction for [state and family settling](../../docs/configuration.md#settle-time-state).
 The package-level `api.Status`, `api.Get` and `api.List` functions use no
@@ -290,7 +314,9 @@ answering, minimum serving-binary version and failed reads.
 
 `Get` and each found `GetMany` row expose `BusySend`; covered rows also have
 `AgentDefaults`, `Delivery` and `DeliveryCapabilities`. `Status` has defaults
-and delivery facts; `List` has defaults. Reads deliver nothing. See
+and delivery facts; `List` has defaults. Reads can
+[notify a covered-Claude wake after confirmed turn recovery](../../docs/caller-contract.md#lost-end-of-turn-reports);
+only the owned callback delivers. See
 [Busy-send coverage](../../docs/caller-contract.md#busy-send-coverage).
 `DeliveryCapabilities.Force` is a `*DeliveryForceCapability` (nil when none)
 whose `States` are `DeliveryForceState` rows
@@ -441,14 +467,14 @@ if lookup.Result != nil {
 The default is unconfirmed: no pair and no lookup. Result semantics and safe
 repeat rules live in the [caller contract](../../docs/caller-contract.md#message-results).
 
-Uncovered Codex, Cursor and pane-only agents keep their native/manual paths.
-For those agents CR is stripped, LF preserved and one Enter appended unless
+Typed Claude and uncovered Codex, Cursor and pane-only agents use their
+native/manual paths. CR is stripped, LF preserved and one Enter appended unless
 `NoEnter`; empty `Text` sends Enter only and `Key` sends one key alone.
 `ExpectPaneSHA256`, with the inspected `ReadPane`'s `NLines`, guards that
 exact screen. A supported native Codex send returns `Outcome: "submitted"`
 and receipt fields; fallback and manual success return an empty result.
-Their errors include `ErrSubmissionUnconfirmed`, state, relay and dialog
-refusals. See [Ordinary text submission](../../docs/caller-contract.md#ordinary-text-submission),
+Their errors include `ErrSubmissionUnconfirmed`, `ErrCodexTurnErrored`, state,
+relay and dialog refusals. See [Ordinary text submission](../../docs/caller-contract.md#ordinary-text-submission),
 [Manual input ownership](../../docs/caller-contract.md#manual-input-ownership)
 and [Permission relay](../../docs/caller-contract.md#permission-relay).
 
@@ -514,28 +540,24 @@ output through unchanged (history plus the whole screen) breaks `n_lines`.
 They also need these optional capabilities for the corresponding fallback
 paths:
 
-- `PasteKeysTmux` supports ordinary Codex fallback:
+- `PasteKeysTmux` defines paste framing:
   `PasteKeysPane(socket, paneID, text string) error`. It preserves text and LF in
   one paste, sends one Enter only after paste succeeds, and never retries input.
   Failures use `*TmuxCallError` with the failed text or Enter call.
-- `GuardedPasteKeysTmux` is also required for journal-backed Codex fallback:
+- `GuardedPasteKeysTmux` is required for every ordinary Codex fallback send,
+  with or without an input journal:
   `PasteKeysPaneGuarded(socket, paneID, text string, beforeWrite func(enter bool) error) error`.
   It invokes the guard immediately before paste and Enter and stops on refusal,
   with the same framing and error rules as `PasteKeysTmux`.
-Adapters without a needed paste capability receive a pre-input `not_started`
-refusal on that fallback path. The default client provides both.
-See their godoc for each field's contract.
+- `PaneTerminalTmux` is required for Claude fallback readiness: pending ordinary
+  text with Enter and fresh waiting text with or without Enter. See its godoc
+  for the bounded, read-only `PaneTerminalRaw` method contract, and
+  [Fresh Claude input](../../docs/caller-contract.md#fresh-claude-input) for timing
+  and recovery.
 
-```go
-_, err := c.SendKeys(api.SendKeysParams{
-    InstanceID:   "codex_example",
-    Text:         "",       // press Enter to dismiss the prompt
-    AllowPending: true,
-})
-if err != nil {
-    log.Fatal(err)
-}
-```
+Adapters without a needed capability receive a pre-input `not_started`
+refusal before anything is typed on that fallback path. The default client
+provides all three capabilities. See each interface's godoc for its contract.
 
 ---
 
@@ -617,11 +639,13 @@ case errors.Is(err, api.ErrTmuxSessionConflict):
 ### Sweep
 
 `Client.Sweep(ctx)` returns `(SweepResult, error)` for one bounded all-agent
-pass. `SweepResult.Checks` contains a `SweepCheck` per selected identity, with
-values, three confirmation records and independent `Completion`/`Reason` fields.
-The result also retains `Count`, `IDs`, `Unverified` and `UnverifiedIDs`. See
+pass. `SweepResult.Checks` contains a `SweepCheck` per identity live at selection,
+with values, three confirmation records and independent `Completion`/`Reason` fields.
+The result also retains `Count`, `IDs`, `Unverified` and `UnverifiedIDs`.
+`UnownedSessions` is a non-nil `[]UnownedSession`; its entries carry `InstanceID`,
+`TmuxSocket`, `TmuxSessionID`, `TmuxSessionName` and `CreatedAt`. See
 [Sweep results](../../docs/caller-contract.md#sweep-results) for membership,
-coverage, counters and failure handling.
+scan scope, ordering, coverage, counters and failure handling.
 
 The exported `Sweep` function accepts the same store, tmux, process checker,
 grace, budget, clock and logger arguments as `FindMissing`. `FindMissing` and
@@ -629,7 +653,9 @@ grace, budget, clock and logger arguments as `FindMissing`. `FindMissing` and
 `FindMissingResult`. Existing `FindMissingStore`, `FindMissingTmux` and
 `FindMissingLogger` interfaces remain accepted. A narrow store can supply only
 live identities and its available checks, so it cannot promise an all-agent
-snapshot and reports unsupported coverage explicitly.
+snapshot and reports unsupported coverage explicitly. Without the all-status
+`RecoveryRows` capability, `UnownedSessions` is an empty array and makes no
+report lookups; live-only membership cannot establish that a session has no row.
 
 ---
 
@@ -641,8 +667,10 @@ in any live state. It preserves Held Messages for resume and returns
 [keyless pause](../../docs/caller-contract.md#keyless-pause-of-a-covered-agent).
 For busy uncovered Codex it uses [keyless signal pause](../../docs/caller-contract.md#keyless-pause-of-busy-uncovered-codex),
 with the same `NotPausableDetails` on shutdown refusal.
-For waiting uncovered agents it types exit and can return
-`ErrPauseTimeout` (see [Errors](#errors)). A finished row is a no-op, unless
+For waiting uncovered agents, typed Claude included, it types `/exit` and
+can return `ErrPauseTimeout`; see
+[pause outcomes](../../docs/caller-contract.md#when-pause-cannot-confirm-exit).
+A finished row is a no-op, unless
 a [pause claim](../../docs/caller-contract.md#standing-pause-claims) still
 stands or `OnlyIfWaiting` is refused below.
 
@@ -794,6 +822,7 @@ Common sentinels across verbs:
 | `ErrSendKeysWhileRelayed` | A permission relay may still answer |
 | `ErrRelayFallenBack` | The relay settled without acknowledgement or a recorded pane answer |
 | `ErrDialogMaybeOpen` | A permission dialog is not proven gone |
+| `ErrCodexTurnErrored` | Ordinary Codex text refused before input; see [Codex turn errors](../../docs/caller-contract.md#a-codex-turn-that-ends-in-an-error) |
 | `ErrStoreBusy` | A bounded store operation did not finish in time |
 | `ErrAlreadyDecided` | The request already has a verdict or completed pane answer |
 | `ErrListInvalidLabel` | Label filter not in `key=value` form |

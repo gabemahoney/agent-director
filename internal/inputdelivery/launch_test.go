@@ -1,6 +1,7 @@
 package inputdelivery
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -166,7 +167,8 @@ func assertPinnedCodexComposer(t *testing.T, config map[string]any) {
 
 func TestPrepareClaudeForwardsInspectedEnvironment(t *testing.T) {
 	// Serial: launch provisioning reads and forwards caller configuration.
-	for _, mode := range []string{"inherited config", "explicit config", "default home", "explicit home", "relative config", "custom inherited bindings"} {
+	// b.otu: default selection stays empty while inspection uses ~/.claude.
+	for _, mode := range []string{"inherited config", "explicit config", "default home", "missing process key", "explicit empty overrides inherited", "explicit home", "relative config", "custom inherited bindings", "custom default bindings"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("HOME", root)
@@ -176,25 +178,37 @@ func TestPrepareClaudeForwardsInspectedEnvironment(t *testing.T) {
 			if err := os.Chmod(program, 0700); err != nil {
 				t.Fatal(err)
 			}
-			env := map[string]string{}
+			env := map[string]string{"KEEP": "value", "OTHER_EMPTY": ""}
 			home, config := root, filepath.Join(root, ".claude")
+			selection := ""
 			switch mode {
 			case "inherited config", "custom inherited bindings":
 				config = filepath.Join(root, "inherited")
+				selection = config
 				t.Setenv("CLAUDE_CONFIG_DIR", config)
 			case "explicit config":
 				t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(root, "unselected"))
 				config = filepath.Join(root, "selected")
+				selection = config
 				env["CLAUDE_CONFIG_DIR"] = config
+			case "missing process key":
+				if err := os.Unsetenv("CLAUDE_CONFIG_DIR"); err != nil {
+					t.Fatal(err)
+				}
+			case "explicit empty overrides inherited":
+				t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(root, "unselected"))
+				env["CLAUDE_CONFIG_DIR"] = ""
 			case "explicit home":
 				home = filepath.Join(root, "selected-home")
 				config = filepath.Join(home, ".claude")
 				env["HOME"] = home
 			case "relative config":
 				config = "relative-config"
+				selection = config
 				env["CLAUDE_CONFIG_DIR"] = config
 			}
-			if mode == "custom inherited bindings" {
+			before := maps.Clone(env)
+			if mode == "custom inherited bindings" || mode == "custom default bindings" {
 				if err := os.MkdirAll(config, 0700); err != nil {
 					t.Fatal(err)
 				}
@@ -206,14 +220,20 @@ func TestPrepareClaudeForwardsInspectedEnvironment(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got["HOME"] != home || got["CLAUDE_CONFIG_DIR"] != config {
-				t.Fatalf("launch environment=%+v want HOME=%s config=%s", got, home, config)
+			if got["HOME"] != home {
+				t.Errorf("launch HOME=%q; want %q", got["HOME"], home)
+			}
+			if value, set := got["CLAUDE_CONFIG_DIR"]; !set || value != selection {
+				t.Errorf("launch CLAUDE_CONFIG_DIR=%q (set %v); want selection %q (set true)", value, set, selection)
+			}
+			if !maps.Equal(env, before) || got["KEEP"] != "value" {
+				t.Errorf("input environment changed or unrelated entry lost: input=%v want=%v output=%v", env, before, got)
 			}
 			if persist.launch == nil {
 				t.Fatal("capability was not committed")
 			}
 			m := persist.launch.Capability
-			wantSafe := mode != "relative config" && mode != "custom inherited bindings"
+			wantSafe := mode != "relative config" && mode != "custom inherited bindings" && mode != "custom default bindings"
 			if m.Safe != wantSafe || !strings.HasPrefix(m.Transcript, filepath.Join(config, "projects")+string(filepath.Separator)) {
 				t.Fatalf("inspected configuration not bound to launch: %+v", m)
 			}

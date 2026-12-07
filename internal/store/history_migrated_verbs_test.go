@@ -218,7 +218,8 @@ func TestMigratedV4HistoryResume(t *testing.T) {
 			}
 			claudeJSON := seedHomeClaudeJSON(t, `{"numStartups": 3, "projects": {"/elsewhere": {"hasTrustDialogAccepted": false}}}`)
 
-			res, err := m.c.Resume(api.ResumeParams{InstanceID: id})
+			delivery := "busy_send"
+			res, err := m.c.Resume(api.ResumeParams{InstanceID: id, Delivery: &delivery})
 			launches := m.rec.SocketCallsOf(tmux.CallCreate)
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) || !strings.Contains(err.Error(), tc.wantInMsg) || len(launches) != 0 {

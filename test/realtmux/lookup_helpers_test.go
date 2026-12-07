@@ -162,7 +162,7 @@ func (f *lookupFix) rebind(t testing.TB, rt *realTmux, spec createSpec) (*realTm
 	if err := os.Rename(rt.Socket, aside.Socket); err != nil {
 		t.Fatalf("move socket %s aside: %v", rt.Socket, err)
 	}
-	rt.tr.addSocket(aside.Socket)
+	rt.TrackSocket(aside.Socket)
 	return aside, f.agentOn(t, rt, spec)
 }
 

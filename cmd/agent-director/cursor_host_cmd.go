@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 
+	"github.com/gabemahoney/agent-director/internal/clisetup"
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/cursorhost"
 	"github.com/gabemahoney/agent-director/internal/spawn"
@@ -47,15 +49,15 @@ func hookCursorRotationVerifier(cfg config.Config) func(*store.Store, store.Curs
 // an existing store only after parsing, and proves pane ownership before any
 // runtime launch or ACP admission.
 func cursorHostHandler(args []string) error {
-	fs := flag.NewFlagSet("cursor-host", flag.ContinueOnError)
 	var program, encoded, prompt, load, mode string
-	fs.StringVar(&program, "runtime", "", "selected Cursor executable (internal)")
-	fs.StringVar(&encoded, "runtime-args", "[]", "validated Cursor model arguments (internal)")
-	fs.StringVar(&prompt, "initial-prompt", "", "fresh initial prompt (internal)")
-	fs.StringVar(&load, "load-session", "", "latest saved Cursor conversation (internal)")
-	fs.StringVar(&mode, "requested-mode", "", "authoritative initial Cursor mode (internal)")
+	fs := cursorHostFlagSet(&program, &encoded, &prompt, &load, &mode)
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	var repeats clisetup.SingleFlagCheck
+	fs.VisitAll(repeats.Visit)
+	if repeats.Err != nil {
+		return writeApiErrorAndDispatch("ErrInvalidFlags", repeats.Err.Error())
 	}
 	if len(fs.Args()) != 0 || program == "" {
 		return fmt.Errorf("invalid cursor-host launch")
@@ -73,4 +75,26 @@ func cursorHostHandler(args []string) error {
 		return errDispatch
 	}
 	return nil
+}
+
+// cursorHostFlagSet defines cursor-host's flags for both global scanning and the handler.
+func cursorHostFlagSet(program *string, encoded *string, prompt *string, load *string, mode *string) *flag.FlagSet {
+	fs := flag.NewFlagSet("cursor-host", flag.ContinueOnError)
+	fs.StringVar(program, "runtime", "", "selected Cursor executable (internal)")
+	fs.StringVar(encoded, "runtime-args", "[]", "validated Cursor model arguments (internal)")
+	fs.StringVar(prompt, "initial-prompt", "", "fresh initial prompt (internal)")
+	fs.StringVar(load, "load-session", "", "latest saved Cursor conversation (internal)")
+	fs.StringVar(mode, "requested-mode", "", "authoritative initial Cursor mode (internal)")
+	// Keep the flag package's built-in type hints in usage: counting Values hide
+	// the concrete string Value type from PrintDefaults. Capture its output
+	// before wrapping, while defaults still belong to the registrations.
+	var defaults bytes.Buffer
+	fs.SetOutput(&defaults)
+	fs.PrintDefaults()
+	fs.SetOutput(os.Stderr)
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "Usage of %s:\n%s", fs.Name(), defaults.String())
+	}
+	fs.VisitAll(clisetup.TrackSingleFlag)
+	return fs
 }

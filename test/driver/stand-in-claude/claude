@@ -13,8 +13,8 @@
 # Use: put this directory first on the PATH of the agent-director process
 # that launches the session:
 #
-#   PATH=/opt/driver/stand-in-claude:$PATH agent-director spawn --agent claude --cwd /tmp
-#   PATH=/opt/driver/stand-in-claude:$PATH agent-director resume --instance-id <id>
+#   PATH=/opt/driver/stand-in-claude:$PATH agent-director spawn --agent claude --delivery busy_send --cwd /tmp
+#   PATH=/opt/driver/stand-in-claude:$PATH agent-director resume --delivery busy_send --instance-id <id>
 #
 # tmux (3.3a in the image) looks `claude` up on the PATH of the tmux client
 # that runs new-session, which is agent-director's own PATH: it replaces the
@@ -39,7 +39,10 @@ fi
 # dotfiles runs; -i: the shell reads commands from the pane's terminal. An
 # interactive bash ignores SIGTERM, but Claude Code exits on it, and keyless
 # pause of a covered Claude Launch relies on that (SR-6.4), so stand-in.bashrc
-# beside this file sets only that trap. (Not PROMPT_COMMAND: any
+# beside this file sets that trap and handles a caller-requested /exit in
+# the same shell, reporting SessionEnd before exiting. It can also record
+# an Escape in a test-owned receipt when AD_CLAUDE_KEY_RECEIPT is supplied.
+# (Not PROMPT_COMMAND: any
 # PROMPT_COMMAND empties ${PIPESTATUS[@]} for a typed pipeline, which
 # pane-hook.sh --stderr-pipe reads.)
 exec bash --noprofile --rcfile "$(dirname -- "${BASH_SOURCE[0]}")/stand-in.bashrc" -i

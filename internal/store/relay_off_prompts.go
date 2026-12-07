@@ -113,6 +113,8 @@ func deleteRelayOffPrompts(ctx context.Context, conn *sql.Conn, instanceID strin
 // MUST share turnEndCut and readProofIDCut with ProveRequestsGone: capture the
 // id ceiling before the DELETE can wait for the write lock. The DELETE retains
 // both cuts, source ownership, NULL-safe launch matching and its own hook gate.
+// Claude main ends also compare their sampled turn under the write lock, as
+// ProveRequestsGone does: a superseded end cannot erase a newer turn's prompts.
 // An absent table or no matching current-launch record causes no write, and
 // never cleans up old-launch records. Errors leave records for a later proof;
 // the hook logs and proceeds with its own state write. No trail is emitted.
@@ -153,9 +155,27 @@ func (s *Store) ProveRelayOffPromptsGone(instanceID string, gate HookGate, proof
 	if !found {
 		return 0, nil
 	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM `+relayOffPromptsTable+` AS pr WHERE `+cut+` AND `+current+` AND `+hookGateSQL+`)`, append(args, hookGateArgs(gate)...)...)
+	write := `DELETE FROM ` + relayOffPromptsTable + ` AS pr WHERE ` + cut + ` AND ` + current + ` AND ` + hookGateSQL + `)`
+	args = append(args, hookGateArgs(gate)...)
+	var res sql.Result
+	if gate.ClaudeEnd != nil && proof.AgentID == "" {
+		s.beforeClaudeEndEffect(gate, "proof")
+		err = s.inWriteTx(DefaultLockWait, func(ctx context.Context, conn *sql.Conn) error {
+			current, err := claudeEndCurrent(ctx, conn, instanceID, gate)
+			if err != nil || !current {
+				return err
+			}
+			res, err = conn.ExecContext(ctx, write, args...)
+			return err
+		})
+	} else {
+		res, err = s.db.ExecContext(ctx, write, args...)
+	}
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", errPrefix, err)
+	}
+	if res == nil {
+		return 0, nil
 	}
 	n, err := res.RowsAffected()
 	if err != nil {

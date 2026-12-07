@@ -33,7 +33,7 @@ var advHomeAgents = []advHomeAgent{
 const (
 	advSpawnHomeDoc    = "Claude can use absolute CLAUDE_CONFIG_DIR and Codex absolute CODEX_HOME for its own config"
 	advSpawnHomeParam  = "set an absolute CLAUDE_CONFIG_DIR (Claude Code) or CODEX_HOME (Codex) to give the agent its own config"
-	advResumeHomeGoDoc = "Spawn the same id with the reuse opt-in, the row's agent and extra env without that key. That starts a fresh conversation in the retained life. An absolute CLAUDE_CONFIG_DIR gives Claude its own config; CODEX_HOME gives Codex its own config"
+	advResumeHomeGoDoc = "Spawn the same id with the reuse opt-in, the row's agent and extra env without that key. For Claude, state delivery as busy_send or typed in the Template or on the call. That starts a fresh conversation in the retained life. An absolute CLAUDE_CONFIG_DIR gives Claude its own config; CODEX_HOME gives Codex its own config"
 )
 
 // advSpawnHome is A14's advice for a spawn of a: remove HOME and set a's folder variable.
@@ -45,7 +45,7 @@ func advSpawnHome(a advHomeAgent) string {
 // an extra_env without HOME, and a's folder variable.
 func advResumeHome(a advHomeAgent) string {
 	return "nothing was written and nothing was launched; to run the agent again, spawn the id with the reuse opt-in reuse_finished (--reuse-finished on the CLI) and agent " +
-		a.agent + " (--agent " + a.agent + " on the CLI) and an extra_env without HOME (same-agent reuse starts a fresh conversation in the retained life; older sessions remain listed for inspection only), and " + a.alternative
+		a.agent + " (--agent " + a.agent + " on the CLI)" + advReuseDelivery(a.agent) + " and an extra_env without HOME (same-agent reuse starts a fresh conversation in the retained life; older sessions remain listed for inspection only), and " + a.alternative
 }
 
 // TestAdviceFollow_A14_ReservedHomeSetConfigDir: the same spawn with HOME removed and the agent's absolute
@@ -65,7 +65,7 @@ func TestAdviceFollow_A14_ReservedHomeSetConfigDir(t *testing.T) {
 				t.Fatalf("EvalSymlinks: %v", err)
 			}
 			id := "adv-home-" + uuid.NewString()[:8]
-			p := api.SpawnParams{Agent: a.agent, CWD: cwd, InstanceID: id, ExtraEnv: map[string]string{"HOME": cfg.dir, "TEAM": "core"}}
+			p := api.SpawnParams{Delivery: ordinaryDelivery(a.agent), Agent: a.agent, CWD: cwd, InstanceID: id, ExtraEnv: map[string]string{"HOME": cfg.dir, "TEAM": "core"}}
 
 			_, err = env.c.Spawn(p)
 
@@ -116,12 +116,14 @@ func TestAdviceFollow_B11_ReservedHomeSpawnWithReuse(t *testing.T) {
 			kept := e.snapshotReuse(t, r)
 			p := reuseParams(t, r, reuseRequest{Env: map[string]string{"HOME": home.dir}})
 			p.Agent = a.agent
+			p.Delivery = ordinaryDelivery(p.Agent)
 			_, _, err = e.reuse(t, p)
 			assertOneSentinel(t, err, spawn.ErrReservedEnvKey)
 			e.assertWroteNothing(t, kept)
 
 			p = reuseParams(t, r, reuseRequest{}) // extra env: r's absolute CLAUDE_CONFIG_DIR, no HOME
 			p.Agent = a.agent
+			p.Delivery = ordinaryDelivery(p.Agent)
 			res, logs, err := e.reuse(t, p)
 			if err != nil {
 				t.Fatalf("spawn of %s with the reuse opt-in and no HOME = %v (log %q); want it launched", r.ID, err, logs)

@@ -46,7 +46,13 @@ func seedCursorResume(t *testing.T, e *resumeEnv, state string, selections ...ma
 
 func TestCursorResumeActualStoreOverride(t *testing.T) {
 	// Serial: isolated protected HOME and gateway installation.
-	for _, surface := range []string{"Client", "Path forwarding wrapper"} {
+	for _, tc := range []struct {
+		surface string
+		allow   []string
+	}{
+		{"Client", nil}, {"Path forwarding wrapper", []string{}},
+	} {
+		surface := tc.surface
 		t.Run(surface, func(t *testing.T) {
 			e := newResumeEnv(t)
 			id, _ := seedCursorResume(t, e, store.StateEnded)
@@ -57,9 +63,9 @@ func TestCursorResumeActualStoreOverride(t *testing.T) {
 			before := e.columns(t, id)
 			var err error
 			if surface == "Client" {
-				_, err = e.c.Resume(api.ResumeParams{InstanceID: id})
+				_, err = e.c.Resume(api.ResumeParams{InstanceID: id, Allow: tc.allow})
 			} else {
-				_, err = e.resume(id)
+				_, err = e.resume(id, api.ResumeParams{Allow: tc.allow})
 			}
 			if err != nil {
 				t.Fatal(err)

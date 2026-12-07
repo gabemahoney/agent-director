@@ -17,11 +17,83 @@ import (
 	"github.com/gabemahoney/agent-director/internal/resumedelegate"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/sqliteobserve"
+	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 	"github.com/gabemahoney/agent-director/pkg/api/errnames"
 	"github.com/google/uuid"
 )
+
+// The delivery guard is before binding/delegation, defaults and lifecycle work.
+func TestDeliveryResumeBoundary(t *testing.T) {
+	// Serial: delegateEnv captures scratch HOME and shared-trail observations.
+	e := newDelegateEnv(t)
+	e.covering(t)
+	e.run(t, func(resumedelegate.Request) ([]byte, bool, error) {
+		t.Fatal("unsupported delivery delegated")
+		return nil, false, nil
+	})
+	storefix.SeedBusySendResult(t, e.dbPath, storefix.BusySendResultSeed{InstanceID: e.row.ID, Pair: busyPair("delivery-held"),
+		Class: store.BusySendClassHeld, Reason: "turn_running", Wait: &store.BusySendWait{Reason: store.BusySendWaitTurnRunning, SinceMillis: e.clock.Now().UnixMilli()}})
+	codex := e.row
+	cursor := e.seedRow(t, resumableSpec{State: store.StateWorking, Opts: []apitest.SpawnOption{apitest.WithAgent("cursor"), apitest.WithExtraEnv(map[string]string{"HOME": "/bad"})}})
+	checks := []func(){}
+	for _, row := range []resumableRow{codex, cursor} {
+		e.row = row
+		check := e.untouched(t)
+		checks = append(checks, func() { e.row = row; check() })
+	}
+	// This fault would win if a supplied delivery reached the binding read.
+	bindingReads := 0
+	stop, err := api.ObserveClientSQLiteForTest(e.c, func(d driver.Driver) driver.Driver {
+		return sqliteobserve.Wrap(d, sqliteobserve.Hooks{Before: func(_ context.Context, q string) error {
+			if strings.Contains(q, "LEFT JOIN busy_conversations") {
+				bindingReads++
+				return errors.New("delivery crossed binding boundary")
+			}
+			return nil
+		}})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := storefix.ReadBusySendCounts(t, e.dbPath)
+	for _, value := range []string{"", "later"} {
+		_, err := e.c.Resume(api.ResumeParams{InstanceID: "missing-" + uuid.NewString()[:8], Delivery: ptr(value)})
+		assertOneSentinel(t, err, api.ErrInvalidFlags)
+	}
+	for _, row := range []resumableRow{codex, cursor} {
+		for _, value := range []string{"busy_send", "typed"} {
+			_, err := e.c.Resume(api.ResumeParams{InstanceID: row.ID, Delivery: ptr(value), ConfirmedDelivery: ptr(false)})
+			assertDeliveryUnsupported(t, err)
+			adviceAssertPhrase(t, err, "delivery (busy_send or typed) from the call requires Claude; leave delivery off the call")
+		}
+	}
+	if err := stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if bindingReads != 0 || len(e.calls) != 0 {
+		t.Errorf("binding reads=%d delegate calls=%d; want neither", bindingReads, len(e.calls))
+	}
+	for _, check := range checks {
+		check()
+	}
+	if got := storefix.ReadBusySendCounts(t, e.dbPath); got != counts {
+		t.Errorf("records after refusal = %+v; want %+v", got, counts)
+	}
+	// The store normalizes legacy NULL agents to the same empty string as an
+	// explicit empty agent. The API must treat that representation as Claude.
+	for _, agent := range []string{"claude", ""} {
+		r := e.seedRow(t, resumableSpec{State: store.StateWorking, Opts: []apitest.SpawnOption{apitest.WithAgent(agent)}})
+		_, missing := e.c.Resume(api.ResumeParams{InstanceID: r.ID, ConfirmedDelivery: ptr(false)})
+		assertDeliveryMissing(t, missing, false)
+		for _, value := range []string{"busy_send", "typed"} {
+			_, err := e.c.Resume(api.ResumeParams{InstanceID: r.ID, Delivery: ptr(value)})
+			assertOneSentinel(t, err, api.ErrSpawnNotResumable)
+			adviceAssertPhrase(t, err, "state=working")
+		}
+	}
+}
 
 func TestResumeDelegationSelection(t *testing.T) {
 	// Serial: effective HOME and trail observations.
@@ -81,12 +153,49 @@ func TestResumeDelegationWholeCall(t *testing.T) {
 				seedBusyCoveredConversation(t, e.dbPath, id) // uncovered Launch, covered conversation
 				wantPath := e.covering(t)
 				p := api.ResumeParams{InstanceID: id}
+				if state == store.StatePending {
+					p.Allow = []string{}
+				}
+				if state == store.StateWorking {
+					p.Allow = []string{"Read(/notes/team space/**)", "", "Read(/notes/team space/**)", " Read(./雪) "}
+				}
 				if defaults {
 					p.SendMode, p.ConfirmedDelivery, p.ConfirmFromTranscripts = ptr("steer_turn"), ptr(false), ptr(false)
 				}
 				t.Setenv("AGENT_DIRECTOR_INSTANCE_ID", "parent-"+uuid.NewString())
 				wantParent := os.Getenv("AGENT_DIRECTOR_INSTANCE_ID")
 				e.run(t, func(req resumedelegate.Request) ([]byte, bool, error) {
+					// Inspect the wire independently of ResumeParams' marshal tags.
+					var fields map[string]json.RawMessage
+					if err := json.Unmarshal(req.Params, &fields); err != nil {
+						t.Fatal(err)
+					}
+					raw, present := fields["allow"]
+					if len(p.Allow) == 0 {
+						if present {
+							t.Fatalf("empty allow key sent to older recipient: %s", raw)
+						}
+					} else {
+						var got []string
+						if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got, p.Allow) {
+							t.Fatalf("delegated allow %s, %v; want %q", raw, err, p.Allow)
+						}
+					}
+					// The pre-field recipient supports the original complete params.
+					var older struct {
+						InstanceID             string  `json:"instance_id"`
+						SendMode               *string `json:"send_mode"`
+						ConfirmedDelivery      *bool   `json:"confirmed_delivery"`
+						ConfirmFromTranscripts *bool   `json:"confirm_from_transcripts"`
+					}
+					decodeErr := resumedelegate.DecodeParams(req.Params, &older)
+					if len(p.Allow) == 0 {
+						if decodeErr != nil || older.InstanceID != id {
+							t.Fatalf("older recipient: %+v, %v", older, decodeErr)
+						}
+					} else if decodeErr == nil || !strings.Contains(decodeErr.Error(), `unknown field "allow"`) {
+						t.Fatalf("older recipient silently lost allow: %v", decodeErr)
+					}
 					wantParams, _ := json.Marshal(p)
 					if string(req.Params) != string(wantParams) || req.Home != e.home || req.StorePath != e.dbPath || req.StoreID != e.storeID ||
 						req.ConfigPath != filepath.Join(filepath.Dir(e.dbPath), "config.toml") || req.DefaultConfig || req.TmuxCommand != "" ||
@@ -145,7 +254,7 @@ func TestResumeDelegationGates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = e.c.Resume(api.ResumeParams{InstanceID: id})
+		_, err = e.c.Resume(api.ResumeParams{InstanceID: id, Delivery: ordinaryDelivery(agent)})
 		assertOneName(t, err, "ErrSpawnNotResumable")
 		if !strings.Contains(err.Error(), "state=working") || api.ErrDetails(err) != nil {
 			t.Fatalf("local gate = %v, %+v", err, api.ErrDetails(err))

@@ -25,7 +25,7 @@ import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 
-import { Client, AgentDirectorError, ErrCantSend, ErrSpawnNotPausable, ErrTooManyIds } from "../src/index.js";
+import { Client, AgentDirectorError, ErrCantSend, ErrInvalidFlags, ErrSpawnNotPausable, ErrTooManyIds } from "../src/index.js";
 import {
   runHelper,
   privateTmuxSocket,
@@ -222,7 +222,7 @@ describe("spawn", () => {
       });
       plantClaudeJson(homeA, homeB);
       try {
-        const cli = runCli(["spawn", "--agent", "claude", "--cwd", "/tmp"], cliEnv(homeA));
+        const cli = runCli(["spawn", "--agent", "claude", "--delivery", "busy_send", "--cwd", "/tmp"], cliEnv(homeA));
         expect(cli.exitCode).toBe(0);
 
         // home: homeB keeps the Client's pre-trust on homeB's .claude.json.
@@ -1374,7 +1374,7 @@ describe("resume", () => {
 
       try {
         const cli = runCli(
-          ["resume", "--instance-id", resumeId],
+          ["resume", "--instance-id", resumeId, "--delivery", "busy_send"],
           { ...cliEnv(homeA), FAKE_TMUX_TABLES: path.join(tmuxDir, "tables-cli") }
         );
         expect(cli.exitCode).toBe(0);
@@ -1386,7 +1386,7 @@ describe("resume", () => {
             home: homeB,
             tmuxCommand: FAKE_TMUX_BIN, _cliPath: process.env.CLI_PATH
           } as any);
-          return await client.resume({ instance_id: resumeId });
+          return await client.resume({ instance_id: resumeId, delivery: "busy_send" });
         });
 
         const cliEnvelope = JSON.parse(cli.stdout) as unknown;
@@ -1416,7 +1416,7 @@ describe("resume", () => {
       });
       try {
         const cli = runCli(
-          ["resume", "--instance-id", "id-err-nr-1"],
+          ["resume", "--instance-id", "id-err-nr-1", "--delivery", "busy_send"],
           cliEnv(homeA)
         );
         expect(cli.exitCode).not.toBe(0);
@@ -1424,7 +1424,7 @@ describe("resume", () => {
         using client = await Client.create({ storePath: storeB, _cliPath: process.env.CLI_PATH } as any);
         let tsErr: unknown;
         try {
-          await client.resume({ instance_id: "id-err-nr-1" });
+          await client.resume({ instance_id: "id-err-nr-1", delivery: "busy_send" });
         } catch (e) {
           tsErr = e;
         }
@@ -1453,8 +1453,8 @@ describe("find-missing", () => {
 
         using client = await Client.create({ storePath: storeB, _cliPath: process.env.CLI_PATH } as any);
         const ts = await client.findMissing({ timeout_ms: 1 });
-        const unknown = {status: "unknown", confirmed_at: null, source: null, checked_at: null, reason: "no_evidence"} as const;
-        expect(ts).toEqual({checks: [{instance_id: "finished", state: "ended", family_state: "waiting", idle_screen_availability: "available", process_liveness: "unknown", completion: "complete", reason: null, confirmations: {state: unknown, process_liveness: unknown, displayed_state: unknown}}], count: 0, ids: [], unverified: 0, unverified_ids: []});
+        // b.915: finished history contributes no checks through either client.
+        expect(ts).toEqual({ checks: [], count: 0, ids: [], unverified: 0, unverified_ids: [], unowned_sessions: [] });
 
         assertEnvelopesEqual(JSON.parse(cli.stdout) as unknown, ts, {
           ignorePaths: loadIgnorePathsForVerb("find-missing"),
@@ -1466,9 +1466,10 @@ describe("find-missing", () => {
     TIMEOUT
   );
 
-  // No error path: find-missing no longer returns ErrProbeUnsupported (kept by
-  // SR-1.7), and this suite has no deterministic ErrStoreBusy fixture; it is in
-  // NO_ERROR_CASE_ALLOWLIST in envelope-diff-invariants.test.ts.
+  // This zero-parameter TS call emits valid arguments. MCP parameter and CLI
+  // leftover-word checks can return ErrInvalidFlags on their own surfaces.
+  // ErrProbeUnsupported is unreachable and there is no ErrStoreBusy fixture;
+  // see NO_ERROR_CASE_ALLOWLIST in envelope-diff-invariants.test.ts.
 });
 
 describe("sweep", () => {
@@ -1484,8 +1485,8 @@ describe("sweep", () => {
 
         using client = await Client.create({ storePath: storeB, _cliPath: process.env.CLI_PATH } as any);
         const ts = await client.sweep({ timeout_ms: 1 });
-        const unknown = {status: "unknown", confirmed_at: null, source: null, checked_at: null, reason: "no_evidence"} as const;
-        expect(ts).toEqual({checks: [{instance_id: "finished", state: "ended", family_state: "waiting", idle_screen_availability: "available", process_liveness: "unknown", completion: "complete", reason: null, confirmations: {state: unknown, process_liveness: unknown, displayed_state: unknown}}], count: 0, ids: [], unverified: 0, unverified_ids: []});
+        // b.915: finished history contributes no checks through either client.
+        expect(ts).toEqual({ checks: [], count: 0, ids: [], unverified: 0, unverified_ids: [], unowned_sessions: [] });
 
         assertEnvelopesEqual(JSON.parse(cli.stdout) as unknown, ts, {
           ignorePaths: loadIgnorePathsForVerb("sweep"),
@@ -1497,9 +1498,10 @@ describe("sweep", () => {
     TIMEOUT
   );
 
-  // No error path: sweep no longer returns ErrProbeUnsupported (kept by
-  // SR-1.7), and this suite has no deterministic ErrStoreBusy fixture; it is in
-  // NO_ERROR_CASE_ALLOWLIST in envelope-diff-invariants.test.ts.
+  // This zero-parameter TS call emits valid arguments. MCP parameter and CLI
+  // leftover-word checks can return ErrInvalidFlags on their own surfaces.
+  // ErrProbeUnsupported is unreachable and there is no ErrStoreBusy fixture;
+  // see NO_ERROR_CASE_ALLOWLIST in envelope-diff-invariants.test.ts.
 });
 
 // ── expire ────────────────────────────────────────────────────────────────────
@@ -1610,8 +1612,22 @@ describe("expire", () => {
     TIMEOUT
   );
 
-  // expire has no verb-level ErrorNames in the manifest.
-  // It is in the NO_ERROR_CASE_ALLOWLIST in envelope-diff-invariants.test.ts.
+  // b.hb2 S1: both callers pass duration text through the same validation.
+  test("error path: invalid older_than → ErrInvalidFlags", async () => {
+    const { homeA, storeB, cleanup } = prepareStores((store) => {
+      runHelper("seed-empty-store", { store });
+    });
+    try {
+      const cli = runCli(["expire", "--older-than", "nonsense"], cliEnv(homeA));
+      expect(cli.exitCode).toBe(1);
+      using client = await Client.create({ storePath: storeB, _cliPath: process.env.CLI_PATH } as any);
+      const err = await rejection(client.expire({ older_than: "nonsense" }));
+      expect(err).toBeInstanceOf(ErrInvalidFlags);
+      assertErrorEnvelopes(cli.stderr, err);
+    } finally {
+      cleanup();
+    }
+  }, TIMEOUT);
 });
 
 // ── make-template ─────────────────────────────────────────────────────────────
@@ -1628,7 +1644,7 @@ describe("make-template", () => {
 
       try {
         const cli = runCli(
-          ["make-template", "--name", templateName, "--agent", "claude", "--agent-args", "--model"],
+          ["make-template", "--name", templateName, "--agent", "claude", "--delivery", "busy_send", "--agent-args", "--model"],
           cliEnv(homeA)
         );
         expect(cli.exitCode).toBe(0);

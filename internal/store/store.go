@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite" // pure-Go SQLite driver registered as "sqlite"
@@ -117,6 +118,10 @@ type Store struct {
 	// owner. It carries the original caller deadline through every statement.
 	callContext context.Context
 
+	// cursorAckPolicyClockForTest is immutable on a test-only scoped view.
+	// Nil keeps real time at each AckCursorDecision policy comparison.
+	cursorAckPolicyClockForTest func() time.Time
+
 	// recoveryTickSource is invocation-only audit attribution, never stored.
 	recoveryTickSource string
 
@@ -148,6 +153,8 @@ type Store struct {
 	// on their own Store and before the call; a hook that writes through the
 	// same Store must clear it first or it runs again on the inner call.
 	hookBeforeUpdateForTest func()
+	// Runs before each end effect takes its lock, so tests can commit a start.
+	claudeEndBeforeEffectForTest func(string)
 }
 
 // DefaultBusyTimeoutMs is the busy timeout, in whole milliseconds (10000),

@@ -18,7 +18,7 @@ const (
 	// liveRowShortOpening opens the short form.
 	liveRowShortOpening = "Live-row sequence (a pending row included):"
 	// liveRowShortClosing is the short form's last phrase (step 6's).
-	liveRowShortClosing = "; callers whose ids agent-director mints spawn fresh."
+	liveRowShortClosing = "; callers whose ids agent-director mints spawn fresh. For Claude, state delivery busy_send or typed in the Template or on the call."
 	// liveRowOpening opens the pointer, and opened the long form the manifest
 	// stated before the short form; LiveRowSequenceCount counts a long-form
 	// statement by it.

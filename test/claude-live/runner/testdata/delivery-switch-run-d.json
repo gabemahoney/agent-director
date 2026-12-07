@@ -1,0 +1,7 @@
+{
+  "provenance": "Sanitized run-d owner output from e4-live-20261205d; synthetic replay, not provider qualification.",
+  "lookup_output": "\t\t\n",
+  "error": "typed readiness lacks an owned pane identity",
+  "status": "not_completed",
+  "reason": "typed-readiness-unavailable: DS1: typed readiness lacks an owned pane identity"
+}

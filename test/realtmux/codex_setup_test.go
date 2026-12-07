@@ -343,7 +343,7 @@ func TestCodexMCPEntryGivesTheChildItsParentAndServer(t *testing.T) {
 			srv.request("initialize", map[string]any{"protocolVersion": "2024-11-05", "capabilities": map[string]any{},
 				"clientInfo": map[string]any{"name": "codex-setup-test", "version": "0"}})
 			childID := newInstanceID("mcp")
-			text := srv.callTool("spawn", map[string]any{"cwd": f.CWD, "agent": "claude", "instance_id": childID, "no_pre_trust": true})
+			text := srv.callTool("spawn", map[string]any{"cwd": f.CWD, "agent": "claude", "delivery": "busy_send", "instance_id": childID, "no_pre_trust": true})
 			if !strings.Contains(text, childID) {
 				t.Fatalf("spawn result %q does not name %s", text, childID)
 			}

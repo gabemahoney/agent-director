@@ -139,6 +139,7 @@ type setupReplay struct {
 	cleanupStarted    time.Time
 	cleanupUPS        bool
 	workload          *workloadReplay
+	delivery          *deliveryReplay
 	drivers           []replayGateDriver
 	openRaw           func(string) (*sql.DB, error)
 }
@@ -281,7 +282,11 @@ func newSetupReplay(t *testing.T, kit string, tc replayCase) *setupReplay {
 	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
 	id := q.Identity{Run: r.Manifest.RunID, Attempt: "synthetic-replay", Candidate: s.kit.BaseCommit + "/" + s.kit.SnapshotTree,
 		Product: s.product.Product, Provider: fixture.Manifest.ProviderVersion, Kit: runner.Digest(replayRead(t, filepath.Join(filepath.Dir(kit), "claude-live-kit.tar.gz")))}
-	l, err := q.NewLedger(id, "full", q.SignalCharge{})
+	kind := "full"
+	if tc.phase == q.DeliverySwitchPhase {
+		kind = q.DeliverySwitchPhase
+	}
+	l, err := q.NewLedger(id, kind, q.SignalCharge{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,6 +439,12 @@ func (s *setupReplay) spawn(argv []string, native bool) *replayParent {
 	if sep < 0 || !strings.Contains(strings.Join(argv[sep+1:], " "), "claude-sonnet-5-5") {
 		s.t.Fatal("invalid production startup argv")
 	}
+	if !native && s.delivery == nil && replayArg(argv[:sep], "--delivery") != "busy_send" {
+		s.t.Fatal("covered Claude startup must state busy_send before agent arguments")
+	}
+	if s.tc.phase == "typed-controls" && slices.Contains(argv[sep+1:], "--permission-mode") {
+		s.t.Fatal("DS permission pin changed E8 startup arguments")
+	}
 	if last := argv[len(argv)-1]; last != "medium" && !strings.HasPrefix(last, "--") {
 		prompt = last
 	}
@@ -451,6 +462,13 @@ func (s *setupReplay) spawn(argv []string, native bool) *replayParent {
 	// A real, harmless owned process makes cleanup's PID/start checks meaningful.
 	// Outlive the phase plus cleanup; the replay explicitly reaps this process.
 	p.child = exec.Command("/bin/sleep", fmt.Sprint(int((runner.PhaseLimit+runner.CleanupReserve)/time.Second)))
+	if s.delivery != nil {
+		if s.delivery.native == nil {
+			s.delivery.native = map[string][]string{}
+		}
+		s.delivery.native[id] = append([]string(nil), argv[sep+1:]...)
+		p.child = s.delivery.process("", s.delivery.native[id])
+	}
 	if err := p.child.Start(); err != nil {
 		s.t.Fatal(err)
 	}
@@ -470,6 +488,10 @@ func (s *setupReplay) spawn(argv []string, native bool) *replayParent {
 		if err != nil {
 			s.t.Fatal(err)
 		}
+	}
+	if s.delivery != nil {
+		s.delivery.spawn(p)
+		return p
 	}
 	if s.workload != nil {
 		s.workload.spawn(p, native)
@@ -762,6 +784,11 @@ func (s *setupReplay) execute(ctx context.Context, argv, _ []string, out, _ io.W
 	write := func(v any) (int, error) { return 0, json.NewEncoder(out).Encode(v) }
 	if err := ctx.Err(); err != nil {
 		return -1, err
+	}
+	if s.delivery != nil {
+		if handled, code, err := s.delivery.command(ctx, argv, out); handled {
+			return code, err
+		}
 	}
 	if s.workload != nil {
 		if handled, code, err := s.workload.command(ctx, argv, out); handled {

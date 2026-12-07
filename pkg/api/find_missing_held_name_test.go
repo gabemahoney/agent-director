@@ -100,10 +100,11 @@ func (e *hnEnv) sweep(t *testing.T, d time.Duration) (api.FindMissingResult, int
 	return mustSweep(t, e.s, e.pc, fmSweep{tmux: e.rec, clock: e.clock, lg: e.lg}), mark
 }
 
-// assertHolderUntouched fails unless the Recorder saw exactly one lookup, no other call, and sessions unchanged.
+// assertHolderUntouched requires the row lookup and the default report lookup,
+// no other call, and unchanged holding sessions (b.9ps).
 func (e *hnEnv) assertHolderUntouched(t *testing.T, sessions []tmuxfix.SeedSession) {
 	t.Helper()
-	assertLookups(t, e.rec, 1)
+	assertSweepLookups(t, e.rec.SocketCalls(), 1)
 	if n := len(e.rec.Calls()); n != 0 {
 		t.Errorf("name-based tmux calls = %d; want 0", n)
 	}
@@ -193,7 +194,8 @@ func assertMarkTick(t *testing.T, mark int, r hnRow, reason, lookup string) {
 // row's held name and another store's holder are the call table's (lookup_calltable_findmissing_test.go), which
 // checks the tick reason and one record's source and row_result, not the record's other fields.
 func TestFindMissingHeldNameRecord(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	const dollarName = "held$name" // its stored forms are held$name and held\$name
 	launchSec := fmNow.Unix()
 	leftover := func(created int64) func(*hnEnv, hnRow) []tmuxfix.SeedSession {
@@ -235,6 +237,7 @@ func TestFindMissingHeldNameRecord(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			isolateFindMissingTrail(t)
 			e := newHNEnv(t)
 			var opts []apitest.SpawnOption
 			if tc.rowName != "" {
@@ -278,9 +281,11 @@ func TestFindMissingHeldNameRecord(t *testing.T) {
 // the holder is untouched.
 func TestFindMissingHeldNamePendingGrace(t *testing.T) {
 	// Serial: it checks every record written to the shared trail since its mark.
+	isolateFindMissingTrail(t)
 	for _, kind := range []struct{ name, sessionID string }{{"fresh spawn", ""}, {"resumed", uuid.NewString()}} {
 		for _, earlier := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/earlier process alive %t", kind.name, earlier), func(t *testing.T) {
+				isolateFindMissingTrail(t)
 				e := newHNEnv(t)
 				r := e.pending(t, "p-1", kind.sessionID)
 				perm, err := apitest.SeedPermissionRequest(e.dbPath, r.id, "Bash")
@@ -303,13 +308,15 @@ func TestFindMissingHeldNamePendingGrace(t *testing.T) {
 				}
 				drainTrail(t)
 				// No sweep record: the only new line is the drain's sentinel.
-				if n, lines := len(e.rec.SocketCalls()), len(readAPITrailLines(t)); n != 0 || lines != mark+1 {
-					t.Errorf("inside grace: %d tmux calls, trail %d -> %d lines; want no calls and only the drain sentinel", n, mark, lines)
+				if n, lines := len(e.rec.SocketCalls()), len(readAPITrailLines(t)); n != 2 || lines != mark+1 {
+					t.Errorf("inside grace: %d tmux calls, trail %d -> %d lines; want two report lookups and only the drain sentinel", n, mark, lines)
 				}
 				if pr, err := e.s.GetPermissionRequest(r.id, perm.RequestToken); err != nil || pr.Decision != "" {
 					t.Errorf("permission request inside grace = %+v, %v; want it still open", pr, err)
 				}
 
+				assertReportLookupsOnly(t, e.rec, apitest.TestSocket) // b.9ps: independent of pending grace.
+				e.rec.Reset()
 				res, mark = e.sweep(t, 2*time.Second)
 				assertLists(t, res, []string{r.id}, nil)
 				c := e.cols(t, r.id)
@@ -339,7 +346,8 @@ func TestFindMissingHeldNamePendingGrace(t *testing.T) {
 // TestFindMissingHeldNameGuard: a mark that finds the row changed or absent, or fails in the store, lists nothing,
 // ticks nothing, and leaves one record saying so (left_changed, or still_pending with store_error).
 func TestFindMissingHeldNameGuard(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	cases := []struct {
 		name      string
 		arrange   func(t *testing.T, e *hnEnv, r hnRow)
@@ -347,14 +355,20 @@ func TestFindMissingHeldNameGuard(t *testing.T) {
 		gone      bool // the row is deleted
 	}{
 		{"deleted after the lookup", func(t *testing.T, e *hnEnv, r hnRow) {
-			e.rec.AfterCall(tmux.CallLookup, func(tmuxfix.SocketCall, error) {
+			e.rec.AfterCall(tmux.CallLookup, func(c tmuxfix.SocketCall, _ error) {
+				if c.Socket != apitest.TestSocket {
+					return
+				} // b.9ps: inject only on the row lookup.
 				if err := storefix.DeleteWithExit(t, e.s, r.id); err != nil {
 					t.Errorf("DeleteSpawn: %v", err)
 				}
 			})
 		}, "left_changed", true},
 		{"versioned write after the lookup", func(t *testing.T, e *hnEnv, r hnRow) {
-			e.rec.AfterCall(tmux.CallLookup, func(tmuxfix.SocketCall, error) {
+			e.rec.AfterCall(tmux.CallLookup, func(c tmuxfix.SocketCall, _ error) {
+				if c.Socket != apitest.TestSocket {
+					return
+				} // b.9ps: inject only on the row lookup.
 				apitest.SeedSessionID(t, e.dbPath, r.id, uuid.NewString())
 			})
 		}, "left_changed", false},
@@ -364,6 +378,7 @@ func TestFindMissingHeldNameGuard(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			isolateFindMissingTrail(t)
 			e := newHNEnv(t)
 			r := e.pending(t, "g-1", "")
 			e.rec.SeedSessions(apitest.TestSocket, hnHolder(r.name, tmux.Label{}, hnCreated))

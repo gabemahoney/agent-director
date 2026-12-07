@@ -106,9 +106,9 @@ import (
 // process_evidence (confirmations.go), with no backfill; v20 adds the
 // nullable display_evidence (confirmations.go) and observation_writer, the
 // last observer commit's token (display.go), with no backfill. v21 adds the
-// busy-send permanent core (busy_send_schema.go): busy_send, busy_conversation_id
-// and turn_starts on spawns (busySendSpawnColumns) and the core tables and
-// indexes (busySendCoreDDL), with the same text migrateV20toV21 uses.
+// busy-send permanent core (busy_send_schema.go): busy_send, busy_conversation_id,
+// turn_starts and template_name on spawns (busySendSpawnColumns) and the core
+// tables and indexes (busySendCoreDDL), with the same text migrateV20toV21 uses.
 // The column order matches the corresponding migration steps.
 //
 // subagents holds one row per entry, a record (confirmed) or an observation
@@ -194,7 +194,8 @@ CREATE TABLE IF NOT EXISTS spawns (
     observation_writer         TEXT,
     busy_send                  TEXT NOT NULL DEFAULT 'not_covered' CHECK(busy_send IN ('not_covered', 'covered')),
     busy_conversation_id       TEXT,
-    turn_starts                INTEGER NOT NULL DEFAULT 0 CHECK(typeof(turn_starts) = 'integer' AND turn_starts >= 0)
+    turn_starts                INTEGER NOT NULL DEFAULT 0 CHECK(typeof(turn_starts) = 'integer' AND turn_starts >= 0),
+    template_name              TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_spawns_state     ON spawns(state);
 CREATE INDEX IF NOT EXISTS idx_spawns_last_seen ON spawns(last_seen_at);
@@ -885,7 +886,8 @@ func migrateV5toV6(db *sql.DB) error {
 //     (migrateV6toV7's backfill).
 //
 // On spawns (b.146 problem 3): idle_since, the time the main agent's
-// idle-prompt Notification last landed, NULLed by any later hook.
+// idle-prompt Notification last landed, NULLed by later hooks except a
+// state-preserving SessionStart.
 var v7Columns = []struct{ table, name, ddl string }{
 	{"permission_requests", "hook_pid", "ALTER TABLE permission_requests ADD COLUMN hook_pid INTEGER"},
 	{"permission_requests", "hook_starttime", "ALTER TABLE permission_requests ADD COLUMN hook_starttime TEXT"},

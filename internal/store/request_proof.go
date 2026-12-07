@@ -195,9 +195,25 @@ func (s *Store) ProveRequestsGone(instanceID string, gate HookGate, proof Reques
 	args := append([]any{millisArg(at), proof.How}, cutArgs...)
 	args = append(args, instanceID)
 	args = append(args, hookGateArgs(gate)...)
-	res, err := s.db.Exec(write, args...)
+	var res sql.Result
+	if gate.ClaudeEnd != nil && proof.How == ProvenGoneTurnEnd && proof.AgentID == "" {
+		s.beforeClaudeEndEffect(gate, "proof")
+		err = s.inWriteTx(DefaultLockWait, func(ctx context.Context, conn *sql.Conn) error {
+			current, err := claudeEndCurrent(ctx, conn, instanceID, gate)
+			if err != nil || !current {
+				return err
+			}
+			res, err = conn.ExecContext(ctx, write, args...)
+			return err
+		})
+	} else {
+		res, err = s.db.Exec(write, args...)
+	}
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", errPrefix, err)
+	}
+	if res == nil {
+		return 0, nil
 	}
 	n, err := res.RowsAffected()
 	if err != nil {

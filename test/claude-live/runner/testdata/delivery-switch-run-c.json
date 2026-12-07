@@ -1,0 +1,14 @@
+{
+  "provenance": "Synthetic, sanitized command shapes from e4-live-20261205c; no native qualification claim.",
+  "get": {
+    "state": "waiting",
+    "state_source": "agent_event",
+    "displayed_state": "unknown",
+    "idle_screen_availability": "available",
+    "transcript_status": "never_written",
+    "confirmations": {"displayed_state": {"source": "unknown", "reason": "no_evidence"}}
+  },
+  "send": {},
+  "pane": "────────────────\n❯ $TEXT\n────────────────\n",
+  "reason": "typed-input-pending"
+}

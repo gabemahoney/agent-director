@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/config"
@@ -43,6 +44,10 @@ esac
 	t.Setenv("AGENT_DIRECTOR_INSTANCE_ID", "")
 
 	t.Run("install-launch", func(t *testing.T) {
+		// b.1jw: SQLite's default backup mode must not depend on a private umask.
+		// Umask is process-wide; keep this test serial and restore it on return.
+		previousUmask := syscall.Umask(0022)
+		defer syscall.Umask(previousUmask)
 		scope := t.TempDir()
 		r := scopedRunner(t, scope, kit, "install")
 		cfg := filepath.Join(r.Home, ".config/agent-director")
@@ -58,6 +63,13 @@ esac
 		backup := filepath.Join(scope, "backup")
 		assertBackup := func() {
 			t.Helper()
+			st, err := os.Stat(filepath.Join(backup, "state.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := st.Mode().Perm(); got != 0600 {
+				t.Fatalf("backup store mode = %04o, want 0600", got)
+			}
 			if got := string(readFixture(t, filepath.Join(backup, "install/config.toml"))); got != "# retained installation\n" {
 				t.Fatalf("original installation backup: %q", got)
 			}
@@ -117,6 +129,7 @@ esac
 			t.Fatalf("constructor runtime is not private: %v", err)
 		}
 		rec := tmuxfix.NewRecorder()
+		delivery := config.DeliveryBusySend
 		id := "live-" + launch.Manifest.RunID + "-" + uuid.NewString()
 		launch.Manifest.Owned = []Owned{{InstanceID: id, CWD: launch.Home, Socket: launch.Socket, Started: launch.Now()}}
 		launch.Commands.Execute = func(ctx context.Context, argv, environment []string, out, errout io.Writer) (int, error) {
@@ -124,7 +137,7 @@ esac
 				t.Fatal("launch lost its private command environment")
 			}
 			if argv[1] == "spawn" {
-				want := []string{filepath.Join(cfg, "bin/agent-director"), "spawn", "--agent", "claude", "--instance-id", id, "--cwd", launch.Home, "--no-pre-trust"}
+				want := []string{filepath.Join(cfg, "bin/agent-director"), "spawn", "--agent", "claude", "--delivery", "busy_send", "--instance-id", id, "--cwd", launch.Home, "--no-pre-trust"}
 				if !reflect.DeepEqual(argv, want) {
 					t.Fatalf("controlled launch argv: %q", argv)
 				}
@@ -136,7 +149,7 @@ esac
 				// Exercise real launch composition/store writes with the shared tmux
 				// and process fixtures; no provider or session process is started.
 				_, _, err = spawn.Launch(s, rec, procfix.New(), spawn.Resolved{SpawnParams: spawn.SpawnParams{
-					Agent: store.AgentClaude, InstanceID: id, TmuxSessionName: id, CWD: launch.Home, RelayMode: "off", NoPreTrust: true,
+					Agent: store.AgentClaude, Delivery: &delivery, InstanceID: id, TmuxSessionName: id, CWD: launch.Home, RelayMode: "off", NoPreTrust: true,
 				}}, false, config.Default(), launch.Now, nil)
 				if err != nil {
 					return 1, err
@@ -157,7 +170,7 @@ esac
 				return err
 			}
 			registered := readFixture(t, settingsPath)
-			if _, _, err := run.AD(ctx, "controlled-spawn", "spawn", "--agent", "claude", "--instance-id", id, "--cwd", run.Home, "--no-pre-trust"); err != nil {
+			if _, _, err := run.AD(ctx, "controlled-spawn", "spawn", "--agent", "claude", "--delivery", "busy_send", "--instance-id", id, "--cwd", run.Home, "--no-pre-trust"); err != nil {
 				return err
 			}
 			creates := rec.SocketCallsOf(tmux.CallCreate)

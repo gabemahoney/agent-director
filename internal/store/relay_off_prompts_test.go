@@ -195,19 +195,19 @@ func TestRelayOffStoreAtomic(t *testing.T) {
 	}
 }
 
-// The scheduler supplies a cddf2ba6-built TestMixedVersionStoreDriver. Its
+// The scheduler supplies a c922c122-built TestMixedVersionStoreDriver. Its
 // unchanged protocol creates the base store; normal unit runs still cover fresh.
 // test/driver/busy-send-mixed/runtime.sh builds two stamps of candidate source,
 // not a base revision, so it cannot supply this historical fixture. Reproduce
 // this check inside the scheduler sandbox, from the candidate checkout with
-// cddf2ba6 in Git and its modules cached (never run this recipe on the host):
+// c922c122 in Git and its modules cached (never run this recipe on the host):
 //
 //	relay_off_build=$(mktemp -d)
 //	trap 'rm -rf "$relay_off_build"' EXIT
-//	git archive cddf2ba6 -o "$relay_off_build/base.tar"
+//	git archive c922c122 -o "$relay_off_build/base.tar"
 //	mkdir "$relay_off_build/base"
 //	tar -xf "$relay_off_build/base.tar" -C "$relay_off_build/base"
-//	go -C "$relay_off_build/base" test -c -ldflags='-X github.com/gabemahoney/agent-director/internal/version.Commit=cddf2ba6' -o "$relay_off_build/store-driver" ./internal/store/
+//	go -C "$relay_off_build/base" test -c -ldflags='-X github.com/gabemahoney/agent-director/internal/version.Commit=c922c122' -o "$relay_off_build/store-driver" ./internal/store/
 //	AD_RELAY_OFF_BASE_DRIVER="$relay_off_build/store-driver" go test -count=1 -race -run '^TestRelayOffStoreFirstUse$' ./internal/store/
 func TestRelayOffStoreFirstUse(t *testing.T) {
 	for _, base := range []bool{false, true} {
@@ -216,12 +216,12 @@ func TestRelayOffStoreFirstUse(t *testing.T) {
 			if base {
 				driver := os.Getenv("AD_RELAY_OFF_BASE_DRIVER")
 				if driver == "" {
-					t.Skip("base-v21 check requires scheduler-built cddf2ba6 mixed-version driver")
+					t.Skip("base-v21 check requires scheduler-built c922c122 mixed-version driver")
 				}
 				cmd := exec.Command(driver, "-test.run=^TestMixedVersionStoreDriver$")
 				cmd.Env = append(os.Environ(), "AD_MIXED_STORE_PATH="+path)
 				output, err := cmd.CombinedOutput()
-				if err != nil || !strings.Contains(string(output), `"commit":"cddf2ba6"`) || !strings.Contains(string(output), `"ready":true`) {
+				if err != nil || !strings.Contains(string(output), `"commit":"c922c122"`) || !strings.Contains(string(output), `"ready":true`) {
 					t.Fatalf("base store driver: %v, %s", err, output)
 				}
 			}
@@ -233,6 +233,12 @@ func TestRelayOffStoreFirstUse(t *testing.T) {
 			wantOffAbsent(t, s)
 			shape := schemaShape(t, s.db)
 			meta := queryStrings(t, s.db, `SELECT key || '=' || value FROM store_meta ORDER BY key`)
+			if _, got := BusySendCoreContractIdentity(); got != "1ac85adca8b51496fec7e8e05c54bccfc20d5d83889e8fbe5295f9212461f70a" {
+				t.Fatalf("base/current core identity = %v; want main's v21 declarations", got)
+			}
+			if got := queryStrings(t, s.db, `SELECT name FROM pragma_table_info('spawns') WHERE name = 'template_name'`); !slices.Equal(got, []string{"template_name"}) {
+				t.Fatalf("base/current Template column = %v; want template_name", got)
+			}
 			version := queryStrings(t, s.db, `PRAGMA user_version`)
 			if !slices.Equal(version, []string{"21"}) {
 				t.Fatalf("base/current core version = %v; want frozen v21", version)

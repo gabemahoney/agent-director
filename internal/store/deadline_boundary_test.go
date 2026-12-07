@@ -224,25 +224,27 @@ func TestDecisionSetupPragmaFailureBeforeBegin(t *testing.T) {
 }
 
 func TestDecisionAbsoluteDeadlineAtSQLiteBoundaries(t *testing.T) {
+	// b.ozw: real SQL reaches the selected boundary before expiry starts.
 	for _, phase := range []string{"precommit SQL", "BEGIN phase parking", "rollback", "restore", "commit response"} {
 		t.Run(phase, func(t *testing.T) {
 			s, path := newRelayRow(t, "on", StateWorking)
 			insertRelay(t, s, relayReq(tokenA))
 			b := installDeadlineBoundary(t, s, path)
-			if phase == "commit response" {
-				// Establish the replacement physical connection before the original SQL budget.
-				lease, err := s.db.Conn(context.Background())
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := lease.Close(); err != nil {
-					t.Fatal(err)
-				}
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-			defer cancel()
+			ctx := newBoundaryDeadline()
+			defer ctx.end(context.Canceled)
 			deadline, _ := ctx.Deadline()
 			var reached, commits atomic.Int32
+			expired := make(chan time.Time, 1)
+			park := func(sqlCtx context.Context) error {
+				reached.Add(1)
+				select {
+				case expired <- time.Now():
+				default:
+				}
+				ctx.end(context.DeadlineExceeded)
+				<-sqlCtx.Done()
+				return sqlCtx.Err()
+			}
 			forced := errors.New("fixture: fail update before rollback")
 			b.before = func(sqlCtx context.Context, q string) error {
 				if got, ok := sqlCtx.Deadline(); !ok || got.After(deadline) {
@@ -257,22 +259,20 @@ func TestDecisionAbsoluteDeadlineAtSQLiteBoundaries(t *testing.T) {
 				}
 				blocked := phase == "precommit SQL" && update || phase == "BEGIN phase parking" && q == "BEGIN IMMEDIATE" || phase == "rollback" && q == "ROLLBACK" || phase == "restore" && q == fmt.Sprintf("PRAGMA busy_timeout = %d", s.busyTimeoutMs)
 				if blocked {
-					reached.Add(1)
-					<-sqlCtx.Done()
-					return sqlCtx.Err()
+					return park(sqlCtx)
 				}
 				return nil
 			}
 			if phase == "commit response" {
-				b.afterCommit = func(sqlCtx context.Context) error { reached.Add(1); <-sqlCtx.Done(); return sqlCtx.Err() }
+				b.afterCommit = park
 			}
-			start := time.Now()
-			written, err := boundedDecision(s, ctx, 5*time.Second)
-			if elapsed := time.Since(start); elapsed > 150*time.Millisecond+time.Second {
-				t.Errorf("deadline overrun: %v", elapsed)
-			}
+			// The wait exceeds the nominal deadline so a renewed SQL deadline fails.
+			written, err := decisionWithWatchdog(t, s, ctx, 2*time.Hour)
 			if reached.Load() != 1 {
 				t.Fatalf("actual %s boundary reached %d times", phase, reached.Load())
+			}
+			if elapsed := time.Since(<-expired); elapsed > time.Second {
+				t.Errorf("deadline overrun: %v", elapsed)
 			}
 			wantDecision := ""
 			switch phase {
@@ -306,6 +306,8 @@ func TestDecisionAbsoluteDeadlineAtSQLiteBoundaries(t *testing.T) {
 }
 
 func TestDecisionCleanupQuarantinesNoncancelableClose(t *testing.T) {
+	// b.ozw: cancellation, quarantine and replacement while Close is blocked.
+	// TestDecisionUncooperativeNativeBoundaries/close owns deadline-based release.
 	s, path := newRelayRow(t, "on", StateWorking)
 	insertRelay(t, s, relayReq(tokenA))
 	b := installDeadlineBoundary(t, s, path)
@@ -314,19 +316,24 @@ func TestDecisionCleanupQuarantinesNoncancelableClose(t *testing.T) {
 	unblock := func() { once.Do(func() { close(release) }) }
 	defer unblock()
 	b.closeFirst = func() { close(closing); <-release }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	expired := make(chan time.Time, 1)
 	b.before = func(ctx context.Context, q string) error {
 		if strings.Contains(q, "UPDATE permission_requests") {
+			expired <- time.Now()
+			cancel()
 			<-ctx.Done()
 			return ctx.Err()
 		}
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	written, err := boundedDecision(s, ctx, time.Second)
-	if written || !errors.Is(err, ErrStoreBusy) || time.Since(start) > 1100*time.Millisecond {
-		t.Fatalf("decision=%v, %v after %v", written, err, time.Since(start))
+	written, err := decisionWithWatchdog(t, s, ctx, DefaultLockWait)
+	if written || !errors.Is(err, ErrStoreBusy) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("decision=%v, %v", written, err)
+	}
+	if elapsed := time.Since(<-expired); elapsed > time.Second {
+		t.Errorf("cancellation overrun with Close blocked: %v", elapsed)
 	}
 	select {
 	case <-closing:
@@ -345,6 +352,27 @@ func TestDecisionCleanupQuarantinesNoncancelableClose(t *testing.T) {
 	assertDeadlineDatabaseReusable(t, s, path, "")
 	if b.opens.Load() != 2 {
 		t.Errorf("unsafe connection reused after discard: opens=%d", b.opens.Load())
+	}
+}
+
+// decisionWithWatchdog bounds broken cancellation without budgeting real SQL.
+func decisionWithWatchdog(t *testing.T, s *Store, ctx context.Context, wait time.Duration) (bool, error) {
+	t.Helper()
+	type result struct {
+		written bool
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		written, err := boundedDecision(s, ctx, wait)
+		done <- result{written, err}
+	}()
+	select {
+	case r := <-done:
+		return r.written, r.err
+	case <-time.After(10 * time.Second):
+		t.Fatal("decision did not return after boundary cancellation")
+		return false, nil
 	}
 }
 
@@ -374,6 +402,7 @@ func TestDecisionExpiredContextCannotRenewAcquisitionOrZeroWait(t *testing.T) {
 }
 
 func TestDecisionLateAcquisitionRetainsOriginalSQLDeadline(t *testing.T) {
+	// b.sym: scheduling decides when acquisition is late, not whether SQL is reached.
 	s, path := newRelayRow(t, "on", StateWorking)
 	insertRelay(t, s, relayReq(tokenA))
 	b := installDeadlineBoundary(t, s, path)
@@ -382,62 +411,112 @@ func TestDecisionLateAcquisitionRetainsOriginalSQLDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lease.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
+	ctx := newBoundaryDeadline()
+	defer ctx.end(context.Canceled)
 	deadline, _ := ctx.Deadline()
 	var reached atomic.Bool
+	var commits atomic.Int32
 	b.before = func(sqlCtx context.Context, q string) error {
 		if got, ok := sqlCtx.Deadline(); !ok || got.After(deadline) {
 			t.Errorf("late acquisition renewed SQL deadline: %v", got)
 		}
+		if q == "COMMIT" {
+			commits.Add(1)
+		}
 		if strings.Contains(q, "UPDATE permission_requests") {
 			reached.Store(true)
+			ctx.end(context.DeadlineExceeded)
 			<-sqlCtx.Done()
 			return sqlCtx.Err()
 		}
 		return nil
 	}
 	done := make(chan error, 1)
-	go func() { _, err := boundedDecision(s, ctx, 5*time.Second); done <- err }()
+	go func() { _, err := boundedDecision(s, ctx, 2*time.Hour); done <- err }()
 	// Pool statistics prove the actual caller is waiting before acquisition is released.
 	poll := time.NewTicker(time.Millisecond)
 	defer poll.Stop()
+	watchdog := time.NewTimer(10 * time.Second)
+	defer watchdog.Stop()
 	for s.db.Stats().WaitCount == 0 {
 		select {
 		case <-poll.C:
-		case <-ctx.Done():
+		case <-watchdog.C:
 			t.Fatal("caller did not reach pool acquisition")
 		}
 	}
-	late := time.NewTimer(time.Until(deadline.Add(-75 * time.Millisecond)))
-	defer late.Stop()
-	<-late.C
 	_ = lease.Close()
 	select {
 	case err := <-done:
-		if !errors.Is(err, ErrStoreBusy) || !reached.Load() {
+		if !errors.Is(err, ErrStoreBusy) || !errors.Is(err, context.DeadlineExceeded) || !reached.Load() {
 			t.Errorf("late acquired SQL=%v, reached=%v", err, reached.Load())
 		}
-	case <-time.After(time.Second):
-		t.Fatal("late acquisition renewed total wait")
+	case <-watchdog.C:
+		t.Fatal("late acquisition did not return after boundary expiry")
 	}
 	b.stopObservingAfterCleanup(t, s)
+	if commits.Load() != 0 {
+		t.Error("COMMIT attempted after precommit expiry")
+	}
 	assertDeadlineDatabaseReusable(t, s, path, "")
 }
 
+// boundaryDeadline (b.sym) ends only at the observed SQL boundary. Its nominal
+// hour is shorter than the call's two-hour wait, so renewing SQL's deadline
+// still fails; short watchdogs catch hangs without making readiness spend it.
+type boundaryDeadline struct {
+	context.Context
+	at   time.Time
+	done chan struct{}
+	once sync.Once
+	mu   sync.Mutex
+	err  error
+}
+
+func newBoundaryDeadline() *boundaryDeadline {
+	return &boundaryDeadline{Context: context.Background(), at: time.Now().Add(time.Hour), done: make(chan struct{})}
+}
+
+func (c *boundaryDeadline) Deadline() (time.Time, bool) { return c.at, true }
+func (c *boundaryDeadline) Done() <-chan struct{}       { return c.done }
+func (c *boundaryDeadline) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+func (c *boundaryDeadline) end(err error) {
+	c.once.Do(func() {
+		c.mu.Lock()
+		c.err = err
+		c.mu.Unlock()
+		close(c.done)
+	})
+}
+
 func TestDecisionZeroWaitAllowsSQLBeyondAcquisitionAllowance(t *testing.T) {
+	// b.ozw: zero-wait transaction regression. Check context construction
+	// separately, then give real UPDATE/COMMIT a controlled execution context.
 	s, path := newRelayRow(t, "on", StateWorking)
 	insertRelay(t, s, relayReq(tokenA))
 	b := installDeadlineBoundary(t, s, path)
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	caller := newBoundaryDeadline()
+	defer caller.end(context.Canceled)
+	caller.at = time.Now().Add(500 * time.Millisecond)
+	budget, cancel := s.WithContext(caller).operationContext(0)
 	defer cancel()
+	if deadline, ok := budget.Deadline(); !ok || !deadline.Equal(caller.at) {
+		t.Fatalf("zero-wait operation inherited acquisition allowance: %v", deadline)
+	}
+	ctx := newBoundaryDeadline()
+	defer ctx.end(context.Canceled)
 	deadline, _ := ctx.Deadline()
 	var delayed bool
 	b.before = func(sqlCtx context.Context, q string) error {
 		if strings.Contains(q, "UPDATE permission_requests") {
 			delayed = true
 			got, ok := sqlCtx.Deadline()
-			if !ok || got.After(deadline) || time.Until(got) <= 30*time.Millisecond {
+			if !ok || !got.Equal(deadline) {
 				t.Errorf("zero-wait SQL inherited acquisition budget: %v", got)
 			}
 			timer := time.NewTimer(30 * time.Millisecond)
@@ -450,7 +529,12 @@ func TestDecisionZeroWaitAllowsSQLBeyondAcquisitionAllowance(t *testing.T) {
 		}
 		return nil
 	}
-	written, err := boundedDecision(s, ctx, 0)
+	written := false
+	err := s.inWriteTxContext(ctx, 0, func(sqlCtx context.Context, conn *sql.Conn) error {
+		_, err := conn.ExecContext(sqlCtx, "UPDATE permission_requests SET decision = ? WHERE instance_id = ? AND request_token = ?", "allow", relayID, tokenA)
+		written = err == nil
+		return err
+	})
 	if !written || err != nil || !delayed {
 		t.Fatalf("zero-wait uncontended SQL=%v, %v, delayed=%v", written, err, delayed)
 	}

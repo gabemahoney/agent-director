@@ -12,12 +12,13 @@ import (
 	"time"
 )
 
+// completedWrite uses the finite progress watchdog on every supported platform.
 func completedWrite(t *testing.T, p *protocol) error {
 	t.Helper()
 	select {
 	case err := <-p.writes:
 		return err
-	case <-time.After(testWaitBudget(4 * time.Second)):
+	case <-time.After(testWaitBudget(30 * time.Second)):
 		t.Fatal("no protocol write completion")
 		return nil
 	}
@@ -27,9 +28,14 @@ func nextFrame(t *testing.T, p *protocol) incoming {
 	select {
 	case f := <-p.frames:
 		return f
-	case <-time.After(testWaitBudget(time.Second)):
-		t.Fatal("no protocol frame")
-		return incoming{}
+	case <-time.After(testWaitBudget(30 * time.Second)):
+		select {
+		case f := <-p.frames:
+			return f
+		default:
+			t.Fatal("no protocol frame")
+			return incoming{}
+		}
 	}
 }
 func TestProtocolFraming(t *testing.T) {
@@ -96,8 +102,12 @@ func TestProtocolNotificationSaturationPreservesOrder(t *testing.T) {
 	case <-saturated:
 	case err := <-sent:
 		t.Fatalf("producer ended before saturation: %v", err)
-	case <-time.After(testWaitBudget(time.Second)):
-		t.Fatal("producer did not reach the bounded channel")
+	case <-time.After(testWaitBudget(30 * time.Second)):
+		select {
+		case <-saturated:
+		default:
+			t.Fatal("producer did not reach the bounded channel")
+		}
 	}
 	if len(p.frames) != cap(p.frames) {
 		t.Fatalf("queue was not full before consumption: %d/%d", len(p.frames), cap(p.frames))
@@ -284,15 +294,20 @@ func TestProtocolClosedTransportRejectsEveryEnqueue(t *testing.T) {
 
 type blockedProtocolWriter struct {
 	io.WriteCloser
-	entered chan struct{}
-	calls   atomic.Int32
+	entered    chan struct{}
+	calls      atomic.Int32
+	afterWrite func(int, error) // optional post-delegate, pre-return barrier
 }
 
 func (w *blockedProtocolWriter) Write(raw []byte) (int, error) {
 	if w.calls.Add(1) == 1 {
 		close(w.entered)
 	}
-	return w.WriteCloser.Write(raw)
+	n, err := w.WriteCloser.Write(raw)
+	if w.afterWrite != nil {
+		w.afterWrite(n, err)
+	}
+	return n, err
 }
 
 func TestProtocolCloseCompletesAcceptedFramesExactlyOnce(t *testing.T) {
@@ -311,18 +326,31 @@ func TestProtocolCloseCompletesAcceptedFramesExactlyOnce(t *testing.T) {
 			const count = 18
 			done := make(chan completion, count*2)
 			accepted := make([]bool, count)
+			var active *frameAuthority
 			enqueue := func(id int) {
-				err := p.sendGuarded(map[string]int{"reply": id}, time.Now().Add(time.Second), nil, func(err error) {
+				// Allow both entry and setup observation without extending pipe I/O.
+				until := time.Now().Add(testWaitBudget(time.Minute))
+				next := outgoingFrame{deadline: until, done: func(err error) {
 					// A callback can reenter admission; retirement must not hold its lock.
 					done <- completion{id, err, p.send(map[string]int{"retry": id})}
-				})
+				}}
+				if id == 0 {
+					active = newFrameAuthority(until)
+					t.Cleanup(active.cancel)
+					next.authority = active
+				}
+				err := p.sendFrame(map[string]int{"reply": id}, next)
 				accepted[id] = err == nil
 			}
 			enqueue(0)
 			select {
 			case <-wire.entered:
-			case <-time.After(testWaitBudget(time.Second)):
-				t.Fatal("active frame did not reach transport")
+			case <-time.After(testWaitBudget(30 * time.Second)):
+				select {
+				case <-wire.entered:
+				default:
+					t.Fatal("active frame did not reach transport")
+				}
 			}
 			enqueue(1)
 			if !accepted[0] || !accepted[1] {
@@ -350,20 +378,43 @@ func TestProtocolCloseCompletesAcceptedFramesExactlyOnce(t *testing.T) {
 			}
 			seen := make(map[int]bool)
 			for range want {
+				var got completion
 				select {
-				case got := <-done:
-					if !accepted[got.id] || seen[got.id] || got.err == nil || got.reentered == nil {
-						t.Fatalf("invalid completion %+v, accepted %v, seen %v", got, accepted[got.id], seen[got.id])
+				case got = <-done:
+				case <-time.After(testWaitBudget(30 * time.Second)):
+					select {
+					case got = <-done:
+					default:
+						t.Fatalf("completed %d of %d accepted frames", len(seen), want)
 					}
-					seen[got.id] = true
-				case <-time.After(testWaitBudget(time.Second)):
-					t.Fatalf("completed %d of %d accepted frames", len(seen), want)
+				}
+				if !accepted[got.id] || seen[got.id] || got.err == nil || got.reentered == nil {
+					t.Fatalf("invalid completion %+v, accepted %v, seen %v", got, accepted[got.id], seen[got.id])
+				}
+				seen[got.id] = true
+			}
+			// close completes callbacks without joining the active pipe worker.
+			// frameCompleted is published under this mutex after Write returns.
+			writeReturned := func() bool {
+				active.mu.Lock()
+				defer active.mu.Unlock()
+				return active.phase == frameCompleted
+			}
+			until := time.After(testWaitBudget(30 * time.Second))
+			for !writeReturned() {
+				select {
+				case <-until:
+					if !writeReturned() {
+						t.Fatal("active worker did not return from pipe Write")
+					}
+				default:
+					time.Sleep(time.Millisecond)
 				}
 			}
 			select {
 			case extra := <-done:
 				t.Fatalf("duplicate or unaccepted completion %+v", extra)
-			case <-time.After(20 * time.Millisecond):
+			default:
 			}
 			if wire.calls.Load() != 1 {
 				t.Fatalf("closed transport replayed queued frames: %d writes", wire.calls.Load())

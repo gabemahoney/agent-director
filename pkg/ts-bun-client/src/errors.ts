@@ -487,6 +487,10 @@ export class ErrSendKeysWhileRelayed extends AgentDirectorError {}
  * the same call without busy-send options can succeed (`retry_with` `new_send`).
  */
 export class ErrCantSend extends AgentDirectorError {}
+/** Mirrors ErrDeliveryUnsupported: remove delivery (busy_send or typed) from each named source for a non-Claude launch. */
+export class ErrDeliveryUnsupported extends AgentDirectorError {}
+/** Mirrors ErrDeliveryMissing: state delivery as busy_send or typed in the Template or on the call; a resume with no recorded Template needs it on the call. Nothing was written or launched; no err_details. */
+export class ErrDeliveryMissing extends AgentDirectorError {}
 /**
  * Mirrors ErrSendAcceptedForceFailed (package: api): the Message was accepted or its pair
  * repeated, but its separate force step failed. `errDetails` is a
@@ -580,6 +584,12 @@ export class ErrClaimTooSoon extends AgentDirectorError {}
  * judged, never from an automatic flow.
  */
 export class ErrDialogMaybeOpen extends AgentDirectorError {}
+/**
+ * Ordinary Codex text plus Enter refused before input: the latest observed turn errored.
+ * Inspect readPane; answer menus with key or use the inspected pane hash for intentional text.
+ * Other guards still apply. Input alone does not clear the error observation.
+ */
+export class ErrCodexTurnErrored extends AgentDirectorError {}
 /** Mirrors ErrInvalidDecision (package: api) */
 export class ErrInvalidDecision extends AgentDirectorError {}
 /** Mirrors ErrNoOpenPermissionRequest (package: store) */
@@ -690,6 +700,8 @@ const ERROR_TABLE = {
   // api package
   ErrSpawnNotInteractive,
   ErrSubmissionUnconfirmed,
+  ErrDeliveryUnsupported,
+  ErrDeliveryMissing,
   ErrCantSend,
   ErrSendAcceptedForceFailed,
   ErrSendKeysWhileRelayed,
@@ -706,6 +718,7 @@ const ERROR_TABLE = {
   ErrPaneAnswerInProgress,
   ErrClaimTooSoon,
   ErrDialogMaybeOpen,
+  ErrCodexTurnErrored,
   ErrInvalidDecision,
   ErrMissingRequestToken,
   ErrInvalidFlags,

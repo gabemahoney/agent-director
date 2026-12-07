@@ -40,7 +40,8 @@ func main() {
 	// Spawn — compile check only; will fail at runtime without tmux, which
 	// is expected. The important property is that api.SpawnParams is a pkg/api
 	// type and the call compiles without importing internal/*.
-	_, _ = c.Spawn(api.SpawnParams{CWD: "/tmp", Agent: "claude"})
+	busySend := "busy_send"
+	_, _ = c.Spawn(api.SpawnParams{CWD: "/tmp", Agent: "claude", Delivery: &busySend})
 
 	// Status — will return ErrSpawnNotFound for unknown id; that's fine.
 	_, _ = c.Status("absent-id")
@@ -64,7 +65,7 @@ func main() {
 	_, _ = c.Pause(context.Background(), api.PauseParams{InstanceID: "absent-id"})
 
 	// Resume — will return ErrSpawnNotFound.
-	_, _ = c.Resume(api.ResumeParams{InstanceID: "absent-id"})
+	_, _ = c.Resume(api.ResumeParams{InstanceID: "absent-id", Delivery: &busySend})
 
 	// Decide — will return ErrInvalidDecision (decision="" is invalid).
 	_, _ = c.Decide(api.DecideParams{InstanceID: "absent-id"})
@@ -76,7 +77,7 @@ func main() {
 	_, _ = c.FindMissing(context.Background())
 
 	// MakeTemplate — standalone (no Client needed).
-	_, _ = api.MakeTemplate(api.MakeTemplateParams{Name: "dryrun-test", Agent: "claude"})
+	_, _ = api.MakeTemplate(api.MakeTemplateParams{Name: "dryrun-test", Agent: "claude", Delivery: &busySend})
 
 	// Help — standalone.
 	_, _ = api.Help()

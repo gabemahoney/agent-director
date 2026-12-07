@@ -47,6 +47,7 @@ func newGatewayHold(t *testing.T, relay, kind, decision string, after []json.Raw
 		}
 	} else {
 		// A person rejects at the pane: the fixture's third option.
+		waitForCursorPaneChoice(t, f, launch.ID, h.req.RequestToken, "  [3] Reject")
 		launch.rt.must(t, "send-keys", "-t", launch.Row.PaneID.(string), "-l", "--", "3")
 	}
 	transcript := readRow(t, f.DBPath, launch.ID).JSONLPath.(string)

@@ -47,7 +47,7 @@ last=""
 # idle_screen and those present only on some.
 status_plain='["confirmations","context","failure_reason","family_state","idle_screen_availability","process_liveness","state"]'
 status_idle='["confirmations","context","displayed_state","failure_reason","family_state","idle_screen_availability","process_liveness","since","state","tmux_session_name","unchanged_minutes"]'
-list_keys='["agent","confirmations","cwd","displayed_state","family_state","idle_screen_availability","instance_id","labels","last_seen_at","permission_requests","process_liveness","prompt_marker","relay_mode","started_at","state","state_changed_at","tmux_session_name"]'
+list_keys='["agent","confirmations","cwd","displayed_state","family_state","idle_screen_availability","instance_id","labels","last_seen_at","last_turn_errored","permission_requests","process_liveness","prompt_marker","relay_mode","started_at","state","state_changed_at","tmux_session_name"]'
 list_optional='["ended_at","launch_started_at","liveness_note","liveness_unverified_since","parent_id"]'
 # A covered row (every Claude launch; busy send covers Claude Code) also shows
 # agent_defaults on status and list, and delivery on status. launch sets the
@@ -147,6 +147,7 @@ launch() {
     local spawn_extra=() hook_args=()
     status_extra='[]' list_extra='[]'
     if [[ "$agent" == claude ]]; then
+        spawn_extra=(--delivery busy_send)
         status_extra='["agent_defaults","delivery"]' list_extra='["agent_defaults"]'
     fi
     cwd="$(mktemp -d /tmp/idle-screen-XXXXXX)"
@@ -376,7 +377,7 @@ override)
     refused=0
     for bad in -1 1.5 x 9223372037; do
         id="override-refused-$refused"
-        if err="$(PATH="/opt/driver/stand-in-claude:$PATH" agent-director spawn --agent claude --cwd /tmp --instance-id "$id" \
+        if err="$(PATH="/opt/driver/stand-in-claude:$PATH" agent-director spawn --agent claude --delivery busy_send --cwd /tmp --instance-id "$id" \
             --no-pre-trust --idle-screen-timeout-seconds "$bad" 2>&1 >/dev/null)"; then
             fail "spawn accepted --idle-screen-timeout-seconds $bad"
         fi

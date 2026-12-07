@@ -69,7 +69,8 @@ func assertOneDisagree(t *testing.T, before int, id, reason, action string, coun
 // TestFindMissingAdoptLostReplyJudgesAdoptedPane: a lost reply's Ours row adopts the server and its token pane
 // (one listing), records adopted once, and is judged by that pane's process, guarded on the adoption's snapshot.
 func TestFindMissingAdoptLostReplyJudgesAdoptedPane(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	cases := []struct {
 		name, note string // note: the note the row carries
 		proc       procfix.Process
@@ -88,6 +89,7 @@ func TestFindMissingAdoptLostReplyJudgesAdoptedPane(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			isolateFindMissingTrail(t)
 			r := liveRow("r", withNote(tc.note))
 			rec := lostReplyRec(r, tokenPane(r, fmAdoptPane, fmAdoptPID, 0))
 			st := &fakeFindMissingStore{rows: []store.LiveSpawnIdentity{r}}
@@ -132,7 +134,8 @@ var fmAdoptOutcomes = []struct {
 // alone is logged, naming the row; the disagree record's action says so (an adoption that did not apply records no
 // adopted); the sweep still marks a later dead row.
 func TestFindMissingVerdictAfterAdoptionRefused(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	restarted := tmuxfix.Server{PID: fmServer.PID + 1, Start: fmServer.Start + 1, ProcStart: fmStart}
 	withTokenPane := func(r store.LiveSpawnIdentity) *tmuxfix.Recorder {
 		return lostReplyRec(r, tokenPane(r, fmAdoptPane, fmAdoptPID, 0))
@@ -157,6 +160,7 @@ func TestFindMissingVerdictAfterAdoptionRefused(t *testing.T) {
 	for _, v := range verdicts {
 		for _, out := range fmAdoptOutcomes {
 			t.Run(v.name+" "+out.name, func(t *testing.T) {
+				isolateFindMissingTrail(t)
 				pc := adoptChecker(v.pane)
 				pc.Set(fmServer.PID, procfix.Gone()) // the recorded server is gone: restarted, not different
 				st := &fakeFindMissingStore{rows: []store.LiveSpawnIdentity{v.row, liveRow("z", withSessionStart(20, fmStart))},

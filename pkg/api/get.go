@@ -82,6 +82,12 @@ type OutstandingPrompt struct {
 // cross-reference against the schema doc without translation.
 type SpawnRow struct {
 	StateDetail
+	// LastTurnErrored observes Codex's latest rollout task boundary: true for
+	// task_complete with payload.error present, false for a clean completion
+	// or a new task_started, null for other agents or unavailable evidence.
+	// It follows live evidence, not state settling, and does not establish
+	// whether a menu exists.
+	LastTurnErrored *bool `json:"last_turn_errored"`
 	// BusySend is the published current Launch's recorded coverage, retained
 	// during pending resume/reuse until successful creation publishes its candidate.
 	BusySend BusySendCoverage `json:"busy_send,omitempty"`
@@ -151,9 +157,12 @@ type SpawnRow struct {
 	// RelayMode is "on" or "off" — whether this Spawn participates in the
 	// permission-relay flow.
 	RelayMode string `json:"relay_mode"`
-	// JSONLPath is the current session's transcript path, persisted by its
-	// hooks; legacy rows may be empty. Resume tries it, then for Claude
-	// recomputes only the current session's path from cwd + session_id under
+	// JSONLPath is the current session's recorded transcript path, empty until
+	// a present path is recorded. Applied Claude and Codex main-agent hooks can
+	// fill a missing path for the same session without replacing a recorded one.
+	// Claude state reads and sweeps also try conventional-path recovery.
+	// Resume tries the recorded path, then for Claude recomputes only the
+	// current session's path from cwd + session_id under
 	// a usable absolute CLAUDE_CONFIG_DIR (otherwise ~/.claude). Codex uses
 	// only the recorded path. Older sessions are never resume candidates.
 	JSONLPath string `json:"jsonl_path"`
@@ -260,9 +269,8 @@ type SpawnRow struct {
 	// session id — the same entries PriorSessions lists. One of:
 	//   - "present":      jsonl_path is recorded (a verified transcript).
 	//   - "never_written": a session id exists but jsonl_path is NULL and the
-	//                      visible history is empty — nothing was ever written
-	//                      in the current life (the case of a freshly restarted
-	//                      agent that has not been messaged).
+	//                      visible history is empty — no transcript path is
+	//                      recorded in the current life.
 	//   - "rotated":       jsonl_path is NULL and the visible history is
 	//                      non-empty — the current life has history under a
 	//                      different session id (see prior_sessions). This is
@@ -550,6 +558,7 @@ func getSettled(s GetStore, v RelayView, settle store.SettleRead, instanceID str
 		return emptySpawnRow(), err
 	}
 	out := SpawnRow{
+		LastTurnErrored:         codexLastTurnErrored(row),
 		BusySend:                row.BusySend,
 		Context:                 contextOf(row.ContextEvidence()),
 		InstanceID:              row.InstanceID,

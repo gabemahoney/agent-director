@@ -26,6 +26,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
+	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
 // paKinds is calls' kinds, in order.
@@ -132,47 +133,58 @@ func TestReadPaneSHA256AndSendKeysHashCheck(t *testing.T) {
 	}
 }
 
-// TestSendKeysNoEnterAndKey (b.146 rule 8): plain send-keys still types text
+// TestSendKeysNoEnterAndKey (b.146 rule 8): established plain send-keys types text
 // then presses Enter by default; no_enter types it alone; key sends that one
 // key alone, a named key by name and one character literally, never Enter.
 func TestSendKeysNoEnterAndKey(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name  string
-		p     api.SendKeysParams
-		text  string // the text call's text ("" for a named key)
-		enter bool
-	}{
-		{"default presses Enter", api.SendKeysParams{Text: "hi"}, "hi", true},
-		{"no_enter", api.SendKeysParams{Text: "hi", NoEnter: true}, "hi", false},
-		{"a named key", api.SendKeysParams{Key: "Escape"}, "", false},
-		{"Enter by name", api.SendKeysParams{Key: "Enter"}, "", false},
-		{"one character", api.SendKeysParams{Key: "y"}, "y", false},
-		{"one non-ASCII character", api.SendKeysParams{Key: "é"}, "é", false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			e := newKillEnv(t)
-			e.rowAgent = store.AgentCodex
-			r := e.seedRow(t, killRowSpec{})
-			p := tc.p
-			p.InstanceID = r.ID
-
-			if _, err := e.sendKeys(p); err != nil {
-				t.Fatalf("SendKeys: %v", err)
+	for _, agent := range []string{"codex", "claude"} {
+		t.Run(agent, func(t *testing.T) {
+			cases := []struct {
+				name  string
+				p     api.SendKeysParams
+				text  string // the text call's text ("" for a named key)
+				enter bool
+			}{
+				{"default presses Enter", api.SendKeysParams{Text: "hi"}, "hi", true},
+				{"no_enter", api.SendKeysParams{Text: "hi", NoEnter: true}, "hi", false},
+				{"a named key", api.SendKeysParams{Key: "Escape"}, "", false},
+				{"Enter by name", api.SendKeysParams{Key: "Enter"}, "", false},
+				{"one character", api.SendKeysParams{Key: "y"}, "y", false},
+				{"one non-ASCII character", api.SendKeysParams{Key: "é"}, "é", false},
 			}
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					e := newKillEnv(t)
+					e.rowAgent = agent
+					opts := []apitest.SpawnOption{apitest.WithBusySendCapabilities(nil)}
+					if agent == "claude" && (tc.enter || tc.p.NoEnter) {
+						// These text cases exercise established byte transport.
+						// Fresh readiness is covered by TestSendKeysFreshClaudeProof;
+						// the key cases stay fresh and bypass that readiness.
+						opts = append(opts, apitest.WithTurnStarts(1))
+					}
+					r := e.seedRow(t, killRowSpec{Opts: opts})
+					p := tc.p
+					p.InstanceID = r.ID
 
-			switch {
-			case tc.enter:
-				e.assertDelivered(t, r.Socket, r.Spawn.Identity.PaneID, tc.text)
-			case tc.p.Key != "":
-				assertOneKey(t, e.rec.SocketCalls(), r.Spawn.Identity.PaneID, tc.p.Key, paneKeyBefore...)
-			default:
-				calls := e.rec.SocketCalls()
-				if !slices.Equal(paKinds(calls), paneTextCalls) || calls[len(calls)-1].Text != tc.text || calls[len(calls)-1].PressEnter {
-					t.Errorf("calls = %+v; want %v, %q typed with no Enter", calls, paneTextCalls, tc.text)
-				}
+					if result, err := e.sendKeys(p); err != nil || jsonOf(t, result) != `{}` {
+						t.Fatalf("SendKeys: %v", err)
+					}
+
+					switch {
+					case tc.enter:
+						e.assertDelivered(t, r.Socket, r.Spawn.Identity.PaneID, tc.text)
+					case tc.p.Key != "":
+						assertOneKey(t, e.rec.SocketCalls(), r.Spawn.Identity.PaneID, tc.p.Key, paneKeyBefore...)
+					default:
+						calls := e.rec.SocketCalls()
+						if !slices.Equal(paKinds(calls), paneTextCalls) || calls[len(calls)-1].Text != tc.text || calls[len(calls)-1].PressEnter {
+							t.Errorf("calls = %+v; want %v, %q typed with no Enter", calls, paneTextCalls, tc.text)
+						}
+					}
+				})
 			}
 		})
 	}
@@ -232,7 +244,9 @@ func TestSendKeysShapeRefusedBeforeAnything(t *testing.T) {
 func TestPaneAnswerSendsOneKeyAfterItsIntent(t *testing.T) {
 	t.Parallel()
 	tok := storefix.TestRequestTokenA
-	for _, ag := range paInputAgents {
+	for _, ag := range append(append([]paAgent{}, paInputAgents...), paAgent{name: "typed Claude", env: func(t *testing.T) *paEnv {
+		return newPAEnvAgentOptions(t, "claude", "", []apitest.SpawnOption{apitest.WithBusySendCapabilities(nil)})
+	}}) {
 		for _, tc := range []struct{ as, key string }{{"allow", "1"}, {"deny", "Escape"}, {"allow", "Down"}} {
 			t.Run(ag.label(tc.as+" "+tc.key), func(t *testing.T) {
 				t.Parallel()
@@ -271,7 +285,11 @@ func TestPaneAnswerSendsOneKeyAfterItsIntent(t *testing.T) {
 					committed[0]["decision_reason"] != store.DecisionReasonPane {
 					t.Errorf("ad.row_mutation.committed = %v; want one, writer send_keys, decision %s, reason pane", committed, tc.as)
 				}
-				assertDialogMaybeOpen(t, p.sendKeys(p.plain("next")), tok, store.StateCheckPermission)
+				hold := p.sendKeysRun(p.plain("next"))
+				assertDialogMaybeOpen(t, hold.err, tok, store.StateCheckPermission)
+				if len(hold.calls) != 0 {
+					t.Errorf("held input made tmux calls: %+v", hold.calls)
+				}
 			})
 		}
 	}
