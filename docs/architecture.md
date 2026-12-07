@@ -7154,8 +7154,8 @@ unique.
   `pause` keep refusing with `ErrDialogMaybeOpen` on the now `waiting` row
   until a send with `expect_pane_sha256` or the next turn's `Stop` or
   `Interrupt` (see [Permission relay](#permission-relay)). A turn that
-  errors while a request holds the row leaves it `check_permission`, since
-  only raw `working` rows are checked, until
+  errors while a request holds a `check_permission` row leaves it in that
+  state, since only raw `working` rows are checked, until
   the next turn's `Stop` or `Interrupt`, as on v0.16.0; `find-missing`
   does not repair it while the request holds. The
   Codex models under `spec/tla` do not yet include the read-time turn end or
@@ -17211,10 +17211,9 @@ local stale-proof and genuine error handling are defined in the
 
 ### The row after the last answer (rule 9, problem 3)
 
-While any of its requests holds it, the row stays in `check_permission`
-while the agent works: the working hold (`holdWorkingTransition`) writes
-no state for a hook that would move it to `working` (it clears
-`idle_since`). No other target of `ApplyHookTransitionResult` is held
+While a request holds a move to `working`, the working hold
+(`holdWorkingTransition`) preserves the row's current state and clears
+`idle_since`. No other target of `ApplyHookTransitionResult` is held
 (b.at1): `PreToolUse(AskUserQuestion)` moves the row to `ask_user`, and
 `Stop` to `waiting`, with that request still open. `get` and `list` then
 give `[]` in `permission_requests` (filled only while the raw state is
@@ -18799,9 +18798,8 @@ according to [The dialog hold](#the-dialog-hold-step-2c), "Proofs by agent"
 main-agent `Stop` or `Interrupt`, `turn_end`; a Claude subagent's
 `SubagentStop` for its own request, `turn_end`; or an agent-specific close,
 `agent_gone`), the store's working
-hold also keeps the spawn
-in `check_permission` until a later hook moves it out or records a later
-request, and `find-missing`'s repair leaves the row alone; once it is
+hold also preserves the spawn's current state on moves to `working`,
+and `find-missing`'s repair leaves the row alone; once it is
 proven gone neither holds, though the record stays open (b.omt; see "The
 row after the last answer" and "Shown sitting on the request alone" under
 `pkg/api/decide.go` above).
@@ -24074,6 +24072,16 @@ stand-in and fires the hook through `pane-hook.sh`; never hand-roll the
 before the identity write, which uses the delayed-create `tmux` and the
 early-hook stand-in above; never add another way to hold the create
 back.
+
+### Outstanding prompt lifecycles: `outstanding-prompts.py` (reusable driver helper)
+
+Docker prompt cases must reuse `test/driver/outstanding-prompts.py` for isolated
+launches/transcripts, bounded observations, `pane-hook.sh` transport, FIFO
+draining and failure cleanup. Invoke it after the harness's per-case DB reset
+with `--agent`, `--relay-mode`, `--scenario`, `--session-id` and `--end-reason`;
+these select the own-row or Family lifecycle and provider-specific payloads.
+It runs only in the Docker test harness and reuses the unchanged stand-ins,
+real tmux, SQLite and relay IPC.
 
 ### Claude busy-send Docker fixture
 
