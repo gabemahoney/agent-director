@@ -221,6 +221,10 @@ func TestCodexReadinessBudgetSendBoundary(t *testing.T) {
 			t.Run(operation.phase+"/"+result.name, func(t *testing.T) {
 				c := Campaign{ID: "budget-campaign", Root: t.TempDir()}
 				c.Home = filepath.Join(c.Root, "home")
+				c.CWD, c.CodexHome = c.Root, filepath.Join(c.Home, ".codex")
+				if err := os.MkdirAll(c.CodexHome, 0700); err != nil {
+					t.Fatal(err)
+				}
 				path := filepath.Join(c.Root, "counts.json")
 				if err := writeJSON(path, Counts{Schema: Schema, Campaign: c.ID}); err != nil {
 					t.Fatal(err)
@@ -301,6 +305,7 @@ func TestCodexReadinessBudgetSendBoundary(t *testing.T) {
 					}
 					calls = 0
 					e := exercise{r: r, c: c, o: Options{Phase: operation.phase, Attempt: "selected-first", Repair: repair}, b: &Bundle{}}
+					e.goalEnvironment = goalEnvironmentFixture{home: c.Home, codexHome: c.CodexHome, socket: r.Socket}
 					if repair {
 						e.o.Attempt = "fresh-repair-selection"
 					}

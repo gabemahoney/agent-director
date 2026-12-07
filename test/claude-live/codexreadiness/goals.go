@@ -181,7 +181,7 @@ func (e *exercise) pausedGoalResume(ctx context.Context, id string, baseline Cap
 				inspection, done := e.r.InspectionContext(ctx)
 				if identity, snapshot, readErr := ReadIdentity(inspection, e.c, id); readErr == nil {
 					err = errors.Join(err, e.r.BindOwned(snapshot))
-					c.After = Collect(inspection, e.r, e.c, identity, "paused-goal-partial", c.Start.Started)
+					c.After = e.collect(inspection, e.c, identity, "paused-goal-partial", c.Start.Started)
 				}
 				done()
 			}
@@ -194,7 +194,12 @@ func (e *exercise) pausedGoalResume(ctx context.Context, id string, baseline Cap
 	index := len(r.Manifest.Owned) - 1
 	p := startPoller(ctx, r, e.c, id, "paused-goal")
 	defer func() { c.Samples = p.stop() }()
+	observer, err := e.observeStart(ctx, e.c, id, "paused-goal", nil, &baseline)
+	if err != nil {
+		return err
+	}
 	c.Start, _, err = r.AD(ctx, "paused-goal-resume", "resume", "--instance-id", id)
+	observer.start = c.Start
 	c.Operations = append(c.Operations, Operation{Kind: "start", Command: c.Start.Stdout})
 	if err != nil {
 		return err
@@ -224,7 +229,7 @@ func (e *exercise) pausedGoalResume(ctx context.Context, id string, baseline Cap
 		return err
 	}
 	c.Samples = p.stop()
-	c.After = Collect(ctx, r, e.c, i, "paused-goal-after", c.Start.Started)
+	c.After = e.collect(ctx, e.c, i, "paused-goal-after", c.Start.Started)
 	if err = e.captureResumeArgv(ctx, &c, "paused-goal"); err != nil {
 		return err
 	}
@@ -338,7 +343,7 @@ func (e *exercise) setGoal(ctx context.Context, before Capture, status string) (
 		return rpc
 	}
 	rpc.Exited, rpc.ExitedAt = true, e.r.Now().UTC()
-	rpc.After = Collect(ctx, e.r, e.c, before.Identity, "goal-rpc-after", before.Started)
+	rpc.After = e.collect(ctx, e.c, before.Identity, "goal-rpc-after", before.Started)
 	return rpc
 }
 

@@ -280,6 +280,9 @@ func TestCodexReadinessPersonSentUnconfirmed(t *testing.T) {
 					return events
 				})
 			}
+			if tc.mode != "non-person" {
+				f.modeledObservations(t)
+			}
 			f.save()
 			if tc.mode != "non-person" {
 				turns := 0
@@ -302,6 +305,7 @@ func TestCodexReadinessPersonSentUnconfirmed(t *testing.T) {
 			}
 			loaded, err := Load(f.Root)
 			if err != nil {
+				f.observationDiffs(t)
 				t.Fatalf("sent-unconfirmed fixture failed mechanical evidence loading: %v", err)
 			}
 			if tc.mode != "oversized" {
@@ -363,6 +367,7 @@ func TestCodexReadinessStartupEvidence(t *testing.T) {
 	} {
 		t.Run(tc.phase+"/"+tc.mode, func(t *testing.T) {
 			f := startupSpecimen(t, tc.phase)
+			f.modeledObservations(t)
 			c := &f.b.Cases[0]
 			s := c.Startup
 			switch tc.mode {
@@ -549,7 +554,7 @@ func TestCodexReadinessPersonAnswerBoundary(t *testing.T) {
 func checkPersonRevisionMutations(t *testing.T, original Loaded) {
 	t.Helper()
 	seed := specimenFor(t, "fresh-ordinary")
-	for _, mode := range []string{"valid", "draw-ref", "command-ref", "counter", "deadline", "request", "selection", "observe-send", "observe-text", "send-before", "send-between", "trail-before", "trail-between", "review", "always-allow", "wrong-step", "hooks-before-trust", "missing-answer", "prompt-hook", "rollout-input"} {
+	for _, mode := range []string{"valid", "missing-observation", "observation-integrity", "draw-ref", "command-ref", "counter", "deadline", "request", "selection", "observe-send", "observe-text", "send-before", "send-between", "trail-before", "trail-between", "review", "always-allow", "wrong-step", "hooks-before-trust", "missing-answer", "prompt-hook", "rollout-input"} {
 		t.Run("analyzer/"+mode, func(t *testing.T) {
 			copyFixture := *seed.Fixture
 			copyFixture.Root = t.TempDir()
@@ -575,6 +580,18 @@ func checkPersonRevisionMutations(t *testing.T, original Loaded) {
 			previousRequest, previousSelection := f.Read(previousBase+"-request.json"), f.Read(previousBase+"-answer.json")
 			chainDiagnostic := ""
 			switch mode {
+			case "missing-observation", "observation-integrity":
+				// b.e37 CR-1: this history contains actual driver reobservations;
+				// the retained pre-trust specimen contains only an answer.
+				raw := `{"rollout_observation":null,"rollout_observation_ref":""}`
+				if mode == "observation-integrity" {
+					raw = `{"rollout_observation_ref":"raw/wrong-observation.json"}`
+					f.Put("raw/wrong-observation.json", []byte(`{"version":1}`))
+				}
+				if err := json.Unmarshal([]byte(raw), &s.Reobserves[0].Before); err != nil {
+					t.Fatal(err)
+				}
+				f.personPublication(t, s.Reobserves[0])
 			case "draw-ref":
 				s.People[0].DrawRef, s.People[0].Before = first.DrawRef, first.Before
 			case "command-ref":
@@ -651,13 +668,13 @@ func checkPersonRevisionMutations(t *testing.T, original Loaded) {
 				f.Put("commands.jsonl", kept)
 			case "rollout-input":
 				thread := "30000000-0000-4000-8000-000000000001"
-				meta, err := json.Marshal(map[string]any{"type": "session_meta", "payload": map[string]string{"id": thread, "cwd": f.b.Campaign.CWD, "cli_version": "0.166.0"}})
+				meta, err := json.Marshal(map[string]any{"type": "session_meta", "timestamp": c.Start.Started, "payload": map[string]string{"id": thread, "cwd": s.CWD, "cli_version": "0.166.0"}})
 				if err != nil {
 					t.Fatal(err)
 				}
 				raw := append(append(meta, '\n'), []byte("{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"unexpected input\"}}\n")...)
 				for _, cap := range []*Capture{&c.After, &c.Ended} {
-					cap.Identity.Session, cap.Identity.Transcript = thread, filepath.Join(f.b.Campaign.CodexHome, "sessions", thread+".jsonl")
+					cap.Identity.Session, cap.Identity.Transcript = thread, filepath.Join(s.CodexHome, "sessions", thread+".jsonl")
 					cap.RolloutRef, cap.RolloutAbsent, cap.RolloutBytes = "raw/unexpected-person-rollout.jsonl", false, int64(len(raw))
 				}
 				f.Put(c.After.RolloutRef, raw)
@@ -687,9 +704,19 @@ func checkPersonRevisionMutations(t *testing.T, original Loaded) {
 			} else if mode == "hooks-before-trust" {
 				chainDiagnostic = "hook re-observation preceded the folder answer"
 			}
+			if mode == "rollout-input" {
+				f.modeledObservations(t)
+			}
 			f.save()
 			loaded, err := loadForHome(f.Root, original.Bundle.Campaign.Home)
+			if mode == "observation-integrity" {
+				if err == nil || isMissing(err) || !strings.Contains(err.Error(), "rollout observation differs from indexed projection") {
+					t.Fatalf("contradictory reobservation was accepted: %v", err)
+				}
+				return
+			}
 			if err != nil {
+				f.observationDiffs(t)
 				t.Fatalf("altered revision broke integrity instead of its semantic rule: %v", err)
 			}
 			if chainDiagnostic != "" {
@@ -719,10 +746,13 @@ func checkPersonRevisionMutations(t *testing.T, original Loaded) {
 			status := "fail"
 			if mode == "valid" {
 				status = "pass"
-			} else if mode == "missing-answer" {
+			} else if mode == "missing-answer" || mode == "missing-observation" {
 				status = "not_completed"
 			}
 			row := result(t, analyzeForHome([]string{f.Root}, false, original.Bundle.Campaign.Home), "pre-trust-off/startup", status)
+			if mode == "rollout-input" && !strings.Contains(row.Reason, "independently observed owned rollout contradicts absence of new conversation activity") {
+				t.Fatalf("rollout control missed its no-input guard: %+v", row)
+			}
 			if chainDiagnostic != "" && row.Reason != chainDiagnostic {
 				t.Fatalf("chain row did not isolate its semantic guard: got %q want %q", row.Reason, chainDiagnostic)
 			}
@@ -1314,6 +1344,7 @@ func TestCodexReadinessPersonIdentityAvailability(t *testing.T) {
 	for _, mode := range []string{"valid", "before-unavailable", "descriptor-unavailable", "wrong-launch", "wrong-state"} {
 		t.Run(mode, func(t *testing.T) {
 			f := startupSpecimen(t, "pre-trust-off")
+			f.modeledObservations(t)
 			c := &f.b.Cases[0]
 			before := &c.Startup.People[0].Before
 			switch mode {
@@ -1353,6 +1384,7 @@ func TestCodexReadinessPersonIdentityAvailability(t *testing.T) {
 				c.Startup.People[0].DrawRef = before.IdentityRef
 			case "wrong-state":
 				before.Identity.State = "waiting"
+				f.alterObservation(t, before, func(o map[string]any) { o["identity"] = before.Identity })
 			}
 			f.personPublication(t, c.Startup.People[0])
 			f.save()

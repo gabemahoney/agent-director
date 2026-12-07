@@ -27,7 +27,7 @@ func TestCodexReadinessCompleteAndSelectedScope(t *testing.T) {
 		roots = append(roots, f.Root)
 	}
 	r := Analyze(roots, true)
-	requireStatus(t, r, "pass")
+	requireStatus(t, r, "not_completed")
 	if r.Scope != "SR-7.2-items-1-5-only" || !r.PendingObserved || r.WaitingObserved || !r.PlannedWaiting || !r.ConcurrentObserved || len(r.ValidSizeCaptures) != 1 || r.Counts.Codex != 13 || r.Counts.Planned != 12 || r.Counts.Waiting != 1 || r.Counts.Repair != 0 || r.Counts.Claude != 0 {
 		t.Fatalf("wrong complete scope/observations: %+v", r)
 	}
@@ -50,13 +50,13 @@ func TestCodexReadinessCompleteAndSelectedScope(t *testing.T) {
 	checkHistory(r)
 	for _, kind := range []string{"fresh", "resume", "reuse-codex", "reuse-claude"} {
 		c := r.Coverage[kind]
-		if !c.Immediate || !c.Ordinary || !c.SeparateEnter || !c.NoInput || !c.Lifecycle || c.StartCommand == "" || c.SendCommand == "" {
+		if !c.Immediate || !c.Ordinary || c.SeparateEnter || c.NoInput || c.Lifecycle || c.StartCommand == "" || c.SendCommand == "" {
 			t.Fatalf("%s coverage: %+v", kind, c)
 		}
 	}
 	selectedRoot := specimenFor(t, "fresh-ordinary").Root
 	selected := Analyze([]string{selectedRoot}, false)
-	requireStatus(t, selected, "pass")
+	requireStatus(t, selected, "not_completed")
 	if selected.Scope != "selected-phases" {
 		t.Fatal(selected.Scope)
 	}
@@ -71,7 +71,7 @@ func TestCodexReadinessCompleteAndSelectedScope(t *testing.T) {
 	}
 	// Historical failures and their repairs must survive reversed import order.
 	reversed := Analyze(roots, true)
-	requireStatus(t, reversed, "pass")
+	requireStatus(t, reversed, "not_completed")
 	checkHistory(reversed)
 }
 
@@ -85,7 +85,222 @@ func TestCodexReadinessRetainedV2Profile(t *testing.T) {
 	if p.ID != "codex-0166-fallback-20s-v2" || p.PendingSeconds != 20 || !reflect.DeepEqual(p.Inputs, retainedV2ContractInputs) {
 		t.Fatalf("retained cr-e37i capture lost its recorded profile: %+v", p)
 	}
-	requireStatus(t, Analyze([]string{f.Root}, false), "pass")
+	r := Analyze([]string{f.Root}, false)
+	requireStatus(t, r, "not_completed")
+	// b.e37 CR-1: a historical product-row absence is not a filesystem
+	// observation. Independent input, transport and timing remain measured.
+	result(t, r, "fresh-ordinary/item1", "not_completed")
+	result(t, r, "fresh-ordinary/item2", "pass")
+}
+
+// b.e37 CR-1: absent product bindings cannot stand in for provider evidence.
+func TestCodexReadinessIndependentObservation(t *testing.T) {
+	for _, mode := range []string{"empty", "extra-rollout", "missing", "unknown-version", "incomplete", "start", "clock", "home", "roots", "entries", "header-bytes"} {
+		t.Run(mode, func(t *testing.T) {
+			f := specimenFor(t, "lifecycle-fresh")
+			f.modeledObservations(t)
+			f.loaded(t)
+			result(t, Analyze([]string{f.Root}, false), "lifecycle-fresh/item4", "pass")
+			c := &f.b.Cases[0]
+			want := "not_completed"
+			if mode == "empty" {
+				want = "pass"
+			}
+			if mode == "extra-rollout" || mode == "start" || mode == "clock" || mode == "home" {
+				want = "fail"
+			}
+			f.alterObservation(t, &c.After, func(o map[string]any) {
+				s := o["snapshot"].(map[string]any)
+				switch mode {
+				case "extra-rollout":
+					s["candidates"] = []any{map[string]any{"path": "archived_sessions/modeled-new.jsonl", "file": map[string]any{"owner": os.Geteuid(), "mode": 0100600, "inode": 2}, "session": "30000000-0000-4000-8000-000000000099", "cwd": f.b.Campaign.CWD, "version": "0.166.0", "created": c.Start.Started}}
+				case "missing", "incomplete":
+					s["complete"] = false
+				case "unknown-version":
+					o["version"] = 99
+				case "start":
+					o["start"].(map[string]any)["name"] = "another-start"
+				case "clock":
+					s["started"] = c.Start.Started.Add(-time.Second)
+				case "home":
+					o["baseline"].(map[string]any)["home"] = "/another-home"
+				case "roots":
+					s["roots"] = nil
+				case "entries":
+					s["entries"] = 4096
+				case "header-bytes":
+					s["header_bytes"] = 8 << 20
+				}
+			})
+			f.save()
+			if mode == "missing" {
+				if err := os.Remove(filepath.Join(f.Root, c.After.IdentityRef+".modeled-rollouts.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := Load(f.Root); err != nil && !isMissing(err) {
+				t.Fatalf("control broke integrity: %v", err)
+			}
+			r := Analyze([]string{f.Root}, false)
+			result(t, r, "lifecycle-fresh/item4", want)
+			result(t, r, caseSignal(f.b.Phase, c.ID, "zero-input"), want)
+		})
+	}
+}
+
+// CR-7m-1: incomplete inherited evidence cannot erase current presence proof.
+func TestCodexReadinessResumeObservationPrecedence(t *testing.T) {
+	for _, extra := range []bool{false, true} {
+		t.Run(map[bool]string{false: "missing-old-log", true: "extra-with-missing-old-log"}[extra], func(t *testing.T) {
+			f := specimenFor(t, "fresh-ordinary")
+			f.modeledObservations(t)
+			f.loaded(t)
+			c := &f.b.Cases[1]
+			signal := caseSignal(f.b.Phase, c.ID, "no-input-prefix")
+			result(t, Analyze([]string{f.Root}, false), signal, "pass")
+			if extra {
+				f.alterObservation(t, c.Before, func(o map[string]any) {
+					s := o["snapshot"].(map[string]any)
+					candidate := map[string]any{"path": "archived_sessions/modeled-extra.jsonl", "file": map[string]any{"owner": os.Geteuid(), "mode": 0100600, "inode": 2}, "session": "30000000-0000-4000-8000-000000000099", "cwd": f.b.Campaign.CWD, "version": "0.166.0", "created": c.Start.Started}
+					s["candidates"] = append(s["candidates"].([]any), candidate)
+				})
+			}
+			f.save()
+			if err := os.Remove(filepath.Join(f.Root, c.Baseline.LogRef)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(f.Root); err == nil || !isMissing(err) {
+				t.Fatalf("expected only missing inherited evidence, got %v", err)
+			}
+			want := "not_completed"
+			if extra {
+				want = "fail"
+			}
+			row := result(t, Analyze([]string{f.Root}, false), signal, want)
+			if extra && !strings.Contains(row.Reason, "independently observed owned rollout") {
+				t.Fatal(row)
+			}
+			if extra {
+				pass := repair(t, "fresh-ordinary")
+				pass.modeledObservations(t)
+				result(t, Analyze([]string{pass.Root}, false), signal, "pass")
+				for _, roots := range [][]string{{f.Root, pass.Root}, {pass.Root, f.Root}} {
+					report := Analyze(roots, false)
+					requireStatus(t, report, "fail")
+					result(t, report, signal, "fail")
+					found := false
+					for _, attempt := range report.Attempts {
+						if attempt.Attempt == f.b.Attempt && attempt.Result.SignalID == signal {
+							found = attempt.Result.Status == "fail" && attempt.SupersededBy == ""
+						}
+					}
+					if !found {
+						t.Fatal("compatible pass erased the extra rollout with missing old evidence")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCodexReadinessObservationConsumers(t *testing.T) {
+	// b.e37 CR-1: one missing observation at each independently guarded join.
+	for _, tc := range []struct {
+		name, phase, suffix string
+		index               int
+		boundary            string
+	}{
+		{"matrix", "fresh-ordinary", "no-input-prefix", 0, "before"},
+		{"bound-resume", "fresh-ordinary", "item1", 1, "before"},
+		{"separate-enter", "fresh-separate-enter", "no-enter-boundary", 0, "text"},
+		{"seed", "reuse-codex-ordinary", "zero-input", 0, "ended"},
+		{"lifecycle", "lifecycle-fresh", "zero-input", 0, "after"},
+		{"no-session-before", "lifecycle-fresh", "item4", 0, "before"},
+		{"no-session-ended", "lifecycle-fresh", "item4", 0, "ended"},
+		{"no-session-reuse", "lifecycle-fresh", "item4", 1, "after"},
+		{"zero-turn", "zero-turn", "zero-turn", 0, "ended"},
+		{"startup", "not-signed-in", "startup", 0, "after"},
+		{"goal-prefix", "paused-goal", "fixture", 0, "before"},
+		{"goal-rpc", "paused-goal", "fixture", 0, "rpc"},
+		{"goal-resume", "paused-goal", "resume", 1, "after"},
+		{"completed-later", "completed-goal", "item4", 2, "ended"},
+		{"completed-reuse", "completed-goal", "item4", 3, "after"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var f *specimen
+			if tc.phase == "zero-turn" {
+				f = zeroTurnControl(t)
+			} else {
+				f = specimenFor(t, tc.phase)
+			}
+			f.modeledObservations(t)
+			f.loaded(t)
+			c := &f.b.Cases[tc.index]
+			signal := caseSignal(f.b.Phase, c.ID, tc.suffix)
+			if tc.suffix == "item4" || goalPhase(f.b.Phase) {
+				signal = f.b.Phase + "/" + tc.suffix
+			}
+			result(t, Analyze([]string{f.Root}, false), signal, "pass")
+			var cap *Capture
+			switch tc.boundary {
+			case "before":
+				cap = c.Before
+			case "after":
+				cap = &c.After
+			case "ended":
+				cap = &c.Ended
+			case "text":
+				cap = c.AfterText
+			case "rpc":
+				cap = &f.b.Goal.RPC.After
+			}
+			if cap == nil {
+				t.Fatal("missing test boundary")
+			}
+			if err := json.Unmarshal([]byte(`{"rollout_observation":null,"rollout_observation_ref":""}`), cap); err != nil {
+				t.Fatal(err)
+			}
+			f.loaded(t)
+			result(t, Analyze([]string{f.Root}, false), signal, "not_completed")
+		})
+	}
+}
+
+func TestCodexReadinessPauseConsumers(t *testing.T) {
+	// CR-2: an attributable completed failure reaches every shared exit join.
+	for _, phase := range []string{"fresh-ordinary", "waiting-path", "zero-turn", "pre-trust-off", "paused-goal"} {
+		t.Run(phase, func(t *testing.T) {
+			var f *specimen
+			if phase == "zero-turn" {
+				f = zeroTurnControl(t)
+			} else {
+				f = specimenFor(t, phase)
+			}
+			f.modeledObservations(t)
+			f.loaded(t)
+			c := &f.b.Cases[0]
+			signal := caseSignal(f.b.Phase, c.ID, "exit")
+			if phase == "pre-trust-off" {
+				signal = phase + "/startup"
+			}
+			if phase == "paused-goal" {
+				signal = phase + "/fixture"
+			}
+			result(t, Analyze([]string{f.Root}, false), signal, "pass")
+			c.Pause.ExitCode, c.Exited = 1, false
+			f.JSON(c.Pause.Stderr, map[string]string{"err_name": "ErrPauseTimeout"})
+			if c.Before != nil {
+				if err := json.Unmarshal([]byte(`{"rollout_observation":null,"rollout_observation_ref":""}`), c.Before); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.loaded(t)
+			row := result(t, Analyze([]string{f.Root}, false), signal, "fail")
+			if !strings.Contains(row.Reason, "pause") {
+				t.Fatal(row)
+			}
+		})
+	}
 }
 
 func TestCodexReadinessSemanticControls(t *testing.T) {
@@ -190,6 +405,7 @@ func duplicateInput(f *specimen, c *Case) {
 func TestCodexReadinessImmediatePerKind(t *testing.T) {
 	for _, phase := range []string{"fresh-immediate", "reuse-codex-immediate", "reuse-claude-immediate"} {
 		f := specimenFor(t, phase)
+		f.modeledObservations(t)
 		requireStatus(t, Analyze([]string{f.Root}, false), "pass")
 		for index, original := range f.b.Cases {
 			if original.Role != "matrix" {
@@ -233,7 +449,7 @@ func TestCodexReadinessImmediatePerKind(t *testing.T) {
 
 func TestCodexReadinessRepairsKeepHistory(t *testing.T) {
 	// CR-4: a missing-only attempt is recoverable, and contradictions are sticky.
-	modes := []string{"missing-only", "alone", "empty", "other-phase", "incompatible", "divergent", "contradiction", "cleanup"}
+	modes := []string{"missing-only", "alone", "empty", "other-phase", "incompatible", "divergent", "contradiction", "pause-failure", "cleanup"}
 	for _, mode := range append(append([]string{}, neverLaunchedModes...), "history/original-only", "history/repair-only", "history/failed-close", "history/earlier-close", "history/tied-close", "history/incompatible-close", "history/missing-close", "history/observed-failure") {
 		modes = append(modes, "never-launched/"+mode)
 	}
@@ -248,6 +464,8 @@ func TestCodexReadinessRepairsKeepHistory(t *testing.T) {
 				a.b.Cases[0].After.Errors = []string{"interim collection gap"}
 				a.m.Problems = []runner.Result{{SignalID: "phase", Status: "not_completed", Reason: "collection gap"}}
 				b := repair(t, "fresh-ordinary")
+				a.modeledObservations(t)
+				b.modeledObservations(t)
 				want := "not_completed"
 				switch mode {
 				case "missing-only":
@@ -265,6 +483,16 @@ func TestCodexReadinessRepairsKeepHistory(t *testing.T) {
 					want = "fail"
 				case "contradiction":
 					duplicateInput(a, &a.b.Cases[0])
+					want = "fail"
+				case "pause-failure":
+					// b.e37 CR-2: retain a measured failure even beside missing
+					// observation evidence and a later compatible successful attempt.
+					a.b.Cases[0].Pause.ExitCode = 1
+					a.JSON(a.b.Cases[0].Pause.Stderr, map[string]string{"err_name": "ErrPauseTimeout"})
+					a.b.Cases[0].Exited = false
+					if err := json.Unmarshal([]byte(`{"rollout_observation":null,"rollout_observation_ref":""}`), a.b.Cases[0].Before); err != nil {
+						t.Fatal(err)
+					}
 					want = "fail"
 				case "cleanup":
 					a.b.Cleanup = false
@@ -285,6 +513,18 @@ func TestCodexReadinessRepairsKeepHistory(t *testing.T) {
 				}
 				if mode == "contradiction" {
 					result(t, r, "fresh-ordinary/item2", "fail")
+				}
+				if mode == "pause-failure" {
+					result(t, r, "fresh-ordinary/exit", "fail")
+					found := false
+					for _, row := range r.Attempts {
+						if row.Attempt == a.b.Attempt && row.Result.SignalID == "fresh-ordinary/exit" {
+							found = row.Result.Status == "fail" && row.SupersededBy == ""
+						}
+					}
+					if !found {
+						t.Fatal("passing repair erased the measured failed pause")
+					}
 				}
 				if mode == "missing-only" {
 					found := false
@@ -420,19 +660,34 @@ func checkNeverLaunchedHistory(t *testing.T, mode string, reverse bool) {
 		result(t, r, "lifecycle-resume/runtime/observed-contradiction", "fail")
 		requireStatus(t, r, "fail")
 	} else if mode == "refused" {
-		requireStatus(t, r, "pass")
+		requireStatus(t, r, "not_completed")
 	}
 }
 
 func TestCodexReadinessOptionalZeroTurnRepair(t *testing.T) {
 	a := zeroTurnControl(t)
+	a.modeledObservations(t)
+	if !a.loaded(t).Attributable {
+		t.Fatal("zero-turn control is not attributable")
+	}
 	a.b.Cases[0].After.Errors = []string{"interim gap"}
 	a.save()
+	partial, err := Load(a.Root)
+	if !partial.Attributable || err == nil || !isMissing(err) {
+		a.observationDiffs(t)
+		t.Fatalf("partial zero-turn control must stay attributable with only missing evidence: attributable=%t, err=%v", partial.Attributable, err)
+	}
 	b := zeroTurnControl(t)
 	b.b.Attempt = "concurrent-B"
 	b.b.Cases = nil
 	b.save()
 	witness := specimenFor(t, "fresh-immediate")
+	witness.modeledObservations(t)
+	for _, f := range []*specimen{b, witness} {
+		if !f.loaded(t).Attributable {
+			t.Fatal("repair control is not attributable")
+		}
+	}
 	for _, roots := range [][]string{{a.Root, b.Root, witness.Root}, {witness.Root, b.Root, a.Root}} {
 		r := Analyze(roots, false)
 		requireStatus(t, r, "pass")
@@ -460,8 +715,8 @@ func TestCodexReadinessLifecycleControls(t *testing.T) {
 		{"saved-session-error", "fail"},
 		{"saved-session-error-missing-artifact", "fail"},
 		{"no-session/pass", "pass"},
-		{"no-session/pause-failed", "not_completed"},
-		{"no-session/not-ended", "not_completed"},
+		{"no-session/pause-failed", "fail"},
+		{"no-session/not-ended", "fail"},
 		{"no-session/missing-exit", "not_completed"},
 		{"no-session/empty-session_id", "not_completed"},
 		{"no-session/omitted-session_id", "not_completed"},
@@ -495,7 +750,7 @@ func TestCodexReadinessLifecycleControls(t *testing.T) {
 			if tc.mode == "saved-thread" || tc.mode == "no-end-report" || tc.mode == "same-launch" || tc.mode == "wrong-thread" || tc.mode == "missing-baseline" {
 				// The live no-input lifecycle saved no session. Use its actual
 				// counted matrix resume for saved-thread/launch/baseline controls;
-				// DriverHistories retains the modeled saved-empty lifecycle chain.
+				// Qualification controls separately reject newly created saved-empty rollouts.
 				f := specimenFor(t, "fresh-ordinary")
 				first, resumed := &f.b.Cases[0], &f.b.Cases[1]
 				switch tc.mode {
@@ -510,7 +765,7 @@ func TestCodexReadinessLifecycleControls(t *testing.T) {
 				case "missing-baseline":
 					resumed.Baseline = nil
 				}
-				f.save()
+				f.modeledObservations(t)
 				r := Analyze([]string{f.Root}, false)
 				result(t, r, "fresh-ordinary/resume-ordinary/identity", tc.status)
 				if tc.status == "pass" {
@@ -601,7 +856,13 @@ func TestCodexReadinessLifecycleControls(t *testing.T) {
 				first.ID, first.Kind = "seed-codex-resume-none", "resume"
 				f.b.Lifecycles[0].Start = first.ID
 			}
-			f.save()
+			f.modeledObservations(t)
+			if tc.mode == "no-session/missing-rollout-absence" {
+				if err := json.Unmarshal([]byte(`{"rollout_observation":null,"rollout_observation_ref":""}`), &first.After); err != nil {
+					t.Fatal(err)
+				}
+				f.save()
+			}
 			if !strings.HasPrefix(tc.mode, "saved-session-error") {
 				f.noSessionRows(t, first, tc.mode)
 			}
@@ -652,7 +913,7 @@ func TestCodexReadinessLifecycleControls(t *testing.T) {
 func TestCodexReadinessMeasurementExport(t *testing.T) {
 	f := specimenFor(t, "fresh-ordinary")
 	r := Analyze([]string{f.Root}, false)
-	requireStatus(t, r, "pass")
+	requireStatus(t, r, "not_completed")
 	out := filepath.Join(t.TempDir(), "derived")
 	if err := WriteReport(out, r); err != nil {
 		t.Fatal(err)

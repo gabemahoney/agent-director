@@ -61,23 +61,25 @@ func (i Identity) SameStart(j Identity) bool {
 }
 
 type Capture struct {
-	Identity        Identity                    `json:"identity"`
-	IdentityRef     string                      `json:"identity_ref,omitempty"`
-	Started         time.Time                   `json:"started"`
-	Ended           time.Time                   `json:"ended"`
-	RecordAbsent    bool                        `json:"record_absent,omitempty"`
-	LogFolderAbsent bool                        `json:"log_folder_absent,omitempty"`
-	Record          *spawn.CodexReadinessRecord `json:"record,omitempty"`
-	RecordRef       string                      `json:"record_ref,omitempty"`
-	LogRef          string                      `json:"log_ref,omitempty"`
-	Marker          *time.Time                  `json:"marker,omitempty"`
-	MarkerLine      string                      `json:"marker_line,omitempty"`
-	Ready           bool                        `json:"ready"`
-	TrailRef        string                      `json:"trail_ref,omitempty"`
-	RolloutRef      string                      `json:"rollout_ref,omitempty"`
-	RolloutBytes    int64                       `json:"rollout_bytes"`
-	RolloutAbsent   bool                        `json:"rollout_absent"`
-	Errors          []string                    `json:"errors,omitempty"`
+	Identity              Identity                    `json:"identity"`
+	IdentityRef           string                      `json:"identity_ref,omitempty"`
+	Started               time.Time                   `json:"started"`
+	Ended                 time.Time                   `json:"ended"`
+	RecordAbsent          bool                        `json:"record_absent,omitempty"`
+	LogFolderAbsent       bool                        `json:"log_folder_absent,omitempty"`
+	Record                *spawn.CodexReadinessRecord `json:"record,omitempty"`
+	RecordRef             string                      `json:"record_ref,omitempty"`
+	LogRef                string                      `json:"log_ref,omitempty"`
+	Marker                *time.Time                  `json:"marker,omitempty"`
+	MarkerLine            string                      `json:"marker_line,omitempty"`
+	Ready                 bool                        `json:"ready"`
+	TrailRef              string                      `json:"trail_ref,omitempty"`
+	RolloutRef            string                      `json:"rollout_ref,omitempty"`
+	RolloutBytes          int64                       `json:"rollout_bytes"`
+	RolloutAbsent         bool                        `json:"rollout_absent"`
+	RolloutObservation    *RolloutObservation         `json:"rollout_observation,omitempty"`
+	RolloutObservationRef string                      `json:"rollout_observation_ref,omitempty"`
+	Errors                []string                    `json:"errors,omitempty"`
 }
 
 type Sample struct {

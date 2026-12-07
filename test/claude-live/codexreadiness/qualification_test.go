@@ -93,9 +93,6 @@ func TestCodexReadinessWholeQualification(t *testing.T) {
 			}
 			r := Report{Verdict: q.Verdict}
 			matrixStatus := want
-			if mode == "matrix-only" {
-				matrixStatus = "pass"
-			}
 			result(t, r, "items-1-5", matrixStatus)
 			result(t, r, "SR-7.2/completed-goal/item4", "not_completed")
 			result(t, r, "source/comparison", "not_completed")
@@ -227,8 +224,10 @@ func TestCodexReadinessObservedItem4(t *testing.T) {
 					f.b.Lifecycles[0].NoSession = nil
 					f.b.Lifecycles[0].Resume, f.b.Lifecycles[0].Reuse = resumed.ID, reused.ID
 				}
+				f.modeledObservations(t)
 				l := f.loaded(t)
-				if err := checkLifecycle(l, l.Bundle.Lifecycles[0]); err != nil {
+				err := checkLifecycle(l, l.Bundle.Lifecycles[0])
+				if !saved && err != nil || saved && (err == nil || isMissing(err)) {
 					t.Fatalf("item-4 semantic control is not an upstream-accepted branch: %v", err)
 				}
 				q := Qualify([]string{f.Root}, nil, f.b.Campaign.ID, f.b.Campaign.ID)

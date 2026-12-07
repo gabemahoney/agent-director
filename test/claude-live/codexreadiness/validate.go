@@ -197,8 +197,8 @@ func checkStart(l Loaded, c Case) error {
 func checkExit(l Loaded, c Case) error {
 	var problems []error
 	afterErr, endedErr := checkCaptureBinding(l, c.After), checkCaptureBinding(l, c.Ended)
-	problems = append(problems, checkCommandEvidence(l, c.Pause), afterErr, endedErr)
-	if !commandOK(c.Pause) || !c.Exited || c.ExitedAt.IsZero() || c.Ended.Identity.State != "ended" || len(c.Ended.Errors) != 0 {
+	problems = append(problems, checkPauseOutcome(l, c), afterErr, endedErr)
+	if !c.Exited || c.ExitedAt.IsZero() {
 		problems = append(problems, ErrMissing)
 	}
 	if afterErr == nil && endedErr == nil && !c.After.Identity.SameStart(c.Ended.Identity) {
@@ -206,21 +206,6 @@ func checkExit(l Loaded, c Case) error {
 	}
 	if !c.ExitedAt.IsZero() && (c.ExitedAt.Before(c.Pause.Ended) || c.ExitedAt.Before(c.Ended.Ended)) {
 		problems = append(problems, errors.New("exit evidence predates the stopped Start"))
-	}
-	if err := checkCommandRecord(l, c.Pause); err == nil {
-		if len(c.Pause.Argv) != 4 || c.Pause.Argv[0] != filepath.Join(l.Bundle.Campaign.Home, ".config/agent-director/bin/agent-director") || c.Pause.Argv[1] != "pause" || afterErr == nil && argValue(c.Pause.Argv, "--instance-id") != c.After.Identity.Instance {
-			problems = append(problems, errors.New("pause did not target the owned Start"))
-		}
-		if commandOK(c.Pause) {
-			data, err := l.read(c.Pause.Stdout)
-			problems = append(problems, err)
-			if err == nil {
-				var result map[string]json.RawMessage
-				if json.Unmarshal(data, &result) != nil || result == nil || len(result) != 0 {
-					problems = append(problems, errors.New("pause did not return documented success"))
-				}
-			}
-		}
 	}
 	owned := false
 	for _, o := range l.Manifest.Owned {
@@ -230,6 +215,88 @@ func checkExit(l Loaded, c Case) error {
 	}
 	if !owned {
 		problems = append(problems, ErrMissing)
+	}
+	return errors.Join(problems...)
+}
+
+// A completed, attributable pause result is measured even if exit inspection
+// was interrupted. Missing process-exit proof cannot erase that contradiction.
+func checkPauseOutcome(l Loaded, c Case) error {
+	commandErr := checkCommandEvidence(l, c.Pause)
+	startErr := checkCommandEvidence(l, c.Start)
+	afterErr := checkCaptureBinding(l, c.After)
+	problems := []error{commandErr, startErr, afterErr}
+	recordErr := errors.Join(checkCommandRecord(l, c.Pause), checkCommandRecord(l, c.Start))
+	if recordErr != nil || commandErr != nil && !isMissing(commandErr) || startErr != nil && !isMissing(startErr) {
+		problems = append(problems, recordErr)
+		return errors.Join(problems...)
+	}
+	identity := c.After.Identity
+	if afterErr != nil {
+		endedErr := checkCaptureBinding(l, c.Ended)
+		problems = append(problems, endedErr)
+		if endedErr != nil {
+			return errors.Join(problems...)
+		}
+		identity = c.Ended.Identity
+	}
+	if len(c.Pause.Argv) != 4 || c.Pause.Argv[0] != filepath.Join(l.Bundle.Campaign.Home, ".config/agent-director/bin/agent-director") || c.Pause.Argv[1] != "pause" || argValue(c.Pause.Argv, "--instance-id") != identity.Instance {
+		return errors.New("pause did not target the owned Start")
+	}
+	if c.Start.Started.IsZero() {
+		return ErrMissing
+	}
+	if afterErr == nil && (c.After.Started.IsZero() || c.After.Ended.IsZero()) {
+		problems = append(problems, ErrMissing)
+	}
+	if c.Pause.Started.Before(c.Start.Ended) || afterErr == nil && !c.After.Started.IsZero() && !c.After.Ended.IsZero() && (c.Pause.Started.Before(c.After.Ended) || c.After.Started.Before(c.Start.Started)) {
+		return errors.New("pause is outside the owned Start's observation window")
+	}
+	if argValue(c.Start.Argv, "--instance-id") != identity.Instance {
+		return errors.New("pause observation belongs to another Start command")
+	}
+	for _, next := range l.Bundle.Cases {
+		if next.After.Identity.Instance == identity.Instance && next.Start.Started.After(c.Start.Started) && !next.Start.Started.After(c.Pause.Ended) {
+			return errors.New("pause overlapped a following Start")
+		}
+	}
+	if c.Pause.Timeout || c.Pause.SpawnError != "" || c.Pause.ExitCode < 0 {
+		return ErrMissing
+	}
+	data, replyErr := l.commandReply(c.Pause)
+	problems = append(problems, replyErr)
+	if replyErr == nil {
+		if c.Pause.ExitCode == 0 {
+			var result map[string]json.RawMessage
+			if json.Unmarshal(data, &result) != nil || result == nil || len(result) != 0 {
+				problems = append(problems, errors.New("pause did not return documented success"))
+			}
+		} else {
+			var result struct {
+				Name string `json:"err_name"`
+			}
+			if json.Unmarshal(data, &result) == nil && result.Name != "" {
+				problems = append(problems, errors.New("completed pause returned "+result.Name))
+			} else {
+				problems = append(problems, ErrMissing)
+			}
+		}
+	}
+	endedErr := checkCaptureBinding(l, c.Ended)
+	problems = append(problems, endedErr)
+	if endedErr == nil {
+		if !identity.SameStart(c.Ended.Identity) {
+			problems = append(problems, errors.New("final pause capture is outside its Start or command window"))
+		} else if c.Ended.Started.IsZero() || c.Ended.Ended.IsZero() || c.Ended.Identity.State == "" {
+			problems = append(problems, ErrMissing)
+		} else if c.Ended.Started.Before(c.Pause.Ended) || c.Ended.Ended.Before(c.Ended.Started) {
+			problems = append(problems, errors.New("final pause capture is outside its Start or command window"))
+		} else if c.Ended.Identity.State != "ended" {
+			problems = append(problems, errors.New("completed pause left a non-ended owned row"))
+		}
+		if len(c.Ended.Errors) != 0 {
+			problems = append(problems, ErrMissing)
+		}
 	}
 	return errors.Join(problems...)
 }

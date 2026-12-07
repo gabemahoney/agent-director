@@ -69,7 +69,7 @@ func (e *exercise) captureResumeArgv(ctx context.Context, c *Case, label string)
 		// A hook may bind after the original immutable After observation.
 		// Keep it, and collect the actual agent into new complete refs.
 		prior := c.After
-		fresh := Collect(ctx, e.r, e.c, i, label+"-agent-after", c.Start.Started)
+		fresh := e.collect(ctx, e.c, i, label+"-agent-after", c.Start.Started)
 		if len(fresh.Errors) != 0 {
 			return fmt.Errorf("%w: late goal agent capture incomplete", ErrMissing)
 		}

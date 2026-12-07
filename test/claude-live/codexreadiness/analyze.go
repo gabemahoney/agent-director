@@ -604,7 +604,7 @@ func noSubmittedInput(l Loaded, c Case, cap Capture) error {
 	if err := checkCaptureBinding(l, cap); err != nil {
 		return err
 	}
-	var problems []error
+	problems := []error{checkRolloutObservation(l, c, cap, false)}
 	if len(cap.Errors) > 0 {
 		problems = append(problems, ErrMissing)
 	}
@@ -615,8 +615,8 @@ func noSubmittedInput(l Loaded, c Case, cap Capture) error {
 			problems = append(problems, errors.New("unexpected UserPromptSubmit in zero-turn boundary"))
 		}
 	}
-	if cap.RolloutAbsent && cap.RolloutRef == "" {
-		if c.Baseline != nil || c.Kind == "resume" {
+	if cap.RolloutRef == "" {
+		if cap.Identity.Session != "" || cap.Identity.Transcript != "" || cap.RolloutBytes != 0 || c.Baseline != nil || c.Kind == "resume" {
 			problems = append(problems, ErrMissing)
 		}
 	} else {
@@ -665,7 +665,7 @@ func checkWholeInput(l Loaded, c Case) error {
 }
 
 func checkInput(l Loaded, c Case) error {
-	return errors.Join(checkInputCharge(l, c), checkInputCommands(l, c), checkInputStates(l, c), checkWholeInput(l, c), checkAfterText(l, c))
+	return errors.Join(checkInputCharge(l, c), checkInputCommands(l, c), checkInputStates(l, c), checkWholeInputThroughExit(l, c), checkAfterText(l, c))
 }
 
 func checkAfterText(l Loaded, c Case) error {
@@ -884,6 +884,9 @@ func checkLifecycle(l Loaded, life Lifecycle) error {
 			problems = append(problems, errors.New("lifecycle reuse targets another instance"))
 		}
 		problems = append(problems, checkCaseIdentity(l, reused), checkNoInput(l, reused), checkExit(l, reused))
+		if life.NoSession != nil {
+			problems = append(problems, checkNoSessionEvidence(l, reused))
+		}
 	}
 	return errors.Join(problems...)
 }
@@ -911,14 +914,14 @@ func checkNoSessionEvidence(l Loaded, c Case) error {
 			problems = append(problems, ErrMissing)
 			continue
 		}
-		problems = append(problems, checkCaptureEvidence(l, *cap))
+		problems = append(problems, checkCaptureEvidence(l, *cap), checkRolloutObservation(l, c, *cap, true))
 		if cap.Identity.Session != "" || cap.Identity.Transcript != "" {
 			problems = append(problems, errors.New("no-session branch contradicts saved conversation or public result"))
 		}
 		if cap.RolloutRef != "" || cap.RolloutBytes != 0 {
 			problems = append(problems, errors.New("no-session Start recorded a rollout"))
 		}
-		if !cap.RolloutAbsent || cap.Started.IsZero() || cap.Ended.IsZero() || c.Start.Started.IsZero() || c.ExitedAt.IsZero() {
+		if cap.Started.IsZero() || cap.Ended.IsZero() || c.Start.Started.IsZero() || c.ExitedAt.IsZero() {
 			problems = append(problems, ErrMissing)
 		} else if cap.Started.Before(c.Start.Started) || cap.Ended.Before(cap.Started) || cap.Ended.After(c.ExitedAt) {
 			problems = append(problems, errors.New("no-session rollout boundary is outside the Start window"))

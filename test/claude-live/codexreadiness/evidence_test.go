@@ -17,6 +17,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
@@ -68,7 +69,7 @@ func TestCodexReadinessEnvelopeAndPrerequisites(t *testing.T) {
 				f.Put(f.command(t, "verify-agent-director").Stdout, []byte("{\"version\":\"wrong\",\"commit\":\"wrong\"}\n"))
 				want = "fail"
 			case "additive":
-				want = "pass"
+				want = "not_completed"
 			}
 			f.save()
 			if mode == "bad-hash" {
@@ -97,6 +98,14 @@ func TestCodexReadinessEnvelopeAndPrerequisites(t *testing.T) {
 			}
 			r := Analyze([]string{f.Root}, false)
 			requireStatus(t, r, want)
+			if mode == "additive" {
+				if _, err := Load(f.Root); err != nil {
+					f.observationDiffs(t)
+					t.Fatalf("additive evidence no longer loads: %v", err)
+				}
+				result(t, r, "fresh-ordinary/item1", "not_completed")
+				result(t, r, "fresh-ordinary/item2", "pass")
+			}
 			if mode == "profile" || strings.HasPrefix(mode, "profile-") {
 				reason := "unqualified contract provenance"
 				if mode == "profile" {
@@ -220,8 +229,8 @@ func TestCodexReadinessCollectorsPreserveBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	cap := Collect(context.Background(), r, c, i, "before", time.Time{})
-	if len(cap.Errors) != 0 || !cap.RolloutAbsent || cap.RolloutRef != "" || !cap.Ready || cap.Record == nil || !cap.Record.Watched {
-		t.Fatalf("fresh absence became collection failure: %+v", cap)
+	if len(cap.Errors) != 0 || cap.RolloutAbsent || cap.RolloutRef != "" || !cap.Ready || cap.Record == nil || !cap.Record.Watched {
+		t.Fatalf("unobserved product-row absence was credited: %+v", cap)
 	}
 	retained, err := runner.Read(r.Evidence.Root, cap.LogRef)
 	if err != nil {
@@ -259,6 +268,405 @@ func TestCodexReadinessCollectorsPreserveBoundaries(t *testing.T) {
 		if bytes.Contains(b, []byte("interim-secret-canary")) {
 			t.Fatalf("secret canary leaked into %s", name)
 		}
+	}
+}
+
+// beginRolloutCollection is the only candidate-only test adapter. Red runs on
+// a6cc2053 replace its body with the original Collect call, without an observer;
+// all filesystem setup, verdict assertions and privacy checks stay identical.
+func beginRolloutCollection(t *testing.T, r *runner.Run, c Campaign, i Identity, start *runner.Command, mode string, saved *Capture) func(context.Context, string) Capture {
+	t.Helper()
+	e := &exercise{r: r, c: c, goalEnvironment: goalEnvironmentFixture{home: c.Home, codexHome: c.CodexHome, socket: i.Socket}}
+	var extra map[string]string
+	if mode == "tmux-home" || mode == "unsigned-home" {
+		e.goalEnvironment = nil // Exercise the actual tmux launch-environment reader.
+		if mode == "unsigned-home" {
+			extra = map[string]string{"CODEX_HOME": c.CodexHome}
+		}
+	}
+	o, err := e.observeStart(context.Background(), c, i.Instance, "inventory", extra, saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode == "aggregate-bound" {
+		// TR-7m-1: exercise the real byte cutoff independently of machine speed.
+		o.inventoryContext = func(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+			if limit != 2*time.Second {
+				t.Fatalf("inventory timeout = %v, want 2s", limit)
+			}
+			return context.WithCancel(parent)
+		}
+	}
+	start.Started, start.Ended = r.Now(), r.Now()
+	start.DurationNS = start.Ended.Sub(start.Started).Nanoseconds()
+	o.start = *start
+	return func(ctx context.Context, label string) Capture { return Collect(ctx, r, c, i, label, start.Started, o) }
+}
+
+func TestCodexReadinessProviderInventory(t *testing.T) {
+	// b.e37 CR-1: real provider files, independent discovery and saved prefixes.
+	for _, mode := range []string{"empty", "tmux-home", "unsigned-home", "sessions", "archive", "local-date", "unrelated", "resume-old-date", "resume-old-date-extra", "unsafe-home", "missing-home", "unsafe-root", "invalid-header", "future-header", "changed-old-file", "replaced-root", "entry-bound", "header-bound", "aggregate-bound", "inventory-time"} {
+		t.Run(mode, func(t *testing.T) {
+			r, campaign, identity, _ := collectorFixture(t)
+			r.Socket = identity.Socket
+			r.Commands = &runner.Commands{Environment: []string{"HOME=" + campaign.Home}}
+			at := time.Date(2026, 1, 1, 23, 59, 59, 0, time.UTC)
+			if mode == "local-date" {
+				old := time.Local
+				time.Local = time.FixedZone("inventory-west", -8*60*60)
+				t.Cleanup(func() { time.Local = old })
+				at = time.Date(2026, 1, 2, 7, 59, 59, 0, time.UTC)
+			}
+			r.Now = func() time.Time { at = at.Add(time.Nanosecond); return at }
+			putTestFile(t, filepath.Join(campaign.CodexHome, "sessions/1999/01/01/old"), []byte("unrelated historical body canary"))
+			// Old dates must not be enumerated, even when entries are unsafe.
+			if err := os.Symlink("/not-followed", filepath.Join(campaign.CodexHome, "sessions/1999/01/01/link")); err != nil {
+				t.Fatal(err)
+			}
+			old := filepath.Join(campaign.CodexHome, "archived_sessions/old.jsonl")
+			if mode == "changed-old-file" {
+				putTestFile(t, old, []byte("baseline metadata only\n"))
+			}
+			if mode == "replaced-root" {
+				putTestFile(t, filepath.Join(campaign.CodexHome, "archived_sessions/.keep"), nil)
+			}
+			var saved *Capture
+			if strings.HasPrefix(mode, "resume-old-date") {
+				// TR-7m-2: the owned file shares an old leaf with the unsafe,
+				// unrelated history above; only its direct lookup is allowed.
+				session := "30000000-0000-4000-8000-000000000098"
+				transcript := filepath.Join(campaign.CodexHome, "sessions/1999/01/01/saved.jsonl")
+				later := at
+				at = time.Date(1999, 1, 1, 12, 0, 0, 0, time.UTC)
+				header, err := json.Marshal(map[string]any{"type": "session_meta", "timestamp": at, "payload": map[string]any{"id": session, "cwd": campaign.CWD, "cli_version": "0.166.0"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				prefix := append(append(header, '\n'), []byte("{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"owned saved prompt\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n")...)
+				putTestFile(t, transcript, prefix)
+				seed := func(state, launch string) Identity {
+					t.Helper()
+					dbPath := filepath.Join(campaign.Home, ".config/agent-director/state.db")
+					db, err := store.Open(dbPath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					err = storefix.DeleteWithExit(t, db, identity.Instance)
+					db.Close()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := apitest.SeedSpawn(dbPath, identity.Instance, state, campaign.CWD, "off", session, false,
+						apitest.WithAgent("codex"), apitest.WithNoPID(), apitest.WithJsonlPath(transcript),
+						apitest.WithExtraEnv(map[string]string{"SECRET_CANARY": "interim-secret-canary"}),
+						apitest.WithLaunchIdentity(store.LaunchIdentity{Token: launch, Socket: identity.Socket})); err != nil {
+						t.Fatal(err)
+					}
+					i, _, err := ReadIdentity(context.Background(), campaign, identity.Instance)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return i
+				}
+				identity = seed("ended", identity.Launch)
+				prior := Collect(context.Background(), r, campaign, identity, "saved", time.Time{})
+				saved = &prior
+				if len(prior.Errors) != 0 || prior.RolloutRef == "" || prior.RolloutBytes != int64(len(prefix)) {
+					t.Fatalf("saved transcript capture is incomplete: %+v", prior)
+				}
+				at = later
+				identity = seed("waiting", "collector-resume-launch")
+			}
+			start := runner.Command{Name: "inventory-start", Argv: []string{filepath.Join(campaign.Home, ".config/agent-director/bin/agent-director"), "spawn", "--instance-id", identity.Instance}, Stdout: "raw/start.stdout", Stderr: "raw/start.stderr"}
+			if saved != nil {
+				start.Argv[1] = "resume"
+			}
+			if mode == "tmux-home" || mode == "unsigned-home" {
+				bin := filepath.Join(t.TempDir(), "tmux")
+				global := campaign.CodexHome
+				if mode == "unsigned-home" {
+					global = filepath.Join(campaign.Home, "other-codex")
+				}
+				globals := fmt.Sprintf("HOME=\"%s\"; export HOME;\nCODEX_HOME=\"%s\"; export CODEX_HOME;\nPRIVATE=\"interim-global-env-canary\"; export PRIVATE;\n", campaign.Home, global)
+				script := "#!/bin/sh\ncase \" $* \" in\n*' show-options '*) printf 'update-environment\\n';;\n*' show-environment '*) cat <<'VALUES'\n" + globals + "VALUES\n;;\n*) exit 99;;\nesac\n"
+				putTestFile(t, bin, []byte(script))
+				if err := os.Chmod(bin, 0700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", filepath.Dir(bin)+":/usr/bin:/bin")
+				r.Commands.Environment = []string{"HOME=" + campaign.Home, "CODEX_HOME=" + filepath.Join(campaign.Home, "wrong-client-home")}
+			}
+			collect := beginRolloutCollection(t, r, campaign, identity, &start, mode, saved)
+			if err := r.Evidence.Put(start.Stdout, []byte("{}")); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Evidence.Put(start.Stderr, nil); err != nil {
+				t.Fatal(err)
+			}
+			at = at.Add(2 * time.Second) // Cross UTC midnight without waiting.
+			path := filepath.Join(campaign.CodexHome, "sessions/2026/01/02/new.jsonl")
+			if mode == "local-date" {
+				path = filepath.Join(campaign.CodexHome, "sessions/2026/01/01/new.jsonl")
+			}
+			if mode == "archive" {
+				path = filepath.Join(campaign.CodexHome, "archived_sessions/new.jsonl")
+			}
+			cwd, created := campaign.CWD, start.Started
+			if mode == "unrelated" {
+				cwd = filepath.Join(campaign.CWD, "other-project")
+			}
+			if mode == "future-header" {
+				created = at.Add(time.Hour)
+			}
+			header, err := json.Marshal(map[string]any{"type": "session_meta", "timestamp": created, "payload": map[string]any{"id": "30000000-0000-4000-8000-000000000099", "cwd": cwd, "cli_version": "0.166.0", "private": "unrelated header canary"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := append(append(header, '\n'), []byte("unrelated message and goal body canary\n")...)
+			want := "not_completed"
+			switch mode {
+			case "empty", "resume-old-date":
+				want = "pass"
+			case "sessions", "archive", "local-date", "tmux-home", "unsigned-home", "resume-old-date-extra":
+				putTestFile(t, path, body)
+				want = "fail"
+			case "unrelated":
+				putTestFile(t, path, body)
+				want = "pass"
+			case "unsafe-home":
+				if err := os.Chmod(campaign.CodexHome, 0777); err != nil {
+					t.Fatal(err)
+				}
+			case "missing-home":
+				if err := os.Rename(campaign.CodexHome, campaign.CodexHome+"-moved"); err != nil {
+					t.Fatal(err)
+				}
+			case "unsafe-root":
+				if err := os.Symlink(t.TempDir(), filepath.Join(campaign.CodexHome, "archived_sessions")); err != nil {
+					t.Fatal(err)
+				}
+			case "invalid-header":
+				putTestFile(t, path, []byte("{not a complete header"))
+			case "future-header":
+				putTestFile(t, path, body)
+			case "changed-old-file":
+				putTestFile(t, old, body)
+			case "replaced-root":
+				root := filepath.Join(campaign.CodexHome, "archived_sessions")
+				if err := os.Rename(root, root+"-old"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(root, 0700); err != nil {
+					t.Fatal(err)
+				}
+			case "entry-bound":
+				for n := 0; n < 4097; n++ {
+					putTestFile(t, filepath.Join(filepath.Dir(path), fmt.Sprintf("entry-%04d", n)), nil)
+				}
+			case "header-bound":
+				putTestFile(t, path, append(bytes.Repeat([]byte{' '}, 64<<10), body...))
+			case "aggregate-bound":
+				header, err := json.Marshal(map[string]any{"type": "session_meta", "timestamp": created, "payload": map[string]any{"id": "30000000-0000-4000-8000-000000000099", "cwd": filepath.Join(cwd, "unrelated"), "cli_version": "0.166.0"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				padded := append(append(bytes.Repeat([]byte{' '}, 65000-len(header)), header...), '\n')
+				for n := 0; n < 130; n++ {
+					putTestFile(t, filepath.Join(filepath.Dir(path), fmt.Sprintf("header-%03d.jsonl", n)), padded)
+				}
+			case "inventory-time":
+				r.Now = func() time.Time { at = at.Add(3 * time.Second); return at }
+
+			}
+			ctx := context.Background()
+
+			before, err := os.ReadFile(filepath.Join(campaign.Home, ".config/agent-director/state.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cap := collect(ctx, "boundary")
+			c := Case{Kind: "fresh", Start: start, After: cap}
+			if saved != nil {
+				c.Kind, c.Baseline = "resume", saved
+			}
+			raw, err := json.Marshal(start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = r.Evidence.Put("commands.jsonl", append(raw, '\n')); err != nil {
+				t.Fatal(err)
+			}
+			index, err := r.Evidence.Index()
+			if err != nil {
+				t.Fatal(err)
+			}
+			l := Loaded{Root: r.Evidence.Root, Commands: []runner.Command{start}, Bundle: Bundle{Campaign: campaign, Cases: []Case{c}}, Manifest: runner.Manifest{Artifacts: index, Owned: []runner.Owned{{InstanceID: identity.Instance, LaunchToken: identity.Launch, Socket: identity.Socket, Agent: identity.Agent}}}}
+			if saved != nil {
+				l.Manifest.Owned = append(l.Manifest.Owned, runner.Owned{InstanceID: saved.Identity.Instance, LaunchToken: saved.Identity.Launch, Socket: saved.Identity.Socket, Agent: saved.Identity.Agent})
+				if err := checkCaptureEvidence(l, *saved); err != nil {
+					t.Fatalf("saved transcript capture is not attributed: %v", err)
+				}
+			}
+			if err := checkCaptureBinding(l, cap); err != nil {
+				t.Fatalf("inventory control is not attributed: %v", err)
+			}
+			if err := checkCommandEvidence(l, start); err != nil {
+				t.Fatalf("inventory Start is not evidenced: %v", err)
+			}
+			if saved != nil || mode == "entry-bound" || mode == "aggregate-bound" {
+				if err := checkCaptureEvidence(l, cap); err != nil {
+					t.Fatalf("inventory control broke indexed evidence: %v", err)
+				}
+			}
+			row := verdictResult("absence", "independent no-input evidence", nil, noSubmittedInput(l, c, cap))
+			result(t, Report{Verdict: runner.Verdict{Results: []runner.Result{row}}}, "absence", want)
+			if saved != nil || mode == "entry-bound" || mode == "aggregate-bound" {
+				// Decode the additive evidence without candidate-only types, so
+				// the baseline adapter never replaces these behavior assertions.
+				type snapshot struct {
+					Entries     int      `json:"entries"`
+					HeaderBytes int      `json:"header_bytes"`
+					Complete    bool     `json:"complete"`
+					Problems    []string `json:"problems"`
+					Dates       []string `json:"dates"`
+					Candidates  []struct {
+						Path    string `json:"path"`
+						Session string `json:"session"`
+						Resume  bool   `json:"resume"`
+					} `json:"candidates"`
+				}
+				var evidence struct {
+					Observation *struct {
+						Baseline struct {
+							Resume       *Capture `json:"resume"`
+							PrefixSHA256 string   `json:"resume_prefix_sha256"`
+							Snapshot     snapshot `json:"snapshot"`
+						} `json:"baseline"`
+						Snapshot snapshot `json:"snapshot"`
+					} `json:"rollout_observation"`
+				}
+				raw, err := json.Marshal(cap)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(raw, &evidence); err != nil {
+					t.Fatal(err)
+				}
+				if evidence.Observation == nil {
+					t.Fatal("collector omitted independent inventory evidence")
+				}
+				observed := evidence.Observation.Snapshot
+				if mode == "entry-bound" || mode == "aggregate-bound" {
+					entries, headerBytes := 4096, 0
+					problems := []string{"directory entry bound reached"}
+					if mode == "aggregate-bound" {
+						entries, headerBytes = 130, 8<<20
+						problems = []string{"rollout header unavailable or exceeds bound", "aggregate header bound reached"}
+					}
+					if observed.Entries != entries || observed.HeaderBytes != headerBytes || observed.Complete || !reflect.DeepEqual(observed.Problems, problems) {
+						t.Fatalf("collector cutoff: entries=%d bytes=%d complete=%t problems=%q; want entries=%d bytes=%d complete=false problems=%q", observed.Entries, observed.HeaderBytes, observed.Complete, observed.Problems, entries, headerBytes, problems)
+					}
+				} else {
+					baseline := evidence.Observation.Baseline
+					prefix, err := l.read(saved.RolloutRef)
+					if err != nil {
+						t.Fatal(err)
+					}
+					retained, err := l.read(cap.RolloutRef)
+					if err != nil || !bytes.Equal(retained, prefix) || !saved.Ended.Before(start.Started) || !reflect.DeepEqual(baseline.Resume, saved) || baseline.PrefixSHA256 != runner.Digest(prefix) {
+						t.Fatalf("resume lost its unchanged pre-Start prefix: read=%v baseline=%+v", err, baseline)
+					}
+					for n, snap := range []snapshot{baseline.Snapshot, observed} {
+						entries, candidates := 0, 1
+						if n == 1 && mode == "resume-old-date-extra" {
+							entries, candidates = 1, 2
+						}
+						if !snap.Complete || len(snap.Problems) != 0 || snap.Entries != entries || len(snap.Candidates) != candidates {
+							t.Fatalf("resume inventory %d did not isolate owned history: %+v", n, snap)
+						}
+						for _, date := range snap.Dates {
+							if date == "1999/01/01" {
+								t.Fatal("old saved leaf entered the date enumeration")
+							}
+						}
+						resumes := 0
+						for _, candidate := range snap.Candidates {
+							if candidate.Resume {
+								resumes++
+								if candidate.Session != saved.Identity.Session || filepath.Join(campaign.CodexHome, candidate.Path) != saved.Identity.Transcript {
+									t.Fatalf("resume inventory %d observed another saved transcript: %+v", n, candidate)
+								}
+							}
+						}
+						if resumes != 1 {
+							t.Fatalf("resume inventory %d retained %d saved candidates, want 1", n, resumes)
+						}
+					}
+					if mode == "resume-old-date-extra" && row.Reason != "independently observed owned rollout contradicts absence of new conversation activity" {
+						t.Fatalf("extra rollout failed for another reason: %+v", row)
+					}
+				}
+			}
+			after, err := os.ReadFile(filepath.Join(campaign.Home, ".config/agent-director/state.db"))
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatal("observer mutated database/schema")
+			}
+			index, err = r.Evidence.Index()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for ref := range index {
+				data, err := runner.Read(r.Evidence.Root, ref)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, canary := range []string{"interim-secret-canary", "interim-global-env-canary", "unrelated header canary", "unrelated message and goal body canary", "unrelated historical body canary"} {
+					if bytes.Contains(data, []byte(canary)) {
+						t.Fatalf("private provider data retained in %s", ref)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCodexReadinessObservationIntegrity(t *testing.T) {
+	// CR-1: the additive projection must remain tied to its indexed artifact
+	// at each structurally distinct Capture nesting site.
+	for _, site := range []string{"case", "saved-baseline", "goal-rpc", "person-answer"} {
+		t.Run(site, func(t *testing.T) {
+			phase := "fresh-ordinary"
+			if site == "goal-rpc" {
+				phase = "paused-goal"
+			}
+			if strings.HasPrefix(site, "person-") {
+				phase = "pre-trust-off"
+			}
+			f := specimenFor(t, phase)
+			f.modeledObservations(t)
+			f.loaded(t)
+			cap := &f.b.Cases[0].After
+			switch site {
+			case "saved-baseline":
+				cap = f.b.Cases[1].Baseline
+			case "goal-rpc":
+				cap = &f.b.Goal.RPC.After
+			case "person-answer":
+				cap = &f.b.Cases[0].Startup.People[0].Before
+			}
+			if err := json.Unmarshal([]byte(`{"rollout_observation_ref":"raw/wrong-observation.json"}`), cap); err != nil {
+				t.Fatal(err)
+			}
+			f.Put("raw/wrong-observation.json", []byte(`{"version":1}`))
+			if site == "person-answer" {
+				f.personPublication(t, f.b.Cases[0].Startup.People[0])
+			}
+			f.save()
+			_, err := Load(f.Root)
+			if err == nil || isMissing(err) || !strings.Contains(err.Error(), "rollout observation differs from indexed projection") {
+				t.Fatalf("contradictory observation was accepted: %v", err)
+			}
+		})
 	}
 }
 
@@ -415,9 +823,13 @@ func setupReadinessFixture(t *testing.T, kit, mode string) *readinessSetupFixtur
 	if err := os.Mkdir(home, 0700); err != nil {
 		t.Fatal(err)
 	}
+	codexHome := filepath.Join(home, ".codex")
+	if err := os.Mkdir(codexHome, 0700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	t.Setenv("CODEX_HOME", codexHome)
 	bin := filepath.Join(scope, "prerequisites")
 	for _, name := range []string{"claude", "tmux", "sqlite3", "bash", "cp", "jq"} {
 		path := filepath.Join(bin, name)

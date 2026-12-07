@@ -106,6 +106,10 @@ func TestCodexReadinessTranscriptControls(t *testing.T) {
 				}
 				return out
 			})
+			// This table mutates the logical transcript, so keep its ended copy
+			// coherent. Ended-only contradictions have their own table below.
+			f.rollout(&c.Ended, func([]byte) []byte { return f.Read(c.After.RolloutRef) })
+			f.b.Cases = f.b.Cases[:1]
 			f.save()
 			if _, err := Load(f.Root); err != nil {
 				t.Fatal(err)
@@ -129,14 +133,19 @@ func TestCodexReadinessTranscriptControls(t *testing.T) {
 }
 
 func TestCodexReadinessEndedFixtureBoundary(t *testing.T) {
-	// CR-2q-1: activity after the completed capture must not become an
-	// unchecked goal baseline, or escape the Startup Prompt's one-turn rule.
-	for _, phase := range []string{"startup-prompt", "paused-goal", "completed-goal"} {
+	// b.e37 CR-3 (and CR-2q-1): activity after After must fail its original
+	// case before Ended can be adopted as a later conversation's baseline.
+	for _, phase := range []string{"fresh-ordinary", "waiting-path", "startup-prompt", "paused-goal", "completed-goal"} {
 		for _, mode := range []string{"valid", "automatic-turn", "second-user", "changed-prefix"} {
 			t.Run(phase+"/"+mode, func(t *testing.T) {
 				var f *specimen
 				suffix := "fixture"
-				if phase == "startup-prompt" {
+				if phase == "fresh-ordinary" || phase == "waiting-path" {
+					f, suffix = specimenFor(t, phase), "item2"
+					if phase == "waiting-path" {
+						suffix = "item3"
+					}
+				} else if phase == "startup-prompt" {
 					f, suffix = startupSpecimen(t, phase), "startup"
 				} else {
 					f = goalSpecimen(t, phase)
@@ -183,6 +192,7 @@ func TestCodexReadinessEndedFixtureBoundary(t *testing.T) {
 						g.RPC.After.RolloutBytes = c.Ended.RolloutBytes
 					}
 				}
+				f.modeledObservations(t)
 				l := f.loaded(t)
 				if err := checkWholeInput(l, l.Bundle.Cases[0]); err != nil || !bytes.Equal(after, f.Read(c.After.RolloutRef)) {
 					t.Fatalf("ended-only control changed the already completed input: %v", err)
@@ -191,7 +201,11 @@ func TestCodexReadinessEndedFixtureBoundary(t *testing.T) {
 				if mode != "valid" {
 					status = "fail"
 				}
-				row := result(t, Analyze([]string{f.Root}, false), phase+"/"+suffix, status)
+				signal := phase + "/" + suffix
+				if phase == "waiting-path" {
+					signal = caseSignal(phase, c.ID, suffix)
+				}
+				row := result(t, Analyze([]string{f.Root}, false), signal, status)
 				if !strings.Contains(row.Reason, reason) {
 					t.Fatalf("wrong ended-boundary diagnosis: %+v", row)
 				}

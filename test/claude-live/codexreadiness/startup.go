@@ -155,7 +155,7 @@ func (e *exercise) startup(ctx context.Context) (err error) {
 					err = errors.Join(err, r.BindOwned(snapshot))
 					campaign := e.c
 					campaign.CWD, campaign.CodexHome = s.CWD, s.CodexHome
-					c.After = Collect(inspection, r, campaign, identity, label+"-partial", c.Start.Started)
+					c.After = e.collect(inspection, campaign, identity, label+"-partial", c.Start.Started)
 				}
 				done()
 			}
@@ -290,7 +290,14 @@ func (e *exercise) startup(ctx context.Context) (err error) {
 		}
 		e.b.Counts, c.Count = n, &charge
 	}
+	campaign := e.c
+	campaign.CWD, campaign.CodexHome = s.CWD, s.CodexHome
+	observer, err := e.observeStart(ctx, campaign, id, label, s.ExtraEnv, nil)
+	if err != nil {
+		return err
+	}
 	c.Start, _, err = r.AD(ctx, label+"-start", argv...)
+	observer.start = c.Start
 	c.Operations = append(c.Operations, Operation{Kind: "start", Command: c.Start.Stdout})
 	if err != nil {
 		return err
@@ -302,8 +309,6 @@ func (e *exercise) startup(ctx context.Context) (err error) {
 	if err = r.BindOwned(snapshot); err != nil {
 		return err
 	}
-	campaign := e.c
-	campaign.CWD, campaign.CodexHome = s.CWD, s.CodexHome
 	s.Until = c.Start.Ended.Add(time.Duration(s.GraceNS) + 2*PollInterval)
 	switch label {
 	case "pre-trust-off":
@@ -334,7 +339,7 @@ func (e *exercise) startup(ctx context.Context) (err error) {
 		})
 	}
 	c.Samples = p.stop()
-	c.After = Collect(ctx, r, campaign, i, label+"-after", c.Start.Started)
+	c.After = e.collect(ctx, campaign, i, label+"-after", c.Start.Started)
 	if err != nil {
 		return err
 	}
@@ -635,13 +640,29 @@ func (e *exercise) pauseCase(ctx context.Context, c *Case, campaign Campaign, in
 	c.Operations = append(c.Operations, Operation{Kind: "pause"})
 	c.Pause, _, err = e.r.AD(ctx, label+"-pause", "pause", "--instance-id", c.After.Identity.Instance)
 	if err != nil {
+		inspection, done := e.r.InspectionContext(ctx)
+		c.Ended = e.collect(inspection, campaign, c.After.Identity, label+"-pause-error", c.Start.Started)
+		done()
+		return errors.Join(err, e.pauseOutcome(*c))
+	}
+	c.Ended = e.collect(ctx, campaign, c.After.Identity, label+"-ended", c.Start.Started)
+	if err = e.pauseOutcome(*c); err != nil {
 		return err
 	}
-	c.Ended = Collect(ctx, e.r, campaign, c.After.Identity, label+"-ended", c.Start.Started)
 	if c.Ended.Identity.State != "ended" || len(c.Ended.Errors) != 0 {
 		return errors.New("owned pause did not produce a complete ended capture")
 	}
 	return e.markExited(ctx, c, index)
+}
+
+// Record only an evidenced contradiction as fail. ExecutePhase can still keep
+// an operational interruption incomplete without replacing this diagnostic.
+func (e *exercise) pauseOutcome(c Case) error {
+	err := checkPauseOutcome(Loaded{Root: e.r.Evidence.Root, Bundle: *e.b, Manifest: e.r.Manifest}, c)
+	if err != nil && !isMissing(err) {
+		e.r.Problem(c.ID+"/exit", "fail", err)
+	}
+	return err
 }
 
 func (e *exercise) markExited(ctx context.Context, c *Case, index int) error {
@@ -718,7 +739,7 @@ func (e *exercise) killCase(ctx context.Context, c *Case, campaign Campaign, ind
 		if _, _, err = e.r.AD(ctx, label+"-status", "status", "--instance-id", i.Instance); err != nil {
 			return err
 		}
-		c.Ended = Collect(ctx, e.r, campaign, i, fmt.Sprintf("%s-killed-%d", label, attempt), c.Start.Started)
+		c.Ended = e.collect(ctx, campaign, i, fmt.Sprintf("%s-killed-%d", label, attempt), c.Start.Started)
 		if _, err = e.rebindOwner(ctx, campaign, i); err != nil {
 			return err
 		}

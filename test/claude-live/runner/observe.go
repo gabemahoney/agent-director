@@ -63,7 +63,7 @@ var activityQueries = map[string]string{
 // ObserveIdentity is the shared narrow, read-only launch collector. It includes
 // no environment or unrelated conversation data and never runs active checks.
 func ObserveIdentity(ctx context.Context, path, id string) (Snapshot, error) {
-	return observeBound(ctx, path, id, map[string]string{"spawns": `SELECT instance_id,agent,state,life_number,session_id,jsonl_path,pid,proc_starttime,launch_token,tmux_socket,pane_id,pane_pid,pane_starttime,launch_started_at,end_reported_at,turn_starts FROM spawns WHERE instance_id=?`}, true)
+	return observeBound(ctx, path, id, map[string]string{"spawns": `SELECT instance_id,agent,state,life_number,session_id,jsonl_path,pid,proc_starttime,launch_token,tmux_socket,pane_id,pane_pid,pane_starttime,launch_started_at,end_reported_at,turn_starts,cwd FROM spawns WHERE instance_id=?`}, true)
 }
 
 func observe(ctx context.Context, path, id string, selected map[string]string) (Snapshot, error) {

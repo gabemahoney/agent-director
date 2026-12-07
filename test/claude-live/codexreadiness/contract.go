@@ -16,7 +16,7 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 // updating a hash requires re-reading its contract.
 var contractInputs = map[string]string{
 	"docs/caller-contract.md":               "bcde522134531756084df475fbb4872a933dd734cd80a4d7cae0fddecffddf23",
-	"pkg/api/sendkeys.go":                   "c13a713c6a24572ca79b0da8472c9b41956386651f921fc93d2d0872898b9d65",
+	"pkg/api/sendkeys.go":                   "65aea33f988ecda9398dc50fffb50a126e1c39835aade1489ddd8cbc0e9b317d",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
 	"pkg/api/sendkeys_legacy_submission.go": "429f8bb650037490a822e49e57b61e0df2a647a8b4f580ff4ffd87e5534404e6",
 	"pkg/api/input_admission.go":            "c50c7f5affa4582ec35cc6b5eb95e7962263e545319e9ec7c1d86ee241736ff3",

@@ -15,11 +15,15 @@ import (
 )
 
 func TestCodexReadinessOfflineCLI(t *testing.T) {
-	for _, status := range []string{"pass", "fail", "not_completed"} {
-		t.Run(status, func(t *testing.T) {
+	for _, mode := range []string{"retained", "fail", "not_completed"} {
+		t.Run(mode, func(t *testing.T) {
+			status := mode
+			if mode == "retained" {
+				status = "not_completed"
+			}
 			f := readinessfix.New(t, "fresh-ordinary")
 			b := readinessfix.Decode[codexreadiness.Bundle](f, "raw/readiness.json")
-			switch status {
+			switch mode {
 			case "fail":
 				b.Cases[0].Sends[0].Argv = append(b.Cases[0].Sends[0].Argv, "--no-enter")
 				var lines []byte
@@ -44,7 +48,7 @@ func TestCodexReadinessOfflineCLI(t *testing.T) {
 			f.JSON("raw/readiness.json", b)
 			f.Reindex()
 			roots, complete := []string{f.Root}, "false"
-			if status == "pass" {
+			if mode == "retained" {
 				roots, complete = nil, "true"
 				for _, capture := range readinessfix.Campaign(t) {
 					roots = append(roots, capture.Root)
@@ -54,9 +58,6 @@ func TestCodexReadinessOfflineCLI(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			code := run([]string{"codex-readiness-analyze", "--captures", strings.Join(roots, ","), "--out", out, "--complete=" + complete}, &stdout, &stderr)
 			wantCode := 1
-			if status == "pass" {
-				wantCode = 0
-			}
 			var got runner.Verdict
 			if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 				t.Fatalf("CLI JSON: %v stderr=%s", err, &stderr)
@@ -64,7 +65,7 @@ func TestCodexReadinessOfflineCLI(t *testing.T) {
 			if code != wantCode || stderr.Len() != 0 || got.Status != status {
 				t.Fatalf("exit=%d verdict=%s stderr=%s", code, got.Status, &stderr)
 			}
-			want := codexreadiness.Analyze(roots, status == "pass")
+			want := codexreadiness.Analyze(roots, mode == "retained")
 			canonical := func(v any) any {
 				b, err := json.Marshal(v)
 				if err != nil {
@@ -91,7 +92,23 @@ func TestCodexReadinessOfflineCLI(t *testing.T) {
 					t.Fatal("CLI lost scope disclaimer")
 				}
 			}
-			if status != "pass" {
+			if mode == "retained" {
+				// Historical captures retain input proof, but lack rollout observations.
+				for signal, expected := range map[string]string{
+					"fresh-ordinary/item1":           "not_completed",
+					"fresh-ordinary/no-input-prefix": "not_completed",
+					"fresh-ordinary/item2":           "pass",
+				} {
+					found := false
+					for _, row := range got.Results {
+						found = found || row.SignalID == signal && row.Status == expected
+					}
+					if !found {
+						t.Fatalf("retained CLI signal %s: want %s", signal, expected)
+					}
+				}
+			}
+			if mode != "retained" {
 				found := false
 				for _, row := range got.Results {
 					found = found || row.SignalID == "fresh-ordinary/item2" && row.Status == status
@@ -105,13 +122,17 @@ func TestCodexReadinessOfflineCLI(t *testing.T) {
 }
 
 func TestCodexReadinessQualificationCLI(t *testing.T) {
-	for _, status := range []string{"pass", "not_completed", "fail"} {
-		t.Run(status, func(t *testing.T) {
+	for _, mode := range []string{"retained", "not_completed", "fail"} {
+		t.Run(mode, func(t *testing.T) {
+			status := mode
+			if mode == "retained" {
+				status = "not_completed"
+			}
 			var roots []string
 			var sources []string
 			var campaign string
 			var captures []*readinessfix.Fixture
-			if status == "pass" {
+			if mode == "retained" {
 				// Real cr-e37i observations, explicitly altered TEST source kits.
 				captures = readinessfix.FinalCampaign(t)
 				sources = readinessfix.AlteredSources(t, captures, "docs-tests")
@@ -134,9 +155,6 @@ func TestCodexReadinessQualificationCLI(t *testing.T) {
 			code := run([]string{"codex-readiness-qualify", "--captures", strings.Join(roots, ","), "--source-kits", strings.Join(sources, ","), "--matrix-campaign", campaign, "--other-campaign", campaign, "--out", out}, &stdout, &stderr)
 			var got runner.Verdict
 			wantCode := 1
-			if status == "pass" {
-				wantCode = 0
-			}
 			if err := json.Unmarshal(stdout.Bytes(), &got); err != nil || code != wantCode || stderr.Len() != 0 || got.Status != status {
 				for _, row := range got.Results {
 					if row.Status != "pass" {
@@ -169,13 +187,24 @@ func TestCodexReadinessQualificationCLI(t *testing.T) {
 			found := false
 			for _, row := range got.Results {
 				otherStatus := "not_completed"
-				if status == "pass" {
+				if mode == "retained" {
 					otherStatus = "pass"
 				}
 				found = found || row.SignalID == "SR-7.2/startup-prompt/startup" && row.Status == otherStatus
 			}
 			if !found {
 				t.Fatal("matrix-only imports invented a required other-case result")
+			}
+			if mode == "retained" {
+				for _, signal := range []string{"items-1-5", "other-cases", "SR-7.2/pre-trust-off/startup", "SR-7.2/not-signed-in/startup", "SR-7.2/version-unqualified/startup", "SR-7.2/paused-goal/fixture", "SR-7.2/paused-goal/resume", "SR-7.2/completed-goal/fixture", "SR-7.2/completed-goal/item4", "SR-7.2/item4/fresh", "SR-7.2/item4/reuse-codex", "SR-7.2/item4/reuse-claude", "SR-7.2/item4/resume", "goals/independent"} {
+					found := false
+					for _, row := range got.Results {
+						found = found || row.SignalID == signal && row.Status == "not_completed"
+					}
+					if !found {
+						t.Fatalf("retained qualification signal %s: want not_completed", signal)
+					}
+				}
 			}
 			for _, name := range []string{"qualification.json", "verdict.json", "release-content.txt", "derived-index.json", "runs/" + campaign + "/report.json"} {
 				data, err := os.ReadFile(filepath.Join(out, name))
@@ -187,7 +216,7 @@ func TestCodexReadinessQualificationCLI(t *testing.T) {
 					t.Fatalf("CLI/direct export differs for %s: %v", name, err)
 				}
 				size := "283687 bytes"
-				if status == "pass" {
+				if mode == "retained" {
 					size = "283686 bytes"
 				}
 				if name == "release-content.txt" && (!strings.Contains(string(data), "Unpublished readiness qualification handoff\nStatus: "+status) || !strings.Contains(string(data), size) || !strings.Contains(string(data), "polling: 250 ms")) {
@@ -198,7 +227,7 @@ func TestCodexReadinessQualificationCLI(t *testing.T) {
 					if err := json.Unmarshal(data, &q); err != nil || !reflect.DeepEqual(q.Counts, serializedWant.Counts) || !reflect.DeepEqual(q.Profiles, serializedWant.Profiles) || !reflect.DeepEqual(q.Delays, serializedWant.Delays) || !reflect.DeepEqual(q.Runs[campaign].Attempts, serializedWant.Runs[campaign].Attempts) {
 						t.Fatalf("CLI export changed callable history/counts/profile/measurements: %v", err)
 					}
-					if status == "pass" && (q.CodexSends != 18 || q.ClaudeSends != 0 || len(q.Runs) != 1 || len(q.Sources) != 2) {
+					if mode == "retained" && (q.CodexSends != 18 || q.ClaudeSends != 0 || len(q.Runs) != 1 || len(q.Sources) != 2) {
 						t.Fatal("CLI lost one-campaign qualification/test-kit receipts")
 					}
 				}

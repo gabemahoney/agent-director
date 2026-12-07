@@ -109,7 +109,7 @@ func (e *exercise) readPersonPane(ctx context.Context, c *Case, campaign Campaig
 	if runner.Number(row, "pane_pid") <= 0 || runner.Text(row, "pane_starttime") == "" {
 		return boundary, pane, "", nil
 	}
-	boundary = Collect(ctx, e.r, campaign, i, draw, c.Start.Started)
+	boundary = e.collect(ctx, campaign, i, draw, c.Start.Started)
 	if len(boundary.Errors) != 0 || boundary.Record == nil || !boundary.Record.Watched || boundary.Marker != nil || boundary.Ready || boundary.Identity.State != "pending" {
 		return boundary, pane, "", nil
 	}

@@ -312,7 +312,7 @@ func checkCaptureBinding(l Loaded, cap Capture) error {
 
 func checkCaptureEvidence(l Loaded, cap Capture) error {
 	var problems []error
-	problems = append(problems, checkCaptureBinding(l, cap))
+	problems = append(problems, checkCaptureBinding(l, cap), checkRolloutObservationEvidence(l, cap))
 	if len(cap.Errors) != 0 {
 		problems = append(problems, ErrMissing)
 	}

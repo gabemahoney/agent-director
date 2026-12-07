@@ -43,7 +43,10 @@ func phaseFixture(t *testing.T) *exercise {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	c := Campaign{Schema: Schema, ID: "phase-test", Home: r.Home, Root: root, CWD: root, Store: "phase-store", CodexTemplate: "live-codex", ClaudeTemplate: "live-claude"}
+	c := Campaign{Schema: Schema, ID: "phase-test", Home: r.Home, Root: root, CWD: root, CodexHome: filepath.Join(r.Home, ".codex"), Store: "phase-store", CodexTemplate: "live-codex", ClaudeTemplate: "live-claude"}
+	if err := os.MkdirAll(c.CodexHome, 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := writeJSON(filepath.Join(root, "counts.json"), Counts{Schema: Schema, Campaign: c.ID}); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +54,7 @@ func phaseFixture(t *testing.T) *exercise {
 		t.Fatal(err)
 	}
 	b := &Bundle{Schema: Schema, Campaign: c, Attempt: "A", PollMilliseconds: 250}
-	return &exercise{r: r, c: c, b: b, o: Options{Attempt: "A"}}
+	return &exercise{r: r, c: c, b: b, o: Options{Attempt: "A"}, goalEnvironment: goalEnvironmentFixture{home: c.Home, codexHome: c.CodexHome, socket: r.Socket}}
 }
 
 // Repair 7: an exit proof must refresh a late agent binding on the same Start,
@@ -320,6 +323,10 @@ func TestCodexReadinessPhaseWaitingImports(t *testing.T) {
 			b.save()
 			codex := specimenFor(t, "reuse-codex-immediate")
 			claude := specimenFor(t, "reuse-claude-immediate")
+			// This semantic import control needs independently observed prefixes.
+			for _, f := range []*specimen{a, b, codex, claude} {
+				f.modeledObservations(t)
+			}
 			e := phaseFixture(t)
 			e.c = a.b.Campaign
 			e.o.Imports = []string{a.Root, b.Root, codex.Root, claude.Root}
@@ -961,18 +968,23 @@ type readinessCall struct {
 
 func driveReadiness(t *testing.T, e *exercise, run func(context.Context) error, command func(readinessCall) error, onSleep ...func(readinessCall) (time.Duration, bool, error)) error {
 	t.Helper()
-	// Cleanup gets a separate production context. Bound its test barriers too,
-	// rather than inheriting the runner's nine-minute deadline after a miss.
-	barriers, stopBarriers := context.WithTimeout(context.Background(), 8*time.Second)
+	// Race measurements for t3.hm7.64.7m.h9 reached 3.16s per history on
+	// a quiet scheduler host. Allow roughly 10x for shared-host contention;
+	// these wall-clock bounds detect hangs, not readiness performance.
+	// Cleanup has a separate production context, but stays within outerBound.
+	const historyBound, callBound, outerBound = 30 * time.Second, 20 * time.Second, 45 * time.Second
+	historyStarted := time.Now()
+	barriers, stopBarriers := context.WithTimeoutCause(context.Background(), outerBound, errors.New("outer context expired"))
 	defer stopBarriers()
-	ctx, cancel := context.WithTimeout(barriers, 5*time.Second)
+	ctx, cancel := context.WithTimeoutCause(barriers, historyBound, errors.New("history context expired"))
 	defer cancel()
 	historyDeadline, _ := ctx.Deadline()
 	calls := make(chan readinessCall)
 	barrierFailures := make(chan error, 1)
 	invoke := func(parent context.Context, argv []string, out, errout io.Writer, sleep bool, delay time.Duration) error {
+		callStarted := time.Now()
 		deadline, _ := parent.Deadline()
-		callCtx, stop := context.WithTimeout(parent, 3*time.Second)
+		callCtx, stop := context.WithTimeoutCause(parent, callBound, errors.New("call context expired"))
 		defer stop()
 		stopOnShutdown := context.AfterFunc(barriers, stop)
 		defer stopOnShutdown()
@@ -986,7 +998,11 @@ func driveReadiness(t *testing.T, e *exercise, run func(context.Context) error, 
 			label = fmt.Sprintf("sleep %s (cleanup=%t)", delay, c.cleanup)
 		}
 		failed := func(stage string) error {
-			err := fmt.Errorf("driver %s for %s: %w", stage, label, callCtx.Err())
+			cause := context.Cause(callCtx)
+			if barriers.Err() != nil {
+				cause = context.Cause(barriers)
+			}
+			err := fmt.Errorf("driver %s for %s: %w (cause=%v; call elapsed=%s/%s, history elapsed=%s/%s; contexts: call=%v, history=%v, outer=%v)", stage, label, callCtx.Err(), cause, time.Since(callStarted), callBound, time.Since(historyStarted), historyBound, callCtx.Err(), ctx.Err(), barriers.Err())
 			if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
 				select {
 				case barrierFailures <- err:
@@ -1027,7 +1043,11 @@ func driveReadiness(t *testing.T, e *exercise, run func(context.Context) error, 
 	}
 	e.r.Sleep = func(ctx context.Context, delay time.Duration) error { return invoke(ctx, nil, nil, nil, true, delay) }
 	clock := tmuxfix.NewClock(e.r.Manifest.Started)
-	e.r.Now, e.r.Commands.Now = clock.Now, clock.Now
+	now := func() time.Time {
+		clock.Advance(time.Nanosecond)
+		return clock.Now()
+	}
+	e.r.Now, e.r.Commands.Now = now, now
 	finished := make(chan error, 1)
 	go func() { finished <- run(ctx) }()
 	var waiting []readinessCall
@@ -1043,14 +1063,14 @@ func driveReadiness(t *testing.T, e *exercise, run func(context.Context) error, 
 			default:
 			}
 			if timedOut || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				t.Fatalf("driver history exceeded 5s: last command=%v, problems=%+v", lastCommand, e.r.Manifest.Problems)
+				t.Fatalf("driver history exceeded %s: cause=%v, history elapsed=%s; last command=%v, problems=%+v", historyBound, context.Cause(ctx), time.Since(historyStarted), lastCommand, e.r.Manifest.Problems)
 			}
 			return err
 		case <-barriers.Done():
 			cancel()
-			t.Fatalf("driver did not finish within the 8s test bound; last command=%v, pending sleeps=%d", lastCommand, len(waiting))
+			t.Fatalf("driver did not finish within the %s test bound: cause=%v, history elapsed=%s; last command=%v, pending sleeps=%d", outerBound, context.Cause(barriers), time.Since(historyStarted), lastCommand, len(waiting))
 		case <-watchdog:
-			// Allow at most the remaining three seconds for cleanup to drain.
+			// Allow only the remainder of outerBound for cleanup to drain.
 			watchdog, timedOut = nil, true
 			cancel()
 		case c := <-calls:
@@ -1150,10 +1170,10 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 	kit := readinessKit(t)
 	for _, mode := range []string{
 		"pair", "separate", "uncertain-text", "uncertain-send-stderr", "uncertain-send-stdout", "submitted-text", "claude-reuse", "lifecycle",
-		"lifecycle-resume-saved", "lifecycle-resume-no-session", "lifecycle-resume-unexpected-success",
+		"lifecycle-resume-no-session", "lifecycle-resume-unexpected-success",
 		"lifecycle-fresh-unexpected-success", "lifecycle-resume-error", "lifecycle-resume-cancel",
 		"lifecycle-resume-unavailable", "lifecycle-resume-malformed", "lifecycle-resume-stdout",
-		"zero-submitted", "zero-limit", "zero-last", "budget", "deadline", "planned-waiting", "pause-error", "zero-pause-error",
+		"zero-submitted", "zero-limit", "zero-last", "budget", "deadline", "planned-waiting", "ended-turn", "waiting-ended-user", "pause-error", "zero-pause-error",
 		"goal-kill", "goal-resume-error", "goal-resume-cancel", "goal-kill-failed",
 		"goal-delayed-pid", "goal-missing-pid", "goal-completed-readiness-pid", "startup-prompt-delayed-pid",
 		"goal-paused-agent-before-argv", "goal-paused-agent-after-argv", "goal-completed-readiness-before-argv", "goal-completed-readiness-after-argv",
@@ -1179,16 +1199,20 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 			nullAgent := personCaller && mode != "person-row-changed" || startupCaller && !startupPrompt && mode != "startup-version-agent"
 			zeroCompletion := mode == "zero-limit" || mode == "zero-last"
 			pauseFailure := mode == "pause-error" || mode == "zero-pause-error"
+			endedFault := mode == "ended-turn" || mode == "waiting-ended-user"
 			uncertainSend := mode == "uncertain-send-stderr" || mode == "uncertain-send-stdout"
 			uncertainty := `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false}}`
 			resumeLifecycle := strings.HasPrefix(mode, "lifecycle-resume-")
-			lifecycleHistory := resumeLifecycle || mode == "lifecycle-fresh-unexpected-success"
-			noSessionSeed := lifecycleHistory && mode != "lifecycle-resume-saved"
+			lifecycleHistory := resumeLifecycle || mode == "lifecycle-fresh-unexpected-success" || mode == "lifecycle"
+			noSessionSeed := lifecycleHistory
 			kind := "fresh"
 			if resumeLifecycle {
 				kind = "resume"
 			}
 			resumeOutcome := strings.TrimPrefix(mode, "lifecycle-"+kind+"-")
+			if mode == "lifecycle" {
+				resumeOutcome = "no-session"
+			}
 			unexpectedResume := noSessionSeed && resumeOutcome != "no-session"
 			unresolvedResume := resumeOutcome == "unavailable"
 			var e *exercise
@@ -1196,6 +1220,11 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 			if noSessionSeed {
 				// CR-7: retain the real RunPhase finalizer, receipt and runtime.
 				f := setupReadinessFixture(t, kit, "valid")
+				tmuxPath, err := exec.LookPath("tmux")
+				if err != nil {
+					t.Fatal(err)
+				}
+				putTestFile(t, tmuxPath, []byte("#!/bin/sh\ncase \" $* \" in\n*' show-options '*) printf 'update-environment[0] HOME\\nupdate-environment[1] CODEX_HOME\\n';;\n*' show-environment '*) printf 'unset HOME;\\nunset CODEX_HOME;\\n';;\n*) exit 99;;\nesac\n"))
 				setup := f.newRun("setup")
 				v, err := RunSetup(context.Background(), setup, f.o)
 				if err != nil || v.Status != "pass" {
@@ -1300,6 +1329,7 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 				r.Manifest.Candidate = e.c.Kit.BaseCommit + "/" + e.c.Kit.SnapshotTree
 				r.Manifest.ProviderVersion = e.c.ClaudeVersion
 			}
+			e.goalEnvironment = goalEnvironmentFixture{home: e.c.Home, codexHome: e.c.CodexHome, socket: e.r.Socket}
 			priorAttempts := 0
 			if mode == "zero-last" {
 				priorAttempts = 3
@@ -1313,18 +1343,23 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 			if mode == "claude-reuse" {
 				e.o.Phase = "reuse-claude-ordinary"
 			}
-			if zeroCompletion || mode == "lifecycle" {
-				e.o.Phase = "concurrent"
-				if mode == "lifecycle" {
+			if zeroCompletion || mode == "lifecycle" || endedFault {
+				switch {
+				case zeroCompletion:
+					e.o.Phase = "concurrent"
+				case mode == "lifecycle":
 					e.o.Phase = "lifecycle-fresh"
+				case mode == "waiting-ended-user":
+					e.o.Phase = "waiting-path"
 				}
 				e.b.RunID, e.b.Phase = e.r.Manifest.RunID, e.o.Phase
+				e.b.Attempt = e.o.Attempt
 				e.b.Kit, e.b.Product = e.c.Kit, e.c.Product
 				e.r.Manifest.Phase = "codex-readiness-" + e.o.Phase
 				e.r.Manifest.Candidate = e.c.Kit.BaseCommit + "/" + e.c.Kit.SnapshotTree
 				e.r.Manifest.ProviderVersion = e.c.ClaudeVersion
 			}
-			if mode == "planned-waiting" {
+			if mode == "planned-waiting" || mode == "waiting-ended-user" {
 				for _, phase := range []string{"fresh-immediate", "reuse-codex-immediate", "reuse-claude-immediate"} {
 					f := specimenFor(t, phase)
 					f.inCampaign(t, e.c)
@@ -1352,7 +1387,7 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 							})
 						}
 					}
-					f.save()
+					f.modeledObservations(t)
 					e.o.Imports = append(e.o.Imports, f.Root)
 				}
 				report := analyzeForHome(e.o.Imports, false, e.c.Home)
@@ -1619,7 +1654,7 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 						if err := beforeCleanupStop(); err != nil {
 							return err
 						}
-						if unexpectedResume {
+						if unexpectedResume && resumePID > 0 {
 							gone, err := runner.ProcessGone(resumePID, resumeStart)
 							if err != nil || gone == unresolvedResume {
 								return fmt.Errorf("resume exit before finalization: gone=%t unresolved=%t: %v", gone, unresolvedResume, err)
@@ -1754,16 +1789,16 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 						lifeNumber++
 					}
 					priorAgent = agent
-					if nullAgent || noSessionSeed && starts == 1 || completedGoal && starts == 4 {
+					if verb != "resume" {
 						session, transcript = "", ""
-					} else if verb != "resume" {
-						session = fmt.Sprintf("session-%d", starts)
-						if caller {
-							session = callerThread
+						// A fresh no-input Start has no provider conversation. A
+						// Startup Prompt and the covered Claude seed create theirs now.
+						if startupPrompt || agent == "claude" {
+							session = fmt.Sprintf("30000000-0000-4000-8000-%012d", starts)
+							transcript = filepath.Join(e.c.CodexHome, "sessions", e.r.Now().Format("2006/01/02"), session+".jsonl")
+							meta, _ := json.Marshal(map[string]any{"type": "session_meta", "timestamp": e.r.Now(), "payload": map[string]any{"id": session, "cwd": e.c.CWD, "cli_version": "0.166.0"}})
+							putTestFile(t, transcript, append(meta, '\n'))
 						}
-						transcript = filepath.Join(e.c.CodexHome, "sessions", session+".jsonl")
-						meta, _ := json.Marshal(map[string]any{"type": "session_meta", "payload": map[string]any{"id": session, "cwd": e.c.CWD, "cli_version": "0.166.0"}})
-						putTestFile(t, transcript, append(meta, '\n'))
 					}
 					pid, start, end := bindingfix.Child(t)
 					if paneGoal && starts > 1 {
@@ -2034,6 +2069,18 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 					}
 					putTestFile(t, trailPath, append(event, '\n'))
 					if !hasArg(call.argv, "--no-enter") || mode == "submitted-text" || mode == "zero-submitted" {
+						if transcript == "" {
+							session = fmt.Sprintf("30000000-0000-4000-8000-%012d", starts)
+							if caller {
+								session = callerThread
+							}
+							transcript = filepath.Join(e.c.CodexHome, "sessions", e.r.Now().Format("2006/01/02"), session+".jsonl")
+							meta, _ := json.Marshal(map[string]any{"type": "session_meta", "timestamp": e.r.Now(), "payload": map[string]any{"id": session, "cwd": e.c.CWD, "cli_version": "0.166.0"}})
+							putTestFile(t, transcript, append(meta, '\n'))
+							if applied := apitest.ApplyAgentHook(t, dbPath, instance, "SessionStart", session, storefix.HookAgent("codex"), storefix.HookTranscript(transcript, true)); !applied.Applied {
+								return errors.New("submitted provider conversation was not bound")
+							}
+						}
 						b, err := os.ReadFile(transcript)
 						if err != nil {
 							return err
@@ -2079,6 +2126,26 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 					}
 					if verb == "pause" {
 						pauses++
+						if endedFault && pauses == 1 {
+							// CR-3: After was already collected and checked. Only the
+							// provider's through-exit bytes now contradict that input.
+							raw, err := os.ReadFile(transcript)
+							if err != nil {
+								return err
+							}
+							payloads := []map[string]string{{"type": "task_started"}, {"type": "task_complete"}}
+							if mode == "waiting-ended-user" {
+								payloads = []map[string]string{{"type": "user_message", "message": pendingText}}
+							}
+							for _, payload := range payloads {
+								row, err := json.Marshal(map[string]any{"type": "event_msg", "payload": payload})
+								if err != nil {
+									return err
+								}
+								raw = append(raw, append(row, '\n')...)
+							}
+							putTestFile(t, transcript, raw)
+						}
 						if mode == "startup-trust-retain" {
 							return goalKillFailure
 						}
@@ -2098,6 +2165,9 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 							}
 							trail, _ := json.Marshal(map[string]any{"ts": e.r.Now().UTC(), "event": "ad.pause.diagnostic", "instance_id": instance})
 							for suffix, path := range map[string]string{"codex-tui.log": filepath.Join(launchDir, "codex-log/codex-tui.log"), "rollout.jsonl": transcript, "trail.jsonl": trailPath} {
+								if path == "" {
+									continue
+								}
 								b, err := os.ReadFile(path)
 								if err != nil {
 									return err
@@ -2132,20 +2202,25 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 						if err := beforeCleanupStop(); err != nil {
 							return err
 						}
-						if unresolvedResume {
+						if unresolvedResume && resumePID > 0 {
 							// The readable row is still the exited seed. Its kill is a
 							// no-op and cannot prove the unseen resumed child exited.
 							_, err := io.WriteString(call.out, "{}")
 							return err
 						}
-						if noSessionSeed {
+						// Before any resume launch, stop still owns the fresh child.
+						if noSessionSeed && resumePID > 0 {
 							gone, err := runner.ProcessGone(resumePID, resumeStart)
 							if err != nil || gone {
 								return fmt.Errorf("resumed process not live before cleanup: gone=%t: %v", gone, err)
 							}
 						}
 						if pauseFailure {
-							if len(lateCaptures) != 3 || len(earlyCaptures) < 4 {
+							wantLate := 3
+							if mode == "zero-pause-error" {
+								wantLate = 2
+							}
+							if len(lateCaptures) != wantLate || len(earlyCaptures) < 4 {
 								return errors.New("pause error control did not reach both capture boundaries")
 							}
 							if err := checkPauseCapture(); err != nil {
@@ -2205,7 +2280,10 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 						}
 					}
 					if verb == "pause" && pauseFailure {
-						return stopReason // Later get sees exit; the failed pause still failed.
+						// A completed failure needs its recorded public reply. Later
+						// exit evidence cannot erase the measured pause result.
+						_, replyErr := io.WriteString(call.errout, "{\"err_name\":\"ErrPauseTimeout\"}\n")
+						return errors.Join(stopReason, replyErr)
 					}
 				case "read-pane":
 					if personCaller {
@@ -2332,13 +2410,13 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 					return personErr
 				}
 				switch mode {
-				case "pair", "claude-reuse", "budget", "pause-error":
+				case "pair", "claude-reuse", "budget", "pause-error", "ended-turn":
 					return e.dispatch(ctx)
-				case "planned-waiting":
+				case "planned-waiting", "waiting-ended-user":
 					return e.waitingPath(ctx)
 				case "lifecycle":
 					return e.lifecycle(ctx, "fresh")
-				case "lifecycle-resume-saved", "lifecycle-resume-no-session", "lifecycle-resume-unexpected-success":
+				case "lifecycle-resume-no-session", "lifecycle-resume-unexpected-success":
 					return e.lifecycle(ctx, "resume")
 				case "uncertain-send-stderr", "uncertain-send-stdout":
 					_, err := e.start(ctx, "live-"+e.r.Manifest.RunID+"-uncertain", "fresh", "ordinary", "matrix", nil, "saffron")
@@ -2582,7 +2660,7 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 					return err
 				}
 				e.r.Finalize = func(context.Context) error {
-					if zeroCompletion || resumeLifecycle || mode == "lifecycle" || caller {
+					if zeroCompletion || resumeLifecycle || mode == "lifecycle" || caller || endedFault {
 						var err error
 						e.b.Counts, err = LoadCounts(e.c)
 						if err != nil {
@@ -3205,6 +3283,9 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 					}
 					t.Fatalf("unexpected RunPhase failure: %+v; phase error=%v; owned=%+v", problem, phaseErr, manifest.Owned)
 				}
+				if (pauseFailure && strings.HasSuffix(problem.SignalID, "/exit") || endedFault && strings.HasSuffix(problem.SignalID, "/input")) && problem.Status == "fail" {
+					continue
+				}
 				if problem.SignalID != "phase" || phaseErr == nil || problem.Reason != phaseErr.Error() {
 					t.Fatalf("unexpected cleanup/finalization failure: %+v; phase error=%v; owned=%+v", problem, phaseErr, manifest.Owned)
 				}
@@ -3229,6 +3310,24 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 						t.Fatalf("RunPhase verdict erased resume failure: %+v", verdict)
 					}
 				}
+			} else if pauseFailure || endedFault {
+				suffix := "/exit"
+				expected := "completed pause returned ErrPauseTimeout"
+				if endedFault {
+					suffix = "/input"
+					expected = "unexpected additional model turn in a one-prompt fixture"
+					if mode == "waiting-ended-user" {
+						expected = "first input was duplicated, split, truncated or joined"
+					}
+				}
+				if verdict.Status != "fail" {
+					t.Fatalf("expected %s failure diagnostic %q was erased: %+v", suffix, expected, verdict)
+				}
+				row := result(t, Report{Verdict: verdict}, e.b.Cases[0].ID+suffix, "fail")
+				if !strings.Contains(row.Reason, expected) {
+					t.Fatalf("wrong %s failure diagnostic: got %q, want %q", suffix, row.Reason, expected)
+				}
+				result(t, Report{Verdict: verdict}, "phase", "not_completed")
 			} else if verdict.Status != wantStatus || len(verdict.Results) != 1 || verdict.Results[0].SignalID != "phase" || verdict.Results[0].Status != wantStatus || phaseErr != nil && verdict.Results[0].Reason != phaseErr.Error() {
 				t.Fatalf("retained driver verdict: want %s, got %+v", wantStatus, verdict)
 			}
@@ -3305,8 +3404,15 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 					}
 				}
 				if noSessionSeed {
-					if life.Start != seed.ID || life.Resume != "" || life.NoSession == nil || seed.Ended.Identity.Session != "" || seed.Ended.Identity.Transcript != "" || !seed.Ended.RolloutAbsent || seed.Ended.RolloutRef != "" {
+					if life.Start != seed.ID || life.Resume != "" || life.NoSession == nil || seed.Ended.Identity.Session != "" || seed.Ended.Identity.Transcript != "" || seed.Ended.RolloutRef != "" {
 						t.Fatalf("no-session seed/refusal binding lost: %+v %+v", seed, life)
+					}
+					loaded, err := loadForHome(e.r.Evidence.Root, e.c.Home)
+					if err != nil || !loaded.Attributable {
+						t.Fatalf("no-session lifecycle evidence failed loading/attribution: attributable=%t err=%v", loaded.Attributable, err)
+					}
+					if err := checkNoSessionEvidence(loaded, seed); err != nil {
+						t.Fatalf("no-session seed lacks verified absence: %v", err)
 					}
 					var raw runner.Snapshot
 					if err := readJSON(e.r.Evidence.Root, seed.Ended.IdentityRef, &raw); err != nil {
@@ -3414,6 +3520,28 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 				}
 				return
 			}
+			if endedFault {
+				if phaseErr == nil || starts != 1 || sends != 1 || pauses != 1 || len(e.b.Cases) != 1 || len(chargesAtSend) != 1 || !manifest.Owned[0].Exited {
+					t.Fatalf("ended contradiction continued or lost cleanup: starts=%d sends=%d pauses=%d counts=%+v err=%v", starts, sends, pauses, n, phaseErr)
+				}
+				c := e.b.Cases[0]
+				if err := VerifyWholeInput(e.r.Evidence.Root, e.c, c); err != nil {
+					t.Fatalf("After was not a valid completed input: %v", err)
+				}
+				if c.Baseline != nil || c.Problem != phaseErr.Error() || c.Count == nil || chargesAtSend[0] != n.Codex {
+					t.Fatal("ended failure changed charge or baseline history")
+				}
+				retainDriverPrerequisites(t, e)
+				if _, err := loadForHome(e.r.Evidence.Root, e.c.Home); err != nil {
+					t.Fatal(err)
+				}
+				suffix := "item2"
+				if mode == "waiting-ended-user" {
+					suffix = "item3"
+				}
+				result(t, analyzeForHome([]string{e.r.Evidence.Root}, false, e.c.Home), caseSignal(e.o.Phase, c.ID, suffix), "fail")
+				return
+			}
 			if uncertainSend {
 				// b.np2: an observed reply cannot turn uncertain transport into
 				// success, replay the input, or refund its persisted charge.
@@ -3456,13 +3584,19 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 					t.Fatalf("pause error retried/sent/charged or lost cleanup: starts=%d sends=%d pauses=%d kills=%d count=%+v err=%v", starts, sends, pauses, kills, n, phaseErr)
 				}
 				c := e.b.Cases[0]
-				if c.Exited || c.Problem != phaseErr.Error() || c.Pause.ExitCode != 1 || len(c.Ended.Errors) != 0 || c.Ended.Identity.State != "ended" || c.Ended.IdentityRef != "raw/"+pauseLabel+"-pause-error-identity.json" || c.Ended.RecordRef != "raw/"+pauseLabel+"-pause-error-readiness.json" || c.Ended.RolloutBytes != int64(len(lateCaptures["rollout.jsonl"])) {
+				if c.Exited || c.Problem != phaseErr.Error() || c.Pause.ExitCode != 1 || c.Pause.Timeout || c.Pause.SpawnError != "" || len(c.Ended.Errors) != 0 || c.Ended.Identity.State != "ended" || c.Ended.IdentityRef != "raw/"+pauseLabel+"-pause-error-identity.json" || c.Ended.RecordRef != "raw/"+pauseLabel+"-pause-error-readiness.json" || c.Ended.RolloutBytes != int64(len(lateCaptures["rollout.jsonl"])) {
 					t.Fatalf("diagnostic capture promoted failed pause to success or lost facts: %+v", c)
+				}
+				if reply, err := runner.Read(e.r.Evidence.Root, c.Pause.Stderr); err != nil || string(reply) != "{\"err_name\":\"ErrPauseTimeout\"}\n" {
+					t.Fatalf("completed pause lost its original error reply: %q: %v", reply, err)
 				}
 				if err := checkPauseCapture(); err != nil {
 					t.Fatal(err)
 				}
-				for _, ref := range []string{c.Ended.IdentityRef, c.Ended.RecordRef, c.Ended.LogRef, c.Ended.RolloutRef, c.Ended.TrailRef} {
+				for _, ref := range []string{c.Pause.Stdout, c.Pause.Stderr, c.Ended.IdentityRef, c.Ended.RecordRef, c.Ended.LogRef, c.Ended.RolloutRef, c.Ended.TrailRef} {
+					if ref == "" {
+						continue
+					}
 					b, err := runner.Read(e.r.Evidence.Root, ref)
 					if err != nil || manifest.Artifacts[ref] != (runner.Artifact{SHA256: runner.Digest(b), Bytes: int64(len(b))}) {
 						t.Fatalf("manifest lost pause-error artifact %s: %v", ref, err)
@@ -3501,7 +3635,7 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 				t.Fatal(phaseErr)
 			}
 			for _, c := range e.b.Cases {
-				if !c.Exited || c.Ended.Identity.Session == "" || c.Ended.Identity.Launch == "" || c.After.IdentityRef == "" || !strings.Contains(c.Ended.IdentityRef, "-ended-identity.json") || c.Ended.Identity.Agent == "codex" && c.Ended.Identity.EndReported == 0 {
+				if !c.Exited || c.Ended.Identity.Launch == "" || c.After.IdentityRef == "" || !strings.Contains(c.Ended.IdentityRef, "-ended-identity.json") || c.Ended.Identity.Agent == "codex" && c.Ended.Identity.Session != "" && c.Ended.Identity.EndReported == 0 {
 					t.Fatalf("missing retained launch/session/exit: %+v", c)
 				}
 			}
@@ -3532,41 +3666,6 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 				c := e.b.Cases[0]
 				if starts != 1 || sends != 1 || pauses != 1 || n.Waiting != 1 || n.Planned != 12 || n.Codex != 13 || n.Repair != 0 || c.Role != "planned-waiting" || c.Kind != "fresh" || c.Before == nil || !hasArg(c.Sends[0].Argv, "--allow-pending") || c.Count == nil || c.Count.Share != "waiting" {
 					t.Fatalf("planned waiting issuance: %+v %+v", c, n)
-				}
-			case "lifecycle":
-				if starts != 3 || sends != 0 || pauses != 3 || n.Codex != 0 || n.Claude != 0 || len(e.b.Lifecycles) != 1 || e.b.Lifecycles[0].Resume == "" || e.b.Lifecycles[0].Reuse == "" || e.b.Cases[0].Ended.Identity.Session != e.b.Cases[1].After.Identity.Session || e.b.Cases[1].Ended.Identity.Session == e.b.Cases[2].After.Identity.Session {
-					t.Fatal("zero-prompt lifecycle lost resume/reuse history")
-				}
-				// cr-e37d observed no session here. Preserve analyzer coverage of
-				// the saved-empty branch using this existing modeled driver history.
-				retainDriverPrerequisites(t, e)
-				if _, err := loadForHome(e.r.Evidence.Root, e.c.Home); err != nil {
-					t.Fatal(err)
-				}
-				valid := analyzeForHome([]string{e.r.Evidence.Root}, false, e.c.Home)
-				requireStatus(t, valid, "pass")
-				result(t, valid, "lifecycle-fresh/item4", "pass")
-				m, err := runner.ReadManifest(e.r.Evidence.Root)
-				if err != nil {
-					t.Fatal(err)
-				}
-				// All cases stay valid; only the resume link points back at the
-				// initial Start. The lifecycle guard must name that lost chain.
-				e.b.Lifecycles[0].Resume = e.b.Lifecycles[0].Start
-				putTestJSON(t, filepath.Join(e.r.Evidence.Root, "raw/readiness.json"), e.b)
-				m.Artifacts, err = e.r.Evidence.Index()
-				if err != nil {
-					t.Fatal(err)
-				}
-				putTestJSON(t, filepath.Join(e.r.Evidence.Root, "manifest.json"), m)
-				if _, err := loadForHome(e.r.Evidence.Root, e.c.Home); err != nil {
-					t.Fatal(err)
-				}
-				changed := analyzeForHome([]string{e.r.Evidence.Root}, false, e.c.Home)
-				requireStatus(t, changed, "fail")
-				row := result(t, changed, "lifecycle-fresh/item4", "fail")
-				if row.Reason != "lifecycle resume lost conversation" {
-					t.Fatalf("unattributed saved-empty lifecycle mutation: %+v", row)
 				}
 			case "zero-limit", "zero-last":
 				// CR-6: consuming the final allowance is a completed observation,
@@ -3600,7 +3699,7 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 				result(t, only, "concurrent/runtime/phase", "pass")
 				witness := specimenFor(t, "fresh-immediate")
 				witness.inCampaign(t, e.c)
-				witness.save()
+				witness.modeledObservations(t)
 				for _, roots := range [][]string{{e.r.Evidence.Root, witness.Root}, {witness.Root, e.r.Evidence.Root}} {
 					report := analyzeForHome(roots, false, e.c.Home)
 					requireStatus(t, report, "pass")
@@ -3623,6 +3722,8 @@ func TestCodexReadinessZeroAttemptCapPersistsAcrossDrivers(t *testing.T) {
 	for attempt := 0; attempt < 5; attempt++ {
 		e := phaseFixture(t)
 		e.c, e.b.Campaign = campaign, campaign
+		e.r.Home = campaign.Home
+		e.goalEnvironment = goalEnvironmentFixture{home: campaign.Home, codexHome: campaign.CodexHome, socket: e.r.Socket}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		e.r.Commands.Execute = func(ctx context.Context, argv, _ []string, out, _ io.Writer) (int, error) {
 			if argv[1] == "status" {

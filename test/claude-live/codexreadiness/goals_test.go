@@ -484,6 +484,7 @@ func contingencyCampaign(t *testing.T, share, verdict string) Campaign {
 	if share == "paused-goal-contingency" {
 		// Keep the earlier load-only envelope controls specific to the real
 		// diagnosed defect when the new admission check validates artifacts.
+		f.modeledObservations(t)
 		f.indentGoalRPC(t)
 	}
 	putTestJSON(t, filepath.Join(c.Root, "counts.json"), f.b.Counts)
@@ -635,7 +636,8 @@ func contingencyLoadFixture(t *testing.T) (*specimen, Campaign, Counts, Charge, 
 		}
 	}
 	f.b.Cleanup = false
-	f.save()
+	// Isolate the RPC representation defect from unobserved rollout absence.
+	f.modeledObservations(t)
 	f.indentGoalRPC(t)
 	var standalone GoalRPC
 	var embedded Bundle
@@ -1456,6 +1458,7 @@ func TestCodexReadinessGoalEvidence(t *testing.T) {
 				if phase == "completed-goal" && suffix == "resume" {
 					suffix = "item4"
 				}
+				f.modeledObservations(t)
 				l := f.loaded(t)
 				r := Analyze([]string{f.Root}, false)
 				row := result(t, r, phase+"/"+suffix, status)
@@ -1487,6 +1490,7 @@ func TestCodexReadinessGoalHelperIncomplete(t *testing.T) {
 			}
 			t.Run(phase+"/"+mode, func(t *testing.T) {
 				f := goalSpecimen(t, phase)
+				f.modeledObservations(t)
 				f.loaded(t)
 				g := f.b.Goal
 				later := "resume"
@@ -1570,9 +1574,10 @@ func TestCodexReadinessGoalHelperIncomplete(t *testing.T) {
 					}
 					f.keepCommands(t, func(command runner.Command) bool { return !command.Started.After(g.RPC.Command.Ended) })
 				}
-				f.save()
+				f.modeledObservations(t)
 				l, err := Load(f.Root)
 				if err != nil && !isMissing(err) || !l.Attributable {
+					f.observationDiffs(t)
 					t.Fatalf("partial control broke semantic attribution: %v", err)
 				}
 				r := Analyze([]string{f.Root}, false)
@@ -1599,11 +1604,17 @@ type goalEnvironmentFixture struct {
 	home, codexHome, socket string
 }
 
-func (f goalEnvironmentFixture) LaunchEnvironment(socket string, _ []string, _ map[string]string, names []string) (map[string]string, error) {
-	if socket != f.socket || !reflect.DeepEqual(names, []string{"HOME", "CODEX_HOME", "CODEX_SQLITE_HOME"}) {
+func (f goalEnvironmentFixture) LaunchEnvironment(socket string, _ []string, extra map[string]string, names []string) (map[string]string, error) {
+	if socket != f.socket || !reflect.DeepEqual(names, []string{"HOME", "CODEX_HOME", "CODEX_SQLITE_HOME"}) && !reflect.DeepEqual(names, []string{"HOME", "CODEX_HOME"}) {
 		return nil, errors.New("goal environment escaped its owned socket or name set")
 	}
-	return map[string]string{"HOME": f.home, "CODEX_HOME": f.codexHome, "CODEX_SQLITE_HOME": ""}, nil
+	values := map[string]string{"HOME": f.home, "CODEX_HOME": f.codexHome, "CODEX_SQLITE_HOME": ""}
+	for _, name := range names {
+		if value, ok := extra[name]; ok {
+			values[name] = value
+		}
+	}
+	return values, nil
 }
 
 func TestCodexReadinessGoalRPCCommandBoundary(t *testing.T) {

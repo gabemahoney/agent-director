@@ -18,14 +18,15 @@ import (
 )
 
 type exercise struct {
-	r *runner.Run
-	c Campaign
-	o Options
-	b *Bundle
+	r        *runner.Run
+	c        Campaign
+	o        Options
+	b        *Bundle
+	rollouts map[string]*rolloutObserver
 
-	// goalEnvironment supplies only launch-environment observation to the real
-	// goal check. Nil uses the configured tmux client; caller tests supply
-	// their temporary launch environment rather than replacing the resolver.
+	// goalEnvironment supplies launch-environment observation to the goal and
+	// rollout checks. Nil uses tmux; caller tests supply their temporary launch
+	// environment rather than replacing either resolver.
 	goalEnvironment spawn.CodexGoalEnvironment
 
 	// resumeArgv reads only the live owned process's argv bytes. Nil uses the
@@ -202,9 +203,11 @@ func (e *exercise) start(ctx context.Context, id, kind, form, role string, basel
 	label := fmt.Sprintf("case-%02d", len(e.b.Cases)+1)
 	defer func() {
 		if err != nil && item.After.Identity.Launch == "" {
-			if current, _, captureErr := ReadIdentity(ctx, e.c, id); captureErr == nil {
-				item.After = Collect(ctx, r, e.c, current, label+"-partial", item.Start.Started)
+			inspection, done := r.InspectionContext(ctx)
+			if current, _, captureErr := ReadIdentity(inspection, e.c, id); captureErr == nil {
+				item.After = e.collect(inspection, e.c, current, label+"-partial", item.Start.Started)
 			}
+			done()
 		}
 		if err != nil {
 			item.Problem = err.Error()
@@ -226,7 +229,17 @@ func (e *exercise) start(ctx context.Context, id, kind, form, role string, basel
 	} else if kind != "fresh" {
 		args = append(args, "--reuse-finished")
 	}
+	var observer *rolloutObserver
+	if agent == "codex" {
+		observer, err = e.observeStart(ctx, e.c, id, label, nil, baseline)
+		if err != nil {
+			return item, err
+		}
+	}
 	item.Start, _, err = r.AD(ctx, label+"-start", args...)
+	if observer != nil {
+		observer.start = item.Start
+	}
 	item.Operations = append(item.Operations, Operation{Kind: "start", Command: item.Start.Stdout})
 	if err != nil {
 		return item, err
@@ -253,7 +266,7 @@ func (e *exercise) start(ctx context.Context, id, kind, form, role string, basel
 		if err = awaitSamples(ctx, r, p, identity, item.Start.Started, false); err != nil {
 			return item, err
 		}
-		before := Collect(ctx, r, e.c, identity, label+"-before", item.Start.Started)
+		before := e.collect(ctx, e.c, identity, label+"-before", item.Start.Started)
 		item.Before = &before
 		if len(before.Errors) != 0 {
 			return item, errors.New("pre-input capture incomplete")
@@ -278,7 +291,7 @@ func (e *exercise) start(ctx context.Context, id, kind, form, role string, basel
 				if !e.c.Contract.ResultMatches("waiting", "manual", textCommand, data) {
 					return item, errors.New("no-enter send did not return documented success")
 				}
-				afterText := Collect(ctx, r, e.c, identity, label+"-after-text", item.Start.Started)
+				afterText := e.collect(ctx, e.c, identity, label+"-after-text", item.Start.Started)
 				item.AfterText = &afterText
 				loaded := Loaded{Root: r.Evidence.Root, Bundle: *e.b, Manifest: r.Manifest}
 				if err = noSubmittedInput(loaded, item, afterText); err != nil {
@@ -296,7 +309,7 @@ func (e *exercise) start(ctx context.Context, id, kind, form, role string, basel
 			return item, err
 		}
 	}
-	item.After = Collect(ctx, r, e.c, identity, label+"-after", item.Start.Started)
+	item.After = e.collect(ctx, e.c, identity, label+"-after", item.Start.Started)
 	if len(item.After.Errors) != 0 {
 		return item, errors.New("post-input capture incomplete")
 	}
@@ -334,17 +347,29 @@ func (e *exercise) start(ctx context.Context, id, kind, form, role string, basel
 	item.Pause, _, err = r.AD(ctx, label+"-pause", "pause", "--instance-id", id)
 	if err != nil {
 		inspection, cancel := r.InspectionContext(ctx)
-		item.Ended = Collect(inspection, r, e.c, identity, label+"-pause-error", item.Start.Started)
+		item.Ended = e.collect(inspection, e.c, identity, label+"-pause-error", item.Start.Started)
 		cancel()
+		return item, errors.Join(err, e.pauseOutcome(item))
+	}
+	item.Ended = e.collect(ctx, e.c, identity, label+"-ended", item.Start.Started)
+	if err = e.pauseOutcome(item); err != nil {
 		return item, err
 	}
-	item.Ended = Collect(ctx, r, e.c, identity, label+"-ended", item.Start.Started)
 	if len(item.Ended.Errors) != 0 {
 		return item, errors.New("pause capture incomplete")
 	}
 	if form == "none" && agent == "codex" {
 		loaded := Loaded{Root: r.Evidence.Root, Bundle: *e.b, Manifest: r.Manifest}
 		if err = noSubmittedInput(loaded, item, item.Ended); err != nil {
+			return item, err
+		}
+	}
+	if form != "none" {
+		loaded := Loaded{Root: r.Evidence.Root, Bundle: *e.b, Manifest: r.Manifest}
+		if err = checkWholeInputThroughExit(loaded, item); err != nil {
+			if !isMissing(err) {
+				r.Problem(item.ID+"/input", "fail", err)
+			}
 			return item, err
 		}
 	}
@@ -550,7 +575,12 @@ func (e *exercise) zeroAttempt(ctx context.Context, attempt int) (err error) {
 	index := len(r.Manifest.Owned) - 1
 	p := startPoller(ctx, r, e.c, id, label)
 	defer func() { item.Samples = p.stop() }()
+	observer, err := e.observeStart(ctx, e.c, id, label, nil, nil)
+	if err != nil {
+		return err
+	}
 	item.Start, _, err = r.AD(ctx, label+"-start", "spawn", "--instance-id", id, "--agent", "codex", "--template", e.c.CodexTemplate)
+	observer.start = item.Start
 	if err != nil {
 		return err
 	}
@@ -577,7 +607,7 @@ func (e *exercise) zeroAttempt(ctx context.Context, attempt int) (err error) {
 	if err = awaitSamples(ctx, r, p, i, item.Start.Started, false); err != nil {
 		return err
 	}
-	item.After = Collect(ctx, r, e.c, i, label+"-after", item.Start.Started)
+	item.After = e.collect(ctx, e.c, i, label+"-after", item.Start.Started)
 	item.Samples = p.stop()
 	loaded := Loaded{Root: r.Evidence.Root, Bundle: *e.b, Manifest: r.Manifest}
 	if err = errors.Join(checkZeroTurnSend(loaded, item), checkObservedStates(loaded, item), noSubmittedInput(loaded, item, item.After)); err != nil {
@@ -589,11 +619,14 @@ func (e *exercise) zeroAttempt(ctx context.Context, attempt int) (err error) {
 	item.Pause, _, err = r.AD(ctx, label+"-pause", "pause", "--instance-id", id)
 	if err != nil {
 		inspection, cancel := r.InspectionContext(ctx)
-		item.Ended = Collect(inspection, r, e.c, i, label+"-pause-error", item.Start.Started)
+		item.Ended = e.collect(inspection, e.c, i, label+"-pause-error", item.Start.Started)
 		cancel()
+		return errors.Join(err, e.pauseOutcome(item))
+	}
+	item.Ended = e.collect(ctx, e.c, i, label+"-ended", item.Start.Started)
+	if err = e.pauseOutcome(item); err != nil {
 		return err
 	}
-	item.Ended = Collect(ctx, r, e.c, i, label+"-ended", item.Start.Started)
 	if err = noSubmittedInput(loaded, item, item.Ended); err != nil {
 		return err
 	}

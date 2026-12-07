@@ -147,7 +147,7 @@ func markerTime(data []byte) (*time.Time, string) {
 
 // Collect keeps each boundary immutable, before pause/resume/reuse can reclaim
 // launch files. Absence is explicit; an error is never an empty transcript.
-func Collect(ctx context.Context, r *runner.Run, c Campaign, expected Identity, label string, since time.Time) (out Capture) {
+func Collect(ctx context.Context, r *runner.Run, c Campaign, expected Identity, label string, since time.Time, observers ...*rolloutObserver) (out Capture) {
 	out.Started = r.Now().UTC()
 	defer func() { out.Ended = r.Now().UTC() }()
 	problem := func(err error) {
@@ -168,6 +168,10 @@ func Collect(ctx context.Context, r *runner.Run, c Campaign, expected Identity, 
 	out.IdentityRef = "raw/" + label + "-identity.json"
 	problem(r.Evidence.JSON(out.IdentityRef, s))
 	if i.Agent == "codex" {
+		if len(observers) != 0 && observers[0] != nil {
+			out.RolloutObservation, out.RolloutObservationRef, err = observers[0].capture(ctx, r, i, label)
+			problem(err)
+		}
 		record, found, e := spawn.ReadCodexReadinessRecord(c.Store, i.Launch)
 		problem(e)
 		if !found && e == nil {
@@ -210,7 +214,8 @@ func Collect(ctx context.Context, r *runner.Run, c Campaign, expected Identity, 
 			}
 		}
 		if i.Session == "" && i.Transcript == "" {
-			out.RolloutAbsent = true
+			// Historical rollout_absent values are not independent evidence.
+			// A new capture claims absence only through its scoped observation.
 		} else {
 			b, e := ReadRollout(c, i)
 			if os.IsNotExist(e) {
@@ -277,9 +282,38 @@ func ReadRollout(c Campaign, i Identity) ([]byte, error) {
 	if _, err = runner.Confined(home, rel); err != nil {
 		return nil, err
 	}
-	b, err := readNoFollow(i.Transcript, runner.MaxArtifactBytes)
+	// Attribute the first record before reading any message body, even when
+	// the product supplied the path. A wrong binding must not copy history.
+	dir, err := openDirectory(filepath.Dir(i.Transcript))
 	if err != nil {
 		return nil, err
+	}
+	defer dir.Close()
+	var st unix.Stat_t
+	if err = unix.Fstatat(int(dir.Fd()), filepath.Base(i.Transcript), &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), rolloutInventoryLimit)
+	defer cancel()
+	fd, err := unix.Openat(int(dir.Fd()), filepath.Base(i.Transcript), unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), i.Transcript)
+	defer f.Close()
+	header, _, err := readRolloutHeaderFile(ctx, f, fileMetadata(st), rolloutReadLimit)
+	if err != nil || header.Session != i.Session || header.CWD != c.CWD || header.Version != "0.166.0" {
+		return nil, errors.New("rollout header does not identify the owned conversation")
+	}
+	if _, err = f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, runner.MaxArtifactBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > runner.MaxArtifactBytes {
+		return nil, errors.New("owned rollout exceeds capture bound")
 	}
 	first := bytes.SplitN(b, []byte{'\n'}, 2)[0]
 	var meta struct {

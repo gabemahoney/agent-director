@@ -76,7 +76,7 @@ func TestCodexReadinessAfterLiveCapture(t *testing.T) {
 		t.Fatal("canonical goal positives lost independent counted threads")
 	}
 	r := Analyze(roots, true)
-	if r.Verdict.Status != "pass" {
+	if r.Verdict.Status != "not_completed" {
 		for _, row := range r.Verdict.Results {
 			if row.Status != "pass" {
 				t.Errorf("final capture: %+v", row)
@@ -118,7 +118,7 @@ func TestCodexReadinessAfterLiveQualification(t *testing.T) {
 				sources = nil
 			}
 			q := Qualify(roots, sources, original.Campaign.ID, original.Campaign.ID)
-			want := "pass"
+			want := "not_completed"
 			if mode == "product" || mode == "profile-input" {
 				want = "fail"
 			}
@@ -157,7 +157,7 @@ func TestCodexReadinessAfterLiveQualification(t *testing.T) {
 				}
 				return
 			}
-			if want != "pass" {
+			if strings.HasPrefix(mode, "missing-") {
 				return
 			}
 			checkFinalHistory(t, q.Runs[original.Campaign.ID])
@@ -165,14 +165,18 @@ func TestCodexReadinessAfterLiveQualification(t *testing.T) {
 				t.Fatal("one-run qualification changed counts/profile")
 			}
 			for _, signal := range []string{"pre-trust-off/startup", "not-signed-in/startup", "startup-prompt/startup", "version-unqualified/startup", "paused-goal/fixture", "paused-goal/resume", "completed-goal/fixture", "completed-goal/item4"} {
-				result(t, Report{Verdict: q.Verdict}, "SR-7.2/"+signal, "pass")
+				status := "not_completed"
+				if signal == "startup-prompt/startup" {
+					status = "pass"
+				}
+				result(t, Report{Verdict: q.Verdict}, "SR-7.2/"+signal, status)
 			}
 			for _, kind := range startKinds {
-				if !q.ObservedItem4[kind] {
-					t.Fatalf("missing observed item4 %s", kind)
+				if q.ObservedItem4[kind] {
+					t.Fatalf("unobserved rollout absence credited item4 %s", kind)
 				}
 			}
-			result(t, Report{Verdict: q.Verdict}, "goals/independent", "pass")
+			result(t, Report{Verdict: q.Verdict}, "goals/independent", "not_completed")
 			wantSummary := map[string]DelaySummary{"fresh": {10, 103.778534, 183.46007450000002, 268.091212}, "reuse-codex": {8, 108.013983, 147.726631, 217.591335}, "reuse-claude": {4, 113.322295, 209.881622, 240.071561}, "resume": {3, 95.623353, 160.267575, 240.470441}}
 			if !reflect.DeepEqual(q.DelaySummary, wantSummary) || !reflect.DeepEqual(q.Delays, q.Runs[original.Campaign.ID].Delays) || len(q.Sizes) != 1 || q.Sizes[0].Value.Total == nil || *q.Sizes[0].Value.Total != 283686 {
 				t.Fatal("qualification changed captured measurements or references")
@@ -226,8 +230,8 @@ func TestCodexReadinessAfterLiveQualification(t *testing.T) {
 				t.Fatal("whole export changed real history/counts/profile/measurements")
 			}
 			text, err := os.ReadFile(filepath.Join(out, "release-content.txt"))
-			if err != nil || !bytes.Contains(text, []byte("Unpublished readiness qualification handoff\nStatus: pass")) || !bytes.Contains(text, []byte("283686 bytes")) {
-				t.Fatal("whole release handoff lost captured figures/unpublished PASS")
+			if err != nil || !bytes.Contains(text, []byte("Unpublished readiness qualification handoff\nStatus: not_completed")) || !bytes.Contains(text, []byte("283686 bytes")) {
+				t.Fatal("whole release handoff lost captured figures/uncredited absence")
 			}
 			if mode == "identical" {
 				for _, line := range []string{
