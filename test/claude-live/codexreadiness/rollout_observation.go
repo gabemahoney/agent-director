@@ -24,6 +24,8 @@ const rolloutEntryLimit = 4096
 const rolloutHeaderLimit = 64 << 10
 const rolloutReadLimit = 8 << 20
 const rolloutInventoryLimit = 2 * time.Second
+const rolloutMinOffsetSeconds = -12 * 60 * 60
+const rolloutMaxOffsetSeconds = 14 * 60 * 60
 
 // These observations are an optional evidence extension, independent of the
 // versioned readiness/send contract. No provider record body is retained here.
@@ -215,7 +217,8 @@ func (o *rolloutObserver) capture(ctx context.Context, r *runner.Run, identity I
 	return v, ref, r.Evidence.JSON(ref, v)
 }
 
-// Each inventory walks only the selected date leaves and the flat archive.
+// Each inventory walks only the date leaves covering UTC-12 through UTC+14
+// over From..Until and the flat archive.
 // Parent/date lookup is by name, never an enumeration of historical folders.
 func observeRollouts(ctx context.Context, o *rolloutObserver, baseline bool, now func() time.Time) (v RolloutSnapshot, files map[string]RolloutFile) {
 	withTimeout := context.WithTimeout
@@ -232,12 +235,10 @@ func observeRollouts(ctx context.Context, o *rolloutObserver, baseline bool, now
 	if baseline {
 		v.From = v.Started
 	}
-	_, firstOffset := v.From.In(time.Local).Zone()
-	_, lastOffset := v.Until.In(time.Local).Zone()
-	v.LocalOffsets = []int{firstOffset}
-	if firstOffset != lastOffset {
-		v.LocalOffsets = append(v.LocalOffsets, lastOffset)
-	}
+	// Cover all supported offsets: time.Local can fall back to UTC when TZ is
+	// a POSIX string and no zoneinfo is installed. The endpoint offsets cover
+	// the UTC calendar dates of [From-12h, Until+14h], with UTC implied.
+	v.LocalOffsets = []int{rolloutMinOffsetSeconds, rolloutMaxOffsetSeconds}
 	v.Dates = rolloutDates(v.From, v.Until, v.LocalOffsets)
 	files = make(map[string]RolloutFile)
 	problem := func(reason string) { v.Problems = append(v.Problems, reason) }
@@ -657,11 +658,29 @@ func checkRolloutObservation(l Loaded, c Case, cap Capture, absent bool) error {
 		problems = append(problems, errors.New("rollout baseline window contradicts its observation"))
 	}
 	for _, snap := range []RolloutSnapshot{b.Snapshot, v} {
+		lowCovered, highCovered := false, false
+		for _, offset := range snap.LocalOffsets {
+			lowCovered = lowCovered || offset <= rolloutMinOffsetSeconds
+			highCovered = highCovered || offset >= rolloutMaxOffsetSeconds
+		}
+		if !lowCovered || !highCovered {
+			problems = append(problems, ErrMissing)
+		}
 		if !snap.Complete || len(snap.Problems) > 0 || snap.Entries >= rolloutEntryLimit || snap.HeaderBytes >= rolloutReadLimit || snap.Ended.Sub(snap.Started) > rolloutInventoryLimit {
 			problems = append(problems, ErrMissing)
 		}
 		if snap.Entries < 0 || snap.HeaderBytes < 0 || snap.Excluded < 0 || !reflect.DeepEqual(snap.Dates, rolloutDates(snap.From, snap.Until, snap.LocalOffsets)) {
 			problems = append(problems, errors.New("invalid rollout inventory projection"))
+		}
+		// Wider offsets can leave gaps between their projected dates.
+		dates := make(map[string]bool, len(snap.Dates))
+		for _, date := range snap.Dates {
+			dates[date] = true
+		}
+		for _, date := range rolloutDates(snap.From, snap.Until, []int{rolloutMinOffsetSeconds, rolloutMaxOffsetSeconds}) {
+			if !dates[date] {
+				problems = append(problems, ErrMissing)
+			}
 		}
 		homeSeen, sessionsSeen, archiveSeen := false, false, false
 		roots := map[string]bool{}

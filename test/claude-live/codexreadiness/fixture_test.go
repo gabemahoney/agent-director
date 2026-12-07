@@ -506,12 +506,12 @@ func (f *specimen) modeledObservations(t *testing.T) {
 			for _, path := range []string{".", "sessions", "archived_sessions"} {
 				roots = append(roots, map[string]any{"path": path, "file": file(0040700)})
 			}
-			for day := from.UTC().Truncate(24 * time.Hour); !day.After(at); day = day.Add(24 * time.Hour) {
+			for day := from.UTC().Add(-12 * time.Hour).Truncate(24 * time.Hour); !day.After(at.UTC().Add(14 * time.Hour)); day = day.Add(24 * time.Hour) {
 				date := day.Format("2006/01/02")
 				dates = append(dates, date)
 				roots = append(roots, map[string]any{"path": "sessions/" + date, "file": file(0040700)})
 			}
-			return map[string]any{"started": at, "ended": at, "from": from, "until": at, "dates": dates, "local_offsets": []int{0}, "roots": roots, "entries": 0, "header_bytes": 0, "excluded": 0, "complete": true}
+			return map[string]any{"started": at, "ended": at, "from": from, "until": at, "dates": dates, "local_offsets": []int{-43200, 50400}, "roots": roots, "entries": 0, "header_bytes": 0, "excluded": 0, "complete": true}
 		}
 		before := owner.Start.Started.Add(-time.Nanosecond)
 		prior := snapshot(before, before)
