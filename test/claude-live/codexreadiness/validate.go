@@ -219,6 +219,8 @@ func checkExit(l Loaded, c Case) error {
 	return errors.Join(problems...)
 }
 
+// checkPauseOutcome must be reused by matrix, lifecycle, startup-pause and goal
+// consumers to distinguish interrupted commands from completed failures.
 // A completed, attributable pause result is measured even if exit inspection
 // was interrupted. Missing process-exit proof cannot erase that contradiction.
 func checkPauseOutcome(l Loaded, c Case) error {

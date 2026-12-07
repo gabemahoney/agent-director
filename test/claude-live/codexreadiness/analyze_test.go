@@ -403,6 +403,34 @@ func TestCodexReadinessPauseConsumers(t *testing.T) {
 			}
 		})
 	}
+	// TR-R2-1: classify interrupted commands at the shared pause boundary.
+	// Ended remains ended, so no independent completed non-ended observation
+	// can hide a regression that promotes an interrupted reply to a failure.
+	for _, mode := range []string{"timeout", "spawn-error", "unknown-exit", "completed-error"} {
+		t.Run("command/"+mode, func(t *testing.T) {
+			f := specimenFor(t, "fresh-ordinary")
+			f.modeledObservations(t)
+			c := &f.b.Cases[0]
+			c.Pause.ExitCode, c.Exited = 1, false
+			f.JSON(c.Pause.Stderr, map[string]string{"err_name": "ErrPauseTimeout"})
+			want := "not_completed"
+			switch mode {
+			case "timeout":
+				c.Pause.Timeout = true
+			case "spawn-error":
+				c.Pause.SpawnError = "controlled spawn failure"
+			case "unknown-exit":
+				c.Pause.ExitCode = -1
+			case "completed-error":
+				want = "fail"
+			}
+			l := f.loaded(t)
+			row := verdictResult("pause", "completed owned pause", c.Pause, checkPauseOutcome(l, l.Bundle.Cases[0]))
+			if row.Status != want {
+				t.Fatalf("pause verdict = %s, want %s: %s", row.Status, want, row.Reason)
+			}
+		})
+	}
 }
 
 func TestCodexReadinessSemanticControls(t *testing.T) {

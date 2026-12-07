@@ -115,6 +115,8 @@ func fileMetadata(st unix.Stat_t) RolloutFile {
 
 func sameRolloutFile(a, b RolloutFile) bool { return a.Device == b.Device && a.Inode == b.Inode }
 
+// safeRolloutDirectory must be reused by live inventories and loaded-observation
+// validation so both enforce the same ownership and permissions.
 // Group writes are safe only for the observer's effective group. Missing group
 // metadata keeps legacy evidence under the original strict permissions rule.
 func safeRolloutDirectory(file RolloutFile, owner uint32, observerEGID *uint32) bool {
@@ -159,6 +161,8 @@ func resolvedRolloutHome(values map[string]string, cwd string) (string, string, 
 	return filepath.Clean(home), selector, nil
 }
 
+// observeStart must be reused by matrix, lifecycle, startup and goal launches
+// to retain an independent pre-Start baseline.
 // Observe before AD, including before the immediate-send Start. Binding the
 // resulting command is memory-only, so it adds no foreground product operation
 // between that Start and its immediate send.
@@ -217,6 +221,8 @@ func (o *rolloutObserver) capture(ctx context.Context, r *runner.Run, identity I
 	return v, ref, r.Evidence.JSON(ref, v)
 }
 
+// observeRollouts must be reused by observeStart and capture so baseline and
+// current inventories share the same bounded filesystem and privacy rules.
 // Each inventory walks only the date leaves covering UTC-12 through UTC+14
 // over From..Until and the flat archive.
 // Parent/date lookup is by name, never an enumeration of historical folders.
@@ -587,6 +593,9 @@ func checkCurrentRolloutObservationEvidence(l Loaded, cap Capture) error {
 	return nil
 }
 
+// checkRolloutObservation must be reused by no-input, lifecycle, startup and
+// goal checks. Absent, incomplete or historical observation is ErrMissing; an
+// attributable rollout contradicting the expected boundary is a measured failure.
 func checkRolloutObservation(l Loaded, c Case, cap Capture, absent bool) error {
 	if err := checkCurrentRolloutObservationEvidence(l, cap); err != nil {
 		return err

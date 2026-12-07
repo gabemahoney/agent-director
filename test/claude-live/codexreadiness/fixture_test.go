@@ -471,109 +471,39 @@ func (f *specimen) loaded(t *testing.T) Loaded {
 	return l
 }
 
-// Tests needing synthetic rollout observations MUST explicitly reuse
-// modeledObservations on temporary specimen copies, never live captures.
-// Raw additive JSON keeps the same behavioral assertions compilable on
-// a6cc2053, which ignores this extension.
+// Reuse the shared synthetic observation builder; no live capture is changed.
 // Registered in docs/architecture.md, "Codex readiness specimens".
 func (f *specimen) modeledObservations(t *testing.T) {
 	t.Helper()
 	f.save()
-	visit := func(cap *Capture) {
-		if cap == nil || cap.IdentityRef == "" {
-			return
+	f.Fixture.ModeledObservations()
+	// Replace observations, including omitted optional fields, while preserving
+	// capture pointers retained by semantic controls.
+	clear := func(cap *Capture) {
+		if cap != nil {
+			cap.RolloutObservation = nil
 		}
-		var owner *Case
-		for n := range f.b.Cases {
-			if f.b.Cases[n].After.Identity.SameStart(cap.Identity) {
-				owner = &f.b.Cases[n]
-				break
-			}
-		}
-		if owner == nil {
-			return // A deliberately missing or contradictory binding stays so.
-		}
-		home, cwd := f.b.Campaign.CodexHome, f.b.Campaign.CWD
-		if owner.Startup != nil {
-			home, cwd = owner.Startup.CodexHome, owner.Startup.CWD
-		}
-		file := func(mode int) map[string]any {
-			return map[string]any{"owner": os.Geteuid(), "mode": mode, "device": 1, "inode": 1, "bytes": 0, "modified_ns": 0, "changed_ns": 0}
-		}
-		snapshot := func(from, at time.Time) map[string]any {
-			var dates []string
-			var roots []map[string]any
-			for _, path := range []string{".", "sessions", "archived_sessions"} {
-				roots = append(roots, map[string]any{"path": path, "file": file(0040700)})
-			}
-			for day := from.UTC().Add(-12 * time.Hour).Truncate(24 * time.Hour); !day.After(at.UTC().Add(14 * time.Hour)); day = day.Add(24 * time.Hour) {
-				date := day.Format("2006/01/02")
-				dates = append(dates, date)
-				roots = append(roots, map[string]any{"path": "sessions/" + date, "file": file(0040700)})
-			}
-			return map[string]any{"started": at, "ended": at, "from": from, "until": at, "dates": dates, "local_offsets": []int{-43200, 50400}, "roots": roots, "entries": 0, "header_bytes": 0, "excluded": 0, "complete": true}
-		}
-		before := owner.Start.Started.Add(-time.Nanosecond)
-		prior := snapshot(before, before)
-		current := snapshot(before, cap.Started)
-		baseline := map[string]any{"version": 1, "store": cap.Identity.Store, "instance": cap.Identity.Instance, "socket": cap.Identity.Socket, "cwd": cwd, "home": home, "selector": "CODEX_HOME", "owner": os.Geteuid(), "snapshot": prior}
-		candidate := func(c Capture, resume bool) map[string]any {
-			path, err := filepath.Rel(home, c.Identity.Transcript)
-			if err != nil {
-				t.Fatal(err)
-			}
-			created := owner.Start.Started
-			if resume {
-				created = before.Add(-time.Hour)
-			}
-			return map[string]any{"path": path, "file": file(0100600), "session": c.Identity.Session, "cwd": cwd, "version": "0.166.0", "created": created, "resume": resume}
-		}
-		if owner.Baseline != nil && owner.Baseline.RolloutRef != "" {
-			var saved map[string]any
-			raw, err := json.Marshal(owner.Baseline)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err = json.Unmarshal(raw, &saved); err != nil {
-				t.Fatal(err)
-			}
-			delete(saved, "rollout_observation")
-			delete(saved, "rollout_observation_ref")
-			baseline["resume"], baseline["resume_prefix_sha256"] = saved, runner.Digest(f.Read(owner.Baseline.RolloutRef))
-			prior["candidates"] = []any{candidate(*owner.Baseline, true)}
-		}
-		if cap.RolloutRef != "" && cap.Identity.Transcript != "" {
-			current["candidates"] = []any{candidate(*cap, owner.Baseline != nil)}
-		}
-		ref := cap.IdentityRef + ".modeled-rollouts.json"
-		baseRef := cap.IdentityRef + ".modeled-baseline.json"
-		observation := map[string]any{"version": 1, "identity": cap.Identity, "start": owner.Start, "baseline_ref": baseRef, "baseline": baseline, "snapshot": current}
-		f.JSON(baseRef, baseline)
-		f.JSON(ref, observation)
-		replaceObservation(t, cap, observation, ref)
-		row := readinessfix.Decode[runner.Snapshot](f.Fixture, cap.IdentityRef)
-		row.Tables["spawns"][0]["cwd"] = cwd
-		f.JSON(cap.IdentityRef, row)
 	}
 	for n := range f.b.Cases {
 		c := &f.b.Cases[n]
 		for _, cap := range []*Capture{c.Before, c.AfterText, c.BeforeAgent, &c.After, &c.Ended, c.Baseline} {
-			visit(cap)
+			clear(cap)
 		}
 		if c.Startup != nil {
 			for n := range c.Startup.People {
-				visit(&c.Startup.People[n].Before)
-				f.personPublication(t, c.Startup.People[n])
+				clear(&c.Startup.People[n].Before)
 			}
 			for n := range c.Startup.Reobserves {
-				visit(&c.Startup.Reobserves[n].Before)
-				f.personPublication(t, c.Startup.Reobserves[n])
+				clear(&c.Startup.Reobserves[n].Before)
 			}
 		}
 	}
 	if f.b.Goal != nil {
-		visit(&f.b.Goal.RPC.Before)
-		visit(&f.b.Goal.RPC.After)
+		clear(&f.b.Goal.RPC.Before)
+		clear(&f.b.Goal.RPC.After)
+	}
+	if err := json.Unmarshal(f.Read("raw/readiness.json"), &f.b); err != nil {
+		t.Fatal(err)
 	}
 	f.save()
 }

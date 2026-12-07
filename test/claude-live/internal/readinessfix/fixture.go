@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
@@ -219,4 +220,163 @@ func (f *Fixture) Reindex() {
 	}
 	m.Artifacts = index
 	f.JSON("manifest.json", m)
+}
+
+// ModeledObservations supplies synthetic rollout observations in a private
+// specimen copy. Callable and CLI controls must reuse it; it earns no live credit.
+// JSON preserves fields owned by codexreadiness without an import cycle.
+func (f *Fixture) ModeledObservations() {
+	f.t.Helper()
+	decode := func(raw []byte, value any) {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(value); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	object := func(value any) map[string]any {
+		m, _ := value.(map[string]any)
+		return m
+	}
+	text := func(m map[string]any, key string) string {
+		s, _ := m[key].(string)
+		return s
+	}
+	stamp := func(m map[string]any, key string) time.Time {
+		at, err := time.Parse(time.RFC3339Nano, text(m, key))
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		return at
+	}
+	var bundle map[string]any
+	decode(f.Read("raw/readiness.json"), &bundle)
+	campaign := object(bundle["campaign"])
+	cases, _ := bundle["cases"].([]any)
+	visit := func(value any) {
+		cap := object(value)
+		if cap == nil || text(cap, "identity_ref") == "" {
+			return
+		}
+		identity := object(cap["identity"])
+		var owner map[string]any
+		for _, item := range cases {
+			c := object(item)
+			after := object(object(c["after"])["identity"])
+			same := text(after, "store") != "" && text(after, "launch") != ""
+			for _, key := range []string{"store", "instance", "life", "launch", "socket"} {
+				same = same && after[key] == identity[key]
+			}
+			if same {
+				owner = c
+				break
+			}
+		}
+		if owner == nil {
+			return // A deliberately missing or contradictory binding stays so.
+		}
+		home, cwd := text(campaign, "codex_home"), text(campaign, "cwd")
+		if startup := object(owner["startup"]); startup != nil {
+			home, cwd = text(startup, "codex_home"), text(startup, "cwd")
+		}
+		file := func(mode int) map[string]any {
+			return map[string]any{"owner": os.Geteuid(), "mode": mode, "device": 1, "inode": 1, "bytes": 0, "modified_ns": 0, "changed_ns": 0}
+		}
+		snapshot := func(from, at time.Time) map[string]any {
+			var dates []string
+			var roots []map[string]any
+			for _, path := range []string{".", "sessions", "archived_sessions"} {
+				roots = append(roots, map[string]any{"path": path, "file": file(0040700)})
+			}
+			for day := from.UTC().Add(-12 * time.Hour).Truncate(24 * time.Hour); !day.After(at.UTC().Add(14 * time.Hour)); day = day.Add(24 * time.Hour) {
+				date := day.Format("2006/01/02")
+				dates = append(dates, date)
+				roots = append(roots, map[string]any{"path": "sessions/" + date, "file": file(0040700)})
+			}
+			return map[string]any{"started": at, "ended": at, "from": from, "until": at, "dates": dates, "local_offsets": []int{-43200, 50400}, "roots": roots, "entries": 0, "header_bytes": 0, "excluded": 0, "complete": true}
+		}
+		start := object(owner["start"])
+		before := stamp(start, "started").Add(-time.Nanosecond)
+		prior := snapshot(before, before)
+		current := snapshot(before, stamp(cap, "started"))
+		baseline := map[string]any{"version": 1, "store": identity["store"], "instance": identity["instance"], "socket": identity["socket"], "cwd": cwd, "home": home, "selector": "CODEX_HOME", "owner": os.Geteuid(), "snapshot": prior}
+		candidate := func(c map[string]any, resume bool) map[string]any {
+			i := object(c["identity"])
+			path, err := filepath.Rel(home, text(i, "transcript"))
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			created := stamp(start, "started")
+			if resume {
+				created = before.Add(-time.Hour)
+			}
+			return map[string]any{"path": path, "file": file(0100600), "session": i["session"], "cwd": cwd, "version": "0.166.0", "created": created, "resume": resume}
+		}
+		saved := object(owner["baseline"])
+		if saved != nil && text(saved, "rollout_ref") != "" {
+			copy := make(map[string]any, len(saved))
+			for key, value := range saved {
+				if key != "rollout_observation" && key != "rollout_observation_ref" {
+					copy[key] = value
+				}
+			}
+			baseline["resume"], baseline["resume_prefix_sha256"] = copy, runner.Digest(f.Read(text(saved, "rollout_ref")))
+			prior["candidates"] = []any{candidate(saved, true)}
+		}
+		if text(cap, "rollout_ref") != "" && text(identity, "transcript") != "" {
+			current["candidates"] = []any{candidate(cap, saved != nil)}
+		}
+		ref := text(cap, "identity_ref") + ".modeled-rollouts.json"
+		baseRef := text(cap, "identity_ref") + ".modeled-baseline.json"
+		observation := map[string]any{"version": 1, "identity": identity, "start": start, "baseline_ref": baseRef, "baseline": baseline, "snapshot": current}
+		f.JSON(baseRef, baseline)
+		f.JSON(ref, observation)
+		cap["rollout_observation"], cap["rollout_observation_ref"] = observation, ref
+		row := Decode[runner.Snapshot](f, text(cap, "identity_ref"))
+		row.Tables["spawns"][0]["cwd"] = cwd
+		f.JSON(text(cap, "identity_ref"), row)
+	}
+	for _, item := range cases {
+		c := object(item)
+		for _, key := range []string{"before", "after_text", "before_agent", "after", "ended", "baseline"} {
+			visit(c[key])
+		}
+		startup := object(c["startup"])
+		for _, key := range []string{"person_steps", "person_reobserves"} {
+			people, _ := startup[key].([]any)
+			for _, value := range people {
+				person := object(value)
+				visit(person["before"])
+				// Keep published request/answer copies aligned with the boundary.
+				republish, _ := person["republish"].(json.Number)
+				if text(person, "draw_ref") == "" && (republish == "" || republish == "0") {
+					continue
+				}
+				base := "raw/person-" + text(person, "attempt") + "-" + string(person["step"].(json.Number))
+				if republish != "" && republish != "0" {
+					base += "-r" + string(republish)
+				}
+				var published map[string]any
+				raw, err := json.Marshal(person)
+				if err != nil {
+					f.t.Fatal(err)
+				}
+				decode(raw, &published)
+				published["send"] = runner.Command{}
+				f.JSON(base+"-answer.json", published)
+				published["action"], published["text"], published["action_at"] = "", "", time.Time{}
+				f.JSON(base+"-request.json", published)
+			}
+		}
+	}
+	if goal := object(bundle["goal"]); goal != nil {
+		rpc := object(goal["rpc"])
+		visit(rpc["before"])
+		visit(rpc["after"])
+		if ref := text(rpc, "ref"); ref != "" {
+			f.JSON(ref, rpc)
+		}
+	}
+	f.JSON("raw/readiness.json", bundle)
+	f.Reindex()
 }
