@@ -251,12 +251,18 @@ func (f *spawnFix) spawn(id string, reuse bool) (string, error) {
 
 // spawnWith runs a spawn of p without pre-trust, in f.CWD unless p names a
 // cwd and with agent claude unless p names an agent, and returns the spawned id.
+// Ordinary Claude launches state busy_send; setting-inheritance or omission
+// tests call f.API.Spawn directly.
 func (f *spawnFix) spawnWith(p api.SpawnParams) (string, error) {
 	if p.CWD == "" {
 		p.CWD = f.CWD
 	}
 	if p.Agent == "" {
 		p.Agent = "claude"
+	}
+	if p.Agent == "claude" && p.Delivery == nil && p.Template == "" {
+		delivery := "busy_send"
+		p.Delivery = &delivery
 	}
 	p.NoPreTrust = true
 	res, err := f.API.Spawn(p)

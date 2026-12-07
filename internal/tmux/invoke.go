@@ -1,12 +1,7 @@
 package tmux
 
 import (
-	"bytes"
-	"context"
-	"errors"
-	"io"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -54,9 +49,8 @@ const (
 	// A non-zero exit whose pipes had to be closed by the pipe-close wait is
 	// reported this way too.
 	RunExited RunStatus = iota + 1
-	// RunPipesCut: the process exited 0, but its output pipes stayed open
-	// (held by a process that inherited them) and were closed by the
-	// pipe-close wait; the output may be incomplete (SR-2.4).
+	// RunPipesCut: the process exited 0, but complete, error-free output
+	// could not be established within pipe cleanup (SR-2.4).
 	RunPipesCut
 	// RunTimedOut: the timeout expired; the process was terminated and
 	// reaped.
@@ -80,86 +74,6 @@ type RunResult struct {
 // runner execs the binary directly; replay tests substitute one that returns
 // recorded standard output, standard error and exit status.
 type Runner func(Invocation) RunResult
-
-// execRunner is the production Runner: a direct exec (no shell) with the
-// given environment, terminated and reaped when the timeout expires, whose
-// pipe wait is bounded by WaitDelay counted from the exit or termination.
-// A WaitDelay of zero or less closes the pipes as soon as the process ends
-// (exec.Cmd treats zero as "wait forever", which SR-2.4 forbids).
-func execRunner(inv Invocation) RunResult {
-	return execRunnerWithOutputWrapper(inv, nil)
-}
-
-// execRunnerWithOutputWrapper lets focused runner tests delay copy completion
-// while retaining the production process, pipes and timeout handling.
-func execRunnerWithOutputWrapper(inv Invocation, wrap func(io.Writer) io.Writer) RunResult {
-	ctx, cancel := context.WithTimeout(context.Background(), inv.Timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, inv.Binary, inv.Args...)
-	cmd.Env = inv.Env
-	if inv.Stdin != nil {
-		cmd.Stdin = bytes.NewReader(inv.Stdin)
-	}
-	cmd.WaitDelay = max(inv.WaitDelay, time.Nanosecond)
-	var stdout, stderr outputBuffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if wrap != nil {
-		cmd.Stdout = wrap(cmd.Stdout)
-		cmd.Stderr = wrap(cmd.Stderr)
-	}
-	err := cmd.Run()
-	res := RunResult{ExitStatus: -1, Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
-	state := cmd.ProcessState
-	switch {
-	case state == nil:
-		// Start failed (not found, not executable, wrong format), or the
-		// deadline passed before the process could be started.
-		if ctx.Err() != nil && !isExecError(err) {
-			res.Status = RunTimedOut
-		} else {
-			res.Status = RunNotStarted
-		}
-	case !state.Exited() && ctx.Err() != nil:
-		res.Status = RunTimedOut
-	case err == nil:
-		res.Status, res.ExitStatus = RunExited, 0
-	case errors.Is(err, exec.ErrWaitDelay) && state.ExitCode() == 0:
-		// WaitDelay bounds copier completion, which can lag behind clean
-		// EOF. Run has joined both copiers, so their evidence is safe to
-		// read. A forced pipe close returns a read error, never clean EOF.
-		if stdout.cleanEOF && stderr.cleanEOF {
-			res.Status, res.ExitStatus = RunExited, 0
-		} else {
-			res.Status, res.ExitStatus = RunPipesCut, 0
-		}
-	default:
-		res.Status, res.ExitStatus = RunExited, state.ExitCode()
-	}
-	return res
-}
-
-// outputBuffer records complete output independently of os/exec's copier
-// bookkeeping. Its fields are read only after Cmd.Run joins the copy goroutine.
-type outputBuffer struct {
-	data     bytes.Buffer
-	cleanEOF bool
-}
-
-func (b *outputBuffer) Write(p []byte) (int, error) { return b.data.Write(p) }
-func (b *outputBuffer) Bytes() []byte               { return b.data.Bytes() }
-func (b *outputBuffer) ReadFrom(r io.Reader) (int64, error) {
-	n, err := b.data.ReadFrom(r)
-	b.cleanEOF = err == nil
-	return n, err
-}
-
-// isExecError reports whether err is a failure to run the binary itself.
-func isExecError(err error) bool {
-	var execErr *exec.Error
-	var pathErr *os.PathError
-	return errors.As(err, &execErr) || errors.As(err, &pathErr)
-}
 
 // clientEnv removes AGENT_DIRECTOR_* and host-only credentials, leaving
 // everything else unchanged. The result is never nil: a nil

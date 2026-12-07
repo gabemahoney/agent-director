@@ -23,9 +23,13 @@ type RelaunchInput struct {
 	Socket    string
 	Token     string
 	StoreID   string
-	// BusySendCoverage is the coverage the resumed Launch records
-	// (store.ResumeLaunchCoverage of the published conversation's coverage and
-	// the row's agent); "" reads as not covered.
+	// Allow contains only this call's Claude permission entries; never saved.
+	Allow []string
+	// BusySendCoverage is the coverage the resumed Launch records and its
+	// store staging is given: a Claude resume's Delivery Setting's
+	// (LaunchCoverage, b.7ff SR-4.2), else store.ResumeLaunchCoverage of the
+	// published conversation's coverage and the row's agent; "" reads as not
+	// covered.
 	BusySendCoverage store.BusySendCoverage
 }
 
@@ -87,8 +91,10 @@ type ComposedRelaunch struct {
 // too, which ComposeLaunch records), CODEX_HOME and any auth vars. This is the
 // persist-all posture: those values may sit at rest in the DB, but the store
 // file is already forced 0600 in a 0700 dir on every open, so restoring them
-// here opens no new exposure tier. Permissions, by contrast, is NOT stored,
-// so it cannot be reconstructed and stays nil; the caller's shell env
+// here opens no new exposure tier. Permissions are not stored or reconstructed:
+// only in.Allow supplies per-call entries through the shared settings composer.
+// Omitted or empty Allow leaves Permissions nil; independently configured
+// permissions still apply. The caller's shell env
 // propagates auth via tmux's default behavior for anything not captured in
 // ExtraEnv, except Cursor's explicit-only configuration/credential selectors.
 // agent-director's own CLAUDE_CONFIG_DIR is never added here: a claude row
@@ -105,9 +111,8 @@ func ComposeRelaunch(in RelaunchInput, cfg config.Config) (ComposedRelaunch, err
 			return ComposedRelaunch{}, err
 		}
 	}
-	// Synthesize a Resolved for the env/settings helpers. Permissions is
-	// intentionally nil: it isn't stored on the row, so a resume can't carry
-	// it over (matches SRD §8.1's contract).
+	// Synthesize a Resolved for the env/settings helpers. Per-call permissions
+	// are added below for Claude only and never become saved launch inputs.
 	r := Resolved{SpawnParams: SpawnParams{
 		InstanceID:          in.Row.InstanceID,
 		Agent:               in.Row.Agent,
@@ -150,6 +155,9 @@ func ComposeRelaunch(in RelaunchInput, cfg config.Config) (ComposedRelaunch, err
 			return ComposedRelaunch{}, err
 		}
 	} else {
+		if len(in.Allow) > 0 {
+			r.Permissions = &Permissions{Allow: in.Allow}
+		}
 		read := ReadClaudeArgs(in.Row.AgentArgs)
 		r.AgentArgs = extractClaudeArgs(withoutOperands(in.Row.AgentArgs, read.Positionals, read.DoubleDash), true).Args
 		r.BusySendCovered = in.BusySendCoverage == store.BusySendCovered

@@ -178,7 +178,8 @@ wire detail.
   display metadata, a stored `needs_intelligence` ended at the first read, an
   unconfirmed commit, the fallback
   clock rule) and `pkg/api/permission_state_contract_test.go` (a known
-  permission request stays `check_permission` however long it waits);
+  permission request never shows `needs_intelligence`; seeded rows retain
+  `check_permission` across reads without intervening lifecycle hooks);
   pane sampling and settling in
   `pkg/api/idle_screen_test.go` and `idle_screen_settle_test.go`.
 

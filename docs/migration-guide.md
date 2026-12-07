@@ -179,13 +179,18 @@ changes into settled hops.
 
 `migrateV20toV21` creates the permanent busy-send core described under
 [`internal/store`](architecture.md#internalstore): its tables and indexes
-(`busySendCoreObjects`), three `spawns` columns appended after
-`observation_writer` (`busy_send`, `busy_conversation_id`, `turn_starts`; a
-compatible partial state keeps an existing one where it is) and the
-`store_meta` identity row `busy_send_core`. Covered Launches also hold immutable
+(`busySendCoreObjects`), four `spawns` columns appended after
+`observation_writer` (`busy_send`, `busy_conversation_id`, `turn_starts`,
+`template_name`; a compatible partial state keeps an existing one where it
+is) and the `store_meta` identity row `busy_send_core`. Covered Launches also hold immutable
 held limits, per-mode admission records and ordered literal escapes; uncovered
 Launches have none. Each column's meaning and code set is documented beside
 the DDL.
+
+The fourth column, `template_name TEXT`, is nullable and has no default. It
+follows `turn_starts` in both fresh DDL and the hop and is NULL on migrated
+rows. It records the latest spawn/reuse's validated Template name; see
+[`internal/store`](architecture.md#internalstore) for its writers and lifetime.
 
 This is the core's only conversion. At v21 every open recognizes the core
 and migrates nothing, whatever sentinel is present: it requires the identity
@@ -196,8 +201,9 @@ its own error. No later hop may edit or drop a core declaration:
 `TestBusySendCoreContract` pins them by digest. `BusySendCoreContractIdentity`
 derives the installer contract from the same final declarations, including
 the capability records and raw-literal restrictions. An intermediate
-prerelease v21 core with older declarations is `ErrSchemaMismatch`, never
-silently upgraded; its authorized owner must recreate test stores.
+prerelease v21 core with older declarations, including one without
+`template_name`, is `ErrSchemaMismatch`, never silently upgraded; its authorized
+owner must recreate test stores.
 
 The sentinel gate (§1a) applies unchanged, as for the other post-v16 hops:
 the installer's ordinary open with an exact `{from:20,to:21}` sentinel runs
@@ -206,7 +212,9 @@ the hop. No journal flag, cutover or administrator entry point is involved.
 Validation, DDL, backfill, the identity row and stamp 21 share one transaction
 on a `synchronous=FULL` connection. Before any DDL the hop validates the
 store id, any existing core identity, object or `spawns` column against its
-permanent declaration, every row's agent and life, and existing core rows:
+permanent declaration, every row's agent and life, and any existing
+`template_name` value (text or NULL; otherwise `invalid spawns.template_name`).
+It also validates existing core rows:
 each names this store and refers only to existing records; a bound row's
 conversation and Launch are its instance's one published conversation and
 one current Launch, with the row's provider, life, launch token (NULL-safe)
@@ -1031,10 +1039,11 @@ v13→v14 and v14→v15 hops use the same respective definitions; v16 shares
 permission columns match `v17PermissionColumns`; v18 shares
 `cursorObligationsDDL` with its hop; the three v19 evidence columns match
 `v19EvidenceColumns`, followed by v20's nullable `display_evidence TEXT` and
-`observation_writer TEXT` (`v20Columns`) and v21's three `spawns` columns
-(`busySendSpawnColumns`); the busy-send core shares `busySendCoreDDL` with
-its hop. Repairs must keep fresh DDL and the applicable retained hop
-consistent without changing the permanent contract. The §3 step 4
+`observation_writer TEXT` (`v20Columns`) and v21's four `spawns` columns
+(`busySendSpawnColumns`, [inventory](#current-schema-facts-v20--v21)); the
+busy-send core shares `busySendCoreDDL` with its hop. Repairs must keep fresh
+DDL and the applicable retained hop consistent without changing the permanent
+contract. The §3 step 4
 `schemaShape` comparison guards that both paths land in the same place. If you
 only touch the hop, fresh installs are stuck on the old schema; if you only
 touch `schemaDDL`, upgrades never happen.

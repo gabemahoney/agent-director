@@ -52,7 +52,7 @@ func Probe(ctx context.Context, r *runner.Run) (err error) {
 		return err
 	}
 	r.Manifest.Owned = append(r.Manifest.Owned, runner.Owned{InstanceID: id, CWD: work, Socket: r.Socket, Started: r.Now().UTC()})
-	cmd, _, err := r.AD(ctx, "spawn", "spawn", "--agent", "claude", "--cwd", work, "--instance-id", id, "--tmux-session-name", id, "--relay-mode", "on", "--send-mode", "wait_turn", "--confirmed-delivery", "--", "--model", "claude-sonnet-5-5", "--effort", "medium", "--allowedTools", "Bash", "--append-system-prompt", "You are a terse test agent. Follow the requested harmless probes literally. Never use subagents or background tools. No tools except the exact requested foreground Bash loops. Reply with at most ten words except when the launch prompt explicitly requests a longer text-only finish. Do not read other files.", StartupOrder)
+	cmd, _, err := r.AD(ctx, "spawn", "spawn", "--agent", "claude", "--delivery", "busy_send", "--cwd", work, "--instance-id", id, "--tmux-session-name", id, "--relay-mode", "on", "--send-mode", "wait_turn", "--confirmed-delivery", "--", "--model", "claude-sonnet-5-5", "--effort", "medium", "--allowedTools", "Bash", "--append-system-prompt", "You are a terse test agent. Follow the requested harmless probes literally. Never use subagents or background tools. No tools except the exact requested foreground Bash loops. Reply with at most ten words except when the launch prompt explicitly requests a longer text-only finish. Do not read other files.", StartupOrder)
 	r.Manifest.Cases = append(r.Manifest.Cases, runner.Case{ID: "startup", Text: StartupOrder, InstanceID: id, Started: cmd.Started, Command: cmd.Stdout, Ready: err == nil})
 	if err != nil {
 		return err

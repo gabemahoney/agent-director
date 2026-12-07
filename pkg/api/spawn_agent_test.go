@@ -125,7 +125,7 @@ func TestDroidCallerEnvironmentWritesNothing(t *testing.T) {
 			c := agentClientWithConfig(t, e, "[experimental]\ndroid = true\n")
 			caller := map[string]string{tc.key: "", "CALLER_TAG": "kept"}
 			before := maps.Clone(caller)
-			if tc.agent == "droid" {
+			if tc.agent == "droid" || tc.agent == "claude" {
 				// Simulate a hand-edited template that MakeTemplate would refuse.
 				seedAgentTemplate(t, e, apitest.TemplateFields{Agent: tc.agent, ExtraEnv: caller})
 			} else if _, err := c.MakeTemplate(api.MakeTemplateParams{Name: "t", Agent: tc.agent, ExtraEnv: caller}); err != nil {
@@ -257,10 +257,10 @@ func TestPaneOnlyTemplatePrecedenceAndReads(t *testing.T) {
 
 // The refusal descriptions, as the Catalog name and the verb's text give them.
 const (
-	agentMissingText       = "ErrAgentMissing: the call gives no agent and its template names none; pass agent claude, codex or cursor (--agent on the CLI), or put agent in the template"
-	agentInvalidTextFmt    = "ErrAgentInvalid: agent %q (want claude, codex or cursor)"
-	templateNoAgentText    = `ErrTemplateAgentMissing: t: agent_args are set but the template names no agent; add agent = "claude", "codex" or "cursor", or remove agent_args`
-	agentArgsMismatchStart = `ErrAgentArgsMismatch: template "t"'s agent_args are for agent %s and this spawn's agent is %s, so they are not inherited; spawn agent %s, or pass this call's own non-empty agent_args, which replace the template's`
+	agentMissingText       = "ErrAgentMissing: the call gives no agent and its template names none; pass agent claude, codex or cursor (--agent on the CLI), or put agent in the template; for a Claude launch, also state delivery as busy_send or typed in the template or on the call"
+	agentInvalidTextFmt    = "ErrAgentInvalid: agent %q (want claude, codex or cursor); for a Claude launch, also state delivery as busy_send or typed in the template or on the call"
+	templateNoAgentText    = `ErrTemplateAgentMissing: t: agent_args are set but the template names no agent; add agent = "claude", "codex" or "cursor", or remove agent_args; for a Claude launch, also state delivery as busy_send or typed in the template or on the call`
+	agentArgsMismatchStart = `ErrAgentArgsMismatch: template "t"'s agent_args are for agent %s and this spawn's agent is %s, so they are not inherited; spawn agent %s, or pass this call's own non-empty agent_args, which replace the template's; for a Claude launch, also state delivery as busy_send or typed in the template or on the call`
 	permissionsText        = "ErrPermissionsUnsupported: a codex agent takes no allow, deny or ask entries; set permission rules in the rules/ folder of the group's Codex folder and use Codex's own permission controls"
 )
 
@@ -344,17 +344,17 @@ func TestSpawnAgentRefusals(t *testing.T) {
 		{name: "invalid per-call agent over a valid template agent", tmpl: &apitest.TemplateFields{Agent: "claude"},
 			p: api.SpawnParams{Agent: "gpt"}, want: "ErrAgentInvalid", text: strings.Replace(agentInvalidTextFmt, "%q", `"gpt"`, 1)},
 		{name: "template with an invalid agent, valid call agent", tmpl: &apitest.TemplateFields{Agent: "gemini"},
-			p: api.SpawnParams{Agent: "claude"}, want: "ErrTemplateMalformed", text: `ErrTemplateMalformed: t: agent="gemini" (want claude, codex or cursor)`},
+			p: api.SpawnParams{Agent: "claude"}, want: "ErrTemplateMalformed", text: `ErrTemplateMalformed: t: agent="gemini" (want claude, codex or cursor); for a Claude launch, also state delivery as busy_send or typed in the template or on the call`},
 		{name: "template agent_args with no agent, the call names claude", tmpl: &apitest.TemplateFields{AgentArgs: args},
-			p: api.SpawnParams{Agent: "claude"}, want: "ErrTemplateAgentMissing", text: templateNoAgentText},
+			p: api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude"}, want: "ErrTemplateAgentMissing", text: templateNoAgentText},
 		{name: "template agent_args with no agent, the call names codex", tmpl: &apitest.TemplateFields{AgentArgs: args},
 			p: api.SpawnParams{Agent: "codex"}, want: "ErrTemplateAgentMissing", text: templateNoAgentText},
 		{name: "template agent_args with no agent, the call gives its own", tmpl: &apitest.TemplateFields{AgentArgs: args},
-			p: api.SpawnParams{Agent: "claude", AgentArgs: []string{"--verbose"}}, want: "ErrTemplateAgentMissing", text: templateNoAgentText},
+			p: api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", AgentArgs: []string{"--verbose"}}, want: "ErrTemplateAgentMissing", text: templateNoAgentText},
 		{name: "claude template's arguments inherited by a codex spawn", tmpl: &apitest.TemplateFields{Agent: "claude", AgentArgs: args},
 			p: api.SpawnParams{Agent: "codex"}, want: "ErrAgentArgsMismatch", text: fmt.Sprintf(agentArgsMismatchStart, "claude", "codex", "claude")},
 		{name: "codex template's arguments inherited by a claude spawn", tmpl: &apitest.TemplateFields{Agent: "codex", AgentArgs: args},
-			p: api.SpawnParams{Agent: "claude"}, want: "ErrAgentArgsMismatch", text: fmt.Sprintf(agentArgsMismatchStart, "codex", "claude", "codex")},
+			p: api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude"}, want: "ErrAgentArgsMismatch", text: fmt.Sprintf(agentArgsMismatchStart, "codex", "claude", "codex")},
 		{name: "allow entries on a codex spawn from the call", p: api.SpawnParams{Agent: "codex", Permissions: perms(allowOne, nil, nil)},
 			want: "ErrPermissionsUnsupported", text: permissionsText},
 		{name: "deny entries on a codex spawn from the call", p: api.SpawnParams{Agent: "codex", Permissions: perms(nil, allowOne, nil)},
@@ -383,7 +383,7 @@ func TestSpawnAgentRefusals(t *testing.T) {
 		{name: "order: control-character id before no agent", p: api.SpawnParams{InstanceID: "id\tx"}, want: "ErrInvalidFlags",
 			text: "ErrInvalidFlags: "},
 		{name: "order: control-character id before a template with an invalid agent", tmpl: &apitest.TemplateFields{Agent: "gemini"},
-			p: api.SpawnParams{Agent: "claude", InstanceID: "id\tx"}, want: "ErrInvalidFlags", text: "ErrInvalidFlags: "},
+			p: api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", InstanceID: "id\tx"}, want: "ErrInvalidFlags", text: "ErrInvalidFlags: "},
 		{name: "order: template with an invalid agent before a missing cwd", tmpl: &apitest.TemplateFields{Agent: "gemini"}, noCWD: true,
 			want: "ErrTemplateMalformed", text: `ErrTemplateMalformed: t: agent="gemini"`},
 		{name: "order: template agent_args with no agent before a missing cwd", tmpl: &apitest.TemplateFields{AgentArgs: args}, noCWD: true,
@@ -436,6 +436,13 @@ func TestSpawnAgentRefusals(t *testing.T) {
 			if _, err := os.Lstat(filepath.Dir(env.socket)); !os.IsNotExist(err) {
 				t.Errorf("socket directory %s: Lstat err = %v; want it not created", filepath.Dir(env.socket), err)
 			}
+			if tc.name == "template with an invalid agent, valid call agent" {
+				// A17: correct the Template's agent and state delivery there, as advised.
+				adviceAssertGoDoc(t, "../../internal/config/templates.go", "ErrTemplateMalformed",
+					"When correcting an invalid agent for a Claude launch, also state delivery as busy_send or typed in the template or on the call.")
+				seedAgentTemplate(t, env, apitest.TemplateFields{Agent: "claude", Delivery: ptr("typed")})
+				advAgentSpawn(t, env, p, "claude")
+			}
 		})
 	}
 }
@@ -471,7 +478,7 @@ func TestSpawnRecordsResolvedAgent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newSpawnEnv(t)
 			c := agentClientWithConfig(t, env, droidRulesConfig(t, refusedRulesFile(t), ""))
-			p := api.SpawnParams{Agent: tc.agent, CWD: t.TempDir(), NoPreTrust: true}
+			p := api.SpawnParams{Delivery: ordinaryDelivery(tc.want), Agent: tc.agent, CWD: t.TempDir(), NoPreTrust: true}
 			if tc.tmpl != nil {
 				seedAgentTemplate(t, env, *tc.tmpl)
 				p.Template = "t"
@@ -511,7 +518,7 @@ func TestSpawnExplicitEmptyAgentArgsAgainstMismatchedTemplate(t *testing.T) {
 	// Serial: it sets AGENT_DIRECTOR_INSTANCE_ID, HOME, TMUX, TMUX_TMPDIR with t.Setenv.
 	env := newSpawnEnv(t)
 	seedAgentTemplate(t, env, apitest.TemplateFields{Agent: "codex", AgentArgs: []string{"--model", "gpt"}})
-	p := api.SpawnParams{Agent: "claude", CWD: t.TempDir(), Template: "t", NoPreTrust: true}
+	p := api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", CWD: t.TempDir(), Template: "t", NoPreTrust: true}
 
 	_, refused := env.c.Spawn(p)
 	assertOneName(t, refused, "ErrAgentArgsMismatch")
@@ -661,6 +668,7 @@ func TestSpawnReuseAsCodex(t *testing.T) {
 			}
 			p := reuseParams(t, r, reuseRequest{Args: []string{"--model", "gpt", "--", "go on"}, Env: map[string]string{"TEAM": "core"}})
 			p.Agent = "codex"
+			p.Delivery = ordinaryDelivery(p.Agent)
 			e.agentOnCreate(r.ID, agentAlive)
 
 			_, logs, err := e.reuse(t, p)
@@ -789,7 +797,7 @@ func TestSpawnReuseSwitchBackForgets(t *testing.T) {
 	r := e.seedReusable(t, agentGone, reuseRowSpec{})
 	setenvIfChanged(t, "AGENT_DIRECTOR_INSTANCE_ID", r.ID)
 	c, _ := e.client(t)
-	child, err := c.Spawn(api.SpawnParams{Agent: "claude", CWD: r.CWD, NoPreTrust: true})
+	child, err := c.Spawn(api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", CWD: r.CWD, NoPreTrust: true})
 	if err != nil {
 		t.Fatalf("child spawn: %v", err)
 	}
@@ -808,6 +816,7 @@ func TestSpawnReuseSwitchBackForgets(t *testing.T) {
 	setenvIfChanged(t, "AGENT_DIRECTOR_INSTANCE_ID", "")
 	p := reuseParams(t, r, reuseRequest{})
 	p.Agent = "codex"
+	p.Delivery = ordinaryDelivery(p.Agent)
 	e.agentOnCreate(r.ID, agentAlive)
 	if _, _, err := e.reuse(t, p); err != nil {
 		t.Fatalf("switch: %v", err)
@@ -896,7 +905,7 @@ func TestOpenCodeMissingHostKeyWritesNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := agentClientWithConfig(t, e, droidRulesConfig(t, "", "", "droid"))
-			if _, err := c.Spawn(api.SpawnParams{Agent: agent, CWD: t.TempDir(), NoPreTrust: true, AgentArgs: paneOnlyArgs(agent, "model")}); err != nil {
+			if _, err := c.Spawn(api.SpawnParams{Delivery: ordinaryDelivery(agent), Agent: agent, CWD: t.TempDir(), NoPreTrust: true, AgentArgs: paneOnlyArgs(agent, "model")}); err != nil {
 				t.Fatal(err)
 			}
 		})

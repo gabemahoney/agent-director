@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/gabemahoney/agent-director/internal/trail"
 )
@@ -29,13 +30,15 @@ func (s *Store) ApplyHookTransition(instanceID string, gate HookGate, newState s
 //   - When softRefresh=true, state stays; last_seen_at is bumped.
 //
 // Each branch also clears the liveness_unverified_since/liveness_note markers
-// and idle_since (any hook after the idle-prompt Notification clears it,
+// and idle_since (ordinary hooks after the idle-prompt Notification clear it,
 // b.146 problem 3) and advances row_version by one; the ended transition and
 // every transition to a state other than pending set launch_started_at to
 // NULL, and a soft refresh leaves it unchanged (SR-5.2).
 // Applied nonterminal/gated refresh writes also resolve any busy-send
 // candidate for this Launch in their transaction. A read or rejected gate
 // never publishes a candidate.
+// ApplyRelayOffPermission shares this implementation and adds its record in
+// that transaction; it does not call this public entry as a separate write.
 //
 // The gate (SR-22.9): every branch's UPDATE carries hookGateSQL in its own
 // WHERE, so it applies only when gate.ParentPID and gate.ParentStart are the
@@ -69,7 +72,8 @@ func (s *Store) ApplyHookTransition(instanceID string, gate HookGate, newState s
 // requests, and not acked and not answered at the pane, or, recorded before
 // schema v7, undecided; and Claude Code has not proven its dialog gone,
 // b.omt), the transition is held and the state is not written; the Spawn
-// stays at check_permission until no request holds it. A request proven gone
+// keeps its current state for that working transition. Other target states
+// can still apply while a request holds it. A request proven gone
 // (proven_gone_at set: its tool ran, its agent's turn ended after it, or its
 // agent is gone; b.146 step 2c) does not hold it, though it may still await
 // an answer in agent-director's records (one a person answered at the pane).
@@ -89,7 +93,7 @@ func (s *Store) ApplyHookTransition(instanceID string, gate HookGate, newState s
 // (reportWorkingHeld): a hook whose gate holds is applied
 // (HookApplied.Applied) with UpsertNoChange and a no-op
 // ad.spawn.state_transition (prior == new, SR-A-2.2), and its only write is
-// clearing idle_since when it is set (any later hook clears it, b.146
+// clearing idle_since when it is set (activity clears idle evidence, b.146
 // problem 3), plus the Codex turn start and pane invalidation above; one
 // whose gate does not hold reports its reason and emits
 // nothing.
@@ -117,6 +121,13 @@ func (s *Store) ApplyHookTransition(instanceID string, gate HookGate, newState s
 // write (including a same-state transition, SR-A-2.2); a trail-emit failure
 // does not fail the store call (SR-A-3.2).
 func (s *Store) ApplyHookTransitionResult(instanceID string, gate HookGate, newState string, softRefresh bool, triggeringEventName, jsonlPath string, jsonlPresent bool) (UpsertOutcome, HookApplied, error) {
+	return s.applyHookTransitionResult(instanceID, gate, newState, softRefresh, triggeringEventName, jsonlPath, jsonlPresent, nil)
+}
+
+// applyHookTransitionResult owns ordinary transition construction and outcomes.
+// The relay-off PermissionRequest supplies after to record its prompt inside
+// the applied check_permission transaction; all other callers pass nil.
+func (s *Store) applyHookTransitionResult(instanceID string, gate HookGate, newState string, softRefresh bool, triggeringEventName, jsonlPath string, jsonlPresent bool, after func(context.Context, *sql.Conn) error) (UpsertOutcome, HookApplied, error) {
 	working := !softRefresh && newState == StateWorking
 	if working && codexToolTurn(gate) {
 		late, err := s.codexToolTurnLate(instanceID, gate.CodexTurn)
@@ -141,8 +152,8 @@ func (s *Store) ApplyHookTransitionResult(instanceID string, gate HookGate, newS
 	}
 
 	// Capture priorState for the trail before the UPDATE. SELECT and UPDATE
-	// are separate non-transactional statements (transactions cause
-	// SQLITE_BUSY under concurrent workloads, recovery.go): the gate and
+	// are separate: the UPDATE and its after-write work share an immediate
+	// transaction, but this read precedes its lock wait. The gate and
 	// every condition live in the UPDATE, so the read decides nothing but the
 	// trail's prior_state. A row deleted between them makes the UPDATE match
 	// nothing and the read after it reports no row.
@@ -190,6 +201,15 @@ func (s *Store) ApplyHookTransitionResult(instanceID string, gate HookGate, newS
 			stateSet = hookStateValueSet + `, ` + evidence
 			stateArgs = append(s.hookStateValueArgs(newState), evidenceArgs...)
 		}
+		if gate.ClaudeTurnStart {
+			// Wrap only the evidence expression and its own arguments; the
+			// raw-state/settle placeholders must keep their existing order.
+			evidence, evidenceArgs := currentStateEvidenceSet(newState, EvidenceAgentEvent)
+			evidence, evidenceArgs = claudeStartEvidenceSet(evidence, evidenceArgs, gate)
+			stateSet, stateArgs = s.hookWriteStateSet(newState)
+			stateSet += ", " + evidence
+			stateArgs = append(stateArgs, evidenceArgs...)
+		}
 		set = stateSet + `, last_seen_at = CURRENT_TIMESTAMP, ended_at = NULL, ` + idleClear
 		if newState != StatePending {
 			set += `, ` + launchStartClear
@@ -209,7 +229,7 @@ func (s *Store) ApplyHookTransitionResult(instanceID string, gate HookGate, newS
 			jsonlPath, jsonlPresent, errPrefix)
 	}
 	return s.applyGatedHookWrite(instanceID, gate, set, setArgs, priorState, trailNew, softRefresh,
-		triggeringEventName, jsonlPath, jsonlPresent, errPrefix)
+		triggeringEventName, jsonlPath, jsonlPresent, errPrefix, after)
 }
 
 // ApplyHookEndReport is the gated write of a Codex SessionEnd from the verified
@@ -243,12 +263,12 @@ func (s *Store) ApplyHookEndReport(instanceID string, gate HookGate, triggeringE
 	}
 	return s.applyGatedHookWrite(instanceID, gate,
 		`last_seen_at = CURRENT_TIMESTAMP, `+idleClear+`, end_reported_at = `+nowMsSQL, nil,
-		priorState, priorState, true, triggeringEventName, jsonlPath, jsonlPresent, "store: end report")
+		priorState, priorState, true, triggeringEventName, jsonlPath, jsonlPresent, "store: end report", nil)
 }
 
-// idleClear is the SET fragment every applied hook write carries except the
-// main agent's idle-prompt Notification, which sets idle_since: any later
-// hook clears it (b.146 problem 3).
+// idleClear is the SET fragment applied hooks carry except the main agent's
+// idle-prompt Notification, which sets idle_since, and a state-preserving
+// SessionStart, which keeps it for permission recovery (b.146 problem 3).
 const idleClear = `idle_since = NULL`
 
 // idleSet is the idle-prompt Notification's SET fragment: the time it landed
@@ -284,14 +304,22 @@ func gatedHookUpdate(instanceID string, gate HookGate, set string, setArgs []any
 // ad.spawn.state_transition (priorState to trailNew, soft_refresh as given)
 // when it applied; UpsertNoChange with notAppliedReason's reason when it
 // matched no row; UpsertError with a wrapped error (named by errPrefix) on a
-// failure.
-func (s *Store) applyGatedHookWrite(instanceID string, gate HookGate, set string, setArgs []any, priorState, trailNew string, softRefresh bool, triggeringEventName, jsonlPath string, jsonlPresent bool, errPrefix string) (UpsertOutcome, HookApplied, error) {
+// failure. after, when supplied, runs on the same connection only after the
+// UPDATE applies, before publication and commit; it must not use s.db.
+func (s *Store) applyGatedHookWrite(instanceID string, gate HookGate, set string, setArgs []any, priorState, trailNew string, softRefresh bool, triggeringEventName, jsonlPath string, jsonlPresent bool, errPrefix string, after func(context.Context, *sql.Conn) error) (UpsertOutcome, HookApplied, error) {
 	q, args := gatedHookUpdate(instanceID, gate, set, setArgs, jsonlPath, jsonlPresent)
 	// A gated report from this Launch establishes creation even if the
 	// creator lost its reply or could not publish before this report-in.
-	res, err := s.execBusySendEstablished(instanceID, q, args...)
+	effect := "state"
+	if triggeringEventName == "Notification" {
+		effect = "notification_refresh"
+	}
+	res, err := s.execGatedHookEstablished(instanceID, gate, effect, q, after, args...)
 	if err != nil {
 		return UpsertError, HookApplied{}, fmt.Errorf("%s: %w", errPrefix, err)
+	}
+	if _, rejected := res.(claudeEndRejectedResult); rejected {
+		return UpsertNoChange, HookApplied{}, nil
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
@@ -339,7 +367,7 @@ func (s *Store) applyWorkingWrite(instanceID string, gate HookGate, set string, 
 	if turnGuarded {
 		q, args = q+` AND `+codexToolTurnCurrentSQL, append(args, gate.CodexTurn, gate.CodexTurn)
 	}
-	r, err := s.execBusySendEstablished(instanceID, q, args...)
+	r, err := s.execGatedHookEstablished(instanceID, gate, "state", q, nil, args...)
 	if err != nil {
 		return UpsertError, HookApplied{}, fmt.Errorf("%s: %w", errPrefix, err)
 	}
@@ -369,7 +397,7 @@ func (s *Store) applyWorkingWrite(instanceID string, gate HookGate, set string, 
 			}
 			return s.applyGatedHookWrite(instanceID, gate,
 				`last_seen_at = CURRENT_TIMESTAMP, `+idleClear, nil,
-				prior, prior, true, triggeringEventName, jsonlPath, jsonlPresent, errPrefix)
+				prior, prior, true, triggeringEventName, jsonlPath, jsonlPresent, errPrefix, nil)
 		}
 		return s.reportWorkingHeld(instanceID, gate, triggeringEventName)
 	}
@@ -447,6 +475,11 @@ var errEndedNotApplied = errors.New("store: ended transition not applied")
 //     the entries' lost_at and activity_at equal the requests' closed_at. A
 //     not-applied write reads no clock and closes nothing.
 //
+// Beside the request close, deleteRelayOffPrompts removes every relay-off
+// record for the instance (an absent table is empty), in this transaction.
+// This is deliberately outside closeOrphanedRequests: resume also uses that
+// helper and must not delete these records.
+//
 // Not applied rolls back and is reported as ApplyHookTransitionResult's (one
 // read after the rollback, hookNotApplied). Any other failure, a failed
 // subagent close included, rolls the whole transaction back, the row, its
@@ -492,6 +525,9 @@ func (s *Store) applyEndedTransition(instanceID string, gate HookGate, triggerin
 		if err != nil {
 			return fmt.Errorf("close permission requests: %w", err)
 		}
+		if err := deleteRelayOffPrompts(ctx, conn, instanceID); err != nil {
+			return fmt.Errorf("delete relay-off prompts: %w", err)
+		}
 		return closeSubagentsAgentGone(connQuerier{ctx: ctx, conn: conn}, instanceID, at)
 	})
 	if errors.Is(err, errEndedNotApplied) {
@@ -532,7 +568,7 @@ func (s *Store) applyEndedTransition(instanceID string, gate HookGate, triggerin
 // request recorded before the hook started, answered at the pane by a person
 // and so still awaiting an answer in agent-director's records, is proven gone
 // by then and holds nothing. A row in any other state, a row with the relay
-// off in check_permission (no request records its dialog), or one with a
+// off in check_permission (no relay request holds its row), or one with a
 // request that holds it, gets a soft refresh. Idle is the main agent's alone: before Claude Code 2.1.288
 // (anthropics/claude-code#93672) the Notification also fires while a
 // background subagent is still running, and a row that subagent's hook moved
@@ -540,9 +576,9 @@ func (s *Store) applyEndedTransition(instanceID string, gate HookGate, triggerin
 // subagent's next tool hook.
 //
 // Every applied write of this Notification, a soft refresh included, sets
-// idle_since to the current time, and any later hook clears it: find-missing's
-// repair of a stale check_permission row picks waiting when it is set and
-// working when it is not (b.146 rule 9, problem 3).
+// idle_since to the current time. Later hooks clear it except a state-preserving
+// SessionStart: find-missing's repair of a stale check_permission row picks
+// waiting when it is set and working when it is not (b.146 rule 9, problem 3).
 //
 // Each return to waiting is one statement whose WHERE carries the state
 // condition (state working, or state check_permission with relay_mode on and
@@ -577,9 +613,12 @@ func (s *Store) ApplyHookWaitingIfWorking(instanceID string, gate HookGate, trig
 		{StateCheckPermission, `state = '` + StateCheckPermission + `' AND relay_mode = 'on' AND ` + noRequestHoldsRowSQL},
 	} {
 		q, args := gatedHookUpdate(instanceID, gate, set, stateArgs, jsonlPath, jsonlPresent)
-		r, err := s.execBusySendEstablished(instanceID, q+` AND `+from.cond, args...)
+		r, err := s.execGatedHookEstablished(instanceID, gate, "notification_"+from.state, q+` AND `+from.cond, nil, args...)
 		if err != nil {
 			return UpsertError, HookApplied{}, fmt.Errorf("%s: %w", errPrefix, err)
+		}
+		if _, rejected := r.(claudeEndRejectedResult); rejected {
+			return UpsertNoChange, HookApplied{}, nil
 		}
 		n, err := r.RowsAffected()
 		if err != nil {
@@ -605,7 +644,7 @@ func (s *Store) ApplyHookWaitingIfWorking(instanceID string, gate HookGate, trig
 		return UpsertNoChange, HookApplied{}, nil
 	}
 	return s.applyGatedHookWrite(instanceID, gate, `last_seen_at = CURRENT_TIMESTAMP, `+idleSet, nil,
-		priorState, priorState, true, triggeringEventName, jsonlPath, jsonlPresent, "store: idle soft refresh")
+		priorState, priorState, true, triggeringEventName, jsonlPath, jsonlPresent, "store: idle soft refresh", nil)
 }
 
 // holdWorkingTransition is the multi-row retention guard of a working
@@ -644,15 +683,15 @@ func (s *Store) holdWorkingTransition(instanceID string, gate HookGate, triggeri
 // came to hold only after it (e.g. the pane recorded between the two
 // statements). The state is not written: the gate is read first
 // (readHookGateRow), and only a hook whose gate holds gets its one write,
-// idle_since cleared when it is set (clearIdleSinceSQL; any later hook clears
-// it, b.146 problem 3), with a main-thread Codex UserPromptSubmit's turn
+// idle_since cleared when it is set (clearIdleSinceSQL; activity clears idle
+// evidence, b.146 problem 3), with a main-thread Codex UserPromptSubmit's turn
 // recorded in the same statement (codexHeldTurnSQL; b.x72), so a read never
 // ends the turn before it. That turn write also invalidates the pane baseline
 // and idle_screen candidate/display without changing permission_epoch. An
 // owned main-agent Claude UserPromptSubmit's write (claudeHeldTurnSQL)
 // advances the Turn Start counter in that same statement, even when
 // idle_since is already NULL, so a turn started under a permission hold is
-// still counted; its state stays check_permission. The
+// still counted; its current state is unchanged. The
 // no-op ad.spawn.state_transition (prior == new ==
 // the state the gate read saw, soft_refresh false, SR-A-2.2) and
 // UpsertNoChange with an applied result; a missing row or a gate that does
@@ -671,9 +710,12 @@ func (s *Store) reportWorkingHeld(instanceID string, gate HookGate, triggeringEv
 		turn := nullableStringArg(gate.CodexTurn)
 		q, args = codexHeldTurnSQL, append([]any{turn, instanceID, turn}, hookGateArgs(gate)...)
 	case gate.ClaudeTurnStart:
-		q, args = claudeHeldTurnSQL, append([]any{gate.SessionID, instanceID, gate.SessionID}, hookGateArgs(gate)...)
+		evidence, evidenceArgs := claudeStartEvidenceSet("state_evidence = CASE WHEN json_valid(state_evidence) THEN state_evidence END", nil, gate)
+		q = strings.Replace(claudeHeldTurnSQL, "SET ", "SET "+evidence+", ", 1)
+		args = append(evidenceArgs, gate.SessionID, instanceID, gate.SessionID)
+		args = append(args, hookGateArgs(gate)...)
 	}
-	if _, err := s.execBusySendEstablished(instanceID, q, args...); err != nil {
+	if _, err := s.execGatedHookEstablished(instanceID, gate, "state", q, nil, args...); err != nil {
 		return UpsertError, HookApplied{}, fmt.Errorf("store: working transition hold idle clear: %w", err)
 	}
 	_ = trail.Emit(context.Background(), "ad.spawn.state_transition", map[string]any{
@@ -703,7 +745,7 @@ const clearIdleSinceSQL = `UPDATE spawns
   WHERE instance_id = ? AND idle_since IS NOT NULL AND ` + hookGateSQL
 
 // sessionStartPrior is what a SessionStart write replaces, read at the
-// snapshot the caller examined: the prior state (for compact state preservation
+// snapshot the caller examined: the prior state (for active-state preservation
 // and the trail) and the outgoing transcript path and life (for the rotation
 // archive).
 type sessionStartPrior struct {
@@ -718,17 +760,19 @@ type sessionStartPrior struct {
 // SR-5.3): the row's own agent reporting in. It sets state waiting as a hook
 // write (its settle columns by hookWriteStateSet, b.3ie: the move settles,
 // out of pending, missing or ended too). With gate.SessionStartSoftRefresh,
-// working/check_permission/ask_user and their state, settle, permission-epoch
-// and observation evidence stay unchanged. In the same statement it records
-// the payload's session id (gate.SessionID; "" keeps the column), the transcript
-// path under the presence rule, pid and proc_starttime as the hook's parent
+// or for a Claude/Codex row whose non-empty session id matches gate.SessionID,
+// working/check_permission/ask_user and their state, settle, permission-epoch,
+// observation evidence and idle_since stay unchanged. In the same statement
+// it records the payload's session id (gate.SessionID; "" keeps the column),
+// the transcript path under the presence rule, pid and proc_starttime as the hook's parent
 // (gate.ParentPID, gate.ParentStart: the pane process, SR-3.8), pane_starttime
 // when NULL; it bumps last_seen_at, clears ended_at, both liveness columns
-// (SessionStart is proof of life, SR-8.2), idle_since (any hook clears it,
-// b.146 problem 3), launch_started_at and end_reported_at (a Codex row's
-// SessionEnd report, which a later SessionStart from the agent supersedes;
-// SR-6.5), clears claude_capacity, writes codex_startup under its admission
-// rule, and advances row_version by exactly one (SR-5.2).
+// (SessionStart is proof of life, SR-8.2), launch_started_at and end_reported_at
+// (a Codex row's SessionEnd report, which a later SessionStart from the agent
+// supersedes; SR-6.5), clears claude_capacity, writes codex_startup under its admission
+// rule, and advances row_version by exactly one (SR-5.2). A move to waiting
+// also clears idle_since; preserving state keeps that evidence for a later
+// permission repair (b.146 problem 3).
 //
 // The statement's WHERE carries the gate (hookGateSQL) and the snapshot
 // condition on gate.Examined (snapshotMatchSQL), so the write applies only
@@ -750,7 +794,7 @@ type sessionStartPrior struct {
 // fail-open: a history error still commits the SessionStart write and emits
 // ad.session.archive_failed. After the commit the write emits
 // ad.spawn.state_transition (prior state to waiting, or a same-state soft
-// refresh for the protected compact states) and, when it archived,
+// refresh for a preserved active state) and, when it archived,
 // ad.session.archived. The transaction's first statement is the write, so it
 // never upgrades a read lock (the SQLITE_BUSY note in recovery.go).
 //
@@ -782,19 +826,41 @@ func (s *Store) RecordSessionStartIdentity(instanceID string, gate HookGate, jso
 	case jsonlPath != "":
 		jsonlSet, jsonlArgs = `jsonl_path = NULL`, nil
 	}
-	// The prior read is pinned by the UPDATE's snapshot predicate, so compact
-	// can preserve its state without overwriting a concurrent hook's state.
-	// Other SessionStarts still write waiting with its settle columns (b.3ie),
-	// including a move out of pending, missing or ended.
-	softRefresh := gate.SessionStartSoftRefresh &&
+	// The UPDATE's snapshot predicate pins the prior state and session, so a
+	// late SessionStart cannot overwrite a concurrent hook's active state.
+	// Each launch resets to pending; an active row with the same non-empty
+	// session has already reported activity in this launch. A hook under a new
+	// session while the row still records an old one cannot establish that
+	// match: it remains a waiting boundary unless compact preserves the turn.
+	// Other states still write waiting with its settle columns (b.3ie).
+	sameSession := (prior.agent == AgentClaude || prior.agent == AgentCodex) &&
+		gate.SessionID != "" && gate.Examined.SessionID == gate.SessionID
+	softRefresh := (gate.SessionStartSoftRefresh || sameSession) &&
 		(prior.state == StateWorking || prior.state == StateCheckPermission || prior.state == StateAskUser)
+	historyRotation := gate.SessionID != "" && gate.Examined.SessionID != gate.SessionID
 	trailNew := StateWaiting
 	stateSet, stateArgs := s.hookWriteStateEvidenceSet(StateWaiting, EvidenceAgentEvent)
 	if softRefresh {
 		stateSet, stateArgs = "", nil
+		if !sameSession {
+			// A compact/session rotation is not evidence that the old
+			// prompt belongs to the new transcript.
+			stateSet = `state_evidence = CASE WHEN json_valid(state_evidence) THEN json_remove(state_evidence, '$.claude_turn') END, `
+			if historyRotation {
+				stateSet = `state_evidence = CASE WHEN json_valid(state_evidence) THEN json_remove(state_evidence, '$.claude_turn', '$.claude_end') END, `
+			}
+		}
 		trailNew = prior.state
 	} else {
-		stateSet += ",\n             "
+		stateSet += ",\n             " + idleClear + ",\n             "
+	}
+	if historyRotation && !softRefresh && (prior.agent == AgentClaude || prior.agent == "") {
+		// A session boundary also clears history on waiting/terminal rows.
+		const prefix = "state_evidence = "
+		evidence, evidenceArgs := currentStateEvidenceSet(StateWaiting, EvidenceAgentEvent)
+		stateSet, stateArgs = s.hookWriteStateSet(StateWaiting)
+		stateSet += `, ` + prefix + `json_remove(` + strings.TrimPrefix(evidence, prefix) + `, '$.claude_end'), ` + idleClear + ",\n             "
+		stateArgs = append(stateArgs, evidenceArgs...)
 	}
 	q := `UPDATE spawns
 	         SET ` + stateSet + `last_seen_at              = CURRENT_TIMESTAMP,
@@ -807,7 +873,6 @@ func (s *Store) RecordSessionStartIdentity(instanceID string, gate HookGate, jso
 	             proc_starttime            = ?,
 	             liveness_unverified_since = NULL,
 	             liveness_note             = NULL,
-	             ` + idleClear + `,
 	             end_reported_at           = NULL,
 	             ` + hookPaneStartSet + `,
 	             ` + launchStartClear + `,

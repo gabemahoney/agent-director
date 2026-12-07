@@ -85,6 +85,8 @@ Whole numbers unless stated; 0 gives the default (not for `[relay] poll_*`).
 | `[launch] cursor_path` | absolute path or `~/` path | unset | The Cursor runtime program for a `cursor` spawn, reuse or resume. Empty or unset runs `agent` from the agents' tmux server `PATH`. A `~/` path expands against `HOME` at config load. A set value is one whole executable path, with no shell parsing, `PATH` lookup or fallback, not a command plus arguments. It has the same config-value refusals as the other launch paths; agent-director does not check the executable in advance. The current loaded setting takes effect at the next launch (spawn, reuse or resume); changing it does not overwrite saved cwd, arguments, environment or group configuration. Installer presence discovery does not change this setting. Cursor lifecycle limits are in [Usage](usage.md#fresh-cursor-use). |
 | `[log] error_log_path` | path | `~/.config/agent-director/errors.log` | Where hooks and the CLI append errors (stderr if it cannot be opened); a relative path is joined onto `~/.config/agent-director`. |
 
+Both binaries preserve owner access when creating files and directories, even under restrictive umasks; group and other permission restrictions stay unchanged. A tmux server agent-director starts, and the agents it runs, inherit the adjusted umask unless they reset it; an already running server keeps its own.
+
 `[experimental]` holds internal, unsupported opt-ins; see [experimental.md](experimental.md).
 
 ## Refused values
@@ -199,6 +201,11 @@ on CLI, MCP and the Go and TypeScript clients:
   change, a reported value can have held for less than the new interval.
   A wall-clock step back delays settling; a jump forward can settle early.
 
+Display entry candidates use the qualifying reader's settle interval. A
+reader below its own idle-screen timeout cannot cancel a peer's candidate.
+A factual exit retains the display for every reader until an eligible check
+commits it after the candidate has held for T; T is no wall-clock upper bound.
+
 Settling preserves the shown value's [confirmation](caller-contract.md#confirmations).
 It creates neither evidence nor attempt times. A retained display keeps its
 own record until its exit commits; `since` still dates committed display entry.
@@ -213,7 +220,7 @@ value or one above the maximum is refused (see
 
 ## Idle-screen timeout (`[state]`)
 
-`[state] idle_screen_timeout_seconds` is the minimum span of matching
+`[state] idle_screen_timeout_seconds` is the minimum span of successful matching
 owned-pane captures that qualifies a `working` Claude or Codex row for
 `idle_screen`. Eligible `status`, `get`, `get-many`, `list` and `sweep` checks
 sample it; the timeout schedules no check and confirms nothing by itself.
@@ -239,7 +246,8 @@ Sampling and baseline resets are defined in the
   says.
 - **When a change takes effect.** As [any other](#when-a-change-takes-effect):
   a reader judges a row with no timeout of its own with the value it has
-  loaded.
+  loaded. A longer timeout can hide a peer's shared episode; see
+  [Unchanged panes](caller-contract.md#unchanged-panes) for eligibility.
 
 ## Timing settings (`[tmux]`)
 

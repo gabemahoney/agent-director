@@ -13,6 +13,7 @@ import (
 )
 
 func init() {
+	busySend := "busy_send"
 	// ── spawn ─────────────────────────────────────────────────────────────
 	seeders["spawn"] = seederSpec{
 		Manifest: mustVerb("spawn"),
@@ -24,6 +25,7 @@ func init() {
 				CWD:        "/tmp",
 				Agent:      "claude",
 				RelayMode:  "off",
+				Delivery:   &busySend,
 			})
 		},
 		Error: func(c *api.Client, _ context.Context) error {
@@ -153,7 +155,7 @@ func init() {
 		SeedKind: seedResumable,
 		SeedID:   "smoke-resume-id",
 		Happy: func(c *api.Client, id string, _ context.Context) (any, error) {
-			return c.Resume(api.ResumeParams{InstanceID: id})
+			return c.Resume(api.ResumeParams{InstanceID: id, Delivery: &busySend})
 		},
 		Error: func(c *api.Client, _ context.Context) error {
 			_, err := c.Resume(api.ResumeParams{InstanceID: bogusID})
@@ -228,10 +230,10 @@ func init() {
 		Happy: func(c *api.Client, _ string, ctx context.Context) (any, error) {
 			return c.FindMissing(ctx)
 		},
-		// find-missing has no verb-surface error to trigger: its only
-		// declared error, ErrProbeUnsupported, stays listed by SR-1.7
-		// but find-missing no longer returns it. Skipping the error
-		// assertion is handled by the driver when Error is nil.
+		// b.hb2 S1: CLI argument and MCP parameter validation can return
+		// ErrInvalidFlags; this direct Go call has no string/JSON params.
+		// ErrProbeUnsupported is retained but never returned, and this
+		// fixture does not inject ErrStoreBusy. Nil Error skips that check.
 		Error: nil,
 	}
 
@@ -254,8 +256,9 @@ func init() {
 			d := time.Duration(0)
 			return c.Expire(&d)
 		},
-		// expire declares no ErrorNames in the manifest — a row it does
-		// not delete is kept and listed in kept_ids, not a verb error.
+		// b.hb2 S1: CLI/MCP duration text and the TS subprocess client can
+		// produce ErrInvalidFlags. This direct Go fixture takes a typed
+		// *time.Duration; rows it does not delete are listed in kept_ids.
 		Error: nil,
 		Expired: func(result any) api.ExpireResult {
 			return result.(api.ExpireResult)
@@ -269,9 +272,10 @@ func init() {
 		SeedID:   "",
 		Happy: func(c *api.Client, _ string, _ context.Context) (any, error) {
 			return c.MakeTemplate(api.MakeTemplateParams{
-				Name:  "smoke-template",
-				CWD:   "/tmp",
-				Agent: "claude",
+				Name:     "smoke-template",
+				CWD:      "/tmp",
+				Agent:    "claude",
+				Delivery: &busySend,
 			})
 		},
 		Error: func(c *api.Client, _ context.Context) error {

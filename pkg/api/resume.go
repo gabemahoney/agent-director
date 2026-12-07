@@ -116,6 +116,16 @@ var _ ResumeTmux = TmuxClient(nil)
 type ResumeParams struct {
 	// InstanceID identifies the finished (ended or missing) row to resume.
 	InstanceID string `json:"instance_id"`
+	// Allow adds permissions.allow entries to this Claude launch only, in
+	// caller order. Omitted or empty adds none; entries are never persisted.
+	// Codex and Cursor refuse non-empty lists with ErrPermissionsUnsupported
+	// after the resumable-state and session-ID checks.
+	Allow []string `json:"allow,omitempty"`
+	// Delivery selects busy_send or typed for this Claude launch only.
+	// Nil reads the recorded Template; Claude refuses if neither states it.
+	// Non-Claude rows refuse a supplied setting.
+	Delivery *string `json:"delivery,omitempty"`
+
 	// SendMode (wait_turn or steer_turn), ConfirmedDelivery and
 	// ConfirmFromTranscripts override the conversation's Agent Defaults and
 	// SR-4.5's experimental setting for the resumed Launch; nil keeps them.
@@ -123,8 +133,10 @@ type ResumeParams struct {
 	// the conversation's values when the resumed Launch is published, never
 	// before, and a failed or uncertain launch leaves the published values.
 	// They apply only to a Covered Agent: when busy send would not cover the
-	// resumed Launch, a resume that sets one is refused with ErrCantSend,
-	// reason agent_not_covered, before anything is written (SR-9.2).
+	// resumed Launch, a resume to typed included, a resume that sets one is
+	// refused with ErrCantSend, reason agent_not_covered, before anything is
+	// written (SR-9.2). A resume that switches to busy_send resolves them over
+	// its Template's and the out-of-the-box values (b.7ff SR-5.3).
 	// ConfirmFromTranscripts relies on agent internals with no published
 	// contract and may change without notice. Changes to this setting or
 	// its reports are not breaking changes.
@@ -132,18 +144,6 @@ type ResumeParams struct {
 	ConfirmedDelivery      *bool   `json:"confirmed_delivery,omitempty"`
 	ConfirmFromTranscripts *bool   `json:"confirm_from_transcripts,omitempty"`
 }
-
-// busySendConversationCoverageReader is resume's optional read of the
-// published conversation's coverage, which a resume that sets an Agent Default
-// or confirm_from_transcripts is decided from (store.ResumeLaunchCoverage). It
-// is not part of ResumeStore; resume finds it by a type assertion, as it finds
-// resumeIdentityWriter. A store without it refuses such a resume, since its
-// new Launch's coverage cannot be read; a resume that sets none never reads it.
-type busySendConversationCoverageReader interface {
-	GetBusySendConversationCoverage(instanceID string) (BusySendCoverage, error)
-}
-
-var _ busySendConversationCoverageReader = (*store.Store)(nil)
 
 // busySendResumeMover is resume's move to pending that also stages its Agent
 // Default overrides on the candidate Launch (store.MoveToPendingWithDefaults),
@@ -167,63 +167,59 @@ type busySendExitResumeMover interface {
 
 var _ busySendExitResumeMover = (*store.Store)(nil)
 
+// busySendLaunchResumeMover is resume's move to pending with the busy-send
+// Launch it stages (store.MoveToPendingWithLaunch): the coverage a Claude
+// resume's Delivery Setting decided, on the published record or, for a
+// Switching Resume, on a fresh candidate record (b.7ff SR-4.2, SR-5.2). Like
+// busySendExitResumeMover it is found by a type assertion; a Claude resume
+// with a Delivery Setting refuses on a store without it (planResumeBusySend),
+// so the setting is never dropped for the agent-derived coverage.
+type busySendLaunchResumeMover interface {
+	MoveToPendingWithLaunch(instanceID string, examined RowSnapshot, launchStartedAtMillis int64, token, socket, parentID string, owner LaunchOwner, launch store.BusySendResumeLaunch, exit *store.BusySendExitEvidence) (CondResult, int64, error)
+}
+
+var _ busySendLaunchResumeMover = (*store.Store)(nil)
+
+// resumeStagesDefaults reports whether s's move to pending can stage a call's
+// Agent Default overrides with the resumed Launch.
+func resumeStagesDefaults(s ResumeStore) bool {
+	switch s.(type) {
+	case busySendLaunchResumeMover, busySendExitResumeMover, busySendResumeMover:
+		return true
+	}
+	return false
+}
+
 // resumeDefaultsGate decides a resume that sets an Agent Default or
-// confirm_from_transcripts from the coverage its new Launch would record: the
-// published conversation's, raised by the row's agent kind (SR-9.1), and from
-// the Send Modes that agent is offered (SR-1.4). It reads durable facts only,
-// before any write; a binding or read failure is an error, never a refusal.
-// Accepted, the overrides are staged with the candidate Launch and published
-// with it (busySendResumeMover); a store that cannot stage them refuses.
-func resumeDefaultsGate(s ResumeStore, row Spawn, params ResumeParams) error {
+// confirm_from_transcripts from the coverage its new Launch would record
+// (plan.coverage: from a Claude resume's Delivery Setting, b.7ff SR-4.1, else
+// the published conversation's raised by the row's agent kind, SR-9.1) and
+// from the Send Modes that agent is offered (SR-1.4). It judges only the
+// call's values, never those saved on the published conversation, which a
+// Switching Resume to typed drops (SR-5.3): a resume to typed that sets one,
+// explicit false included, is refused agent_not_covered. It reads no store,
+// so it writes nothing. Accepted, the overrides are staged with the candidate
+// Launch and published with it; a store that cannot read the coverage or
+// stage them refuses.
+func resumeDefaultsGate(s ResumeStore, row Spawn, params ResumeParams, plan resumeBusySend) error {
 	named := agentDefaultsNamed(params.SendMode, params.ConfirmedDelivery, params.ConfirmFromTranscripts)
 	if named == "" {
 		return nil
 	}
-	reader, ok := s.(busySendConversationCoverageReader)
-	if !ok {
+	if plan.coverage == "" {
 		return fmt.Errorf("resume %s: the store cannot read busy-send coverage, so %s cannot be decided; nothing was written or launched", row.InstanceID, named)
 	}
-	conversation, err := reader.GetBusySendConversationCoverage(row.InstanceID)
-	if err != nil {
-		return err
-	}
 	target := "resume " + row.InstanceID
-	if err := busySendDefaultsGate(target, row.Agent, store.ResumeLaunchCoverage(conversation, row.Agent), named, params.SendMode); err != nil {
+	if plan.delivery == config.DeliveryTyped {
+		return launchNotCoveredError(target+" with delivery typed", named, nil, nil, "", true)
+	}
+	if err := busySendDefaultsGate(target, row.Agent, plan.coverage, named, params.SendMode); err != nil {
 		return err
 	}
-	if _, ok := s.(busySendResumeMover); !ok {
+	if !resumeStagesDefaults(s) {
 		return fmt.Errorf("%s: the store cannot stage %s with the resumed Launch; nothing was written or launched", target, named)
 	}
 	return nil
-}
-
-// resumeBusySendCoverage is the coverage a resume of row's Launch records
-// (store.ResumeLaunchCoverage of the published conversation's coverage and the
-// row's agent), which decides whether a Claude resume composes busy send's
-// owned wake (SR-3.4); the store records the same coverage with the new
-// Launch. A store that cannot read the conversation's coverage gives the
-// agent's own coverage.
-func resumeBusySendCoverage(s ResumeStore, row Spawn) (store.BusySendCoverage, error) {
-	reader, ok := s.(busySendConversationCoverageReader)
-	if !ok {
-		return store.BusySendCoverageForAgent(row.Agent), nil
-	}
-	conversation, err := reader.GetBusySendConversationCoverage(row.InstanceID)
-	if err != nil {
-		return "", fmt.Errorf("resume of instance %s: its busy-send coverage could not be read (%w), so nothing was written and nothing was launched", row.InstanceID, err)
-	}
-	return store.ResumeLaunchCoverage(conversation, row.Agent), nil
-}
-
-// resumeDefaultsChoice is the resume's Agent Default overrides; nil keeps the
-// published conversation's value.
-func resumeDefaultsChoice(p ResumeParams) store.BusySendDefaultsChoice {
-	c := store.BusySendDefaultsChoice{Confirmed: p.ConfirmedDelivery, ConfirmFromTranscripts: p.ConfirmFromTranscripts}
-	if p.SendMode != nil {
-		mode := store.BusySendMode(*p.SendMode)
-		c.SendMode = &mode
-	}
-	return c
 }
 
 // ResumeResult is the typed return shape: the id and what the launch's
@@ -286,9 +282,12 @@ type resumeDeps struct {
 	lg      *log.Logger
 	who     caller
 	parent  string
-	// defaults are the call's Agent Default overrides, staged by the move
-	// with the candidate Launch (busySendResumeMover).
-	defaults store.BusySendDefaultsChoice
+	// allow is transient launch input, never a stored Agent Default.
+	allow []string
+	// busySend is the resume's busy-send decision (planResumeBusySend): the
+	// coverage the composition gives the Launch's hooks, and what the move
+	// stages with the candidate Launch.
+	busySend resumeBusySend
 }
 
 // launchOnto returns resume's launch after its move applied (finishedLaunch,
@@ -338,33 +337,47 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 // starting-session rule read, and lg the client logger (nil logs nothing).
 // The caller identity of the trail records is collected once, here.
 //
-// Guards (SR-8.1 step 1, in order; each refusal writes nothing and makes no
-// tmux call):
+// Guards (SR-8.1 step 1, in order; local refusals write nothing and make no
+// tmux call; a delegated call follows the recipient's guards):
 //
 //  1. GetSpawn → ErrSpawnNotFound when the id is unknown, after a send_mode
-//     that is neither wait_turn nor steer_turn → ErrInvalidFlags. Then a
-//     resume setting an Agent Default or confirm_from_transcripts is
-//     decided (resumeDefaultsGate): busy send not covering the new Launch
-//     → ErrCantSend, reason agent_not_covered (SR-9.2).
-//     Cursor follows the same state and latest-session checks.
-//  2. State must be `ended` or `missing` → otherwise
+//     that is neither wait_turn nor steer_turn, or delivery neither
+//     busy_send nor typed → ErrInvalidFlags. Immediately after reading the
+//     row, delivery on a non-Claude row gives ErrDeliveryUnsupported;
+//     leave delivery off the call. Empty legacy agents are Claude.
+//  2. Read the busy-send conversation binding; a covered provider absent
+//     from this runtime delegates to a covering runtime, without Delivery.
+//     Then a Claude row's Delivery Setting is resolved and compared with the
+//     published record's coverage (planResumeBusySend, b.7ff SR-3.4, SR-5.1):
+//     the call's, else that of the Template on record. Its load error other
+//     than not found refuses, as a spawn naming the Template gets it; a
+//     missing setting gives ErrDeliveryMissing. A store that cannot read the
+//     published record or stage the setting also refuses.
+//  3. A resume setting an Agent Default or confirm_from_transcripts is
+//     decided (resumeDefaultsGate): busy send not covering the new Launch,
+//     a resume to typed included → ErrCantSend, reason agent_not_covered
+//     (SR-9.2).
+//  4. A pane-only agent → ErrAgentCapabilityUnsupported, before state checks.
+//  5. State must be `ended` or `missing` → otherwise
 //     ErrSpawnNotResumable. The verb does NOT touch a live Spawn. A
 //     `pending` row is a launch in progress whose agent has not reported in
 //     (SR-8.4) and gets the launch-in-progress description: when the launch
 //     began (or that no launch start is recorded), that resume applies only
 //     to an ended or missing row, and what happens next; for a row with no
 //     session id (typically a spawn's or reuse's launch), whose resume once
-//     missing guard 3 refuses, that once a shared check marks it missing, if
+//     missing guard 6 refuses, that once a shared check marks it missing, if
 //     get still shows no session id, the step is a spawn of the id with the
 //     reuse opt-in and the row's agent.
-//  3. `session_id` must be populated → otherwise
+//  6. `session_id` must be populated → otherwise
 //     ErrNoSessionId. A Spawn killed before its first SessionStart
 //     hook fired has no rotated session id to point --resume at, nor does
 //     a spawn's or reuse's launch that never reported in and that
-//     find-missing marked missing (guard 2's refusal of its pending row
+//     find-missing marked missing (guard 5's refusal of its pending row
 //     named the recourse: a spawn of the id with the reuse opt-in and the
 //     row's agent).
-//  4. The row's stored extra env must not have a key that sets HOME (any
+//  7. Codex or Cursor with any per-call allow entry → ErrPermissionsUnsupported.
+//     Omitted or empty lists add no entries and preserve existing behavior.
+//  8. The row's stored extra env must not have a key that sets HOME (any
 //     value): the exact key HOME, or a key such as "HOME=/x" whose name
 //     before the first '=' is HOME (spawn.ReservedHomeKey, the rule spawn
 //     validation shares) → otherwise ErrReservedEnvKey (homeInExtraEnvError,
@@ -384,14 +397,14 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 //     looked up.
 //     A Cursor row's saved selection is then checked
 //     (spawn.ValidateCursorEnv → ErrReservedEnvKey).
-//  5. The saved cwd must be a directory this process can enter, for every
+//  9. The saved cwd must be a directory this process can enter, for every
 //     agent → otherwise ErrCwdNotFound (it does not exist, its stat fails,
 //     or it cannot be entered: bug b.qwo) or ErrCwdNotADirectory, spawn's
 //     names (savedCwdError, bug b.vit). tmux starts a session whose -c
 //     directory cannot be entered somewhere else and reports success, so
 //     without this check the agent would run in another directory. No
 //     transcript is looked up.
-//  6. Cursor validates only its saved protected gateway transcript, with no
+//  10. Cursor validates only its saved protected gateway transcript, with no
 //     synthesized or older fallback. Other agents: JSONL must exist → otherwise
 //     ErrJsonlMissing. Pure os.Stat pre-flight; no read. Candidate
 //     resolution follows a strict precedence (decision of record,
@@ -429,7 +442,8 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 // After these guards come resumeAfterJsonl's steps (SR-8.1 steps 2 to 7):
 // the unusable recorded-name refusal (SR-3.2), then the control-character id
 // refusal, the launch socket, the one pre-launch
-// lookup on it (SR-8.2), pre-trust, the move to pending, the launch and,
+// lookup on it (SR-8.2), old-issuer exclusion, the token,
+// composition and exec-size preflight, pre-trust, the move to pending, the launch and,
 // after a failed launch, the restore (after "duplicate session", preceded by
 // one re-lookup that classifies the name's holder against the row as
 // examined, and followed by one ad.launch.name_held). Every refusal before
@@ -445,15 +459,22 @@ func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, 
 	} else {
 		call = resumeCall{who: callerIdentity(), parent: spawn.ParentIDFromEnv()}
 	}
-	d := resumeDeps{s: s, t: t, pc: pc, cfg: cfg, storeID: storeID, now: now, lg: lg, who: call.who, parent: call.parent, defaults: resumeDefaultsChoice(params)}
+	d := resumeDeps{s: s, t: t, pc: pc, cfg: cfg, storeID: storeID, now: now, lg: lg, who: call.who, parent: call.parent, allow: params.Allow}
 
 	if err := checkSendMode("resume", params.SendMode); err != nil {
+		return ResumeResult{}, err
+	}
+	if err := checkDelivery("resume", params.Delivery); err != nil {
 		return ResumeResult{}, err
 	}
 	row, err := s.GetSpawn(params.InstanceID)
 	if err != nil {
 		return ResumeResult{}, err
 	}
+	if params.Delivery != nil && row.Agent != "" && row.Agent != config.AgentClaude {
+		return ResumeResult{}, deliveryUnsupportedError("resume of agent "+row.Agent, true, "")
+	}
+	var published *store.BusySendConversationBinding
 	if reader, ok := s.(busySendConversationBindingReader); ok {
 		binding, err := reader.GetBusySendConversationBinding(params.InstanceID)
 		if err != nil {
@@ -463,10 +484,16 @@ func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, 
 			if call.delegate == nil {
 				return ResumeResult{}, fmt.Errorf("resume: this runtime cannot serve the covered provider; nothing was written or launched")
 			}
-			return call.delegate(params, binding.Provider)
+			delegated := params
+			delegated.Delivery = nil
+			return call.delegate(delegated, binding.Provider)
 		}
+		published = &binding
 	}
-	if err := resumeDefaultsGate(s, row, params); err != nil {
+	if d.busySend, err = planResumeBusySend(s, row, params, published); err != nil {
+		return ResumeResult{}, err
+	}
+	if err := resumeDefaultsGate(s, row, params, d.busySend); err != nil {
 		return ResumeResult{}, err
 	}
 	if spawn.IsPaneOnly(row.Agent) {
@@ -487,6 +514,17 @@ func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, 
 		}
 		return ResumeResult{}, fmt.Errorf("%w: spawn %s has no session_id",
 			ErrNoSessionId, params.InstanceID)
+	}
+
+	if row.Agent == config.AgentCodex {
+		if err := spawn.RefuseCodexPermissions(params.Allow, nil, nil); err != nil {
+			return ResumeResult{}, err
+		}
+	}
+	if row.Agent == config.AgentCursor {
+		if err := spawn.RefuseCursorPermissions(params.Allow, nil, nil); err != nil {
+			return ResumeResult{}, err
+		}
 	}
 
 	if key, ok := spawn.ReservedHomeKey(row.ExtraEnv); ok {
@@ -669,7 +707,7 @@ func savedCwdError(row Spawn) error {
 		return fmt.Errorf("%w: resume of instance %s: the row's cwd %q %s; nothing was written and nothing was launched; %s and resume again, or %s",
 			sentinel, row.InstanceID, row.CWD, problem, fix, cursorFreshRecovery)
 	}
-	return fmt.Errorf("%w: resume of instance %s: the row's cwd %q %s; nothing was written and nothing was launched; %s and resume again, or spawn the id with %s and an existing cwd (same-agent reuse starts a fresh conversation in the retained life; older sessions remain listed for inspection only)",
+	return fmt.Errorf("%w: resume of instance %s: the row's cwd %q %s; nothing was written and nothing was launched; %s and resume again (for Claude, state delivery as busy_send or typed on the call or in the recorded Template), or spawn the id with %s and an existing cwd (same-agent reuse starts a fresh conversation in the retained life; older sessions remain listed for inspection only)",
 		sentinel, row.InstanceID, row.CWD, problem, fix, spawn.ReuseSpawn(row.Agent))
 }
 
@@ -734,7 +772,8 @@ func formatJsonlAttempts(attempts []jsonlAttempt) string {
 //     by identity, else ErrSpawnNotResumable with nothing written.
 //  4. A new launch token (a failure → ErrInternal, nothing written), then
 //     the environment, settings and argv (spawn.ComposeRelaunch, for the row's
-//     agent), filtering stored session selectors and Claude print mode plus
+//     agent, with the coverage planResumeBusySend decided, so only a covered
+//     Claude Launch gets busy send's owned hooks), filtering stored session selectors and Claude print mode plus
 //     orphaned cloud controls and dropping the saved prompt, all before the
 //     move, so a failure writes nothing. Checks the composed exec size and NUL
 //     representation, including Cursor's store path, before pre-trust or the
@@ -764,7 +803,9 @@ func formatJsonlAttempts(attempts []jsonlAttempt) string {
 //     NULL; the only parent-id write) and the launch owner, this process
 //     (spawn.CurrentLaunchOwner through the start-time reader; b.kdf), with
 //     the exit evidence, which the move validates and applies in its own
-//     transaction (store.MoveToPendingWithExit). Row or owned processes
+//     transaction, and the busy-send Launch it stages: on the published
+//     record, or a Switching Resume's fresh candidate record
+//     (store.MoveToPendingWithLaunch). Row or owned processes
 //     changed → ErrSpawnNotResumable; row removed →
 //     ErrSpawnNotFound; store error → ErrInternal. Each writes nothing and
 //     launches nothing.
@@ -816,9 +857,11 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 	if err != nil {
 		return ResumeResult{}, fmt.Errorf("resume of instance %s: the launch could not be recorded (%v), so nothing was written and nothing was launched", id, err)
 	}
-	coverage, err := resumeBusySendCoverage(d.s, row)
-	if err != nil {
-		return ResumeResult{}, err
+	coverage := d.busySend.coverage
+	if coverage == "" {
+		// A store that cannot read the published record: the agent's own
+		// coverage, as before (planResumeBusySend).
+		coverage = store.BusySendCoverageForAgent(row.Agent)
 	}
 	composed, err := spawn.ComposeRelaunch(spawn.RelaunchInput{
 		Row:              row,
@@ -826,6 +869,7 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 		Socket:           socket,
 		Token:            token,
 		StoreID:          d.storeID,
+		Allow:            d.allow,
 		BusySendCoverage: coverage,
 	}, d.cfg)
 	if err != nil {
@@ -856,12 +900,19 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 	move := d.s.MoveToPending
 	if mover, ok := d.s.(busySendResumeMover); ok {
 		move = func(id string, examined RowSnapshot, at int64, token, socket, parent string, owner LaunchOwner) (CondResult, int64, error) {
-			return mover.MoveToPendingWithDefaults(id, examined, at, token, socket, parent, owner, d.defaults)
+			return mover.MoveToPendingWithDefaults(id, examined, at, token, socket, parent, owner, d.busySend.launch.Defaults)
 		}
 	}
 	if mover, ok := d.s.(busySendExitResumeMover); ok {
 		move = func(id string, examined RowSnapshot, at int64, token, socket, parent string, owner LaunchOwner) (CondResult, int64, error) {
-			return mover.MoveToPendingWithExit(id, examined, at, token, socket, parent, owner, d.defaults, exit)
+			return mover.MoveToPendingWithExit(id, examined, at, token, socket, parent, owner, d.busySend.launch.Defaults, exit)
+		}
+	}
+	// A Delivery Setting's coverage needs this one (planResumeBusySend
+	// refused without it); with none, its staging is MoveToPendingWithExit's.
+	if mover, ok := d.s.(busySendLaunchResumeMover); ok {
+		move = func(id string, examined RowSnapshot, at int64, token, socket, parent string, owner LaunchOwner) (CondResult, int64, error) {
+			return mover.MoveToPendingWithLaunch(id, examined, at, token, socket, parent, owner, d.busySend.launch, exit)
 		}
 	}
 	res, movedVersion, err := move(id, row.Snapshot, d.now().UnixMilli(), token, socket, parent, owner)
@@ -904,7 +955,7 @@ func resumeBusySendExit(d resumeDeps, id string) (*store.BusySendExitEvidence, e
 		return nil, fmt.Errorf("resume of instance %s: reading its busy-send exit scope failed, so nothing was written and nothing was launched: %v", id, err)
 	}
 	if refusal != nil {
-		return nil, fmt.Errorf("%w: spawn %s: %s, so the earlier Launch cannot be shown unable to deliver; nothing was written and nothing was launched; retry resume %s",
+		return nil, fmt.Errorf("%w: spawn %s: %s, so the earlier Launch cannot be shown unable to deliver; nothing was written and nothing was launched; retry resume %s; for Claude, state delivery as busy_send or typed on the call or in the recorded Template",
 			ErrSpawnNotResumable, id, refusal.describe(), refusal.clears())
 	}
 	return exit, nil
@@ -936,7 +987,7 @@ func resumePriorOf(row Spawn) ResumePrior {
 func resumeMoveError(id string, res CondResult, err error) error {
 	switch {
 	case errors.Is(err, store.ErrBusySendExitNotEstablished):
-		return fmt.Errorf("%w: spawn %s: the processes its earlier Launch owns changed after resume checked them; nothing was written and nothing was launched; retry resume",
+		return fmt.Errorf("%w: spawn %s: the processes its earlier Launch owns changed after resume checked them; nothing was written and nothing was launched; retry resume; for Claude, state delivery as busy_send or typed on the call or in the recorded Template",
 			ErrSpawnNotResumable, id)
 	case err != nil:
 		return fmt.Errorf("resume of instance %s: recording the launch failed and nothing was launched: %v", id, err)
@@ -1021,6 +1072,25 @@ func launchInProgressError(row Spawn) error {
 // pre_trust (what the launch's pre-trust did: ok, skipped or failed). A
 // finished row is not proof that its agent is dead: missing is a check's
 // judgement on available evidence, not proof that the agent has exited.
+//
+// A Claude resume uses the Delivery Setting its call states, else the current
+// delivery of the Template its row's latest spawn or reuse named, read before
+// anything is written; that Template's load error, unless it no longer
+// exists, is returned as a spawn naming it gets it (ErrTemplateMalformed,
+// say). The call's setting is never saved. With no setting (no Template on
+// record, one deleted or renamed, or one without delivery), ErrDeliveryMissing
+// refuses before writes or launch: state delivery as busy_send or typed in
+// the recorded Template or on the call (on the call with no Template on record).
+// A setting matching the conversation's coverage keeps its Held Messages, in order,
+// and its saved Agent Defaults. One that differs switches the conversation's
+// delivery: the resumed Launch gets a fresh busy-send record, which replaces
+// the earlier one only when the Launch is published, ending the earlier
+// one's Held Messages not_started with reason delivery_switched (resend_safe,
+// retry_with new_id). Until then the earlier record stays in force, and a
+// refused or failed resume leaves it, its Messages and its Agent Defaults as
+// they were. A switch to typed drops the saved Agent Defaults; one to
+// busy_send takes the call's over the Template's over the out-of-the-box
+// values. The agent's own conversation continues either way.
 //
 // Before anything is written, Resume looks the row up once on its recorded
 // tmux socket (SR-8.2) and refuses when a session is in the way, touching no
@@ -1109,11 +1179,31 @@ func launchInProgressError(row Spawn) error {
 //
 // Errors:
 //   - [ErrInvalidFlags]: instance_id is empty, or SendMode is neither
-//     wait_turn nor steer_turn; nothing was read, written or launched.
+//     wait_turn nor steer_turn, or Delivery is neither busy_send nor typed;
+//     nothing was read, written or launched.
+//   - [ErrDeliveryMissing]: Claude has no delivery on the call or in its
+//     recorded Template (none on record, absent or without delivery). State
+//     busy_send or typed in that Template or on the call; with none on record,
+//     on the call. Nothing is written or launched.
+//   - [ErrDeliveryUnsupported]: Delivery (busy_send or typed) is supplied
+//     for a non-Claude row; leave delivery off the call. Refused immediately
+//     after reading the row, before delegation or any write or launch.
+//   - ErrTemplateMalformed: a Claude resume read the Template on record (its
+//     call states no Delivery Setting, or it switches to busy_send) and that
+//     Template could not be parsed or fails a check, as for a spawn naming
+//     it; nothing was written or launched. Fix the Template, or state
+//     delivery on the call; a switch to busy_send still reads the Template
+//     for its Agent Defaults.
+//   - ErrTemplateAgentMissing: likewise, the Template on record sets
+//     agent_args but names no agent.
+//   - ErrTemplateNameUnsafe: likewise, the recorded Template name contains
+//     path-unsafe characters (only a hand-edited row can hold one).
 //   - [ErrCantSend]: SendMode, ConfirmedDelivery or ConfirmFromTranscripts is
-//     set and busy send would not cover the resumed Launch (the published
-//     conversation's recorded coverage, raised by the row's agent kind):
-//     reason agent_not_covered; or SendMode is one the covered agent is not
+//     set and busy send would not cover the resumed Launch (a Claude
+//     resume's Delivery Setting's coverage, so typed is never covered; with
+//     no setting, the published conversation's recorded coverage, raised by
+//     the row's agent kind): reason agent_not_covered, judged on the call's
+//     values only; or SendMode is one the covered agent is not
 //     offered: reason steer_unsupported ([CantSendDetails]); before every
 //     other refusal below and before anything is written or launched.
 //   - [ErrAgentCapabilityUnsupported]: the row's agent is pane-only and
@@ -1133,7 +1223,8 @@ func launchInProgressError(row Spawn) error {
 //     resume would return ErrNoSessionId, is spawned again with the same id,
 //     opting in to reuse (SpawnParams.ReuseFinished) and passing the row's
 //     agent (SpawnParams.Agent, the row's recorded one), if get still shows
-//     no session id, as its description says. Cursor instead preserves the original
+//     no session id, as its description says. For Claude, state delivery as
+//     busy_send or typed in the Template or on the call. Cursor instead preserves the original
 //     row and artifacts; fresh recovery follows cursorFreshRecovery, preserving
 //     caller-known supported account/configuration intent or stopping for a human.
 //     Nothing was written. Also a lost race: the row changed after resume examined it
@@ -1148,11 +1239,17 @@ func launchInProgressError(row Spawn) error {
 //     and follows cursorFreshRecovery for a fresh unique instance with the
 //     caller-known intended account/configuration, or stops for a human.
 //     Older sessions remain listed
-//     for inspection only; resume never chooses them. An agent switch or switch back starts a new life with no memory
-//     of the earlier one.
+//     for inspection only; resume never chooses them. For Claude, state delivery
+//     as busy_send or typed in the Template or on the call. An agent switch or
+//     switch back starts a new life with no memory of the earlier one.
+//   - [ErrPermissionsUnsupported]: a Codex or Cursor row has any per-call
+//     Allow entry, after the state and session-ID checks but before saved
+//     environment validation, transcript processing, tmux or pre-trust.
+//     Nothing is written or launched; omitted or empty lists add no entries.
 //   - ErrReservedEnvKey: the row's stored extra env sets HOME, or has an
 //     invalid env-var key. Nothing is written or launched. Spawn the same id
 //     with the reuse opt-in, the row's agent and extra env without that key.
+//     For Claude, state delivery as busy_send or typed in the Template or on the call.
 //     That starts a fresh conversation in the retained life. An absolute
 //     CLAUDE_CONFIG_DIR gives Claude its own config; CODEX_HOME gives Codex
 //     its own config (the error names the row's agent's variable). Cursor keeps
@@ -1169,7 +1266,9 @@ func launchInProgressError(row Spawn) error {
 //     search permission). Nothing is written or launched. Recreate the
 //     directory at that path and resume again, or spawn the same id with the
 //     reuse opt-in, the row's agent and an existing cwd, which starts a fresh
-//     conversation in the retained life. For a permission failure, make the
+//     conversation in the retained life. For Claude, state delivery as busy_send
+//     or typed on the call or in the applicable Template for either launch.
+//     For a permission failure, make the
 //     directory enterable by that user instead of recreating it. Cursor
 //     instead follows cursorFreshRecovery.
 //   - ErrCwdNotADirectory: the row's saved cwd is not a directory. Nothing is
@@ -1183,13 +1282,15 @@ func launchInProgressError(row Spawn) error {
 //     same id, opting in to reuse
 //     (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent,
 //     which get shows) to start a fresh conversation in the retained life;
-//     resume never chooses an older session. An agent switch or switch back
+//     For Claude, state delivery as busy_send or typed in the Template or on
+//     the call. Resume never chooses an older session. An agent switch or switch back
 //     starts a new life with no memory of the earlier one.
 //   - [ErrJsonlNeverWritten]: the recorded path and visible history are empty,
 //     and no current-session candidate exists. To recover, spawn again with
 //     the same id, opting in to reuse
 //     (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent,
 //     which get shows) for a fresh conversation in the retained life.
+//     For Claude, state delivery as busy_send or typed in the Template or on the call.
 //     Switching agents instead starts a new life with no memory of the
 //     earlier one; switching back also starts a new life.
 //   - ErrTmuxNotAvailable: ENVIRONMENT. At the pre-launch lookup, before
@@ -1231,8 +1332,9 @@ func launchInProgressError(row Spawn) error {
 //     the restore: retry later if the row was restored; if it could not be
 //     restored, or changed after the move, do not retry until get shows the
 //     row ended or missing; if it was removed, there is no row to resume,
-//     and later a spawn of the id starts afresh. Or the session-creating call
-//     timed out or gave a reply that does not parse with a non-zero exit:
+//     and later a spawn of the id starts afresh; for Claude, state delivery
+//     as busy_send or typed in the Template or on the call. Or the
+//     session-creating call timed out or gave a reply that does not parse with a non-zero exit:
 //     the session may have been created and the row stays pending; do not
 //     retry until get shows the row ended or missing.
 //

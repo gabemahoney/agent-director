@@ -1,6 +1,6 @@
 # Permissions
 
-agent-director layers per-spawn permissions over the agent's own controls.
+agent-director layers per-launch permissions over the agent's own controls.
 Claude Code merges its permission rules; Codex and Cursor use their own
 permission policies. For refusal handling and recovery, see the
 [caller contract](caller-contract.md#permission-relay).
@@ -17,9 +17,14 @@ Use [Claude Code's permission-rule grammar](https://docs.claude.com/en/docs/clau
 A bare tool name matches every invocation of that tool. `disable_ask_user`
 controls the question tool, not permission confirmations from `ask`.
 
-Codex and Cursor accept empty arrays, but not entries in these arrays.
-Use their native permission controls instead. Input refusals, including
-`ErrPermissionsUnsupported`, are in the
+Claude `resume` accepts `allow` as its only permission list, with the same rule
+meaning as spawn. agent-director preserves each string and caller order. These entries
+apply only to that resumed launch: omission or an empty list adds none and
+carries no grant from an earlier launch; a later list supplies only its own
+entries. Independently configured restrictions still apply through
+[Per-tier concatenation](#per-tier-concatenation).
+
+Codex and Cursor use their native permission controls. Input refusals are in the
 [caller contract](caller-contract.md#spawn-and-template-input-refusals).
 
 ## Cursor spawns
@@ -112,9 +117,9 @@ arrays, lower-precedence tier first. Higher tiers add entries, not replace them.
 Tiers, lowest precedence first:
 
 1. `~/.claude/settings.json` (user)
-2. `.claude/settings.json` (project, in the spawn's cwd)
+2. `.claude/settings.json` (project, in the launch's cwd)
 3. `.claude/settings.local.json` (local)
-4. agent-director's `--settings` (per-spawn)
+4. agent-director's `--settings` (per-launch)
 5. Managed policy (organization)
 
 For example, `--deny "Bash(npm publish)"` adds that entry to the spawn's
@@ -165,7 +170,7 @@ unset `TMUX`, and do not pass `--store-path`:
 
 ```sh
 mkdir -p /path/to/alt-tmux
-env -u TMUX HOME=/path/to/alt-home TMUX_TMPDIR=/path/to/alt-tmux agent-director spawn --cwd <dir> --agent claude
+env -u TMUX HOME=/path/to/alt-home TMUX_TMPDIR=/path/to/alt-tmux agent-director spawn --cwd <dir> --agent claude --delivery busy_send
 ```
 
 Put that spawn's configuration in
@@ -184,6 +189,83 @@ Claude Code's permission engine, including the per-spawn `permissions` block.
 Do not let untrusted callers spawn agents through agent-director if they
 must not be able to use this flag.
 
+## Outstanding Prompts
+
+`outstanding_prompts` on `get` and each found `get-many` row lists that
+agent's recorded relay-on and relay-off Claude Code/Codex Permission Prompts,
+including its Native Subagents' prompts, until agent evidence proves them gone. It shows them
+regardless of the reported state, without a settle delay. Agents that have
+actually ended or been marked `missing` have no own prompts; a settled
+state alone does not establish that.
+
+| `kind` | Meaning |
+|---|---|
+| `open` | For entries with a recorded request, still awaiting an answer in agent-director's records. An `intent` pane answer or an unrecorded outside answer leaves it open; for requests with a recorded settle instant, so does a verdict without acknowledgement. Tokenless Claude/Codex relay-off prompts stay open even after a pane answer, because agent-director records no answer for them. |
+| `answered_may_still_show` | No longer awaiting an answer in the records. Relay acknowledgement and completed pane answers change the kind without establishing agent receipt, execution or disappearance. |
+
+Requests with no recorded settle instant keep their
+[time-derived rules](#requests-with-no-recorded-settle-instant).
+Entries backed by a recorded request carry it in `request`; tokenless
+Claude/Codex relay-off entries have `request: null` and no `request_token`.
+A `prompt_id` is opaque and is only
+for equality comparisons.
+Either kind leaves the array when the agent proves the prompt gone. The
+[hook proof rules](hooks.md#hooks-that-prove-a-requests-dialog-gone) cover
+tokenless Claude/Codex relay-off prompts; the [dialog hold](#the-dialog-hold)
+covers recorded requests.
+A Codex Native Subagent's prompt remains until its Codex agent ends.
+Presence and kind grant no
+authority to answer; follow the [caller procedure](caller-contract.md#permission-relay).
+
+The array covers only known, counted prompts:
+
+- A hook that never reaches agent-director gives no entry: every Droid
+  and OpenCode prompt, a missing or failed hook, and an agent launched
+  outside agent-director.
+- `subagent_id: null` means no Native Subagent ID was reported; it does
+  not establish main-agent origin.
+- Cursor coverage is not claimed.
+- Relay-off prompts raised before the first version that records them
+  never appear; there is no backfill. A newly handled hook from an
+  already-running launch can record a prompt.
+- A relay-off record whose proving hook or row end was handled by an
+  earlier version can keep reading open until a later launch, or show
+  again if its agent revives the row.
+
+An empty array means no known counted prompt, not a clear screen.
+
+Each `list` row adds only a `prompt_marker`: `count` counts distinct
+Outstanding Prompts in its Family, and `owner_ids` lists each owning agent
+once, ordered by its oldest counted prompt's `requested_at`, then owner ID.
+It carries no prompt detail. Filters and limit select returned rows without
+reducing their Families: `--parent X` selects direct children, each with
+its own marker; `--state check_permission` remains a state/display filter.
+
+A Family includes the row and all descendants through stored parent links,
+including below retained `ended` or `missing` intermediates. An actually
+ended or missing owner contributes no own prompts; its live descendants
+can still populate its marker and summary. Reported state alone proves
+neither membership nor disappearance of a prompt.
+
+`get` and each found `get-many` row also carry `family_outstanding_prompts`,
+the Family Summary. Each prompt appears once, with its owning `instance_id`
+beside the existing prompt fields. Entries are ordered by `requested_at`,
+owner ID, then entries with a `request` before tokenless entries, then record
+order within each group. That tie-break provides determinism, not chronology
+across groups. The kinds, attribution, proof and
+coverage rules above apply to both own prompts and Family prompts.
+
+A zero marker (`count: 0`, `owner_ids: []`) or empty summary means only no
+known counted prompt; null means unknown. For busy-read behavior and recovery,
+see the [caller contract](caller-contract.md#permission-relay).
+Neither null nor an empty value proves a clear screen.
+
+A marker agrees with a later summary only if no prompt or parent link
+changes between readings. Prompts can be recorded or Proven Gone, and
+Families can change as agents expire, resume or are reused. For the two-call
+discovery procedure and per-field reading rules, see
+[Permission relay](caller-contract.md#permission-relay).
+
 ## Relay mode
 
 Launch with `relay_mode` `on` (`--relay-mode=on`) to answer permission
@@ -191,8 +273,10 @@ requests through agent-director. Relay mode stays fixed for the launch.
 The default and override are in [Configuration](configuration.md#keys).
 
 Each request has its own token and moves the row to `check_permission`.
-Inspect `get` or `list` for `permission_requests`, then read the intended
-request before deciding:
+Discover [Outstanding Prompts](#outstanding-prompts) through `list` markers
+and `get-many` summaries, or an agent's `get`, even after the main turn ends.
+`permission_requests` on `get` and `list` shows unanswered requests only while the raw state is
+`check_permission`. Read the intended request before deciding:
 
 ```sh
 agent-director get-permission --request-token <token>
@@ -211,8 +295,9 @@ at most that deadline minus one second. Without it, store waits use
 changes and all refusals, follow
 [Permission relay](caller-contract.md#permission-relay).
 
-For Claude and Codex, only the row's own agent is relayed, not a nested
-agent process or teammate pane. See [Hooks](hooks.md).
+For Claude and Codex, the row's own agent and its Native Subagents are
+relayed, not an independent nested agent process or teammate pane. See
+[Hooks](hooks.md).
 
 Timeout defaults, ranges, overrides and the Claude/Codex decision window
 are in [The relay hook's time limit](configuration.md#the-relay-hooks-time-limit).
@@ -251,7 +336,8 @@ the request before answering.
 
 #### Answering a Codex approval at the pane
 
-Read the dialog's displayed keys. For a shell command, `y` allows once,
+For a token-bearing relay-on request, read the dialog's displayed keys.
+For a shell command, `y` allows once,
 `p` allows and adds a rule for commands with that prefix, and `Escape`
 denies. A file edit uses `a` for its persistent choice. Both persistent
 choices use `--as allow`.
@@ -330,14 +416,15 @@ depends on the relay hook:
 use time-derived delivery.
 
 **Which requests readers show.** `get`, `get-many` and `list` include
-requests still awaiting an answer in `permission_requests` when the row
-reads `check_permission`. A row can leave that state with a request still
-open, so track each known token with `get-permission`. `get` and `get-many`,
-not `list`, also include `unproven_requests`: requests holding the dialog
-on a live row, including ones whose records already read answered.
+requests still awaiting an answer in `permission_requests` when the raw
+state is `check_permission`. `get` and `get-many`, not `list`, also include
+`unproven_requests`: requests holding the dialog on a live row, including
+ones whose records already read answered. Discover prompts after a main
+turn ends through [Outstanding Prompts](#outstanding-prompts); follow each
+known token with `get-permission`.
 
-**The row after the last answer.** An unanswered, unproven request holds
-moves to `working`. Once none holds, a later agent report moves the row.
+**The row after the last answer.** An unanswered, unproven request blocks
+a move to `working`. Once none holds, a later agent report moves the row.
 For Cursor, matching proof of an allowed invocation can move it to `working`
 only while the prompt turn is open and no rotation is under way. Late
 proof does not replay a turn-end report. State and recovery details are
@@ -365,8 +452,9 @@ For decisions, retained holds and recovery, follow the
 ### Unanswered permission requests
 
 No timer moves a known waiting permission request to `needs_intelligence`.
-Use `check_permission` and the request fields, not a needs-intelligence
-timeout, to monitor it. See
+Monitor [Outstanding Prompts](#outstanding-prompts), including after the
+row leaves `check_permission`; keep following known tokens with
+`get-permission`. See
 [Needs-intelligence and idle-screen rows](caller-contract.md#needs-intelligence-and-idle-screen-rows).
 
 ### Send-keys interaction
@@ -444,10 +532,14 @@ For hold handling, pane hashes and `pause`, use the
 
 ### Answering at the pane
 
-Read the pane and match its dialog to the request before choosing a key.
-A request must still be answerable: no closed or proven-gone request and no
-uncertain response already in flight. Follow the relay and timing checks in
-the [caller contract](caller-contract.md#permission-relay).
+Read the owner's pane before choosing a key. For a recorded request with a
+token, including Cursor with relay off, match its dialog and confirm it is
+still answerable: no closed or proven-gone request and no uncertain response
+already in flight.
+Follow the relay and timing checks in the
+[caller contract](caller-contract.md#permission-relay).
+For a tokenless Claude/Codex relay-off prompt, stop if inspection shows no
+dialog.
 
 **Covered Claude.** The source advice is: "send the text alone, and use tmux with record-pane-answer for keys on the pane".
 Read `get` for `tmux_socket` and `tmux_session_name`. On that socket, find the
@@ -471,10 +563,16 @@ see [Claude pane denial without a turn end](caller-contract.md#claude-pane-denia
 If ownership is uncertain, stop for a human to
 [inspect the session](operator-actions.md#inspect-and-end-a-session-by-hand).
 Direct tmux has no hash guard; recheck if the pane changes and never replay
-an uncertain key. After the outside answer, take a fresh normal `read-pane`
-and use its hash with `record-pane-answer` below. This records no new input.
+an uncertain key. For an eligible recorded request with a token, take a
+fresh normal `read-pane` after the outside answer and use its hash with
+`record-pane-answer` below. This records no new input. For a tokenless
+Claude/Codex relay-off prompt, stop after verifying the pane following any
+input; there is no outside-answer record to make.
 
-**Uncovered agents.** Use the guarded agent-director pane answer:
+**Uncovered agents.** For tokenless Claude/Codex relay-off prompts, follow
+[inspected input](caller-contract.md#inspected-input-past-a-dialog-hold),
+verify the pane afterward, then stop without `record-pane-answer`.
+For a token-bearing request, use the guarded agent-director pane answer:
 
 ```sh
 agent-director read-pane --instance-id <id>
@@ -496,8 +594,9 @@ matches the selected option before answering the runtime.
 For the known limit on inspected sends while Codex is working after a
 relay allow, follow [Permission relay](caller-contract.md#permission-relay).
 
-An attached Cursor menu choice is recorded automatically. If an outside
-answer has genuinely not been recorded, record it without typing anything:
+An attached Cursor menu choice is recorded automatically. For an eligible
+recorded request with a token whose outside answer has not been recorded,
+record it without typing anything:
 
 ```sh
 agent-director record-pane-answer --request-token <T> \

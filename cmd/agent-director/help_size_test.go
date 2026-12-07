@@ -80,7 +80,9 @@ import "testing"
 // lowering it to 14660 (free downward step).
 // On 2026-11-21 b.y7g describes busy Codex signal pause while trimming the
 // end-report wording, lowering it to 14657 (free downward step).
-const helpStdoutBytes = 14657
+// b.cqr: the send-keys summary names the turn-error hold within a smaller entry.
+// b.7ff: TestHelpSizeGuard measured 14639 in scheduler job j20261206071554-f61655.
+const helpStdoutBytes = 14639
 
 // helpHardCap is the user's hard cap on `agent-director help` stdout, in
 // bytes. Help stdout must stay at or under it, with no slack.

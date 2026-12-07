@@ -948,11 +948,11 @@ func TestCheckedReadOutcomes(t *testing.T) {
 	e := newKillEnv(t)
 	ended, live := e.seedRow(t, killRowSpec{State: store.StateEnded}), e.seedRow(t, killRowSpec{State: store.StateWorking})
 	var adapters []string
-	for _, a := range []string{"liveness", "cursor_gateway", "codex_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback", "native_proof"} {
+	for _, a := range []string{"liveness", "cursor_gateway", "codex_turn", "claude_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback", "native_proof"} {
 		adapters = append(adapters, a+"=unattempted")
 	}
 	finished := append([]string{}, adapters...)
-	for _, a := range []string{"liveness", "cursor_gateway", "codex_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback"} {
+	for _, a := range []string{"liveness", "cursor_gateway", "codex_turn", "claude_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback"} {
 		finished = append(finished, a+"=inapplicable")
 	}
 	got := api.ActiveCheckOutcomesForTest(context.Background(), e.st, api.RelayView{}, []api.Spawn{ended.Spawn})

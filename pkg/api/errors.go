@@ -39,20 +39,25 @@ var ErrSpawnNotInteractive = errors.New("ErrSpawnNotInteractive")
 // unconfirmed, or manual, permission-pane or pause dispatch or input cleanup
 // could not confirm its outcome. SubmissionUnconfirmedDetails distinguishes
 // not_started, partial_input_unconfirmed and submission_unconfirmed for native
-// delivery, Codex fallback paste and that dispatch, not_started for pending
-// Claude fallback input whose terminal, SessionStart, 1.5 s settle since first
-// observing waiting, or launch and guard revalidation was not ready within
-// 12 s, whose wait was cancelled or reached the call's deadline, or whose input
-// admission then refused it (nothing typed; the same call can be made again
-// later), and gateway_refused for a Cursor row's
-// gateway refusing the submission. Native delivery requires durable exact
-// transcript proof; pending Codex and Claude fallback use bounded hook
-// observation, whose failure carries only KeysSent, SubmissionConfirmed and
-// RowState. Partial or uncertain input may still submit later; never replay
-// text or Enter automatically.
+// delivery, Codex fallback paste and that dispatch; not_started for pending
+// ordinary or fresh waiting Claude fallback text refused before input by
+// readiness or preparation checks (cancellation or missing PaneTerminalTmux
+// included); and gateway_refused for a Cursor row's gateway refusing input.
+// Fresh Claude readiness includes no_enter; only text plus Enter observes an
+// owned turn start on the same launch and session. See [SendKeys] and its
+// caller-contract link for freshness, timing and recovery. Native delivery
+// requires durable exact transcript proof. Pending Codex/Claude hook
+// observation and fresh waiting Claude turn-start observation are bounded;
+// their failure carries only KeysSent, SubmissionConfirmed and RowState.
+// Other validation, guard, transport and cleanup errors keep their existing
+// classifications. Attempted input is never relabeled not_started; partial or
+// uncertain input may still submit later. Never replay text or Enter
+// automatically.
 // Only native attempts support passive reconciliation by repeating the original
-// delivery_request_id after the state, relay and dialog guards pass. For fallback,
-// inspect hook-derived get or status and escalate if submission remains unknown.
+// delivery_request_id after the state, relay, dialog and ordinary-Codex error
+// guards pass. An errored Codex row returns ErrCodexTurnErrored instead of
+// reconciling. For fallback, inspect hook-derived get or status and escalate
+// if submission remains unknown.
 //
 // gateway_refused means a Cursor row's gateway recorded that it refused the
 // submission the call's Enter made (b.bqd): nothing reached Cursor and the
@@ -60,6 +65,17 @@ var ErrSpawnNotInteractive = errors.New("ErrSpawnNotInteractive")
 // get, answer or clear what holds the input before sending again, or kill and
 // resume the row.
 var ErrSubmissionUnconfirmed = errors.New("ErrSubmissionUnconfirmed")
+
+// ErrDeliveryUnsupported means a non-Claude launch or Template states delivery.
+// Only Claude accepts busy_send or typed. Remove delivery from every stated
+// source: the call and/or Template. It carries no err_details.
+var ErrDeliveryUnsupported = errors.New("ErrDeliveryUnsupported")
+
+// ErrDeliveryMissing means a Claude launch or named-Claude Template has no
+// delivery setting. State delivery as busy_send or typed in the Template or
+// on the call; a resume with no Template on record needs it on the call.
+// Nothing was written or launched. It carries no err_details.
+var ErrDeliveryMissing = errors.New("ErrDeliveryMissing")
 
 // ErrCantSend is a busy-send refusal (SR-9.4): nothing was stored, sent or
 // typed. Its err_details (CantSendDetails) carry class cant_send, the
@@ -136,7 +152,8 @@ var ErrPauseTimeout = errors.New("ErrPauseTimeout")
 // still shows no session id, spawn the id again, opting in to reuse
 // (SpawnParams.ReuseFinished, --reuse-finished) and passing the row's agent
 // (SpawnParams.Agent, --agent; the description names the row's recorded one),
-// since there is no conversation to resume. Cursor instead preserves the
+// since there is no conversation to resume. For Claude, state delivery as
+// busy_send or typed in the Template or on the call. Cursor instead preserves the
 // original row and artifacts and starts a fresh unique instance with --agent
 // cursor. It is also returned when resume
 // loses a race: the row changed between resume's read and its move to
@@ -153,6 +170,7 @@ var ErrSpawnNotResumable = errors.New("ErrSpawnNotResumable")
 // To recover, spawn again with the same id, opting in to reuse
 // (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent,
 // which get shows) to start a fresh conversation in the retained life.
+// For Claude, state delivery as busy_send or typed in the Template or on the call.
 // Cursor instead preserves the original row/session/transcript/artifacts and
 // starts a fresh unique instance: from the intended project directory run
 // agent-director spawn --agent cursor --cwd "$PWD", omitting instance_id.
@@ -177,7 +195,8 @@ var ErrNoSessionId = errors.New("ErrNoSessionId")
 // opting in to reuse
 // (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent,
 // which get shows) for a fresh conversation in the retained life; older
-// sessions remain listed for inspection only. An agent switch or switch back starts
+// sessions remain listed for inspection only. For Claude, state delivery as
+// busy_send or typed in the Template or on the call. An agent switch or switch back starts
 // a new life with no memory of the earlier one.
 var ErrJsonlMissing = errors.New("ErrJsonlMissing")
 
@@ -192,6 +211,7 @@ var ErrJsonlMissing = errors.New("ErrJsonlMissing")
 // (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent,
 // which get shows) for a fresh conversation in the retained life. An agent
 // switch or switch back starts a new life with no memory of the earlier one.
+// For Claude, state delivery as busy_send or typed in the Template or on the call.
 var ErrJsonlNeverWritten = errors.New("ErrJsonlNeverWritten")
 
 // ErrSendKeysWhileRelayed is returned by send-keys, plain or a pane answer
@@ -267,6 +287,13 @@ var ErrPaneChanged = errors.New("ErrPaneChanged")
 // and the Spawn's other requests that hold the dialog.
 var ErrDialogMaybeOpen = errors.New("ErrDialogMaybeOpen")
 
+// ErrCodexTurnErrored refuses ordinary nonempty Codex text plus Enter while
+// the latest observed rollout task boundary is a task_complete with
+// payload.error present.
+// Nothing was sent. Inspect read-pane; answer menus with Key, or pass that
+// read's ExpectPaneSHA256 for intentional text. All other guards still apply.
+var ErrCodexTurnErrored = errors.New("ErrCodexTurnErrored")
+
 // ErrPaneAnswerInProgress is returned by send-keys with a request token, and
 // by record-pane-answer, while another pane answer through send-keys on that
 // request is still being sent (b.146 problem 2): its intent is recorded
@@ -283,9 +310,12 @@ var ErrDialogMaybeOpen = errors.New("ErrDialogMaybeOpen")
 var ErrPaneAnswerInProgress = errors.New("ErrPaneAnswerInProgress")
 
 // ErrClaimTooSoon is returned by record-pane-answer when the request's relay
-// hook has not been gone for at least 2 s (b.146 rule 13, decision 5): the agent
-// draws a permission dialog only after the hook is gone, so a pane read
-// just after the hook's end may not show the dialog yet. It is measured from
+// hook has not been gone for at least 2 s (b.146 rule 13, decision 5). Codex
+// draws its dialog after the hook ends, so an immediate pane read may miss it.
+// Claude Code shows its dialog while the hook runs; this wait only delays a
+// valid claim there. Cursor has no per-request hook and waits from confirm_by
+// plus 2 s, though its choice can already be on the pane during the relay
+// window. For hook-based requests, the wait is measured from
 // the request's hook_gone_at, when a reader first found the hook gone (a
 // request with none yet gets it written now), or, when the hook cannot be
 // checked (or the request was recorded before schema v7) and its confirm_by
@@ -297,12 +327,13 @@ var ErrPaneAnswerInProgress = errors.New("ErrPaneAnswerInProgress")
 // hook is seen running).
 var ErrClaimTooSoon = errors.New("ErrClaimTooSoon")
 
-// ErrInvalidFlags is returned when a flag or parameter value fails basic
+// ErrInvalidFlags is returned when CLI arguments or parameters fail basic
 // validation. It has four sources:
-//   - CLI flag parsing, for every verb: when a required flag is absent or a
-//     flag value fails basic validation (empty string, unrecognised enum
-//     member, etc.), the handlers in cmd/agent-director/*.go write it as the
-//     err_name string literal in the JSON error envelope via
+//   - CLI argument checking: an unknown flag, a missing required flag, an
+//     invalid flag value (empty string, unrecognised enum member, etc.), or
+//     words left after parsing a flag-only verb's flags, or spawn agent
+//     arguments not preceded by --. The handlers in cmd/agent-director/*.go
+//     write its name as a string literal in the JSON error envelope via
 //     writeApiErrorAndDispatch("ErrInvalidFlags", …).
 //   - MCP argument checking, for every tool, before anything runs
 //     (internal/mcp): an `arguments` key that is not one of the verb's
@@ -349,9 +380,10 @@ var ErrClaimTooSoon = errors.New("ErrClaimTooSoon")
 //     older_than with ParseOlderThan, which refuses a negative value first
 //     (the CLI flag-parse and MCP argument sources above).
 //
-// Manifest ErrorNames list verb-specific shared-layer refusals. Generic CLI
-// flag parsing and MCP argument checking do not require every verb to list
-// this error. The internal, non-callable trail-emit verb also lists it.
+// Manifest ErrorNames list verb-specific shared-layer refusals and selected
+// CLI/MCP boundary errors, including this error for sweep, find-missing,
+// expire, serve and trail-emit. Generic CLI flag parsing and MCP argument
+// checking do not require every verb to list it.
 // It stays in five-way coherence check 3's exceptions per SR-1.7; while a
 // callable verb lists it, that listing already satisfies check 3, so the
 // exception changes nothing.

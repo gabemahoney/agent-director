@@ -108,8 +108,9 @@ type AgentDefaults struct {
 }
 
 // DeliveryFacts is a Covered Agent's delivery block on get, get-many and
-// status (SR-5.6), read from durable records only: reading it delivers, wakes
-// and changes nothing. An uncovered row has none.
+// status (SR-5.6), projected from durable records without changing custody.
+// The surrounding row check may notify a covered Claude wake after a
+// confirmed turn recovery. An uncovered row has none.
 type DeliveryFacts struct {
 	// HeldCount and HeldBytes are the Messages Held now and their text
 	// bytes. The held limits count more: custody that can return to Held.

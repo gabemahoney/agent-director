@@ -60,8 +60,10 @@ refused=9.0.0-kx-refused
 uid="install-codex-$uuid"; rid="install-relay-$uuid"
 mkdir -p "$work/codex" "$work/records/$uid"
 export AD_CODEX_RECORD_DIR="$work/records"
-agent-director spawn --agent claude --cwd "$work" --instance-id "$id" --tmux-session-name "cd-install-c-$tag" >/dev/null
-launched spawn startup
+covered_spawn --cwd "$work" --instance-id "$id" --tmux-session-name "cd-install-c-$tag" >/dev/null
+# b.hjb: finish detached store work before launched's first post-hook read.
+wait_install_startup() { python3 "$driver/wait-startup.py" "$db" "$id"; }
+launched spawn startup wait_install_startup
 quiet UserPromptSubmit '{"prompt":"hold the eligible delivery boundary during installation"}'
 agent-director spawn --agent codex --cwd "$work" --instance-id "$uid" --tmux-session-name "cd-install-u-$tag" --extra-env "CODEX_HOME=$work/codex" --extra-env "AD_CODEX_RECORD_DIR=$work/records" >/dev/null
 node "$driver/wait.cjs" file "$work/records/$uid/pid" >/dev/null
@@ -71,11 +73,12 @@ mkdir -p "$(dirname "$rollout")"
 printf '{"type":"session_meta"}\n' >"$rollout"
 /opt/driver/pane-hook.sh --agent codex "$uid" "$(jq -cn --arg s "$usid" --arg p "$rollout" --arg w "$work" '{hook_event_name:"SessionStart",session_id:$s,transcript_path:$p,cwd:$w,source:"startup",model:"codex-stand-in"}')" >/dev/null
 agent-director get --instance-id "$uid" | jq -e '.state == "waiting" and .busy_send == "not_covered"' >/dev/null
-agent-director spawn --agent claude --cwd "$work" --instance-id "$rid" --relay-mode on --tmux-session-name "cd-install-r-$tag" >/dev/null
+covered_spawn --cwd "$work" --instance-id "$rid" --relay-mode on --tmux-session-name "cd-install-r-$tag" >/dev/null
 rsid="$(cat /proc/sys/kernel/random/uuid)"
 printf '{}\n' >"$work/$rsid.jsonl"
 relay_payload() { jq -cn --arg e "$1" --arg s "$rsid" --arg p "$work/$rsid.jsonl" --arg w "$work" '{hook_event_name:$e,session_id:$s,transcript_path:$p,cwd:$w,source:"startup",model:"claude-stand-in",tool_name:"Bash",tool_input:{command:"true"}}'; }
 /opt/driver/pane-hook.sh --stderr-pipe "$rid" "$(relay_payload SessionStart)" >/dev/null
+python3 "$driver/wait-startup.py" "$db" "$rid"
 agent-director get --instance-id "$rid" | jq -e '.state == "waiting"' >/dev/null
 
 # MCP and the real Go Client are constructed before the no-install control.

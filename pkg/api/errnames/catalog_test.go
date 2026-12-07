@@ -41,6 +41,12 @@ func TestClassifyKnown(t *testing.T) {
 					t.Errorf("catalog launch guard contract = %q; want %q", entry.Description, want)
 				}
 			}
+			if entry.Name == "ErrDeliveryMissing" {
+				const want = "Claude requires delivery: state busy_send or typed in the Template or on the call; a resume with no Template on record needs it on the call. Nothing was written or launched; no err_details."
+				if entry.Description != want {
+					t.Errorf("catalog delivery contract = %q; want %q", entry.Description, want)
+				}
+			}
 		})
 	}
 }
@@ -49,6 +55,8 @@ func TestClassifyKnown(t *testing.T) {
 // under their own names, wrapped as callers meet them (SR-1.6).
 func TestClassifyAgentErrors(t *testing.T) {
 	for name, sentinel := range map[string]error{
+		"ErrDeliveryUnsupported":    api.ErrDeliveryUnsupported,
+		"ErrDeliveryMissing":        api.ErrDeliveryMissing,
 		"ErrAgentMissing":           api.ErrAgentMissing,
 		"ErrAgentInvalid":           api.ErrAgentInvalid,
 		"ErrAgentArgsMismatch":      api.ErrAgentArgsMismatch,

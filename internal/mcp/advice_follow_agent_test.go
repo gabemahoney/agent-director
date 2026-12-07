@@ -22,7 +22,7 @@ import (
 // or put agent in the template": the param and agent it names copied literally into the same spawn, or the agent put in
 // the template it names, launch the row with that agent.
 func TestAdviceFollow_I9_AgentMissingPassAgent(t *testing.T) {
-	const phrase = "pass agent claude, codex or cursor (--agent on the CLI), or put agent in the template"
+	const phrase = "pass agent claude, codex or cursor (--agent on the CLI), or put agent in the template; for a Claude launch, also state delivery as busy_send or typed in the template or on the call"
 	for _, tc := range []string{"pass agent", "put agent in the template"} {
 		t.Run(tc, func(t *testing.T) {
 			e, c := newReuseParamEnv(t)
@@ -32,7 +32,8 @@ func TestAdviceFollow_I9_AgentMissingPassAgent(t *testing.T) {
 				extra["template"] = "i9-tpl"
 				seedTemplate(t, "i9-tpl", apitest.TemplateFields{RelayMode: "off"})
 			}
-			args := agentSpawnArgs(t, t.TempDir(), c, extra)
+			cwd := t.TempDir()
+			args := agentSpawnArgs(t, cwd, c, extra)
 
 			data := toolErrorData(t, callTool(t, e.d, "spawn", args))
 
@@ -44,9 +45,11 @@ func TestAdviceFollow_I9_AgentMissingPassAgent(t *testing.T) {
 				_, rest, _ := strings.Cut(data.ErrDescription, "pass ")
 				words := strings.Fields(rest) // agent claude, codex or cursor ...
 				extra[words[0]] = strings.TrimSuffix(words[1], ",")
-				args = agentSpawnArgs(t, t.TempDir(), c, extra)
+				extra["delivery"] = "busy_send"
+				args = agentSpawnArgs(t, cwd, c, extra)
 			} else {
-				seedTemplate(t, "i9-tpl", apitest.TemplateFields{Agent: config.AgentClaude, RelayMode: "off"})
+				busySend := "busy_send"
+				seedTemplate(t, "i9-tpl", apitest.TemplateFields{Agent: config.AgentClaude, RelayMode: "off", Delivery: &busySend})
 			}
 
 			callToolText(t, e.d, "spawn", args)
@@ -63,7 +66,7 @@ func TestAdviceFollow_I9_AgentMissingPassAgent(t *testing.T) {
 // agent_args, which replace the template's", each way copied literally into the same spawn: the agent named inherits
 // the template's agent_args; a non-empty agent_args of the call's own replaces them.
 func TestAdviceFollow_I10_AgentArgsMismatch(t *testing.T) {
-	const own = "pass this call's own non-empty agent_args, which replace the template's"
+	const own = "pass this call's own non-empty agent_args, which replace the template's; for a Claude launch, also state delivery as busy_send or typed in the template or on the call"
 	cases := []struct {
 		name          string
 		templateAgent string
@@ -83,12 +86,18 @@ func TestAdviceFollow_I10_AgentArgsMismatch(t *testing.T) {
 				t.Fatalf("advice %q lacks %q", advice, own)
 			}
 			extra["agent_args"] = []string{"--model", "sonnet"}
+			extra["delivery"] = "busy_send"
 		}, `["--model","sonnet"]`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e, c := newReuseParamEnv(t)
-			seedTemplate(t, "i10-tpl", apitest.TemplateFields{Agent: tc.templateAgent, AgentArgs: []string{"--model", "opus"}})
+			busySend := "busy_send"
+			fields := apitest.TemplateFields{Agent: tc.templateAgent, AgentArgs: []string{"--model", "opus"}}
+			if tc.templateAgent == config.AgentClaude {
+				fields.Delivery = &busySend
+			}
+			seedTemplate(t, "i10-tpl", fields)
 			id := "i10-" + uuid.NewString()[:8]
 			cwd := t.TempDir()
 			extra := map[string]any{"template": "i10-tpl", "agent": tc.callAgent, "instance_id": id}

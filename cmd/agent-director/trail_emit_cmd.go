@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 
+	"github.com/gabemahoney/agent-director/internal/clisetup"
 	"github.com/gabemahoney/agent-director/internal/trail"
 )
 
@@ -31,8 +32,9 @@ func trailEmitHandlerWith(args []string) error {
 
 // trailEmitRelayAttemptHandler implements `agent-director trail-emit relay-attempt`.
 //
-// NOT fail-open: malformed flags produce a non-zero exit, no trail line is
-// written, and the ErrInvalidFlags envelope is written to stderr.
+// NOT fail-open: malformed flags or words left after flag parsing produce a
+// non-zero exit, no trail line is written, and the ErrInvalidFlags envelope
+// is written to stderr.
 func trailEmitRelayAttemptHandler(args []string) error {
 	var (
 		token         string
@@ -42,16 +44,15 @@ func trailEmitRelayAttemptHandler(args []string) error {
 		bytesReceived int
 		instanceID    string
 	)
-	fs := flag.NewFlagSet("trail-emit relay-attempt", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	fs.StringVar(&token, "token", "", "request_token (required)")
-	fs.StringVar(&endpoint, "endpoint", "", "target_endpoint URL or socket path (required)")
-	fs.StringVar(&outcomeStr, "outcome", "", "3-digit HTTP status code (100-599) or named class: connection_refused, timeout, dns_failure (required)")
-	fs.Var(newDecimalInt(&bytesSent, 0), "bytes-sent", "bytes sent (a negative value is refused)")
-	fs.Var(newDecimalInt(&bytesReceived, 0), "bytes-received", "bytes received (a negative value is refused)")
-	fs.StringVar(&instanceID, "instance-id", "", "instance_id (required)")
-	if err := fs.Parse(args); err != nil {
-		return writeApiErrorAndDispatch("ErrInvalidFlags", flagErr(fs, err).Error())
+	fs := trailEmitRelayAttemptFlagSet(&token, &endpoint, &outcomeStr, &bytesSent, &bytesReceived, &instanceID)
+	parseErr := fs.Parse(args)
+	var repeats clisetup.SingleFlagCheck
+	fs.VisitAll(repeats.Visit)
+	if err := flagErr(fs, repeats.ParseError(parseErr)); err != nil {
+		return writeApiErrorAndDispatch("ErrInvalidFlags", err.Error())
+	}
+	if err := rejectUnexpectedArgs(fs.Args()); err != nil {
+		return writeApiErrorAndDispatch("ErrInvalidFlags", err.Error())
 	}
 
 	// Required-flag guard — no emit until all flags pass.
@@ -111,4 +112,18 @@ func parseRelayOutcome(s string) (any, error) {
 	}
 	return nil, fmt.Errorf(
 		"--outcome %q is not a valid HTTP status code (100-599) or named class (connection_refused, timeout, dns_failure)", s)
+}
+
+// trailEmitRelayAttemptFlagSet defines trail-emit relay-attempt's flags for both global scanning and the handler.
+func trailEmitRelayAttemptFlagSet(token *string, endpoint *string, outcomeStr *string, bytesSent *int, bytesReceived *int, instanceID *string) *flag.FlagSet {
+	fs := flag.NewFlagSet("trail-emit relay-attempt", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(token, "token", "", "request_token (required)")
+	fs.StringVar(endpoint, "endpoint", "", "target_endpoint URL or socket path (required)")
+	fs.StringVar(outcomeStr, "outcome", "", "3-digit HTTP status code (100-599) or named class: connection_refused, timeout, dns_failure (required)")
+	fs.Var(newDecimalInt(bytesSent, 0), "bytes-sent", "bytes sent (a negative value is refused)")
+	fs.Var(newDecimalInt(bytesReceived, 0), "bytes-received", "bytes received (a negative value is refused)")
+	fs.StringVar(instanceID, "instance-id", "", "instance_id (required)")
+	fs.VisitAll(clisetup.TrackSingleFlag)
+	return fs
 }

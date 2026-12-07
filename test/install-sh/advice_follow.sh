@@ -209,11 +209,15 @@ import (
 	"syscall"
 )
 
-var version, commit, around, administrator string
+var version, commit, around, administrator, noConfigDir string
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "version" {
-		fmt.Printf("{\"version\":%q,\"commit\":%q,\"config_dir\":\"~/.config/agent-director\"}\n", version, commit)
+		if noConfigDir == "1" {
+			fmt.Printf("{\"version\":%q,\"commit\":%q}\n", version, commit)
+		} else {
+			fmt.Printf("{\"version\":%q,\"commit\":%q,\"config_dir\":\"~/.config/agent-director\"}\n", version, commit)
+		}
 		return
 	}
 	mode, _ := os.ReadFile(filepath.Join(os.Getenv("HOME"), "fake-list"))
@@ -468,7 +472,7 @@ bad() { echo "    FAIL: $*"; T_FAILED=1; }
 # known_broken <id> <why>: skip the rest of this test unless the gate is set.
 known_broken() {
     if [[ "${AGENT_DIRECTOR_RUN_KNOWN_BROKEN_ADVICE:-}" != 1 ]]; then
-        echo "    SKIP: b.fji $1: advice does not work as written (product bug to file): $2"
+        echo "    SKIP: b.fji $1: advice does not work as written: $2"
         T_SKIPPED=1
         return 1
     fi
@@ -1677,7 +1681,7 @@ test_J7_FailedReadRerun() {
         printed="$({ [[ -z "$err" ]] || echo "$err"; [[ -z "$out" ]] || echo "$out"; } | sed 's/^/    /')"
         [[ "$(j7_shown)" == "$printed" ]] \
             || bad "$what: the report shows \"$(j7_shown)\" under \"<unreadable>\"; want all the read printed, \"$printed\""
-        expect_advice "Reading state.db's user_version (sqlite3 PRAGMA user_version) failed, so the install could not $could Re-running this install retries the read."
+        expect_advice "Reading state.db's user_version failed, so the install could not $could Re-running this install retries the read."
         if grep -qF "contact the maintainers" "$ERR"; then
             bad "$what: the failure tells the operator to contact the maintainers"
         fi
@@ -1774,7 +1778,7 @@ test_J7_NotAVersionBeforeOpenRerun() {
         else
             could="tell whether state.db needs a migration. No migration was authorized."
         fi
-        j7_not_a_version "$printed" "Reading state.db's user_version (sqlite3 PRAGMA user_version) printed the output above, not a whole number (0 or more), so the install could not $could"
+        j7_not_a_version "$printed" "Reading state.db's user_version printed the output above, not a whole number (0 or more), so the install could not $could"
         j7_rerun_same ErrVersionUnreadable "$call" "$stand_in" "$err" 0 || continue
         [[ "$(db_version "$J7H")" == "$version" ]] || bad "\"$printed\": store moved off v$version: v$(db_version "$J7H")"
         if [[ "$changed" == state.db ]]; then
@@ -1802,7 +1806,7 @@ test_J7_NotAVersionAfterOpenRerun() {
         expect_exit5 ErrVersionUnreadable "older store, step 5's read printed \"$answer\"" || continue
         [[ "$(head -n 1 "$ERR")" == "$want" ]] || bad "\"$answer\": first stderr line \"$(head -n 1 "$ERR")\"; want \"$want\""
         j7_schema_unreadable
-        j7_not_a_version "$answer" "Reading state.db's user_version (sqlite3 PRAGMA user_version) printed the output above, not a whole number (0 or more), so the install could not check the migration."
+        j7_not_a_version "$answer" "Reading state.db's user_version printed the output above, not a whole number (0 or more), so the install could not check the migration."
         j7_rerun_same 0 2 "$answer" || continue # step 2's read is the first
         j7_warned "    $answer"
         j7_rerun_verified "\"$answer\", re-run with the real sqlite3"
@@ -1833,11 +1837,11 @@ test_J7_UnreadableAfterProbeRerun() {
             bad "\"$answer\": a step-3 verdict after its read gave no version: $(grep -F "  schema  : " "$OUT")"
         fi
         if [[ -z "$answer" ]]; then
-            j7_unreadable "Reading state.db's user_version (sqlite3 PRAGMA user_version) failed, so the install could not $could Re-running this install retries the read."
+            j7_unreadable "Reading state.db's user_version failed, so the install could not $could Re-running this install retries the read."
             j7_rerun_same ErrVersionUnreadable 2 "$answer" || continue
             j7_rerun_verified "re-run once the read works"
         else
-            j7_not_a_version "$answer" "Reading state.db's user_version (sqlite3 PRAGMA user_version) printed the output above, not a whole number (0 or more), so the install could not $could" retained_sentinel
+            j7_not_a_version "$answer" "Reading state.db's user_version printed the output above, not a whole number (0 or more), so the install could not $could" retained_sentinel
             j7_rerun_same ErrVersionUnreadable 2 "$answer" || continue
             j7_rerun_verified "\"$answer\", re-run with the real sqlite3"
         fi
@@ -1868,7 +1872,7 @@ test_J7_GateReadFailedRerun() {
     [[ "$(head -n 1 "$ERR")" == "install.sh: reading state.db's schema version FAILED" ]] \
         || bad "first stderr line \"$(head -n 1 "$ERR")\""
     grep -qxF "  state.db: $h/.config/agent-director/state.db" "$ERR" || bad "the failure does not name state.db: $(flat "$ERR")"
-    j7_unreadable "Reading state.db's user_version (sqlite3 PRAGMA user_version) failed, so the install could not $could Re-running this install retries the read."
+    j7_unreadable "Reading state.db's user_version failed, so the install could not $could Re-running this install retries the read."
     [[ "$(j14_snap "$h")" == "$before" ]] || bad "the refusal changed $h: $(diff <(echo "$before") <(j14_snap "$h"))"
     [[ "$(db_version "$h")" == $PRE_RENAME_SCHEMA ]] || bad "store moved off v$PRE_RENAME_SCHEMA: v$(db_version "$h")"
     j7_rerun_verified "re-run once the read works" || return
@@ -2027,47 +2031,54 @@ test_J9_InstalledAdminStampMismatchFromRelease() {
     done
 }
 
-# J9: "rebuild both first:  make -C <path-to-agent-director-checkout> build"
-# in j9_installed_mismatch's refusal (the installed skill is in no checkout),
-# with TREE for the placeholder, run where install.sh ran, outside any
-# checkout; the same command then installs (a pair: install.sh refuses any
-# other). Known broken: the re-run pairs the same two binaries (b.oo9).
+# J9 (b.oo9): from an installed skill, follow the whole build-and-install
+# command, replacing only the checkout placeholder; retain the old PATH or
+# explicit --binary source so reusing it would fail again.
 test_J9_InstalledAdminStampMismatchMakeBuild() {
     local how cmd
     for how in PATH --binary; do
         j9_installed_mismatch "$how" || continue
-        expect_advice "rebuild both first: make -C $CHECKOUT build"
+        expect_advice "rebuild both first: make -C $CHECKOUT build && bash $CHECKOUT/skills/install-agent-director/install.sh"
         cmd="$(advice_after "rebuild both first:")" || { bad "$how: no advised command"; continue; }
-        known_broken J9 "filed as b.oo9: the re-run of the installed skill, in no checkout, pairs the same two binaries, not the rebuilt ones" || return
         run_advised "$J3H" "$ROOT" "${cmd//"$CHECKOUT"/$TREE}"
-        expect_rc 0 "$how: advised: $cmd" || continue
-        run "$J3H" "${J9ARGV[@]}"
-        expect_rc 0 "$how: re-run after make build"
+        expect_rc 0 "$how: advised: $cmd" && expect_installed "$J3H" "$TREE/bin/agent-director" "$TREE/bin/agent-director-admin"
     done
 }
 
-# J9: "rebuild both first:  make -C <path-to-agent-director-checkout> build"
-# when both binaries are plain `go build`s (commit "unknown"), which nothing
-# shows come from one build: refused with nothing installed. LOOSE is in no
-# checkout, so the advice names a placeholder (b.3qt); make -C their checkout,
-# TREE, from outside it stamps both, and the same command then installs them.
+# J9 (b.oo9): unstamped binaries outside the checkout remain untouched by
+# make build. The printed command must install the rebuilt pair from TREE.
 test_J9_NoCommitStampMakeBuild() {
     local h; h="$(new_home)"
-    mkdir -p "$TREE/bin" && cp "$BIN_PLAIN" "$TREE/bin/agent-director" && cp "$ADMIN_PLAIN" "$TREE/bin/agent-director-admin" \
-        || { bad "put the plain builds in the tree's bin/"; return; }
-    local argv=(bash "$LOOSE" --binary "$TREE/bin/agent-director" --admin-binary "$TREE/bin/agent-director-admin" --no-hooks --no-symlink)
-    run "$h" "${argv[@]}"
+    run "$h" bash "$LOOSE" --binary "$BIN_PLAIN" --admin-binary "$ADMIN_PLAIN" --no-hooks --no-symlink
     expect_rc 3 "no commit stamp" || return
     local want="install.sh: agent-director and agent-director-admin carry no commit stamp, so they cannot be shown to come from the same build; refusing to install."
     [[ "$(head -n 1 "$ERR")" == "$want" ]] || bad "first stderr line \"$(head -n 1 "$ERR")\"; want \"$want\""
-    expect_advice "agent-director-admin: $TREE/bin/agent-director-admin (dev unknown)"
-    expect_advice "rebuild both first: make -C $CHECKOUT build"
+    expect_advice "agent-director-admin: $ADMIN_PLAIN (dev unknown)"
+    expect_advice "rebuild both first: make -C $CHECKOUT build && bash $CHECKOUT/skills/install-agent-director/install.sh"
     expect_nothing_installed "$h"
     local cmd; cmd="$(advice_after "rebuild both first:")" || { bad "no advised command"; return; }
     run_advised "$h" "$ROOT" "${cmd//"$CHECKOUT"/$TREE}"
-    expect_rc 0 "advised: $cmd" || return
-    run "$h" "${argv[@]}"
-    expect_rc 0 "re-run after make build" && expect_installed "$h" "$TREE/bin/agent-director" "$TREE/bin/agent-director-admin"
+    expect_rc 0 "advised: $cmd" && expect_installed "$h" "$TREE/bin/agent-director" "$TREE/bin/agent-director-admin"
+}
+
+# J9 (b.oo9): either binary can lack config_dir despite matching commit
+# stamps. Follow the printed build-and-install command from no checkout.
+test_J9_NoConfigDirMakeBuild() {
+    local old="$ROOT/bin/no-config-dir" h which main admin cmd
+    (cd "$ROOT/fake-ad" && CGO_ENABLED=0 go build -ldflags "-X main.version=0.0.2-advice -X main.commit=$CUR_COMMIT -X main.noConfigDir=1" -o "$old" .) \
+        || { bad "go build (no config_dir fixture)"; return; }
+    for which in main admin; do
+        h="$(new_home)" main="$BIN" admin="$ADMIN"
+        if [[ "$which" == main ]]; then main="$old"; else admin="$old"; fi
+        run "$h" bash "$LOOSE" --binary "$main" --admin-binary "$admin" --no-hooks --no-symlink
+        expect_rc 3 "$which lacks config_dir" || continue
+        expect_advice "install.sh: a binary to install is from an earlier release (its version output lacks config_dir ~/.config/agent-director); refusing to install."
+        expect_advice "build both binaries from it: make -C $CHECKOUT build && bash $CHECKOUT/skills/install-agent-director/install.sh"
+        expect_nothing_installed "$h"
+        cmd="$(advice_after "build both binaries from it:")" || { bad "$which: no advised command"; continue; }
+        run_advised "$h" "$ROOT" "${cmd//"$CHECKOUT"/$TREE}"
+        expect_rc 0 "$which: advised: $cmd" && expect_installed "$h" "$TREE/bin/agent-director" "$TREE/bin/agent-director-admin"
+    done
 }
 
 # ---- J10: --from-release of a release before 0.11.0 (b.vqr) ------------------
@@ -2985,8 +2996,10 @@ test_J17_ExitFiveCauseLineDecidesRemedy() {
     local -a J7ARGV # j17_fake sets its own
     run "$(new_home)" bash "$LOOSE" --help
     expect_rc 0 "install.sh --help" || return
-    [[ "$(flat "$OUT")" == *'Every exit 5 ends with one line on stderr, its last, naming the cause: `install.sh: err_name=<Name>`. Branch on <Name>, never on the text above it. ErrVersionInstallRefused preserves the admin publication details; unreadable or interrupted output means an unknown outcome, not rollback. Correct the cause and rerun the same install with the same tag, pair and flags for forward recovery: docs/operator-actions.md "Recovering a versioned install". Other causes: ErrVersionUnreadable (re-run), ErrConfigMalformed (fix config.toml, then re-run), ErrSchemaMismatch (install a newer agent-director), ErrSchemaVerifyFailed (needs a human), ErrMoveConflict (the directory layout cannot be moved as it is: the message names the one cause and its remedy; change nothing else, apply the remedy, re-run), ErrAgentsLive (an agent or an agent-director process runs against the old ~/.agent-director, or its live rows could not be read: stop whatever starts agents, then every agent, every serve and every caller, and re-run; a re-run reads the rows again), ErrMoveFailed (moving ~/.agent-director to ~/.config/agent-director failed before the rename, a full disk being the usual cause: the partial new directory was removed and the old directory is untouched; fix the cause and re-run), or, when the store open fails another way, agent-director'"'"'s own err_name. ErrTemplateMalformed is agent-director'"'"'s own catalogued name (errnames.Catalog); fix the template the message names, then re-run. ErrMoveConflict, ErrAgentsLive and ErrMoveFailed come from the move of AD'"'"'s directory (SR-11.7), which this release makes once on an upgrade from a release that kept its files in ~/.agent-director, before any binary is replaced; ErrMoveConflict and ErrAgentsLive are raised in pre-flight, changing nothing. They are install.sh'"'"'s own names, as ErrVersionUnreadable is, not agent-director'"'"'s. An upgrade that crosses the native-input journal cutover adds three: ErrJournalMigrationRefused (pre-flight refused, or the cutover refused and the installer put the previous install back: the install is as before the run; fix the reported cause, then re-run with a new --journal-backup directory), ErrJournalMigrationIncomplete (the install did not finish successfully, though the cutover may have committed, and this release stays installed; follow the message, then docs/operator-actions.md "install.sh stops with ErrJournalMigrationIncomplete") and ErrSchemaVerifyFailed for a restore that could not finish (needs a human; put the listed copies back as docs/operator-actions.md "Putting back a kept install" describes). ErrJournalMigrationIncomplete is install.sh'"'"'s own name.'* ]] \
+    [[ "$(flat "$OUT")" == *'Every exit 5 ends with one line on stderr, its last, naming the cause: `install.sh: err_name=<Name>`. Branch on <Name>, never on the text above it. ErrVersionInstallRefused preserves the admin publication details; unreadable or interrupted output means an unknown outcome, not rollback. Correct the cause and rerun the same install with the same tag, pair and flags for forward recovery: docs/operator-actions.md "Recovering a versioned install". Other causes: ErrVersionUnreadable (re-run unless the read reports ErrUnknownVerb), ErrConfigMalformed (fix config.toml, then re-run), ErrSchemaMismatch (install a newer agent-director), ErrSchemaVerifyFailed (needs a human), ErrMoveConflict (the directory layout cannot be moved as it is: the message names the one cause and its remedy; change nothing else, apply the remedy, re-run), ErrAgentsLive (an agent or an agent-director process runs against the old ~/.agent-director, or its live rows could not be read: stop whatever starts agents, then every agent, every serve and every caller, and re-run; a re-run reads the rows again), ErrMoveFailed (moving ~/.agent-director to ~/.config/agent-director failed before the rename, a full disk being the usual cause: the partial new directory was removed and the old directory is untouched; fix the cause and re-run), or, when the store open fails another way, agent-director'"'"'s own err_name. ErrTemplateMalformed is agent-director'"'"'s own catalogued name (errnames.Catalog); fix the template the message names, then re-run. ErrMoveConflict, ErrAgentsLive and ErrMoveFailed come from the move of AD'"'"'s directory (SR-11.7), which this release makes once on an upgrade from a release that kept its files in ~/.agent-director, before any binary is replaced; ErrMoveConflict and ErrAgentsLive are raised in pre-flight, changing nothing. They are install.sh'"'"'s own names, as ErrVersionUnreadable is, not agent-director'"'"'s. An upgrade that crosses the native-input journal cutover adds three: ErrJournalMigrationRefused (pre-flight refused, or the cutover refused and the installer put the previous install back: the install is as before the run; fix the reported cause, then re-run with a new --journal-backup directory), ErrJournalMigrationIncomplete (the install did not finish successfully, though the cutover may have committed, and this release stays installed; follow the message, then docs/operator-actions.md "install.sh stops with ErrJournalMigrationIncomplete") and ErrSchemaVerifyFailed for a restore that could not finish (needs a human; put the listed copies back as docs/operator-actions.md "Putting back a kept install" describes). ErrJournalMigrationIncomplete is install.sh'"'"'s own name.'* ]] \
         || bad "--help lacks the cause-line contract: $(flat "$OUT")"
+    [[ "$(flat "$OUT")" == *'ErrUpgradeRefused is also install.sh'*'found live rows (agents_live) or could not read them (agent_rows_unreadable). Pre-flight changed nothing; follow the envelope'* ]] \
+        || bad "--help lacks the exempt live-row refusal: $(flat "$OUT")"
     while IFS='|' read -r setup headline name fix <&3; do
         j17_reap
         J7ARGV=("${argv0[@]}") J17_RELAY="" J17_COPY="" aside=""
@@ -3091,8 +3104,11 @@ EOF
     # SKILL.md's legacy rows each have a j17_remedy case and a row above.
     # The publication row is exercised with capable pairs by
     # TestStagedPublicationOutcomes and TestStagedDocumentUpgradeRollbackRecovery.
+    # ErrUpgradeRefused needs a genuine v20 install: TestUpgradeLiveRows
+    # exercises its live/unreadable refusals and the file-only exclusion;
+    # TestAdviceFollow_J46_CrossingLiveRows follows the shared stop/sweep advice.
     while IFS= read -r tname; do
-        [[ "$tname" != ErrVersionInstallRefused ]] || continue
+        [[ "$tname" != ErrVersionInstallRefused && "$tname" != ErrUpgradeRefused ]] || continue
         [[ "$(j17_remedy "$tname")" != rerun-once ]] || bad "SKILL.md's exit-5 table has $tname, which j17_remedy has no case for"
         [[ " ${seen[*]} " == *" $tname "* ]] || bad "SKILL.md's exit-5 table has $tname, which no J17 row triggers"
     done < <(j17_table_names)

@@ -6,8 +6,10 @@ package store
 // relay rows.
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 )
@@ -121,5 +123,59 @@ func TestStateWriteRacingARequestRecordedAfterItsRead(t *testing.T) {
 				t.Errorf("open requests = %v; want A", got)
 			}
 		})
+	}
+}
+
+// b.5to: records never enter working, idle, repair or covered-send holds.
+// The matching absent variant retains the pre-feature oracle at the same layer.
+func TestRelayOffStoreHolds(t *testing.T) {
+	for _, present := range []bool{false, true} {
+		for _, relay := range []bool{false, true} {
+			for _, write := range []string{"working", "idle", "repair"} {
+				t.Run(fmt.Sprintf("records=%v/relay=%v/%s", present, relay, write), func(t *testing.T) {
+					s, _ := newRelayRow(t, "off", StateWorking)
+					var records []offRecord
+					if present {
+						records = append(records, recordOff(t, s, relayID, "child"))
+					} else if err := agentHook(s, relayID, StateCheckPermission, false, "PermissionRequest"); err != nil {
+						t.Fatal(err)
+					}
+					if relay {
+						insertRelay(t, s, relayReq(tokenA))
+					}
+					facts, err := s.ReadBusySendRouteFacts(context.Background(), relayID, agentGate("Stop", ""))
+					if err != nil || !facts.Covered || facts.PermissionHold != relay {
+						t.Fatalf("covered-send permission hold = %+v, %v; want hold=%v", facts, err, relay)
+					}
+					switch write {
+					case "working":
+						err = agentHook(s, relayID, StateWorking, false, "PreToolUse")
+					case "idle":
+						_, _, err = s.ApplyHookWaitingIfWorking(relayID, agentGate("Notification", ""), "Notification", "", false)
+					case "repair":
+						_, _, err = s.RepairCheckPermissionIfSameLife(relayID, mustGetSpawn(t, s, relayID).Snapshot)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					// Pin both variants to the record-free baseline. A stored
+					// relay-off row keeps check_permission on idle/repair:
+					// TestIdlePromptNotificationRemembered and row-version's
+					// RepairCheckPermissionIfSameLife/relay off define that rule.
+					want := StateCheckPermission
+					if !relay && write == "working" {
+						want = StateWorking
+					}
+					if got := mustGetSpawn(t, s, relayID).State; got != want {
+						t.Errorf("state with off records=%v is %s; want %s", present, got, want)
+					}
+					if present {
+						wantOffRecords(t, s, relayID, records...)
+					} else {
+						wantOffAbsent(t, s)
+					}
+				})
+			}
+		}
 	}
 }

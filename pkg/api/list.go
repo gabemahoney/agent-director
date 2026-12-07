@@ -59,6 +59,8 @@ type ListParams struct {
 // §12 list shape promises so future store-internal additions don't
 // leak silently.
 type ListRow struct {
+	// LastTurnErrored is the same live nullable observation as SpawnRow's.
+	LastTurnErrored *bool `json:"last_turn_errored"`
 	// IntegrationMode identifies the fixed pane-only capability contract;
 	// omitted for agents with native integration.
 	IntegrationMode string `json:"integration_mode,omitempty"`
@@ -145,6 +147,12 @@ type ListRow struct {
 	// (raw) state is check_permission, as SpawnRow.PermissionRequests; always
 	// a non-nil slice (encodes as [] when empty).
 	PermissionRequests []PermissionRequestInfo `json:"permission_requests"`
+	// PromptMarker counts distinct outstanding prompts in this row's whole
+	// Family, regardless of filters or limit. Owners are ordered by their
+	// oldest prompt, then instance_id. Zero with owner_ids [] means no prompt.
+	// Nil (null) on a busy Family Read means unknown: read again; every other
+	// row field stays as read. Nil also on a custom store without the capability.
+	PromptMarker *PromptMarker `json:"prompt_marker"`
 	// AgentDefaults is, as SpawnRow's, a covered row's published Agent
 	// Defaults (SR-5.6); omitted for an uncovered row.
 	AgentDefaults *AgentDefaults `json:"agent_defaults,omitempty"`
@@ -238,6 +246,13 @@ type ListResult struct {
 // on every request it found fallen back, in one write, only if the lock is
 // free at that moment, and attempts no such write once a display observation
 // write of the same read has found the store busy.
+// A nonempty result takes one later counting Family Read after every projected
+// request read, before deferred Active Check writes. Markers include raw-live
+// descendants through terminal rows and are independent of filters and limit.
+// A custom store without the optional Family Read returns nil markers (null).
+// A busy Family Read leaves every marker nil (unknown: read again), keeping
+// earlier row/request results. Any other Family Read error, and any JRS read
+// error, fails the call with the same empty ListResult.
 //
 // List reads with no settle time and samples no pane, so a working Claude or
 // Codex row keeps its pane's current idle_screen finding as committed; the
@@ -312,6 +327,14 @@ func listFiltered(s ListStore, v RelayView, filters ListFilters) (ListResult, er
 		if err == nil {
 			fallbacks = cursorListFallbacks(run)
 		}
+		var markers map[string]*PromptMarker
+		if err == nil {
+			markers, err = readPromptMarkers(run, out.Spawns)
+			if errors.Is(err, store.ErrStoreBusy) {
+				// The Family is unknown; retain every earlier row projection.
+				markers, err = nil, nil
+			}
+		}
 		finishErr := run.finish()
 		if err != nil {
 			return ListResult{Spawns: []ListRow{}}, err
@@ -331,6 +354,7 @@ func listFiltered(s ListStore, v RelayView, filters ListFilters) (ListResult, er
 				// rejected terminal write as this read's latest attempt.
 				out.Spawns[i].ProcessLiveness, out.Spawns[i].Confirmations = mainFields(run, fallback.stored, filters.Settle)
 			}
+			out.Spawns[i].PromptMarker = markers[row.InstanceID]
 		}
 		return out, nil
 	}
@@ -370,6 +394,7 @@ func listFiltered(s ListStore, v RelayView, filters ListFilters) (ListResult, er
 			}
 		}
 		row := listRow(r, reported, display)
+		row.LastTurnErrored = codexLastTurnErrored(r)
 		row.ProcessLiveness, row.Confirmations = mainFields(s, r, filters.Settle)
 		if r.State == store.StateCheckPermission && judged != nil {
 			row.PermissionRequests = judgedOpenInfos(judged, j)
@@ -505,6 +530,14 @@ func listRow(r Spawn, reported string, display store.DisplayDetail) ListRow {
 // Cursor projection failures still fail the call. The pass never waits for a
 // state change or the store's write lock, and pane failures remain local to the
 // selected row.
+// Each row carries prompt_marker for its whole stored Family,
+// including live descendants through terminal intermediates, independent of
+// filters and limit. One later counting read follows all request projections;
+// an empty selection needs none. It does not change family_state or the State
+// filter. Family reads add no write or write-lock wait. A busy Family Read
+// returns null markers (unknown: read again), preserving earlier row/request
+// results; other Family errors and every JRS error fail the call. Package-level
+// List also returns null markers on custom stores without the capability.
 //
 // CLI: agent-director list
 //

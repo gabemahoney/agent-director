@@ -42,8 +42,17 @@ func AgentSpelling(agent string) string {
 // ReuseSpawn is the spawn-again advice's argument list: the reuse opt-in in
 // its one spelling (ReuseOptIn) and the spawn's agent (AgentSpelling), since a
 // spawn names its agent and the reused row takes it (SR-4.4, P-66).
+// Claude also needs delivery on each call or in its Template; unknown agents
+// get that conditionally, and known non-Claude agents get no delivery advice.
 func ReuseSpawn(agent string) string {
-	return ReuseOptIn + " and " + AgentSpelling(agent)
+	args := ReuseOptIn + " and " + AgentSpelling(agent)
+	switch {
+	case agent == config.AgentClaude:
+		args += " and delivery busy_send or typed in the Template or on the call"
+	case !config.ValidAgent(agent):
+		args += " and, for Claude, delivery busy_send or typed in the Template or on the call"
+	}
+	return args
 }
 
 // ReuseRetry names the retry that works for a plain spawn whose row for this

@@ -446,7 +446,17 @@ func stateEvidenceSet(value, src, lifeExpr, tokenExpr string, lifeArgs, tokenArg
 // currentStateEvidenceSet is stateEvidenceSet for a statement that keeps the
 // row's life and launch.
 func currentStateEvidenceSet(value, src string) (string, []any) {
-	return stateEvidenceSet(value, src, "life_number", "launch_token", nil, nil)
+	set, args := stateEvidenceSet(value, src, "life_number", "launch_token", nil, nil)
+	if value == StateWorking || value == StateCheckPermission || value == StateAskUser {
+		// Keep the current Claude prompt through its permission/tool state
+		// changes, without restamping the state's confirmation. Terminal and
+		// waiting transitions deliberately end this optional correlation.
+		expr := strings.TrimPrefix(set, "state_evidence = ")
+		set = `state_evidence = CASE WHEN state <> '` + value + `' AND agent IN ('claude', '') AND ` + stateEvidenceCurrentSQL + `
+ AND ` + claudeTurnRecordSQL + ` IS NOT NULL THEN json_set(` + expr + `, '$.claude_turn', json(` + claudeTurnRecordSQL + `)) ELSE ` + expr + ` END`
+		args = append(args, args...)
+	}
+	return claudeEndEvidenceSet(set), args
 }
 
 // cursorStateEvidenceSet updates failure metadata in the same expression as

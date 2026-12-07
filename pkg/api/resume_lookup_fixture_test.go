@@ -195,22 +195,29 @@ func storedFormOf(raw string) string {
 }
 
 // resume runs resumeWith with a hookedResumeStore over e.st.
-func (e *killEnv) resume(id string) (api.ResumeResult, error) {
-	return e.resumeWith(&hookedResumeStore{st: e.st}, id)
+func (e *killEnv) resume(id string, params ...api.ResumeParams) (api.ResumeResult, error) {
+	return e.resumeWith(&hookedResumeStore{st: e.st}, id, params...)
 }
 
 // resumeWith runs api.Resume on id with s and e's parts, logging nothing.
-func (e *killEnv) resumeWith(s api.ResumeStore, id string) (api.ResumeResult, error) {
+func (e *killEnv) resumeWith(s api.ResumeStore, id string, params ...api.ResumeParams) (api.ResumeResult, error) {
 	cfg := config.Default()
 	cfg.Tmux = e.cfg
-	return api.Resume(s, e.rec, e.pc, cfg, e.storeID, e.clock.Now, nil, api.ResumeParams{InstanceID: id})
+	p := api.ResumeParams{}
+	if len(params) != 0 {
+		p = params[0]
+	} else {
+		p = ordinaryResumeParams(e.st, id)
+	}
+	p.InstanceID = id
+	return api.Resume(s, e.rec, e.pc, cfg, e.storeID, e.clock.Now, nil, p)
 }
 
 // resumeClient runs Client.Resume on id on a new e.client with settings.
 func (e *killEnv) resumeClient(t *testing.T, id string, settings ...apitest.TmuxSetting) (res api.ResumeResult, logs string, err error) {
 	t.Helper()
 	c, buf := e.client(t, settings...)
-	res, err = c.Resume(api.ResumeParams{InstanceID: id})
+	res, err = c.Resume(ordinaryResumeParams(e.st, id))
 	return res, buf.String(), err
 }
 

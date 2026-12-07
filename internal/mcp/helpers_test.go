@@ -295,11 +295,15 @@ func assertCreates(t *testing.T, rec *tmuxfix.Recorder) {
 
 // spawnArgs marshals spawn's arguments: cwd, agent claude, the config dir's
 // extra_env, then extra (an explicit id, reuse_finished, another agent) on top.
+// Ordinary Claude calls state busy_send; use paramJSON for deliberate omissions.
 func spawnArgs(t *testing.T, cwd string, c ptConfig, extra map[string]any) string {
 	t.Helper()
 	args := map[string]any{"cwd": cwd, "agent": "claude", "extra_env": c.env()}
 	for k, v := range extra {
 		args[k] = v
+	}
+	if _, supplied := args["delivery"]; !supplied && args["agent"] == "claude" {
+		args["delivery"] = "busy_send"
 	}
 	return paramJSON(t, args)
 }

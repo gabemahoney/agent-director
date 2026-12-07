@@ -616,12 +616,14 @@ func TestAdviceFollow_G6_LaunchValueAbsoluteOrTilde(t *testing.T) {
 
 // advTemplateAgentAdvice matches the agent a template without one is told to
 // add: "add agent = "claude", "codex" or "cursor", or remove agent_args".
-var advTemplateAgentAdvice = regexp.MustCompile(`add agent = "(\w+)", "(\w+)" or "(\w+)", or remove agent_args$`)
+// The conditional Claude delivery clause is part of the pinned advice.
+var advTemplateAgentAdvice = regexp.MustCompile(`add agent = "(\w+)", "(\w+)" or "(\w+)", or remove agent_args; for a Claude launch, also state delivery as busy_send or typed in the template or on the call$`)
 
 // TestAdviceFollow_G7_TemplateAgentArgsWithoutAgent: G7 (SR-1.3) "<name>:
 // agent_args are set but the template names no agent; add agent = "claude",
 // "codex" or "cursor", or remove agent_args". Each way must make the
 // template load: add an agent and keep the arguments, or drop agent_args.
+// This is load-only coverage: legacy Templates need delivery only at launch.
 func TestAdviceFollow_G7_TemplateAgentArgsWithoutAgent(t *testing.T) {
 	args := []string{"--model", "opus"}
 	refused := apitest.TemplateFields{AgentArgs: args, CWD: "/tmp", RelayMode: "on"}

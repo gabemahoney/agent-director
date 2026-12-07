@@ -40,17 +40,17 @@ var errInjectedStore = errors.New("injected store failure: database is locked")
 
 // hookedResumeStore implements api.ResumeStore (and RecordLaunchIdentity)
 // over a real store: a test can fail the move or the restore (failMove,
-// failRestore) and run a function once after GetSpawn (afterGet), the exit
-// scope read (afterScope) or the move (afterMove), cleared before it runs, so
-// a nested resume does not rerun it. moveToken is the last move's token. Safe
-// for concurrent use.
+// failRestore) and run a function once after the row and binding examination
+// (afterExamination), the exit scope read (afterScope) or the move (afterMove),
+// cleared before it runs, so a nested resume does not rerun it. moveToken is
+// the last move's token. Safe for concurrent use.
 type hookedResumeStore struct {
 	st *store.Store
 
 	hookLock
 	moveErr    error
 	restoreErr error
-	afterGetFn func()
+	afterExFn  func()
 	afterScFn  func()
 	afterMvFn  func()
 	moveToken  string
@@ -77,11 +77,12 @@ func (w *hookLock) failPublication(err error) {
 	w.publishErr = orInjected(err)
 }
 
-// afterGet runs fn once, when the next GetSpawn returns (after the examination, before the move).
-func (w *hookedResumeStore) afterGet(fn func()) {
+// afterExamination runs fn once after reading both the row and published binding,
+// before the lookup and move, so deletion races do not interrupt the examination.
+func (w *hookedResumeStore) afterExamination(fn func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.afterGetFn = fn
+	w.afterExFn = fn
 }
 
 // afterScope runs fn once, when the next exit scope read returns (after the
@@ -139,18 +140,30 @@ func (h *hookLock) injected(err *error) error {
 	return *err
 }
 
-// GetSpawn delegates, then runs the afterGet hook.
+// GetSpawn delegates; the initial examination also needs the published binding.
 func (w *hookedResumeStore) GetSpawn(instanceID string) (api.Spawn, error) {
-	row, err := w.st.GetSpawn(instanceID)
-	if fn := w.take(&w.afterGetFn); fn != nil {
-		fn()
-	}
-	return row, err
+	return w.st.GetSpawn(instanceID)
 }
 
 // ListSessionHistory delegates.
 func (w *hookedResumeStore) ListSessionHistory(instanceID string, life int64) ([]api.SessionHistoryEntry, error) {
 	return w.st.ListSessionHistory(instanceID, life)
+}
+
+// GetBusySendConversationBinding completes the examination before running its race hook.
+func (w *hookedResumeStore) GetBusySendConversationBinding(instanceID string) (store.BusySendConversationBinding, error) {
+	binding, err := w.st.GetBusySendConversationBinding(instanceID)
+	if fn := w.take(&w.afterExFn); fn != nil {
+		fn()
+	}
+	return binding, err
+}
+
+// MoveToPendingWithLaunch keeps the same fault and race hooks for explicit delivery.
+func (w *hookedResumeStore) MoveToPendingWithLaunch(instanceID string, examined api.RowSnapshot, launchStartedAtMillis int64, token, socket, parentID string, owner api.LaunchOwner, launch store.BusySendResumeLaunch, exit *store.BusySendExitEvidence) (api.CondResult, int64, error) {
+	return w.move(token, func() (api.CondResult, int64, error) {
+		return w.st.MoveToPendingWithLaunch(instanceID, examined, launchStartedAtMillis, token, socket, parentID, owner, launch, exit)
+	})
 }
 
 // MoveToPending delegates unless failMove is set, then runs the afterMove hook.
@@ -279,10 +292,17 @@ func newResumeEnv(t *testing.T) *resumeEnv {
 	return e
 }
 
-// resume runs resume on id through the export_test seam with e's parts.
-func (e *resumeEnv) resume(id string) (api.ResumeResult, error) {
+// resume runs resume on id with optional per-call inputs through the export_test seam.
+func (e *resumeEnv) resume(id string, params ...api.ResumeParams) (api.ResumeResult, error) {
+	p := api.ResumeParams{}
+	if len(params) != 0 {
+		p = params[0]
+	} else {
+		p = ordinaryResumeParams(e.st, id)
+	}
+	p.InstanceID = id
 	return api.Resume(e.store, e.rec, e.pc, e.cfg, e.storeID, e.clock.Now, e.lg,
-		api.ResumeParams{InstanceID: id})
+		p)
 }
 
 // moveStart is the launch start a resume called now records: now plus the lookup's Q.

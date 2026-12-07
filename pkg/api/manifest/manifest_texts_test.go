@@ -62,8 +62,9 @@ func manifestTextCases() []textCase {
 		{verb: "find-missing", field: "ids", c: apitest.DescFindMissingField(apitest.FindMissingIDs)},
 		{verb: "find-missing", field: "unverified_ids", c: apitest.DescFindMissingField(apitest.FindMissingUnverifiedIDs)},
 		{verb: "sweep", own: true, c: apitest.DescCase{Name: "recovery coverage beyond liveness, current-state error wording",
-			Require: []string{"One bounded pass of status/get/list recovery checks on a fixed all-agent snapshot: liveness, " +
-				"missed Codex turn ends, stale check_permission, display, provisional transcripts, late input proof.",
+			Require: []string{"One bounded snapshot of all agents: liveness, Codex/Claude turn ends, " +
+				"stale check_permission, display, provisional transcripts, late input proof.",
+				"No input/answer/restart; only qualified Claude recovery may touch its covered wake.",
 				"ErrProbeUnsupported: never returned."},
 			MustNot: []string{"no longer returned"}}},
 		{verb: "sweep", own: true, c: tokens("Codex end report, dead process",
@@ -167,7 +168,7 @@ func manifestTextCases() []textCase {
 			"and --disable hooks or codex_hooks",
 			"with disable_ask_user on, also --enable default_mode_request_user_input and the question-tool keys")},
 		{verb: "spawn", param: "agent_args", c: apitest.DescCase{Name: "no second flag added, repeats not dropped",
-			Require: []string{"agent-director adds no second --no-daemon, --dangerously-bypass-hook-trust (pre-trust ok) or --enable write_stdin_approval when the arguments already carry one before any --; Codex rejects a flag the arguments themselves repeat."},
+			Require: []string{"agent-director adds --no-alt-screen to run Codex inline. It adds no second --no-daemon, --no-alt-screen, --dangerously-bypass-hook-trust (pre-trust ok) or --enable write_stdin_approval when the arguments already carry one before any --; Codex rejects a flag the arguments themselves repeat."},
 			Forbid:  []string{"is dropped", "A repeated --no-daemon"}}},
 		{verb: "get", field: "agent_args", c: apitest.DescCase{Name: "verbatim argv, no placement claim",
 			Require: []string{"Verbatim argv passed through to the agent program."}, Forbid: []string{"--settings", "after the supervisor's own flags"}}},
@@ -186,7 +187,7 @@ func manifestTextCases() []textCase {
 	// state filter matches state or displayed_state.
 	for _, s := range []struct{ verb, field string }{{"status", "state"}, {"get", "state"}, {"list", "spawns"}} {
 		cases = append(cases, textCase{verb: s.verb, field: s.field, c: tokens("no permission timer",
-			"A permission request never shows needs_intelligence, however long it waits: its row stays check_permission")})
+			"A permission request never shows needs_intelligence. Find open prompts through Outstanding Prompts in docs/permissions.md.")})
 	}
 	cases = append(cases, textCase{verb: "list", param: "state", c: apitest.DescCase{Name: "state or displayed_state",
 		Require: []string{"A row matches when its state or its displayed_state is one of the values", "Applied before limit."},
@@ -233,6 +234,14 @@ func busySendTextCases() []textCase {
 			cases = append(cases, textCase{verb: verb, param: p.name, c: cantSend(p.value)})
 		}
 		cases = append(cases, textCase{verb: verb, param: "confirm_from_transcripts", c: tokens("experimental", "Experimental")})
+	}
+	// b.7ff: switching delivery can replace or drop the saved Agent Defaults.
+	for _, p := range []string{"send_mode", "confirmed_delivery", "confirm_from_transcripts"} {
+		cases = append(cases, textCase{verb: "resume", param: p, c: apitest.DescCase{
+			Name:    "saved defaults only without a delivery switch",
+			Require: []string{"only without a delivery switch", "docs/caller-contract.md#launch-end-resume-and-reuse"},
+			Forbid:  []string{"Omitted keeps the conversation's."},
+		}})
 	}
 	cases = append(cases,
 		textCase{verb: "pause", param: "only_if_waiting", c: tokens("Covered Agents only, else not pausable",

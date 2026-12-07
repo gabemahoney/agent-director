@@ -10,16 +10,19 @@ account or configuration directory. agent-director adds no profile manager.
 A spawn uses `extra_env.CLAUDE_CONFIG_DIR` when present (empty means unset),
 otherwise agent-director's own `CLAUDE_CONFIG_DIR`. A selected value is saved;
 `resume` uses that saved selection, not the resuming process's environment.
+An explicit empty selection removes the variable from the pane even when
+tmux's global environment sets it. This applies to spawn, reuse and resume.
 
 Use an absolute directory. Pre-trust uses
 `<CLAUDE_CONFIG_DIR>/.claude.json`, and transcript lookup uses
-`<CLAUDE_CONFIG_DIR>/projects/`. Without a selection, pre-trust uses
-`~/.claude.json` and the pane uses tmux's environment, except a fresh launch
-with [ordinary delivery settings](settings.md#ordinary-delivery-launch-settings)
-receives `CLAUDE_CONFIG_DIR=$HOME/.claude`.
+`<CLAUDE_CONFIG_DIR>/projects/`. With an empty or absent selection, pre-trust
+uses `~/.claude.json` and transcript lookup uses `~/.claude/projects/`.
+An absent selection leaves the pane using tmux's environment, except a fresh
+launch with [ordinary delivery settings](settings.md#ordinary-delivery-launch-settings)
+unsets the variable and pins `HOME` to agent-director's home.
 
 ```sh
-agent-director spawn --cwd /work/project-foo --agent claude \
+agent-director spawn --cwd /work/project-foo --agent claude --delivery busy_send \
   --extra-env CLAUDE_CONFIG_DIR=/work/claude-team-a
 ```
 
@@ -41,7 +44,7 @@ details, see [Claude authentication](https://docs.claude.com/en/docs/claude-code
 ## Passing the env var at spawn time
 
 ```sh
-agent-director spawn --cwd /work/project-foo --agent claude \
+agent-director spawn --cwd /work/project-foo --agent claude --delivery busy_send \
   --extra-env ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY"
 ```
 

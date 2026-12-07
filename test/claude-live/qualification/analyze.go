@@ -40,8 +40,15 @@ func AnalyzePhase(root string) runner.Verdict {
 		return PhaseResult(c.Manifest, []runner.Result{errorResult("evidence", err)})
 	}
 	checks := []runner.Result{checkAccounting(c), checkScheduledStarts(c), checkCleanup(c)}
+	for _, owner := range c.Owners {
+		if owner.TranscriptError != nil {
+			r := errorResult("transcript/"+owner.Owner.InstanceID+"/"+owner.Owner.LaunchToken, owner.TranscriptError)
+			r.Evidence = []string{owner.TranscriptRef}
+			checks = append(checks, r)
+		}
+	}
 	checks = append(checks, providerRefusalResults(c)...)
-	if c.Manifest.Phase != "uncovered" && c.Manifest.Phase != "signals" {
+	if c.Manifest.Phase != "uncovered" && c.Manifest.Phase != "signals" && c.Manifest.Phase != DeliverySwitchPhase {
 		doc, docErr := c.read("raw/caller-contract.md")
 		runtime, runtimeErr := c.read("raw/capabilities.json")
 		if err = errors.Join(docErr, runtimeErr); err != nil {
@@ -51,6 +58,8 @@ func AnalyzePhase(root string) runner.Verdict {
 		}
 	}
 	switch c.Manifest.Phase {
+	case DeliverySwitchPhase:
+		checks = append(checks, analyzeDeliverySwitch(c)...)
 	case "typed-controls":
 		checks = append(checks, analyzeTyped(c)...)
 	case "force-states":
@@ -72,14 +81,17 @@ func AnalyzePhase(root string) runner.Verdict {
 	case "signals":
 		checks = append(checks, c.ciResults()...)
 	}
-	return PhaseResult(c.Manifest, checks)
+	manifest, activityChecks := activityEvidence(c)
+	checks = append(checks, activityChecks...)
+	return PhaseResult(manifest, checks)
 }
 
 func checkScheduledStarts(c Capture) runner.Result {
 	plans := map[string][]string{
-		"setup-launches": {"setup-released", "setup-held", "setup-fresh", "setup-fresh-held"},
-		"typed-controls": {"typed-ad-start", "typed-control-start", "typed-long-tool-typed-input", "typed-between-tools-typed-input", "typed-idle-ad-input", "typed-idle-typed-input"},
-		"force-states":   {"F1", "F2", "F3", "F4", "F5"}, "groups": {"G0", "O1", "O2"},
+		DeliverySwitchPhase: {"DS1", "DS2", "DS3", "DS5", "DS6"},
+		"setup-launches":    {"setup-released", "setup-held", "setup-fresh", "setup-fresh-held"},
+		"typed-controls":    {"typed-ad-start", "typed-control-start", "typed-long-tool-typed-input", "typed-between-tools-typed-input", "typed-idle-ad-input", "typed-idle-typed-input"},
+		"force-states":      {"F1", "F2", "F3", "F4", "F5"}, "groups": {"G0", "O1", "O2"},
 		"text-limits-backlog": {"N1", "N2", "N3", "N4", "N5", "N7", "N8"},
 		"lifecycle":           {"L1", "L2"}, "user-hooks": {"H1", "H2"}, "esc-gap": {"E1", "E2", "E3", "E4"},
 	}
@@ -95,6 +107,10 @@ func checkScheduledStarts(c Capture) runner.Result {
 	for _, id := range ids {
 		if row, ok := blocked[id]; ok {
 			checks = append(checks, row)
+			continue
+		}
+		if c.Manifest.Phase == DeliverySwitchPhase && !deliveryHasCharge(c, id) {
+			checks = append(checks, errorResult("physical/"+id, absent("planned start not observed")))
 			continue
 		}
 		if err := requirePhysicalCase(c, id, c.Manifest.Phase); err != nil {
@@ -187,7 +203,11 @@ func checkAccounting(c Capture) runner.Result {
 			return result("accounting", "fail", "unplanned parent start was charged; stop for MI", nil, charge)
 		}
 	}
-	return result("accounting", "pass", "parent-only physical starts reconciled once; imported consumption adds no start", "64 E8 / 32 a6 shakedown / 48 full authority", accounting, "raw/qualification-ledger-after.json")
+	ceiling := "64 E8 / 32 a6 shakedown / 48 full authority"
+	if c.After.Kind == DeliverySwitchPhase {
+		ceiling = "6 Claude starts; no ci, prior or historical charges"
+	}
+	return result("accounting", "pass", "parent-only physical starts reconciled once; imported consumption adds no start", ceiling, accounting, "raw/qualification-ledger-after.json")
 }
 
 func analyzeTyped(c Capture) []runner.Result {

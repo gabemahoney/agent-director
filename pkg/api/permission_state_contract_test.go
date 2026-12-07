@@ -1,9 +1,9 @@
 package api_test
 
-// b.zpv regression: a row with an open, relay-tracked permission request
-// stays check_permission however long it waits, and every read keeps the
-// real lifecycle state in state with any Displayed State in displayed_state
-// (apitest.CheckDisplayedStateContract).
+// b.zpv regression: reads never promote a known permission request to
+// needs_intelligence. These seeded check_permission rows have no later hooks;
+// reads keep their lifecycle state in state and any Displayed State beside it
+// (apitest.CheckDisplayedStateContract). Other states can have open prompts.
 
 import (
 	"encoding/json"
@@ -24,7 +24,8 @@ import (
 // get and list, are listed by --state check_permission (and by the widened
 // --state check_permission,needs_intelligence) and not by --state
 // needs_intelligence. Get keeps exactly the one open request, as does list's
-// widened-filter projection: at the timeout and 24 h on,
+// widened-filter projection: at the timeout and 24 h on, with no intervening
+// lifecycle hook,
 // with [state] needs_intelligence_timeout_seconds at its default and its
 // minimum.
 func TestPermissionRequestStaysCheckPermission(t *testing.T) {

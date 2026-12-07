@@ -25,7 +25,8 @@ import (
 )
 
 // serveHandlerWith implements `agent-director serve --stdio`.
-// Without --stdio, prints usage. The verb is long-lived per SRD §3.3:
+// With valid arguments and --stdio unset or false, prints usage.
+// The verb is long-lived per SRD §3.3:
 // once started, the process loops until stdin EOF (the MCP client
 // has hung up) or a fatal stdio error.
 //
@@ -71,10 +72,14 @@ import (
 func serveHandlerWith(cfg config.Config, o clisetup.Overrides,
 	newClient func(pkgapi.Options) (*pkgapi.Client, error), args []string) error {
 	var stdioFlag bool
-	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	fs.BoolVar(&stdioFlag, "stdio", false, "enter the stdio MCP loop")
-	if err := fs.Parse(args); err != nil {
+	fs := serveFlagSet(&stdioFlag)
+	parseErr := fs.Parse(args)
+	var repeats clisetup.SingleFlagCheck
+	fs.VisitAll(repeats.Visit)
+	if err := flagErr(fs, repeats.ParseError(parseErr)); err != nil {
+		return writeApiErrorAndDispatch("ErrInvalidFlags", err.Error())
+	}
+	if err := rejectUnexpectedArgs(fs.Args()); err != nil {
 		return writeApiErrorAndDispatch("ErrInvalidFlags", err.Error())
 	}
 	if !stdioFlag {
@@ -268,4 +273,13 @@ func newMCPLogger(cfg config.Config) *log.Logger {
 		}
 	}
 	return log.New(dest, "agent-director-mcp ", log.LstdFlags)
+}
+
+// serveFlagSet defines serve's flags for both global scanning and the handler.
+func serveFlagSet(stdioFlag *bool) *flag.FlagSet {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.BoolVar(stdioFlag, "stdio", false, "enter the stdio MCP loop")
+	fs.VisitAll(clisetup.TrackSingleFlag)
+	return fs
 }

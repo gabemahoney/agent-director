@@ -14,8 +14,10 @@ import (
 
 // Handler-level synthetic evidence owns payload/direct-parent authentication;
 // the real pane test separately uses the built CLI and actual kernel verifier.
+// b.gfx h8: a composed cancellation deadline can exceed three seconds, but
+// deadlines beyond the approved 12.9-second maximum still grant no publication.
 func TestCursorRotationHandleAuthenticatesPreviousDeadlineAndIndependentEvidence(t *testing.T) {
-	for _, mode := range []string{"verified", "missing rotation verifier", "rotation evidence lost", "ordinary evidence lost", "wrong previous", "expired", "unbounded deadline", "malformed deadline", "wrong parent", "child", "archive failure"} {
+	for _, mode := range []string{"verified", "composed deadline", "missing rotation verifier", "rotation evidence lost", "ordinary evidence lost", "wrong previous", "expired", "over composed maximum", "unbounded deadline", "malformed deadline", "wrong parent", "child", "archive failure"} {
 		t.Run(mode, func(t *testing.T) {
 			id := "cursor-rotation"
 			st, path := seedAgentRow(t, id, store.StatePending, apitest.WithAgent(store.AgentCursor), apitest.WithLaunchIdentity(ssgFreshPane))
@@ -64,12 +66,16 @@ func TestCursorRotationHandleAuthenticatesPreviousDeadlineAndIndependentEvidence
 			}
 			payload := map[string]any{"hook_event_name": "SessionStart", "origin": "main", "session_id": "fresh-session", "cursor_connection": b.Connection, "cursor_previous_session": b.SessionID, "cursor_rotation_deadline": time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano), "transcript_path": transcript}
 			switch mode {
+			case "composed deadline":
+				payload["cursor_rotation_deadline"] = time.Now().Add(3900 * time.Millisecond).UTC().Format(time.RFC3339Nano)
 			case "wrong previous":
 				payload["cursor_previous_session"] = "foreign-session"
 			case "expired":
 				payload["cursor_rotation_deadline"] = time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano)
 			case "unbounded deadline":
 				payload["cursor_rotation_deadline"] = time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+			case "over composed maximum":
+				payload["cursor_rotation_deadline"] = time.Now().Add(14 * time.Second).UTC().Format(time.RFC3339Nano)
 			case "malformed deadline":
 				payload["cursor_rotation_deadline"] = "tomorrow"
 			case "child":
@@ -89,7 +95,7 @@ func TestCursorRotationHandleAuthenticatesPreviousDeadlineAndIndependentEvidence
 			if err != nil {
 				t.Fatal(err)
 			}
-			if mode == "verified" {
+			if mode == "verified" || mode == "composed deadline" {
 				if after.SessionID != "fresh-session" || bound.SessionID != after.SessionID || len(history) != 1 || history[0].SessionID != b.SessionID || history[0].JSONLPath != transcript || rotationCalls != 1 {
 					t.Fatalf("verified publication failed: %+v %+v %+v calls=%d", after, bound, history, rotationCalls)
 				}

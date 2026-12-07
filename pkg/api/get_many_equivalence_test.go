@@ -38,7 +38,13 @@ func TestGetManyEqualsSequentialGet(t *testing.T) {
 				continue
 			} // Cursor has no answerable ask_user state.
 			id := agent + "-" + state
-			_, err := apitest.SeedSpawn(e.dbPath, id, state, "/tmp", "off", "", false, apitest.WithAgent(agent), apitest.WithNoPane(), apitest.WithPID(writer.PanePID), apitest.WithProcStarttime(writer.PaneStarttime))
+			relay := "off"
+			session := ""
+			if agent == store.AgentCodex && (state == store.StateWaiting || state == store.StateCheckPermission) {
+				relay = "on"
+				session = "session-" + id
+			}
+			_, err := apitest.SeedSpawn(e.dbPath, id, state, "/tmp", relay, session, false, apitest.WithAgent(agent), apitest.WithNoPane(), apitest.WithPID(writer.PanePID), apitest.WithProcStarttime(writer.PaneStarttime))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -64,6 +70,47 @@ func TestGetManyEqualsSequentialGet(t *testing.T) {
 	ids = append(ids, "cursor-gone")
 	storefix.RegisterStorePath(t, e.s, e.dbPath)
 	if _, err := apitest.SeedPermissionRequest(e.dbPath, "claude-check_permission", "Read", apitest.PermissionToken(storefix.TestRequestTokenA), apitest.PermissionTimes(e.now.Add(-48*time.Hour), time.Time{}, time.Time{}, time.Time{}, time.Time{}, "")); err != nil {
+		t.Fatal(err)
+	}
+	// b.5to/b.92q: enrich existing matrix rows rather than multiplying it.
+	// One Native Subagent prompt outlives its main turn; one is acknowledged
+	// without proof of dialog closure. Neither fact may disappear in batching.
+	for _, state := range []string{store.StateWaiting, store.StateCheckPermission} {
+		id := "codex-" + state
+		if err := apitest.SeedSubagent(e.dbPath, id, paSubagentID); err != nil {
+			t.Fatal(err)
+		}
+		storefix.SeedRelayRequest(t, e.s, id, store.RelayRequest{RequestToken: storefix.TestRequestTokenB,
+			ToolName: "Bash", ToolInput: `{"command":"ls","description":"List files"}`, AgentID: paSubagentID,
+			Hook: relayEnvHook, SettledAt: e.now.Add(time.Hour)})
+		if state == store.StateWaiting {
+			if err := seedAgentState(e.s, e.dbPath, id, state); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if ok, err := e.s.DecidePermissionRequest(id, storefix.TestRequestTokenB, "allow", "", store.WriterProcessDecide); err != nil || !ok {
+				t.Fatalf("decide = %v, %v", ok, err)
+			}
+			if _, _, ok, err := e.s.AckRelayDecision(id, storefix.TestRequestTokenB, e.now, store.DefaultLockWait, nil); err != nil || !ok {
+				t.Fatalf("ack = %v, %v", ok, err)
+			}
+		}
+	}
+
+	// Read this ancestor's own fallback before either descendant on both
+	// sides. Their live hooks leave Family request histories stable thereafter.
+	for _, child := range []string{"codex-waiting", "codex-check_permission"} {
+		if err := apitest.SeedParentChild(e.dbPath, "claude-check_permission", child); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// b.5to: an off owner and its ancestor travel through the same independent
+	// seed copies as the on requests; no prompt field is normalized away.
+	off := familySeedOffPrompt(t, e.s, e.dbPath, "claude-working", "OffRead", ` { "path" : "a\\b", "n":9007199254740993 } `, "", e.now.Add(-time.Minute))
+	if err := seedAgentState(e.s, e.dbPath, "claude-working", store.StateWorking); err != nil {
+		t.Fatal(err)
+	}
+	if err := apitest.SeedParentChild(e.dbPath, "claude-check_permission", "claude-working"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -94,6 +141,7 @@ func TestGetManyEqualsSequentialGet(t *testing.T) {
 		}
 		rec, pc := tmuxfix.NewRecorderForReadPane(t, db, e.id, "pane 1")
 		pc.Set(writer.PanePID, procfix.Alive(writer.PaneStarttime))
+		pc.Set(relayEnvHook.PID, procfix.Alive(relayEnvHook.Starttime))
 		// Ordinary seed processes remain alive; only the pending gateway is gone.
 		gone, err := openDB(t, db).GetSpawn("cursor-gone")
 		if err != nil {
@@ -111,6 +159,7 @@ func TestGetManyEqualsSequentialGet(t *testing.T) {
 		t.Cleanup(func() { _ = c.Close() })
 		api.SetClockForTest(c, func() time.Time { return e.now })
 		api.SetProcCheckerForTest(c, pc)
+		api.SetSelfPIDNSForTest(c, func() (string, bool) { return relayNS, true })
 		return manySide{db, c, openDB(t, db), rec}
 	}
 	before := map[string]store.Spawn{}
@@ -159,6 +208,38 @@ func TestGetManyEqualsSequentialGet(t *testing.T) {
 		}
 		if len(pr) != 1 || !pr[0].HookGoneAt.Equal(e.now) {
 			return "fallback clock"
+		}
+		for _, row := range rows {
+			on := row
+			on.OutstandingPrompts = []api.OutstandingPrompt{}
+			for _, prompt := range row.OutstandingPrompts {
+				if prompt.Request != nil {
+					on.OutstandingPrompts = append(on.OutstandingPrompts, prompt)
+				}
+			}
+			prompts := assertOutstandingRequestCopies(t, on)
+			switch row.InstanceID {
+			case "claude-working":
+				if !reflect.DeepEqual(row.OutstandingPrompts, []api.OutstandingPrompt{off}) {
+					t.Fatalf("equivalence off owner lost prompt: %s", jsonOf(t, row))
+				}
+			case "claude-check_permission":
+				if len(prompts) != 1 || row.UnprovenRequests[0].HookGoneAt == nil || !row.UnprovenRequests[0].HookGoneAt.Equal(pr[0].HookGoneAt) {
+					t.Fatalf("fallback committed without matching nested request: %s", jsonOf(t, row))
+				}
+			case "codex-waiting", "codex-check_permission":
+				kind, delivery := "open", api.DeliveryNotConfirmed
+				if row.InstanceID == "codex-check_permission" {
+					kind, delivery = "answered_may_still_show", api.DeliveryDelivered
+				}
+				if len(prompts) != 1 || prompts[0]["kind"] != kind || prompts[0]["subagent_id"] != paSubagentID ||
+					row.UnprovenRequests[0].RequestToken != storefix.TestRequestTokenB || row.UnprovenRequests[0].Delivery != delivery {
+					t.Fatalf("%s lacks its %s Native Subagent prompt: %s", row.InstanceID, kind, jsonOf(t, row))
+				}
+				if row.InstanceID == "codex-waiting" && row.State != store.StateWaiting {
+					t.Fatalf("main turn did not end: %s", jsonOf(t, row))
+				}
+			}
 		}
 		return ""
 	}
@@ -254,6 +335,24 @@ func TestGetManyEqualsSequentialGet(t *testing.T) {
 	}
 	if len(got.Spawns) != len(want.Spawns) || !reflect.DeepEqual(got.NotFound, want.NotFound) {
 		t.Fatalf("found lengths %d/%d; not_found %v/%v", len(got.Spawns), len(want.Spawns), got.NotFound, want.NotFound)
+	}
+	for side, rows := range [][]api.SpawnRow{want.Spawns, got.Spawns} {
+		foundDescendant := false
+		for _, row := range rows {
+			if row.InstanceID == "claude-check_permission" {
+				foundOff := false
+				for _, prompt := range row.FamilyOutstandingPrompts {
+					foundDescendant = foundDescendant || prompt.InstanceID != row.InstanceID
+					foundOff = foundOff || prompt.InstanceID == "claude-working" && reflect.DeepEqual(prompt.OutstandingPrompt, off)
+				}
+				if !foundOff {
+					t.Fatalf("side %d: ancestor lost relay-off descendant", side)
+				}
+			}
+		}
+		if !foundDescendant {
+			t.Fatalf("side %d: ancestor Family Summary contains no descendant prompt", side)
+		}
 	}
 	for i, row := range got.Spawns {
 		var fields []string

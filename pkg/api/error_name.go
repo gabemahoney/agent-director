@@ -135,6 +135,10 @@ func errorName(err error) string {
 		return "ErrSpawnNotInteractive"
 	case errors.Is(err, ErrSubmissionUnconfirmed):
 		return "ErrSubmissionUnconfirmed"
+	case errors.Is(err, ErrDeliveryUnsupported):
+		return "ErrDeliveryUnsupported"
+	case errors.Is(err, ErrDeliveryMissing):
+		return "ErrDeliveryMissing"
 	case errors.Is(err, ErrCantSend):
 		return "ErrCantSend"
 	case errors.Is(err, ErrSendAcceptedForceFailed):
@@ -149,6 +153,8 @@ func errorName(err error) string {
 		return "ErrPaneChanged"
 	case errors.Is(err, ErrDialogMaybeOpen):
 		return "ErrDialogMaybeOpen"
+	case errors.Is(err, ErrCodexTurnErrored):
+		return "ErrCodexTurnErrored"
 	case errors.Is(err, ErrPaneAnswerInProgress):
 		return "ErrPaneAnswerInProgress"
 	case errors.Is(err, ErrInvalidFlags):

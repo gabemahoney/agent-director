@@ -22,9 +22,10 @@ import (
 func TestVersionAdminFacts(t *testing.T) {
 	home := t.TempDir()
 	core, digest := store.BusySendCoreContractIdentity()
-	// b.kii PM1 deliberately replaces the unreleased v21 declarations.
+	// b.kii PM1 deliberately replaces the unreleased v21 declarations, and
+	// b.7ff D2 appends spawns.template_name to them.
 	// Pin independently so runtime/admin agreeing on stale facts cannot pass.
-	if core != "busy-send-core-v1:" || digest != "48949be96b1ee5db31161ee71b9d2aa594003801298819194c64b05446612601" {
+	if core != "busy-send-core-v1:" || digest != "1ac85adca8b51496fec7e8e05c54bccfc20d5d83889e8fbe5295f9212461f70a" {
 		t.Fatalf("compiled core = %s/%s; want final capability contract", core, digest)
 	}
 	covered := store.BusySendCoveredAgents()
@@ -345,6 +346,30 @@ func TestVersionAdminEmptyList(t *testing.T) {
 	}
 	if _, err := os.Stat(layout.Dir(home)); !os.IsNotExist(err) {
 		t.Fatalf("list created root: %v", err)
+	}
+}
+
+// b.t1b: rollback owns a global-looking version string, which must reach
+// version validation instead of the HOME-only global-flag restriction.
+func TestVersionAdminGlobalLookingVersion(t *testing.T) {
+	home := poisonedHome(t)
+	root := layout.Dir(home)
+	facts := versionFactsOf(t, adminPath, home, false)
+	_, err := seedVersion(t, root, facts, "")
+	versionMust(t, err)
+	before := versionTree(t, root)
+	base := t.TempDir()
+	stamp := "--store-path=" + filepath.Join(base, "decoy", "state.db")
+
+	stdout, stderr, code := runAdmin(t, home, "rollback-version", "--version", stamp)
+
+	if entries, err := os.ReadDir(base); err != nil || len(entries) != 0 {
+		t.Errorf("rollback touched decoy: %v (%v); want empty", entries, err)
+	}
+	versionUnchanged(t, root, before)
+	refusal := versionRefusal(t, stdout, stderr, code, "layout_invalid")
+	if refusal.Version != stamp || refusal.VersionID != layout.VersionID(stamp) {
+		t.Errorf("refused version = %q (%s); want %q (%s)", refusal.Version, refusal.VersionID, stamp, layout.VersionID(stamp))
 	}
 }
 

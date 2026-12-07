@@ -268,9 +268,10 @@ func (r PermissionRow) ProvenGone() bool { return !r.ProvenGoneAt.IsZero() }
 // send-keys, pause, Cursor prompt admission and queued-input dispatch) while
 // agent and launchToken are the row's agent and current launch token: r is
 // not proven gone and is not a request of an earlier Cursor launch
-// (OfEarlierCursorLaunch). Every dialog guard must use it, or
-// cursorHoldsDialogSQL, the same rule in SQL for a verified Cursor row, so
-// that no guard holds on a request another one passes.
+// (OfEarlierCursorLaunch). Every dialog guard must use it, or the shared
+// cursorHoldsDialogForSQL rule for a verified Cursor row, so that no guard
+// holds on a request another one passes. Family prompt reads use the same
+// SQL rule with each owner's agent and current launch token.
 func (r PermissionRow) HoldsDialog(agent, launchToken string) bool {
 	return !r.ProvenGone() && !r.OfEarlierCursorLaunch(agent, launchToken)
 }
@@ -290,8 +291,17 @@ func (r PermissionRow) OfEarlierCursorLaunch(agent, launchToken string) bool {
 // permission_requests row named pr, with two placeholders, both the row's
 // current launch token. It applies only to a row verified as Cursor's: it
 // does not check the agent.
-const cursorHoldsDialogSQL = `pr.proven_gone_at IS NULL
-    AND NOT (? <> '' AND COALESCE(pr.owner_launch_token, '') NOT IN ('', ?))`
+var cursorHoldsDialogSQL = cursorHoldsDialogForSQL("?")
+
+// cursorHoldsDialogForSQL is the shared Cursor dialog rule for guards and
+// Family prompt selection. It uses permission_requests alias pr and repeats
+// launchTokenExpr at both token sites. The expression must be source-owned,
+// never caller text, and must normalize an unknown token to the empty string.
+// The caller verifies that the owner is Cursor; this fragment checks no agent.
+func cursorHoldsDialogForSQL(launchTokenExpr string) string {
+	return `pr.proven_gone_at IS NULL
+    AND NOT (` + launchTokenExpr + ` <> '' AND COALESCE(pr.owner_launch_token, '') NOT IN ('', ` + launchTokenExpr + `))`
+}
 
 // PreV7 reports whether r was recorded before schema v7, by a relay hook that
 // records no settle instant: its relay hook's identity and delivery are not

@@ -12,6 +12,44 @@ import (
 	"github.com/gabemahoney/agent-director/internal/store"
 )
 
+// b.x5p, b.iyw: optional correlation is bounded/tolerant and main-only.
+func TestClaudePromptID(t *testing.T) {
+	const id = "22222222-2222-4222-8222-222222222222"
+	for _, tc := range []struct {
+		name, event, child string
+		value              any
+		want               string
+	}{
+		{"valid", "UserPromptSubmit", "", id, id},
+		{"missing", "UserPromptSubmit", "", nil, ""},
+		{"empty", "UserPromptSubmit", "", "", ""},
+		{"number", "UserPromptSubmit", "", 12, ""},
+		{"object", "UserPromptSubmit", "", map[string]any{}, ""},
+		{"oversized", "UserPromptSubmit", "", strings.Repeat("x", 1000), ""},
+		{"invalid", "UserPromptSubmit", "", "not-a-prompt-id", ""},
+		{"child", "UserPromptSubmit", "child", id, ""},
+		{"stop", "Stop", "", id, id},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(map[string]any{"hook_event_name": tc.event, "agent_id": tc.child, "prompt_id": tc.value})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := ClassifyEvent(store.AgentClaude, raw)
+			if err != nil || got.PromptID != tc.want {
+				t.Fatalf("classify = %+v %v, want prompt %q", got, err, tc.want)
+			}
+		})
+	}
+	// Other providers keep treating this Claude-only field as unknown.
+	for _, agent := range []string{store.AgentCodex, store.AgentCursor} {
+		got, err := ClassifyEvent(agent, []byte(`{"hook_event_name":"UserPromptSubmit","prompt_id":{"opaque":true}}`))
+		if err != nil || got.PromptID != "" {
+			t.Fatalf("%s opaque prompt_id = %+v, %v", agent, got, err)
+		}
+	}
+}
+
 // TestClassifyEventSRDTable pins the SRD §5.2 event → state table of Claude (an
 // empty agent is Claude: a hook entry without --agent) and SR-6.2's of Codex
 // (agent "codex"), b.svb (the
@@ -42,6 +80,12 @@ func TestClassifyEventSRDTable(t *testing.T) {
 		{name: "PostToolUse", raw: `{"hook_event_name":"PostToolUse"}`, wantState: store.StateWorking},
 		{name: "PostToolUseFailure", raw: `{"hook_event_name":"PostToolUseFailure"}`, wantState: store.StateWorking},
 		{name: "Stop", raw: `{"hook_event_name":"Stop"}`, wantState: store.StateWaiting},
+		// b.zcv: an API error ends only its own main Claude turn.
+		{name: "StopFailure", raw: `{"hook_event_name":"StopFailure"}`, wantState: store.StateWaiting},
+		{name: "claude StopFailure", agent: "claude", raw: `{"hook_event_name":"StopFailure"}`, wantState: store.StateWaiting},
+		{name: "child StopFailure", agent: "claude", raw: `{"hook_event_name":"StopFailure","agent_id":"ahelper-fork"}`, wantSoft: true},
+		{name: "codex StopFailure", agent: "codex", raw: `{"hook_event_name":"StopFailure"}`, wantSoft: true, wantUnknown: true},
+		{name: "cursor StopFailure", agent: "cursor", raw: `{"hook_event_name":"StopFailure","origin":"main"}`, wantSoft: true, wantUnknown: true},
 		{name: "Notification", raw: `{"hook_event_name":"Notification"}`, wantSoft: true},
 		{name: "Notification idle_prompt", raw: `{"hook_event_name":"Notification","notification_type":"idle_prompt"}`, wantSoft: true, wantIdle: true},
 		{name: "Notification idle_prompt from a subagent", raw: `{"hook_event_name":"Notification","notification_type":"idle_prompt","agent_id":"a1"}`, wantSoft: true},
@@ -108,6 +152,11 @@ func TestClassifyEventSRDTable(t *testing.T) {
 				t.Errorf("state/soft/unknown/idle/end = %q/%v/%v/%v/%v; want %q/%v/%v/%v/%v", res.NewState, res.SoftRefresh,
 					res.UnknownEvent, res.WaitingIfWorking, res.EndReport, tc.wantState, tc.wantSoft, tc.wantUnknown, tc.wantIdle, tc.wantEnd)
 			}
+			if res.EventName == "StopFailure" {
+				if want := tc.wantState == store.StateWaiting; res.TurnEnded() != want {
+					t.Errorf("StopFailure TurnEnded = %v; want %v", res.TurnEnded(), want)
+				}
+			}
 		})
 	}
 	for _, agent := range []string{"claude", "codex"} {
@@ -119,7 +168,8 @@ func TestClassifyEventSRDTable(t *testing.T) {
 
 // TestClassifyEventAgentSelection (SR-6.1): the agent picks the table and the
 // result's flags: an absent --agent is Claude; only Claude's hooks feed subagent
-// capture, only a Codex hook without an agent_id heals a transcript path;
+// capture; Claude and Codex hooks without agent_id may heal a transcript path
+// (b.xfc). Empty payloads and Cursor hooks do not heal;
 // Cursor is accepted, and an unknown agent is ErrInvalidAgent.
 func TestClassifyEventAgentSelection(t *testing.T) {
 	cases := []struct {
@@ -128,8 +178,9 @@ func TestClassifyEventAgentSelection(t *testing.T) {
 		wantCapture      bool
 		wantHeals        bool
 	}{
-		{"absent is claude", "", `{"hook_event_name":"Stop"}`, "claude", true, false},
-		{"claude", "claude", `{"hook_event_name":"Stop"}`, "claude", true, false},
+		{"absent is claude", "", `{"hook_event_name":"Stop"}`, "claude", true, true},
+		{"claude", "claude", `{"hook_event_name":"Stop"}`, "claude", true, true},
+		{"claude with agent_id", "claude", `{"hook_event_name":"PreToolUse","agent_id":"a1"}`, "claude", true, false},
 		{"claude, empty payload", "claude", ``, "claude", true, false},
 		{"codex", "codex", `{"hook_event_name":"Stop"}`, "codex", false, true},
 		{"codex with agent_id", "codex", `{"hook_event_name":"PreToolUse","agent_id":"a1"}`, "codex", false, false},
@@ -205,8 +256,8 @@ func TestClassifyEventTranscriptPath(t *testing.T) {
 	}
 }
 
-// TestClassifyEventAgentID pins SR-22.9: only a non-empty agent_id marks a subagent
-// SessionStart/SessionEnd; agent_id and agent_type never change the classification itself.
+// TestClassifyEventAgentID pins SR-22.9 and b.xfc: a non-empty agent_id marks
+// subagent lifecycle events and forbids healing, but keeps the state classification.
 func TestClassifyEventAgentID(t *testing.T) {
 	cases := []struct {
 		name          string
@@ -231,7 +282,7 @@ func TestClassifyEventAgentID(t *testing.T) {
 			if res.AgentID != tc.wantAgentID || res.SubagentLifecycle() != tc.wantLifecycle {
 				t.Errorf("AgentID/SubagentLifecycle = %q/%v; want %q/%v", res.AgentID, res.SubagentLifecycle(), tc.wantAgentID, tc.wantLifecycle)
 			}
-			// Apart from AgentID, the result equals the same payload without agent fields.
+			// Only AgentID and heal eligibility differ from the unmarked result.
 			plain := map[string]any{}
 			for k, v := range tc.payload {
 				if k != "agent_id" && k != "agent_type" {
@@ -240,6 +291,9 @@ func TestClassifyEventAgentID(t *testing.T) {
 			}
 			want := classifyMap(t, plain)
 			want.AgentID = res.AgentID
+			if tc.wantAgentID != "" {
+				want.HealsTranscript = false
+			}
 			if res != want {
 				t.Errorf("result = %+v; want %+v", res, want)
 			}

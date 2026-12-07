@@ -209,7 +209,7 @@ func TestQualificationRecordedResumeGuards(t *testing.T) {
 			fresh := OwnerEvidence{Owner: runner.Owned{InstanceID: iid, SessionID: runner.Text(newRow, "session_id"), LaunchToken: runner.Text(newRow, "launch_token"), Started: time.UnixMilli(recorded)}}
 			c := Capture{Manifest: runner.Manifest{Cases: []runner.Case{{ID: "L2", InstanceID: iid, Text: "unit carried body"}}}, Commands: map[string]runner.Command{
 				"stop":   {Name: "stop", Stdout: "stop", Started: time.UnixMilli(ended - 1), Ended: time.UnixMilli(ended + 1)},
-				"resume": {Name: "resume", Stdout: "resume", Argv: []string{"ad", "resume"}, Started: time.UnixMilli(recorded - 1), Ended: time.UnixMilli(recorded + 1)}}, Owners: []OwnerEvidence{old, fresh}}
+				"resume": {Name: "resume", Stdout: "resume", Argv: []string{"ad", "resume", "--delivery", "busy_send"}, Started: time.UnixMilli(recorded - 1), Ended: time.UnixMilli(recorded + 1)}}, Owners: []OwnerEvidence{old, fresh}}
 			if kind == "startup-replay" {
 				cmd := c.Commands["resume"]
 				cmd.Argv = append(cmd.Argv, "--prompt", "replay")

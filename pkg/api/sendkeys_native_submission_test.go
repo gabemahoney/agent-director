@@ -2,26 +2,78 @@ package api_test
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
+// b.cqr: native readiness and committed input intents must not hide a rollout
+// error, and a refusal after text must retain conservative delivery facts.
+func TestSendKeysCodexTurnErrorDuringNativePreparation(t *testing.T) {
+	t.Parallel()
+	for _, at := range []string{"readiness", "text intent", "after text"} {
+		t.Run(at, func(t *testing.T) {
+			e := newNativeSubmissionEnv(t)
+			turn := codexfix.ErroredTurn
+			path := codexfix.TempRolloutPath(t, turn.SessionID, true, turn.Started())
+			spec := codexSpec(store.StateWaiting, agentAlive, false)
+			spec.SessionID = turn.SessionID
+			spec.Opts = append(spec.Opts, apitest.WithJsonlPath(path))
+			r := e.seedRow(t, spec)
+			complete := func() {
+				if err := os.WriteFile(path, turn.Ended(), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch at {
+			case "readiness":
+				e.b.ready = func() (bool, error) { complete(); return true, nil }
+			case "text intent":
+				e.b.save = func(a *api.InputDeliveryAttempt) error {
+					if a.Phase == "text_attempted" {
+						complete()
+					}
+					return nil
+				}
+			case "after text":
+				e.rec.AfterCall(tmux.CallSendText, func(tmuxfix.SocketCall, error) { complete() })
+			}
+			_, err := e.send(api.SendKeysParams{InstanceID: r.ID, Text: "2"})
+			if at == "after text" {
+				assertDeliveryError(t, err, "partial_input_unconfirmed", 1, false)
+				if strings.Contains(err.Error(), "nothing was sent") {
+					t.Fatalf("false pre-input claim: %v", err)
+				}
+			} else {
+				assertOneName(t, err, "ErrCodexTurnErrored")
+				e.assertNothingSent(t)
+			}
+			if at == "text intent" && (e.b.current.Phase != "text_attempted" || e.b.current.BytesAttempted != 1) {
+				t.Fatalf("committed intent was rolled back: %+v", e.b.current)
+			}
+			e.assertNoCalls(t, tmux.CallSendKey, tmux.CallSendEnter)
+		})
+	}
+}
+
 func TestSendKeysChunkDrainExactSubmission(t *testing.T) {
 	t.Parallel()
-	// Codex's native launch: busy send covers Claude, whose send-keys never reaches native input.
-	for _, agent := range []string{"codex"} {
+	// Native input on either uncovered provider retains submitted proof.
+	for _, agent := range []string{"codex", "claude"} {
 		t.Run(agent, func(t *testing.T) {
 			e := newNativeSubmissionEnv(t)
 			spec := codexSpec(store.StatePending, agentAlive, false)
-			spec.Opts = append(spec.Opts, apitest.WithAgent(agent))
+			spec.SessionID = "native-" + newToken()
+			spec.Opts = append(spec.Opts, apitest.WithAgent(agent), apitest.WithBusySendCapabilities(nil))
 			r := e.seedRow(t, spec)
 			payload := strings.Repeat("a", 511) + "🌍\r\n" + strings.Repeat("界", 6000)
 			normalized := strings.ReplaceAll(payload, "\r", "")
@@ -48,7 +100,9 @@ func TestSendKeysChunkDrainExactSubmission(t *testing.T) {
 				}
 			})
 			result, err := e.send(api.SendKeysParams{InstanceID: r.ID, Text: payload, AllowPending: true, DeliveryRequestID: "request-1"})
-			if err != nil || result.Outcome != "submitted" || result.RequestID != "request-1" || result.RecordID != "new-user-record" || result.RecordSHA256 != "record-hash" {
+			want := api.SendKeysResult{RequestID: "request-1", Outcome: "submitted", SessionID: r.Spawn.SessionID, RecordID: "new-user-record", RecordSHA256: "record-hash"}
+			wantJSON := fmt.Sprintf(`{"request_id":"request-1","outcome":"submitted","session_id":%q,"record_id":"new-user-record","record_sha256":"record-hash"}`, r.Spawn.SessionID)
+			if err != nil || result != want || jsonOf(t, result) != wantJSON {
 				t.Fatalf("result=%+v err=%v", result, err)
 			}
 			assertOrdinaryWrites(t, e.killEnv, r, normalized)
@@ -57,11 +111,22 @@ func TestSendKeysChunkDrainExactSubmission(t *testing.T) {
 }
 func TestSendKeysReadinessRefusesBeforeInput(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"missing marker", "readiness query fails", "initial backlog", "terminal query fails"} {
+	for _, mode := range []string{"missing marker", "readiness query fails", "initial backlog", "terminal query fails", "typed Claude cooked terminal", "typed Claude missing SessionStart"} {
 		t.Run(mode, func(t *testing.T) {
 			e := newNativeSubmissionEnv(t)
-			r := e.seedRow(t, codexSpec(store.StatePending, agentAlive, false))
+			spec := codexSpec(store.StatePending, agentAlive, false)
+			if strings.HasPrefix(mode, "typed Claude") {
+				spec.Opts = agentRowOpts("claude", apitest.WithBusySendCapabilities(nil))
+			}
+			r := e.seedRow(t, spec)
 			switch mode {
+			case "typed Claude cooked terminal":
+				e.env.Input = &capabilityDeliveryBackend{deliveryBackend: e.b, supported: false}
+				e.rec.SetTerminalRaw(r.Socket, r.Spawn.Identity.PaneID, false)
+				e.sessionStartsWhenPolled(t, r, nil)
+			case "typed Claude missing SessionStart":
+				e.env.Input = &capabilityDeliveryBackend{deliveryBackend: e.b, supported: false}
+				e.rec.SetTerminalRaw(r.Socket, r.Spawn.Identity.PaneID, true)
 			case "missing marker":
 				e.b.ready = func() (bool, error) { return false, nil }
 			case "readiness query fails":
@@ -79,6 +144,9 @@ func TestSendKeysReadinessRefusesBeforeInput(t *testing.T) {
 			}
 			if mode == "missing marker" && e.slept != 12*time.Second {
 				t.Fatalf("readiness bound=%v", e.slept)
+			}
+			if strings.HasPrefix(mode, "typed Claude") && (e.slept <= 0 || e.slept > 12*time.Second) {
+				t.Fatalf("fallback readiness wait=%v; want bounded by 12s", e.slept)
 			}
 		})
 	}

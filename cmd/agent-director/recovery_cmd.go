@@ -7,14 +7,20 @@ import (
 	"os"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/clisetup"
 	pkgapi "github.com/gabemahoney/agent-director/pkg/api"
 )
 
 // sweepHandlerWith implements the canonical all-agent check.
 func sweepHandlerWith(client *pkgapi.Client, args []string) error {
-	fs := flag.NewFlagSet("sweep", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	if err := fs.Parse(args); err != nil {
+	fs := sweepFlagSet()
+	parseErr := fs.Parse(args)
+	var repeats clisetup.SingleFlagCheck
+	fs.VisitAll(repeats.Visit)
+	if err := flagErr(fs, repeats.ParseError(parseErr)); err != nil {
+		return writeApiErrorAndDispatch("ErrInvalidFlags", err.Error())
+	}
+	if err := rejectUnexpectedArgs(fs.Args()); err != nil {
 		return writeApiErrorAndDispatch("ErrInvalidFlags", err.Error())
 	}
 	return writeSweep(client)
@@ -28,9 +34,14 @@ func sweepHandlerWith(client *pkgapi.Client, args []string) error {
 // recovery logger (clisetup.Open Pin 3) so cron operators see them in their
 // usual monitoring stream.
 func findMissingHandlerWith(client *pkgapi.Client, args []string) error {
-	fs := flag.NewFlagSet("find-missing", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	if err := fs.Parse(args); err != nil {
+	fs := findMissingFlagSet()
+	parseErr := fs.Parse(args)
+	var repeats clisetup.SingleFlagCheck
+	fs.VisitAll(repeats.Visit)
+	if err := flagErr(fs, repeats.ParseError(parseErr)); err != nil {
+		return writeApiErrorAndDispatch("ErrInvalidFlags", err.Error())
+	}
+	if err := rejectUnexpectedArgs(fs.Args()); err != nil {
 		return writeApiErrorAndDispatch("ErrInvalidFlags", err.Error())
 	}
 
@@ -52,10 +63,14 @@ func writeSweep(client *pkgapi.Client) error {
 // before Expire runs. Absent flag → cfg default.
 func expireHandlerWith(client *pkgapi.Client, args []string) error {
 	var olderThanStr string
-	fs := flag.NewFlagSet("expire", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	fs.StringVar(&olderThanStr, "older-than", "", "duration override (e.g. 7d, 12h, 0d). Default: cfg.defaults.expire_retention_days.")
-	if err := fs.Parse(args); err != nil {
+	fs := expireFlagSet(&olderThanStr)
+	parseErr := fs.Parse(args)
+	var repeats clisetup.SingleFlagCheck
+	fs.VisitAll(repeats.Visit)
+	if err := flagErr(fs, repeats.ParseError(parseErr)); err != nil {
+		return writeApiErrorAndDispatch("ErrInvalidFlags", err.Error())
+	}
+	if err := rejectUnexpectedArgs(fs.Args()); err != nil {
 		return writeApiErrorAndDispatch("ErrInvalidFlags", err.Error())
 	}
 
@@ -76,4 +91,29 @@ func expireHandlerWith(client *pkgapi.Client, args []string) error {
 	// ids and kept_ids are never nil on success (ExpireResult), so both
 	// encode as [] when empty.
 	return writeJSON(os.Stdout, result)
+}
+
+// sweepFlagSet defines sweep's flags for both global scanning and the handler.
+func sweepFlagSet() *flag.FlagSet {
+	fs := flag.NewFlagSet("sweep", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.VisitAll(clisetup.TrackSingleFlag)
+	return fs
+}
+
+// findMissingFlagSet defines find-missing's flags for both global scanning and the handler.
+func findMissingFlagSet() *flag.FlagSet {
+	fs := flag.NewFlagSet("find-missing", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.VisitAll(clisetup.TrackSingleFlag)
+	return fs
+}
+
+// expireFlagSet defines expire's flags for both global scanning and the handler.
+func expireFlagSet(olderThanStr *string) *flag.FlagSet {
+	fs := flag.NewFlagSet("expire", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(olderThanStr, "older-than", "", "duration override (e.g. 7d, 12h, 0d). Default: cfg.defaults.expire_retention_days.")
+	fs.VisitAll(clisetup.TrackSingleFlag)
+	return fs
 }

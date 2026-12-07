@@ -9,10 +9,11 @@ import (
 	"github.com/gabemahoney/agent-director/internal/tmux"
 )
 
-// PaneTerminalTmux is the optional terminal-mode read that ordinary Claude
-// fallback input on a pending row waits on (b.qcf). Existing SendKeysTmux
-// implementations remain source-compatible, but must implement this
-// capability to deliver that input.
+// PaneTerminalTmux is the optional terminal-mode read that Claude fallback
+// input waits on: ordinary text on a pending row, or text with or without
+// Enter on a fresh waiting row (b.qcf, b.7gi). Existing SendKeysTmux
+// implementations remain source-compatible, but must implement this capability
+// to deliver that input.
 type PaneTerminalTmux interface {
 	// PaneTerminalRaw reports whether the terminal of the pane paneID on
 	// socket takes raw input: canonical mode, echo and CR-to-NL translation
@@ -28,13 +29,15 @@ var _ PaneTerminalTmux = (*tmux.Client)(nil)
 // In b.qcf's live Claude Code 2.1.309 measurements, input at raw onset or up to
 // 30 ms after SessionStart submitted 0/6 times; at 0.59 s or later, 6/6. The
 // chosen 1.5 s margin starts when this call first observes waiting.
+// The store has no event-specific SessionStart timestamp for this launch;
+// last_seen_at and state_changed_ms can also date later hooks or transitions.
 const claudeSessionStartSettle = 1500 * time.Millisecond
 
-// inputCancelledReason is pending Claude input's not_started reason when the
+// inputCancelledReason is Claude startup input's not_started reason when the
 // call's context ends before input, during the wait or its admission.
 const inputCancelledReason = "the call was cancelled or reached its deadline before input"
 
-// waitTerminalRaw holds pending Claude fallback input until the agent's
+// waitTerminalRaw holds pending or fresh waiting Claude fallback input until the agent's
 // terminal takes raw input, SessionStart has made the same launch waiting,
 // and claudeSessionStartSettle has passed since this call first saw waiting.
 // A cooked terminal turns Enter into LF; raw mode and SessionStart alone can
@@ -119,6 +122,9 @@ func (r *sendKeysRun) waitTerminalRaw(paneID string, params SendKeysParams) erro
 		if err != nil {
 			return refuse(err.Error())
 		}
+		if r.freshClaude && (row.State != store.StateWaiting || row.SessionID != r.row.SessionID || row.TurnStarts != r.row.TurnStarts) {
+			return refuse("the fresh launch's session, turn or waiting state changed before input")
+		}
 		if row.State == store.StatePending && !settleUntil.IsZero() {
 			return refuse("the ordinary composer returned to pending before input")
 		}
@@ -181,8 +187,8 @@ func (s terminalStateReader) GetSpawnWithin(instanceID string, maxWait time.Dura
 	return row, err
 }
 
-// terminalRefusal gives a pending Claude admission refusal the last row state
-// this call read (terminalState) in place of the pending row admission compares
+// terminalRefusal gives a Claude startup admission refusal the last row state
+// this call read (terminalState) in place of the earlier row admission compares
 // against, as every refusal after waitTerminalRaw does. Cancellation or context
 // expiry during admission becomes the wait's not_started refusal. Other errors,
 // and every error off that path, pass unchanged.

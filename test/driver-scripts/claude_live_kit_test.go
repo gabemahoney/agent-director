@@ -1,7 +1,9 @@
 package driverscripts_test
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -278,6 +280,78 @@ func TestClaudeLiveKitPreparation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// t2.xci.bi.4d: inherited setgid must not survive the kit build or require
+// relaxing the runbook's independent pre-extraction member check.
+func TestClaudeLiveKitDirectoryModes(t *testing.T) {
+	p := newLiveKitFixture(t, false)
+	for _, root := range []string{p.source, filepath.Join(p.base, "setgid-tmp")} {
+		if err := os.MkdirAll(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				return os.Chmod(path, 0770|os.ModeSetgid)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(root)
+		if err != nil || info.Mode()&os.ModeSetgid == 0 {
+			t.Fatalf("setgid setup %s: %v %v", root, info, err)
+		}
+	}
+	p.freeze(t)
+	out := filepath.Join(t.TempDir(), "out")
+	if result := p.prepare(t, out, "TMPDIR="+filepath.Join(p.base, "setgid-tmp")); result.code != 0 {
+		t.Fatal(result)
+	}
+	p.unpack(t, out)
+	archive := liveKitRead(t, filepath.Join(out, "claude-live-kit.tar.gz"))
+	zr, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	tr, directories := tar.NewReader(zr), 0
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Typeflag == tar.TypeDir {
+			directories++
+			if h.Mode != 0700 {
+				t.Errorf("archive directory %s mode=%#o; want 0700", h.Name, h.Mode)
+			}
+		}
+	}
+	if directories == 0 {
+		t.Fatal("archive has no directories")
+	}
+	// Execute the documented checker itself so the kit passes the operator's
+	// real gate, including every member type/name, without extracting first.
+	doc := string(liveKitRead(t, filepath.Join(repoRoot(t), "test/claude-live/README.md")))
+	_, check, ok := strings.Cut(doc, "python3 -I -c '")
+	if !ok {
+		t.Fatal("runbook archive member check missing")
+	}
+	check, _, ok = strings.Cut(check, "' /absolute/kit-output/claude-live-kit.tar.gz TRUSTED_SHA256")
+	if !ok {
+		t.Fatal("runbook archive member check end missing")
+	}
+	r := run(t, nil, "", "python3", "-I", "-c", check, filepath.Join(out, "claude-live-kit.tar.gz"), sha256Hex(archive))
+	if r.code != 0 || r.stdout != "archive digest and member safety verified\n" {
+		t.Fatal(r)
 	}
 }
 

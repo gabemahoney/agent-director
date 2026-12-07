@@ -80,6 +80,7 @@ func TestCursorSelectionComposition(t *testing.T) {
 	e := newLaunchEnv(t)
 	installCompositionGateway(t)
 	e.r.Agent = "cursor"
+	e.r.Delivery = nil
 	e.r.ExtraEnv = map[string]string{"CURSOR_CONFIG_DIR": "/explicit/config with spaces", "CURSOR_DATA_DIR": "/explicit/data", "OTHER": "retained"}
 	c, err := ComposeLaunch(e.r, e.cfg)
 	if err != nil {

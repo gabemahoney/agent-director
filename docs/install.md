@@ -371,10 +371,13 @@ After store setup and verification complete, a capable candidate establishes
 the permanent layout. If publication then fails, keep the original exempt
 context and follow the [publication continuation](../skills/upgrade-agent-director/SKILL.md#publication-failure-after-an-exempt-install)
 before completing its verification and restart obligations.
-A candidate predating the version commands can still install on this
-path, leaving no layout; the summary says the next current-release install is
-exempt again. Claimed but unusable version-command support is exit 3 on either
-path. Capability is checked from the commands, not release strings.
+A candidate with `snapshot-store` but predating the version commands can still
+install on this path, leaving no layout; the summary says the next
+current-release install is exempt again. Claimed but unusable version-command support is exit 3 on either
+path. Candidates without `snapshot-store` are refused before installation
+(exit 3, `ErrSnapshotStoreUnsupported`). Use a v0.18.0-or-later pair, or that
+release's own install.sh, which must support this host. Capability is checked
+from the commands, not release strings.
 
 ### Exempt installation
 
@@ -393,6 +396,13 @@ An upgrade of a store below schema v21 also brings it to v21; the installer
 authorizes this itself. Every agent agent-director manages must then be
 resumed or restarted (see **After the upgrade** below). A store already at
 v21 opens with no migration.
+
+Stop every agent, `serve` and caller before an exempt upgrade; use
+[step 1 of the upgrade skill](../skills/upgrade-agent-director/SKILL.md#1-stop-the-agents).
+With no directory move due, a schema v16–v20 store with live or unreadable
+agent rows refuses in pre-flight with `ErrUpgradeRefused`, changing nothing.
+The [refusal procedure](operator-actions.md#installsh-refuses-with-errupgraderefused)
+gives the next steps. File-only upgrades need no stops and do not inspect the store.
 
 Check holders with the candidate release and the same journal flags planned
 for installation:
@@ -496,12 +506,12 @@ binary needs the matching release.
 - Makes no `--keep-prior` snapshot: the new `bin/` and `admin/` hold no earlier
   binary.
 
-**What the rename migration does.** An install that finds a store older than
-this release's schema also migrates `config.toml` and every template in
-`templates/`, once, whether or not the directory moves. With no store, or a
-store already at this release's schema, it reads and changes none of them. It
-runs with `--no-hooks` too, after the move and the binary swap and before the
-store is opened:
+**What the rename migration does.** Only an install whose existing store is
+below the agent-rename schema (9) migrates `config.toml` and every template in
+`templates/`, whether or not the directory moves. With no store, or a store
+at or above schema 9, that migration reads and changes neither kind of file.
+It runs with `--no-hooks` too, after the move and the binary swap and before
+the store is opened:
 
 - In `config.toml`, the question-tool key under `[defaults]` is renamed from its
   old name to `disable_ask_user`, in place.
@@ -528,16 +538,25 @@ agent selection to the caller.
 - Resume each agent stopped for the upgrade, parents first, with
   `AGENT_DIRECTOR_INSTANCE_ID=<its recorded parent>` set for each child's
   command only; follow [step 6 of the upgrade skill](../skills/upgrade-agent-director/SKILL.md#6-resume-the-agents).
-  Every agent must restart for the exempt install; also relaunch any still
-  running from before it (`kill` or `pause`, then `resume`).
 - Cursor gateway refusal reporting requires both the caller and the running
   gateway to be agent-director 0.17.2 or later. Relaunch Cursor rows (`kill` or
   `pause`, then `resume`) to run the installed gateway; follow
   [Cursor input outcomes](caller-contract.md#cursor-input-outcomes) if input is held.
 - Check, then delete, any `~/.claude/settings.json.bak.<YYYYmmdd-HHMMSS>`
   files: they may hold your tokens. Install and uninstall keep no
-  copy of `settings.json` and delete none of these, but each names those it
-  finds on one line, each path shell-quoted, ready to paste after `rm --`.
+  copy of `settings.json`, including after a failed or interrupted write.
+  They delete none of these old copies, but each names those it finds on
+  one line, each path shell-quoted, ready to paste after `rm --`.
+- Once the upgrade is confirmed, delete the
+  `config.toml.pre-agent-rename.<YYYYmmdd-HHMMSS>` and
+  `templates/*.pre-agent-rename.<YYYYmmdd-HHMMSS>` copies: they may hold tokens.
+  Install and uninstall name those they find on one line, each path
+  shell-quoted, ready to paste after `rm --`, without reading their contents.
+  Neither script deletes them individually; `uninstall.sh --purge` removes
+  copies only inside directories it removes. Before uninstalling, record the
+  targets of any install-root or `templates` directory symlinks. Purge leaves
+  those targets and their copies intact; check them when cleaning up, since
+  the printed paths may no longer resolve after the links are removed.
 - A link `~/.agent-director` that points to `~/.config/agent-director` is allowed
   for scripts that still name the old path when the install does not cross the
   native-input cutover. For a crossing upgrade, follow the

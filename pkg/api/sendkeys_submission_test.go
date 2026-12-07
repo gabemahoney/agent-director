@@ -41,20 +41,23 @@ func assertSubmissionUnconfirmed(t *testing.T, err error, state string) {
 	}
 }
 
-// assertPendingInput checks the exact input writes (assertInputWrites) and
-// that no terminal read was made: only pending Claude's wait read it (b.qcf),
-// and busy send covers Claude, whose send-keys types nothing.
+// assertPendingInput checks exact writes and the provider readiness boundary.
 func assertPendingInput(t *testing.T, e *submissionEnv, r killRow, text string) {
 	t.Helper()
 	assertInputWrites(t, e.killEnv, r, text)
-	if got := len(e.rec.SocketCallsOf(tmux.CallPaneTerminal)); got != 0 {
+	got := len(e.rec.SocketCallsOf(tmux.CallPaneTerminal))
+	if r.Spawn.Agent == store.AgentClaude && text != "" {
+		if got < 2 {
+			t.Errorf("terminal reads = %d; want raw readiness and final recheck", got)
+		}
+	} else if got != 0 {
 		t.Errorf("terminal reads = %d; want none", got)
 	}
 }
 
 func TestSendKeysPendingSubmissionUnconfirmed(t *testing.T) {
 	t.Parallel()
-	// Codex's: busy send covers Claude, whose send-keys types nothing.
+	// Claude uncertainty and its shorter allowance are TestSendKeysPendingClaudeSubmissionWindow's.
 	for _, agent := range []string{"codex"} {
 		for _, state := range []string{store.StatePending, store.StateWaiting} {
 			for _, text := range []string{skpText, ""} {
@@ -69,15 +72,15 @@ func TestSendKeysPendingSubmissionUnconfirmed(t *testing.T) {
 
 					assertSubmissionUnconfirmed(t, err, state)
 					name := "Codex"
-					wantMessage := fmt.Sprintf("ErrSubmissionUnconfirmed: send-keys: %s: tmux accepted the keys and Enter, but %s submission could not be confirmed (no turn activity was observed within 2 seconds); do not repeat the text or send another Enter automatically; check hook-derived get or status; if submission remains unknown, escalate to the caller or a human", r.ID, name)
+					wantMessage := fmt.Sprintf("ErrSubmissionUnconfirmed: send-keys: %s: tmux accepted the keys and Enter, but %s submission could not be confirmed (no turn activity was observed within 20 seconds); do not repeat the text or send another Enter automatically; check hook-derived get or status; if submission remains unknown, escalate to the caller or a human", r.ID, name)
 					if err.Error() != wantMessage {
 						t.Errorf("message = %q; want %q", err, wantMessage)
 					}
-					if e.slept != 2*time.Second {
-						t.Errorf("wait = %v; want 2s", e.slept)
+					if e.slept != 20*time.Second {
+						t.Errorf("wait = %v; want 20s", e.slept)
 					}
-					if e.s.reads != 20 {
-						t.Errorf("submission reads = %d; want 20 before the deadline", e.s.reads)
+					if e.s.reads != 200 {
+						t.Errorf("submission reads = %d; want 200 before the deadline", e.s.reads)
 					}
 					assertPendingInput(t, e, r, text)
 					if text == "" {
@@ -96,14 +99,17 @@ func TestSendKeysPendingSubmissionUnconfirmed(t *testing.T) {
 
 func TestSendKeysPendingSubmissionActivity(t *testing.T) {
 	t.Parallel()
-	// Codex's: busy send covers Claude, whose send-keys types nothing.
-	for _, agent := range []string{"codex"} {
+	// Typed Claude also waits for raw input, SessionStart and its settle.
+	for _, agent := range []string{"codex", "claude"} {
 		for _, state := range []string{store.StateWorking, store.StateAskUser, store.StateCheckPermission} {
 			for _, delay := range []int{0, 2} {
+				if agent == store.AgentClaude && (state != store.StateWorking || delay != 2) {
+					continue
+				}
 				t.Run(fmt.Sprintf("%s/%s/after %d waits", agent, state, delay), func(t *testing.T) {
 					t.Parallel()
 					e := newSubmissionEnv(t)
-					r := e.seedRow(t, killRowSpec{State: store.StatePending, Opts: agentRowOpts(agent)})
+					r := e.seedRow(t, killRowSpec{State: store.StatePending, Opts: agentRowOpts(agent, apitest.WithBusySendCapabilities(nil))})
 					e.s.read = func(n int, row api.Spawn) (api.Spawn, error) {
 						row.State = store.StateWaiting
 						if n > delay {
@@ -140,8 +146,8 @@ func TestSendKeysCodexSubmissionEvidenceLost(t *testing.T) {
 		{name: "read failed", state: store.StatePending, err: fmt.Errorf("read evidence: %w", api.ErrStoreBusy)},
 		{name: "row deleted", state: store.StatePending, err: api.ErrSpawnNotFound},
 		{name: "read failed after waiting", state: store.StateWaiting, err: api.ErrStoreBusy, failAt: 2},
-		{name: "read failed with 200ms remaining", state: store.StatePending, err: api.ErrStoreBusy, failAt: 19},
-		{name: "read failed with 100ms remaining", state: store.StatePending, err: api.ErrStoreBusy, failAt: 20},
+		{name: "read failed with 200ms remaining", state: store.StatePending, err: api.ErrStoreBusy, failAt: 199},
+		{name: "read failed with 100ms remaining", state: store.StatePending, err: api.ErrStoreBusy, failAt: 200},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -187,9 +193,9 @@ func TestSendKeysCodexSubmissionBoundedClock(t *testing.T) {
 				now := e.clock.Now()
 				e.env.Relay.Now = func() time.Time { return now }
 			} else {
-				extra := 3 * time.Second
+				extra := 21 * time.Second
 				if mode == "deadline reached during wait" {
-					extra = 2*time.Second - 100*time.Millisecond
+					extra = 20*time.Second - 100*time.Millisecond
 				}
 				e.env.Sleep = func(d time.Duration) { sleep(d); e.clock.Advance(extra) }
 				e.s.read = func(n int, row api.Spawn) (api.Spawn, error) {
@@ -201,8 +207,8 @@ func TestSendKeysCodexSubmissionBoundedClock(t *testing.T) {
 			}
 			err := e.send(api.SendKeysParams{InstanceID: r.ID, Text: skpText, AllowPending: true})
 			assertSubmissionUnconfirmed(t, err, store.StatePending)
-			if mode == "fixed clock" && (e.s.reads > 21 || e.waits > 20) {
-				t.Errorf("reads/waits = %d/%d; want bounded by 21/20", e.s.reads, e.waits)
+			if mode == "fixed clock" && (e.s.reads > 201 || e.waits > 200) {
+				t.Errorf("reads/waits = %d/%d; want bounded by 201/200", e.s.reads, e.waits)
 			}
 			if mode != "fixed clock" && (e.waits != 1 || e.s.reads != 1) {
 				t.Errorf("reads/waits = %d/%d; want 1/1, no read at or after the deadline", e.s.reads, e.waits)
@@ -216,7 +222,7 @@ func TestSendKeysCodexSubmissionRemainingReadBudget(t *testing.T) {
 	e := newSubmissionEnv(t)
 	r := e.seedRow(t, codexSpec(store.StatePending, agentAlive, false))
 	e.s.read = func(_ int, row api.Spawn) (api.Spawn, error) {
-		e.clock.Advance(650 * time.Millisecond)
+		e.clock.Advance(9650 * time.Millisecond)
 		return row, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -229,7 +235,7 @@ func TestSendKeysCodexSubmissionRemainingReadBudget(t *testing.T) {
 	if got := e.s.preparation; len(got) != 1 || got[0] <= 0 || got[0] > 12*time.Second || got[0] > callerRemaining {
 		t.Errorf("preparation read budgets = %v; want one positive read <= 12s and caller remaining %v", got, callerRemaining)
 	}
-	want := []time.Duration{2 * time.Second, 1250 * time.Millisecond, 500 * time.Millisecond}
+	want := []time.Duration{20 * time.Second, 10250 * time.Millisecond, 500 * time.Millisecond}
 	if !reflect.DeepEqual(e.s.waits, want) {
 		t.Errorf("submission read budgets = %v; want %v including time spent reading and sleeping", e.s.waits, want)
 	}
@@ -243,12 +249,11 @@ func TestSendKeysPendingSubmissionActivityReadDeadline(t *testing.T) {
 		readTime time.Duration
 		confirm  bool
 	}{
-		{"just before deadline", 2*time.Second - time.Nanosecond, true},
-		{"at deadline", 2 * time.Second, false},
-		{"after deadline", 2*time.Second + time.Nanosecond, false},
+		{"just before deadline", 20*time.Second - time.Nanosecond, true},
+		{"at deadline", 20 * time.Second, false},
+		{"after deadline", 20*time.Second + time.Nanosecond, false},
 	}
-	// Late hook evidence cannot turn uncertainty into success. Codex's: busy
-	// send covers Claude, whose send-keys types nothing.
+	// Late hook evidence cannot turn uncertainty into success on this Codex row.
 	// State membership is covered by TestSendKeysPendingSubmissionActivity.
 	for _, agent := range []string{"codex"} {
 		for _, tc := range cases {
@@ -293,7 +298,7 @@ func TestSendKeysCodexSubmissionConnectionContention(t *testing.T) {
 	watchdog := time.AfterFunc(5*time.Second, release)
 	t.Cleanup(func() { watchdog.Stop(); release() })
 	e.s.read = func(_ int, row api.Spawn) (api.Spawn, error) {
-		e.clock.Advance(1850 * time.Millisecond)
+		e.clock.Advance(19850 * time.Millisecond)
 		return row, nil
 	}
 	sleep := e.env.Sleep
@@ -338,7 +343,7 @@ func TestSendKeysCodexSubmissionConnectionContention(t *testing.T) {
 	if got := e.s.preparation; len(got) != 1 || got[0] <= 0 || got[0] > 12*time.Second {
 		t.Errorf("preparation read budgets = %v; want one positive read <= 12s", got)
 	}
-	if want := []time.Duration{2 * time.Second, 50 * time.Millisecond}; !reflect.DeepEqual(e.s.waits, want) {
+	if want := []time.Duration{20 * time.Second, 50 * time.Millisecond}; !reflect.DeepEqual(e.s.waits, want) {
 		t.Errorf("submission read budgets = %v; want %v", e.s.waits, want)
 	}
 	assertInputWrites(t, e.killEnv, r, skpText)
@@ -355,9 +360,16 @@ func TestSendKeysSubmissionApplicability(t *testing.T) {
 		paste  bool
 		hook   bool
 	}{
-		// Only ordinary pending Codex text gains the hook check; no row reads the
-		// terminal (pending Claude's wait did, b.qcf; busy send covers Claude).
+		// Manual inputs bypass ordinary pending readiness and hook observation.
 		{"pending Codex", codexSpec(store.StatePending, agentAlive, false), api.SendKeysParams{Text: skpText}, true, true},
+		{"pending typed Claude no_enter", killRowSpec{State: store.StatePending, Opts: agentRowOpts("claude", apitest.WithBusySendCapabilities(nil))}, api.SendKeysParams{Text: "manual $", NoEnter: true}, false, false},
+		{"pending typed Claude key", killRowSpec{State: store.StatePending, Opts: agentRowOpts("claude", apitest.WithBusySendCapabilities(nil))}, api.SendKeysParams{Key: "Enter"}, false, false},
+		// b.7gi A1: fresh no_enter text gets readiness, but never submission
+		// observation. Key, empty and hash inputs keep their existing paths.
+		{"fresh typed Claude no_enter", killRowSpec{State: store.StateWaiting, Opts: agentRowOpts("claude", apitest.WithBusySendCapabilities(nil))}, api.SendKeysParams{Text: "manual $", NoEnter: true}, false, false},
+		{"fresh typed Claude key", killRowSpec{State: store.StateWaiting, Opts: agentRowOpts("claude", apitest.WithBusySendCapabilities(nil))}, api.SendKeysParams{Key: "Enter"}, false, false},
+		{"fresh typed Claude empty", killRowSpec{State: store.StateWaiting, Opts: agentRowOpts("claude", apitest.WithBusySendCapabilities(nil))}, api.SendKeysParams{}, false, false},
+		{"fresh typed Claude hash", killRowSpec{State: store.StateWaiting, Opts: agentRowOpts("claude", apitest.WithBusySendCapabilities(nil))}, api.SendKeysParams{Text: "manual $", ExpectPaneSHA256: fmt.Sprintf("%x", sha256.Sum256(nil))}, false, false},
 		{"pending Cursor", killRowSpec{State: store.StatePending, Opts: agentRowOpts("cursor")}, api.SendKeysParams{Text: skpText}, false, false},
 		{"waiting Codex", codexSpec(store.StateWaiting, agentAlive, false), api.SendKeysParams{Text: skpText}, true, false},
 		{"working Codex", codexSpec(store.StateWorking, agentAlive, false), api.SendKeysParams{Text: skpText}, true, false},
@@ -377,8 +389,8 @@ func TestSendKeysSubmissionApplicability(t *testing.T) {
 			err := e.send(p)
 			if tc.hook {
 				assertSubmissionUnconfirmed(t, err, store.StatePending)
-				if e.s.reads != 20 || e.slept != 2*time.Second {
-					t.Errorf("hook reads/sleep=%d/%v; want 20/2s", e.s.reads, e.slept)
+				if e.s.reads != 200 || e.slept != 20*time.Second {
+					t.Errorf("hook reads/sleep=%d/%v; want 200/20s", e.s.reads, e.slept)
 				}
 			} else {
 				if err != nil {
@@ -388,8 +400,12 @@ func TestSendKeysSubmissionApplicability(t *testing.T) {
 					t.Errorf("submission reads/waits = %d/%d; want none", e.s.reads, e.waits)
 				}
 			}
-			if reads := len(e.rec.SocketCallsOf(tmux.CallPaneTerminal)); reads != 0 {
-				t.Errorf("terminal reads=%d; want none", reads)
+			wantTerminalReads := 0
+			if tc.name == "fresh typed Claude no_enter" {
+				wantTerminalReads = 2
+			}
+			if reads := len(e.rec.SocketCallsOf(tmux.CallPaneTerminal)); reads != wantTerminalReads {
+				t.Errorf("terminal reads=%d; want %d", reads, wantTerminalReads)
 			}
 			pastes := 0
 			for _, call := range e.rec.SocketCallsOf(tmux.CallSendText) {
@@ -446,7 +462,7 @@ func (t untypedSubmissionTmux) SendKeyPane(socket, pane, key string) error {
 // E3, t2.7tz.tb.ib round 2: "send-keys with empty text submits it" after a
 // separate Enter failure must retain progress and never repeat successful text.
 // On a Codex row's journal-backed manual send (text with expect_pane_sha256:
-// a text call, then the Enter key): busy send covers Claude, whose send-keys
+// a text call, then the Enter key): covered Claude send-keys
 // types nothing, and Codex's ordinary paste has its own failure contract.
 func TestAdviceFollow_E3_SeparateEnterFailurePreservesProgress(t *testing.T) {
 	t.Parallel()

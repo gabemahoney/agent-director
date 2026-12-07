@@ -423,8 +423,8 @@ const MaxIdleScreenTimeoutSeconds = MaxPauseTimeoutSeconds
 // of the Displayed State idle_screen.
 type State struct {
 	// NeedsIntelligenceTimeoutSeconds has no effect: a permission request
-	// never shows needs_intelligence, however long it waits. Load still
-	// accepts and range-checks it, so existing config files keep loading.
+	// never shows needs_intelligence. Load still accepts and range-checks it,
+	// so existing config files keep loading.
 	NeedsIntelligenceTimeoutSeconds int `toml:"needs_intelligence_timeout_seconds"`
 
 	// IdleScreenTimeoutSeconds is how long sampled pane fingerprints must stay

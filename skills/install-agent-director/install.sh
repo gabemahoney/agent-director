@@ -226,6 +226,9 @@
 #      version-publication capability over layout evidence, or partial/malformed
 #      capability on either path. With evidence, use a matching layout-aware pair;
 #      rollback and return across the conversion are as described under --keep-prior.
+#      A candidate admin without snapshot-store is refused before installation
+#      with err_name=ErrSnapshotStoreUnsupported. Use a v0.18.0-or-later pair,
+#      or that release's own install.sh (which must support this host).
 #   4  hook merge failure (~/.claude/settings.json malformed, or holding
 #      more than one JSON document; an empty one is merged as {}), or
 #      (hooks on, Claude Code installed) a symlinked settings.json
@@ -270,7 +273,7 @@
 #      rollback. Correct the cause and rerun the same install with the same tag,
 #      pair and flags for forward recovery: docs/operator-actions.md
 #      "Recovering a versioned install". Other causes: ErrVersionUnreadable
-#      (re-run), ErrConfigMalformed
+#      (re-run unless the read reports ErrUnknownVerb), ErrConfigMalformed
 #      (fix config.toml, then re-run), ErrSchemaMismatch (install a newer
 #      agent-director), ErrSchemaVerifyFailed (needs a human),
 #      ErrMoveConflict (the directory layout cannot be moved as it is: the
@@ -304,6 +307,11 @@
 #      restore that could not finish (needs a human; put the listed copies
 #      back as docs/operator-actions.md "Putting back a kept install"
 #      describes). ErrJournalMigrationIncomplete is install.sh's own name.
+#      ErrUpgradeRefused is also install.sh's own name: an exempt upgrade
+#      from schema v16 to below this release's schema, with no move due,
+#      found live rows (agents_live) or could not read them
+#      (agent_rows_unreadable). Pre-flight changed nothing; follow the
+#      envelope's action, then re-run the same install command.
 #   6  the MCP registration failed (--register-mcp): `claude mcp add` (or the
 #      `claude mcp remove` before the re-add of a registration that names the
 #      old directory's binary) exited non-zero. Every other step is done: the
@@ -356,9 +364,20 @@
 # (docs/operator-actions.md). A file that changed since pre-flight and that the
 # migration then refuses stops the install the same way, with exit 5 and
 # ErrConfigMalformed or ErrTemplateMalformed. With no store, or a store at or above that
-# version, no file is read or changed. An unreadable store version stops the
-# install in pre-flight (exit 5, ErrVersionUnreadable). It runs with or
-# without --no-hooks.
+# version, no file is read or changed by this migration. An unreadable store
+# version stops the install in pre-flight (exit 5, ErrVersionUnreadable).
+# It runs with or without --no-hooks. Each migrated file's line warns that
+# its copy may hold tokens. Every install that gets past this migration step
+# also names all existing config.toml.pre-agent-rename.<YYYYmmdd-HHMMSS> and
+# templates/*.pre-agent-rename.<YYYYmmdd-HHMMSS> copies on one line, each path
+# shell-quoted, without reading their contents or deleting them. They may
+# hold tokens and can be deleted once the upgrade is confirmed.
+#
+# Exempt upgrades from schema v16 to below this release's schema, with no
+# directory move due, refuse live or unreadable agent rows before opening
+# the store (exit 5, ErrUpgradeRefused). Stop agents and clear only rows whose
+# agents are established gone, as the refusal advises. File-only upgrades
+# over a versioned layout do not inspect the store or require agent stops.
 #
 # The move (SR-11.7). An earlier release kept AD's files in
 # ~/.agent-director; this one keeps them in ~/.config/agent-director. When
@@ -429,6 +448,7 @@ tmp_sentinel=""
 stage_bin=""
 stage_admin=""
 migrate_tmp=""
+replace_tmp=""
 link_tmp=""
 version_out=""
 version_err=""
@@ -615,7 +635,8 @@ fi
 # with one fixed line on stderr, its last, `install.sh: err_name=<Name>`,
 # for a caller to branch on instead of the English above it:
 #   ErrVersionUnreadable  a user_version read gave no version
-#                         (ad_fail_unreadable_version): re-run.
+#                         (ad_fail_unreadable_version): re-run unless the read
+#                         reports ErrUnknownVerb (use a supported pair/installer).
 #   ErrConfigMalformed    config.toml refused, by agent-director or by
 #                         install.sh's pre-flight readers, merge check,
 #                         symlink check or agent-rename migration checks
@@ -644,6 +665,10 @@ fi
 #   ErrAgentsLive         the old store holds a live row, a process runs
 #                         the old binary, or the rows could not be read:
 #                         stop them, then re-run.
+#   ErrUpgradeRefused     an exempt non-crossing schema upgrade with no
+#                         move due found live or unreadable agent rows;
+#                         nothing changed. Follow details.refusal.action,
+#                         then re-run the same install command.
 #   ErrMoveFailed         the move failed before its rename: the partial
 #                         new directory was removed, the old one is
 #                         untouched; fix the cause (a full disk), re-run.
@@ -656,7 +681,7 @@ fi
 #   ErrJournalMigrationIncomplete  a failed or uncertain cutover left this
 #                         release installed: complete forward as reported.
 # ErrVersionUnreadable, ErrSchemaVerifyFailed, ErrMoveConflict,
-# ErrAgentsLive, ErrMoveFailed and ErrJournalMigrationIncomplete are install.sh's own names, not
+# ErrAgentsLive, ErrUpgradeRefused, ErrMoveFailed and ErrJournalMigrationIncomplete are install.sh's own names, not
 # agent-director error names.
 #
 # Exit 1 is the agent-rename migration's failed write (see the header): it
@@ -773,7 +798,8 @@ ad_restore_copies_remove() {
 # install made and has not moved into place (the staged binary copies, the
 # --from-release downloads, the binary and admin temp copies, a migration
 # sentinel's temp file that step 3 never moved into place, and a migration
-# write's temp file and the managed link's temp link), and the restore's
+# write's temp file, a settings/config replacement's temp file and the
+# managed link's temp link), and the restore's
 # copies unless RESTORE_KEEP_COPIES is 1: after a success, a refusal, a
 # post-swap failure and a failed move alike.
 # A SIGKILL leaves the copies, under their documented name pattern. Every
@@ -804,7 +830,7 @@ ad_exit_cleanup() {
         printf '%s' "$MOVE_NOTES_DEFERRED" 2>/dev/null || true
     fi
     for f in "${TMP:-}" "${ADMIN_TMP:-}" "${tmp_bin:-}" "${tmp_admin:-}" \
-        "${tmp_sentinel:-}" "${stage_bin:-}" "${stage_admin:-}" "${migrate_tmp:-}" "${link_tmp:-}" \
+        "${tmp_sentinel:-}" "${stage_bin:-}" "${stage_admin:-}" "${migrate_tmp:-}" "${replace_tmp:-}" "${link_tmp:-}" \
         "${version_out:-}" "${version_err:-}"; do
         if [[ -n "$f" ]]; then
             rm -f "$f"
@@ -2787,9 +2813,12 @@ fi
 # unchanged.
 build_advice="make -C <path-to-agent-director-checkout> build"
 build_rerun="bash <path-to-agent-director-checkout>/skills/install-agent-director/install.sh"
+# With no checkout, building alone leaves the refused binary sources in place.
+build_pair_advice="$build_advice && $build_rerun"
 if [[ -n "$source_head" && -f "$source_root/Makefile" ]]; then
     build_advice="make -C $(printf '%q' "$source_root") build"
     build_rerun="bash $(printf '%q' "$0")"
+    build_pair_advice="$build_advice"
 fi
 
 # --------------------------------------------------------------------
@@ -3278,7 +3307,7 @@ if [[ "$main_stamp" != "$admin_stamp" ]]; then
     echo "" >&2
     echo "  Both binaries open the same store, so they must come from the same" >&2
     echo "  build (the same version and commit). Either:" >&2
-    echo "    - rebuild both first:  $build_advice" >&2
+    echo "    - rebuild both first:  $build_pair_advice" >&2
     echo "    - or download release: rerun with --from-release (omit --binary and --admin-binary)" >&2
     exit 3
 fi
@@ -3294,7 +3323,7 @@ if [[ -z "$main_stamp" || -z "$stamp_commit" || "$stamp_commit" == "unknown" ]];
     echo "  one (a plain 'go build' reports commit \"unknown\") match any other" >&2
     echo "  such build, from any tree. 'make build' in a git checkout stamps" >&2
     echo "  both with the checkout's commit. Either:" >&2
-    echo "    - rebuild both first:  $build_advice" >&2
+    echo "    - rebuild both first:  $build_pair_advice" >&2
     echo "    - or download release: rerun with --from-release (omit --binary and --admin-binary)" >&2
     exit 3
 fi
@@ -3338,11 +3367,12 @@ if [[ "$main_config_dir" != "~/.config/agent-director" || "$admin_config_dir" !=
         echo "  release's own install.sh installs (that release's install.sh must support this host): fetch that release's install.sh from its" >&2
         echo "  tag and run it, rather than this one. To install this release instead:" >&2
     fi
-    echo "    - build both binaries from it: $build_advice" >&2
+    echo "    - build both binaries from it: $build_pair_advice" >&2
     echo "    - or download release:        rerun with --from-release (omit --binary and --admin-binary)" >&2
     exit 3
 fi
 
+    ad_version_capability
     SOURCE_BINARIES_READY=1
 }
 
@@ -3353,6 +3383,18 @@ VERSION_CAPABLE=0
 ad_version_capability() {
     local facts help all_help facts_rc=0 help_rc=0
     all_help="$("$ADMIN_SRC" --home "$HOME" --help 2>&1)" || all_help=""
+    # Every exempt store read needs this DB-free capability, including a
+    # later re-run over the store a fresh legacy install would create.
+    if [[ "$all_help" != *snapshot-store* ]]; then
+        echo "install.sh: candidate agent-director-admin lacks snapshot-store support; refusing to install." >&2
+        if [[ "$LATER_INSTALL" -eq 1 ]]; then
+            echo "  Use a matching pair from a layout-aware release. Roll back an established layout with rollback-version." >&2
+        else
+            echo "  Use a v0.18.0-or-later pair, or that release's own install.sh (which must support this host)." >&2
+        fi
+        echo "install.sh: err_name=ErrSnapshotStoreUnsupported" >&2
+        exit 3
+    fi
     facts="$("$ADMIN_SRC" --home "$HOME" version-facts 2>&1)" || facts_rc=$?
     help="$("$ADMIN_SRC" --home "$HOME" publish-version --help 2>&1)" || help_rc=$?
     # Only an unambiguous older command surface permits the legacy path.
@@ -3689,7 +3731,7 @@ ad_got_version() {
 
 # ad_show_unreadable_version <output> — print on stderr the <unreadable>
 # line of a user_version read that gave no version, with <output>, all the
-# read printed (sqlite3's own error when it failed), indented under it.
+# read printed (the snapshot or sqlite3 error when it failed), indented under it.
 ad_show_unreadable_version() {
     echo "  actual   user_version: <unreadable>" >&2 || ad_cutover_write_failed
     if [[ -n "$1" ]]; then
@@ -3700,16 +3742,17 @@ ad_show_unreadable_version() {
 # ad_fail_unreadable_version <status> <output> <what the install could not
 # do> [<line>...] — finish a user_version read's failure report and exit 5
 # (ErrVersionUnreadable).
-# <status> and <output> are the read's (ad_user_version). It failed when
+# <status> and <output> are the read's (ad_user_version or ad_store_state). It failed when
 # <status> is nonzero or it printed nothing, and otherwise printed <output>,
 # which is not a version (ad_is_version). The caller has already printed
 # the headline. This prints the <unreadable> line, <output> indented under
-# it (on a failed read, sqlite3's own error), the cause, any further
+# it (on a failed read, the snapshot or sqlite3 error), the cause, any further
 # <line>s, and the advice.
 #
-# The script cannot tell why a read failed (a lock held past the busy
-# timeout, a broken sqlite3, permissions, a corrupt file), so it shows
-# sqlite3's error and says that a re-run reads again. A lock is a
+# An ErrUnknownVerb snapshot failure needs another candidate or installer;
+# retrying the same pair cannot add the missing command. For other failures
+# (a lock held past the busy timeout, a broken sqlite3, permissions, a corrupt
+# file), show the error and say that a re-run reads again. A lock is a
 # condition time may resolve, so this never sends the operator to a human
 # (b.ady, b.n5a). Output that is not a version is no lock or timing
 # failure, and ~/.sqliterc cannot cause it (ad_user_version): the sqlite3
@@ -3722,7 +3765,7 @@ ad_fail_unreadable_version() {
         failed=1
     fi
     ad_show_unreadable_version "$output"
-    echo "  Reading ${state_db_name}'s user_version (sqlite3 PRAGMA user_version)" >&2 || ad_cutover_write_failed
+    echo "  Reading ${state_db_name}'s user_version" >&2 || ad_cutover_write_failed
     if [[ "$failed" -eq 1 ]]; then
         echo "  failed, so the install could not ${could_not}." >&2 || ad_cutover_write_failed
     else
@@ -3732,7 +3775,9 @@ ad_fail_unreadable_version() {
     for line in "$@"; do
         echo "  $line" >&2 || ad_cutover_write_failed
     done
-    if [[ "$failed" -eq 1 ]]; then
+    if [[ "$(ad_err_name "$output")" == "ErrUnknownVerb" ]]; then
+        echo "  Use a v0.18.0-or-later pair, or that release's own install.sh (which must support this host)." >&2 || ad_cutover_write_failed
+    elif [[ "$failed" -eq 1 ]]; then
         echo "  Re-running this install retries the read." >&2 || ad_cutover_write_failed
     else
         echo "  sqlite3 on PATH: $(command -v sqlite3)" >&2 || ad_cutover_write_failed
@@ -4440,14 +4485,15 @@ fi
 #   - no store, or v0: not crossing;
 #   - v1 up to INPUT_CUTOVER_VERSION - 1: crossing (CUTOVER_CROSSING=1);
 #     with no move due the store must hold no live row
-#     (ad_crossing_live_rows_check), and the candidate administrator's
+#     (ad_upgrade_live_rows_check), and the candidate administrator's
 #     migrate-journal --check-only must accept the run's journal flags and
 #     find no blocking process through the real quiescence verifier;
 #     then the restore preconditions (below) run;
 #   - INPUT_CUTOVER_VERSION up to STORE_SCHEMA_VERSION - 1: not crossing
 #     when the native-input authority is recorded; refused when it is
 #     missing (native_input_authority_missing) or unreadable
-#     (cutover_state_unreadable);
+#     (cutover_state_unreadable); with no move due, live or unreadable rows
+#     then refuse with ErrUpgradeRefused, before any store open;
 #   - STORE_SCHEMA_VERSION or newer: not crossing (step 4's list reports a
 #     newer store).
 # --------------------------------------------------------------------
@@ -4464,30 +4510,36 @@ ad_cutover_refuse_state() {
     ad_outcome_exit ErrJournalMigrationRefused "$reason" "$action" not_committed
 }
 
-# ad_crossing_live_rows_check — on a crossing upgrade with no move due,
+# ad_upgrade_live_rows_check <err_name> — on a schema upgrade with no move due,
 # refuse in pre-flight while the store holds a row in a live state
 # (agents_live), or when its rows cannot be read (agent_rows_unreadable),
-# with nothing changed. The holder inventory follows in ad_journal_check_only.
-# With a move due, ad_agents_live_check has already
-# read the old store's rows. The advice runs the installed binary, which here
-# is still the previous release's.
-ad_crossing_live_rows_check() {
+# with nothing changed. All such upgrades must use this shared reader/advice:
+# ErrJournalMigrationRefused for a crossing (holder inventory follows in
+# ad_journal_check_only), ErrUpgradeRefused for an exempt non-crossing upgrade.
+# With a move due, ad_agents_live_check has already read the old store's rows.
+# The advice runs the installed binary, still the previous release's.
+ad_upgrade_live_rows_check() {
+    local err_name="$1" boundary="the exempt upgrade" live_reason="so the exempt upgrade cannot proceed"
     local bin line state id cmd action
+    if [[ "$err_name" == ErrJournalMigrationRefused ]]; then
+        boundary="the native-input cutover"
+        live_reason="which the native-input cutover cannot cross"
+    fi
     printf -v bin '%q' "$CANONICAL"
     if ! ad_read_live_rows "$state_db"; then
         action="re-run the same install command once ${state_db_name} is no longer busy (a re-run reads its rows again); if it still cannot be read, inspect $state_db with the error this run reported"
-        echo "install.sh: cannot read ${state_db_name}'s agent rows, so cannot tell whether an agent is live before the native-input cutover; refusing to upgrade." >&2
+        echo "install.sh: cannot read ${state_db_name}'s agent rows, so cannot tell whether an agent is live before ${boundary}; refusing to upgrade." >&2
         echo "  state.db: $state_db" >&2
         echo "  The rows could not be read (the store was busy past its busy timeout of ${store_busy_timeout_ms} ms, or is unreadable). sqlite3 said:" >&2
         printf '%s\n' "$LIVE_ROWS_ERR" | sed 's/^/    /' >&2
         echo "  Nothing was installed or changed." >&2
-        ad_outcome_exit ErrJournalMigrationRefused agent_rows_unreadable "$action" not_committed
+        ad_outcome_exit "$err_name" agent_rows_unreadable "$action" not_committed
     fi
     if [[ -z "$LIVE_ROWS" ]]; then
         return 0
     fi
     action="stop each live agent with $bin pause --instance-id <id> (a waiting row) or $bin kill --instance-id <id> (any other live row); only for an agent you have established is gone, clear its row with $bin find-missing, run as the agents' user in their tmux environment (a missing row does not prove the agent stopped: docs/maintenance.md \"Scheduling the sweeps\"); then re-run the same install command from a shell AD did not start"
-    echo "install.sh: ${state_db_name} holds live agents, which the native-input cutover cannot cross; refusing to upgrade." >&2
+    echo "install.sh: ${state_db_name} holds live agents, ${live_reason}; refusing to upgrade." >&2
     echo "  state.db: $state_db" >&2
     echo "  Rows in a live state (state, instance id), each followed by the command that stops its agent:" >&2
     while IFS= read -r line; do
@@ -4506,7 +4558,7 @@ ad_crossing_live_rows_check() {
     echo "    $bin find-missing" >&2
     echo "  A missing row does not prove the agent stopped: a run as another user or against another tmux server can mark a running agent missing (docs/maintenance.md \"Scheduling the sweeps\")." >&2
     echo "  Nothing was installed or changed. Then re-run the same install command from a shell AD did not start." >&2
-    ad_outcome_exit ErrJournalMigrationRefused agents_live "$action" not_committed
+    ad_outcome_exit "$err_name" agents_live "$action" not_committed
 }
 
 # --------------------------------------------------------------------
@@ -5724,7 +5776,7 @@ if [[ "$LATER_INSTALL" -eq 0 && -n "$PREFLIGHT_STORE_VERSION" && "$PREFLIGHT_STO
                 "first check [store] db_path in config.toml, ~/.claude/settings.json hooks, MCP registrations, scheduled sweeps, PATH links and entries, and scripts for paths under $OLD_INSTALL_ROOT and point them at $DEFAULT_INSTALL_ROOT, then remove only the link with rm -- $compat_link_quoted (no trailing slash), then re-run this release's installer with a new --journal-backup directory" not_committed
         fi
         if [[ "$MOVE_DUE" -ne 1 ]]; then
-            ad_crossing_live_rows_check
+            ad_upgrade_live_rows_check ErrJournalMigrationRefused
         fi
         ad_journal_check_only
         if [[ "$MOVE_DUE" -eq 1 ]]; then
@@ -5744,6 +5796,9 @@ if [[ "$LATER_INSTALL" -eq 0 && -n "$PREFLIGHT_STORE_VERSION" && "$PREFLIGHT_STO
                 ad_cutover_refuse_state cutover_state_unreadable "unreadable" \
                     "${state_db_name}'s store_meta table and its native_input_authority row" ;;
         esac
+        if [[ "$MOVE_DUE" -ne 1 ]]; then
+            ad_upgrade_live_rows_check ErrUpgradeRefused
+        fi
     fi
 fi
 
@@ -5987,9 +6042,8 @@ ad_sources_need_staging() {
     return 1
 }
 
-# Discover capability without allocating in TMPDIR. Independent legacy
+# Source preparation checked capability without allocating in TMPDIR. Independent legacy
 # sources must still reach their schema diagnostics when TMPDIR is full.
-ad_version_capability
 if ad_sources_need_staging; then
     trap ad_exit_cleanup EXIT
     if ! ad_stage_binary "$BINARY_SRC" stage_bin || ! ad_stage_binary "$ADMIN_SRC" stage_admin; then
@@ -6624,6 +6678,10 @@ fi
 # 077) and then given the target's mode, and mv puts them over the target.
 # A file that needs no change gets neither a write nor a backup, so a re-run
 # that crosses the rename again changes nothing already migrated.
+# Each migrated file's line warns that its copy may hold tokens. After this
+# conditional apply, every install that gets there names all matching copies,
+# including earlier runs', before the move's references and the store open.
+# Copies remain available for recovery until the upgrade is confirmed.
 #
 # A write that fails (a full disk, permissions changed since pre-flight)
 # leaves that file as it was, keeps every backup, removes its temp file and
@@ -6759,7 +6817,7 @@ ad_migrate_apply_file() {
         ad_migrate_fail_write "$file" "$err"
     fi
     migrate_tmp=""
-    echo "  migrate : $file migrated for the agent rename (copy: $bak)" || ad_cutover_write_failed
+    printf '  migrate : %q migrated for the agent rename (copy: %q); this copy may hold tokens and can be deleted once the upgrade is confirmed.\n' "$file" "$bak" || ad_cutover_write_failed
 }
 
 if [[ "$AGENT_RENAME_DUE" -eq 1 ]]; then
@@ -6780,6 +6838,22 @@ if [[ "$AGENT_RENAME_DUE" -eq 1 ]]; then
     if [[ "$migrate_changed" -eq 0 ]]; then
         echo "  migrate : config.toml and the templates need no agent-rename change" || ad_cutover_write_failed
     fi
+fi
+
+# Agent-rename copies may retain tokens after the live files change (b.mte).
+# Name only the timestamp form, as the settings.json inventory does, without
+# reading contents or deleting recovery evidence. Include dangling links and
+# quote each path with %q so the whole list stays shell-readable on one line.
+# Keep this inventory in step with uninstall.sh's, and before move references.
+agent_rename_copies=""
+for agent_rename_copy in \
+    "${DEFAULT_INSTALL_ROOT}"/config.toml.pre-agent-rename.[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9] \
+    "${DEFAULT_INSTALL_ROOT}"/templates/*.pre-agent-rename.[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]; do
+    [[ -e "$agent_rename_copy" || -L "$agent_rename_copy" ]] || continue
+    printf -v agent_rename_copies '%s %q' "$agent_rename_copies" "$agent_rename_copy"
+done
+if [[ -n "$agent_rename_copies" ]]; then
+    echo "  copies  : agent-rename copies may hold tokens and can be deleted once the upgrade is confirmed:${agent_rename_copies}" || ad_cutover_write_failed
 fi
 
 # The move's other references into the old directory, printed after the
@@ -7194,10 +7268,13 @@ fi
 # (b.ojn): the new file is written owner-only (umask 077) and only then
 # given them, so no one who could not read the old contents can read the
 # new ones, even before the mv. A new <file> takes the umask's mode.
+# Register the temp before writing so EXIT removes even a partial copy
+# on a failed write, chmod, mv or interrupt (b.o4v).
 ad_replace_keeping_mode() {
     local target tmp
     target=$(ad_resolve_link "$1") || return
     tmp="${target}.new"
+    replace_tmp="$tmp"
     rm -f "$tmp"
     if [[ -f "$target" ]]; then
         (umask 077; printf '%s\n' "$2" >"$tmp")
@@ -7206,6 +7283,7 @@ ad_replace_keeping_mode() {
         printf '%s\n' "$2" >"$tmp"
     fi
     mv -f "$tmp" "$target"
+    replace_tmp=""
 }
 
 # The help hooks an earlier release's install.sh wrote name the old

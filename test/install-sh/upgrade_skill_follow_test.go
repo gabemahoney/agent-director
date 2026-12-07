@@ -30,6 +30,8 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/gabemahoney/agent-director/internal/probe"
+	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 	"github.com/google/uuid"
 )
 
@@ -456,7 +458,8 @@ func (f *upgradeFollow) stepOne() *opsSection {
 	s := docSection(f.t, upgradeSkill, "1. Stop the agents")
 	s.Pin("The upgrade runs only from a shell or agent that agent-director did not start. agent-director sets",
 		"for every Claude, Codex and Cursor agent it starts:",
-		"If it prints `started by agent-director`, stop here and hand the upgrade to the user or to a session agent-director did not start, saying why: your own row is live, so the install refuses, and your own hooks would run the new binary mid-upgrade. Do the same if this session has agent-director's MCP tools: their `agent-director serve` must stop too.",
+		"If it prints `started by agent-director`, stop here and hand the upgrade to the user or to a session agent-director did not start, saying why: schema upgrades refuse live rows, and your own hooks would run the new binary mid-upgrade. Do the same if this session has agent-director's MCP tools: their `agent-director serve` must stop too.",
+		"For an exempt schema v16–v20 upgrade with no directory move due, the refusal is `ErrUpgradeRefused`, reason `agents_live` or `agent_rows_unreadable`. Pre-flight changes nothing. File-only upgrades follow the earlier branch and require no agent stops.",
 		"List the live rows:",
 		"Keep each live row's id and `parent_id` from this output for step 6, before stopping any row. An empty `parent_id` means no parent.",
 		"If it prints `"+upgradeNoRows+"`, skip the reads and checks below and ask the operator. Otherwise read each live row's `tmux_session_name` from `get-many`, replacing `<ids>` with those IDs in calls of at most `[get_many] id_cap` IDs (default 20):",
@@ -889,6 +892,9 @@ func (f *upgradeFollow) step6() {
 	const failedParent = "`<id>`'s parent `<parent>` resume failed; its parent link was restored."
 	s.Pin("Ask the operator to restart whatever starts agents, every `serve` and every caller",
 		"then bring back each agent stopped in step 1, parents before children. If a row's recorded parent was also stopped in step 1, attempt that parent's resume first.",
+		"Before resuming each stopped row, read that row's own agent and busy-send coverage, including rows from before this release with no Template on record:",
+		"For a Claude row (agent `claude`, or an empty legacy agent), append `--delivery busy_send` to its applicable resume command below when its own `get` shows `busy_send: covered`, or `--delivery typed` when it shows `busy_send: not_covered`. This explicitly preserves its delivery even without a recorded Template; do not choose from its parent's coverage or its Template.",
+		"If the row's agent or coverage cannot be determined, stop and hand the operator the output. For every non-Claude agent, keep the resume command unchanged, with no `--delivery`.",
 		"With no recorded parent, use the first resume command below. With a recorded parent, check its row first:",
 		"If `get` exits 0, use the second resume command, with that recorded parent, whatever its state. If it returns `ErrSpawnNotFound`, tell the operator:",
 		missing, "Use the first command. On any other error, stop and hand the operator the output.",
@@ -927,10 +933,30 @@ func (f *upgradeFollow) step6() {
 		if _, alsoStopped := f.stopped[parent]; alsoStopped {
 			resume(parent)
 		}
+		getOwn := s.Fill(s.Block("get --instance-id <id>"), "<id>", id)
+		own := f.sh.Run(getOwn)
+		var facts struct {
+			Agent    *string `json:"agent"`
+			BusySend string  `json:"busy_send"`
+		}
+		if err := json.Unmarshal([]byte(own.Stdout), &facts); own.Code != 0 || err != nil || facts.Agent == nil || (facts.BusySend != "covered" && facts.BusySend != "not_covered") {
+			f.t.Fatalf("cannot determine row's own agent/coverage; hand operator output: %+v (%v)", own, err)
+		}
+		delivery := ""
+		switch *facts.Agent {
+		case "", "claude":
+			delivery = " --delivery typed"
+			if facts.BusySend == "covered" {
+				delivery = " --delivery busy_send"
+			}
+		case "codex", "cursor", "droid", "opencode":
+		default:
+			f.t.Fatalf("cannot determine row's agent; hand operator output: %+v", own)
+		}
 		command := s.Fill(commands[0], "<id>", id)
 		advice, details := "", ""
 		if parent != "" {
-			get := s.Fill(s.Block("get --instance-id"), "<parent>", parent)
+			get := s.Fill(s.Block("get --instance-id <parent>"), "<parent>", parent)
 			res := f.sh.Run(get)
 			if res.Code == 0 {
 				var row upgradeRow
@@ -955,6 +981,7 @@ func (f *upgradeFollow) step6() {
 				tell(missing, id, parent, "")
 			}
 		}
+		command += delivery
 		res := f.sh.Run(command)
 		attempt := upgradeResumeAttempt{ID: id, Command: command, Result: res}
 		f.resumeAttempts = append(f.resumeAttempts, attempt)
@@ -1412,6 +1439,86 @@ esac`, process.Pid, moveQuote(argv0), process.Pid, moveQuote(argv0),
 			}
 		})
 	}
+	// Pre-release-shaped rows: the shared seeder deliberately omits
+	// template_name. This is a resume fixture, not a migration claim;
+	// TestMigrationExemptCoreHop owns actual upgrade-to-NULL evidence.
+	t.Run("legacy coverage resumes", func(t *testing.T) {
+		h := newMoveHome(t)
+		moveMustInstall(t, h)
+		c := &crossingCase{h: h, db: filepath.Join(h.New, "state.db")}
+		x := newJ47Tmux(t, h)
+		standin := "if [ \"${1:-}\" = --version ]; then echo '" + launchClaudeVersion + "'; exit 0; fi\nexec sleep 600"
+		claude := h.WriteTool("claude", standin)
+		codex := h.WriteTool("codex", standin)
+		h.Write(filepath.Join(h.New, "config.toml"), "[launch]\nclaude_path = "+strconv.Quote(claude)+"\ncodex_path = "+strconv.Quote(codex)+"\n", 0o600)
+		parent := "z-typed-" + uuid.NewString()
+		rows := []struct {
+			id, agent, coverage, parent, flag string
+		}{
+			{parent, "claude", "not_covered", "", " --delivery typed"},
+			{"a-covered-" + uuid.NewString(), "claude", "covered", parent, " --delivery busy_send"},
+			{"b-codex-" + uuid.NewString(), "codex", "not_covered", parent, ""},
+		}
+		f := newUpgradeFollow(t, c, x, true, yes)
+		for _, row := range rows {
+			transcript := filepath.Join(h.Home, "transcripts", row.id+".jsonl")
+			h.Write(transcript, "{}\n", 0o600)
+			_, err := apitest.SeedSpawn(c.db, row.id, "ended", h.Root, "off", "sess-"+row.id, false,
+				apitest.WithAgent(row.agent), apitest.WithJsonlPath(transcript),
+				apitest.WithTmuxSessionName("ad-"+row.id),
+				apitest.WithTmuxSocket(filepath.Join(x.dir, fmt.Sprintf("tmux-%d", os.Getuid()), "default")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.coverage == "not_covered" {
+				if err := apitest.SeedBusySendCoverage(c.db, row.id, store.BusySendNotCovered, store.BusySendNotCovered); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.parent != "" {
+				if err := apitest.SeedParentChild(c.db, row.parent, row.id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.stopped[row.id] = row.parent
+		}
+		if got := h.Sqlite(c.db, "SELECT count(*) FROM spawns WHERE template_name IS NOT NULL;", "-readonly"); got != "0\n" {
+			t.Fatalf("legacy fixtures unexpectedly record Templates: %q", got)
+		}
+		f.step6()
+		wantOrder := []string{rows[0].id, rows[1].id, rows[2].id}
+		if !reflect.DeepEqual(f.resumed, wantOrder) || len(f.resumeAttempts) != len(rows) {
+			t.Fatalf("resumes = %q, attempts %+v; want %q", f.resumed, f.resumeAttempts, wantOrder)
+		}
+		s := docSection(t, upgradeSkill, "6. Resume the agents")
+		commands := strings.Split(s.Block("resume --instance-id"), "\n")
+		for i, row := range rows {
+			command := s.Fill(commands[0], "<id>", row.id)
+			if row.parent != "" {
+				command = s.Fill(commands[1], "<id>", row.id, "<parent>", row.parent)
+			}
+			if got := f.resumeAttempts[i].Command; got != command+row.flag {
+				t.Errorf("resume command = %q; want %q", got, command+row.flag)
+			}
+			out := f.must(s.Fill(s.Block("get --instance-id <id>"), "<id>", row.id))
+			var got struct {
+				Coverage string `json:"busy_send"`
+			}
+			if err := json.Unmarshal([]byte(out.Stdout), &got); err != nil || got.Coverage != row.coverage {
+				t.Errorf("resume switched coverage: %+v (%v), want %s", out, err, row.coverage)
+			}
+			// A real labelled session and live pane process confirm launch;
+			// neither absence of a refusal nor an empty input journal suffices.
+			panes, err := x.command("list-panes", "-t", "=ad-"+row.id, "-F", "#{pane_pid}").Output()
+			if err != nil || len(strings.Fields(string(panes))) != 1 {
+				t.Fatalf("resumed pane for %s: %q (%v)", row.id, panes, err)
+			}
+			f.must("ps -p " + strings.TrimSpace(string(panes)))
+		}
+		if got := f.must(f.stepOne().Block("AGENT_DIRECTOR_INSTANCE_ID")).Stdout; got != "" {
+			t.Errorf("step 6 exported a parent into the operator shell: %q", got)
+		}
+	})
 	// passed checks a follow that ended with one passing install.
 	passed := func(t *testing.T, c *crossingCase, f *upgradeFollow, ok bool, installs int, asked []string, marked [][]string, rows string) {
 		t.Helper()

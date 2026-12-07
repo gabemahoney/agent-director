@@ -546,8 +546,8 @@ func TestCursorUnclaimableInputRecordsKeepCapture(t *testing.T) {
 // be acted on before the controller blocks. The interrupt is recorded, the
 // loop, not shutdown, cancels the promoted input still queued and retires the
 // input still held, and the gateway recovers idle instead of timing out.
-// Task t2.7tz.5c.at: /exit there ends at once as on main 443474a9, without
-// recording its control, and shutdown disposes of both inputs after the end.
+// b.gfx: /exit ends at once; shutdown retains its protected control and
+// disposes of both inputs after the end.
 func TestCursorControlDuringHeldPromotionIsActedOn(t *testing.T) {
 	// Serial: protected runtime and reporter subprocess use process environment.
 	for _, tc := range []struct {
@@ -556,7 +556,7 @@ func TestCursorControlDuringHeldPromotionIsActedOn(t *testing.T) {
 		queuedReason, heldReason string
 	}{
 		{"interrupt", "\x03", []string{"rotation", "interrupt", "exit"}, "interruption or shutdown", "control retired provisional input"},
-		{"exit", "\x15/exit\r", []string{"rotation"}, "gateway stopped", "rotation stopped; neither conversation admitted this input"},
+		{"exit", "\x15/exit\r", []string{"rotation", "exit"}, "gateway stopped", "rotation stopped; neither conversation admitted this input"},
 	} {
 		t.Run(tc.control, func(t *testing.T) {
 			barrier, opener := newMatchingRecordBarrier(t, "submission_accepted", func(raw []byte) bool {
@@ -673,7 +673,8 @@ func TestCursorHeldPromotionSaveControlCancelsAuthorityLossFails(t *testing.T) {
 			save := newSaveBarrier(t, func(next store.CursorInput) bool {
 				return next.State == store.CursorInputAdmitted && next.Text == "promotion-retired"
 			})
-			c := postBootstrapCursorSessionWithOptions(t, Options{beforeInputSave: save.before}, "off", "", openTranscript, save.start)
+			var mailbox *inputMailbox
+			c := postBootstrapCursorSessionWithOptions(t, Options{beforeInputSave: save.before, configureInputMailbox: func(m *inputMailbox) { mailbox = m }}, "off", "", openTranscript, save.start)
 			defer save.open()
 			c.e.runtime.Configure(t, cursorfix.Scenario{SessionID: "synthetic-session-1", WaitForNew: true})
 			c.keys(t, "/new\r")
@@ -683,6 +684,16 @@ func TestCursorHeldPromotionSaveControlCancelsAuthorityLossFails(t *testing.T) {
 			rotationRelease(t, c.e.runtime.NewRelease)
 			if tc.keys == "" {
 				save.fatal(t, c, "promotion-retired")
+				if counts := mailboxCounts(mailbox); counts != [4]int{} {
+					t.Fatalf("promotion failure leaked reservation: %v", counts)
+				}
+				for _, r := range c.records(t) {
+					if r.Kind == "input_held" {
+						if v := c.capturedInput(t, r); v.State != store.CursorInputRefused {
+							t.Fatalf("failed promotion state=%s", v.State)
+						}
+					}
+				}
 				return
 			}
 			window := save.control(t, c, tc.keys, "after-promotion-retired")
@@ -707,8 +718,8 @@ func TestCursorHeldPromotionSaveControlCancelsAuthorityLossFails(t *testing.T) {
 				pane = append(pane, refused, "Cursor input cancelled; submit a new prompt to continue")
 				prompts = []rotationPrompt{{"synthetic-session-2", "after-promotion-retired"}}
 			} else {
-				// Main records no input_control for this /exit; shutdown refuses the second.
-				want = append(want, "session_end intentional=true runtime_gone=true", "held_input_refused reason=rotation stopped; neither conversation admitted this input submission_id=held-behind")
+				// b.gfx: shutdown retains the control consumed during the save await.
+				want = append(want, "session_end intentional=true runtime_gone=true", "input_control consumed_at=* control=exit count=1 input_epoch=* input_id=*", "held_input_refused reason=rotation stopped; neither conversation admitted this input submission_id=held-behind")
 				pane = append(pane, "Cursor runtime terminated", refused)
 				secondDetail = "rotation stopped; input not dispatched"
 				if row, err := c.e.s.GetSpawn(c.e.binding.InstanceID); err != nil || row.State != store.StateEnded {

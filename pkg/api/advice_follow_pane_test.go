@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -918,6 +919,50 @@ func TestAdviceFollow_E8_PauseTimeoutInspectBeforeInput(t *testing.T) {
 	}
 }
 
+// b.88i, CR-1: inspect an unsubmitted /exit before choosing a fresh pause;
+// its line clear must prevent the leftover becoming /exit/exit.
+func TestAdviceFollow_E8_PausePostTextInspectBeforeRetry(t *testing.T) {
+	t.Parallel()
+	e, r, _ := sqliteSubmission(t, sqliteCodexSpec(store.StateWaiting, false))
+	in := paneAgentExiting(t, e.killEnv, r, false, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	adviceOnceAfter(e.rec, tmux.CallSendText, cancel)
+	env := api.PauseEnv{Input: e.env.Input, Relay: e.env.Relay}
+	params := pauseParams(r)
+
+	_, err := api.Pause(ctx, e.st, e.rec, env, 0, params)
+
+	adviceAssertAdvice(t, err, api.ErrSubmissionUnconfirmed, "unconfirmed input may still submit later; do not automatically replay text or Enter")
+	adviceAssertManifest(t, "pause", "", "ErrPauseTimeout/ErrSubmissionUnconfirmed: check get/read-pane; `/exit` may be unsubmitted, no blind retry")
+	if in.box != exitText || len(in.submitted) != 0 {
+		t.Fatalf("after failed pause: typed %q, submitted %q; want unsubmitted /exit", in.box, in.submitted)
+	}
+	row, err := api.Get(e.st, e.env.Relay, r.ID)
+	if err != nil || row.State != store.StateWaiting {
+		t.Fatalf("get after failed pause = %+v, %v; want waiting", row, err)
+	}
+	pane, err := e.readPaneClient(t, api.ReadPaneParams{InstanceID: r.ID})
+	if err != nil || pane.Pane != exitText {
+		t.Fatalf("read-pane = %+v, %v; want unsubmitted /exit for inspection", pane, err)
+	}
+	// The caller chooses a retry only after inspecting the waiting row and
+	// its one-line leftover. Keep that composer content across the retry.
+	e.rec.Reset()
+	retryCtx, retryCancel := context.WithCancel(context.Background())
+	defer retryCancel()
+	if _, err := api.Pause(retryCtx, e.st, e.rec, env, 0, params); err != nil {
+		t.Fatalf("pause after inspection: %v; want the row ended", err)
+	}
+	e.assertLineClearedTimes(t, r.Socket, r.Spawn.Identity.PaneID, codexClearPresses)
+	if texts := e.rec.SocketCallsOf(tmux.CallSendText); len(texts) != 1 {
+		t.Errorf("retry text calls=%+v; want /exit typed once", texts)
+	}
+	assertInputWrites(t, e.killEnv, r, exitText)
+	in.assertSubmittedOnce(t, exitText)
+	pauAssertState(t, e.killEnv, r.ID, store.StateEnded)
+}
+
 // TestAdviceFollow_E9_SendKeysPendingAllowPending: E9 a pending row's
 // "state=pending" refusal, followed by the allow_pending text ("When true,
 // also allows a pending row"); re-issued with it on a pane-only Droid row
@@ -1027,6 +1072,68 @@ func TestAdviceFollow_E16_CodexFallbackRequiresPasteCapability(t *testing.T) {
 	assertInputWrites(t, e.killEnv, r, skpText)
 	if !e.rec.SocketCallsOf(tmux.CallSendText)[0].Paste {
 		t.Fatal("replacement adapter did not paste")
+	}
+}
+
+// E43 (b.7gi): "the same send-keys can be retried with an adapter that supports that capability".
+func TestAdviceFollow_E43_FreshClaudeRequiresTerminalCapability(t *testing.T) {
+	t.Parallel()
+	for _, noEnter := range []bool{false, true} {
+		name := "text_enter"
+		if noEnter {
+			name = "no_enter"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newNativeSubmissionEnv(t)
+			e.env.Input = nil
+			r := e.seedRow(t, killRowSpec{State: store.StateWaiting, SessionID: "adapter-session", Opts: []apitest.SpawnOption{apitest.WithAgent(store.AgentClaude), apitest.WithBusySendCapabilities(nil)}})
+			before := e.columns(t, r.ID)
+			p := api.SendKeysParams{InstanceID: r.ID, Text: skpText, NoEnter: noEnter}
+			// Preserve the ordinary interface while hiding optional terminal reads.
+			legacy := struct{ api.SendKeysTmux }{e.rec}
+			_, err := api.SendKeys(e.s, legacy, e.env, p)
+			d := assertDeliveryError(t, err, "not_started", 0, false)
+			const reason = "the tmux adapter cannot read the agent's terminal mode, which fresh Claude fallback input waits on; nothing was typed, so the same send-keys can be retried with an adapter that supports that capability"
+			want := api.SubmissionUnconfirmedDetails{Outcome: "not_started", Phase: "pre_input", RowState: store.StateWaiting, Reason: reason}
+			if d != want {
+				t.Fatalf("capability refusal=%+v; want %+v", d, want)
+			}
+			adviceAssertAdvice(t, err, api.ErrSubmissionUnconfirmed, reason)
+			e.assertNoTmuxCall(t)
+			e.assertRowUnchanged(t, r.ID, before)
+			if e.slept != 0 {
+				t.Fatal("missing capability waited")
+			}
+			e.rec.AfterCall(tmux.CallSendKey, func(c tmuxfix.SocketCall, err error) {
+				if err == nil && c.Key == "Enter" {
+					if err := fireClaudeHook(t, e.killEnv, r.ID, r.Spawn.SessionID, "UserPromptSubmit", nil, io.Discard); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			// Follow the advice literally: identical parameters, capable adapter.
+			start := e.clock.Now()
+			res, err := api.SendKeys(e.s, e.rec, e.env, p)
+			if err != nil || jsonOf(t, res) != "{}" {
+				t.Fatalf("replacement adapter: result=%+v err=%v", res, err)
+			}
+			if elapsed := e.clock.Now().Sub(start); elapsed < 1500*time.Millisecond || elapsed > 1501*time.Millisecond {
+				t.Fatalf("replacement adapter settle=%v", elapsed)
+			}
+			wantStarts, wantState := int64(1), store.StateWorking
+			if noEnter {
+				wantStarts, wantState = 0, store.StateWaiting
+			}
+			calls := e.rec.SocketCallsOf(tmux.CallSendText)
+			if len(calls) != 1 || calls[0].Text != p.Text || calls[0].Socket != r.Socket || calls[0].Target != r.Spawn.Identity.PaneID || calls[0].PressEnter || len(ordinaryEnters(e.killEnv)) != int(wantStarts) {
+				t.Fatalf("replacement adapter input=%+v enters=%+v", calls, ordinaryEnters(e.killEnv))
+			}
+			row, err := e.st.GetSpawn(r.ID)
+			if err != nil || row.TurnStarts != wantStarts || row.State != wantState {
+				t.Fatalf("owned turn: starts=%d state=%s err=%v; want %d/%s", row.TurnStarts, row.State, err, wantStarts, wantState)
+			}
+		})
 	}
 }
 

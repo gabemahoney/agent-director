@@ -80,8 +80,8 @@ func TestAllVerbsReturnErrClientClosedAfterClose(t *testing.T) {
 		"GetMany":       `{"spawns":[],"not_found":[]}`,
 		"List":          `{"spawns":[]}`,
 		"ListSubagents": emptySubagentsJSON,
-		"Sweep":         `{"checks":[],"count":0,"ids":[],"unverified":0,"unverified_ids":[]}`,
-		"FindMissing":   `{"checks":[],"count":0,"ids":[],"unverified":0,"unverified_ids":[]}`,
+		"Sweep":         `{"checks":[],"count":0,"ids":[],"unverified":0,"unverified_ids":[],"unowned_sessions":[]}`,
+		"FindMissing":   `{"checks":[],"count":0,"ids":[],"unverified":0,"unverified_ids":[],"unowned_sessions":[]}`,
 		"Expire":        `{"count":0,"ids":[],"kept":0,"kept_ids":[]}`,
 		"Delete":        `{"results":{}}`,
 	}
@@ -178,7 +178,10 @@ func TestClientVerbsDelegate(t *testing.T) {
 		want error
 	}{
 		{"Version", func() error { _, err := empty.Version(); return err }, nil},
-		{"Spawn with no cwd", func() error { _, err := empty.Spawn(api.SpawnParams{Agent: "claude"}); return err }, spawn.ErrCwdMissing},
+		{"Spawn with no cwd", func() error {
+			_, err := empty.Spawn(api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude"})
+			return err
+		}, spawn.ErrCwdMissing},
 		{"Get", func() error {
 			r, err := rows.Get("id-waiting")
 			return unless(r.InstanceID == "id-waiting", err, "Get = %+v", r)
@@ -203,7 +206,10 @@ func TestClientVerbsDelegate(t *testing.T) {
 			_, err := rows.Decide(api.DecideParams{InstanceID: "id-perm", RequestToken: "00000000-0000-0000-0000-000000000001", Decision: "allow"})
 			return err
 		}, api.ErrRelayModeOff},
-		{"Resume of a live row", func() error { _, err := rows.Resume(api.ResumeParams{InstanceID: "id-waiting"}); return err },
+		{"Resume of a live row", func() error {
+			_, err := rows.Resume(api.ResumeParams{InstanceID: "id-waiting", Delivery: ptr("busy_send")})
+			return err
+		},
 			api.ErrSpawnNotResumable},
 		{"FindMissing on an empty store", func() error {
 			r, err := empty.FindMissing(ctx)
@@ -219,7 +225,7 @@ func TestClientVerbsDelegate(t *testing.T) {
 			return unless(r.Results != nil && len(r.Results) == 0, err, "Results = %#v; want a non-nil empty map", r.Results)
 		}, nil},
 		{"MakeTemplate", func() error {
-			r, err := empty.MakeTemplate(api.MakeTemplateParams{Agent: "claude", Name: "meth-test-tmpl", CWD: "/tmp"})
+			r, err := empty.MakeTemplate(api.MakeTemplateParams{Delivery: ptr("busy_send"), Agent: "claude", Name: "meth-test-tmpl", CWD: "/tmp"})
 			if err == nil {
 				_, err = os.Stat(r.Path)
 			}

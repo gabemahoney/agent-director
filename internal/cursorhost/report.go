@@ -25,22 +25,34 @@ type reporter struct {
 	afterRuntimeRetired func()
 	terminationUntil    time.Time
 	failureReason       string // captured sanitized outcome of this Stop's turn
+	admissionClock      func() time.Time
 }
 
 // A locally retired authorization is not evidence that the durable dialog is
 // gone. Every new turn checks all outstanding requests and the current binding.
 func (r *reporter) promptEligible() (bool, error) {
+	return r.promptEligibleWithin(context.Background(), time.Now().Add(transportWriteWait))
+}
+
+func (r *reporter) promptEligibleWithin(ctx context.Context, until time.Time) (bool, error) {
+	// Durable holds are judged when read: a proven cleared hold need not
+	// refuse this input, even if it existed when the input was observed.
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	check := func(row store.Spawn) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := VerifyRuntime(r.binding, false); err != nil {
 			return err
 		}
 		return VerifyPane(r.store, row, r.cfg)
 	}
-	until := time.Now().Add(transportWriteWait)
 	if r.loaded {
-		return r.store.CheckLoadedCursorPrompt(r.binding, r.path, until, check)
+		return r.store.WithContext(ctx).CheckLoadedCursorPrompt(r.binding, r.path, until, check)
 	}
-	return r.store.CheckCursorPrompt(r.binding, until, check)
+	return r.store.WithContext(ctx).CheckCursorPrompt(r.binding, until, check)
 }
 
 func (r *reporter) report(event string) error {
@@ -49,7 +61,7 @@ func (r *reporter) report(event string) error {
 
 // reportWaiting lets Enter independently confirm the committed waiting report
 // while its hook is finishing. It never grants admission before that commit.
-func (r *reporter) reportWaiting(event string, waiting func(func() bool)) error {
+func (r *reporter) reportWaiting(event string, waiting func(waitingProbe)) error {
 	if event == "SessionEnd" {
 		// Retirement can outlive the controller's await. Keep its local proof
 		// separate from the binding used by concurrent fatal cleanup.
@@ -70,7 +82,7 @@ func (r *reporter) reportCurrent() error {
 // The binding remains outgoing until the hook transaction has committed.
 // A cancelled rotation still reaches Start refusal and its final bounded SQL
 // reconciliation; cancellation cannot fabricate either publication or rollback.
-func (r *reporter) reportIdentity(event string, waiting func(func() bool), next string, rotationUntil ...time.Time) error {
+func (r *reporter) reportIdentity(event string, waiting func(waitingProbe), next string, rotationUntil ...time.Time) error {
 	if err := r.reportCurrent(); err != nil && next == "" {
 		return err
 	}
@@ -155,7 +167,15 @@ func (r *reporter) reportIdentity(event string, waiting func(func() bool), next 
 	}
 	if waiting != nil {
 		snapshot := *r
-		waiting(func() bool { return snapshot.verifyReport(event, beforeVersion, true) == nil })
+		installed := time.Now()
+		if r.admissionClock != nil {
+			installed = r.admissionClock()
+		}
+		waiting(func(observed time.Time) admissionVerdict {
+			order := waitingReportObservation{installed: installed, observed: observed}
+			err := snapshot.verifyReportObserved(event, beforeVersion, true, &order)
+			return admissionVerdict{eligible: err == nil, quickOnly: order.quickOnly}
+		})
 	}
 	var commandErr error
 	if next == "" {
@@ -228,6 +248,15 @@ func (r *reporter) reportIdentity(event string, waiting func(func() bool), next 
 }
 
 func (r *reporter) verifyReport(event string, beforeVersion int64, waitingOnly bool) error {
+	return r.verifyReportObserved(event, beforeVersion, waitingOnly, nil)
+}
+
+type waitingReportObservation struct {
+	installed, observed time.Time
+	quickOnly           bool
+}
+
+func (r *reporter) verifyReportObserved(event string, beforeVersion int64, waitingOnly bool, order *waitingReportObservation) error {
 	terminated := event == "SessionEnd"
 	row, err := r.store.GetSpawn(r.binding.InstanceID)
 	if err != nil || row.Identity.Token != r.binding.Token || row.LifeNumber != r.binding.Life || row.SessionID != r.binding.SessionID || row.Snapshot.RowVersion <= beforeVersion {
@@ -249,6 +278,15 @@ func (r *reporter) verifyReport(event string, beforeVersion int64, waitingOnly b
 		}
 		if event == "Stop" && row.RawFailureReason() != r.failureReason {
 			return fmt.Errorf("Cursor waiting failure reason was not applied")
+		}
+		if order != nil {
+			if row.StateChangedMillis >= order.installed.UnixMilli() {
+				if row.StateChangedMillis >= order.observed.UnixMilli() {
+					return fmt.Errorf("Cursor waiting state was not observed before input")
+				}
+			} else {
+				order.quickOnly = true
+			}
 		}
 		requests, e := r.store.PermissionRequestsForSpawn(row.InstanceID)
 		if e != nil {

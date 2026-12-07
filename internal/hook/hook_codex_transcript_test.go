@@ -114,7 +114,8 @@ func TestCodexStartupDeferredRollout(t *testing.T) {
 }
 
 func TestCodexStartupInvalidatedByLaterSessionStart(t *testing.T) {
-	// b.n9q: compaction invalidates startup provenance without ending the turn.
+	// b.n9q/b.hib: each same-session refresh invalidates startup provenance
+	// without ending the turn, regardless of source.
 	for _, source := range []string{"startup", "resume", "fork", "clear", "compact"} {
 		t.Run(source, func(t *testing.T) {
 			const id = "cx-startup-invalidated"
@@ -132,12 +133,8 @@ func TestCodexStartupInvalidatedByLaterSessionStart(t *testing.T) {
 			later, _, _ := codexPayload(t, "session-start-"+source+".json", false, map[string]any{"session_id": sid, "transcript_path": path})
 			cxFire(t, st, id, cxOwn(t, st, id), later)
 			row := mustGetSpawn(t, st, id)
-			wantState := store.StateWaiting
-			if source == "compact" {
-				wantState = store.StateWorking
-			}
-			if row.State != wantState {
-				t.Errorf("later %s state = %q; want %q", source, row.State, wantState)
+			if row.State != store.StateWorking {
+				t.Errorf("later same-session %s state = %q; want working", source, row.State)
 			}
 			if row.SessionID != sid || row.JSONLPath != path || row.CodexStartup != nil {
 				t.Errorf("later %s did not invalidate origin while preserving session/path: %+v", source, row)
@@ -174,7 +171,7 @@ func TestCodexHookHeal(t *testing.T) {
 		{name: "file absent", fixture: "user-prompt-submit.json", absent: true},
 		{name: "path already set", fixture: "user-prompt-submit.json", path: "/x/already-set.jsonl"},
 		{name: "gate refusal", fixture: "user-prompt-submit.json", foreign: true},
-		{name: "a Claude row", fixture: "user-prompt-submit.json", claude: true},
+		{name: "a Claude row", fixture: "user-prompt-submit.json", claude: true, heal: true},
 		// The file's name carries the session id; only the agent_id keeps it from healing.
 		{name: "hook with agent_id", row: "019f0000-0000-7000-8000-000000000014", fixture: "pre-tool-use-subagent.json",
 			extra: func(t *testing.T) map[string]any {
@@ -202,7 +199,7 @@ func TestCodexHookHeal(t *testing.T) {
 			var st *store.Store
 			var p hookParent
 			if tc.claude {
-				// Claude's hooks never heal: its row names the session its transcript file names.
+				// b.xfc: Claude gets the same missing-path exception for its bound session.
 				path = writeTranscript(t, session)
 				payload = payloadWith(t, "user-prompt-submit.json", map[string]any{"session_id": session, "transcript_path": path})
 				st, _ = ssgSeed(t, id, store.StateWaiting, session, opts...)
@@ -290,9 +287,10 @@ func TestCodexSessionStartRotation(t *testing.T) {
 
 		cxFire(t, st, id, cxOwn(t, st, id), payload)
 
+		// b.hib: an already-active same session remains working.
 		row := mustGetSpawn(t, st, id)
-		if row.State != store.StateWaiting || row.SessionID != sid || row.JSONLPath != path {
-			t.Errorf("state/session/path = %q/%q/%q; want waiting and kept %q/%q", row.State, row.SessionID, row.JSONLPath, sid, path)
+		if row.State != store.StateWorking || row.SessionID != sid || row.JSONLPath != path {
+			t.Errorf("state/session/path = %q/%q/%q; want working and kept %q/%q", row.State, row.SessionID, row.JSONLPath, sid, path)
 		}
 		if got := ssgHistory(t, dbPath, id); len(got) != 0 {
 			t.Errorf("session_history = %+v; want none (the same id archives nothing)", got)

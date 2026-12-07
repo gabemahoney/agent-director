@@ -37,7 +37,7 @@ var securityResumeVerbs = []securityVerb{
 func securityResumeCall(t *testing.T, c *api.Client, s *securityScene) (any, error) {
 	secMoveHome(t)
 	apitest.SeedJsonl(t, s.target.Spawn.CWD, s.target.Spawn.SessionID)
-	return c.Resume(api.ResumeParams{InstanceID: s.subject})
+	return c.Resume(api.ResumeParams{InstanceID: s.subject, Delivery: ordinaryDelivery(s.target.Spawn.Agent)})
 }
 
 // securityResumeHeldCall resumes target (not a launch's fresh id) with its

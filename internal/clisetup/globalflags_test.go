@@ -19,11 +19,11 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// TestParseGlobalFlags covers the four global flags (b.32k, b.78b), which
+// TestGlobalFlagStages covers the four global flags (b.32k, b.78b), which
 // agent-director and agent-director-admin share (b.vqr): each value lands on
-// its field with its Set sentinel true, in either form and anywhere in argv,
+// its field with its Set sentinel true, in either form at a flag position,
 // and the flag tokens are stripped from the argv the verb dispatch sees.
-func TestParseGlobalFlags(t *testing.T) {
+func TestGlobalFlagStages(t *testing.T) {
 	cases := []struct {
 		name     string
 		argv     []string
@@ -50,12 +50,10 @@ func TestParseGlobalFlags(t *testing.T) {
 			clisetup.GlobalFlags{CreateIfMissingSet: true}, []string{"list"}},
 		{"create-if-missing true equals form", []string{"--create-if-missing=true", "list"},
 			clisetup.GlobalFlags{CreateIfMissing: true, CreateIfMissingSet: true}, []string{"list"}},
-		{"create-if-missing repeated, last copy wins", []string{"--create-if-missing", "false", "--create-if-missing", "true", "list"},
-			clisetup.GlobalFlags{CreateIfMissing: true, CreateIfMissingSet: true}, []string{"list"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, argv, err := clisetup.ParseGlobalFlags(tc.argv)
+			got, argv, err := parseGlobalFlagStages(tc.argv)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -66,6 +64,44 @@ func TestParseGlobalFlags(t *testing.T) {
 				t.Errorf("argv = %q; want %q", argv, tc.wantArgv)
 			}
 		})
+	}
+}
+
+// b.51h: refuse a repeated global within either stage and across stages,
+// including identical values. Globals require explicit values, even bools.
+func TestB51hRepeatedGlobalFlags(t *testing.T) {
+	for _, name := range clisetup.GlobalFlagNames() {
+		first, second := "/first", "/second"
+		if name == "--create-if-missing" {
+			first, second = "false", "true"
+		}
+		for _, form := range []struct {
+			name string
+			a, b []string
+		}{
+			{"separate", []string{name, first}, []string{name, second}},
+			{"equals", []string{name + "=" + first}, []string{name + "=" + second}},
+			{"mixed", []string{name, first}, []string{name + "=" + second}},
+			{"identical", []string{name + "=" + first}, []string{name, first}},
+		} {
+			for _, stage := range []string{"prefix", "verb", "across"} {
+				t.Run(strings.TrimPrefix(name, "--")+"/"+form.name+"/"+stage, func(t *testing.T) {
+					var argv []string
+					switch stage {
+					case "prefix":
+						argv = append(append(slices.Clone(form.a), form.b...), "list")
+					case "verb":
+						argv = append(append([]string{"list"}, form.a...), form.b...)
+					case "across":
+						argv = append(append(slices.Clone(form.a), "list"), form.b...)
+					}
+					want := "flag " + name + " may only be specified once"
+					if _, _, err := parseGlobalFlagStages(argv); err == nil || err.Error() != want {
+						t.Fatalf("argv %q: error = %v; want %q", argv, err, want)
+					}
+				})
+			}
+		}
 	}
 }
 
@@ -89,7 +125,7 @@ func TestParseGlobalFlagsMissingValue(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.argv, "_"), func(t *testing.T) {
-			_, _, err := clisetup.ParseGlobalFlags(tc.argv)
+			_, _, err := parseGlobalFlagStages(tc.argv)
 			if err == nil || err.Error() != tc.flag+" requires a value" {
 				t.Errorf("argv %q: error = %v; want %q", tc.argv, err, tc.flag+" requires a value")
 			}
@@ -114,7 +150,7 @@ func TestParseGlobalFlagsCreateIfMissingInvalid(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.argv, "_"), func(t *testing.T) {
 			want := fmt.Sprintf("--create-if-missing must be true or false, got %q", tc.val)
-			if _, _, err := clisetup.ParseGlobalFlags(tc.argv); err == nil || err.Error() != want {
+			if _, _, err := parseGlobalFlagStages(tc.argv); err == nil || err.Error() != want {
 				t.Errorf("argv %q: error = %v; want %q", tc.argv, err, want)
 			}
 		})

@@ -532,8 +532,8 @@ func busySendLaunchExited(ctx context.Context, conn busySendLaunchSQL, launchID 
 // retireBusySendCustody finalizes a retiring conversation's never-emitted
 // custody (SR-6.3; M1's Retire), in the transaction that retires it, after
 // exit evidence for every Launch of it: each Held non-Final Message becomes
-// Final not_started with reason (record_deleted or conversation_replaced)
-// and leaves custody, its reservation freed; a Final Message keeps its
+// Final not_started with reason (record_deleted, conversation_replaced or
+// delivery_switched) and leaves custody, its reservation freed; a Final Message keeps its
 // Result. Claimed or issued custody left means Launch End or exit evidence
 // did not run, so it refuses and the caller's transaction rolls back.
 func retireBusySendCustody(ctx context.Context, conn busySendLaunchSQL, conversation string, reason BusySendResultReason, now int64) error {

@@ -104,6 +104,7 @@ func TestCursorReusePreTrustReplacesSavedChoice(t *testing.T) {
 				before := e.columns(t, r.ID)
 				p := reuseParams(t, r, reuseRequest{NoPreTrust: off})
 				p.Agent = "cursor"
+				p.Delivery = ordinaryDelivery(p.Agent)
 				p.ExtraEnv = selection
 				if fail {
 					e.rec.Script(tmuxfix.AnySocket, tmuxfix.Script{Failure: tmux.FailUnrecognized, ExitStatus: 1, Times: 1}, tmux.CallCreate)

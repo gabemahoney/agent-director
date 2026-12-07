@@ -414,7 +414,7 @@ func TestMCPParamToolsListNames(t *testing.T) {
 				tool.Name, props, required, ok, want, wantRequired)
 		}
 	}
-	const refused = "Per-invocation params (template, instance_id, tmux_session_name, reuse_finished) are refused."
+	const refused = "Refuse template/instance_id/tmux_session_name/reuse_finished. Claude needs delivery busy_send or typed."
 	if desc := byName[mcp.ToolName("make-template")].Description; !strings.Contains(desc, refused) {
 		t.Errorf("make_template description %q lacks %q", desc, refused)
 	}

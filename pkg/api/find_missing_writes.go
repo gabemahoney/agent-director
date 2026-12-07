@@ -182,7 +182,9 @@ type EndedMover interface {
 // call it, so each emits the same records, in order. Busy uncovered Codex
 // signal pause supplies signalPauseEnd instead: verified exit needs no end
 // report, and its bounded transaction guards the captured Launch while
-// refreshing the same Launch's snapshot (including process-based missing):
+// refreshing the same Launch's snapshot (including process-based missing).
+// Waiting-keys pause without a report supplies pauseExitEnd after delivery
+// and same-launch exit verification, retaining the live snapshot guard:
 //
 //  1. the move's transaction, which closes the row's permission requests and
 //     subagent records and, once it commits, writes each denied request's

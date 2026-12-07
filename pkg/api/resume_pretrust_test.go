@@ -160,7 +160,7 @@ func TestInheritedConfigDirFollowsTheRow(t *testing.T) {
 			}
 
 			given := map[string]string{"KEEP": "1"}
-			p := api.SpawnParams{Agent: "claude", CWD: t.TempDir(), ExtraEnv: given}
+			p := api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", CWD: t.TempDir(), ExtraEnv: given}
 			if tc.reuse {
 				p = reuseParams(t, e.seedReusable(t, agentGone, reuseRowSpec{}), reuseRequest{})
 				p.ExtraEnv = given
@@ -197,7 +197,7 @@ func TestInheritedConfigDirFollowsTheRow(t *testing.T) {
 			r := e.seedResumable(t, rlkSettled(e), agentGone, apitest.WithRawExtraEnv(stored))
 			before := len(e.rec.SocketCallsOf(tmux.CallCreate))
 			var rr api.ResumeResult
-			captureStderr(t, func() { rr, err = c.Resume(api.ResumeParams{InstanceID: r.ID}) })
+			captureStderr(t, func() { rr, err = c.Resume(api.ResumeParams{InstanceID: r.ID, Delivery: ptr("busy_send")}) })
 
 			if err != nil {
 				t.Fatalf("resume: %v", err)

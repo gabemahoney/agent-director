@@ -77,15 +77,21 @@ func newCodexSubagentPAEnv(t *testing.T) *paEnv { return newPAEnvAgent(t, "codex
 // with optional explicit eligibility independent of agentID.
 func newPAEnvAgent(t *testing.T, agent, agentID string, eligible ...*bool) *paEnv {
 	t.Helper()
+	return newPAEnvAgentOptions(t, agent, agentID, nil, eligible...)
+}
+
+// newPAEnvAgentOptions preserves the relay fixture while selecting persisted launch facts.
+func newPAEnvAgentOptions(t *testing.T, agent, agentID string, opts []apitest.SpawnOption, eligible ...*bool) *paEnv {
+	t.Helper()
 	e := newKillEnv(t)
 	if agent != "claude" {
 		e.rowAgent = agent // the agent dimension of e's row assertions (assertLineCleared)
 	}
 	var r killRow
-	if agent == "claude" {
+	if agent == "claude" && len(opts) == 0 {
 		r = seedRelayRow(t, e)
 	} else {
-		spec := killRowSpec{State: store.StateCheckPermission, RelayOn: true, Opts: agentRowOpts(agent)}
+		spec := killRowSpec{State: store.StateCheckPermission, RelayOn: true, Opts: agentRowOpts(agent, opts...)}
 		if agent == store.AgentCursor {
 			spec.SessionID = "synthetic-pane-session"
 		}
@@ -117,8 +123,8 @@ var paAgents = []paAgent{
 }
 
 // paInputAgents are the relay rows whose send-keys, pane answers and pause
-// still type into the pane: Codex's. Busy send covers Claude, whose send is a
-// Message, which takes no keys, and whose pause is keyless.
+// still type into the pane by default: Codex's. Selected parity cases add
+// an uncovered Claude row locally; covered Claude sends and pause take no keys.
 var paInputAgents = paAgents[1:]
 
 // label is a subtest name for a case on a's rows: name for Claude (the

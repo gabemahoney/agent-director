@@ -203,7 +203,7 @@ export interface RequestDelivery {
  * - `"tool_ran"`: validated correlated Cursor execution output established that exact tool ran
  *   (in practice never on a Claude or Codex row, whose requests carry no `tool_use_id`).
  * - `"turn_end"`: the turn of the agent that asked ended after it was written; the main agent's
- *   Stop or idle-prompt Notification, a Codex main agent's Interrupt (Esc), or a verified
+ *   Stop, StopFailure or idle-prompt Notification, a Codex main agent's Interrupt (Esc), or a verified
  *   Cursor main Stop/Interrupt proves only a durably main-turn-eligible request recorded
  *   before the hook began; a Claude subagent's SubagentStop proves only that subagent's
  *   requests recorded before that hook began. Legacy non-Cursor main requests retain eligibility; Cursor
@@ -235,6 +235,39 @@ export interface PermissionRequestInfo extends RequestDelivery {
     decision: "allow" | "deny" | null;
     /** The recorded verdict's decision_reason; null when none is recorded. */
     decision_reason: string | null;
+}
+/** A relay-on request or relay-off record of a permission prompt that may still show. */
+export interface OutstandingPrompt {
+    /** Opaque prompt identity, stable across reads. */
+    prompt_id: string;
+    /** Relay-on: open while awaiting an answer, otherwise answered_may_still_show until proven gone.
+     * Relay-off: open until proven gone, even if already answered at the pane. */
+    kind: "open" | "answered_may_still_show";
+    /** Reported Native Subagent ID, or null when none was reported; null does not imply main-agent origin. */
+    subagent_id: string | null;
+    /** Supplied tool name. */
+    tool_name: string;
+    /** Raw JSON text of the tool input, not a nested object. */
+    tool_input: string;
+    /** RFC3339 timestamp when the prompt was recorded. */
+    requested_at: string;
+    /** Full relay-on request, identical to its unproven_requests entry. Relay-off entries have
+     * null with no request_token: read the owner's pane to answer them. */
+    request: PermissionRequestInfo | null;
+}
+/** Distinct outstanding relay-on and relay-off prompts in the whole stored Family, including own prompts
+ * and live descendants through terminal intermediates. Raw ended/missing owners contribute none. */
+export interface PromptMarker {
+    /** Number of distinct prompts, not owners. Zero means no counted prompt. */
+    count: number;
+    /** Each owner once, ordered by its oldest counted prompt then instance_id; [] when count is zero. */
+    owner_ids: string[];
+}
+/** An outstanding prompt of either source attributed to its owning row, with the same opaque identity,
+ * kinds and nullable attribution/request meanings as OutstandingPrompt. */
+export interface FamilyPrompt extends OutstandingPrompt {
+    /** The prompt's owner, which may differ from the row whose Family is being read. */
+    instance_id: string;
 }
 /**
  * Whether `idle_screen` can apply to a row's agent: `"available"` for Claude and Codex,
@@ -283,6 +316,8 @@ export interface Confirmations {
 }
 /** One Spawn row returned by the list verb. */
 export interface ListRow {
+    /** Codex latest task boundary: error-key presence, cleared by task_started; null for other agents or unavailable evidence. Live, independent of state settling; input alone does not clear it or prove readiness. */
+    last_turn_errored: boolean | null;
     /** Fixed supervised-pane contract; omitted for native integrations. Live rows stay pending, context is null, idle screen unavailable and subagents untracked. */
     integration_mode?: "pane_only";
     /** Whether `idle_screen` can apply to the row's agent: `"unavailable"` for Cursor and pane-only agents. */
@@ -294,7 +329,8 @@ export interface ListRow {
     /**
      * Current lifecycle state (pending/waiting/working/ask_user/check_permission/ended/missing),
      * never a Displayed State: `displayed_state` carries that beside it. A permission request
-     * keeps its row check_permission however long it waits.
+     * never shows needs_intelligence. Find open prompts through Outstanding Prompts
+     * in docs/permissions.md.
      * pending means a launch (spawn, reuse or resume) is in progress and the agent has not
      * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
      * prompt. A resumed pending row keeps its session id and history.
@@ -399,6 +435,10 @@ export interface ListRow {
      * `displayed_state`).
      */
     permission_requests: PermissionRequestInfo[];
+    /** Whole-Family marker, independent of filters and limit, read after all rows' own requests.
+     * Always present; {count: 0, owner_ids: []} means empty. Busy means null (unknown, never an
+     * all-clear); read again. See docs/caller-contract.md "Permission relay" for recovery. */
+    prompt_marker: PromptMarker | null;
     /** A covered row's published Agent Defaults; omitted for an uncovered row. */
     agent_defaults?: AgentDefaults;
 }
@@ -490,6 +530,8 @@ export interface ForceStateCapability {
     outcome: "handed_over" | "pending" | "refused";
     reason: ForceReason;
 }
+/** Claude launch delivery setting. */
+export type DeliverySetting = "busy_send" | "typed";
 /** A busy-send Send Mode. */
 export type SendMode = "wait_turn" | "steer_turn";
 /**
@@ -515,6 +557,8 @@ export interface AgentDefaultParams {
 }
 /** Parameters for launching a tracked agent. */
 export interface SpawnParams extends AgentDefaultParams {
+    /** Claude requires busy_send or typed on the call or in the Template, else ErrDeliveryMissing. Other agents leave delivery out. */
+    delivery?: DeliverySetting;
     /** Absolute (or ~/-prefixed) path the Spawn's agent starts in. Required. */
     cwd: string;
     /** Named template under ~/.config/agent-director/templates/. */
@@ -564,7 +608,8 @@ export interface SpawnParams extends AgentDefaultParams {
      * `features.codex_hooks`, and `--disable hooks` or `codex_hooks` are refused
      * (`ErrSpawnDeniedFlag`); with `disable_ask_user` on, `--enable
      * default_mode_request_user_input` and the question-tool keys are refused too. agent-director
-     * adds no second `--no-daemon`, `--dangerously-bypass-hook-trust` (pre-trust ok) or
+     * adds `--no-alt-screen` to run Codex inline. It adds no second `--no-daemon`,
+     * `--no-alt-screen`, `--dangerously-bypass-hook-trust` (pre-trust ok) or
      * `--enable write_stdin_approval` when the arguments already carry one before any `--`;
      * Codex rejects a flag the arguments themselves repeat.
      * Cursor accepts `--model`/`-m` (split or equals), `--mode` (agent/plan/ask),
@@ -677,7 +722,8 @@ export interface StatusResult {
     /**
      * Current lifecycle state (pending/waiting/working/ask_user/check_permission/ended/missing),
      * never a Displayed State: `displayed_state` carries that beside it. A permission request
-     * keeps its row check_permission however long it waits.
+     * never shows needs_intelligence. Find open prompts through Outstanding Prompts
+     * in docs/permissions.md.
      * pending means a launch (spawn, reuse or resume) is in progress and the agent has not
      * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
      * prompt. A resumed pending row keeps its session id and history; a caller tells it
@@ -743,6 +789,8 @@ export interface GetParams {
 }
 /** One tracked agent row, with its current session and request facts. */
 export interface GetResult {
+    /** Codex latest task boundary: error-key presence, cleared by task_started; null for other agents or unavailable evidence. Live, independent of state settling; input alone does not clear it or prove readiness. */
+    last_turn_errored: boolean | null;
     /** Published current Launch coverage; pending resume/reuse retains it until successful creation publishes its candidate. */
     busy_send: "covered" | "not_covered";
     /** A covered row's published Agent Defaults; omitted for an uncovered row. */
@@ -781,7 +829,8 @@ export interface GetResult {
     /**
      * Current lifecycle state (pending/waiting/working/ask_user/check_permission/ended/missing),
      * never a Displayed State: `displayed_state` carries that beside it. A permission request
-     * keeps its row check_permission however long it waits.
+     * never shows needs_intelligence. Find open prompts through Outstanding Prompts
+     * in docs/permissions.md.
      * pending means a launch (spawn, reuse or resume) is in progress and the agent has not
      * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
      * prompt. A resumed pending row keeps its session id and history; a non-empty
@@ -909,6 +958,31 @@ export interface GetResult {
      * `[state] settle_ms`, so with it set it can disagree with `state` for up to settle_ms.
      */
     unproven_requests: PermissionRequestInfo[];
+    /**
+     * The row's own relay-on and relay-off prompts, ordered by requested_at, relay-on before
+     * relay-off, then numeric record order within each source (a deterministic tie-break,
+     * not inter-source chronology). Own relay-on entries nest the identical unproven_requests
+     * facts; relay-off entries stay open with request null and no request_token.
+     * Raw ended/missing owners contribute none, without settling. Null only on a busy Family
+     * read for a Claude Code or Codex row with stored relay_mode off (unknown, never an all-clear);
+     * read again. Other rows keep their own arrays. Otherwise an array, [] when no known prompt.
+     * The family summary is read after the row's own requests and may differ if facts change.
+     * See docs/caller-contract.md "Permission relay" for recovery and tokenless answers.
+     */
+    outstanding_prompts: OutstandingPrompt[] | null;
+    /**
+     * Own and descendant prompts of both sources once each, ordered by requested_at, owner
+     * instance_id, relay-on before relay-off, then numeric source record order. Raw-live owners
+     * contribute through ended/missing intermediates; a
+     * terminal row can still have live descendants. [] means no known prompt.
+     * Busy means null (unknown, never an all-clear); read again.
+     * Earlier row/request fields stay as read; own outstanding_prompts is also null exactly for
+     * a stored relay-off Claude Code/Codex row. Other rows keep their earlier own arrays.
+     * The family summary is read after the row's own requests and may differ if facts change.
+     * Relay-off entries are open with request null and no request_token.
+     * See docs/caller-contract.md "Permission relay" for recovery and tokenless answers.
+     */
+    family_outstanding_prompts: FamilyPrompt[] | null;
 }
 /** The ids whose full rows are requested, in order. */
 export interface GetManyParams {
@@ -941,7 +1015,7 @@ export interface SendKeysParams {
      * When true, also allows a pending row: a launch (spawn, reuse or resume)
      * whose agent has not reported in yet. Keys are delivered only to a
      * session started by the row's current launch. ended and missing rows are
-     * still rejected.
+     * still rejected. Does not bypass ErrCodexTurnErrored.
      */
     allow_pending?: boolean;
     /** Type `text` with no Enter after it (plain calls; a pane answer never presses Enter). */
@@ -949,13 +1023,15 @@ export interface SendKeysParams {
     /**
      * One key to send instead of text, never followed by Enter: a named key (`"Escape"`,
      * `"Enter"`, `"Up"`, `"Down"`, `"Tab"`) or one character. Required on a pane answer.
+     * Answer menus with key, not pasted text. Passes ErrCodexTurnErrored only; other guards remain.
      */
     key?: string;
     /**
      * The `pane_sha256` of the readPane the keys were chosen from: the pane is captured again
      * with the same `n_lines` (ANSI stripped) and compared byte for byte, `ErrPaneChanged` when it
      * differs (the error does not carry the new hash). Required on a pane answer. On a plain call
-     * a matching hash also passes the hold of a request not proven gone (`ErrDialogMaybeOpen`);
+     * a matching hash also passes the hold of a request not proven gone (`ErrDialogMaybeOpen`)
+     * and the ordinary Codex turn-error hold (`ErrCodexTurnErrored`);
      * every other refusal still applies. Never pass it from an automatic flow: it means a person
      * or LLM judged this exact screen.
      */
@@ -1305,8 +1381,16 @@ export interface NotResumableDetails {
 }
 /** Parameters for relaunching the latest session. */
 export interface ResumeParams extends AgentDefaultParams {
+    /** Delivery for this Claude launch only; omission reads its recorded Template. Neither states busy_send or typed: ErrDeliveryMissing. Other agents leave delivery out. */
+    delivery?: DeliverySetting;
     /** Id of the finished (ended or missing) row whose latest session is resumed. */
     instance_id: string;
+    /**
+     * permissions.allow entries for this Claude launch only, in caller order;
+     * never saved. Omitted or empty adds none. Codex/Cursor refuse non-empty
+     * lists with ErrPermissionsUnsupported after state and session-ID checks.
+     */
+    allow?: string[];
 }
 /**
  * Resume relaunches only the latest session
@@ -1358,7 +1442,10 @@ export interface SweepParams {
 /** Retained compatibility name for sweep parameters. */
 export interface FindMissingParams extends SweepParams {
 }
-/** A fixed-snapshot agent, including finished and unattempted rows. */
+/**
+ * An agent whose raw state was live at selection, even if it later finished,
+ * changed, disappeared or could not be checked.
+ */
 export interface SweepCheck {
     instance_id: string;
     state: StatusResult["state"];
@@ -1374,9 +1461,22 @@ export interface SweepCheck {
     /** Null when complete. Unattempted work adds no evidence timestamps. */
     reason: "deadline" | "busy" | "unreadable" | "stale_observation" | "no_evidence" | "commit_unconfirmed" | "unsupported" | "unattempted" | null;
 }
+/** A reported tmux session labelled by this store whose instance id has no row. */
+export interface UnownedSession {
+    instance_id: string;
+    tmux_socket: string;
+    tmux_session_id: string;
+    tmux_session_name: string;
+    /** tmux session creation time, RFC 3339 in UTC. */
+    created_at: string;
+}
 /** One bounded shared check pass; no input, answer, restart or signal authority. */
 export interface SweepResult {
-    /** Sorted fixed all-agent selection; never null. Failed/remaining rows stay represented. */
+    /**
+     * Sorted agents whose raw state was live in the initial snapshot; never null.
+     * Rows already ended or missing are omitted; selected agents remain even if
+     * they later finish, change, disappear or cannot be checked.
+     */
     checks: SweepCheck[];
     /**
      * Number of rows this sweep marked `missing` (the length of `ids`); a Codex
@@ -1414,6 +1514,13 @@ export interface SweepResult {
      * list. Never null; [] when none.
      */
     unverified_ids: string[];
+    /**
+     * Read-only report from all recorded sockets (finished rows included) and
+     * the caller's default server, within the pass's shared tmux budget.
+     * Sorted by socket then session id. Always an array; [] does not prove
+     * absence when a socket stopped, failed or exhausted the budget.
+     */
+    unowned_sessions: UnownedSession[];
 }
 /** Retained compatibility name for the common sweep result. */
 export interface FindMissingResult extends SweepResult {
@@ -1461,6 +1568,8 @@ export interface ExpireResult {
 }
 /** Parameters for writing a named template. */
 export interface MakeTemplateParams extends AgentDefaultParams {
+    /** Store busy_send or typed; required when agent is claude, else ErrDeliveryMissing. Agent-less Templates may omit it; other named agents leave delivery out. */
+    delivery?: DeliverySetting;
     /** Template filename (without extension). Must be filename-safe. Required. */
     name: string;
     /** Default working directory to bake in. */

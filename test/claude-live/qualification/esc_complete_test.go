@@ -75,7 +75,7 @@ func unitEscRecoveries(t *testing.T) (*qualificationfix.Fixture, q.Capture) {
 	c.Owners = []q.OwnerEvidence{old, newOwner}
 	c.Hooks = []q.HookFact{{Receipt: runner.Receipt{Event: "Stop", Received: at(45)}, Payload: runner.Row{"session_id": sid}, Reference: "unit/typed-stop"}}
 	c.Commands["unit/pause"] = runner.Command{Name: "esc-keyless-pause", Stdout: "unit/pause", Argv: []string{"ad", "pause", "--instance-id", iid}, Started: at(100), Ended: at(101)}
-	c.Commands["unit/resume"] = runner.Command{Name: "esc-keyless-resume", Stdout: "unit/resume", Argv: []string{"ad", "resume", "--instance-id", iid}, Started: at(110), Ended: at(111)}
+	c.Commands["unit/resume"] = runner.Command{Name: "esc-keyless-resume", Stdout: "unit/resume", Argv: []string{"ad", "resume", "--instance-id", iid, "--delivery", "busy_send"}, Started: at(110), Ended: at(111)}
 	for round := 1; round <= 2; round++ {
 		escape, placed := int64(10), int64(5)
 		held := "E3"

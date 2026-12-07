@@ -538,10 +538,10 @@ var errorCases = append(append(append(append(append(append([]errorCase{
 			return filepath.Dir(dbPath), nil
 		},
 		params: func(_ map[string]any) map[string]any {
-			return map[string]any{"instance_id": "id-err-nr-1"}
+			return resumeParams("id-err-nr-1")
 		},
 		cliArgv: func(_ map[string]any) []string {
-			return []string{"resume", "--instance-id", "id-err-nr-1"}
+			return resumeArgv("id-err-nr-1")
 		},
 	},
 
@@ -608,6 +608,23 @@ var errorCases = append(append(append(append(append(append([]errorCase{
 		},
 		cliArgv: func(_ map[string]any) []string {
 			return []string{"pause", "--instance-id", "id-err-np-1"}
+		},
+	},
+
+	// b.hb2 S1: invalid duration text is refused by both the CLI and this
+	// harness's string-parameter adapter before the typed Go Expire call.
+	{
+		verb:    "expire",
+		errName: "ErrInvalidFlags",
+		seed: func(t *testing.T) (string, map[string]any) {
+			t.Helper()
+			return filepath.Dir(apitest.SeedEmptyStore(t)), nil
+		},
+		params: func(_ map[string]any) map[string]any {
+			return map[string]any{"older_than": "nonsense"}
+		},
+		cliArgv: func(_ map[string]any) []string {
+			return []string{"expire", "--older-than", "nonsense"}
 		},
 	},
 

@@ -39,16 +39,17 @@ func openDB(t *testing.T, dbPath string) *store.Store {
 }
 
 // emptyGetJSON is the row every Get failure encodes: agent_args, labels,
-// permission_requests, unproven_requests and prior_sessions empty, never null,
+// permission_requests, unproven_requests, outstanding_prompts, family_outstanding_prompts
+// and prior_sessions empty, never null,
 // every other field zero (b.4nt); confirmations keeps its three records, each
 // with all five keys.
 const emptyConfirmationJSON = `{"status":"","confirmed_at":null,"source":null,"checked_at":null,"reason":null}`
-const emptyGetJSON = `{"context":` + contextfix.UnknownJSON + `,"instance_id":"","parent_id":"","state":"","failure_reason":null,"family_state":"",` +
+const emptyGetJSON = `{"last_turn_errored":null,"context":` + contextfix.UnknownJSON + `,"instance_id":"","parent_id":"","state":"","failure_reason":null,"family_state":"",` +
 	`"process_liveness":"","confirmations":{"state":` + emptyConfirmationJSON + `,"process_liveness":` + emptyConfirmationJSON +
 	`,"displayed_state":` + emptyConfirmationJSON + `},"cwd":"","agent":"","tmux_session_name":"",` +
 	`"agent_args":[],"relay_mode":"","jsonl_path":"","session_id":"","labels":{},` +
 	`"started_at":"0001-01-01T00:00:00Z","last_seen_at":"0001-01-01T00:00:00Z","state_changed_at":"0001-01-01T00:00:00Z",` +
-	`"permission_requests":[],"unproven_requests":[],"transcript_status":"","prior_sessions":[]}`
+	`"permission_requests":[],"unproven_requests":[],"outstanding_prompts":[],"family_outstanding_prompts":[],"transcript_status":"","prior_sessions":[]}`
 
 // jsonOf returns v's JSON encoding.
 func jsonOf(t *testing.T, v any) string {
