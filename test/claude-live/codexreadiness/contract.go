@@ -14,8 +14,10 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 
 // Setup uses only this reviewed profile. A changed input stops setup;
 // updating a hash requires re-reading its contract.
+// Re-read after merging b.otu: the Claude selection wording changes preserve
+// Codex waiting/pending fallback results and manual-input outcomes.
 var contractInputs = map[string]string{
-	"docs/caller-contract.md":               "bcde522134531756084df475fbb4872a933dd734cd80a4d7cae0fddecffddf23",
+	"docs/caller-contract.md":               "97faadca25d551b5686205bde54c8f97a3f982af846bca86e16dcde4ef83e93d",
 	"pkg/api/sendkeys.go":                   "65aea33f988ecda9398dc50fffb50a126e1c39835aade1489ddd8cbc0e9b317d",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
 	"pkg/api/sendkeys_legacy_submission.go": "429f8bb650037490a822e49e57b61e0df2a647a8b4f580ff4ffd87e5534404e6",

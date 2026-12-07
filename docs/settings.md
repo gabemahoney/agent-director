@@ -123,9 +123,10 @@ additions, Claude's version, config directory or keybindings.
 
 - **Claude Code:** a generated `--session-id`,
   `--debug-file <evidence-dir>/claude-debug.log` and `-d hooks`.
-  The launch receives agent-director's `HOME` and the selected
-  [`CLAUDE_CONFIG_DIR`](multi-account.md). These additions also apply with a
-  relative config directory or an existing or unreadable `keybindings.json`.
+  The launch pins agent-director's `HOME` and the selected
+  [`CLAUDE_CONFIG_DIR`](multi-account.md), or unsets the selector for the
+  default configuration. These additions also apply with a relative config
+  directory or an existing or unreadable `keybindings.json`.
 - **Codex:** `-c log_dir="<evidence-dir>"`, `RUST_LOG=off,codex_tui=info`,
   a pinned Codex 0.159.2 keymap through `-c tui.keymap=…`, and
   `-c tui.vim_mode_default=false`. These override user, project and cloud

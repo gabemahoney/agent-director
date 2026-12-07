@@ -40,7 +40,9 @@ type CreateRequest struct {
 	Socket         string
 	Name           string
 	CWD            string
-	Env            map[string]string
+	// Env retains Claude's empty selection marker until native preparation;
+	// normalizeClaudeConfigEnv translates it to the pane unset policy.
+	Env map[string]string
 	// ExcludeEnv removes ambient selectors from this create's client.
 	ExcludeEnv []string
 	// UnsetEnv removes stale session/global values before exec, except values
@@ -131,6 +133,7 @@ func CreateAndLabel(t LaunchTmux, req CreateRequest) CreateOutcome {
 		}
 		req.Command, req.Env = command, env
 	}
+	req = normalizeClaudeConfigEnv(req)
 	var reply tmux.CreateReply
 	var err error
 	if req.UnsetEnv != nil || len(req.ForwardEnv) > 0 {

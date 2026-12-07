@@ -11060,6 +11060,10 @@ trust entry or row is written. Reuse checks before its reset; resume checks
 before its move and returns `ErrTmuxSessionCreate`, leaving the row untouched.
 Earlier read-only pre-launch lookups still apply.
 
+`CheckCreateSize` must use `normalizeClaudeConfigEnv` before measuring a
+Claude request, matching normalization after `PrepareWithVersion` and charging
+the empty selection's unset wrapper (see [Workspace-trust pre-write](#workspace-trust-pre-write)).
+
 `tmux.Client.CheckNewSessionSize` measures the actual configured tmux binary,
 `-u`, socket and selected command argv with its filtered ambient environment,
 then the pane vector with explicit, synthesized and forwarded environment
@@ -11934,9 +11938,8 @@ create.
 
 The step resolves the target `.claude.json` (`claudeJSONFor`) from the
 launch's extra env `CLAUDE_CONFIG_DIR` only, never agent-director's
-environment, so that it is the file the launched Claude Code reads
-(2.1.280: `CLAUDE_CONFIG_DIR || os.homedir()`). A spawn's or reuse's
-extra env already holds an inherited value (below):
+environment. A spawn's or reuse's extra env already holds an
+inherited value (below):
 
 - Absent or empty: the operator's `~/.claude.json`, from
   agent-director's own `HOME`.
@@ -11970,8 +11973,17 @@ agent-director environment sets it non-empty, `ComposeLaunch` adds that
 value to the extra env (`launchExtraEnv`), so the create's environment,
 the settings, pre-trust and the row all carry it, and a tmux server
 started with another environment cannot give the pane another file. A
-key in `extra_env` always wins, an empty value meaning unset. Codex and
-Cursor launches never take it from agent-director's environment.
+key in `extra_env` always wins, an empty value meaning unset. The saved
+selection retains that empty marker. **Must use:** early size checks and
+`CreateAndLabel` after `inputdelivery.PrepareWithVersion` must call
+`normalizeClaudeConfigEnv` (`internal/spawn/env.go`). It copies a Claude
+request's environment, removes the empty selector and adds it to `UnsetEnv`,
+preserving existing unsets and the nil-list fallback to `ExcludeEnv`.
+The tmux exec wrapper then removes the variable from the pane, even with a
+conflicting server global, without changing the server or other sessions.
+An injected adapter must support `NewSessionWithEnvPolicy` for this create;
+otherwise creation refuses. Codex and Cursor launches never take the
+selector from agent-director's environment and are not normalized this way.
 `resume`'s launch environment and pre-trust use only the row's extra
 env. A row with the key resumes
 under its spawn's folder: the launch, pre-trust, the transcript
@@ -11988,10 +12000,11 @@ value but starts a fresh conversation (a new id, or a reuse with
 `reuse_finished`, has no history). When neither `extra_env` nor agent-director's
 environment sets it, pre-trust targets `~/.claude.json` and the pane
 takes tmux's environment, except that a fresh Claude Code 2.1.280 launch
-given ordinary delivery's settings gets
-`CLAUDE_CONFIG_DIR=<effective-home>/.claude` from `inputdelivery.PrepareWithVersion`
-(see [Ordinary input delivery](#ordinary-input-delivery)); the launch
-does not set it empty, which would change Claude Code's folder.
+given ordinary delivery's settings pins `HOME` and unsets the selector.
+Its config root remains `<effective-home>/.claude` and its global file
+`<effective-home>/.claude.json`, agreeing with pre-trust even when tmux's
+global environment selects another directory
+(see [Ordinary input delivery](#ordinary-input-delivery)).
 
 With a file resolved, the step sets
 `projects.<canonical cwd>.hasTrustDialogAccepted = true` and writes
@@ -12954,10 +12967,15 @@ The safe argument allowlist admits only
 model, permission-mode and effort values, no-alt-screen and
 dangerously-skip-permissions. Claude's config directory must be absolute and
 have no custom `keybindings.json`. Its effective home comes from the launch
-environment when set, otherwise `os.UserHomeDir`; `CLAUDE_CONFIG_DIR` comes
-from the launch environment, then this process's environment, then
-`<effective-home>/.claude` when empty. `PrepareWithVersion` explicitly forwards both
-`HOME` and `CLAUDE_CONFIG_DIR` so tmux launches with the inspected configuration.
+environment when set, otherwise `os.UserHomeDir`. The selected
+`CLAUDE_CONFIG_DIR` comes from the launch environment (an explicit empty
+value wins), otherwise this process's environment. An empty selection uses
+`<effective-home>/.claude` only for keybindings and transcript inspection.
+`PrepareWithVersion` pins `HOME` and returns the selection, including an empty marker,
+which `normalizeClaudeConfigEnv` must turn into a true pane unset before
+creation. Exporting the derived inspection root would relocate the global
+`.claude.json`; leaving the selector to tmux could launch under a different
+configuration from the one inspected.
 The capability probe removes all `AGENT_DIRECTOR_*` variables, `TMUX`,
 `TMUX_PANE` and the `internal/hostenv` host-only keys from both inherited and
 supplied environment, so a wrapper that ignores `--version` cannot receive

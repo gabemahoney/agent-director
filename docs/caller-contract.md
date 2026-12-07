@@ -2113,8 +2113,8 @@ supplies no conversation to resume. After checking exit and survivors as in
 to start fresh.
 
 Claude recomputes under the row's saved absolute `CLAUDE_CONFIG_DIR`, else
-`~/.claude`; a relative, `~`-prefixed or blank selection is not used, so
-only a still-valid recorded `jsonl_path` finds that transcript. A row saved
+`~/.claude`; a relative, `~`-prefixed or whitespace-only selection is not
+used, so only a still-valid recorded `jsonl_path` finds that transcript. A row saved
 with no selection resumes with pre-trust on `~/.claude.json`, even when the
 pane's environment selects another directory, so the agent may stop at
 Claude Code's folder-trust prompt. Answering it in the pane continues the
@@ -3007,7 +3007,7 @@ re-encoding, changes their order or spelling. When an original recognized
 required scalar or list option lacks its required value, only literal
 filtering applies and the agent's parser rejects incomplete input.
 
-Not refused: a relative, `~`-prefixed or blank `CLAUDE_CONFIG_DIR` or
+Not refused: a relative, `~`-prefixed or whitespace-only `CLAUDE_CONFIG_DIR` or
 `CODEX_HOME` reaches the agent unchanged, but `pre_trust` reads `failed`
 with a warning and the agent may stop at its folder-trust prompt. Read the
 pane and answer it, or relaunch with an absolute path.
