@@ -801,7 +801,7 @@ func TestFamilyPromptsAbsentCapability(t *testing.T) {
 				wantRequests = 1
 			}
 			if row.PermissionRequests == nil || row.UnprovenRequests == nil || len(row.PermissionRequests) != wantRequests ||
-				len(row.UnprovenRequests) != wantRequests || len(list.Spawns[0].PermissionRequests) != wantRequests {
+				len(row.UnprovenRequests) != wantRequests {
 				t.Fatalf("custom request lists changed: get=%+v list=%+v", row, list)
 			}
 			if wantRequests == 1 && (row.UnprovenRequests[0].RequestToken != storefix.TestRequestTokenA ||

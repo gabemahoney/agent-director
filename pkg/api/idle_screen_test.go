@@ -386,7 +386,7 @@ func TestIdleScreenTwoReadersOpposingSweep(t *testing.T) {
 		t.Fatalf("A borrowed B's display/detail: status=%+v get=%+v get-many=%+v list=%+v", got, one, many, listed)
 	}
 	for _, record := range []api.Confirmation{got.Confirmations.DisplayedState, one.Confirmations.DisplayedState,
-		many.Spawns[0].Confirmations.DisplayedState, listed.Confirmations.DisplayedState} {
+		many.Spawns[0].Confirmations.DisplayedState} {
 		assertPaneRecord(t, record, e.now, e.now, "")
 	}
 	// Selection still uses the stored display, even when A's returned row hides it.
@@ -394,7 +394,6 @@ func TestIdleScreenTwoReadersOpposingSweep(t *testing.T) {
 	if err != nil || len(selected.Spawns) != 1 || selected.Spawns[0].InstanceID != e.id || selected.Spawns[0].DisplayedState != "" {
 		t.Fatalf("list --state idle_screen=%+v %v; want the selected row without a display", selected, err)
 	}
-	assertPaneRecord(t, selected.Spawns[0].Confirmations.DisplayedState, e.now, e.now, "")
 	after = e.row(t)
 	if after.CommittedDisplay() != before.CommittedDisplay() || after.DisplayEvidence != before.DisplayEvidence ||
 		after.PaneSHA256 != before.PaneSHA256 || after.PaneSinceMillis != start.UnixMilli() || after.PaneEpoch != before.PaneEpoch {

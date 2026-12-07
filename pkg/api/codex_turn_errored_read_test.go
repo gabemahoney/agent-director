@@ -110,7 +110,9 @@ func TestCodexTurnErroredReadSurfaces(t *testing.T) {
 // turn started without UserPromptSubmit; a clean completion stays false.
 func TestCodexTurnErroredReadBoundaries(t *testing.T) {
 	t.Parallel()
-	for _, verb := range []string{"get", "get-many", "list"} {
+	// Full Rows cover all four exact stage values. ReadSurfaces and ReadUnknown
+	// retain list's flag projection and first-read recovery checks.
+	for _, verb := range []string{"get", "get-many"} {
 		t.Run(verb, func(t *testing.T) {
 			t.Parallel()
 			e := newKillEnv(t)

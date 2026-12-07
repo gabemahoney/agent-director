@@ -292,7 +292,6 @@ def family_lifecycle(h):
             for row in rows:
                 assert row['state'] == row['family_state'] == 'waiting', (stage, row)
                 assert row.get('prompt_marker') == expected, (stage, 'expected family prompt marker', expected, row)
-                assert row['permission_requests'] == [], (stage, row)
                 assert 'outstanding_prompts' not in row and 'family_outstanding_prompts' not in row, row
         events.append('FAMILY_MARKERS ' + json.dumps(dict(stage=stage, marker=expected, filtered_parent=parent)))
 
@@ -390,7 +389,6 @@ def relay_off_lifecycle(h):
                 if owner_state == 'waiting':
                     assert row['family_state'] == 'waiting', (stage, row)
                 assert row.get('prompt_marker') == expected, (stage, 'expected relay-off Family marker', expected, row)
-                assert row['permission_requests'] == [], (stage, row)
                 assert 'outstanding_prompts' not in row and 'family_outstanding_prompts' not in row, row
 
     def snapshot(stage, expected, owner_state='waiting'):

@@ -264,7 +264,7 @@ func TestClaudeTurnSharedRecoveryFirstCall(t *testing.T) {
 					if len(got.Spawns) != 1 || got.Spawns[0].InstanceID != r.ID {
 						t.Fatalf("fixed list membership = %+v, %v", got, err)
 					}
-					state, confirmation, lastErrored = got.Spawns[0].State, got.Spawns[0].Confirmations.State, got.Spawns[0].LastTurnErrored
+					state = got.Spawns[0].State
 				case "sweep", "find-missing":
 					var got api.SweepResult
 					if verb == "sweep" {
@@ -280,12 +280,27 @@ func TestClaudeTurnSharedRecoveryFirstCall(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if state != store.StateWaiting || confirmation.Source == nil || *confirmation.Source != "transcript" || lastErrored != nil {
-					t.Errorf("first %s = %s, confirmation %+v, last_turn_errored %v; want waiting/transcript/null", verb, state, confirmation, lastErrored)
-				}
 				after, err := e.st.GetSpawn(r.ID)
 				if err != nil || after.State != store.StateWaiting || after.FamilyState != store.StateWaiting || !after.LastSeenAt.Equal(before.LastSeenAt) {
 					t.Errorf("durable recovery state/family = %s/%s, last_seen unchanged = %t, err = %v", after.State, after.FamilyState, after.LastSeenAt.Equal(before.LastSeenAt), err)
+				}
+				if verb == "list" {
+					// SR-8.4: prove list stored the recovery before get reads its
+					// Full Row details. No lifecycle event intervenes.
+					stored := after.StateConfirmation(store.SettleRead{})
+					if stored.Status != store.ConfirmationConfirmed || stored.Source != store.EvidenceTranscript {
+						t.Fatalf("before get: list's stored state confirmation = %+v; want confirmed/transcript", stored)
+					}
+					// This existing narrow seam omits ClaudeTurnSamples and
+					// EndClaudeTurnSample; clearing Procs alone cannot fence recovery.
+					got, callErr := api.Get(&narrowRecoveryStore{s: e.st}, api.RelayView{Now: e.clock.Now}, r.ID)
+					if callErr != nil || got.State != state {
+						t.Fatalf("passive get after list = %s, %v; want %s", got.State, callErr, state)
+					}
+					confirmation, lastErrored = got.Confirmations.State, got.LastTurnErrored
+				}
+				if state != store.StateWaiting || confirmation.Source == nil || *confirmation.Source != "transcript" || lastErrored != nil {
+					t.Errorf("first %s = %s, confirmation %+v, last_turn_errored %v; want waiting/transcript/null", verb, state, confirmation, lastErrored)
 				}
 			})
 		}

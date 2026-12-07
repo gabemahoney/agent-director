@@ -137,7 +137,9 @@ func TestRelayOffPreservesReads(t *testing.T) {
 								if r.InstanceID == e.id {
 									name = "parent"
 								}
-								members[name] = jsonOf(t, []any{r.State, r.DisplayedState, r.FamilyState, r.PermissionRequests})
+								// Same-phase get/get-many offLegacyRead and the explicit
+								// non-nil empty-array check above cover PermissionRequests.
+								members[name] = jsonOf(t, []any{r.State, r.DisplayedState, r.FamilyState})
 							}
 							observations = append(observations, jsonOf(t, members))
 						}

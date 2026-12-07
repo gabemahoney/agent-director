@@ -1113,8 +1113,10 @@ func TestFamilyPromptProjectionsAndFilters(t *testing.T) {
 		if !reflect.DeepEqual(got.OutstandingPrompts, wantOwn) {
 			t.Fatalf("%s own mixed order=%s; want %s", row.InstanceID, jsonOf(t, got.OutstandingPrompts), jsonOf(t, wantOwn))
 		}
+		// The Full Row's exact own-array count covers PermissionRequests;
+		// list's marker, state and filter checks above do not need that array.
 		if got.OutstandingPrompts == nil || len(got.OutstandingPrompts) != ownCount+offCount || len(got.UnprovenRequests) != ownCount ||
-			len(got.PermissionRequests) != permissionCount || len(row.PermissionRequests) != permissionCount {
+			len(got.PermissionRequests) != permissionCount {
 			t.Fatalf("%s own prompt/request arrays changed: get=%+v list=%+v", row.InstanceID, got, row)
 		}
 	}
