@@ -714,6 +714,151 @@ func TestCodexReadinessConfigRestoration(t *testing.T) {
 	}
 }
 
+// b.e37, t2.hm7.64.2t: cr-e37q's unsigned attempt stopped before Start;
+// its keeper-only exit proof must permit restoration without excusing a launch.
+func TestCodexReadinessCloseCampaignNeverStartedCase(t *testing.T) {
+	for _, mode := range []string{"restore", "start-argv", "start-partial", "start-time-only", "logged-spawn", "logged-resume", "after-launch", "after-instance", "other-start-exact", "other-start-near-match"} {
+		t.Run(mode, func(t *testing.T) {
+			scope := t.TempDir()
+			f := specimenFor(t, "fresh-ordinary")
+			c := f.b.Campaign
+			c.Home, c.Root, c.Backup = filepath.Join(scope, "home"), filepath.Join(scope, "campaign"), filepath.Join(scope, "backup")
+			c.CodexHome = filepath.Join(c.Home, ".codex")
+			if err := os.MkdirAll(filepath.Join(c.Root, "attempts"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(c.Backup, 0700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(c.Home, ".config/agent-director/config.toml")
+			original := []byte("[launch]\ncodex_path = \"original\"\n")
+			putTestFile(t, path, original)
+			if err := overlayConfig(&c); err != nil {
+				t.Fatal(err)
+			}
+			overlay, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.inCampaign(t, c)
+			other := f.b.Cases[0]
+			start := other.Start
+			otherOwner := f.owner(t, other)
+			keepOther := strings.HasPrefix(mode, "other-start-")
+			f.b.Phase, f.m.Phase = "not-signed-in", "codex-readiness-not-signed-in"
+			f.b.Cases = []Case{{ID: "not-signed-in", Kind: "fresh", Form: "none", Role: "startup", Problem: "unsigned fixture has inherited system/project configuration; no launch"}}
+			if keepOther {
+				f.b.Cases = append(f.b.Cases, other)
+			}
+			owners := f.m.Owned[:0]
+			for i, owned := range f.m.Owned {
+				if owned.Native || keepOther && i == otherOwner {
+					owners = append(owners, owned)
+				}
+			}
+			f.m.Owned = owners
+			for i := range f.m.Owned {
+				pid, processStart, stop := bindingfix.Child(t)
+				stop()
+				f.bindProcess(t, i, pid, processStart)
+			}
+			// Retain prerequisite/keeper receipts and, for mixed Cases, the
+			// other Case's exact Start and its supporting managed observations.
+			var commands []byte
+			for _, line := range bytes.Split(bytes.TrimSpace(f.Read("commands.jsonl")), []byte{'\n'}) {
+				var command runner.Command
+				if err := json.Unmarshal(line, &command); err != nil {
+					t.Fatal(err)
+				}
+				if len(command.Argv) > 1 && command.Argv[0] == start.Argv[0] && command.Argv[1] != "version" {
+					if !keepOther || (command.Argv[1] == "spawn" || command.Argv[1] == "resume") && !reflect.DeepEqual(command, start) {
+						continue
+					}
+				}
+				commands = append(commands, append(line, '\n')...)
+			}
+			var nearMatch runner.Command
+			switch mode {
+			case "start-argv":
+				f.b.Cases[0].Start = start
+			case "start-partial":
+				f.b.Cases[0].Start.Name = "start-not-recorded"
+			case "start-time-only":
+				f.b.Cases[0].Start.Started = start.Started
+			case "logged-spawn", "logged-resume":
+				start.Argv[1] = strings.TrimPrefix(mode, "logged-")
+				data, err := json.Marshal(start)
+				if err != nil {
+					t.Fatal(err)
+				}
+				commands = append(commands, append(data, '\n')...)
+			case "after-launch":
+				f.b.Cases[0].After.Identity.Launch = "retained-launch"
+			case "after-instance":
+				f.b.Cases[0].After.Identity.Instance = argValue(start.Argv, "--instance-id")
+			case "other-start-near-match":
+				// Preserve the exact Start above; add a distinct, valid log
+				// record with the same argv, rather than corrupting that Start.
+				nearMatch = start
+				nearMatch.Name += "-unattributed"
+				nearMatch.Stdout, nearMatch.Stderr = "raw/near-match.stdout", "raw/near-match.stderr"
+				f.Put(nearMatch.Stdout, f.Read(start.Stdout))
+				f.Put(nearMatch.Stderr, f.Read(start.Stderr))
+				data, err := json.Marshal(nearMatch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				commands = append(commands, append(data, '\n')...)
+			}
+			f.Put("commands.jsonl", commands)
+			f.save()
+			// Partial captures may be missing, but corruption or a command
+			// mismatch must not supply any control's ownership refusal.
+			loaded, loadErr := loadForHome(f.Root, c.Home)
+			if !loaded.Attributable || loadErr != nil && !isMissing(loadErr) {
+				t.Fatalf("control refused before ownership validation: %v", loadErr)
+			}
+			if mode == "other-start-near-match" {
+				if err := checkCommandEvidence(loaded, nearMatch); err != nil {
+					t.Fatalf("separately indexed near-match launch is invalid: %v", err)
+				}
+			}
+			receipt := Receipt{Schema: Schema, Campaign: c.ID, Attempt: f.b.Attempt, Evidence: f.Root}
+			putTestJSON(t, filepath.Join(c.Root, "attempts", receipt.Attempt+"-started.json"), receipt)
+			receipt.Finished, receipt.Exited = true, true
+			putTestJSON(t, filepath.Join(c.Root, "attempts", receipt.Attempt+"-finished.json"), receipt)
+			e := &exercise{c: c, o: Options{Attempt: "cleanup", testRoot: scope}}
+			closeErr := e.closeCampaign(context.Background())
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "restore" || mode == "other-start-exact" {
+				if closeErr != nil || !bytes.Equal(got, original) {
+					t.Fatalf("never-started Case prevented restoration: config=%q error=%v", got, closeErr)
+				}
+				var closed struct {
+					Campaign string `json:"campaign"`
+				}
+				if err := readJSON(c.Root, "closed.json", &closed); err != nil || closed.Campaign != c.ID {
+					t.Fatalf("missing campaign closure receipt: %+v %v", closed, err)
+				}
+			} else {
+				const refusal = "prior phase has unresolved owned processes; configuration retained\nprior Start has no retained owned process"
+				if closeErr == nil || closeErr.Error() != refusal {
+					t.Fatalf("partial launch lost ownership refusal: got %v, want %q", closeErr, refusal)
+				}
+				if !bytes.Equal(got, overlay) {
+					t.Fatalf("refused cleanup changed overlay: %q", got)
+				}
+				if _, err := os.Stat(filepath.Join(c.Root, "closed.json")); !os.IsNotExist(err) {
+					t.Fatalf("refused cleanup wrote closure receipt: %v", err)
+				}
+			}
+		})
+	}
+}
+
 // CR-4/TR-3: restoration is reachable through the caller despite a missing-only
 // behavioral gap, but a later invalid attempt must prevent any restoration.
 func TestCodexReadinessCloseCampaignRestoresAfterAllAttempts(t *testing.T) {

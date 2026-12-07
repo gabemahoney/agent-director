@@ -82,6 +82,9 @@ func checkCleanupOwnership(l Loaded) error {
 	// Every retained Start must still have an ownership entry, including a
 	// failed Start whose process binding was never completed.
 	for _, c := range l.Bundle.Cases {
+		if caseStartNeverRan(l, c) {
+			continue // A Case whose Start never ran has no process to own.
+		}
 		instance := argValue(c.Start.Argv, "--instance-id")
 		found := false
 		for _, owned := range l.Manifest.Owned {
@@ -94,6 +97,31 @@ func checkCleanupOwnership(l Loaded) error {
 		}
 	}
 	return nil
+}
+
+func caseStartNeverRan(l Loaded, c Case) bool {
+	if !reflect.DeepEqual(c.Start, runner.Command{}) || c.After.Identity != (Identity{}) {
+		return false
+	}
+	if _, err := l.read("commands.jsonl"); err != nil {
+		return false
+	}
+	for _, command := range l.Commands {
+		if len(command.Argv) < 2 || command.Argv[1] != "spawn" && command.Argv[1] != "resume" {
+			continue
+		}
+		otherStart := false
+		for _, other := range l.Bundle.Cases {
+			if other.ID != c.ID && reflect.DeepEqual(command, other.Start) {
+				otherStart = true
+				break
+			}
+		}
+		if !otherStart {
+			return false
+		}
+	}
+	return true
 }
 
 // provenNoSessionRefusal is shared by live dispatch and retained cleanup.
