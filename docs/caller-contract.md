@@ -2956,6 +2956,7 @@ A summary entry with a non-null `request` records nothing and reports that
 request's stored `hook_gone_at`. A descendant's fallen-back request can keep that field null
 until its owner is read, or if the existing nonwaiting write cannot commit;
 reading an ancestor does not record it.
+Family reads never wait for the store's write lock.
 
 A busy Family Read returns null for `prompt_marker` or
 `family_outstanding_prompts`: agent-director couldn't read the Family just

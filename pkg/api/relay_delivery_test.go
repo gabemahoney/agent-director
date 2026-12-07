@@ -374,6 +374,20 @@ func TestOutstandingPromptsShareFirstFallback(t *testing.T) {
 	}
 }
 
+// ackBetweenSamplesFamilyStore exposes Family reads only for the causal ack test.
+type ackBetweenSamplesFamilyStore struct {
+	*readLeaseStore
+	family *store.Store
+}
+
+func (s *ackBetweenSamplesFamilyStore) ReadFamilyPromptCounts(wait time.Duration) ([]store.FamilyPromptReach, error) {
+	return s.family.ReadFamilyPromptCounts(wait)
+}
+
+func (s *ackBetweenSamplesFamilyStore) ReadFamilyPrompts(id string, wait time.Duration) (store.FamilyPromptRows, error) {
+	return s.family.ReadFamilyPrompts(id, wait)
+}
+
 // b.5to: the hook acknowledges between the initial and final samples. Every
 // public projection must describe the acknowledged request from that call.
 func TestOutstandingPromptsAckBetweenSamples(t *testing.T) {
@@ -392,14 +406,9 @@ func TestOutstandingPromptsAckBetweenSamples(t *testing.T) {
 		e.pc.Set(relayEnvHook.PID, procfix.Gone())
 		return nil
 	}}
-	row, err := api.Get(s, e.view(), e.id)
+	row, err := api.Get(&ackBetweenSamplesFamilyStore{readLeaseStore: s, family: e.s}, e.view(), e.id)
 	if err != nil {
 		t.Fatal(err)
-	}
-	// readLeaseStore hides the optional Family Read, so both prompt arrays
-	// are unknown while the original request/delivery assertions still apply.
-	if row.OutstandingPrompts != nil || row.FamilyOutstandingPrompts != nil {
-		t.Fatalf("prompt arrays = %+v, %+v; want null without Family Read", row.OutstandingPrompts, row.FamilyOutstandingPrompts)
 	}
 	if !acked || len(row.PermissionRequests) != 0 || len(row.UnprovenRequests) != 1 {
 		t.Fatalf("ack=%v permissions=%+v unproven=%+v", acked, row.PermissionRequests, row.UnprovenRequests)
@@ -407,6 +416,13 @@ func TestOutstandingPromptsAckBetweenSamples(t *testing.T) {
 	info := row.UnprovenRequests[0]
 	if info.Decision == nil || *info.Decision != "allow" || info.Delivery != api.DeliveryDelivered || info.HookGoneAt != nil || !e.request(t).DeliveredAt.Equal(e.now) {
 		t.Fatalf("acknowledged request = %+v; want delivered allow with no hook_gone_at", info)
+	}
+	if len(row.OutstandingPrompts) != 1 || row.OutstandingPrompts[0].Kind != "answered_may_still_show" ||
+		row.OutstandingPrompts[0].Request == nil || !reflect.DeepEqual(*row.OutstandingPrompts[0].Request, info) {
+		t.Fatalf("own prompts = %+v; want answered_may_still_show with final request %+v", row.OutstandingPrompts, info)
+	}
+	if row.FamilyOutstandingPrompts == nil {
+		t.Fatal("family_outstanding_prompts must be non-null with Family reads")
 	}
 }
 
@@ -561,10 +577,11 @@ func TestFamilyPromptReadFailures(t *testing.T) {
 	}
 }
 
+// F15 "read again": a busy Family read preserves earlier results until the retry.
 // b.5to D4/D6: a native Family read retaining this Client's only connection
 // preserves the earlier envelope except for the documented unknown fields;
 // following the read-again advice restores the populated result.
-func TestFamilyPromptsBusyPreserveEarlierResults(t *testing.T) {
+func TestAdviceFollow_F15_FamilyPromptsBusyReadAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, agent string
@@ -728,12 +745,12 @@ func TestFamilyPromptsBusyPreserveEarlierResults(t *testing.T) {
 				}
 				switch verb {
 				case "get":
-					adviceAssertManifest(t, verb, "outstanding_prompts", "unknown, read the row again, never an all-clear")
-					adviceAssertManifest(t, verb, "family_outstanding_prompts", "unknown, read the row again")
+					adviceAssertManifest(t, verb, "outstanding_prompts", "read again")
+					adviceAssertManifest(t, verb, "family_outstanding_prompts", "read again")
 				case "get-many":
-					adviceAssertManifest(t, verb, "spawns", "unknown: read that row again")
+					adviceAssertManifest(t, verb, "spawns", "read again")
 				case "list":
-					adviceAssertManifest(t, verb, "spawns", "unknown: read again")
+					adviceAssertManifest(t, verb, "spawns", "read again")
 				}
 				release()
 				if err := api.WaitClientStoreForTest(c, r.ID, 10*time.Second); err != nil {
