@@ -24224,7 +24224,17 @@ It leaves the candidate and fresh store installed. Future setup must reuse
 these helpers, not add another installer, login probe or template writer.
 
 `ReadIdentity`/`Collect` bind immutable readiness, log, trail and rollout
-boundaries to each Start before reclaim. `InventoryLogFolder` records bounded
+boundaries to each Start before reclaim. Independent absence MUST reuse
+`observeStart`/`observeRollouts`, `rolloutObserver.capture` and
+`checkRolloutObservation` (with its indexed-evidence validation). They bind a
+pre-Start baseline and bounded effective-home inventory to each capture,
+cover every UTC offset from -12h through +14h without trusting the local zone,
+and directly check owned resume transcripts outside the date window.
+`safeRolloutDirectory` shares owner/world-write/group checks between collection
+and analysis. Reuse these helpers for every no-input/no-session consumer,
+including reused and completed-goal Starts; empty product fields supply no
+independent absence. Missing historical observations remain missing.
+`InventoryLogFolder` records bounded
 direct-file metadata after an already-counted turn. The independent status
 poller cannot gate an immediate send. `Load`/`Analyze`, `ParseRollout`/
 `VerifyWholeInput`, `MeasureDelay`, `Concurrent`, `ValidateInventory` and
@@ -24233,14 +24243,21 @@ results, four-kind immediate coverage, source-bound first-read result profiles,
 logical input integrity, delay summaries and validated size evidence. Reuse
 these adapters for later cases rather than a second rollout parser or oracle.
 Compatible repairs retain attempt history; contradictions and unresolved cleanup
-obligations survive. Proven never-launched owners require a later, compatible,
+obligations survive. `checkPauseOutcome`/`checkExit` distinguish evidenced
+unsuccessful pause or contradictory final state (`fail`) from missing/interrupted
+proof (`not_completed`). Live finalization retains that failure; a compatible
+later pass cannot erase it, regardless of import order, across matrix,
+lifecycle, startup and goal consumers. Proven never-launched owners require a later, compatible,
 fully passing campaign cleanup to resolve their obligations; the original
 incomplete records remain. A selected-phase or complete items-1–5 pass never
 claims full qualification.
 
-Startup and goal cases MUST reuse those lifecycle/collection helpers and
-`checkWholeInputThroughExit`: a one-prompt fixture remains exactly one completed
-input/turn through exit, preserving its rollout prefix and bound conversation.
+Matrix, planned-waiting, startup and goal input cases MUST reuse
+`checkWholeInputThroughExit`: exactly one whole input and completed turn through
+exit, preserving After's bytes and Start/session/transcript binding, with no
+additional user input or automatic/model turn. Live acceptance and adoption of
+Ended as a resume baseline wait for it; send charging is unchanged.
+Startup and goal cases also reuse the lifecycle/collection helpers.
 `PersonStep`/`AnswerPersonRevision` reuse the stable-draw and revision-bound
 publication path: immutable selections, no-input re-observations and one
 unchanged deadline per logical step. Only that explicit person boundary reads
@@ -24321,11 +24338,14 @@ pins. Retain only indexed, rule-consumed artifacts under the allowlist; keep
 private originals, account data and secrets outside git. Preserve absent
 metadata as absent.
 
-Startup and goal positives MUST use their registered real `cr-e37i` captures,
-including RPC, helper exit and the no-input resume/reuse chain. Complete-campaign
-replay preserves original partial observations, non-PASS history, counts,
-closeout and independent goal threads; aggregate PASS does not require every
-partial attempt to load without missing evidence.
+Startup and goal tests MUST start from their registered real `cr-e37i`
+captures, including RPC, helper exit and the no-input resume/reuse chain.
+A real specimen or original positive verdict is not a positive control for an
+independent observation it never retained. Complete-campaign replay preserves
+original partial observations, non-PASS history, counts, closeout and independent
+goal threads; historical campaigns remain incomplete where the corrected oracle
+requires missing evidence. Positive controls requiring new observations use
+the explicit modeled helper above and label that evidence as synthetic.
 
 Portable whole-qualification and CLI tests MUST reuse `AlteredSources` in
 `internal/readinessfix/sources.go`: it rebinds private real-capture copies to
