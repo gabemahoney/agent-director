@@ -72,6 +72,7 @@
 // from the production type or manifest.
 // CheckRetainedCursorLightList uses registered Cursor bindings and a SQLite
 // version conflict to check actual CLI/MCP fallback rows and final markers.
+// Future Light Row tests must reuse these helpers for the checks they cover.
 //
 // # Read-surface goldens (b.3ie)
 //
