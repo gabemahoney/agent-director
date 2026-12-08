@@ -24,8 +24,9 @@ length guideline to keep the phase families beside their shared operations.
 
 Before building a kit for a live attempt, run `TestQualificationSetupReplay`
 and `TestQualificationWorkloadReplay` in `runner/qualification_replay_test.go`,
-and `TestDeliverySwitchReplay` in `runner/delivery_switch_replay_test.go`, on the
-intended source in scheduler containers, both normally and under `-race`. Run the independent real-clock
+and `TestDeliverySwitchReplayLifecycle`, `TestDeliverySwitchReplayMemory` and
+`TestDeliverySwitchReplayEvidence` in `runner/delivery_switch_replay_test.go`, on
+the intended source in scheduler containers, both normally and under `-race`. Run the independent real-clock
 K1/K2, recorded a2 paste/long-tool and a3 refusal/progress regressions alongside
 it; setup prefixes do not replace their judgments. The scheduler command is:
 
