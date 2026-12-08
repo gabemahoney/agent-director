@@ -160,7 +160,7 @@ export type {
 export type {
   SpawnParams, SpawnResult,
   StatusParams, StatusResult, ContextReading,
-  GetParams, GetResult,
+  GetParams, GetResult, PriorSession,
   GetManyParams, GetManyResult,
   SendKeysParams, SendKeysResult,
   ReadPaneParams, ReadPaneResult,

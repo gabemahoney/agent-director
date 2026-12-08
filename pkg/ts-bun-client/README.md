@@ -194,6 +194,12 @@ State and family settling use the binary's
 [`[state] settle_ms`](../../docs/configuration.md#settle-time-state).
 Commands judge live state, which may differ from the reported state.
 
+`GetResult` also carries `transcript_status` (`"present"`, `"never_written"`,
+`"rotated"` or `"no_session"`) and `prior_sessions: PriorSession[]` (never null).
+Each archived session has string `session_id`, `jsonl_path` (possibly empty)
+and `recorded_at` (RFC3339) fields. These are the current life's history,
+newest first, excluding the current session, for inspection only.
+
 ### getMany
 
 Only `get`'s `GetResult` and each found `getMany` row carry the required

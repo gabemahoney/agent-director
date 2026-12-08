@@ -818,8 +818,20 @@ export interface GetParams {
     /** Id of the Spawn to fetch. */
     instance_id: string;
 }
+/** One archived session of the current life, listed for inspection only. */
+export interface PriorSession {
+    session_id: string;
+    /** Recorded transcript path; may be empty. */
+    jsonl_path: string;
+    /** Archive time (RFC3339). */
+    recorded_at: string;
+}
 /** One tracked agent row, with its current session and request facts. */
 export interface GetResult {
+    /** Recorded transcript summary; not a fresh file check. */
+    transcript_status: "present" | "never_written" | "rotated" | "no_session";
+    /** Current life's archived sessions, newest first, excluding the current session; never null. */
+    prior_sessions: PriorSession[];
     /** Codex latest task boundary: error-key presence, cleared by task_started; null for other agents or unavailable evidence. Live, independent of state settling; input alone does not clear it or prove readiness. */
     last_turn_errored: boolean | null;
     /** Published current Launch coverage; pending resume/reuse retains it until successful creation publishes its candidate. */
