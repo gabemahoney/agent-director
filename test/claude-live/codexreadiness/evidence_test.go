@@ -56,10 +56,10 @@ func TestCodexReadinessEnvelopeAndPrerequisites(t *testing.T) {
 				f.b.Campaign.Contract.Inputs["docs/caller-contract.md"] = contractInputs["docs/caller-contract.md"]
 				want = "fail"
 			case "profile-v4-with-v3-inputs":
-				f.b.Campaign.Contract = Profile{ID: currentProfileID, Inputs: maps.Clone(retainedV3ContractInputs), PendingSeconds: 20}
+				f.b.Campaign.Contract = Profile{ID: retainedV4ProfileID, Inputs: maps.Clone(retainedV3ContractInputs), PendingSeconds: 20}
 				want = "fail"
 			case "profile-v3-with-v4-inputs":
-				f.b.Campaign.Contract = Profile{ID: retainedV3ProfileID, Inputs: maps.Clone(contractInputs), PendingSeconds: 20}
+				f.b.Campaign.Contract = Profile{ID: retainedV3ProfileID, Inputs: maps.Clone(retainedV4ContractInputs), PendingSeconds: 20}
 				want = "fail"
 			case "product":
 				f.b.Product.Product = strings.Repeat("0", 64)
@@ -143,7 +143,8 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 		{ID: "codex-0166-fallback-20s-v1", Inputs: retainedContractInputs, PendingSeconds: 20},
 		{ID: "codex-0166-fallback-20s-v2", Inputs: retainedV2ContractInputs, PendingSeconds: 20},
 		{ID: "codex-0166-fallback-20s-v3", Inputs: retainedV3ContractInputs, PendingSeconds: 20},
-		{ID: "codex-0166-fallback-20s-v4", Inputs: contractInputs, PendingSeconds: 20},
+		{ID: "codex-0166-fallback-20s-v4", Inputs: retainedV4ContractInputs, PendingSeconds: 20},
+		{ID: "codex-0166-fallback-20s-v5", Inputs: contractInputs, PendingSeconds: 20},
 	}
 	for _, original := range profiles {
 		t.Run(original.ID, func(t *testing.T) {
@@ -1069,7 +1070,7 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if c.Contract.ID != "codex-0166-fallback-20s-v4" || c.Contract.PendingSeconds != 20 || !reflect.DeepEqual(c.Contract.Inputs, contractInputs) || c.Contract.Validate() != nil {
+				if c.Contract.ID != "codex-0166-fallback-20s-v5" || c.Contract.PendingSeconds != 20 || !reflect.DeepEqual(c.Contract.Inputs, contractInputs) || c.Contract.Validate() != nil {
 					t.Fatalf("new setup did not use the current reviewed profile: %+v", c.Contract)
 				}
 				switch mode {
@@ -1080,6 +1081,7 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 						specimenFor(t, "setup").b.Campaign.Contract,
 						specimenFor(t, "cr-e37i-setup-1").b.Campaign.Contract,
 						{ID: retainedV3ProfileID, Inputs: maps.Clone(retainedV3ContractInputs), PendingSeconds: 20},
+						{ID: retainedV4ProfileID, Inputs: maps.Clone(retainedV4ContractInputs), PendingSeconds: 20},
 					} {
 						t.Run(profile.ID, func(t *testing.T) {
 							if err := profile.Validate(); err != nil {
