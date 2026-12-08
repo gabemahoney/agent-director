@@ -140,6 +140,17 @@ func cursorChildPermissionAcrossParentSwitch(t *testing.T, first *spawnFix, st *
 		t.Fatalf("delivered child request lost its hold before execution proof: %+v", delivered)
 	}
 	assertRelayPromptGuard(t, first, childPeer, beforeChild.ID, "delivered alone cannot release child")
+	// Settle the switched Codex parent's own readiness before checking child independence.
+	var readyParent api.SpawnRow
+	waitFor(t, "switched parent readiness", func() bool {
+		if err := json.Unmarshal(public.must("get", map[string]any{"instance_id": firstLaunch.ID}), &readyParent); err != nil {
+			t.Fatal(err)
+		}
+		return readyParent.State == store.StateWaiting
+	}, func() string { return fmt.Sprintf("%+v", readyParent) })
+	if readyParent.SessionID != "" || readyParent.Confirmations.State.Source == nil || *readyParent.Confirmations.State.Source != "agent_log" {
+		t.Fatalf("switched parent did not reach waiting through readiness without a session: %+v", readyParent)
+	}
 	parentAfterSwitch := readRow(t, first.DBPath, firstLaunch.ID)
 	if err := os.WriteFile(childPeer.Release, nil, 0600); err != nil {
 		t.Fatal(err)

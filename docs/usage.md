@@ -57,20 +57,24 @@ hooks or typing setting; an option is refused even after the `--`. The full list
 
 ## Spawn states
 
-A row is `pending` while its launch is in progress and its agent has not
-reported in; it becomes `waiting` once it does. If the agent runs but never
-reports in, the shared recovery checks can note it `unreported` (see
-[Maintenance](maintenance.md)).
+A row starts `pending` while its launch is in progress. It becomes `waiting`
+on report-in or, for a qualified Codex 0.166.0 launch, startup readiness.
+A fresh Codex spawn or finished-ID reuse, including Claude-to-Codex reuse,
+with no Startup Prompt, or a Codex resume that passes the
+[goal check](caller-contract.md#pending-rows-and-startup-screens), can reach
+`waiting` on the first eligible `status`, `get`, `get-many`, `list` or `sweep`
+after its current launch's readiness evidence appears, without input or a new turn.
 
-A Codex agent reports in at its first prompt, not when its screen opens, so
-its row stays `pending` until someone prompts it. Until then `pause` and
-`send-keys` without `allow_pending` (`--allow-pending` on the CLI) are
-refused on uncovered agents (once the agent has exited with an end
-report, `pause` ends the row instead; see the
-[caller contract](caller-contract.md#when-a-codex-agent-exits)). Pass the first prompt in the `spawn`
-arguments, or read the pane with `read-pane` and then type with
-`allow_pending` (see
-[Ordinary text submission](caller-contract.md#ordinary-text-submission)).
+Once `waiting`, ordinary first input needs neither `allow_pending` nor pane
+inspection, subject to the
+[startup contract and Named Limits](caller-contract.md#pending-rows-and-startup-screens).
+A Startup Prompt supplied in launch arguments keeps hook-driven report-in
+at the first prompt. Resume drops the saved Startup Prompt; its plain first
+input continues the retained conversation. Session identity and
+transcript availability are separate from readiness; see
+[The session](hooks.md#the-session). For a row that stays `pending`, follow
+the linked startup contract.
+
 After the first prompt the row moves with Codex's own events: a turn's
 prompt and tools read `working`, its end (`Stop`, or Esc) reads `waiting`,
 and a permission request reads `check_permission`. A turn that ends in an
@@ -91,7 +95,9 @@ agent may wait at the prompt. What the mark is for each agent, and what the
 reported `pre_trust` outcome means, is in
 [Settings](settings.md#pre-trust-for-codex).
 
-`state` is always the agent's own state. Beside it, `displayed_state` reads
+`state` follows the agent's reports and the
+[bounded recovery checks](caller-contract.md#bounded-recovery-on-state-reads),
+including Codex startup readiness above. Beside it, `displayed_state` reads
 `idle_screen` while a `working` Claude or Codex agent's pane looks the same
 on successive checks for the
 [configured time](configuration.md#idle-screen-timeout-state); `state` stays
@@ -216,8 +222,8 @@ helpers and subagent records are separate from AD child spawns and do not
 participate. Each agent's `state` remains local to that agent, as do its
 own-request fields (`permission_requests`, `unproven_requests` and
 `outstanding_prompts`) on `get` and `get-many`.
-`family_state` reports activity; `waiting` never proves no prompt remains.
-For a descendant's prompt detail, use the
+`family_state` reports activity. Neither its `waiting` nor the agent's own
+`waiting` proves no prompt remains. For own and descendant prompt detail, use the
 [Family Summary](permissions.md#outstanding-prompts).
 See [reporting limits](caller-contract.md#family-reporting-limits)
 before acting on a family value.
@@ -924,6 +930,9 @@ On uncovered Codex in `working`, `check_permission` or `ask_user`, plain
 `pause` sends an identity-checked SIGTERM and keeps the session for `resume`; see
 [busy Codex pause](caller-contract.md#keyless-pause-of-busy-uncovered-codex).
 On uncovered `waiting` agents, `pause` asks the agent to exit. All keep the row.
+A Codex row that reads `waiting` from readiness can be paused before its First
+Input; see [Codex exit handling](caller-contract.md#when-a-codex-agent-exits)
+for session availability and recovery.
 `resume` relaunches
 it under the same id with the last agent's latest reported session, so the
 conversation carries on if that agent can reopen it. `resume` accepts no
@@ -982,12 +991,10 @@ precedence over replayed settings. `resume` does not apply spawn's argument refu
 [argument recognition limits](caller-contract.md#spawn-and-template-input-refusals).
 A resumed Claude row stays `pending` until Claude reports SessionStart,
 then becomes `waiting`; startup or trust waits and missed hooks can prolong
-`pending`. A resumed Codex row reports in
-only at its first prompt, so it reads `pending` until then and `pause` and
-`send-keys` without `allow_pending` are refused (see
-[Spawn states](#spawn-states); once the agent has exited with an end report,
-`pause` ends the row instead, see the
-[caller contract](caller-contract.md#when-a-codex-agent-exits)).
+`pending`. A qualified Codex resume that passes the goal check can reach
+`waiting` before its first input, retaining its session and history; see
+[Spawn states](#spawn-states). For pending or unavailable readiness, follow
+the [startup contract](caller-contract.md#pending-rows-and-startup-screens).
 
 To reconnect covered Claude without ending a turn it started after you looked,
 pause it only if it is waiting, and resume only once that pause succeeds:

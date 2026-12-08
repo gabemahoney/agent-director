@@ -394,7 +394,7 @@ type sendKeysGuard struct {
 // with outcome not_started before typing. The wait revalidates the launch,
 // waiting state, pane ownership and relay/dialog guards; fresh rows also
 // retain the original session and turn count. Input admission follows.
-// Pending admission still accepts only the launch's initial SessionStart
+// Claude pending admission still accepts only the launch's initial SessionStart
 // report-in as a row change, a resumed launch's keeping or rotating its
 // session id. Validation, state, relay, tmux, admission and cleanup errors
 // retain their existing classifications; attempted input is
@@ -796,6 +796,9 @@ func (r *sendKeysRun) run(params SendKeysParams) (resultErr error) {
 
 // sendPrepared shares manual transport and ownership checks with native agents.
 func (r *sendKeysRun) sendPrepared(plan sendKeysPlan, params SendKeysParams) error {
+	// Retain the Codex path first sampled, including when admission accepts a
+	// concurrent Readiness Move. Pending-origin sends keep their hook check;
+	// waiting-origin sends keep today's empty manual success result.
 	row := r.row
 	if plan.enter {
 		// A literal retry after a text call with Enter would type the text
@@ -840,8 +843,8 @@ func (r *sendKeysRun) send(plan sendKeysPlan, params SendKeysParams) error {
 		}
 	}
 	// Claude startup readiness precedes admission: Admit freezes the row
-	// guard, and the initial same-process SessionStart report-in is the only
-	// row change admission accepts (sameInputPreparation).
+	// guard. Admission accepts initial same-process report-in or the exact
+	// Codex Readiness Move (sameInputPreparation).
 	if r.terminal != nil {
 		if err := r.waitTerminalRaw(paneID, params); err != nil {
 			return err
@@ -1217,8 +1220,8 @@ func relayGuard(s relayGuardStore, j relayJudge, hold time.Duration, row Spawn, 
 // isInteractiveState returns true iff the supplied state value belongs to
 // the set of live conversational states send-keys drives without
 // AllowPending. pending is excluded: it means a launch (spawn, reuse or
-// resume) is in progress until its agent reports in, and send-keys reaches
-// such a launch only with AllowPending (sendKeysStateGuard).
+// resume) has neither reported in nor made an eligible Codex Readiness Move.
+// Send-keys reaches such a launch only with AllowPending (sendKeysStateGuard).
 func isInteractiveState(state string) bool {
 	switch state {
 	case store.StateWaiting, store.StateWorking, store.StateAskUser, store.StateCheckPermission:

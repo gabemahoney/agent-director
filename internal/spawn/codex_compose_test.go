@@ -3,6 +3,8 @@ package spawn
 import (
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -10,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/inputdelivery"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
 )
@@ -35,6 +38,7 @@ type codexIn struct {
 	cwd        string
 	extraEnv   map[string]string
 	noPreTrust bool
+	readiness  *codexReadinessPreparation
 }
 
 // codexOut is what a composer returns: the create's argv and environment, the
@@ -77,11 +81,66 @@ var codexComposers = []struct {
 
 // codexResolved is the Resolved of a Codex spawn or reuse for in.
 func codexResolved(in codexIn) Resolved {
-	return Resolved{SpawnParams: SpawnParams{
+	r := Resolved{SpawnParams: SpawnParams{
 		Agent: store.AgentCodex, CWD: in.cwd, InstanceID: "id-codex-1", TmuxSessionName: "cd-codex-1",
 		RelayMode: "off", AgentArgs: in.args, AgentDirectorLabels: map[string]string{"role": "worker"},
 		ExtraEnv: in.extraEnv, NoPreTrust: in.noPreTrust,
 	}}
+	if in.readiness != nil {
+		r.codexReadiness = in.readiness
+		r.LaunchStoreID, r.LaunchToken = "store", "token"
+	}
+	return r
+}
+
+// b.e37: composition consumes a supplied observation without probing or
+// writing files; generated logging stays out of both caller and saved intent.
+func TestCodexReadinessComposeEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		intent  map[string]string
+		want    string
+		present bool
+	}{
+		{"absent", map[string]string{"KEEP": "value"}, "", false},
+		{"empty", map[string]string{"KEEP": "value", "RUST_LOG": ""}, "codex_tui::app::startup=info", true},
+		{"explicit", map[string]string{"KEEP": "value", "RUST_LOG": "warn,other=debug"}, "warn,other=debug,codex_tui::app::startup=info", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("RUST_LOG", "inherited=trace")
+			withStubExe(t, codexTestExe)
+			before := maps.Clone(tc.intent)
+			// This program does not exist: pure composition must not execute it.
+			v := inputdelivery.ProgramVersion{Program: filepath.Join(home, "not-executable"), Output: "codex-cli 0.166.0"}
+			r := codexResolved(codexIn{extraEnv: tc.intent, readiness: &codexReadinessPreparation{version: v, record: CodexReadinessRecord{Watched: true}}})
+			for range 2 {
+				got, err := ComposeLaunch(r, codexConfig(false, false, 0))
+				if err != nil {
+					t.Fatal(err)
+				}
+				value, present := got.Create.Env["RUST_LOG"]
+				if value != tc.want || present != tc.present || got.Create.Env["KEEP"] != "value" {
+					t.Fatalf("launch env=%v; want RUST_LOG=%q present=%v", got.Create.Env, tc.want, tc.present)
+				}
+				if !maps.Equal(tc.intent, before) || !maps.Equal(got.Row.ExtraEnv, before) {
+					t.Fatalf("generated intent persisted: input=%v row=%v; want %v", tc.intent, got.Row.ExtraEnv, before)
+				}
+				if got.Create.Command[0] != v.Program || got.Create.ProgramVersion == nil || *got.Create.ProgramVersion != v {
+					t.Fatalf("observed executable/version not carried: %q %+v", got.Create.Command[0], got.Create.ProgramVersion)
+				}
+				if len(got.Files) != 1 || string(got.Files[0].Content) != `{"watched":true,"reason":""}` {
+					t.Fatalf("watched record description: %+v", got.Files)
+				}
+				// Recompose saved intent, as a reuse does, without accumulating directives.
+				r.ExtraEnv = got.Row.ExtraEnv
+			}
+			if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+				t.Fatalf("composition wrote files: %v, %v", entries, err)
+			}
+		})
+	}
 }
 
 // codexPreTrusts are the three pre-trust outcomes and the inputs that give

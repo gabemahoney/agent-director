@@ -192,7 +192,7 @@ func runSpawnWithReuseStore(s *store.Store, collisions spawn.CollisionChecker, r
 	var held *spawn.HeldNameError
 	if errors.As(err, &held) {
 		err := spawnHeldName(s, t, pc, now, lg, held)
-		if spawn.IsPaneOnly(r.Agent) {
+		if spawn.IsPaneOnly(r.Agent) || r.Agent == store.AgentCodex {
 			spawn.ReclaimLaunchFiles(s.StoreID(), held.Token, lg)
 		}
 		return SpawnResult{}, err
@@ -269,9 +269,13 @@ func hasControlChar(id string) bool {
 // removed on a switching reuse; omitted when empty), and pre_trust (what
 // the launch's
 // folder-trust pre-trust did: ok, skipped or failed; a failure never fails
-// the spawn) without waiting for the agent; the row is pending from its
-// insert until the agent reports in (Cursor: verified first prompt), then
-// waiting. Cursor initialization, session creation and requested mode validation
+// the spawn) without waiting for the agent. The row starts pending, then
+// waiting on report-in (Cursor: verified first prompt), or on readiness for a
+// watched Codex spawn/reuse without a Startup Prompt, including Claude-to-Codex
+// reuse. Eligible status/get/get-many/list/sweep checks can make that move
+// before First Input and SessionStart; it supplies no session id, transcript
+// or startup provenance, which still come from hooks. See
+// docs/caller-contract.md#pending-rows-and-startup-screens. Cursor initialization, session creation and requested mode validation
 // happen asynchronously; this result confirms none of them. [Client.Get],
 // [Client.GetMany] and [Client.Status] expose recorded Cursor failures as
 // failure_reason; the gateway also renders failures in its pane. Trail events

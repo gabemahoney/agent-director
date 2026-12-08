@@ -116,6 +116,10 @@ type SpawnRow struct {
 	// in yet (its SessionStart hook); it may be loading or waiting at a
 	// startup prompt. A resumed pending row keeps its session id and history;
 	// a non-empty SessionID tells it from a fresh one.
+	// Watched Codex Starts (spawn/reuse without a Startup Prompt, or resume)
+	// can reach waiting on
+	// readiness before SessionStart; this supplies no session/transcript/provenance.
+	// See docs/caller-contract.md#pending-rows-and-startup-screens.
 	State string `json:"state"`
 	// FailureReason is the sanitized Cursor failure for the reported state's
 	// current interval, or null. Waiting records a failed turn; missing records
@@ -193,6 +197,9 @@ type SpawnRow struct {
 	// with millisecond precision. Present only on a pending row; nil (and
 	// omitted from JSON) otherwise (SR-22.2).
 	LaunchStartedAt *time.Time `json:"launch_started_at,omitempty"`
+	// ReadinessUnavailable explains why the current raw-pending Codex Start
+	// cannot be watched; omitted without a current record reason. It grants no authority.
+	ReadinessUnavailable string `json:"readiness_unavailable,omitempty"`
 	// LivenessUnverifiedSince is the RFC3339 timestamp of the first check that
 	// noted this live row (left it unverified, or noted it unreported,
 	// b.kdf); it is kept while later checks change LivenessNote, unreported
@@ -214,9 +221,11 @@ type SpawnRow struct {
 	// Or it is unreported, on a pending row past the pending grace period
 	// (b.kdf): its agent is alive, but no hook has reported since its launch,
 	// so it may sit at a Claude Code startup screen or idle at its prompt.
-	// The row stays pending; the caller reads its pane and, only having
+	// Without a successful Codex Readiness Move the row stays pending;
+	// the caller reads its pane and, only having
 	// looked, sends keys with allow_pending. A later check that finds the
-	// agent alive keeps the note, and the agent's next hook clears it.
+	// agent alive keeps the note; an applied hook or a successful Codex
+	// Readiness Move clears it and LivenessUnverifiedSince.
 	// unreported never replaces provenance_conflict. Nil (omitted) when NULL
 	// in the store. Same "" == NULL mapping.
 	LivenessNote *string `json:"liveness_note,omitempty"`
@@ -588,6 +597,7 @@ func getSettled(s GetStore, v RelayView, settle store.SettleRead, instanceID str
 		UnprovenRequests:        []PermissionRequestInfo{},
 		PriorSessions:           []PriorSession{},
 	}
+	out.ReadinessUnavailable = readinessUnavailable(s, row)
 	out.ProcessLiveness, out.Confirmations = mainFields(s, row, settle)
 	observation, err := busySendObservationOf(s, row)
 	if err != nil {

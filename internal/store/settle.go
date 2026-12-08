@@ -106,9 +106,10 @@ const immediateSettleSet = `permission_epoch = permission_epoch + CASE WHEN stat
        state_changed_ms = CASE WHEN state = ? THEN state_changed_ms ELSE ` + nowMsSQL + ` END`
 
 // immediateStateSet is the SET fragment of an immediate write of V: any
-// terminal value (ended, missing), a hook's included, and every write that is
-// not a hook's (find-missing's mark, EndHeldLaunch, MoveToPending,
-// ResetForReuse, resume's and reuse's restores). V reports at once and becomes
+// terminal value (ended, missing), a hook's included, and explicit launch or
+// recovery transitions (find-missing's mark, EndHeldLaunch, MoveToPending,
+// ResetForReuse, resume's and reuse's restores). Readiness instead uses
+// hookStateSet's settling. V reports at once and becomes
 // the last settled value. Its placeholders are V five times (immediateStateArgs).
 const immediateStateSet = `state = ?, ` + immediateSettleSet
 

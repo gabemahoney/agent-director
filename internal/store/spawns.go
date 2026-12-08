@@ -68,7 +68,8 @@ func validateRowAgent(agent string) error {
 // session id and history (SR-22.1). The writes that set it are a spawn's
 // insert (InsertPending), reuse's reset (ResetForReuse) and resume's move
 // (MoveToPending). The agent's report-in (SessionStart, pending -> waiting)
-// ends it, as does any other write that sets another state, such as
+// ends it, as does a watched Codex spawn/reuse readiness move or any other
+// write that sets another state, such as
 // find-missing's mark or a failed resume's restore (RestoreAfterFailedResume).
 const (
 	StatePending         = "pending"

@@ -80,9 +80,20 @@ import "testing"
 // lowering it to 14660 (free downward step).
 // On 2026-11-21 b.y7g describes busy Codex signal pause while trimming the
 // end-report wording, lowering it to 14657 (free downward step).
-// b.cqr: the send-keys summary names the turn-error hold within a smaller entry.
-// b.7ff: TestHelpSizeGuard measured 14639 in scheduler job j20261206071554-f61655.
-const helpStdoutBytes = 14639
+// On 2026-11-22 b.e37 qualifies Codex spawn/reuse readiness and trims
+// repeated description words, lowering it to 14654 (free downward step).
+// Repair 2 restores the pinned retry advice and trims read-pane wording,
+// lowering it to the measured 14648 (free downward step).
+// On 2026-11-22 b.e37's main merge combines both sides' additions; lossless
+// expire/kill wording trims lower it to 14638 (free downward step).
+// b.e37's watched-resume contract and wording trims lower it to 14637
+// (free downward step).
+// b.cqr adds the ordinary Codex turn-error hold to the merged help.
+// On 2026-12-04 merging main f266a64c into b.e37 lowers it to 14626 (free downward step, SR-20.6).
+// On 2026-12-06 merging main 8589ec35 retains Claude delivery and Codex
+// readiness with lossless wording trims: 14613 bytes by source serialization.
+// The scheduler quick check verifies the binary measurement.
+const helpStdoutBytes = 14613
 
 // helpHardCap is the user's hard cap on `agent-director help` stdout, in
 // bytes. Help stdout must stay at or under it, with no slack.

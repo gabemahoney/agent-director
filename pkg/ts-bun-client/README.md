@@ -167,6 +167,11 @@ support and behaviour.
 
 `StatusResult` and `GetResult` also carry:
 
+- Optional `readiness_unavailable?: string`, a reason for the current
+  raw-pending Codex Start: `version_unqualified` or `resume_goal`, with other
+  values allowed. Omitted without a record reason. See the
+  [startup contract](../../docs/caller-contract.md#pending-rows-and-startup-screens)
+  for its meaning and handoff action.
 - `process_liveness: ProcessLiveness` (`"alive" | "exited" | "unknown"`).
 - `confirmations: Confirmations`: exactly `state`, `process_liveness` and
   `displayed_state`. Each `Confirmation` has non-null `status`
@@ -229,6 +234,8 @@ An empty array means no known counted prompt; null means unknown. See
 meanings and coverage, and the
 [caller contract](../../docs/caller-contract.md#permission-relay) for
 answering, minimum serving-binary version, busy-read behavior and failed reads.
+Prompt reports follow raw eligibility without a settle delay; a settled
+`state` or `family_state` of `waiting` does not empty them.
 
 `get` and each found `getMany` row expose `busy_send`; covered rows also
 include `agent_defaults`, `delivery` and `delivery_capabilities`. `status`
@@ -295,8 +302,8 @@ The empty marker has count 0 and `[]` owners; null means the Family Read was
 busy, so read again. Filters and limit do not shrink returned rows' Families.
 The marker carries no prompt detail; list adds no full prompt arrays. Use the
 [two-call procedure](../../docs/caller-contract.md#permission-relay) for
-summaries. Neither `get` nor `getMany` gains the marker; `status` gains
-neither prompt field.
+summaries. Neither `get` nor `getMany` carries the marker; `status` carries
+no prompt fields.
 
 ### listSubagents
 

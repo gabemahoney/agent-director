@@ -1,7 +1,8 @@
 // Package codexfix holds test fixtures for Codex's own files and shapes. It is
 // a leaf test-support package: it imports no other test-support package
 // (storefix imports it, never the reverse), and nothing in the production code
-// graph imports it. Its folders are always under t.TempDir(), never ~/.codex.
+// graph imports it. Its folders are caller-owned temporary locations (usually
+// t.TempDir()), never live Codex homes.
 package codexfix
 
 import (

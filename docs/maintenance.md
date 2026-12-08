@@ -116,13 +116,15 @@ lines carry `PATH` and `TMUX_TMPDIR`: the sweep must reach the tmux server the
 agents use. `HOME` is carried when it differs from the passwd home because the
 binary keeps its files in `$HOME/.config/agent-director`.
 
-See [Sweep results](caller-contract.md#sweep-results) for session reports,
-liveness outcomes, counters and check coverage. A `pending` row is not judged inside its grace
-period or while its launch owner is alive, except a Cursor row whose recorded
-gateway is gone.
+See [Sweep results](caller-contract.md#sweep-results) for session reports, liveness outcomes,
+counters and check coverage. Ordinary liveness checks skip a `pending` row
+inside its grace period or while its launch owner is alive, except a Cursor
+row whose recorded gateway is gone. Qualified
+[Codex startup readiness](caller-contract.md#pending-rows-and-startup-screens)
+remains eligible.
 
-Past its grace period, a `pending` row whose agent runs but has not reported
-in stays `pending` with `liveness_note` `unreported`. For covered Claude,
+Past its grace period, a live `pending` row without readiness or report-in
+gets `liveness_note` `unreported`. For covered Claude,
 inspect startup choices through the existing
 [direct-tmux procedure](permissions.md#answering-at-the-pane). For an uncovered
 agent, read the pane, then answer a startup choice only after judging the screen:

@@ -439,7 +439,7 @@ test("public-surface: Confirmations holds exactly three records of exactly five 
   const union = (name: string) => golden.match(new RegExp(`export type ${name} = ([^;]+);`))?.[1].replace(/\s+/g, " ").trim();
   expect(union("ProcessLiveness")).toBe(`"alive" | "exited" | "unknown"`);
   expect(union("ConfirmationStatus")).toBe(`"confirmed" | "not_confirmed" | "unknown" | "pending"`);
-  expect(union("ConfirmationSource")).toBe(`"agent_event" | "caller_command" | "process" | "tmux" | "pane" | "transcript" | "store"`);
+  expect(union("ConfirmationSource")).toBe(`"agent_event" | "agent_log" | "caller_command" | "process" | "tmux" | "pane" | "transcript" | "store"`);
   expect(union("ConfirmationReason")).toBe(`"no_evidence" | "unreadable" | "busy" | "stale_observation" | "deadline" | "operation_pending" | "pending_grace" | "unsupported" | "commit_unconfirmed"`);
 });
 
@@ -511,3 +511,13 @@ test("public-surface: delivery_capabilities declares force and Confirm From Tran
     ["ForceStateCapability", /\boutcome\s*:\s*"handed_over"\s*\|\s*"pending"\s*\|\s*"refused"\s*;/],
   ] as const) expect(interfaceBody(types, iface), iface).toMatch(shape);
 });
+
+
+test.each(["StatusResult", "GetResult", "ListRow"])(
+  "public-surface: %s keeps readiness reasons on Full Rows only",
+  (iface) => {
+    const body = interfaceBody(typesGolden(), iface);
+    if (iface === "ListRow") expect(body).not.toMatch(/\breadiness_unavailable\??\s*:/);
+    else expect(body).toMatch(/\breadiness_unavailable\?\s*:\s*string\s*;/);
+  }
+);

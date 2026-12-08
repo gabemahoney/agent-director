@@ -1,0 +1,2 @@
+{"cause":"codex_tui_readiness_marker","event":"ad.spawn.state_transition","instance_id":"live-f3003ec3-57a0-4528-abaf-cb73c8c3b8bb-subject-30","new_state":"waiting","prior_state":"pending","triggering_event_name":"codex_ready","ts":"2026-12-04T01:49:34.389Z"}
+{"event":"ad.find_missing.tick","instance_id":"live-f3003ec3-57a0-4528-abaf-cb73c8c3b8bb-subject-30","new_state":"ended","prior_state":"waiting","ts":"2026-12-04T01:49:39.668Z"}

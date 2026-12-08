@@ -497,7 +497,7 @@ func NormalizeReadSurfaceProbes(t testing.TB, out string, from, to time.Time, fi
 var (
 	confirmationKeys     = []string{"checked_at", "confirmed_at", "reason", "source", "status"}
 	confirmationStatuses = []string{"confirmed", "not_confirmed", "unknown", "pending"}
-	confirmationSources  = []string{"agent_event", "caller_command", "process", "tmux", "pane", "transcript", "store"}
+	confirmationSources  = []string{"agent_event", "agent_log", "caller_command", "process", "tmux", "pane", "transcript", "store"}
 	confirmationReasons  = []string{"no_evidence", "unreadable", "busy", "stale_observation", "deadline",
 		"operation_pending", "pending_grace", "unsupported", "commit_unconfirmed"}
 	confirmationTime = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$`)

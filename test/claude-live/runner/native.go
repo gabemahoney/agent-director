@@ -79,6 +79,39 @@ func (r *Run) StartNative(ctx context.Context, id, cwd, session, settings, promp
 	return o, r.Evidence.JSON("raw/"+id+"-native-owner.json", o)
 }
 
+// KeepServer retains the run-owned tmux environment across zero-input pauses.
+// It uses the same labelled native ownership and stop path as native fixtures.
+func (r *Run) KeepServer(ctx context.Context, cwd string) error {
+	id := "live-" + r.Manifest.RunID + "-keeper"
+	o := Owned{Native: true, Agent: "fixture", InstanceID: id, LaunchToken: r.Manifest.RunID, CWD: cwd, Socket: r.Socket, Started: r.Now().UTC()}
+	r.Manifest.Owned = append(r.Manifest.Owned, o)
+	index := len(r.Manifest.Owned) - 1
+	_, b, err := r.Commands.Run(ctx, "keeper-start", 10*time.Second, "tmux", "-S", r.Socket, "new-session", "-d", "-P", "-F", "#{session_id} #{pane_pid}", "-s", id, "-c", cwd, "--", "sleep", "540")
+	if err != nil {
+		return err
+	}
+	fields := strings.Fields(string(b))
+	if len(fields) != 2 || !strings.HasPrefix(fields[0], "$") {
+		return errors.New("keeper identity unavailable")
+	}
+	o.TmuxID = fields[0]
+	o.PID, err = strconv.Atoi(fields[1])
+	if err != nil {
+		return err
+	}
+	r.Manifest.Owned[index] = o
+	if _, _, err = r.Commands.Run(ctx, "keeper-label", 5*time.Second, "tmux", "-S", r.Socket, "set-option", "-t", o.TmuxID, "@claude-live-run", r.Manifest.RunID); err != nil {
+		return err
+	}
+	start, alive, known := probe.NewProcChecker().StartTime(o.PID)
+	if !known || !alive || start == "" {
+		return errors.New("keeper process identity unavailable")
+	}
+	o.ProcessStart = start
+	r.Manifest.Owned[index] = o
+	return nil
+}
+
 func (r *Run) NativeTurns(id string, count int64) error {
 	found := false
 	for i := range r.Manifest.Owned {
@@ -111,6 +144,9 @@ func (r *Run) stopNativeProcess(ctx context.Context, index int) error {
 	o := r.Manifest.Owned[index]
 	if !o.Native || o.Socket != r.Socket || o.TmuxID == "" || o.PID <= 0 || o.ProcessStart == "" {
 		return errors.New("native ownership incomplete; runtime retained")
+	}
+	if err := r.inspectBeforeNativeStop(ctx); err != nil {
+		return err
 	}
 	_, label, err := r.Commands.Run(ctx, "native-check-label", 5*time.Second, "tmux", "-S", r.Socket, "show-option", "-v", "-t", o.TmuxID, "@claude-live-run")
 	if err != nil {

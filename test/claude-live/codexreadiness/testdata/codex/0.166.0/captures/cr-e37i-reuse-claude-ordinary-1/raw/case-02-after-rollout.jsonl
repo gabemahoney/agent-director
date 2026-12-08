@@ -1,0 +1,4 @@
+{"timestamp":"2026-12-04T21:47:55.240Z","type":"session_meta","payload":{"id":"30000000-0000-4000-8000-000000000007","cwd":"/home/tests/ad-test/cr-e37i/work","cli_version":"0.166.0"}}
+{"timestamp":"2026-12-04T21:47:55.240Z","type":"event_msg","payload":{"type":"task_started"}}
+{"timestamp":"2026-12-04T21:47:56.391Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Remember the word wordb12ccd4e. Reply with only wordb12ccd4e. Do not use tools."}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}
+{"timestamp":"2026-12-04T21:47:57.862Z","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"wordb12ccd4e"}}

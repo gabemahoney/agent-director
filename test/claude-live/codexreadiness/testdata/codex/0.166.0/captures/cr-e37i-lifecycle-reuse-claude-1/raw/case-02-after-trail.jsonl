@@ -1,0 +1,2 @@
+{"event":"ad.spawn.reused","instance_id":"live-6d66a914-698d-4459-bd3f-c2da9663b984-subject-20","prior_state":"ended","ts":"2026-12-04T21:51:18.397Z"}
+{"cause":"codex_tui_readiness_marker","event":"ad.spawn.state_transition","instance_id":"live-6d66a914-698d-4459-bd3f-c2da9663b984-subject-20","new_state":"waiting","prior_state":"pending","triggering_event_name":"codex_ready","ts":"2026-12-04T21:51:19.870Z"}

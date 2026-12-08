@@ -1,0 +1,163 @@
+package codexreadiness
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/gabemahoney/agent-director/test/claude-live/runner"
+)
+
+const currentProfileID = "codex-0166-fallback-20s-v6"
+const retainedV5ProfileID = "codex-0166-fallback-20s-v5"
+const retainedV4ProfileID = "codex-0166-fallback-20s-v4"
+const retainedV3ProfileID = "codex-0166-fallback-20s-v3"
+const retainedV2ProfileID = "codex-0166-fallback-20s-v2"
+const retainedProfileID = "codex-0166-fallback-20s-v1"
+
+// Setup uses only this reviewed profile. A changed input stops setup;
+// updating a hash requires re-reading its contract.
+// Re-read for b.qzj: Light Rows move diagnostics to full reads and preserve
+// SR-4.1, SR-4.2 and D7's Codex waiting/pending and manual send results.
+var contractInputs = map[string]string{
+	"docs/caller-contract.md":               "a9695d0dbe5e43df0498608ccc492601881e81f4da5f22e33355968fb3bc70ad",
+	"pkg/api/sendkeys.go":                   "65aea33f988ecda9398dc50fffb50a126e1c39835aade1489ddd8cbc0e9b317d",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "429f8bb650037490a822e49e57b61e0df2a647a8b4f580ff4ffd87e5534404e6",
+	"pkg/api/input_admission.go":            "c50c7f5affa4582ec35cc6b5eb95e7962263e545319e9ec7c1d86ee241736ff3",
+}
+
+// The b.qzj merge changes only the caller-contract input; all four
+// send/admission files and ResultMatches stay unchanged. Keep v5's exact
+// hashes for evidence loading, never for new setup.
+var retainedV5ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "64c6a189815243392143d95c5f9776a4689b7cdfaa5981a6095bd72748e689e9",
+	"pkg/api/sendkeys.go":                   "65aea33f988ecda9398dc50fffb50a126e1c39835aade1489ddd8cbc0e9b317d",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "429f8bb650037490a822e49e57b61e0df2a647a8b4f580ff4ffd87e5534404e6",
+	"pkg/api/input_admission.go":            "c50c7f5affa4582ec35cc6b5eb95e7962263e545319e9ec7c1d86ee241736ff3",
+}
+
+// Retained cr-e37r evidence records v4. The b.z6v merge changes only the
+// caller-contract input; all four send/admission files and ResultMatches stay
+// unchanged. Keep v4's exact hashes for evidence loading, never for new setup.
+var retainedV4ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "f031f4e70a3b8b5038e61141d91936f5d7f1edec0c9709d4fafff601fde8d8ba",
+	"pkg/api/sendkeys.go":                   "65aea33f988ecda9398dc50fffb50a126e1c39835aade1489ddd8cbc0e9b317d",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "429f8bb650037490a822e49e57b61e0df2a647a8b4f580ff4ffd87e5534404e6",
+	"pkg/api/input_admission.go":            "c50c7f5affa4582ec35cc6b5eb95e7962263e545319e9ec7c1d86ee241736ff3",
+}
+
+// Retained cr-e37q evidence records v3. The b.5to merge changes only the
+// caller-contract input; all four send/admission files and ResultMatches stay
+// unchanged. Keep v3's exact hashes for evidence loading, never for new setup.
+var retainedV3ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "97faadca25d551b5686205bde54c8f97a3f982af846bca86e16dcde4ef83e93d",
+	"pkg/api/sendkeys.go":                   "65aea33f988ecda9398dc50fffb50a126e1c39835aade1489ddd8cbc0e9b317d",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "429f8bb650037490a822e49e57b61e0df2a647a8b4f580ff4ffd87e5534404e6",
+	"pkg/api/input_admission.go":            "c50c7f5affa4582ec35cc6b5eb95e7962263e545319e9ec7c1d86ee241736ff3",
+}
+
+// Retained cr-e37i evidence records v2. The merged Claude delivery and fresh
+// input changes do not change Codex send results: freshClaude requires Claude,
+// and Codex keeps its first-read path and pending hook observation. Preserve
+// v2's exact hashes for evidence loading, never for new setup.
+var retainedV2ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "3104062b58050e40340ef010365a115735886c15b9d700c08fa5c6073a2a8bb9",
+	"pkg/api/sendkeys.go":                   "9064b090ebd1c0fa96d04a61af2728146ba73fe33b04d4b0f1b614f179c65e0d",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "6799b57419c51b3eb88d4c4b04ce92b4e96ba3e75c2f494686341d7e39283586",
+	"pkg/api/input_admission.go":            "c50c7f5affa4582ec35cc6b5eb95e7962263e545319e9ec7c1d86ee241736ff3",
+}
+
+// Retained cr-e37d evidence records v1. The v2 pause-only doc correction and
+// v3's Claude-only changes preserve SR-4.1, SR-4.2 and D7's Codex send results.
+// Keep v1's exact original hashes for evidence loading, never for new setup.
+var retainedContractInputs = map[string]string{
+	"docs/caller-contract.md":               "23efd31146596be50a81ebe38833ef44affe689aeb64fbed1711b5f263e5a2b0",
+	"pkg/api/sendkeys.go":                   "9064b090ebd1c0fa96d04a61af2728146ba73fe33b04d4b0f1b614f179c65e0d",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "6799b57419c51b3eb88d4c4b04ce92b4e96ba3e75c2f494686341d7e39283586",
+	"pkg/api/input_admission.go":            "c50c7f5affa4582ec35cc6b5eb95e7962263e545319e9ec7c1d86ee241736ff3",
+}
+
+type Profile struct {
+	ID             string            `json:"id"`
+	Inputs         map[string]string `json:"inputs"`
+	PendingSeconds int               `json:"pending_seconds"`
+}
+
+func LoadProfile(kit string) (Profile, error) {
+	p := Profile{ID: currentProfileID, PendingSeconds: 20, Inputs: map[string]string{}}
+	for path, expected := range contractInputs {
+		b, err := runner.Read(kit, "readiness/"+path)
+		if err != nil {
+			return p, err
+		}
+		p.Inputs[path] = runner.Digest(b)
+		if p.Inputs[path] != expected {
+			return p, fmt.Errorf("unsupported send contract: %s changed", path)
+		}
+	}
+	return p, nil
+}
+
+func (p Profile) Validate() error {
+	var inputs map[string]string
+	switch p.ID {
+	case currentProfileID:
+		inputs = contractInputs
+	case retainedV5ProfileID:
+		inputs = retainedV5ContractInputs
+	case retainedV4ProfileID:
+		inputs = retainedV4ContractInputs
+	case retainedV3ProfileID:
+		inputs = retainedV3ContractInputs
+	case retainedV2ProfileID:
+		inputs = retainedV2ContractInputs
+	case retainedProfileID:
+		inputs = retainedContractInputs
+	default:
+		return errors.New("unknown send-result profile")
+	}
+	if p.PendingSeconds != 20 || len(p.Inputs) != len(inputs) {
+		return errors.New("unknown send-result profile")
+	}
+	for name, hash := range inputs {
+		if p.Inputs[name] != hash {
+			return errors.New("unqualified contract provenance")
+		}
+	}
+	return nil
+}
+
+// ResultMatches does not infer delivery from a reply. Whole-input and turn
+// observations are independent checks. A pre-input refusal never matches.
+func (p Profile) ResultMatches(path, form string, c runner.Command, data []byte) bool {
+	if p.Validate() != nil || (path != "waiting" && path != "pending") || c.Timeout || c.SpawnError != "" {
+		return false
+	}
+	var result map[string]json.RawMessage
+	if json.Unmarshal(data, &result) != nil || result == nil {
+		return false
+	}
+	if c.ExitCode == 0 {
+		return len(result) == 0
+	}
+	if path != "pending" || form != "ordinary" {
+		return false
+	}
+	var name string
+	if json.Unmarshal(result["err_name"], &name) != nil || name != "ErrSubmissionUnconfirmed" {
+		return false
+	}
+	var details map[string]any
+	if json.Unmarshal(result["err_details"], &details) != nil {
+		return false
+	}
+	_, hasOutcome := details["outcome"]
+	state, ok := details["row_state"].(string)
+	return !hasOutcome && ok && state != "" && details["keys_sent"] == true && details["submission_confirmed"] == false
+}

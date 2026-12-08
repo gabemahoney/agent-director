@@ -176,6 +176,8 @@ type Resolved struct {
 	// composition; they identify generated files without writing them.
 	LaunchStoreID string
 	LaunchToken   string
+	// codexReadiness is a completed pre-write observation, never caller input.
+	codexReadiness *codexReadinessPreparation
 	// BusySendCovered is whether the Launch is a covered Claude Launch, whose
 	// settings carry busy send's owned wake (SR-3.4). Composition sets it from
 	// the coverage the Launch records (ComposeLaunch, ComposeRelaunch); a

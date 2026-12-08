@@ -1,0 +1,1 @@
+{"cause":"codex_tui_readiness_marker","event":"ad.spawn.state_transition","instance_id":"live-2df1f8ff-50dd-4d89-a170-f468a50c4fdc-subject-10","new_state":"waiting","prior_state":"pending","triggering_event_name":"codex_ready","ts":"2026-12-04T21:52:39.913Z"}

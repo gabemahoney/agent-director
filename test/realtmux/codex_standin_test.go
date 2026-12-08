@@ -27,8 +27,12 @@ import (
 // (written last) are what it reports back.
 
 const (
-	codexRecordDirEnv = "AD_CODEX_RECORD_DIR"
-	codexHookEnv      = "AD_CODEX_HOOK"
+	codexRecordDirEnv        = "AD_CODEX_RECORD_DIR"
+	codexHookEnv             = "AD_CODEX_HOOK"
+	codexVersionEnv          = "AD_CODEX_VERSION"
+	codexVersionExitEnv      = "AD_CODEX_VERSION_EXIT"
+	codexReadinessModeEnv    = "AD_CODEX_READINESS_MODE"
+	codexReadinessReleaseEnv = "AD_CODEX_READINESS_RELEASE_FILE"
 
 	codexSharedBegin = "# >>> shared with test/realtmux/codex_standin_test.go"
 	codexSharedEnd   = "# <<< shared with test/realtmux/codex_standin_test.go"
@@ -39,9 +43,23 @@ const (
 	codexSessionStartFixture = "../../internal/hook/testdata/codex-hook-payloads/session-start-startup.json"
 )
 
-// codexSharedBlock is the part both stand-ins run: record the launch, then
-// the opt-in hook run.
+// codexSharedBlock is the single shared version/launch/readiness fixture.
+// Version probes need no identity and have no launch side effects. Normal
+// capture's pid means capture complete, not ready. Readiness uses only the
+// supplied log_dir (which must exist), never a product readiness record.
+// AD_CODEX_READINESS_MODE defaults to emit; delay waits at most 30 seconds on
+// an absolute release-file barrier, withhold stays live, and exit ends after
+// capture with no marker or hook. Reuse these controls in every readiness test.
 const codexSharedBlock = codexSharedBegin + `
+# An exact version probe has no identity and no launch-side effects.
+if [[ $# == 1 && "$1" == --version ]]; then
+    printf '%s\n' "${AD_CODEX_VERSION-codex-cli 0.166.0}"
+    exit "${AD_CODEX_VERSION_EXIT:-0}"
+fi
+# Only Docker defines the launch-only Droid checks. Version probes skip them.
+if declare -F __stand_in_codex_droid_checks >/dev/null; then
+    __stand_in_codex_droid_checks "$@"
+fi
 id="${AGENT_DIRECTOR_INSTANCE_ID:-}"
 dir=""
 if [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]]; then
@@ -55,6 +73,59 @@ if [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]]; then
     pwd -P >"$dir/cwd"
     printf '%s\n' "$$" >"$dir/pid"
 fi
+# Capture completion (pid) is not readiness. Early exit sends no end hook.
+[[ "${AD_CODEX_READINESS_MODE:-emit}" != exit ]] || exit 0
+# Parse actual argv and TOML, never shell-evaluate a setting. A foreground
+# helper preserves this pane's PID while it waits for the optional barrier.
+python3 - "$@" <<'PY_CODEX_READINESS' || exit 96
+import os
+import sys
+import time
+import tomllib
+
+try:
+    mode = os.environ.get("AD_CODEX_READINESS_MODE", "emit")
+    if mode not in ("emit", "delay", "withhold"):
+        raise ValueError("invalid AD_CODEX_READINESS_MODE")
+    release = os.environ.get("AD_CODEX_READINESS_RELEASE_FILE", "")
+    if mode == "delay" and not os.path.isabs(release):
+        raise ValueError("delay requires an absolute AD_CODEX_READINESS_RELEASE_FILE")
+    args = sys.argv[1:]
+    log_setting = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            break
+        value = None
+        if arg in ("-c", "--config"):
+            i += 1
+            value = args[i]
+        elif arg.startswith("--config="):
+            value = arg[len("--config="):]
+        elif arg.startswith("-c"):
+            value = arg[2:]
+        if value is not None and value.partition("=")[0].strip() == "log_dir":
+            log_setting = value
+        i += 1
+    if log_setting is not None:
+        log_dir = tomllib.loads(log_setting)["log_dir"]
+        if not isinstance(log_dir, str) or not os.path.isabs(log_dir) or not os.path.isdir(log_dir):
+            raise ValueError("log_dir must be an existing absolute directory")
+        if mode == "delay":
+            deadline = time.monotonic() + 30
+            while not os.path.exists(release):
+                if time.monotonic() >= deadline:
+                    raise ValueError("readiness release barrier timed out")
+                time.sleep(0.02)
+        if mode != "withhold":
+            fd = os.open(os.path.join(log_dir, "codex-tui.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "w") as log:
+                log.write("tui startup initial frame scheduled\n")
+except (ValueError, IndexError, OSError) as error:
+    print("stand-in codex readiness configuration failed: " + str(error), file=sys.stderr)
+    sys.exit(1)
+PY_CODEX_READINESS
 if [[ -n "$dir" && -n "${AD_CODEX_HOOK:-}" ]]; then
     for _ in {1..1500}; do
         [[ -e "$dir/go" ]] && break

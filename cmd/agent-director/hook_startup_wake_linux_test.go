@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/gabemahoney/agent-director/internal/hook"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
@@ -41,7 +42,7 @@ func TestHookCLIStartupWakeAfterWatchPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	// TR1: register before launching the hook, so descheduling this process
-	// cannot lose the helper's only touch. The preparer preserves this file
+	// cannot lose the first startup hint. The preparer preserves this file
 	// without changing its times; post-output ordering is tested with virtual time.
 	if err := os.MkdirAll(filepath.Dir(wake), 0o700); err != nil {
 		t.Fatal(err)
@@ -94,6 +95,71 @@ func TestHookCLIStartupWakeAfterWatchPaths(t *testing.T) {
 	}
 	if o, err := st.ReadBusySendObservation(id, time.Second); err != nil || o == nil || o.HeldCount != 1 || o.HandoverCount != 0 {
 		t.Errorf("after startup hint = %+v, %v; want one Held Message and no hand-over", o, err)
+	}
+	assertNoTmuxCall(t, h.home)
+}
+
+// Regression b.z6v, F1/F2: true exhaustion reaches the executable diagnostic
+// once, before its watchdog notice, through the production process/timer path.
+func TestHookCLIStartupWakeExhaustionLogsOnce(t *testing.T) {
+	h := newGateHome(t)
+	const id, session = "id-startup-exhaustion", "7d1e2f3a-4b5c-4d6e-8f70-91a2b3c4d5e6"
+	db := stateDB(h.home)
+	if _, err := apitest.SeedSpawn(db, id, store.StateWaiting, "", "off", session, true, withTestProcessPane(t)); err != nil {
+		t.Fatal(err)
+	}
+	wake := filepath.Join(h.home, "busy-send-wake")
+	if err := apitest.SeedBusySendCoverage(db, id, store.BusySendCovered, store.BusySendCovered); err != nil {
+		t.Fatal(err)
+	}
+	if err := apitest.SeedBusySendRoute(db, id, string(store.BusySendRouteClaudeHooks), wake); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wake, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := openDBForRead(t, h.home)
+	launch, err := st.GetBusySendPublishedLaunch(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AdmitBusySend(store.BusySendAdmissionRequest{InstanceID: id, Text: []byte("must stay out of diagnostics")}); err != nil {
+		t.Fatal(err)
+	}
+	job := struct {
+		Wake      hook.ClaudeStartupWake
+		StorePath string
+		HookPID   int
+	}{Wake: hook.ClaudeStartupWake{InstanceID: id, LaunchToken: launch.LaunchToken, SessionID: session,
+		ParentPID: os.Getpid(), ParentStart: liveStart(t, os.Getpid()), Deadline: time.Now().Add(5 * time.Second)}, StorePath: db, HookPID: 1}
+	data, err := json.Marshal(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diagnostic, err := os.Create(filepath.Join(h.home, "startup-diagnostic"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer diagnostic.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), gateHookDeadline)
+	defer cancel()
+	cmd := h.hookCmd(ctx, t, id, "", "", "--claude-startup-wake-job", string(data))
+	var stdout strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, diagnostic
+	if err := cmd.Run(); err != nil || ctx.Err() != nil {
+		t.Fatalf("startup job = %v, %v", err, ctx.Err())
+	}
+	log, err := os.ReadFile(diagnostic.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const exhausted = "startup wake budget exhausted with Held Messages"
+	if strings.Count(string(log), exhausted) != 1 || strings.Contains(string(log), "job still active near deadline") ||
+		strings.Contains(string(log), "must stay out of diagnostics") || stdout.Len() != 0 {
+		t.Fatalf("startup diagnostic=%q stdout=%q; want one confirmed-Held diagnostic before watchdog", log, stdout.String())
+	}
+	if o, err := st.ReadBusySendObservation(id, time.Second); err != nil || o == nil || o.HeldCount != 1 || o.HandoverCount != 0 {
+		t.Fatalf("after exhaustion = %+v, %v; want custody Held", o, err)
 	}
 	assertNoTmuxCall(t, h.home)
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
@@ -392,6 +393,14 @@ func TestResumeLostReplyPublicationPreservesSuccess(t *testing.T) {
 					opts = append(opts, codexRowOpts(seedCodexFolder(t, t.TempDir()).env())...)
 				}
 				r := e.seedResumable(t, store.StateEnded, opts...)
+				old := ""
+				if tc.agent == "codex" {
+					e.cfg.Launch.CodexPath = codexReadinessStandIn(t)
+					e.goal = func(spawn.CodexGoalEnvironment, spawn.CodexGoalInput) spawn.CodexGoalResult {
+						return spawn.CodexGoalResult{}
+					}
+					old = seedResumeReadinessResources(t, e.storeID, r.Identity.Token)
+				}
 				prior := busyFacts(t, e.dbPath, r.ID)
 				if tc.coverage == store.BusySendCovered {
 					prior = seedBusyCoveredConversation(t, e.dbPath, r.ID)
@@ -427,6 +436,11 @@ func TestResumeLostReplyPublicationPreservesSuccess(t *testing.T) {
 				result, err := e.resume(r.ID)
 				if err != nil || result.InstanceID != r.ID || result.PreTrust != "skipped" {
 					t.Fatalf("lost-reply resume=%+v,%v; want baseline instance_id/pre_trust success", result, err)
+				}
+
+				if tc.agent == "codex" {
+					assertReadiness(t, e.storeID, e.store.moveToken, "watched")
+					assertResumeReadinessResources(t, old, false)
 				}
 
 				if replaced {
@@ -539,30 +553,60 @@ func TestResumeMoveNotApplied(t *testing.T) {
 		afterLookup bool                                        // the race runs as this call's lookup returns, else after its read
 		want        string
 		desc        apitest.DescCase
+		codex       bool
 		noSession   bool // the row records a launch token but no session of that launch
 	}{
 		// Another write after the read loses the move the same way: advice_follow_resume_test.go's B3.
 		// The winner's session is up at this call's lookup, a leftover, so its one re-read finds the row changed.
-		{"a competing resume moved it before the lookup", competing, false, "ErrSpawnNotResumable", lostRace, false},
+		{"a competing resume moved it before the lookup", competing, false, "ErrSpawnNotResumable", lostRace, false, false},
 		// b.1n6: the winner's young session is then this id's own abandoned launch, refused through the same re-read.
 		{"a competing resume moved it before the lookup, no session recorded", competing, false, "ErrSpawnNotResumable",
-			lostRace, true},
-		{"a competing resume moved it after the lookup", competing, true, "ErrSpawnNotResumable", lostRace, false},
+			lostRace, false, true},
+		{"a competing resume moved it after the lookup", competing, true, "ErrSpawnNotResumable", lostRace, false, false},
 		{"the row removed", func(t *testing.T, e *resumeEnv, id string) {
 			if err := storefix.DeleteWithExit(t, e.st, id); err != nil {
 				t.Errorf("DeleteSpawn: %v", err)
 			}
-		}, false, "ErrSpawnNotFound", apitest.DescCase{Name: "ErrSpawnNotFound, removed before the move"}, false},
-		{"store error", nil, false, "ErrInternal", apitest.DescResumeMoveStoreError(), false},
+		}, false, "ErrSpawnNotFound", apitest.DescCase{Name: "ErrSpawnNotFound, removed before the move"}, false, false},
+		{"store error", nil, false, "ErrInternal", apitest.DescResumeMoveStoreError(), false, false},
+		{name: "Codex store error", codex: true, want: "ErrInternal", desc: apitest.DescResumeMoveStoreError()},
+		{name: "Codex changed row", codex: true, want: "ErrSpawnNotResumable", desc: lostRace,
+			race: func(t *testing.T, e *resumeEnv, id string) {
+				if err := e.st.SetParentID(id, pendParent(t, e)); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "Codex removed row", codex: true, want: "ErrSpawnNotFound", desc: apitest.DescCase{Name: "ErrSpawnNotFound, removed before the move"},
+			race: func(t *testing.T, e *resumeEnv, id string) {
+				if err := storefix.DeleteWithExit(t, e.st, id); err != nil {
+					t.Fatal(err)
+				}
+			}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newResumeEnv(t)
 			var opts []apitest.SpawnOption
+			if tc.codex {
+				t.Setenv("HOME", t.TempDir())
+				e.cfg.Launch.CodexPath = codexReadinessStandIn(t)
+				e.goal = func(spawn.CodexGoalEnvironment, spawn.CodexGoalInput) spawn.CodexGoalResult {
+					return spawn.CodexGoalResult{}
+				}
+				opts = codexRowOpts(apitest.WithNoPreTrust())
+			}
 			if tc.noSession {
 				opts = append(opts, apitest.WithLaunchIdentity(store.LaunchIdentity{Token: newToken(), Socket: e.socket}))
 			}
 			r := e.seedResumable(t, store.StateEnded, opts...)
+			old := ""
+			if tc.codex {
+				old = seedResumeReadinessResources(t, e.storeID, r.Identity.Token)
+				e.store.afterMove(func() {
+					assertReadiness(t, e.storeID, e.store.moveToken, "watched")
+					assertResumeReadinessResources(t, old, true)
+				})
+			}
 			t.Setenv("AGENT_DIRECTOR_INSTANCE_ID", pendParent(t, e))
 			raced, present, raceLines := r.Before, true, 0
 			var during [2]int // the race's own tmux calls, as indexes into SocketCalls
@@ -591,6 +635,13 @@ func TestResumeMoveNotApplied(t *testing.T) {
 			_, err := e.resume(r.ID)
 
 			assertOneName(t, err, tc.want)
+			if tc.codex {
+				if e.store.moveToken == "" {
+					t.Fatal("failure preceded the conditional move")
+				}
+				assertReadiness(t, e.storeID, e.store.moveToken, "absent")
+				assertResumeReadinessResources(t, old, true)
+			}
 			var forbid []string
 			for _, s := range []any{r.Before.LaunchToken, e.storeID, e.store.moveToken, raced.LaunchToken} {
 				if s, _ := s.(string); s != "" {
@@ -661,6 +712,7 @@ func TestResumeRestore(t *testing.T) {
 		desc        descFn
 		outcome     apitest.RestoreOutcome
 		again       bool // a second resume launches
+		noStart     bool // definite no-start evidence permits new-token cleanup
 		codex       bool // the row is a Codex row, its CODEX_HOME a seeded folder under a test HOME
 	}{
 		{name: "create timed out", prior: store.StateEnded, scripts: map[tmux.Call]tmuxfix.Script{create: {Failure: tmux.FailTimeout}},
@@ -713,6 +765,37 @@ func TestResumeRestore(t *testing.T) {
 			want: "ErrTmuxSessionCreate", desc: createFailed, outcome: apitest.RestoreApplied, again: true},
 		{name: "Codex row, session not labelled, killed by id", codex: true, prior: store.StateEnded, scripts: unlabelled,
 			calls: []tmux.Call{label, kill}, want: "ErrTmuxSessionCreate", desc: notLabelled(true), outcome: apitest.RestoreApplied, again: true},
+		{name: "Codex row, tmux unavailable", codex: true, prior: store.StateMissing, noStart: true,
+			scripts: map[tmux.Call]tmuxfix.Script{create: once(tmuxfix.Script{Failure: tmux.FailUnavailable})},
+			want:    "ErrTmuxNotAvailable", outcome: apitest.RestoreApplied, again: true,
+			desc: func(_ resumableRow, _ tmuxfix.SeedSession, rs apitest.ResumeRestore) apitest.DescCase {
+				return apitest.DescTmuxNotRun().AfterResumeRestore(rs)
+			}},
+		{name: "Codex row, no server", codex: true, prior: store.StateEnded, noStart: true,
+			scripts: map[tmux.Call]tmuxfix.Script{create: once(tmuxfix.Script{Failure: tmux.FailNoServer})},
+			want:    "ErrTmuxSessionCreate", desc: createFailed, outcome: apitest.RestoreApplied, again: true},
+		{name: "Codex row, unknown reply", codex: true, prior: store.StateMissing, noRestore: true,
+			scripts: map[tmux.Call]tmuxfix.Script{create: {Failure: tmux.FailUnrecognized, ExitStatus: 1, HadStdout: true}},
+			want:    "ErrTmuxUnresponsive", desc: timedOut(true)},
+		{name: "Codex row, restore store error", codex: true, prior: store.StateEnded,
+			scripts: map[tmux.Call]tmuxfix.Script{create: fails}, failRestore: true,
+			want: "ErrTmuxSessionCreate", desc: createFailed, outcome: apitest.RestoreStoreError},
+		{name: "Codex row, removed before restore", codex: true, prior: store.StateEnded,
+			scripts: map[tmux.Call]tmuxfix.Script{create: fails}, onCreate: true,
+			write: func(t *testing.T, e *resumeEnv, id string) {
+				if err := storefix.DeleteWithExit(t, e.st, id); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "ErrTmuxSessionCreate", desc: createFailed, outcome: apitest.RestoreRowRemoved},
+		{name: "Codex row, changed before restore", codex: true, prior: store.StateEnded,
+			scripts: map[tmux.Call]tmuxfix.Script{create: fails}, onCreate: true,
+			write: func(t *testing.T, e *resumeEnv, id string) {
+				if err := e.st.SetParentID(id, pendParent(t, e)); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "ErrTmuxSessionCreate", desc: createFailed, outcome: apitest.RestoreRowChanged},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -726,6 +809,21 @@ func TestResumeRestore(t *testing.T) {
 				opts = append(opts, codexRowOpts(seedCodexFolder(t, filepath.Join(home, "codex")).env())...)
 			}
 			r := e.seedResumable(t, tc.prior, opts...)
+			old := ""
+			if tc.codex {
+				e.cfg.Launch.CodexPath = codexReadinessStandIn(t)
+				e.goal = func(spawn.CodexGoalEnvironment, spawn.CodexGoalInput) spawn.CodexGoalResult {
+					return spawn.CodexGoalResult{}
+				}
+				old = seedResumeReadinessResources(t, e.storeID, r.Identity.Token)
+				e.store.afterRestore(func() { assertResumeReadinessResources(t, old, true) })
+				e.rec.AfterCall(create, func(c tmuxfix.SocketCall, _ error) {
+					if len(e.rec.SocketCallsOf(create)) == 1 {
+						assertResumeReadinessResources(t, old, true)
+						assertReadiness(t, e.storeID, c.Token, "watched")
+					}
+				})
+			}
 			// These exercise local restore: Codex stays uncovered; a covered
 			// Codex conversation would require a separate covering recipient.
 			priorBusy := busyFacts(t, e.dbPath, r.ID)
@@ -821,11 +919,30 @@ func TestResumeRestore(t *testing.T) {
 				assertResumeEvents(t, mark, r.ID, "ad.resume.moved_to_pending", "ad.resume.restored")
 				rstAssertRestoredTrail(t, r.ID, tc.outcome == apitest.RestoreApplied, tc.want, restoreErr)
 			}
+			retainedWarning := tc.codex && !tc.noStart && !tc.noRestore && !tc.failRestore
+			if tc.codex {
+				assertResumeReadinessResources(t, old, false)
+				want := "watched"
+				if tc.noStart {
+					want = "absent"
+				}
+				assertReadiness(t, e.storeID, c.Token, want)
+				if retainedWarning {
+					state := tc.prior
+					if tc.outcome == apitest.RestoreRowRemoved {
+						state = "absent"
+					}
+					if tc.outcome == apitest.RestoreRowChanged {
+						state = "changed"
+					}
+					assertResumeRetainedWarning(t, e, c.Token, state)
+				}
+			}
 			logs := strings.TrimSpace(e.logs.String())
 			if l := strings.Split(logs, "\n"); tc.failRestore && (len(l) != 1 || !strings.Contains(l[0], "WARN") ||
 				!strings.Contains(l[0], r.ID) || strings.Contains(l[0], c.Token)) {
 				t.Errorf("client log = %q; want one WARN line naming %s and no token", logs, r.ID)
-			} else if !tc.failRestore && logs != "" {
+			} else if !tc.failRestore && !retainedWarning && logs != "" {
 				t.Errorf("client log = %q; want nothing", logs)
 			}
 

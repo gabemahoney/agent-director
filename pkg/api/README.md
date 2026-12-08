@@ -227,6 +227,11 @@ defines freshness.
 
 `StatusResult` and `SpawnRow` also carry:
 
+- Optional `.ReadinessUnavailable` (`readiness_unavailable`), a reason string
+  for the current raw-pending Codex Start: `version_unqualified` or
+  `resume_goal`, with other values allowed. Omitted without a record reason.
+  See the [startup contract](../../docs/caller-contract.md#pending-rows-and-startup-screens)
+  for its meaning and handoff action.
 - `IdleScreenAvailability` (JSON `idle_screen_availability`):
   `api.IdleScreenAvailable` for Claude/Codex, `api.IdleScreenUnavailable` for
   Cursor. Agentless custom-store rows report available but cannot be sampled.
@@ -308,7 +313,9 @@ reports stored `HookGoneAt` without recording fallback for descendants.
 Own tokenless entries come from this full Family reading and stay `open`
 with no request token. An empty array means no known counted prompt; nil means
 unknown under the capability and busy-read rules above. Neither `Get` nor
-`GetMany` gains a marker; `Status` gains neither field.
+`GetMany` carries a marker; `Status` carries no prompt fields.
+Prompt reports follow raw eligibility without a settle delay; a settled
+`State` or `FamilyState` of `waiting` does not empty them.
 See [Outstanding Prompts](../../docs/permissions.md#outstanding-prompts)
 for meanings and coverage, and the
 [caller contract](../../docs/caller-contract.md#permission-relay) for

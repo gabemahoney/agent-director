@@ -1,0 +1,5 @@
+{"event":"ad.spawn.state_transition","instance_id":"live-c9a2c369-b121-4080-8253-93b9cdea5754-subject-23","new_state":"waiting","prior_state":"pending","triggering_event_name":"SessionStart","ts":"2026-12-03T23:13:10.619Z"}
+{"event":"ad.hook.fired","instance_id":"live-c9a2c369-b121-4080-8253-93b9cdea5754-subject-23","ts":"2026-12-03T23:13:10.634Z"}
+{"event":"ad.spawn.state_transition","instance_id":"live-c9a2c369-b121-4080-8253-93b9cdea5754-subject-23","new_state":"waiting","prior_state":"waiting","triggering_event_name":"SessionEnd","ts":"2026-12-03T23:13:11.005Z"}
+{"event":"ad.hook.fired","instance_id":"live-c9a2c369-b121-4080-8253-93b9cdea5754-subject-23","ts":"2026-12-03T23:13:11.006Z"}
+{"event":"ad.find_missing.tick","instance_id":"live-c9a2c369-b121-4080-8253-93b9cdea5754-subject-23","new_state":"ended","prior_state":"waiting","ts":"2026-12-03T23:13:11.405Z"}

@@ -36,7 +36,7 @@ func newLiveKitFixture(t *testing.T, native bool) *liveKitFixture {
 	p.marker = filepath.Join(p.base, "unexpected-execution")
 	p.env = []string{"HOME=" + filepath.Join(p.base, "home"), "TMPDIR=" + t.TempDir(), "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid"}
-	for _, name := range []string{"test/claude-live/prepare.sh", "test/claude-live/build-kit.sh", "test/driver/platform-env.sh", "test/driver/sql.sh", "go.mod", "go.sum", "docs/caller-contract.md", "internal/spawn/launch.go", "internal/store/spawns.go", "skills/install-agent-director/install.sh"} {
+	for _, name := range []string{"test/claude-live/prepare.sh", "test/claude-live/build-kit.sh", "test/claude-live/codexreadiness/startup-states-050aee2d.txt", "test/driver/platform-env.sh", "test/driver/sql.sh", "go.mod", "go.sum", "docs/caller-contract.md", "pkg/api/sendkeys.go", "pkg/api/sendkeys_trail.go", "pkg/api/sendkeys_legacy_submission.go", "pkg/api/input_admission.go", "internal/spawn/launch.go", "internal/store/spawns.go", "skills/install-agent-director/install.sh"} {
 		copyRepoFile(t, p.source, name)
 	}
 	entries, err := os.ReadDir(filepath.Join(repoRoot(t), "skills/install-agent-director/schedule"))
@@ -187,7 +187,8 @@ func (p *liveKitFixture) unpack(t *testing.T, out string) (string, runner.Kit) {
 	if !bytes.Equal(files["kit.json"], liveKitRead(t, filepath.Join(out, "kit.json"))) {
 		t.Fatal("inner/outer manifest differ")
 	}
-	if len(files) != 15 || len(k.Files) != 14 {
+	// Readiness and provenance assets are indexed; kit.json is the only extra member.
+	if len(files) != 23 || len(k.Files) != 22 {
 		t.Fatalf("unexpected archive membership: %d files, %d indexed", len(files), len(k.Files))
 	}
 	for _, component := range []string{"agent-director", "agent-director-admin"} {
@@ -244,8 +245,29 @@ func TestClaudeLiveKitPreparation(t *testing.T) {
 				t.Fatal(r)
 			}
 			root, k := p.unpack(t, out)
+			for _, name := range []string{"docs/caller-contract.md", "pkg/api/sendkeys.go", "pkg/api/sendkeys_trail.go", "pkg/api/sendkeys_legacy_submission.go", "pkg/api/input_admission.go"} {
+				got := liveKitRead(t, filepath.Join(root, "readiness", name))
+				want := liveKitRead(t, filepath.Join(p.source, name))
+				if !bytes.Equal(got, want) || k.Files["readiness/"+name].SHA256 != sha256Hex(want) {
+					t.Fatalf("readiness profile asset differs from frozen source: %s", name)
+				}
+			}
+			if !bytes.Equal(liveKitRead(t, filepath.Join(root, "readiness/base-050aee2d/usage.md")), liveKitRead(t, filepath.Join(p.source, "test/claude-live/codexreadiness/startup-states-050aee2d.txt"))) {
+				t.Fatal("startup state oracle differs from frozen source")
+			}
 			diff := p.git(t, "diff", "--binary", "HEAD")
-			if k.BaseCommit != p.commit || k.CommitStamp != p.commit || k.SnapshotTree != strings.TrimSpace(p.git(t, "write-tree")) || k.Dirty != dirty || k.SourceSHA256 != sha256Hex(liveKitRead(t, p.archive)) || k.DiffSHA256 != sha256Hex([]byte(diff)) || k.Version != p.version || k.Platform != runtime.GOOS+"/"+runtime.GOARCH {
+			if !bytes.Equal(liveKitRead(t, filepath.Join(root, "qualification/source.diff")), []byte(diff)) {
+				t.Fatal("packaged source diff differs from frozen source diff")
+			}
+			snapshotTree := strings.TrimSpace(p.git(t, "write-tree"))
+			treeRecords := []byte(p.git(t, "ls-tree", "-rz", "--full-tree", snapshotTree))
+			if !bytes.Equal(liveKitRead(t, filepath.Join(root, "qualification/source-tree.records")), treeRecords) {
+				t.Fatal("packaged source tree records differ from frozen snapshot tree")
+			}
+			if k.Files["qualification/source-tree.records"] != (runner.Artifact{SHA256: sha256Hex(treeRecords), Bytes: int64(len(treeRecords))}) {
+				t.Fatal("source tree records index differs from frozen snapshot tree")
+			}
+			if k.BaseCommit != p.commit || k.CommitStamp != p.commit || k.SnapshotTree != snapshotTree || k.Dirty != dirty || k.SourceSHA256 != sha256Hex(liveKitRead(t, p.archive)) || k.DiffSHA256 != sha256Hex([]byte(diff)) || k.Version != p.version || k.Platform != runtime.GOOS+"/"+runtime.GOARCH {
 				t.Fatalf("untruthful provenance: %+v", k)
 			}
 			for name := range k.Files {
@@ -278,6 +300,137 @@ func TestClaudeLiveKitPreparation(t *testing.T) {
 				if !strings.Contains(log, want) {
 					t.Fatalf("build did not consume frozen %s", name)
 				}
+			}
+		})
+	}
+}
+
+// b.e37: inherited setgid staging directories must not affect kit headers.
+func TestClaudeLiveKitArchiveModes(t *testing.T) {
+	p := newLiveKitFixture(t, false)
+	var ordinary []byte
+	for _, setgid := range []bool{false, true} {
+		root := t.TempDir()
+		mode := os.FileMode(0700)
+		if setgid {
+			mode |= os.ModeSetgid | os.ModeSticky
+		}
+		if err := os.Chmod(root, mode); err != nil {
+			t.Fatal(err)
+		}
+		staging := filepath.Join(root, "staging")
+		if err := os.Mkdir(staging, 0700); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(staging)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode()&os.ModeSetgid != 0; got != setgid {
+			t.Fatalf("staging setgid inheritance = %v, want %v", got, setgid)
+		}
+		out := filepath.Join(t.TempDir(), "out")
+		if r := p.prepare(t, out, "TMPDIR="+staging); r.code != 0 {
+			t.Fatal(r)
+		}
+		archive := liveKitRead(t, filepath.Join(out, "claude-live-kit.tar.gz"))
+		zr, err := gzip.NewReader(bytes.NewReader(archive))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer zr.Close()
+		tr := tar.NewReader(zr)
+		directories, files := 0, 0
+		for {
+			h, err := tr.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if h.Mode&07000 != 0 {
+				t.Fatalf("special bits on %s: %04o", h.Name, h.Mode)
+			}
+			switch h.Typeflag {
+			case tar.TypeDir:
+				directories++
+			case tar.TypeReg:
+				files++
+			default:
+				t.Fatalf("unexpected member type %q on %s", h.Typeflag, h.Name)
+			}
+		}
+		if directories == 0 || files == 0 {
+			t.Fatal("archive lacks directories or regular files")
+		}
+		p.unpack(t, out)
+		if setgid {
+			if !bytes.Equal(ordinary, archive) {
+				t.Fatal("staging mode changed archive bytes")
+			}
+		} else {
+			ordinary = archive
+		}
+	}
+}
+
+func TestClaudeLiveKitArchiveRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode int64
+		kind byte
+	}{
+		{"setuid-file", 04700, tar.TypeReg},
+		{"setgid-directory", 02700, tar.TypeDir},
+		{"sticky-directory", 01600, tar.TypeDir},
+		{"symlink", 0777, tar.TypeSymlink},
+		{"hardlink", 0600, tar.TypeLink},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newLiveKitFixture(t, false)
+			var archive bytes.Buffer
+			zw := gzip.NewWriter(&archive)
+			tw := tar.NewWriter(zw)
+			h := &tar.Header{Name: "member", Mode: tc.mode, Typeflag: tc.kind}
+			if tc.kind == tar.TypeSymlink || tc.kind == tar.TypeLink {
+				h.Linkname = "target"
+			}
+			if err := tw.WriteHeader(h); err != nil {
+				t.Fatal(err)
+			}
+			if err := tw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := zw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			bad := writeFile(t, p.base, "bad.tar.gz", archive.String(), 0600)
+			realTar, err := exec.LookPath("tar")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Substitute the completed archive at the packaging boundary so the
+			// publication guard is tested independently of mode normalization.
+			writeFile(t, p.stubs, "tar", `#!/bin/bash
+set -eu
+previous=''
+for arg in "$@"; do
+    if [[ $previous == -czf && $arg == */claude-live-kit.tar.gz ]]; then
+        cp -- "$P9_BAD_ARCHIVE" "$arg"
+        exit 0
+    fi
+    previous=$arg
+done
+exec "$P9_REAL_TAR" "$@"
+`, 0755)
+			out := filepath.Join(t.TempDir(), "out")
+			r := p.prepare(t, out, "P9_REAL_TAR="+realTar, "P9_BAD_ARCHIVE="+bad)
+			if r.code != 2 || r.stderr != "kit archive contains an unsafe member type or mode\n" {
+				t.Fatalf("unsafe archive was not refused: %s", r)
+			}
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Fatalf("unsafe archive reached publication: %v", err)
 			}
 		})
 	}

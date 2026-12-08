@@ -3,6 +3,7 @@ package spawn
 import (
 	"fmt"
 	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/inputdelivery"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"strings"
 )
@@ -31,6 +32,8 @@ type RelaunchInput struct {
 	// published conversation's coverage and the row's agent; "" reads as not
 	// covered.
 	BusySendCoverage store.BusySendCoverage
+	// Filled only by ResolveCodexResumeReadiness, before pure composition.
+	codexReadiness *codexReadinessPreparation
 }
 
 // ComposedRelaunch is a composed resume launch: the create request Relaunch
@@ -43,6 +46,9 @@ type RelaunchInput struct {
 type ComposedRelaunch struct {
 	Create   CreateRequest
 	PreTrust PreTrustOutcome
+	// Files and Directories follow ComposedLaunch's preparation contract.
+	Files       []LaunchFile
+	Directories []string
 }
 
 // ComposeRelaunch composes a resume launch without any tmux call or store
@@ -111,21 +117,14 @@ func ComposeRelaunch(in RelaunchInput, cfg config.Config) (ComposedRelaunch, err
 			return ComposedRelaunch{}, err
 		}
 	}
-	// Synthesize a Resolved for the env/settings helpers. Per-call permissions
-	// are added below for Claude only and never become saved launch inputs.
-	r := Resolved{SpawnParams: SpawnParams{
-		InstanceID:          in.Row.InstanceID,
-		Agent:               in.Row.Agent,
-		CWD:                 in.Row.CWD,
-		TmuxSessionName:     in.Row.TmuxSessionName,
-		RelayMode:           in.Row.RelayMode,
-		AgentArgs:           in.Row.AgentArgs,
-		AgentDirectorLabels: in.Row.Labels,
-		ExtraEnv:            in.Row.ExtraEnv,
-	}}
+	r := relaunchResolved(in)
 
 	envs := composeEnv(r)
+	codexReadinessEnv(r, envs)
 	var command []string
+	var files []LaunchFile
+	var directories []string
+	var version *inputdelivery.ProgramVersion
 	var carried PreTrustOutcome
 	if r.Agent == store.AgentCursor {
 		if in.SessionID == "" || len(in.SessionID) > 512 || strings.TrimSpace(in.SessionID) != in.SessionID || strings.ContainsAny(in.SessionID, "\x00\r\n") || in.SessionID != in.Row.SessionID || in.Row.JSONLPath == "" {
@@ -145,14 +144,20 @@ func ComposeRelaunch(in RelaunchInput, cfg config.Config) (ComposedRelaunch, err
 			carried = PreTrustSkipped
 		}
 	} else if r.Agent == store.AgentCodex {
-		r.AgentArgs = ExtractResumeArgs(r.Agent, r.AgentArgs).Args
-		read := ReadCodexArgs(r.AgentArgs)
-		r.AgentArgs = withoutOperands(r.AgentArgs, read.Positionals, read.DoubleDash)
+		r.AgentArgs = CodexRelaunchArgs(r.AgentArgs)
 		carried = CodexPreTrust(r.ExtraEnv, in.Row.NoPreTrust)
 		var err error
-		command, err = composeCodexResumeCommand(in.SessionID, r.AgentArgs, r.CWD, carried, cfg)
+		command, err = composeCodexResumeCommand(in.SessionID, r, carried, cfg)
 		if err != nil {
 			return ComposedRelaunch{}, err
+		}
+		files, directories, err = codexReadinessFiles(r)
+		if err != nil {
+			return ComposedRelaunch{}, err
+		}
+		if r.codexReadiness != nil {
+			v := r.codexReadiness.version
+			version = &v
 		}
 	} else {
 		if len(in.Allow) > 0 {
@@ -170,19 +175,46 @@ func ComposeRelaunch(in RelaunchInput, cfg config.Config) (ComposedRelaunch, err
 	}
 
 	return ComposedRelaunch{
+		Files:       files,
+		Directories: directories,
 		Create: CreateRequest{
-			Agent:      r.Agent,
-			Socket:     in.Socket,
-			Name:       r.TmuxSessionName,
-			CWD:        r.CWD,
-			Env:        envs,
-			Command:    command,
-			Token:      in.Token,
-			InstanceID: r.InstanceID,
-			StoreID:    in.StoreID,
+			ProgramVersion: version,
+			Agent:          r.Agent,
+			Socket:         in.Socket,
+			Name:           r.TmuxSessionName,
+			CWD:            r.CWD,
+			Env:            envs,
+			Command:        command,
+			Token:          in.Token,
+			InstanceID:     r.InstanceID,
+			StoreID:        in.StoreID,
 		},
 		PreTrust: carried,
 	}, nil
+}
+
+// relaunchResolved shares the saved intent and prepared readiness between
+// observation and composition. Permissions is nil because it is not persisted.
+func relaunchResolved(in RelaunchInput) Resolved {
+	return Resolved{SpawnParams: SpawnParams{
+		InstanceID:          in.Row.InstanceID,
+		Agent:               in.Row.Agent,
+		CWD:                 in.Row.CWD,
+		TmuxSessionName:     in.Row.TmuxSessionName,
+		RelayMode:           in.Row.RelayMode,
+		AgentArgs:           in.Row.AgentArgs,
+		AgentDirectorLabels: in.Row.Labels,
+		ExtraEnv:            in.Row.ExtraEnv,
+	}, LaunchStoreID: in.StoreID, LaunchToken: in.Token, codexReadiness: in.codexReadiness}
+}
+
+// CodexRelaunchArgs returns the options ComposeRelaunch actually replays, with
+// selectors and startup operands removed from a copy. Resume preflights must
+// reuse it so they inspect the same arguments that will reach Codex.
+func CodexRelaunchArgs(args []string) []string {
+	args = ExtractResumeArgs(store.AgentCodex, args).Args
+	read := ReadCodexArgs(args)
+	return withoutOperands(args, read.Positionals, read.DoubleDash)
 }
 
 // withoutOperands is a copy of args without the operands a reader found: its
@@ -211,7 +243,8 @@ func withoutOperands(args []string, positionals []int, doubleDash int) []string 
 //
 // Relaunch does not wait for Claude to come up. The caller (resume) has
 // moved the row to pending before the create, writing the parent id; the row
-// stays pending until the resumed agent reports in. A loaded Cursor session
+// can reach waiting on a watched Codex Start's log evidence before its first
+// SessionStart; otherwise it waits for the agent to report in. A loaded Cursor session
 // stays pending until its first verified prompt, without a synthetic SessionStart.
 func Relaunch(t LaunchTmux, req CreateRequest) CreateOutcome {
 	return CreateAndLabel(t, req)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -54,6 +55,86 @@ func TestMain(m *testing.M) {
 //	(c) unknown subcmd: non-zero exit, available subcommands listed in stderr.
 //	(d) json-schema:    well-formed JSON with an entry per subcommand.
 func TestDispatch(t *testing.T) {
+	const goalThreadID = "0198f9f5-1c00-7000-8000-000000000002"
+	for _, status := range []string{"paused", "none"} {
+		t.Run("a_success_seed_codex_goal_"+status, func(t *testing.T) {
+			codexHome := filepath.Join(t.TempDir(), "codex home with spaces")
+			var stdout, stderr bytes.Buffer
+			code := dispatch([]string{"seed-codex-goal", "--codex-home", codexHome,
+				"--thread-id", goalThreadID, "--status", status}, &stdout, &stderr)
+			if code != 0 || stderr.Len() != 0 {
+				t.Fatalf("exit = %d, stderr = %q; want exit 0 and empty stderr", code, stderr.String())
+			}
+			line := stdout.String()
+			if strings.Count(line, "\n") != 1 || !strings.HasSuffix(line, "\n") {
+				t.Fatalf("expected one JSON line followed by a newline, got %q", line)
+			}
+			var result map[string]string
+			if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+				t.Fatalf("stdout not valid JSON: %v; stdout: %q", err, line)
+			}
+			wantPath := filepath.Join(codexHome, "goals_1.sqlite")
+			if len(result) != 1 || result["path"] != wantPath {
+				t.Fatalf("result = %v; want only path=%q", result, wantPath)
+			}
+			if info, err := os.Stat(wantPath); err != nil || !info.Mode().IsRegular() {
+				t.Fatalf("returned path must name the created store: stat = %v, error = %v", info, err)
+			}
+		})
+	}
+
+	// Omitted destinations must not fall back to either environment home.
+	for _, tc := range []struct {
+		name           string
+		flags          []string
+		wantError      string
+		unsetCodexHome bool
+		homeIsFile     bool
+	}{
+		{name: "missing_home", flags: []string{"--thread-id", goalThreadID, "--status", "paused"}, wantError: "--codex-home, --thread-id and --status are required"},
+		{name: "missing_home_default", flags: []string{"--thread-id", goalThreadID, "--status", "paused"}, wantError: "--codex-home, --thread-id and --status are required", unsetCodexHome: true},
+		{name: "missing_thread", flags: []string{"--codex-home", "CODEX_HOME", "--status", "paused"}, wantError: "--codex-home, --thread-id and --status are required"},
+		{name: "missing_status", flags: []string{"--codex-home", "CODEX_HOME", "--thread-id", goalThreadID}, wantError: "--codex-home, --thread-id and --status are required"},
+		{name: "invalid_thread", flags: []string{"--codex-home", "CODEX_HOME", "--thread-id", "not-a-uuid", "--status", "paused"}, wantError: "thread ID must be a canonical UUID"},
+		{name: "invalid_status", flags: []string{"--codex-home", "CODEX_HOME", "--thread-id", goalThreadID, "--status", "invalid"}, wantError: `invalid goal status "invalid"`},
+		{name: "positional_argument", flags: []string{"--codex-home", "CODEX_HOME", "--thread-id", goalThreadID, "--status", "paused", "extra"}, wantError: "no positional arguments"},
+		{name: "destination_file", flags: []string{"--codex-home", "CODEX_HOME", "--thread-id", goalThreadID, "--status", "paused"}, wantError: "mkdir CODEX_HOME", homeIsFile: true},
+	} {
+		t.Run("b_seed_codex_goal_"+tc.name, func(t *testing.T) {
+			codexHome := filepath.Join(t.TempDir(), "explicit codex home")
+			ambientHome, ambientCodex := t.TempDir(), t.TempDir()
+			t.Setenv("HOME", ambientHome)
+			t.Setenv("CODEX_HOME", ambientCodex)
+			if tc.unsetCodexHome {
+				t.Setenv("CODEX_HOME", "")
+			}
+			if tc.homeIsFile {
+				if err := os.WriteFile(codexHome, []byte("not a directory"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			args := []string{"seed-codex-goal"}
+			for _, flag := range tc.flags {
+				args = append(args, strings.ReplaceAll(flag, "CODEX_HOME", codexHome))
+			}
+			var stdout, stderr bytes.Buffer
+			code := dispatch(args, &stdout, &stderr)
+			if code != 1 || stdout.Len() != 0 {
+				t.Errorf("exit = %d, stdout = %q; want exit 1 and empty stdout", code, stdout.String())
+			}
+			wantError := strings.ReplaceAll(tc.wantError, "CODEX_HOME", codexHome)
+			if !strings.HasPrefix(stderr.String(), "error: ") || !strings.Contains(stderr.String(), wantError) {
+				t.Errorf("stderr = %q; want an error naming %q", stderr.String(), wantError)
+			}
+			for _, home := range []string{ambientCodex, filepath.Join(ambientHome, ".codex")} {
+				path := filepath.Join(home, "goals_1.sqlite")
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Errorf("default store %q must stay absent; stat error = %v", path, err)
+				}
+			}
+		})
+	}
+
 	t.Run("a_success_seed_empty_store", func(t *testing.T) {
 		dbPath := filepath.Join(t.TempDir(), "test.db")
 		var stdout, stderr bytes.Buffer
@@ -573,6 +654,7 @@ func TestDispatch(t *testing.T) {
 
 		// Every subcommand except json-schema itself must appear.
 		wantKeys := []string{
+			"seed-codex-goal",
 			"seed-spawn",
 			"seed-parent-child",
 			"seed-permission-request",
@@ -587,6 +669,12 @@ func TestDispatch(t *testing.T) {
 			if _, ok := schema[k]; !ok {
 				t.Errorf("json-schema missing entry for %q", k)
 			}
+			if !slices.Contains(availableSubcmds, k) {
+				t.Errorf("available subcommands missing %q", k)
+			}
+		}
+		if fields := schema["seed-codex-goal"]; len(fields) != 1 || fields["path"] != "string" {
+			t.Errorf("seed-codex-goal result schema = %v; want only path:string", fields)
 		}
 	})
 }

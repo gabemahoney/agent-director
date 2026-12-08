@@ -25,6 +25,327 @@ func laneFiles(t *testing.T, token string) ComposedLaunch {
 	return ComposedLaunch{Files: []LaunchFile{{Path: filepath.Join(dir, "droid-settings.json"), Content: []byte(`{"model":"model"}`)}}}
 }
 
+// readinessFiles describes the two on-disk alternatives without probing an agent.
+func readinessFiles(t *testing.T, token string, watched bool) ComposedLaunch {
+	t.Helper()
+	c := laneFiles(t, token)
+	dir := filepath.Dir(c.Files[0].Path)
+	c.Files[0] = LaunchFile{Path: filepath.Join(dir, "codex-readiness.json"), Content: []byte(`{"watched":false,"reason":"version_unqualified"}`)}
+	if watched {
+		c.Files[0].Content = []byte(`{"watched":true,"reason":""}`)
+		c.Directories = []string{filepath.Join(dir, "codex-log")}
+	}
+	return c
+}
+
+func TestCodexReadinessPreparation(t *testing.T) {
+	for _, watched := range []bool{false, true} {
+		t.Run(fmt.Sprintf("watched=%v", watched), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			mask := unix.Umask(0)
+			t.Cleanup(func() { unix.Umask(mask) })
+			c := readinessFiles(t, "token", watched)
+			if err := PrepareLaunchFiles(c, "store", "token", nil); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Dir(c.Files[0].Path)
+			for path, mode := range map[string]os.FileMode{dir: 0700 | os.ModeDir, c.Files[0].Path: 0600} {
+				if info, err := os.Lstat(path); err != nil || info.Mode() != mode {
+					t.Fatalf("%s: %v, %v; want %v", path, info, err, mode)
+				}
+			}
+			info, err := os.Lstat(filepath.Join(dir, "codex-log"))
+			if watched && (err != nil || info.Mode() != 0700|os.ModeDir) || !watched && !os.IsNotExist(err) {
+				t.Fatalf("log directory: %v, %v; watched=%v", info, err, watched)
+			}
+			if err := PrepareLaunchFiles(c, "store", "token", nil); !errors.Is(err, unix.EEXIST) {
+				t.Fatalf("exclusive preparation: %v", err)
+			}
+			if got, err := os.ReadFile(c.Files[0].Path); err != nil || !bytes.Equal(got, c.Files[0].Content) {
+				t.Fatalf("record changed after refused second preparation: %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestCodexReadinessPreparationRollback(t *testing.T) {
+	for _, step := range []string{"duplicate child", "invalid child", "child close", "record write", "record sync", "record close", "incomplete rollback"} {
+		t.Run(step, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			// Existing ancestors and a different launch must survive rollback.
+			other := laneFiles(t, "other-token")
+			if err := PrepareLaunchFiles(other, "store", "other-token", nil); err != nil {
+				t.Fatal(err)
+			}
+			c := readinessFiles(t, "token", true)
+			dir := filepath.Dir(c.Files[0].Path)
+			cause := errors.New("private injected detail")
+			ops := defaultLaunchFileOps()
+			switch step {
+			case "duplicate child":
+				c.Directories = append(c.Directories, c.Directories[0])
+			case "invalid child":
+				c.Directories = []string{filepath.Join(dir, "not-owned")}
+			case "child close":
+				ops.closeDir = func(fd int) error { return errors.Join(unix.Close(fd), cause) }
+			case "record write", "incomplete rollback":
+				ops.write = func(*os.File, []byte) (int, error) { return 0, cause }
+			case "record sync":
+				ops.sync = func(*os.File) error { return cause }
+			case "record close":
+				ops.close = func(f *os.File) error { return errors.Join(f.Close(), cause) }
+			}
+			if step == "incomplete rollback" {
+				ops.unlinkat = func(fd int, name string, flags int) error {
+					if name == "codex-readiness.json" {
+						return cause
+					}
+					return unix.Unlinkat(fd, name, flags)
+				}
+			}
+			var logs bytes.Buffer
+			err := prepareLaunchFiles(c, "store", "token", log.New(&logs, "", 0), ops)
+			if !errors.Is(err, tmux.ErrTmuxSessionCreate) || (step != "duplicate child" && step != "invalid child" && !errors.Is(err, cause)) {
+				t.Fatalf("preparation error: %v", err)
+			}
+			if strings.Contains(err.Error()+logs.String(), cause.Error()) {
+				t.Fatalf("private cause printed: %v %s", err, &logs)
+			}
+			if step == "incomplete rollback" {
+				if _, err := os.Lstat(c.Files[0].Path); err != nil {
+					t.Fatalf("failed unlink did not retain record: %v", err)
+				}
+				if _, err := os.Lstat(c.Directories[0]); !os.IsNotExist(err) {
+					t.Fatalf("rollback stopped before removing log directory: %v", err)
+				}
+				if strings.Count(logs.String(), "WARN:") != 1 || !strings.Contains(logs.String(), `store_id="store" launch_token="token" step="rollback preparation"`) {
+					t.Fatalf("missing safe rollback handoff: %s", &logs)
+				}
+			} else if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+				t.Fatalf("rollback retained this attempt's directory: %v", err)
+			}
+			if got, err := os.ReadFile(other.Files[0].Path); err != nil || !bytes.Equal(got, other.Files[0].Content) {
+				t.Fatalf("rollback changed existing launch: %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestCodexReadinessReclaimPreservesUnsafeEntries(t *testing.T) {
+	for _, kind := range []string{"record symlink", "log symlink", "nested directory", "fifo", "foreign file", "foreign directory", "log directory symlink", "log directory mode", "launch directory symlink"} {
+		t.Run(kind, func(t *testing.T) {
+			if strings.HasPrefix(kind, "foreign") && os.Geteuid() != 0 {
+				t.Skip("requires the separate root-only ownership check in the test container")
+			}
+			t.Setenv("HOME", t.TempDir())
+			c := readinessFiles(t, "token", true)
+			if err := PrepareLaunchFiles(c, "store", "token", nil); err != nil {
+				t.Fatal(err)
+			}
+			outside := filepath.Join(t.TempDir(), "untouched")
+			if err := os.WriteFile(outside, []byte("untouched"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			preserved := filepath.Join(c.Directories[0], "private-name")
+			var err error
+			switch kind {
+			case "record symlink":
+				preserved = c.Files[0].Path
+				if err = os.Remove(preserved); err == nil {
+					err = os.Symlink(outside, preserved)
+				}
+			case "log symlink":
+				err = os.Symlink(outside, preserved)
+			case "nested directory":
+				if err = os.Mkdir(preserved, 0700); err == nil {
+					err = os.WriteFile(filepath.Join(preserved, "child"), []byte("untouched"), 0600)
+				}
+			case "fifo":
+				err = unix.Mkfifo(preserved, 0600)
+			case "foreign file", "foreign directory", "log directory mode":
+				if err = os.WriteFile(preserved, []byte("untouched"), 0600); err == nil {
+					switch kind {
+					case "foreign file":
+						err = os.Chown(preserved, 65534, -1)
+					case "foreign directory":
+						err = os.Chown(c.Directories[0], 65534, -1)
+					case "log directory mode":
+						err = os.Chmod(c.Directories[0], 0750)
+					}
+				}
+			case "log directory symlink", "launch directory symlink":
+				preserved = c.Directories[0]
+				if kind == "launch directory symlink" {
+					preserved = filepath.Dir(c.Files[0].Path)
+				}
+				moved := preserved + "-original"
+				if err = os.Rename(preserved, moved); err == nil {
+					err = os.Symlink(moved, preserved)
+				}
+				if err == nil {
+					err = os.WriteFile(filepath.Join(moved, "private-name"), []byte("untouched"), 0600)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var logs bytes.Buffer
+			for range 2 {
+				ReclaimLaunchFiles("store", "token", log.New(&logs, "", 0))
+			}
+			if _, err := os.Lstat(preserved); err != nil {
+				t.Fatalf("unowned entry removed: %v", err)
+			}
+			content := preserved
+			switch kind {
+			case "nested directory":
+				content = filepath.Join(preserved, "child")
+			case "log directory symlink", "launch directory symlink":
+				content = filepath.Join(preserved+"-original", "private-name")
+			case "fifo":
+				content = outside
+			}
+			for _, path := range []string{content, outside} {
+				if got, err := os.ReadFile(path); err != nil || string(got) != "untouched" {
+					t.Fatalf("unowned content changed: %q, %v", got, err)
+				}
+			}
+			if strings.Contains(logs.String(), "private-name") {
+				t.Fatalf("reclaim exposed a private entry name: %s", &logs)
+			}
+		})
+	}
+}
+
+// b.e37: replacing a pathname after its parent was opened cannot redirect
+// rollback or log reclamation into the replacement directory.
+func TestCodexReadinessCleanupUsesOpenedDirectory(t *testing.T) {
+	for _, operation := range []string{"rollback", "reclaim"} {
+		t.Run(operation, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			c := readinessFiles(t, "token", true)
+			dir := filepath.Dir(c.Files[0].Path)
+			moved := dir + "-moved"
+			outside := t.TempDir()
+			outsideLog := filepath.Join(outside, "codex-log")
+			if err := os.Mkdir(outsideLog, 0700); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{filepath.Join(outside, "codex-readiness.json"), filepath.Join(outsideLog, "codex-tui.log")} {
+				if err := os.WriteFile(path, []byte("untouched"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			replace := func() {
+				t.Helper()
+				if err := os.Rename(dir, moved); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if operation == "rollback" {
+				cause := errors.New("write failure")
+				ops := defaultLaunchFileOps()
+				ops.write = func(*os.File, []byte) (int, error) { replace(); return 0, cause }
+				if err := prepareLaunchFiles(c, "store", "token", nil, ops); !errors.Is(err, cause) {
+					t.Fatalf("lost write failure: %v", err)
+				}
+				if entries, err := os.ReadDir(moved); err != nil || len(entries) != 0 {
+					t.Fatalf("rollback missed opened directory: %v, %v", entries, err)
+				}
+			} else {
+				if err := PrepareLaunchFiles(c, "store", "token", nil); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(c.Directories[0], "codex-tui.log"), []byte("owned"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				d, err := openLaunchDirectories("store", "token", false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer d.close(false, defaultLaunchFileOps())
+				replace()
+				if err := reclaimCodexLogs(d.fds[len(d.fds)-1], c.Directories[0]); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Lstat(filepath.Join(moved, "codex-log")); !os.IsNotExist(err) {
+					t.Fatalf("opened log directory retained: %v", err)
+				}
+			}
+			for _, path := range []string{filepath.Join(outside, "codex-readiness.json"), filepath.Join(outsideLog, "codex-tui.log")} {
+				if got, err := os.ReadFile(path); err != nil || string(got) != "untouched" {
+					t.Fatalf("cleanup followed replacement: %q, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
+// b.e37: reclaim the record and one level of Codex logs, including SQLite
+// sidecars; a different launch and native evidence are never cleanup targets.
+func TestCodexReadinessReclaimOwnedResources(t *testing.T) {
+	for _, keepOuter := range []bool{false, true} {
+		t.Run(fmt.Sprintf("keep_outer=%v", keepOuter), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			c, other := laneFiles(t, "token"), laneFiles(t, "other-token")
+			for token, files := range map[string]ComposedLaunch{"token": c, "other-token": other} {
+				if err := PrepareLaunchFiles(files, "store", token, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := filepath.Dir(c.Files[0].Path)
+			logs := filepath.Join(dir, "codex-log")
+			if err := os.Mkdir(logs, 0700); err != nil {
+				t.Fatal(err)
+			}
+			removed := []string{c.Files[0].Path, filepath.Join(dir, "codex-readiness.json")}
+			for _, name := range []string{"codex-tui.log", "logs.sqlite", "logs.sqlite-wal", "logs.sqlite-shm"} {
+				removed = append(removed, filepath.Join(logs, name))
+			}
+			for _, path := range removed[1:] {
+				if err := os.WriteFile(path, []byte("owned"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var preserved []string
+			if keepOuter {
+				for _, name := range []string{"unknown.txt", "native-session.jsonl"} {
+					path := filepath.Join(dir, name)
+					if err := os.WriteFile(path, []byte("untouched"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					preserved = append(preserved, path)
+				}
+			}
+			for range 2 {
+				if err := reclaimLaunchFiles("store", "token"); err != nil {
+					t.Fatal(err)
+				}
+				for _, path := range append(removed, logs) {
+					if _, err := os.Lstat(path); !os.IsNotExist(err) {
+						t.Errorf("owned resource retained: %s: %v", path, err)
+					}
+				}
+				if _, err := os.Stat(dir); keepOuter && err != nil || !keepOuter && !os.IsNotExist(err) {
+					t.Errorf("launch directory: %v; keep=%v", err, keepOuter)
+				}
+				for _, path := range preserved {
+					if got, err := os.ReadFile(path); err != nil || string(got) != "untouched" {
+						t.Errorf("unrelated file changed: %s: %q, %v", path, got, err)
+					}
+				}
+				if got, err := os.ReadFile(other.Files[0].Path); err != nil || !bytes.Equal(got, other.Files[0].Content) {
+					t.Fatalf("other launch changed: %q, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
 // b.ma7: ownership advice identifies the observed and required owners.
 func TestLaunchDirectoryOwnerDiagnostic(t *testing.T) {
 	owner := uint32(os.Geteuid()) + 1

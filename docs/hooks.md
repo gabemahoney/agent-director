@@ -132,7 +132,8 @@ The wake file carries no content. agent-director touches it when it accepts a
 Message, and again at a current main-agent `Stop`, `StopFailure` or idle-prompt
 `Notification` while Messages are Held, or claimed by a
 [force call that never ended](caller-contract.md#stored-force-attempts).
-[Startup also wakes eligible launches](caller-contract.md#launch-end-resume-and-reuse).
+[Startup repeats wake hints within a finite budget](caller-contract.md#launch-end-resume-and-reuse)
+to cover a delayed watch on an eligible launch.
 A confirmed [transcript turn recovery](caller-contract.md#lost-end-of-turn-reports)
 can also touch it once under the conditions in that contract. This is a
 best-effort wake hint; only the owned `FileChanged` callback delivers.
@@ -258,13 +259,26 @@ Recovery of `waiting` is not proof that a permission dialog is gone; see
 
 ### The session
 
-Codex sends its first `SessionStart` at the first prompt, not when the screen
-opens. Until then the spawn stays `pending`. Later reports follow the
+Codex normally sends its first `SessionStart` at the first prompt, not when
+the screen opens. A fresh, reused or resumed row can already be `waiting` from
+[startup readiness](caller-contract.md#pending-rows-and-startup-screens),
+which creates no session ID, transcript or startup provenance. A fresh or
+reused row has none yet; an agent-director `resume` retains its session ID
+and history. The first real `SessionStart` records actual session, transcript
+and process facts under the normal hook rules, without archiving an unchanged
+resumed session or inventing fresh-startup provenance. A transcript path is
+recorded only when its file exists. Readiness fires no hook and does not
+update `last_seen_at`. For first input, see [Spawn states](usage.md#spawn-states).
+
+Codex can start an active goal turn itself, sending `SessionStart` without
+`UserPromptSubmit`. A `source: "compact"` SessionStart can also arrive
+mid-turn. Later reports follow the
 [active-state preservation rule](#sessionstart-active-states).
 
 `/clear`, `/new`, `/fork` and `/resume` start another session in the same
 process. Its identity is recorded at the next prompt. Until then, including
-for `resume`, agent-director still refers to the previous session.
+for Codex's in-session `/resume`, agent-director still refers to the previous
+session. This is separate from agent-director's `resume` command above.
 
 ### How a Codex row ends
 
@@ -437,7 +451,7 @@ For tokenless Claude/Codex relay-off prompts, main `Stop`, Claude main
 prove only eligible main-agent prompts recorded strictly before the hook's
 start second. Same-second prompts survive. Claude main ends must also pass
 the [current-turn checks](caller-contract.md#lost-end-of-turn-reports).
-Transcript recovery supplies no prompt proof.
+Startup readiness and transcript recovery supply no prompt proof.
 These reports do not prove Native Subagent prompts gone. Claude
 `SubagentStop` proves only that subagent's older prompts gone; Codex
 `SubagentStop` proves none. Tool-run reports prove no relay-off prompt gone.

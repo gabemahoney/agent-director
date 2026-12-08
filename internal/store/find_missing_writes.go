@@ -473,9 +473,9 @@ const (
 	// whose agent is alive but has not reported through any hook since its
 	// launch (NoteUnreportedIfSameLife). The agent may sit at a Claude Code
 	// startup screen or idle at its prompt, which only something that reads
-	// its pane can tell apart. The row stays pending; the agent's next
-	// applied hook clears the note, as every applied hook clears the
-	// liveness columns.
+	// its pane can tell apart. Without a successful Codex Readiness Move,
+	// the row stays pending. An applied hook or that move clears the note
+	// and its unverified time.
 	LivenessNoteUnreported = "unreported"
 	// LivenessNoteProvenanceConflict is the note of a row whose lookup found
 	// more than one session carrying its launch's label, so which session is
@@ -524,7 +524,9 @@ var noteUnreportedIfSameLifeSQL = `UPDATE spawns
 // sweeps do not advance row_version, is the caller's rule. It emits no trail
 // event: ticks stay with the caller.
 //
-// The agent's next applied hook clears the note: SessionStart moves the row
+// A successful Codex Readiness Move clears the note and its unverified time
+// without session or transcript facts. An applied hook also clears the note:
+// SessionStart moves the row
 // to waiting and records its identity, and a UserPromptSubmit moves it to
 // working and records its session id when the row has none.
 //

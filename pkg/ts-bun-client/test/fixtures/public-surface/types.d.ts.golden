@@ -251,8 +251,9 @@ export interface OutstandingPrompt {
     tool_input: string;
     /** RFC3339 timestamp when the prompt was recorded. */
     requested_at: string;
-    /** Full relay-on request, identical to its unproven_requests entry. Relay-off entries have
-     * null with no request_token: read the owner's pane to answer them. */
+    /** Full recorded relay-on request. For an own outstanding prompt, identical to its same-row
+     * unproven_requests entry; a Family entry uses a separate later reading and keeps hook_gone_at
+     * as stored then. Relay-off entries have null with no request_token: read the owner's pane to answer them. */
     request: PermissionRequestInfo | null;
 }
 /** Distinct outstanding relay-on and relay-off prompts in the whole stored Family, including own prompts
@@ -278,8 +279,8 @@ export type IdleScreenAvailability = "available" | "unavailable";
 export type ProcessLiveness = "alive" | "exited" | "unknown";
 /** A main-field confirmation's status. `confirmed` never means continuously true since `confirmed_at`. */
 export type ConfirmationStatus = "confirmed" | "not_confirmed" | "unknown" | "pending";
-/** The kind of evidence behind `confirmed_at`; `store` is a durable agent-director record, never provider receipt. */
-export type ConfirmationSource = "agent_event" | "caller_command" | "process" | "tmux" | "pane" | "transcript" | "store";
+/** The kind of evidence behind `confirmed_at`; `agent_log` is the agent's own log, and `store` is a durable agent-director record, never provider receipt. */
+export type ConfirmationSource = "agent_event" | "agent_log" | "caller_command" | "process" | "tmux" | "pane" | "transcript" | "store";
 /** Why the latest attempt did not confirm the field. */
 export type ConfirmationReason = "no_evidence" | "unreadable" | "busy" | "stale_observation" | "deadline" | "operation_pending" | "pending_grace" | "unsupported" | "commit_unconfirmed";
 /**
@@ -333,11 +334,15 @@ export interface ListRow {
      * pending means a launch (spawn, reuse or resume) is in progress and the agent has not
      * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
      * prompt. A resumed pending row keeps its session id and history.
+     * Watched Codex Starts (spawn/reuse without a Startup Prompt, or resume) can reach
+     * waiting before First Input and SessionStart on current-Start log evidence,
+     * with no new session/transcript/provenance supplied.
+     * See docs/caller-contract.md#pending-rows-and-startup-screens.
      *
      * With `[state] settle_ms` set in the CLI's config.toml (whole milliseconds; 0 or unset is
-     * off), this is the settled state: a state a hook wrote shows only once it has held for
+     * off), this is the settled state: a hook-written state or readiness move shows only once it has held for
      * settle_ms, and the last settled state shows meanwhile, so a change that reverts sooner never
-     * shows; ended, missing and a state a command wrote (spawn, resume, sweep/find-missing) show at once.
+     * shows; ended, missing and other command-written states (spawn, resume, sweep/find-missing) show at once.
      * Nothing marks a state as late. `family_state` settles independently. `state_changed_at`
      * and the verbs that act on the row follow its live state, which can be newer: a refusal
      * can name a state this field does not show yet.
@@ -593,8 +598,12 @@ export interface SpawnParams extends AgentDefaultParams {
     idle_screen_timeout_seconds?: number | null;
 }
 /**
- * The launch result. The row is `pending` from its insert until
- * the agent reports in (Cursor: verified first prompt), then `waiting`.
+ * The launch result. The row starts `pending`, then `waiting` on report-in
+ * (Cursor: verified first prompt), or readiness for a watched Codex spawn/reuse
+ * without a Startup Prompt, including Claude-to-Codex reuse. Eligible status/get/
+ * get-many/list/sweep checks can move it before First Input and SessionStart.
+ * Readiness supplies no session ID, transcript or startup provenance; hooks do.
+ * See docs/caller-contract.md#pending-rows-and-startup-screens.
  * Cursor initialization, session creation and requested mode validation happen
  * asynchronously. This result does not confirm them. Recorded Cursor failures
  * appear as failure_reason on get, get-many and status, and in the gateway pane.
@@ -664,11 +673,15 @@ export interface StatusResult {
      * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
      * prompt. A resumed pending row keeps its session id and history; a caller tells it
      * from a fresh one by its non-empty `session_id`, shown by `get`.
+     * Watched Codex Starts (spawn/reuse without a Startup Prompt, or resume) can reach
+     * waiting before First Input and SessionStart on current-Start log evidence,
+     * with no new session/transcript/provenance supplied.
+     * See docs/caller-contract.md#pending-rows-and-startup-screens.
      *
      * With `[state] settle_ms` set in the CLI's config.toml (whole milliseconds; 0 or unset is
-     * off), this is the settled state: a state a hook wrote shows only once it has held for
+     * off), this is the settled state: a hook-written state or readiness move shows only once it has held for
      * settle_ms, and the last settled state shows meanwhile, so a change that reverts sooner never
-     * shows; ended, missing and a state a command wrote (spawn, resume, sweep/find-missing) show at once.
+     * shows; ended, missing and other command-written states (spawn, resume, sweep/find-missing) show at once.
      * Nothing marks a state as late. The verbs that act on the Spawn follow its live state, which
      * can be newer: a refusal can name a state status does not show yet.
      */
@@ -691,9 +704,18 @@ export interface StatusResult {
     /**
      * Start of the launch in progress (RFC3339 UTC, millisecond precision); present only on a
      * pending row, omitted otherwise. It follows the row's live state: with `[state] settle_ms`
-     * set, a row whose agent has reported in can read pending without it for up to settle_ms.
+     * set, a row that left raw pending can still read pending without it for up to settle_ms.
      */
     launch_started_at?: string | null;
+    /** Current raw-pending Codex Start cannot be watched; version_unqualified includes probe failure.
+     * resume_goal: a qualified resume has a paused, blocked or usage_limited goal, or cannot
+     * rule one out: unknown location (including a custom SQLite home), missing/unopenable/busy
+     * store, another schema or undecodable row. Unreadable launch-socket server environment
+     * also gives resume_goal, including no server on the first resume after a host restart.
+     * Open string; omitted without a current record reason or after raw pending, even during
+     * settling. Grants no authority; see
+     * docs/caller-contract.md#pending-rows-and-startup-screens for handoff. */
+    readiness_unavailable?: string;
     /** A covered row's published Agent Defaults; omitted for an uncovered row. */
     agent_defaults?: AgentDefaults;
     /** A covered row's delivery block; omitted for an uncovered row. */
@@ -771,11 +793,15 @@ export interface GetResult {
      * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
      * prompt. A resumed pending row keeps its session id and history; a non-empty
      * `session_id` tells it from a fresh one.
+     * Watched Codex Starts (spawn/reuse without a Startup Prompt, or resume) can reach
+     * waiting before First Input and SessionStart on current-Start log evidence,
+     * with no new session/transcript/provenance supplied.
+     * See docs/caller-contract.md#pending-rows-and-startup-screens.
      *
      * With `[state] settle_ms` set in the CLI's config.toml (whole milliseconds; 0 or unset is
-     * off), this is the settled state: a state a hook wrote shows only once it has held for
+     * off), this is the settled state: a hook-written state or readiness move shows only once it has held for
      * settle_ms, and the last settled state shows meanwhile, so a change that reverts sooner never
-     * shows; ended, missing and a state a command wrote (spawn, resume, sweep/find-missing) show at once.
+     * shows; ended, missing and other command-written states (spawn, resume, sweep/find-missing) show at once.
      * Nothing marks a state as late. While a `displayed_state` exit settles, it, `since` and its
      * detail keep the previous display's committed values, and `family_state` settles
      * independently. Fields such as `state_changed_at` and `permission_requests`, and the verbs
@@ -840,9 +866,18 @@ export interface GetResult {
     /**
      * Start of the launch in progress (RFC3339 UTC, millisecond precision); present only on a
      * pending row, omitted otherwise. It follows the row's live state: with `[state] settle_ms`
-     * set, a row whose agent has reported in can read pending without it for up to settle_ms.
+     * set, a row that left raw pending can still read pending without it for up to settle_ms.
      */
     launch_started_at?: string | null;
+    /** Current raw-pending Codex Start cannot be watched; version_unqualified includes probe failure.
+     * resume_goal: a qualified resume has a paused, blocked or usage_limited goal, or cannot
+     * rule one out: unknown location (including a custom SQLite home), missing/unopenable/busy
+     * store, another schema or undecodable row. Unreadable launch-socket server environment
+     * also gives resume_goal, including no server on the first resume after a host restart.
+     * Open string; omitted without a current record reason or after raw pending, even during
+     * settling. Grants no authority; see
+     * docs/caller-contract.md#pending-rows-and-startup-screens for handoff. */
+    readiness_unavailable?: string;
     /**
      * RFC3339 timestamp of the first check that noted this live row (left it
      * unverified, or noted it `unreported`); kept while later checks change
@@ -868,7 +903,7 @@ export interface GetResult {
      * prompt. The row stays pending. To act on it: `readPane`, then `sendKeys`
      * with `allow_pending`; only a caller that looked should type. A later
      * check that finds the agent alive keeps the note; the agent's next hook
-     * clears it. `unreported` never replaces `provenance_conflict`.
+     * clears it, as does a Codex readiness move. `unreported` never replaces `provenance_conflict`.
      */
     liveness_note?: string | null;
     /**
@@ -1340,9 +1375,12 @@ export interface ResumeParams extends AgentDefaultParams {
  * option's next word counts) is never replayed. Altered Claude short clusters
  * are re-encoded only when needed to preserve their original parsed meaning;
  * otherwise their order and spelling survive. Stored agent_args are unchanged.
- * Resume moved the row to `pending`, keeping
- * its session id and history, until the agent reports in (Cursor: verified first prompt),
- * then `waiting`.
+ * Resume moved the row to `pending`, keeping its session id and history. A watched
+ * Codex Start can reach `waiting` on its log evidence before First Input/SessionStart;
+ * otherwise waiting follows report-in (Cursor: verified first prompt). Readiness adds
+ * no session/transcript/provenance facts or typing; real hooks record session facts.
+ * A plain First Input continues the retained conversation. See
+ * docs/caller-contract.md#pending-rows-and-startup-screens.
  * Cursor loads the latest saved session asynchronously with no fresh fallback;
  * returning does not confirm runtime, load or requested mode success.
  */

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -16,6 +17,117 @@ import (
 	"testing"
 	"time"
 )
+
+func TestClaudeLiveNegativeStatusContext(t *testing.T) {
+	for _, mode := range []string{"expected-exit", "wrong-exit", "io-error"} {
+		t.Run(mode, func(t *testing.T) {
+			r, _ := runnerFixture(t)
+			cwd := t.TempDir()
+			home := filepath.Join(cwd, "empty-codex-home")
+			environment := []string{"CODEX_HOME=" + home, "CODEX_SQLITE_HOME=", "PWD=" + cwd}
+			r.Commands.Execute = Exec
+			code := "printf '%s' 'Not logged in'; exit 1"
+			if mode == "wrong-exit" {
+				code = "printf '%s' 'Not logged in'"
+			}
+			if mode == "io-error" {
+				r.Commands.Execute = func(context.Context, []string, []string, io.Writer, io.Writer) (int, error) {
+					return 1, io.ErrClosedPipe
+				}
+			}
+			row, err := r.Commands.CheckStatusIn(context.Background(), "negative-login", 5*time.Second, environment, cwd, 1,
+				func(out, errout []byte) bool { return string(out)+string(errout) == "Not logged in" }, "/bin/sh", "-c", code)
+			if (err == nil) != (mode == "expected-exit") {
+				t.Fatalf("negative status exit/error policy: %v", err)
+			}
+			facts := readJSON[struct {
+				Redacted bool   `json:"redacted"`
+				Accepted bool   `json:"accepted"`
+				Home     string `json:"codex_home"`
+				CWD      string `json:"cwd"`
+				Empty    bool   `json:"codex_sqlite_home_empty"`
+			}](t, filepath.Join(r.Evidence.Root, row.Stdout))
+			if !facts.Redacted || facts.Accepted != (mode == "expected-exit") || facts.Home != home || facts.CWD != cwd || !facts.Empty {
+				t.Fatalf("negative status lost exact-home sanitized receipt: %+v", facts)
+			}
+		})
+	}
+}
+
+func TestClaudeLiveDialogueClosesAndReaps(t *testing.T) {
+	for _, mode := range []string{"success", "protocol-error", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			r, _ := runnerFixture(t)
+			r.Commands.Execute = Exec
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var pid int
+			dialogue := func(input io.Reader, output io.Writer) error {
+				line, err := bufio.NewReader(input).ReadString('\n')
+				if err != nil {
+					return err
+				}
+				pid, err = strconv.Atoi(strings.TrimSpace(line))
+				if err != nil {
+					return err
+				}
+				if mode == "cancel" {
+					cancel()
+					return ctx.Err()
+				}
+				if mode == "protocol-error" {
+					return errors.New("controlled protocol refusal")
+				}
+				_, err = io.WriteString(output, "finish\n")
+				return err
+			}
+			// This harmless stream helper requires stdin EOF before exiting.
+			// It neither emulates a provider nor touches any agent resources.
+			code := "printf '%s\\n' \"$$\"; read answer; cat >/dev/null; printf '%s' 'closed'; printf '%s' 'synthetic-secret-canary' >&2"
+			row, err := r.Commands.RunDialogue(ctx, "local-stream", 5*time.Second, []string{"CODEX_HOME=/controlled/home", "CODEX_SQLITE_HOME="}, t.TempDir(), dialogue, "/bin/sh", "-c", code)
+			if (err == nil) != (mode == "success") || pid <= 0 || row.PID != pid || row.ProcessStart == "" {
+				t.Fatalf("dialogue completion/identity: %+v %v", row, err)
+			}
+			if gone, err := ProcessGone(row.PID, row.ProcessStart); !gone || err != nil {
+				t.Fatalf("dialogue returned before helper exit: gone=%t %v", gone, err)
+			}
+			for _, ref := range []string{row.Stdout, row.Stderr} {
+				raw := readFixture(t, filepath.Join(r.Evidence.Root, ref))
+				if bytes.Contains(raw, []byte("synthetic-secret-canary")) {
+					t.Fatal("dialogue leaked raw stderr")
+				}
+			}
+			if mode == "success" {
+				facts := readJSON[map[string]any](t, filepath.Join(r.Evidence.Root, row.Stdout))
+				if facts["stderr_sha256"] != Digest([]byte("synthetic-secret-canary")) || facts["stdout_sha256"] != Digest([]byte(strconv.Itoa(pid)+"\nclosed")) {
+					t.Fatalf("dialogue lost drained/closed stream evidence: %+v", facts)
+				}
+			}
+		})
+	}
+}
+
+func TestClaudeLiveKeylessCommandRefusal(t *testing.T) {
+	for _, args := range [][]string{
+		{"pause", "--instance-id", "paused-owned"},
+		{"send-keys", "--instance-id", "paused-owned", "--text", ""},
+		{"send-keys", "--instance-id", "paused-owned", "--text", "1", "--allow-pending"},
+	} {
+		t.Run(args[0]+"/"+strings.Join(args[3:], "-"), func(t *testing.T) {
+			r, _ := runnerFixture(t)
+			r.KeylessInstances = map[string]bool{"paused-owned": true}
+			calls := 0
+			r.Commands.Execute = func(context.Context, []string, []string, io.Writer, io.Writer) (int, error) {
+				calls++
+				return 0, nil
+			}
+			row, _, err := r.AD(context.Background(), "forbidden", args...)
+			if err == nil || calls != 0 || row.Stdout != "" {
+				t.Fatalf("keyless launch received input/pause: calls=%d row=%+v err=%v", calls, row, err)
+			}
+		})
+	}
+}
 
 func TestClaudeLiveCommandFacts(t *testing.T) {
 	for _, tc := range []struct {

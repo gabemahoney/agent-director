@@ -10,6 +10,7 @@ package api_test
 // Default gate (b.7ff).
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,8 +30,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/inputdelivery"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/droidfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/faketmuxfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
@@ -40,6 +43,209 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// b.e37: exercise the three real launch paths with resolved/template-folded
+// arguments. A failed observation is still final, including for native input.
+func TestCodexReadinessLaunchClassification(t *testing.T) {
+	// Serial: each launch owns HOME and conflicting process/launch PATH values.
+	for _, origin := range []string{"fresh", "codex", "claude"} {
+		for _, tc := range []struct {
+			name, output, status, want string
+			args                       []string
+			template, path, timeout    bool
+		}{
+			{name: "configured", output: "codex-cli 0.166.0", want: "watched"},
+			{name: "launch PATH", output: "codex-cli 0.166.0", want: "watched", path: true},
+			{name: "template option value", output: "codex-cli 0.166.0", want: "watched", args: []string{"--profile", "offline"}, template: true},
+			{name: "template prompt", output: "codex-cli 0.166.0", want: "absent", args: []string{"explain this"}, template: true},
+			{name: "option shaped prompt", output: "codex-cli 0.166.0", want: "absent", args: []string{"--", "--model", "prompt"}},
+			{name: "unqualified", output: "codex-cli 0.166.1", want: "unwatched"},
+			{name: "failed", output: "codex-cli 0.166.0", status: "1", want: "unwatched"},
+			{name: "timeout", want: "unwatched", timeout: true},
+			{name: "native", output: "codex-cli 0.159.2", want: "unwatched"},
+		} {
+			t.Run(origin+"/"+tc.name, func(t *testing.T) {
+				t.Setenv("HOME", t.TempDir())
+				e := newReuseEnv(t)
+				program, count := codexReadinessCountingWrapper(t)
+				env := map[string]string{"PROBE_COUNT": count, "AD_CODEX_VERSION": tc.output, "AD_CODEX_VERSION_EXIT": "0", "RUST_LOG": "caller=warn"}
+				if tc.status != "" {
+					env["AD_CODEX_VERSION_EXIT"] = tc.status
+				}
+				var fault *droidfix.Program
+				if tc.timeout {
+					fault = droidfix.New(t, droidfix.Hang)
+					program = fault.Path
+				}
+				// A different executable wins the caller's PATH; per-launch PATH
+				// or configured codex_path must select the one actually observed.
+				decoy := filepath.Dir(codexReadinessStandIn(t)) + ":/usr/bin:/bin"
+				t.Setenv("PATH", decoy)
+				env["PATH"] = decoy
+				body := "[launch]\ncodex_path = " + strconv.Quote(program) + "\n"
+				if tc.path {
+					body = ""
+					env["PATH"] = filepath.Dir(program) + ":/usr/bin:/bin"
+				}
+				c, _ := e.configClient(t, body)
+				p := api.SpawnParams{Agent: "codex", InstanceID: "readiness-" + uuid.NewString()[:8], CWD: t.TempDir(), AgentArgs: tc.args, ExtraEnv: env}
+				if origin != "fresh" {
+					r := e.seedReusable(t, agentGone, reuseRowSpec{Age: time.Hour, Opts: agentRowOpts(origin)})
+					p = reuseParams(t, r, reuseRequest{Args: tc.args, Env: env})
+					p.Agent = "codex"
+					p.Delivery = nil
+				}
+				if tc.template {
+					if _, err := apitest.SeedTemplate(config.TemplatesDir(), "readiness", apitest.TemplateBody(apitest.TemplateFields{Agent: "codex", AgentArgs: tc.args})); err != nil {
+						t.Fatal(err)
+					}
+					p.Template, p.AgentArgs = "readiness", nil
+				}
+				if tc.name == "template option value" && (inputdelivery.SafeArgs(tc.args) || len(spawn.ReadCodexArgs(tc.args).Positionals) != 0) {
+					t.Fatal("case must distinguish readiness arguments from native SafeArgs")
+				}
+				started := time.Now()
+				if _, err := c.Spawn(p); err != nil {
+					t.Fatal(err)
+				}
+				if tc.timeout && time.Since(started) > 4*time.Second {
+					t.Fatal("version observation exceeded its bounded deadline")
+				}
+				creates := e.rec.SocketCallsOf(tmux.CallCreate)
+				launch := assertCodexLaunch(t, creates, e.dbPath, p.InstanceID, program)
+				dir := assertReadiness(t, e.storeID, creates[0].Token, tc.want)
+				if fault != nil {
+					calls := fault.Calls(t)
+					if len(calls) != 1 || !slices.Equal(calls[0].Args, []string{"--version"}) {
+						t.Fatalf("failed observation reprobed: %+v", calls)
+					}
+				} else {
+					data, err := os.ReadFile(count)
+					if tc.want == "absent" {
+						if !os.IsNotExist(err) {
+							t.Fatalf("startup prompt probed version: %q, %v", data, err)
+						}
+					} else if err != nil || string(data) != "probe\n" {
+						t.Fatalf("version observation count: %q, %v; want one probe", data, err)
+					}
+				}
+				logDir, keymap, vim := "", false, true
+				for _, item := range launch.Items {
+					if o := item.Override; o != nil && !item.AfterDashDash {
+						switch o.Key {
+						case "log_dir":
+							logDir, _ = o.Value.(string)
+						case "tui.keymap":
+							keymap = o.Value != nil && o.ParseErr == nil
+						case "tui.vim_mode_default":
+							vim, _ = o.Value.(bool)
+						}
+					}
+				}
+				wantLog, wantRust := "", "caller=warn"
+				if tc.want == "watched" {
+					wantLog, wantRust = filepath.Join(dir, "codex-log"), "caller=warn,codex_tui::app::startup=info"
+				}
+				native, err := e.st.ReadInputLaunch(context.Background(), creates[0].Token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.name == "native" {
+					wantLog = filepath.Join(os.Getenv("HOME"), ".config", "agent-director", "input", e.storeID, creates[0].Token)
+					wantRust = "off,codex_tui=info"
+					if native == nil || native.Capability.Version != "0.159.2" || !native.Capability.KeymapPinned || !native.Capability.Safe || !keymap || vim {
+						t.Fatalf("native configuration lost: %+v, keymap=%v vim=%v", native, keymap, vim)
+					}
+				} else if native != nil {
+					t.Fatalf("readiness gained native authority: %+v", native)
+				}
+				if logDir != wantLog || creates[0].Envs["RUST_LOG"] != wantRust {
+					t.Fatalf("launch log_dir=%q RUST_LOG=%q; want %q, %q", logDir, creates[0].Envs["RUST_LOG"], wantLog, wantRust)
+				}
+			})
+		}
+	}
+}
+
+func TestCodexReadinessEnvironmentAcrossReuse(t *testing.T) {
+	// Serial: it owns HOME, inherited RUST_LOG, templates and the fixture lifecycle.
+	for _, kind := range []string{"absent", "empty", "template"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("RUST_LOG", "ambient=trace")
+			e := newReuseEnv(t)
+			c, _ := e.paneOnlyClient(t, "codex")
+			caller := map[string]string{"KEEP": "caller"}
+			if kind == "empty" {
+				caller["RUST_LOG"] = ""
+			}
+			before := maps.Clone(caller)
+			p := api.SpawnParams{Agent: "codex", InstanceID: "env-" + uuid.NewString()[:8], CWD: t.TempDir(), ExtraEnv: caller}
+			want := maps.Clone(caller)
+			templatePath, templateBody := "", ""
+			if kind == "template" {
+				templateBody = apitest.TemplateBody(apitest.TemplateFields{Agent: "codex", ExtraEnv: map[string]string{"RUST_LOG": "warn,other=debug", "KEEP": "template"}})
+				var err error
+				templatePath, err = apitest.SeedTemplate(config.TemplatesDir(), "environment", templateBody)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.Template, want["RUST_LOG"] = "environment", "warn,other=debug"
+			}
+			var prior string
+			for i := 0; i < 3; i++ {
+				if _, err := c.Spawn(p); err != nil {
+					t.Fatal(err)
+				}
+				row, err := e.st.GetSpawn(p.InstanceID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !maps.Equal(row.ExtraEnv, want) || !maps.Equal(caller, before) {
+					t.Fatalf("saved/caller intent mutated: row=%v caller=%v want=%v", row.ExtraEnv, caller, want)
+				}
+				creates := e.rec.SocketCallsOf(tmux.CallCreate)
+				if len(creates) != i+1 {
+					t.Fatalf("creates=%d", len(creates))
+				}
+				got, exists := creates[i].Envs["RUST_LOG"]
+				base, explicit := want["RUST_LOG"]
+				if explicit {
+					if base != "" {
+						base += ","
+					}
+					base += "codex_tui::app::startup=info"
+				}
+				if exists != explicit || got != base {
+					t.Fatalf("RUST_LOG=%q,%v; want %q,%v", got, exists, base, explicit)
+				}
+				dir := assertReadiness(t, e.storeID, row.Identity.Token, "watched")
+				for _, item := range codexfix.Split(t, creates[i].Command).Items {
+					if o := item.Override; o != nil && o.PathIs("log_dir") && o.Value != filepath.Join(dir, "codex-log") {
+						t.Fatalf("reuse kept a previous log_dir: %+v", o)
+					}
+				}
+				if prior != "" {
+					if prior == row.Identity.Token {
+						t.Fatal("reuse kept its token")
+					}
+					assertReadiness(t, e.storeID, prior, "absent")
+				}
+				prior = row.Identity.Token
+				if templatePath != "" {
+					data, err := os.ReadFile(templatePath)
+					if err != nil || string(data) != templateBody {
+						t.Fatalf("template mutated: %q, %v", data, err)
+					}
+				}
+				if i < 2 {
+					rlfNeverReported(t, e, row.InstanceID)
+					p.ReuseFinished, p.ExtraEnv = true, maps.Clone(row.ExtraEnv)
+				}
+			}
+		})
+	}
+}
 
 // TestPaneOnlyReuseValidationWritesNothing: each request refusal of a lane
 // reuse, from the call or an inherited template (SR-1.4's --settings and
@@ -307,22 +513,37 @@ func TestDroidRulesReadAtEachLaunch(t *testing.T) {
 
 func TestPaneOnlyFilesBeforeStoreWrite(t *testing.T) {
 	// Serial: it owns HOME and observes writes on the fixture clock.
-	for _, agent := range []string{"droid"} {
+	for _, tc := range []struct{ name, agent, oldAgent, readiness string }{
+		{"droid", "droid", "droid", ""},
+		{"codex", "codex", "codex", "watched"},
+		{"unqualified codex", "codex", "codex", "unwatched"},
+		{"claude to codex", "codex", "claude", "watched"},
+	} {
+		agent := tc.agent
 		for _, operation := range []string{"insert", "insert collision", "insert preparation error", "reset", "reset changed", "reset absent", "reset error", "reset preparation error"} {
-			t.Run(agent+"/"+operation, func(t *testing.T) {
+			if tc.oldAgent == "claude" && !strings.HasPrefix(operation, "reset") {
+				continue
+			}
+			t.Run(tc.name+"/"+operation, func(t *testing.T) {
 				t.Setenv("HOME", t.TempDir())
 				e := newReuseEnv(t)
 				c, _ := e.paneOnlyClient(t, agent)
 				p := api.SpawnParams{Agent: agent, InstanceID: "lane-" + uuid.NewString()[:8], CWD: t.TempDir(), AgentArgs: []string{"--model", "model"}}
+				if tc.readiness == "unwatched" {
+					p.ExtraEnv = map[string]string{"AD_CODEX_VERSION": "codex-cli 0.166.1"}
+				}
 				w := &hookedReuseStore{st: e.st}
 				var before apitest.SpawnColumns
+				var old reuseRow
 				oldPath := ""
 				isReset := strings.HasPrefix(operation, "reset")
 				if isReset {
-					r := e.seedReusable(t, agentGone, reuseRowSpec{Age: time.Hour, Bare: true, Opts: agentRowOpts(agent)})
-					p.InstanceID, p.ReuseFinished = r.ID, true
-					before = e.columns(t, r.ID)
-					oldPath = seedLaneOverlay(t, e.storeID, r.Token)
+					old = e.seedReusable(t, agentGone, reuseRowSpec{Age: time.Hour, Opts: agentRowOpts(tc.oldAgent)})
+					p = reuseParams(t, old, reuseRequest{Args: p.AgentArgs, Env: p.ExtraEnv})
+					p.Agent = agent
+					p.Delivery = ordinaryDelivery(p.Agent)
+					before = e.columns(t, old.ID)
+					oldPath = seedLaneResources(t, tc.oldAgent, e.storeID, old.Token)
 				}
 				if strings.HasSuffix(operation, "preparation error") {
 					dir := filepath.Join(os.Getenv("HOME"), ".config", "agent-director", "launch", e.storeID)
@@ -333,22 +554,30 @@ func TestPaneOnlyFilesBeforeStoreWrite(t *testing.T) {
 						t.Fatal(err)
 					}
 					t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+					var snapshot writesSnapshot
+					if isReset {
+						snapshot = e.snapshotReuse(t, old)
+					}
+					files := snapshotTrees(t, []string{dir})
 					_, err := api.SpawnWithReuseStore(c, w, p)
 					assertOneName(t, err, "ErrTmuxSessionCreate")
 					if isReset {
-						e.assertRowUnchanged(t, p.InstanceID, before)
-						assertLaneOverlay(t, oldPath, true)
+						e.assertWroteNothing(t, snapshot)
+						assertLaneResources(t, tc.oldAgent, oldPath, true)
 					} else if _, err := e.st.GetSpawn(p.InstanceID); !errors.Is(err, store.ErrSpawnNotFound) {
 						t.Fatalf("preparation failure wrote row: %v", err)
 					}
 					if len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
 						t.Fatal("failed preparation created session")
 					}
+					if diff := files.diff(snapshotTrees(t, []string{dir})); len(diff) != 0 {
+						t.Fatalf("preparation refusal changed launch files: %v", diff)
+					}
 					return
 				}
 				newPath := ""
 				observe := func() {
-					files, err := filepath.Glob(filepath.Join(os.Getenv("HOME"), ".config", "agent-director", "launch", e.storeID, "*", "droid-settings.json"))
+					files, err := filepath.Glob(filepath.Join(os.Getenv("HOME"), ".config", "agent-director", "launch", e.storeID, "*", laneResourceName(agent)))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -358,7 +587,13 @@ func TestPaneOnlyFilesBeforeStoreWrite(t *testing.T) {
 						}
 					}
 					if newPath == "" {
-						t.Fatal("overlay absent before store write")
+						t.Fatal("launch resources absent before store write")
+					}
+					if agent == "codex" {
+						assertReadiness(t, e.storeID, filepath.Base(filepath.Dir(newPath)), tc.readiness)
+						seedLaneContents(t, agent, newPath)
+					} else {
+						assertReadiness(t, e.storeID, filepath.Base(filepath.Dir(newPath)), "absent")
 					}
 					if isReset {
 						e.assertRowUnchanged(t, p.InstanceID, before)
@@ -382,9 +617,7 @@ func TestPaneOnlyFilesBeforeStoreWrite(t *testing.T) {
 							t.Fatal(err)
 						}
 					case "reset error":
-						if err := e.st.Close(); err != nil {
-							t.Fatal(err)
-						}
+						storefix.InjectWriteFailure(t, e.dbPath, storefix.WriteFailReuseReset, p.InstanceID)
 					}
 				}
 				if isReset {
@@ -407,9 +640,18 @@ func TestPaneOnlyFilesBeforeStoreWrite(t *testing.T) {
 				if newPath == "" {
 					t.Fatal("store boundary not reached")
 				}
-				assertLaneOverlay(t, newPath, ok)
+				assertLaneResources(t, agent, newPath, ok, tc.readiness == "watched")
 				if oldPath != "" {
-					assertLaneOverlay(t, oldPath, !ok)
+					assertLaneResources(t, tc.oldAgent, oldPath, !ok || tc.oldAgent == "claude")
+				}
+				if operation == "reset error" {
+					e.assertRowUnchanged(t, p.InstanceID, before)
+				} else if operation == "insert collision" && e.columns(t, p.InstanceID).State != store.StateWaiting {
+					t.Fatal("insert failure changed the competing row")
+				} else if operation == "reset changed" && e.columns(t, p.InstanceID).RowVersion == before.RowVersion {
+					t.Fatal("concurrent reset guard change was lost")
+				} else if operation == "reset absent" {
+					assertRowGone(t, e, p.InstanceID)
 				}
 				if !ok && len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
 					t.Fatal("failed write created session")
@@ -421,8 +663,8 @@ func TestPaneOnlyFilesBeforeStoreWrite(t *testing.T) {
 
 func TestPaneOnlyReuseReclaimGuards(t *testing.T) {
 	// Serial: each case owns HOME for its per-launch files.
-	for _, agent := range []string{"droid"} {
-		for _, mode := range []string{"gone", "unknown", "alive", "ours", "leftover", "changed to alive", "changed to unknown", "reclaim failure"} {
+	for _, agent := range []string{"droid", "codex"} {
+		for _, mode := range []string{"gone", "none", "unknown", "alive", "ours", "leftover", "foreign", "cant tell", "changed to alive", "changed to unknown", "reclaim failure"} {
 			t.Run(agent+"/"+mode, func(t *testing.T) {
 				t.Setenv("HOME", t.TempDir())
 				e := newReuseEnv(t)
@@ -433,13 +675,20 @@ func TestPaneOnlyReuseReclaimGuards(t *testing.T) {
 				if mode == "alive" {
 					a = agentAlive
 				}
+				if mode == "none" {
+					a = agentNotRecorded
+				}
 				r := e.seedReusable(t, a, reuseRowSpec{Age: time.Hour, Bare: true, Opts: agentRowOpts(agent)})
-				path := seedLaneOverlay(t, e.storeID, r.Token)
+				path := seedLaneResources(t, agent, e.storeID, r.Token)
 				switch mode {
 				case "ours":
 					e.seedSession(t, &r.killRow, e.createdBefore(time.Hour))
 				case "leftover":
 					e.seedSession(t, &r.killRow, tmuxfix.WithRowSessionLabel(r.old(), true))
+				case "foreign":
+					e.seedHolder(t, r.killRow, holderForeign)
+				case "cant tell":
+					e.rec.Script(r.Socket, tmuxfix.Script{Failure: tmux.FailTimeout}, tmux.CallLookup)
 				case "changed to alive", "changed to unknown":
 					e.rec.AfterCall(tmux.CallCreate, func(tmuxfix.SocketCall, error) {
 						p := procfix.Unreadable()
@@ -455,14 +704,26 @@ func TestPaneOnlyReuseReclaimGuards(t *testing.T) {
 					t.Cleanup(func() { _ = os.Chmod(filepath.Dir(path), 0700) })
 				}
 				c, logs := e.paneOnlyClient(t, agent)
-				_, err := c.Spawn(api.SpawnParams{Agent: agent, InstanceID: r.ID, ReuseFinished: true, CWD: r.CWD, AgentArgs: []string{"--model", "model"}})
-				refused := mode == "ours" || mode == "leftover" || mode == "alive"
+				p := reuseParams(t, r, reuseRequest{Args: []string{"--model", "model"}})
+				p.Agent = agent
+				p.Delivery = ordinaryDelivery(p.Agent)
+				_, err := c.Spawn(p)
+				refused := mode == "ours" || mode == "leftover" || mode == "alive" || mode == "foreign"
 				if refused {
 					assertOneName(t, err, "ErrTmuxSessionConflict")
+				} else if mode == "cant tell" {
+					assertOneName(t, err, "ErrTmuxUnresponsive")
 				} else if err != nil {
 					t.Fatal(err)
 				}
-				assertLaneOverlay(t, path, mode != "gone")
+				assertLaneResources(t, agent, path, mode != "gone" && mode != "none")
+				if err == nil && agent == "codex" {
+					token := e.columns(t, r.ID).LaunchToken.(string)
+					if token == r.Token {
+						t.Fatal("reuse retained old token")
+					}
+					assertReadiness(t, e.storeID, token, "watched")
+				}
 				if mode == "reclaim failure" && !strings.Contains(logs.String(), "WARN") {
 					t.Fatalf("no reclaim warning: %q", logs.String())
 				}

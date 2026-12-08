@@ -15,6 +15,8 @@ const (
 	// listing with labels and the three scope reads (SR-2.1, SR-3.4; LFR H5;
 	// b.47f).
 	CallLookup Call = "lookup"
+	// CallEnvironment reads launch environment and options without mutation.
+	CallEnvironment Call = "launch environment read"
 	// CallListPanes is the pane listing, list-panes -a (SR-3.7).
 	CallListPanes Call = "pane listing"
 	// CallKillPane is the pane kill by pane id (SR-6.1).
@@ -118,7 +120,8 @@ type CallError struct {
 	// FirstLine is the first line of the reply or of the unparseable output,
 	// trimmed, at most 200 bytes (FailUnrecognized only). It is never a
 	// label's value: an unparseable lookup answer is described by a fixed
-	// text instead of its lines.
+	// text instead of its lines. The launch-environment reader also supplies
+	// fixed text and never exposes environment output through FirstLine.
 	FirstLine string
 	// ExitStatus is the tmux client's exit status when it exited on its own,
 	// and -1 when it did not (a timeout, or the binary could not be run). With
@@ -282,7 +285,7 @@ type Pane struct {
 // pkg/api fills it from the config accessors, and tests pass short ones.
 // internal/tmux defines no defaults.
 type Timeouts struct {
-	// Query bounds the lookup and the pane listing.
+	// Query bounds the lookup, pane listing and launch environment reads.
 	Query time.Duration
 	// Action bounds the kills, the text, Enter and key sends, the capture,
 	// the label by id and the pane terminal read.

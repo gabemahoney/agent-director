@@ -36,6 +36,10 @@ type StatusResult struct {
 	// loading or waiting at a startup prompt. A resumed pending row keeps its
 	// session id and history; a caller tells it from a fresh one by its
 	// non-empty session_id, shown by [Client.Get].
+	// Watched Codex Starts (spawn/reuse without a Startup Prompt, or resume)
+	// can reach waiting on
+	// readiness before SessionStart; this supplies no session/transcript/provenance.
+	// See docs/caller-contract.md#pending-rows-and-startup-screens.
 	State string `json:"state"`
 	// FailureReason is, as SpawnRow's, the sanitized Cursor failure for the
 	// reported state, or null. Claude and Codex do not record reasons yet.
@@ -59,6 +63,9 @@ type StatusResult struct {
 	// with millisecond precision. Present only on a pending row; nil (and
 	// omitted from JSON) otherwise (SR-22.2).
 	LaunchStartedAt *time.Time `json:"launch_started_at,omitempty"`
+	// ReadinessUnavailable explains why the current raw-pending Codex Start
+	// cannot be watched; omitted without a current record reason. It grants no authority.
+	ReadinessUnavailable string `json:"readiness_unavailable,omitempty"`
 	// AgentDefaults and Delivery are, as SpawnRow's, a covered row's
 	// published Agent Defaults and inbox facts (SR-5.6); omitted for an
 	// uncovered row and from the narrow readers' results.
@@ -152,6 +159,7 @@ func statusSettledWithRelay(s StatusStore, v RelayView, settle store.SettleRead,
 			IntegrationMode:        integrationMode(row.Agent),
 			IdleScreenAvailability: idleScreenAvailability(row.Agent),
 			LaunchStartedAt:        launchStartedAt(row.State, row.LaunchStartedAtMillis), Context: contextOf(row.ContextEvidence())}
+		out.ReadinessUnavailable = readinessUnavailable(s, row)
 		out.ProcessLiveness, out.Confirmations = mainFields(s, row, settle)
 		if out.DisplayedState != "" {
 			out.TmuxSessionName = row.TmuxSessionName

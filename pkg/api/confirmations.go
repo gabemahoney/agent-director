@@ -23,7 +23,8 @@ type Confirmation struct {
 	// when none is known. Later same-value evidence advances only CheckedAt.
 	// A response clock, a settle projection or a pure read never supplies it.
 	ConfirmedAt *string `json:"confirmed_at"`
-	// Source is that evidence's kind: agent_event, caller_command, process,
+	// Source is that evidence's kind: agent_event, agent_log (the agent's own
+	// log), caller_command, process,
 	// tmux, pane, transcript or store (a durable agent-director record or
 	// intent, never provider receipt); null exactly when ConfirmedAt is.
 	Source *string `json:"source"`

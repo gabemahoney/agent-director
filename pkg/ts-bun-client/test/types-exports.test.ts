@@ -227,6 +227,10 @@ function _assertLightRowTypes(row: ListRow, get: GetResult, many: GetManyResult)
   // Marker presence, null and zero are pinned by _assertPromptMarkerTypes above.
   // @ts-expect-error — last_turn_errored is Full Row detail, including post-SRD drift b.cqr
   void row.last_turn_errored;
+  // @ts-expect-error — readiness_unavailable is Full Row detail (b.qzj/main merge)
+  void row.readiness_unavailable;
+  const readiness: (string | undefined)[] = [get.readiness_unavailable, many.spawns[0]!.readiness_unavailable];
+  void readiness;
   const errors: (boolean | null)[] = [get.last_turn_errored, many.spawns[0]!.last_turn_errored];
   const requests: PermissionRequestInfo[] = many.spawns[0]!.permission_requests;
   void [keys, optional, retained, errors, requests];

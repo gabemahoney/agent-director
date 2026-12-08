@@ -35,9 +35,11 @@ type CreateRequest struct {
 	Input             inputdelivery.Persistence
 	Agent             string
 	OrdinaryInputSafe bool
-	Socket            string
-	Name              string
-	CWD               string
+	// ProgramVersion carries an earlier probe, including an unsuccessful one.
+	ProgramVersion *inputdelivery.ProgramVersion
+	Socket         string
+	Name           string
+	CWD            string
 	// Env retains Claude's empty selection marker until native preparation;
 	// normalizeClaudeConfigEnv translates it to the pane unset policy.
 	Env map[string]string
@@ -125,7 +127,7 @@ type CreateOutcome struct {
 // create and label by id carries req.StoreID as the label's last field.
 func CreateAndLabel(t LaunchTmux, req CreateRequest) CreateOutcome {
 	if req.Agent != "" {
-		command, env, err := inputdelivery.Prepare(inputdelivery.Identity{StoreID: req.StoreID, Token: req.Token, InstanceID: req.InstanceID, Socket: req.Socket, CWD: req.CWD, Agent: req.Agent}, req.Command, req.Env, req.OrdinaryInputSafe, req.Input)
+		command, env, err := inputdelivery.PrepareWithVersion(inputdelivery.Identity{StoreID: req.StoreID, Token: req.Token, InstanceID: req.InstanceID, Socket: req.Socket, CWD: req.CWD, Agent: req.Agent}, req.Command, req.Env, req.OrdinaryInputSafe, req.ProgramVersion, req.Input)
 		if err != nil {
 			return CreateOutcome{Kind: CreateFailed, BeforeCreate: true, Cause: asCallError(tmux.CallCreate, err)}
 		}

@@ -37,9 +37,20 @@ type Run struct {
 	StopOnUnreserved  bool
 	LaunchArtifacts   bool
 	AllowOwnedInstall bool
-	runtimeDir        string
-	runRoot           string
-	runtimeFiles      []string
+
+	// NoPaneStops is for machine-only qualifications. Explicit person steps
+	// may still read panes; stop/cleanup inspection uses get and identity only.
+	NoPaneStops bool
+
+	// KeylessInstances is armed before a launch that must never receive input,
+	// including error paths. Cleanup already uses kill exclusively.
+	// Future excluded-launch cases and tests must reuse this rather than adding
+	// another input-suppression policy.
+	KeylessInstances map[string]bool
+
+	runtimeDir   string
+	runRoot      string
+	runtimeFiles []string
 }
 
 func Sleep(ctx context.Context, d time.Duration) error {
@@ -78,9 +89,14 @@ func NewRun(home, kit, root, phase string, turns int) (*Run, error) {
 	return newRunAt(VMRoot, home, kit, root, phase, turns)
 }
 
-// newRunAt is the path seam for same-package scheduler tests. Public callers
-// can only select VMRoot through NewRun; there is no flag or environment override.
-// Retain the selected root for every later home, backup and recorder check.
+// NewRunForTest exposes the existing path seam to sibling qualification tests.
+// It still validates HOME and confines evidence, backups and recorder paths to
+// runRoot. Live entry points use NewRun; no CLI flag selects this constructor.
+func NewRunForTest(runRoot, home, kit, root, phase string, turns int) (*Run, error) {
+	return newRunAt(runRoot, home, kit, root, phase, turns)
+}
+
+// newRunAt retains the selected root for every home, backup and recorder check.
 func newRunAt(runRoot, home, kit, root, phase string, turns int) (*Run, error) {
 	if err := validateHome(home, filepath.Join(runRoot, "home")); err != nil {
 		return nil, err
@@ -114,7 +130,7 @@ func newRunAt(runRoot, home, kit, root, phase string, turns int) (*Run, error) {
 }
 
 // Zero-value/literal Runs retain production confinement too. Only newRunAt,
-// called by NewRun or same-package tests, can select another root.
+// called by NewRun or the explicit test constructor, can select another root.
 func (r *Run) scopeRoot() string {
 	if r.runRoot != "" {
 		return r.runRoot
@@ -123,7 +139,27 @@ func (r *Run) scopeRoot() string {
 }
 
 func (r *Run) AD(ctx context.Context, name string, args ...string) (Command, []byte, error) {
-	return r.Commands.Run(ctx, name, 45*time.Second, append([]string{filepath.Join(r.Home, ".config/agent-director/bin/agent-director")}, args...)...)
+	var id string
+	for i := 1; i+1 < len(args); i++ {
+		if args[i] == "--instance-id" {
+			id = args[i+1]
+		}
+	}
+	if len(args) > 0 && r.KeylessInstances[id] && (args[0] == "pause" || args[0] == "send-keys") {
+		return Command{}, nil, errors.New("owned launch permits keyless cleanup only")
+	}
+	if len(args) > 0 && args[0] == "kill" {
+		if err := r.inspectBeforeStop(ctx, name+"-inspection", id); err != nil {
+			return Command{}, nil, err
+		}
+	}
+	command, data, err := r.Commands.Run(ctx, name, 45*time.Second, append([]string{filepath.Join(r.Home, ".config/agent-director/bin/agent-director")}, args...)...)
+	if len(args) > 0 && args[0] == "pause" && err != nil {
+		inspection, cancel := r.InspectionContext(ctx)
+		defer cancel()
+		err = errors.Join(err, r.inspectBeforeStop(inspection, name+"-error", id))
+	}
+	return command, data, err
 }
 
 func (r *Run) Problem(id, status string, err error) {

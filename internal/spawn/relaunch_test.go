@@ -3,12 +3,15 @@ package spawn
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/inputdelivery"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
@@ -29,13 +32,14 @@ const (
 // unset), its socket, a Recorder, the config and the input's row and busy-send
 // coverage ("" = not covered).
 type relaunchEnv struct {
-	t        *testing.T
-	socket   string
-	rec      *tmuxfix.Recorder
-	cfg      config.Config
-	row      store.Spawn
-	coverage store.BusySendCoverage
-	allow    []string
+	t         *testing.T
+	socket    string
+	rec       *tmuxfix.Recorder
+	cfg       config.Config
+	row       store.Spawn
+	coverage  store.BusySendCoverage
+	readiness *codexReadinessPreparation
+	allow     []string
 }
 
 // Verified parser spellings must not override the selected session or print mode.
@@ -269,6 +273,7 @@ func relaunchClaudeReplayRoles(args []string, injected bool) ([][]string, []stri
 // Stored options replay without their selectors; the saved prompt never does
 // (b.kz9): no operand and no unowned -- reach the resume.
 func TestRelaunchCodexStoredReplay(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	cases := []struct {
 		name       string
 		args, want []string
@@ -291,6 +296,7 @@ func TestRelaunchCodexStoredReplay(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRelaunchEnv(t)
 			e.row.Agent = store.AgentCodex
+			e.readiness = &codexReadinessPreparation{version: inputdelivery.ProgramVersion{Program: "codex", Output: "codex-cli 0.166.0"}, record: CodexReadinessRecord{Watched: true}}
 			e.cfg.Defaults.DisableAskUser = true
 			e.row.AgentArgs = slices.Clone(tc.args)
 			before := slices.Clone(e.row.AgentArgs)
@@ -299,14 +305,31 @@ func TestRelaunchCodexStoredReplay(t *testing.T) {
 			}
 			argv := e.onlyCreate().Command
 			l := codexfix.Split(t, argv)
-			if !slices.Equal(argv[:3], []string{"codex", "resume", "LATEST"}) || !slices.Equal(l.PassThrough(), tc.want) || l.HasDashDash() {
-				t.Errorf("argv = %q; want latest resume, ordered options %q, no -- and no prompt", argv, tc.want)
+			logDir, err := LaunchDirectory(relaunchStoreID, relaunchToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantOptions := append(slices.Clone(tc.want), "-c", "log_dir="+strconv.Quote(filepath.Join(logDir, "codex-log")))
+			if !slices.Equal(argv[:3], []string{"codex", "resume", "LATEST"}) || !slices.Equal(l.PassThrough(), wantOptions) || l.HasDashDash() {
+				t.Errorf("argv = %q; want latest resume, ordered options %q, no -- and no prompt", argv, wantOptions)
 			}
 			if reading := ReadCodexArgs(argv[3:]); len(reading.Positionals) != 0 || reading.DoubleDash >= 0 {
 				t.Errorf("argv %q keeps operands %v (-- at %d); want none", argv, reading.Positionals, reading.DoubleDash)
 			}
 			if last, _ := l.Last(); last.Kind != codexfix.KindQuestionTool || last.Bool {
 				t.Errorf("last setting = %+v; want question tool off", last)
+			}
+			found := false
+			for _, item := range l.Items {
+				if o := item.Override; o != nil && o.PathIs("log_dir") {
+					found = o.ParseErr == nil && o.Value == filepath.Join(logDir, "codex-log")
+				}
+			}
+			if !found {
+				t.Fatal("watched replay lost its final log_dir")
+			}
+			if _, err := os.Stat(logDir); !os.IsNotExist(err) {
+				t.Fatalf("composition wrote launch resources: %v", err)
 			}
 			if !slices.Equal(e.row.AgentArgs, before) {
 				t.Errorf("stored args = %q; want unchanged %q", e.row.AgentArgs, before)
@@ -321,7 +344,7 @@ func TestRelaunchCodexStoredReplay(t *testing.T) {
 func newRelaunchEnv(t *testing.T) *relaunchEnv {
 	t.Helper()
 	withStubExe(t, "/bin/agent-director")
-	id := "relaunch-" + uuid.NewString()
+	id := "relaunch-" + uuid.NewString()[:8]
 	return &relaunchEnv{t: t, socket: isolateTmux(t), rec: tmuxfix.NewRecorder(), cfg: config.Default(),
 		row: store.Spawn{
 			InstanceID:      id,
@@ -339,11 +362,56 @@ func newRelaunchEnv(t *testing.T) *relaunchEnv {
 func (e *relaunchEnv) relaunch(sessionID string) CreateOutcome {
 	e.t.Helper()
 	c, err := ComposeRelaunch(RelaunchInput{Row: e.row, SessionID: sessionID, Socket: e.socket,
-		Token: relaunchToken, StoreID: relaunchStoreID, BusySendCoverage: e.coverage, Allow: e.allow}, e.cfg)
+		Token: relaunchToken, StoreID: relaunchStoreID, BusySendCoverage: e.coverage, Allow: e.allow, codexReadiness: e.readiness}, e.cfg)
 	if err != nil {
 		e.t.Fatalf("ComposeRelaunch: %v", err)
 	}
 	return Relaunch(e.rec, c.Create)
+}
+
+// b.e37: composition consumes even unsuccessful observations, without
+// probing or preparing files; native 0.159.2 keeps the ordinary resume settings.
+func TestRelaunchCodexPreparedObservation(t *testing.T) {
+	for _, version := range []string{"codex-cli 0.166.0", "codex-cli 0.159.2", ""} {
+		t.Run(version, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			e := newRelaunchEnv(t)
+			e.row.Agent = store.AgentCodex
+			e.row.ExtraEnv = map[string]string{"RUST_LOG": "caller=warn"}
+			observed := inputdelivery.ProgramVersion{Program: filepath.Join(t.TempDir(), "already-probed"), Output: version}
+			prepared := &codexReadinessPreparation{version: observed, record: CodexReadinessRecord{Reason: "version_unqualified"}}
+			if version == "codex-cli 0.166.0" {
+				prepared.record = CodexReadinessRecord{Watched: true}
+			}
+			in := RelaunchInput{Row: e.row, SessionID: "LATEST", Socket: e.socket, StoreID: relaunchStoreID, Token: relaunchToken, codexReadiness: prepared}
+			for attempt := 0; attempt < 2; attempt++ {
+				c, err := ComposeRelaunch(in, e.cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if c.Create.ProgramVersion == nil || *c.Create.ProgramVersion != observed || c.Create.Command[0] != observed.Program {
+					t.Fatalf("prepared executable/version lost: %+v", c.Create)
+				}
+				if len(c.Files) != 1 || len(c.Directories) != map[bool]int{false: 0, true: 1}[prepared.record.Watched] {
+					t.Fatalf("prepared files: %+v", c)
+				}
+				if _, err := os.Stat(filepath.Dir(c.Files[0].Path)); !os.IsNotExist(err) {
+					t.Fatal("composition wrote readiness files")
+				}
+				if !prepared.record.Watched {
+					plain := in
+					plain.codexReadiness = nil
+					legacy, err := ComposeRelaunch(plain, e.cfg)
+					if err != nil || !slices.Equal(c.Create.Command[1:], legacy.Create.Command[1:]) || !reflect.DeepEqual(c.Create.Env, legacy.Create.Env) {
+						t.Fatal("unqualified/native resume changed existing settings")
+					}
+				}
+			}
+			if e.row.ExtraEnv["RUST_LOG"] != "caller=warn" {
+				t.Fatal("composition mutated saved environment")
+			}
+		})
+	}
 }
 
 // onlyCreate returns the one create Relaunch made.

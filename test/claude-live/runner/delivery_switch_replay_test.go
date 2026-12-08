@@ -27,8 +27,21 @@ import (
 )
 
 // Synthetic external-command/callback schedules, never native qualification.
-func TestDeliverySwitchReplay(t *testing.T) {
-	kit := replayUnitKit(t)
+// b.5zv: separate top-level tests let race shards split the replay cost.
+func TestDeliverySwitchReplayLifecycle(t *testing.T) {
+	testDeliverySwitchReplay(t, "lifecycle")
+}
+
+func TestDeliverySwitchReplayMemory(t *testing.T) {
+	testDeliverySwitchReplay(t, "memory")
+}
+
+func TestDeliverySwitchReplayEvidence(t *testing.T) {
+	testDeliverySwitchReplay(t, "evidence")
+}
+
+func testDeliverySwitchReplay(t *testing.T, group string) {
+	t.Helper()
 	var schedule struct {
 		Cases []struct {
 			Name, Fault string
@@ -40,9 +53,64 @@ func TestDeliverySwitchReplay(t *testing.T) {
 		}
 	}
 	replayDecode(t, "testdata/delivery-switch-replay-schedule.json", &schedule)
+	// Keep membership explicit: new or renamed cases need a budgeted group.
+	groups := map[string][]string{
+		"lifecycle": {
+			"fresh-start-transcript-later", "DS4-zero", "DS4-one", "unexpected-below-ceiling",
+			"Held-start", "pause-refusal", "tool-lost", "custody-lost", "late-start",
+			"provider-refusal", "cleanup-overage", "CR1-unbound-before-DS6",
+			"seventh-reservation", "stale-idle-before-intake",
+		},
+		"memory": {
+			"memory-inherited-Read", "memory-wrong-path", "memory-wrong-tool",
+			"memory-already-readable", "memory-no-prompt", "memory-wrong-request",
+			"memory-missing-error", "memory-success-result", "memory-success-callback",
+			"memory-read-retry", "memory-another-tool", "memory-another-request",
+			"memory-nonce-exposure", "memory-deny-failed", "memory-deny-unconfirmed",
+			"memory-wrong-settlement", "memory-pane-answer", "memory-policy-change",
+			"memory-auto-mode", "memory-missing-mode",
+		},
+		"evidence": {
+			"refusal-transcript-later", "transcript-never", "transcript-unreadable",
+			"raw-mode-later", "raw-canonical", "raw-echo", "raw-crnl", "run-c",
+			"submission-no-proof", "submission-tail", "submission-malformed", "run-d",
+		},
+	}
+	if len(groups[group]) == 0 {
+		t.Fatalf("unknown or empty delivery replay group %q", group)
+	}
+	claimed := map[string]string{}
+	for name, cases := range groups {
+		for _, c := range cases {
+			if prior, ok := claimed[c]; ok {
+				t.Fatalf("delivery replay case %q claimed by both %q and %q", c, prior, name)
+			}
+			claimed[c] = name
+		}
+	}
+	selected := map[string]bool{}
 	for _, tc := range schedule.Cases {
+		owner, ok := claimed[tc.Name]
+		if !ok {
+			t.Fatalf("delivery replay case %q is unclaimed or repeated in the schedule", tc.Name)
+		}
+		selected[tc.Name] = owner == group
+		delete(claimed, tc.Name)
+	}
+	if len(claimed) != 0 {
+		t.Fatalf("delivery replay groups claim absent schedule cases: %v", claimed)
+	}
+	kit := replayUnitKit(t)
+	for _, tc := range schedule.Cases {
+		if !selected[tc.Name] {
+			continue
+		}
 		t.Run(tc.Name, func(t *testing.T) {
-			s := newSetupReplay(t, kit, replayCase{name: tc.Name, phase: q.DeliverySwitchPhase})
+			base := replayCase{name: tc.Name, phase: q.DeliverySwitchPhase}
+			if tc.Fault == "pause-refusal" {
+				base.clockOffset = -time.Minute
+			}
+			s := newSetupReplay(t, kit, base)
 			w := &workloadReplay{s: s, clock: tmuxfix.NewClock(s.r.Manifest.Started), starts: map[string]int64{}, journal: map[string][]runner.Row{}, blobs: map[string]bool{}, messages: map[string]workloadMessage{}, calls: map[string][]string{}}
 			d := &deliveryReplay{s: s, w: w, fault: tc.Fault, exitStarts: tc.ExitStarts, procs: map[*exec.Cmd]*deliveryProcess{}, mode: map[string]string{}}
 			d.staleIdle = tc.Name == "stale-idle-before-intake"
@@ -769,6 +837,10 @@ func (d *deliveryReplay) command(ctx context.Context, argv []string, out io.Writ
 			d.delayNext = d.rawDelayed
 		}
 		if d.fault == "pause-refusal" {
+			// b.3wv: real work can leave the replay clock behind wall time.
+			if time.Since(d.w.clock.Now()) <= 10*time.Second {
+				d.s.t.Fatal("pause-error replay clock must lag wall time by more than ten seconds")
+			}
 			return true, 1, errors.New("owned_process_running")
 		}
 		if d.mode[p.id] == "typed" && d.exitStarts == 1 {

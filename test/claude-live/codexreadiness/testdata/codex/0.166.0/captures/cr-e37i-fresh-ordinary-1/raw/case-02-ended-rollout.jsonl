@@ -1,0 +1,7 @@
+{"timestamp":"2026-12-04T21:43:49.031Z","type":"session_meta","payload":{"id":"30000000-0000-4000-8000-000000000001","cwd":"/home/tests/ad-test/cr-e37i/work","cli_version":"0.166.0"}}
+{"timestamp":"2026-12-04T21:43:49.032Z","type":"event_msg","payload":{"type":"task_started"}}
+{"timestamp":"2026-12-04T21:43:50.158Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Remember the word wordf2b155d2. Reply with only wordf2b155d2. Do not use tools."}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}
+{"timestamp":"2026-12-04T21:43:51.944Z","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"wordf2b155d2"}}
+{"timestamp":"2026-12-04T21:43:59.151Z","type":"event_msg","payload":{"type":"task_started"}}
+{"timestamp":"2026-12-04T21:44:00.500Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Reply with only the word I asked you to remember earlier. Do not use tools."}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}
+{"timestamp":"2026-12-04T21:44:02.624Z","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"wordf2b155d2"}}

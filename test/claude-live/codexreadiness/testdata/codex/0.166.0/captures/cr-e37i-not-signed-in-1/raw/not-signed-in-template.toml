@@ -1,0 +1,11 @@
+cwd = "/home/tests/ad-test/cr-e37i/work"
+agent = "codex"
+agent_args = ["--model", "gpt-6.1-sol", "-c", "model_reasoning_effort=\"low\"", "--sandbox", "read-only", "--ask-for-approval", "never"]
+
+[extra_env]
+  CODEX_API_KEY = ""
+  CODEX_AUTH_TOKEN = ""
+  CODEX_HOME = "/home/tests/ad-test/cr-e37i/unsigned-not-signed-in-1"
+  CODEX_SQLITE_HOME = ""
+  OPENAI_API_KEY = ""
+  OPENAI_BASE_URL = ""

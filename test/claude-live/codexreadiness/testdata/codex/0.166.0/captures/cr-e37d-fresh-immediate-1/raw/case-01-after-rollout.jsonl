@@ -1,0 +1,3 @@
+{"timestamp":"2026-12-03T23:11:22.553Z","type":"session_meta","payload":{"id":"30000000-0000-4000-8000-000000000003","cwd":"/home/tests/ad-test/cr-e37d/work","cli_version":"0.166.0"}}
+{"timestamp":"2026-12-03T23:11:23.558Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Remember the word word1f262cfe. Reply with only word1f262cfe. Do not use tools."}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}
+{"timestamp":"2026-12-03T23:11:25.010Z","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"word1f262cfe"}}

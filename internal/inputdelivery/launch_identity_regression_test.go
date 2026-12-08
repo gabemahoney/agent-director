@@ -51,7 +51,14 @@ func TestPrepareProbeOmitsHookIdentityButLaunchRetainsIt(t *testing.T) {
 				"OPENROUTER_API_KEY":          "synthetic-explicit-key",
 			}
 			id := Identity{StoreID: "0123456789abcdef", Token: "fedcba9876543210", InstanceID: "new-row", Agent: agent, Socket: "/new/socket", CWD: root}
-			command, launchEnv, err := Prepare(id, []string{program}, env, true, &evidencePersistence{})
+			// b.e37: Codex now observes before native preparation; the same
+			// synthetic identity/credential boundary must hold at that seam.
+			var observed *ProgramVersion
+			if agent == "codex" {
+				v := ObserveProgramVersion(program, env)
+				observed = &v
+			}
+			command, launchEnv, err := PrepareWithVersion(id, []string{program}, env, true, observed, &evidencePersistence{})
 			if err != nil {
 				t.Fatal(err)
 			}

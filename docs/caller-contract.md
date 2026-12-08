@@ -212,15 +212,18 @@ matches the filter; it neither refills limit slots nor adds newly matching rows.
 Invalid filters are refused before checks. Reading a parent does not check
 hidden children; [family reporting](#family-reporting-limits) uses stored facts.
 
-Checks can reconcile process or gateway loss, missed Codex or
+Checks can reconcile Codex startup readiness, process or gateway loss, missed Codex or
 [qualified Claude turn endings](#lost-end-of-turn-reports),
 stale permission state, display observations, newly available transcripts
 and late exact input proof; a check of the agent process also records
 [`process_liveness`](#confirmations). Each runs only with applicable evidence and
 available capabilities. Finished rows skip liveness, turn, permission,
 display and transcript checks; late exact input proof remains eligible.
-Pending grace and a live launch owner protect an unfinished launch, except
-from [exact Cursor gateway loss](#cursor-operation-boundaries).
+Pending grace and a live launch owner protect an unfinished launch from
+ordinary liveness checks. Qualified [Codex startup readiness](#pending-rows-and-startup-screens)
+can still move it to `waiting`; missing readiness evidence leaves those
+protections intact. [Exact Cursor gateway loss](#cursor-operation-boundaries)
+can still mark its launch missing.
 
 Proof reconciliation defers to input writers. Reads without pending proof
 take no input lock; a busy proof check defers until a later read and does not
@@ -1061,11 +1064,15 @@ switch completed or repeat the resume automatically.
 A resume without a delivery switch keeps saved defaults with the call's
 overrides, and carries Held Messages in accepted order with their options. They
 wait `agent_starting` while the row is `pending`. After Claude's SessionStart
-registers the wake path, startup makes one bounded wake attempt so an idle
-resumed agent receives Held Messages without another send or turn. A spawn
+reports the wake path, startup repeats wake hints with backoff within a
+five-second budget so a delayed watch can still receive a hint. An idle resumed
+agent can receive Held Messages without another send or turn. A spawn
 without a startup prompt gets the same wake; with a startup prompt, its first
-turn's end enables delivery. A failed startup wake is logged and leaves
-Messages Held for the next eligible event. `sweep` and reads can
+turn's end enables delivery. Startup stops when the Messages are claimed, the
+launch changes or ends, or a force call takes over. Before reporting Held exhaustion,
+startup rechecks eligibility and custody. Confirmed Held Messages and an
+unreadable final check produce different diagnostics. Startup changes no
+Message custody; Messages still Held await the next eligible event. `sweep` and reads can
 [notify the wake after confirmed Claude turn recovery](#lost-end-of-turn-reports);
 only the owned callback delivers.
 A failed launch leaves them Held, waiting `launch_ended`.
@@ -1271,7 +1278,7 @@ recorded as `working` stays `working`. Cursor always reports `unknown`, reason
 | --- | --- |
 | `status` | `confirmed`, `not_confirmed`, `unknown` or `pending` (below). |
 | `confirmed_at` | When evidence first confirmed this exact returned value in its current continuous stay for the row's current launch, RFC3339 UTC with millisecond precision; `null` when none is known. |
-| `source` | That evidence's kind, `null` exactly when `confirmed_at` is: `agent_event`, `caller_command`, `process`, `tmux`, `pane`, `transcript` or `store` (a durable agent-director record or intent, never provider receipt). |
+| `source` | That evidence's kind, `null` exactly when `confirmed_at` is: `agent_event`, `agent_log` (the agent's own log), `caller_command`, `process`, `tmux`, `pane`, `transcript` or `store` (a durable agent-director record or intent, never provider receipt). |
 | `checked_at` | The latest attempt to confirm the field, an unsuccessful one included; `null` when none is known. Reading stored values never advances it. |
 | `reason` | `null` when `confirmed`; otherwise `no_evidence`, `unreadable`, `busy`, `stale_observation`, `deadline`, `operation_pending`, `pending_grace`, `unsupported` or `commit_unconfirmed`. Errors keep their own detailed causes. |
 
@@ -1299,9 +1306,9 @@ cannot establish the exact value and owner leaves an unknown record.
 What confirms each field:
 
 - **State.** Only the event or command that set the value, or a check that
-  established it independently (a gone process, a Codex turn's end found in
-  its rollout). A record belongs to one value in one continuous stay of the
-  current launch; a later stay, launch or value never inherits it.
+  established it independently (Codex startup readiness, a gone process or a
+  Codex turn's end found in its rollout). A record belongs to one value in one
+  continuous stay of the current launch; a later stay, launch or value never inherits it.
   A same-value report keeps an existing record, so a long `working` turn
   keeps the time it was reported; where the value has no record yet (as on a
   row from before confirmations existed), the row's own same-value event may
@@ -1360,6 +1367,80 @@ non-delivery nor exit.
 
 ## Pending rows and startup screens
 
+Codex startup readiness applies to fresh spawns, finished-ID reuses
+(Codex-to-Codex and Claude-to-Codex) and resumes
+qualified by the [readiness launch settings](settings.md#readiness-launch-settings).
+An eligible state read or sweep can move the current launch from `pending`
+to `waiting` when its log contains the readiness marker and its recorded
+pane process is alive at its recorded start time. A prior end report or
+provenance conflict prevents the move. It uses normal state settling and
+clears an `unreported` note; [session facts still come from hooks](hooks.md#the-session).
+The check sends no input, starts no turn, never waits for the marker and
+runs only during those calls. It supplies no [prompt proof](hooks.md#hooks-that-prove-a-requests-dialog-gone).
+
+A **Startup Screen** can show loading or a trust, sign-in, update or notice
+choice. Wait for loading; a person or LLM must inspect and answer choices.
+Once the screen clears and readiness is observed, the launch can read `waiting` without a
+prompt. A **Startup Prompt** is prompt text in the resolved launch arguments,
+including a template's arguments. It takes the usual hook-driven path,
+without a readiness move before its turn. Resume drops the saved Startup Prompt.
+Missing or withheld readiness evidence never produces guessed `waiting` or
+a timer-based transition; a live row can still be noted `unreported` under
+the existing recovery rules. See
+[operator diagnosis](operator-actions.md#a-codex-row-stays-pending-or-goes-missing-for-another-reason).
+
+`status`, `get` and each `get-many` entry can carry
+`readiness_unavailable`, an open string giving the current raw-`pending`
+Codex Start's reason for not being watched:
+
+- `version_unqualified`: the version did not qualify, including an unsuccessful
+  version probe. This takes precedence on resume; no goal check runs.
+- `resume_goal`: a qualified resume has a `paused`, `blocked` or `usage_limited`
+  goal, or cannot rule one out. This includes an unknown goal location, a
+  missing, unopenable or busy store, an incompatible schema or an undecodable row.
+
+Location is uncertain with a custom SQLite home: nonblank `CODEX_SQLITE_HOME`,
+`sqlite_home` in arguments or readable configuration, or a selected profile.
+It is also uncertain when the saved transcript lies outside the resolved
+Codex home's `sessions` folder or the launch server's environment cannot be
+read. A launch socket with no running tmux server gives `resume_goal`,
+including the first resume after a host restart. The check starts no server
+to change that result. No goal row, or a passing status such as `active`,
+permits watching; it does not immediately make the row `waiting`.
+
+A caller unable to read panes stops waiting for `waiting` on
+`readiness_unavailable` and hands the row to a person or an LLM. The field
+grants no input, permission or relaunch authority; `resume_goal` alone is
+no reason to type or start another launch. Use the startup-screen rules and
+[live-row sequence](#caller-contract) or the
+[operator check](operator-actions.md#a-codex-row-stays-pending-or-goes-missing-for-another-reason).
+
+The field is omitted for a watched Start, any Start without a usable readiness
+record (including Startup Prompt Starts and older Starts), other
+agents, and rows that have left raw `pending`, even while settling still
+reports `pending`. Absence supplies no reason or authority. It is distinct from
+`unreported`: a watched Start with missed readiness evidence can still be
+noted `unreported`.
+
+If an `allow_pending` prompt is sent before the marker, a subsequent read can
+briefly show readiness `waiting` before that prompt's turn starts. Further
+text still reaches Codex's input box in that interval; `waiting` does not
+prove the earlier prompt finished. Send results keep their
+[original pending or waiting path](#ordinary-text-submission).
+
+**Named Limits.** The row can read `waiting` with another view open:
+
+- When pre-trust is not `ok`, a person choosing "Review hooks" can open
+  Codex's hooks browser, where text and Enter act on that view.
+- Another live Codex process outside this row writing the resumed conversation
+  can leave this launch in a read-only view.
+- Another process can change a goal between the check and Codex reading it. Cloud or
+  platform-managed settings agent-director cannot read can also keep the
+  goal elsewhere while an old store remains in the resolved Codex home.
+
+agent-director neither detects nor prevents these cases. A person who opened
+a pane view must close it before callers send.
+
 A pending row noted `unreported` has an alive agent with no applied hook
 since launch. Read its pane before acting. A Covered Agent accepts ordinary
 Messages while pending and holds them `agent_starting`; `allow_pending` changes
@@ -1384,8 +1465,10 @@ that arrive before that write, and [active-state preservation](hooks.md#sessions
 for a delayed SessionStart after activity is recorded.
 A caller whose store differs from the one its pane's hooks use (an alternate
 `HOME`, `--home` or `--store-path` on a shared tmux server) gets no error:
-the row stays `pending`, noted `unreported` while the agent runs, and goes
-`missing` once it exits. A shared tmux server started with an alternate
+hooks do not update the caller's row. Without startup readiness it stays
+`pending`, noted `unreported` while the agent runs; readiness can leave it
+`waiting` without session facts. Recovery marks it `missing` once it exits
+without an end report. A shared tmux server started with an alternate
 `HOME` sends every later spawn's hooks to that store. Use a
 [separate tmux server](permissions.md#one-spawn-under-another-home-or-store).
 
@@ -1579,9 +1662,9 @@ Every row of every agent has it, `pending` rows included; it is never `null`.
 `status` does not carry it.
 
 - **Changed since T.** To learn whether a row's state changed since a time of
-  your own, compare `state_changed_at` with it. A hook or command that changes
-  the raw state moves it; a write of the same state and a hook that only
-  refreshes `last_seen_at` leave it. Never use `last_seen_at` for this: it has
+  your own, compare `state_changed_at` with it. A hook, startup readiness move
+  or command that changes the raw state moves it; a write of the same state
+  and a hook that only refreshes `last_seen_at` leave it. Never use `last_seen_at` for this: it has
   whole-second precision and moves on every applied hook.
 - **Raw, not settled.** With a [settle time](configuration.md#settle-time-state)
   set, `state` may still show the earlier settled value, and a change that
@@ -1695,7 +1778,8 @@ only while it shows `idle_screen`.
   eligible check commits the exit after its candidate has held for the
   settle interval. Missing checks or unavailable writes can retain it longer.
   A longer reader timeout alone never clears an episode or cancels an entry
-  candidate. `ended`, `missing` and a state a command sets
+  candidate. `ended`, `missing` and
+  [immediate command state changes](configuration.md#settle-time-state)
   show at once. A shown `idle_screen` also ends at once on any Codex turn
   start or ownership change, including a `waiting` row retaining it.
 - **Trail.** Each shared committed entry and exit appends one
@@ -1792,6 +1876,13 @@ Without that activity it returns `ErrSubmissionUnconfirmed` with
 `keys_sent: true`, `submission_confirmed: false` and `row_state`, without
 an `outcome`. Read the pane and state instead of resending. Other fallback
 success returns `{}`; Cursor's verdict is described below.
+
+The path is chosen from the state the send first reads. A Codex send that
+first reads readiness `waiting` uses the waiting fallback path without
+`allow_pending`: one paste and one Enter, returning `{}` without waiting
+for hook confirmation. An `allow_pending` send that first reads `pending`
+keeps the pending path and its result if readiness moves the row before
+input admission. That move permits no unrelated change of input authority.
 
 Codex fallback accepts literal TAB and LF inside the paste. Codex may trim
 trailing whitespace, including TAB, before submission. It refuses invalid
@@ -1955,6 +2046,10 @@ blindly resending. Minimum gateway version: see [Upgrade](install.md#upgrade).
 
 ## Manual input ownership
 
+Once Codex reads readiness `waiting`, `no_enter` text followed by empty text
+(Enter only) or `key: "Enter"` needs no `allow_pending`. The
+[hooks-browser limit](#pending-rows-and-startup-screens) still applies.
+
 For an agent busy send does not cover, empty text (Enter only), `no_enter`,
 `key`, pane-hash sends and permission pane answers remain separate manual
 operations; a Covered Agent's send refuses them as
@@ -2033,6 +2128,12 @@ lookup. Otherwise, Claude tries the current `jsonl_path` and, after any stat
 failure or when no path is recorded, recomputes the current session's path
 from the row's cwd and config directory. Codex tries only its current recorded
 path. The refusals write and launch nothing.
+
+A fresh Codex Start terminated before First Input without an end report can
+become `missing` with no session and give `ErrNoSessionId`. Readiness alone
+supplies no conversation to resume. After checking exit and survivors as in
+[Codex exit handling](#when-a-codex-agent-exits), use the same-ID reuse below
+to start fresh.
 
 Claude recomputes under the row's saved absolute `CLAUDE_CONFIG_DIR`, else
 `~/.claude`; a relative, `~`-prefixed or whitespace-only selection is not
@@ -2697,12 +2798,22 @@ state reads can make the same guarded move through
 - After delivering `/exit` and Enter to a waiting agent, `pause` returns success
   with the row `ended` once it verifies that launch's recorded agent process
   exited, even without an end report.
+  This includes a readiness-waiting row before First Input. After a fresh spawn
+  or reuse, Codex 0.166.0, when signed in and networked, records no
+  session ID or transcript at that exit. A later `resume` gives `ErrNoSessionId`;
+  use [Transcript recovery](#transcript-recovery)'s same-ID reuse to start fresh.
+  After a resume, the `ended` row keeps the resumed conversation's session ID
+  and transcript, and a later `resume` continues it.
 - A remaining live row whose agent already exited with an end report, pending included,
   returns success having sent nothing, and the row is `ended`.
 - An agent already gone without an end report before pause delivers its keys
   can get `ErrTmuxSendKeys`. After delivery, an exit that cannot be verified
   within the wait gets `ErrPauseTimeout`.
   [Shared recovery](#bounded-recovery-on-state-reads) then settles the row.
+
+For a fresh Start with no end report, follow
+[Transcript recovery](#transcript-recovery). `missing` alone is not proof of
+exit; retain the [exit and survivor checks](#caller-contract).
 
 If a waiting Codex row has a draft exceeding 64 lines, `pause` submits the
 rest of the draft and the `/exit` to the agent as a prompt, the row goes

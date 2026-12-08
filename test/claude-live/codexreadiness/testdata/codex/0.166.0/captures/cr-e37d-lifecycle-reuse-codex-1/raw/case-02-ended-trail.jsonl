@@ -1,0 +1,3 @@
+{"event":"ad.spawn.reused","instance_id":"live-6dc02493-3a1b-44a0-8b0c-5bfd1bf73c5f-subject-12","prior_state":"ended","ts":"2026-12-04T00:07:44.436Z"}
+{"cause":"codex_tui_readiness_marker","event":"ad.spawn.state_transition","instance_id":"live-6dc02493-3a1b-44a0-8b0c-5bfd1bf73c5f-subject-12","new_state":"waiting","prior_state":"pending","triggering_event_name":"codex_ready","ts":"2026-12-04T00:07:45.932Z"}
+{"event":"ad.find_missing.tick","instance_id":"live-6dc02493-3a1b-44a0-8b0c-5bfd1bf73c5f-subject-12","new_state":"ended","prior_state":"waiting","ts":"2026-12-04T00:07:51.250Z"}

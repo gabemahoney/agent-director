@@ -544,7 +544,9 @@ func TestCursorRotationRetiresPermissionPlanCallbacksAndChoices(t *testing.T) {
 	// Same request IDs and the plan's same tool under a fresh callback ID all remain retired.
 	newPlan, _ := json.Marshal(frame{JSONRPC: "2.0", ID: json.RawMessage(`"delayed-old-plan"`), Method: "cursor/create_plan", Params: planParams})
 	staleExecution, _ := json.Marshal(frame{JSONRPC: "2.0", Method: "session/update", Params: executionUpdate("synthetic-session-1", "old-shell", "completed", `{"exitCode":0,"stdout":"done","stderr":""}`)})
-	c.e.runtime.Configure(t, cursorfix.Scenario{SessionID: "synthetic-session-1", WaitForNew: true, AfterNew: []json.RawMessage{permission, plan, newPlan, staleExecution}})
+	current, _ := json.Marshal(frame{JSONRPC: "2.0", ID: json.RawMessage(`"current-permission"`), Method: "session/request_permission", Params: cursorfix.Permission("synthetic-session-2", "fresh-shell", "execute")})
+	// b.9z4: configure both phases before /new; its trace precedes the peer's scenario read.
+	c.e.runtime.Configure(t, cursorfix.Scenario{SessionID: "synthetic-session-1", WaitForNew: true, AfterNew: []json.RawMessage{permission, plan, newPlan, staleExecution}, Requests: []json.RawMessage{current}})
 	dir := rotationBarrier(t, "after")
 	c.keys(t, "/new\rheld-after-old-requests\r")
 	c.wait(t, "held new input", func() bool { return rotationRecordCount(c, t, "input_held") == 1 })
@@ -559,9 +561,6 @@ func TestCursorRotationRetiresPermissionPlanCallbacksAndChoices(t *testing.T) {
 			t.Fatalf("outgoing turn's end did not retire its unanswered request: %+v", r)
 		}
 	}
-	// The held input's prompt reads this scenario; session/new already read its own.
-	current, _ := json.Marshal(frame{JSONRPC: "2.0", ID: json.RawMessage(`"current-permission"`), Method: "session/request_permission", Params: cursorfix.Permission("synthetic-session-2", "fresh-shell", "execute")})
-	c.e.runtime.Configure(t, cursorfix.Scenario{SessionID: "synthetic-session-1", Requests: []json.RawMessage{current}})
 	rotationRelease(t, c.e.runtime.NewRelease)
 	rotationEntered(c, t, dir)
 	if row, err := c.e.s.GetSpawn(c.e.binding.InstanceID); err != nil || row.SessionID != "synthetic-session-2" || row.State != store.StateWaiting {

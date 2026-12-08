@@ -14,6 +14,7 @@ package api_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
@@ -48,12 +50,13 @@ type hookedResumeStore struct {
 	st *store.Store
 
 	hookLock
-	moveErr    error
-	restoreErr error
-	afterExFn  func()
-	afterScFn  func()
-	afterMvFn  func()
-	moveToken  string
+	moveErr        error
+	restoreErr     error
+	afterExFn      func()
+	afterScFn      func()
+	afterMvFn      func()
+	afterRestoreFn func()
+	moveToken      string
 }
 
 // failMove makes every later MoveToPending return err (nil: errInjectedStore), writing nothing.
@@ -98,6 +101,13 @@ func (w *hookedResumeStore) afterMove(fn func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.afterMvFn = fn
+}
+
+// afterRestore observes outcome handling before any old-token reclamation.
+func (w *hookedResumeStore) afterRestore(fn func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.afterRestoreFn = fn
 }
 
 // orInjected returns err, or errInjectedStore when err is nil.
@@ -213,6 +223,11 @@ func (w *hookedResumeStore) ReadBusySendExitScope(instanceID string) (store.Busy
 
 // RestoreAfterFailedResume delegates unless failRestore is set.
 func (w *hookedResumeStore) RestoreAfterFailedResume(instanceID string, movedVersion int64, prior api.ResumePrior) (api.CondResult, error) {
+	defer func() {
+		if fn := w.take(&w.afterRestoreFn); fn != nil {
+			fn()
+		}
+	}()
 	w.mu.Lock()
 	w.restores++
 	w.mu.Unlock()
@@ -248,6 +263,7 @@ type resumeEnv struct {
 	c       *api.Client
 	storeID string
 	socket  string
+	goal    func(spawn.CodexGoalEnvironment, spawn.CodexGoalInput) spawn.CodexGoalResult
 }
 
 // resumeLookupQ is the virtual time charged for resume's pre-launch lookup: the default Q.
@@ -301,8 +317,46 @@ func (e *resumeEnv) resume(id string, params ...api.ResumeParams) (api.ResumeRes
 		p = ordinaryResumeParams(e.st, id)
 	}
 	p.InstanceID = id
+	if e.goal != nil {
+		return api.ResumeWithCodexGoal(e.store, e.rec, e.pc, e.cfg, e.storeID, e.clock.Now, e.lg, p, e.goal)
+	}
 	return api.Resume(e.store, e.rec, e.pc, e.cfg, e.storeID, e.clock.Now, e.lg,
 		p)
+}
+
+// seedResumeReadinessResources adds wake/settings sentinels to E1's real prior-Start
+// resources: resume must reclaim readiness alone, unlike a broad reclaim.
+func seedResumeReadinessResources(t *testing.T, storeID, token string) string {
+	t.Helper()
+	path := seedLaneResources(t, "codex", storeID, token)
+	for _, name := range []string{store.BusySendWakeFile, "droid-settings.json", "claude-settings.json"} {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(path), name), []byte("retain settings and wake"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return path
+}
+
+func assertResumeReadinessResources(t *testing.T, path string, present bool) {
+	t.Helper()
+	assertLaneResources(t, "codex", path, present)
+	for _, name := range []string{store.BusySendWakeFile, "droid-settings.json", "claude-settings.json"} {
+		if data, err := os.ReadFile(filepath.Join(filepath.Dir(path), name)); err != nil || string(data) != "retain settings and wake" {
+			t.Errorf("resume changed %s: %q, %v", name, data, err)
+		}
+	}
+}
+
+func assertResumeRetainedWarning(t *testing.T, e *resumeEnv, token, state string) {
+	t.Helper()
+	dir, err := spawn.LaunchDirectory(e.storeID, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("WARN: retained launch files may be unreachable after failed launch: store_id=%q launch_token=%q row_state=%q owning_path=%q\n", e.storeID, token, state, dir)
+	if got := e.logs.String(); got != want {
+		t.Errorf("retained-file handoff = %q; want %q", got, want)
+	}
 }
 
 // moveStart is the launch start a resume called now records: now plus the lookup's Q.
