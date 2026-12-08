@@ -24060,8 +24060,9 @@ without launching agents or waiting.
 ### Store access from a case: `sql.sh` (reusable driver helper)
 
 `test/driver/sql.sh` (installed at `/opt/driver/sql.sh`) is the `sqlite3`
-shell with a busy timeout. It runs `exec sqlite3 -cmd ".timeout <ms>"
-"$@"`, so its arguments and stdin pass through unchanged and its output and
+shell with a busy timeout. It runs `exec sqlite3 -batch -init /dev/null
+-cmd ".timeout <ms>" "$@"`, ignoring user `.sqliterc` settings. Caller
+arguments and stdin pass through unchanged and its output and
 exit status are sqlite3's own. The wait is `SQL_BUSY_TIMEOUT_MS` whole
 milliseconds (default 5000); any other value exits 2 before sqlite3 runs.
 `make test-docker` forwards `SQL_BUSY_TIMEOUT_MS` into the container only
@@ -24091,7 +24092,10 @@ prose says `sqlite3`. Never write another `sqlite3` wrapper or call
 `driverscripts_test` calls `sandboxguard.Require()` from `TestMain` and
 runs in `make test-sandbox` (`go test ./...`); no workflow runs it. The
 `sql.sh` tests use temp-dir stores and a real `sqlite3` (with none on PATH
-they fail inside the sandbox and skip elsewhere); the re-run test uses a
+they fail inside the sandbox and skip elsewhere). The rc-file regression
+creates a gated passwd-home `.sqliterc` under the shared SQLite-rc lock and
+removes it at cleanup; a bare read proves it applies before `sql.sh` ignores
+it. The re-run test uses a
 temp-dir plan and a fake `db-reset.sh`, with no store or `sqlite3`; the
 `db-reset.sh` test uses a temp HOME and logging fakes of tmux, `pkill` and
 `agent-director`. None touches `~/.config/agent-director`, tmux or Docker.

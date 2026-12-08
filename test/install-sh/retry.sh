@@ -431,7 +431,7 @@ locking_sqlite3() {
 for arg; do [[ "$arg" == -readonly || "$arg" == */agent-director.read.*/state.db ]] && exec "$SQLITE" "$@"; done
 mark="$LOG.$$" lock=held
 ( { printf 'PRAGMA locking_mode=EXCLUSIVE;\nBEGIN EXCLUSIVE;\nSELECT 1;\n.system touch %s\n' "$mark"; "$SLEEP" 1; echo 'COMMIT;'; } \
-    | "$SQLITE" -bail "$DB" >/dev/null 2>&1 ) &
+    | "$SQLITE" -batch -init /dev/null -bail "$DB" >/dev/null 2>&1 ) &
 holder=$!
 # Reap the whole owned pipeline even when the foreground query fails early.
 # Record query elapsed time before this wait, preserving the lock oracle.
@@ -468,9 +468,9 @@ exempt_teardown() {
 pre_cutover_store() {
     exempt_teardown
     rm -f "$1" "$1-wal" "$1-shm"
-    (umask 077; sqlite3 "$1" <"$HERE/testdata/pre-cutover-v15.sql") || die "create pre-cutover store"
-    sqlite3 "$1" 'PRAGMA journal_mode=WAL;' >/dev/null || die "initialize fixture WAL mode"
-    [[ "$(sqlite3 "$1" 'PRAGMA user_version;')" == "$PRE_CUTOVER_SCHEMA" ]] || die "pre-cutover fixture is not v15"
+    (umask 077; sqlite3 -batch -init /dev/null "$1" <"$HERE/testdata/pre-cutover-v15.sql") || die "create pre-cutover store"
+    sqlite3 -batch -init /dev/null "$1" 'PRAGMA journal_mode=WAL;' >/dev/null || die "initialize fixture WAL mode"
+    [[ "$(sqlite3 -batch -init /dev/null "$1" 'PRAGMA user_version;')" == "$PRE_CUTOVER_SCHEMA" ]] || die "pre-cutover fixture is not v15"
     chmod 0600 "$1" || die "private fixture store"
     JOURNAL_WINDOW=1
 }
@@ -482,7 +482,7 @@ older_store() {
     db="$H/.config/agent-director/state.db"
     run_install 0 '*' --from-release v0.11.0-fake --no-symlink
     report "$1-first-install-exit-code" "$RC" "0"
-    schema="$(sqlite3 "$db" 'PRAGMA user_version;')"
+    schema="$(sqlite3 -batch -init /dev/null "$db" 'PRAGMA user_version;')"
     cp -p "$db" "$ROOT/current-fixture.db" || die "retain current store for sentinel control"
     pre_cutover_store "$db" "$schema"
 }
@@ -571,7 +571,7 @@ for mask in 0777 0222; do
     run_install 0 '*' --binary "$BIN" --admin-binary "$ADMIN" --no-symlink
     UMASK=""
     report_upgraded "umask-$mask-upgrade"
-    report "umask-$mask-upgrade-user-version" "$(sqlite3 "$db" 'PRAGMA user_version;')" "$schema"
+    report "umask-$mask-upgrade-user-version" "$(sqlite3 -batch -init /dev/null "$db" 'PRAGMA user_version;')" "$schema"
     report_clean_run "umask-$mask-upgrade"
 
     new_home "umask-$mask-fresh"
@@ -640,7 +640,7 @@ for name in v0 current older-mismatched; do
     run_install 0 '*' --from-release v0.11.0-fake --no-symlink
     report "leftover-sentinel-$name-exit-code" "$RC" "0"
     report "leftover-sentinel-$name-schema-lines" "$(grep '^  schema  : ' "$OUT" | paste -sd'|')" "$lines"
-    report "leftover-sentinel-$name-user-version" "$(sqlite3 "$db" 'PRAGMA user_version;')" "$schema"
+    report "leftover-sentinel-$name-user-version" "$(sqlite3 -batch -init /dev/null "$db" 'PRAGMA user_version;')" "$schema"
     report "leftover-sentinel-$name-sentinel" "$(ls -A "$H/.config/agent-director" | grep '^migrate-authorized')" "$left"
 done
 
@@ -667,7 +667,7 @@ db_path_upgrade() {
     report "$name-fresh-exit-code" "$RC" "0"
     report "$name-fresh-store-line" "$(grep '^  store   : ' "$OUT")" "$store_line"
     report "$name-fresh-create-read" "$(grep -cxF "  schema  : no existing $shown — fresh create on first open" "$OUT")" "1"
-    v="$(sqlite3 "$db" 'PRAGMA user_version;')"
+    v="$(sqlite3 -batch -init /dev/null "$db" 'PRAGMA user_version;')"
     report "$name-fresh-read" "$(grep '^  state\.db: ' "$OUT" | sed 's/^  state\.db: [0-7]* at //')" "$db (schema v$v)"
     pre_cutover_store "$db" "$v"
     local_install
@@ -676,7 +676,7 @@ db_path_upgrade() {
     report "$name-upgrade-sentinel-beside-db" \
         "$(grep -cxF "  schema  : authorized migration v$PRE_CUTOVER_SCHEMA→v$v (sentinel $dir/migrate-authorized)" "$OUT")" "1"
     report "$name-upgrade-verified" "$(grep -cxF "  schema  : migration verified — $shown now at v$v" "$OUT")" "1"
-    report "$name-upgrade-user-version" "$(sqlite3 "$db" 'PRAGMA user_version;')" "$v"
+    report "$name-upgrade-user-version" "$(sqlite3 -batch -init /dev/null "$db" 'PRAGMA user_version;')" "$v"
     report "$name-upgrade-sentinel-consumed" "$(compgen -G "$dir/migrate-authorized*"; compgen -G "$H/.config/agent-director/migrate-authorized*")" ""
     if [[ "$db" -ef "$default" ]]; then
         report "$name-store-is-default" "$(compgen -G "$H/.config/agent-director/*.db")" "$default"
@@ -713,15 +713,15 @@ with_config '[store]\ndb_path = "real.db"'
 local_install
 report db-path-stale-default-first-install-exit-code "$RC" "0"
 real="$H/.config/agent-director/real.db" stale="$H/.config/agent-director/state.db"
-v="$(sqlite3 "$real" 'PRAGMA user_version;')"
+v="$(sqlite3 -batch -init /dev/null "$real" 'PRAGMA user_version;')"
 pre_cutover_store "$real" "$v"
-sqlite3 "$stale" "CREATE TABLE stale (x); PRAGMA user_version = $((v - 1));"
+sqlite3 -batch -init /dev/null "$stale" "CREATE TABLE stale (x); PRAGMA user_version = $((v - 1));"
 stale_sum="$(sha256sum "$stale")"
 local_install
 report db-path-stale-default-exit-code "$RC" "0"
 report db-path-stale-default-no-false-failure "$(grep -c "FAILED" "$ERR")" "0"
 report db-path-stale-default-verified "$(grep -cxF "  schema  : migration verified — $real now at v$v" "$OUT")" "1"
-report db-path-stale-default-real-version "$(sqlite3 "$real" 'PRAGMA user_version;')" "$v"
+report db-path-stale-default-real-version "$(sqlite3 -batch -init /dev/null "$real" 'PRAGMA user_version;')" "$v"
 report db-path-stale-default-stale-untouched "$(sha256sum "$stale")" "$stale_sum"
 report db-path-stale-default-sentinel-consumed "$(compgen -G "$H/.config/agent-director/migrate-authorized*")" ""
 
@@ -801,7 +801,7 @@ report busy-timeout-short-locked-preflight-ok "$(grep -cxF 'install.sh: pre-flig
 report busy-timeout-short-locked-store-restored "$(test -f "$short_locked_store/restored" && echo yes)" "yes"
 report busy-timeout-short-locked-nothing-authorized "$(ls -A "$H/.config/agent-director" | grep '^migrate-authorized')" ""
 # The stand-in has reaped its holder; the refused read changed no schema.
-report busy-timeout-short-locked-user-version "$(sqlite3 -cmd '.timeout 5000' "$db" 'PRAGMA user_version;')" "$PRE_CUTOVER_SCHEMA"
+report busy-timeout-short-locked-user-version "$(sqlite3 -batch -init /dev/null -cmd '.timeout 5000' "$db" 'PRAGMA user_version;')" "$PRE_CUTOVER_SCHEMA"
 
 # snap: every path under H with its type, mode, size, mtime and link target,
 # and every file's sha256.
