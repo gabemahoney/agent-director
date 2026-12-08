@@ -79,6 +79,7 @@ type replayCase struct {
 	dialogs                                                     []string
 	reverseHooks, siblingFirst, receiptLag, pathLate, realClock bool
 	lateCleanup                                                 bool
+	clockOffset                                                 time.Duration
 }
 
 type replayRecordedEvent struct {
@@ -237,6 +238,9 @@ func newSetupReplay(t *testing.T, kit string, tc replayCase) *setupReplay {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// b.3wv: shift the entire replay timeline so lag never rewinds a workload.
+	r.Manifest.Started = r.Manifest.Started.Add(tc.clockOffset)
+	r.Manifest.Deadline = r.Manifest.Deadline.Add(tc.clockOffset)
 	s := &setupReplay{t: t, r: r, tc: tc, clock: r.Manifest.Started, base: r.Manifest.Started.Add(20 * time.Millisecond),
 		stop: errors.New("replay planned first-input boundary"), emitted: map[int]bool{}, ledger: filepath.Join(scope, "ledger.json")}
 	replayDecode(t, filepath.Join(kit, "kit.json"), &s.kit)
@@ -1264,6 +1268,9 @@ func TestQualificationWorkloadReplay(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			base := replayCase{name: tc.name, phase: tc.phase}
+			if tc.kind == "force-ends" {
+				base.clockOffset = -time.Minute
+			}
 			if tc.phase == "dialogs" {
 				base.dialogs = []string{"D1", "D2", "D3"}
 				if tc.kind == "missing-origin" {
@@ -1275,6 +1282,39 @@ func TestQualificationWorkloadReplay(t *testing.T) {
 			s.workload = w
 			s.r.Now, s.r.Commands.Now = w.clock.Now, w.clock.Now
 			w.run()
+			if tc.kind == "force-ends" {
+				// b.3wv: the probe accepts refusals, so check its retained diagnostics.
+				var probe struct {
+					Command runner.Command `json:"command"`
+					Error   string         `json:"error"`
+				}
+				replayDecode(t, filepath.Join(s.r.Evidence.Root, "raw/force-working-pause.json"), &probe)
+				if probe.Error != "synthetic conditional pause refused while working" {
+					t.Errorf("pause probe lost its refusal: %s", probe.Error)
+				}
+				refs, err := filepath.Glob(filepath.Join(s.r.Evidence.Root, "raw/commands/*-inspection.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				found := false
+				for _, ref := range refs {
+					var inspection struct {
+						Pane   runner.Command `json:"pane"`
+						Get    runner.Command `json:"get"`
+						Errors []string       `json:"errors"`
+					}
+					replayDecode(t, ref, &inspection)
+					if inspection.Pane.Name == probe.Command.Name+"-error-pane" {
+						found = true
+						if inspection.Pane.ExitCode != 0 || inspection.Get.ExitCode != 0 || len(inspection.Errors) != 0 {
+							t.Errorf("pause-error inspection failed: %+v", inspection)
+						}
+					}
+				}
+				if !found {
+					t.Error("pause-error inspection record not retained under replay clock lag")
+				}
+			}
 		})
 	}
 }
@@ -1635,6 +1675,10 @@ func (w *workloadReplay) command(ctx context.Context, argv []string, out io.Writ
 		return true, -1, errors.New("unowned native cleanup target")
 	}
 	if op == "pause" {
+		// b.3wv: retain refusal diagnostics when real work outruns replay time.
+		if w.tc.kind == "force-ends" && time.Since(w.clock.Now()) <= 10*time.Second {
+			w.s.t.Fatal("pause-error replay clock must lag wall time by more than ten seconds")
+		}
 		return true, -1, errors.New("synthetic conditional pause refused while working")
 	}
 	if op == "get" {

@@ -650,28 +650,42 @@ func TestClaudeLiveProcessGoneReadRace(t *testing.T) {
 
 // b.e37: pause errors must retain diagnostics before cleanup can lose the pane.
 func TestClaudeLivePauseErrorInspection(t *testing.T) {
-	for name, limit := range map[string]time.Duration{"expired-hard-deadline": -time.Second, "phase-hard-deadline": 8 * time.Second, "ten-second-bound": time.Minute, "no-phase-deadline": 0} {
-		t.Run(name, func(t *testing.T) {
+	// b.3wv: injected clocks must bound a real duration, even across clock skew.
+	for _, tc := range []struct {
+		name          string
+		offset, limit time.Duration
+	}{
+		{"expired-hard-deadline", 0, -time.Second},
+		{"phase-hard-deadline", 0, 8 * time.Second},
+		{"ten-second-bound", 0, time.Minute},
+		{"no-phase-deadline", 0, 0},
+		{"clock-behind", -time.Minute, time.Minute},
+		{"clock-ahead", time.Minute, time.Minute},
+		{"clock-behind-hard-cap", -time.Minute, 8 * time.Second},
+		{"clock-ahead-hard-cap", time.Minute, 8 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			r, clock := runnerFixture(t)
+			clock.Advance(tc.offset)
 			r.Manifest.Deadline = time.Time{}
-			wantDeadline := clock.Now().Add(10 * time.Second)
-			if limit != 0 {
-				r.Manifest.Deadline = clock.Now().Add(limit)
-				if r.Manifest.Deadline.Before(wantDeadline) {
-					wantDeadline = r.Manifest.Deadline
-				}
+			budget := 10 * time.Second
+			if tc.limit != 0 {
+				r.Manifest.Deadline = clock.Now().Add(tc.limit)
+				budget = min(budget, tc.limit)
 			}
 			parent, cancelParent := context.WithCancel(context.Background())
 			cancelParent()
+			before := time.Now()
 			ctx, cancel := r.InspectionContext(parent)
 			defer cancel()
+			after := time.Now()
 			deadline, ok := ctx.Deadline()
 			var wantErr error
-			if limit < 0 {
+			if tc.limit < 0 {
 				wantErr = context.DeadlineExceeded
 			}
-			if !ok || !deadline.Equal(wantDeadline) || !errors.Is(ctx.Err(), wantErr) {
-				t.Fatalf("diagnostic context: deadline=%v error=%v; want %v %v", deadline, ctx.Err(), wantDeadline, wantErr)
+			if !ok || deadline.Before(before.Add(budget)) || deadline.After(after.Add(budget)) || !errors.Is(ctx.Err(), wantErr) {
+				t.Fatalf("diagnostic context: deadline=%v error=%v; want real budget %v from [%v, %v], error %v", deadline, ctx.Err(), budget, before, after, wantErr)
 			}
 		})
 	}
@@ -709,7 +723,7 @@ func TestClaudeLivePauseErrorInspection(t *testing.T) {
 					return -1, failure
 				case "read-pane", "get":
 					deadline, ok := ctx.Deadline()
-					if ctx.Err() != nil || !ok || deadline.After(r.Manifest.Deadline) || deadline.After(r.Now().Add(10*time.Second)) {
+					if ctx.Err() != nil || !ok || deadline.After(time.Now().Add(8*time.Second)) {
 						t.Fatalf("diagnostics inherited cancellation or escaped deadline: %v, %v", ctx.Err(), deadline)
 					}
 					_, err := fmt.Fprintf(out, "%s %s\n", argv[1], o.InstanceID)

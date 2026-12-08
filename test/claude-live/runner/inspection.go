@@ -9,14 +9,14 @@ import (
 )
 
 // InspectionContext lets failure diagnostics finish after a cancelled command,
-// within ten seconds and the phase's existing hard deadline. It adds no retry
-// or extra wait to the product's pause contract.
+// within ten real seconds and the phase's remaining time on the Run's clock.
+// It adds no retry or extra wait to the product's pause contract.
 func (r *Run) InspectionContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	deadline := r.Now().Add(10 * time.Second)
-	if !r.Manifest.Deadline.IsZero() && r.Manifest.Deadline.Before(deadline) {
-		deadline = r.Manifest.Deadline
+	budget := 10 * time.Second
+	if !r.Manifest.Deadline.IsZero() {
+		budget = min(budget, r.Manifest.Deadline.Sub(r.Now()))
 	}
-	return context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	return context.WithTimeout(context.WithoutCancel(ctx), budget)
 }
 
 // inspectBeforeStop preserves both product observations, including failures,

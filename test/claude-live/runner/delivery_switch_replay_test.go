@@ -42,7 +42,11 @@ func TestDeliverySwitchReplay(t *testing.T) {
 	replayDecode(t, "testdata/delivery-switch-replay-schedule.json", &schedule)
 	for _, tc := range schedule.Cases {
 		t.Run(tc.Name, func(t *testing.T) {
-			s := newSetupReplay(t, kit, replayCase{name: tc.Name, phase: q.DeliverySwitchPhase})
+			base := replayCase{name: tc.Name, phase: q.DeliverySwitchPhase}
+			if tc.Fault == "pause-refusal" {
+				base.clockOffset = -time.Minute
+			}
+			s := newSetupReplay(t, kit, base)
 			w := &workloadReplay{s: s, clock: tmuxfix.NewClock(s.r.Manifest.Started), starts: map[string]int64{}, journal: map[string][]runner.Row{}, blobs: map[string]bool{}, messages: map[string]workloadMessage{}, calls: map[string][]string{}}
 			d := &deliveryReplay{s: s, w: w, fault: tc.Fault, exitStarts: tc.ExitStarts, procs: map[*exec.Cmd]*deliveryProcess{}, mode: map[string]string{}}
 			d.staleIdle = tc.Name == "stale-idle-before-intake"
@@ -769,6 +773,10 @@ func (d *deliveryReplay) command(ctx context.Context, argv []string, out io.Writ
 			d.delayNext = d.rawDelayed
 		}
 		if d.fault == "pause-refusal" {
+			// b.3wv: real work can leave the replay clock behind wall time.
+			if time.Since(d.w.clock.Now()) <= 10*time.Second {
+				d.s.t.Fatal("pause-error replay clock must lag wall time by more than ten seconds")
+			}
 			return true, 1, errors.New("owned_process_running")
 		}
 		if d.mode[p.id] == "typed" && d.exitStarts == 1 {
