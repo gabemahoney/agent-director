@@ -109,19 +109,30 @@ type routeFactsReader interface {
 // that fails for another reason than a missing row is logged to the hook's
 // diagnostic sink, and also authorizes nothing.
 func claudeRouteFacts(ctx context.Context, st HookStore, instanceID string, gate store.HookGate, res ClassifyResult, logger *log.Logger) (store.BusySendRouteFacts, bool) {
-	r, ok := st.(routeFactsReader)
-	if !ok || res.Agent != store.AgentClaude || res.AgentID != "" {
-		return store.BusySendRouteFacts{}, false
-	}
-	f, err := r.ReadBusySendRouteFacts(ctx, instanceID, gate)
+	f, ok, err := readClaudeRouteFacts(ctx, st, instanceID, gate, res)
 	if err != nil && !errors.Is(err, store.ErrSpawnNotFound) {
 		logf(logger, "hook: busy-send route facts (instance=%s, event=%s): %v", instanceID, res.EventName, err)
 	}
-	if err != nil || !f.GateHolds || !f.Covered || f.Ended || f.WakePath == "" ||
-		f.Destination.RouteKind != store.BusySendRouteClaudeHooks || !claudeCallbackSession(res, f.Destination.SessionID) {
-		return store.BusySendRouteFacts{}, false
+	return f, ok
+}
+
+// readClaudeRouteFacts keeps read failure distinct from ineligibility. Use
+// this shared authority check for callbacks and startup observations; the
+// caller owns diagnostics, so startup can return one error to its executable.
+func readClaudeRouteFacts(ctx context.Context, st HookStore, instanceID string, gate store.HookGate, res ClassifyResult) (store.BusySendRouteFacts, bool, error) {
+	r, ok := st.(routeFactsReader)
+	if !ok || res.Agent != store.AgentClaude || res.AgentID != "" {
+		return store.BusySendRouteFacts{}, false, nil
 	}
-	return f, true
+	f, err := r.ReadBusySendRouteFacts(ctx, instanceID, gate)
+	if err != nil {
+		return store.BusySendRouteFacts{}, false, err
+	}
+	if !f.GateHolds || !f.Covered || f.Ended || f.WakePath == "" ||
+		f.Destination.RouteKind != store.BusySendRouteClaudeHooks || !claudeCallbackSession(res, f.Destination.SessionID) {
+		return store.BusySendRouteFacts{}, false, nil
+	}
+	return f, true, nil
 }
 
 // claudeCallbackSession reports whether a Claude callback is from session, the
@@ -139,7 +150,7 @@ func claudeCallbackSession(res ClassifyResult, session string) bool {
 // FileChanged hook when it changes. Any other SessionStart, a nil prepare, or
 // an endpoint that cannot be created where the Launch's record names it,
 // writes nothing. A send's touch before the watch is registered is recovered
-// by one finite detached startup touch after this hook exits (decision 19).
+// by bounded detached startup touches after this hook exits.
 // With a startup prompt its first Stop or StopFailure supplies the touch. As
 // the Launch's startup or readiness event (SR-3.1) it first finishes a force
 // abandoned by its call (recoverClaudeAbandonedForce), such as one left
