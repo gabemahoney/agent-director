@@ -8,16 +8,28 @@ import (
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
-const currentProfileID = "codex-0166-fallback-20s-v4"
+const currentProfileID = "codex-0166-fallback-20s-v5"
+const retainedV4ProfileID = "codex-0166-fallback-20s-v4"
 const retainedV3ProfileID = "codex-0166-fallback-20s-v3"
 const retainedV2ProfileID = "codex-0166-fallback-20s-v2"
 const retainedProfileID = "codex-0166-fallback-20s-v1"
 
 // Setup uses only this reviewed profile. A changed input stops setup;
 // updating a hash requires re-reading its contract.
-// Re-read after merging b.5to: prompt discovery/proof grants no input authority
-// and preserves SR-4.1, SR-4.2 and D7's Codex waiting/pending and manual results.
+// Re-read after merging b.z6v: repeated startup wakes apply only to Claude
+// busy-send and preserve SR-4.1, SR-4.2 and D7's Codex send results.
 var contractInputs = map[string]string{
+	"docs/caller-contract.md":               "64c6a189815243392143d95c5f9776a4689b7cdfaa5981a6095bd72748e689e9",
+	"pkg/api/sendkeys.go":                   "65aea33f988ecda9398dc50fffb50a126e1c39835aade1489ddd8cbc0e9b317d",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "429f8bb650037490a822e49e57b61e0df2a647a8b4f580ff4ffd87e5534404e6",
+	"pkg/api/input_admission.go":            "c50c7f5affa4582ec35cc6b5eb95e7962263e545319e9ec7c1d86ee241736ff3",
+}
+
+// Retained cr-e37r evidence records v4. The b.z6v merge changes only the
+// caller-contract input; all four send/admission files and ResultMatches stay
+// unchanged. Keep v4's exact hashes for evidence loading, never for new setup.
+var retainedV4ContractInputs = map[string]string{
 	"docs/caller-contract.md":               "f031f4e70a3b8b5038e61141d91936f5d7f1edec0c9709d4fafff601fde8d8ba",
 	"pkg/api/sendkeys.go":                   "65aea33f988ecda9398dc50fffb50a126e1c39835aade1489ddd8cbc0e9b317d",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
@@ -85,6 +97,8 @@ func (p Profile) Validate() error {
 	switch p.ID {
 	case currentProfileID:
 		inputs = contractInputs
+	case retainedV4ProfileID:
+		inputs = retainedV4ContractInputs
 	case retainedV3ProfileID:
 		inputs = retainedV3ContractInputs
 	case retainedV2ProfileID:
