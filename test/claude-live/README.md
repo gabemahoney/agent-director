@@ -747,9 +747,11 @@ also applies to this one-prompt fixture.
 `version-unqualified` temporarily selects a run-owned wrapper through
 `launch.codex_path`. Only the single `--version` call returns `codex-cli 0.165.0`;
 all other arguments exec the real pinned 0.166.0 payload. Require
-pending/`version_unqualified` on status/get/list/get-many and no waiting through
-the recorded bound. Retain wrapper/real hashes, configuration delta, kill and
-actual-exit evidence, and exact configuration restoration before another phase.
+`pending` on status/get/list/get-many and
+`readiness_unavailable: version_unqualified` on status/get/get-many only, with
+no waiting through the recorded bound. Retain wrapper/real hashes, configuration
+delta, kill and actual-exit evidence, and exact configuration restoration before
+another phase.
 For the three zero-prompt startup cases, an absent agent PID can use only the
 explicitly opted-in, same-launch pane PID/start plus `process_exited` and a fresh
 process-exit check. A recorded agent identity always takes precedence. Startup

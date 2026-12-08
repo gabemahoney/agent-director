@@ -28353,10 +28353,10 @@ time, and check them with one:
   `ReadSurfaceSettledConfirmation(id)` is the state record a settle-on read
   must report. The CLI and MCP settle-off/on tests run them on every output;
   `pkg/ts-bun-client/test/internal/readSurface.ts` supplies the Bun counterpart,
-  `normalizeProbes(out, fromMs, toMs, first, instanceID)` and `PROBED`, using
+  `normalizeProbes(out, fromMs, toMs, first, instanceID, verb)` and `PROBED`, using
   the same first-versus-latest checks, a per-store `Map<string, string>` and
-  an instance ID for status. The ts-helper's
-  `seed-read-surface-store` prints the settle-on records. **Must use:**
+  an instance ID for status; `verb: "list"` returns the output unchanged.
+  The ts-helper's `seed-read-surface-store` prints the settle-on records. **Must use:**
   read-surface and sweep tests check confirmations through these, never a second
   normalizer or shape check.
 - `needsIntelligenceClient` (`pkg/api/needs_intelligence_test.go`) accepts an
