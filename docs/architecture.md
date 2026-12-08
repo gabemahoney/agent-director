@@ -10822,17 +10822,28 @@ The job inherits no provider input/output pipe: stdin/stdout are
 process session. Scheduling is refused and logged without that sink.
 
 `RunClaudeStartupWake` waits for its scheduling hook to exit, checking every
-25 ms, then allows 250 ms for Claude to install the watch. It revalidates the
-original parent gate, session, Launch token, route, coverage and end state
-before touching the current Launch's recorded path once. The absolute budget
-is five seconds from scheduling, including waiting and store work; store open
-uses a 100 ms busy timeout. An independent process-exit timer enforces that
-deadline without logging or waiting for diagnostic I/O. A separate timer
-attempts a notice in the final 250 ms without delaying exit. Failures are
-logged best-effort and leave custody Held; a stale or ended Launch is a no-op.
-There is no continuing poll or retry. The `FileChanged` hook it wakes decides
-delivery again from SQLite; the startup job claims nothing, sends no input or keys,
-and supplies no take evidence.
+25 ms, then waits an initial 250 ms before touching. Since Claude gives no
+watch-ready acknowledgement, it repeats touches with backoff from 100 ms to
+500 ms. Before each touch it revalidates the original parent gate, session,
+Launch token, route, coverage and end state. It stops when no Messages remain
+Held, a force call owns further touches, or the Launch changes or ends.
+Touches stop 500 ms before the hard deadline. A final 100 ms callback wait
+precedes a fresh observation, bounded by another 100 ms. Both normal and final
+observations use `readClaudeRouteFacts`: use this shared authority check so
+read failure remains distinct from ineligibility. A claim, force takeover or
+changed/ended Launch stops quietly; only confirmed eligible Held custody
+returns the Held-exhaustion error. Unreadable facts return an observation error.
+The executable alone logs these errors, before its final-250 ms watchdog
+notice under normal operation. The absolute budget is five seconds from
+scheduling, including waiting and store work; store open uses a 100 ms busy timeout. An independent process-exit
+timer enforces that deadline without logging or waiting for diagnostic I/O.
+A separate timer attempts a notice in the final 250 ms without delaying exit.
+Diagnostics are best-effort observations, not proof of later custody;
+startup changes no Message custody. A stale or ended Launch is a no-op.
+No job or retry continues beyond that budget. Each owned `FileChanged` hook
+re-decides delivery from SQLite; repeated touches cannot duplicate a claim.
+The startup job claims nothing, sends no input or keys, and supplies no take
+evidence.
 
 **Delivery.** The owned `FileChanged` hook writes no state and, whatever its
 gate, no `ad.hook.ignored`. When its `file_path` is the current Launch's wake

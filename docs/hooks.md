@@ -132,7 +132,8 @@ The wake file carries no content. agent-director touches it when it accepts a
 Message, and again at a current main-agent `Stop`, `StopFailure` or idle-prompt
 `Notification` while Messages are Held, or claimed by a
 [force call that never ended](caller-contract.md#stored-force-attempts).
-[Startup also wakes eligible launches](caller-contract.md#launch-end-resume-and-reuse).
+[Startup repeats wake hints within a finite budget](caller-contract.md#launch-end-resume-and-reuse)
+to cover a delayed watch on an eligible launch.
 A confirmed [transcript turn recovery](caller-contract.md#lost-end-of-turn-reports)
 can also touch it once under the conditions in that contract. This is a
 best-effort wake hint; only the owned `FileChanged` callback delivers.
