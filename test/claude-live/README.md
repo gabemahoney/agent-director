@@ -342,10 +342,24 @@ Per-signal, identity, authority, spend, earlier-attempt and hand-restoration
 receipts are in `t1.hm7.64: artifacts/cr-e37q-summary.md` and its referenced
 private captures. Hand restoration and harness fixes earn no new live credit.
 
+**cr-e37r** ran on candidate `ef845e7d` (tree `603363f8`), profile
+`codex-0166-fallback-20s-v4`: setup-1 (`codex-readiness-setup`),
+not-signed-in-1 and cleanup-1 (last) all passed, with Codex 0, Claude 0 and
+repair 0 sends. Setup's install-anchor preflight passed (`anchor_match`).
+Offline `--complete=false` analysis (job `j20261207232048-04d323`) gives
+**10 pass/0 fail/0 not_completed**: `setup`, `setup/evidence`,
+`setup/runtime/phase`, `not-signed-in/evidence`, `not-signed-in/exercise`,
+`not-signed-in/runtime/phase`, `not-signed-in/startup`, `cleanup`,
+`cleanup/evidence` and `cleanup/runtime/phase` all pass. Not-signed-in and
+cleanup are now **credited for this Epic on this candidate only**. No phase
+was skipped; no stop, retry or repair occurred. Receipts are in
+`t1.hm7.xu: artifacts/cr-e37r-summary.md`.
+
 Per MI decision 3, the `fresh-*`/`reuse-*` pre-input and text-before-Enter
 claims, `waiting-path` prefix and `paused-goal` fixture prefix remain **not
-credited**. This subset neither qualifies whole SR-7.2 nor re-qualifies unrelated
-signals; the [payload coverage limit](#codex-readiness-setup) also applies.
+credited**. The `cr-e37q` and `cr-e37r` subsets neither qualify whole SR-7.2
+nor re-qualify unrelated signals; the
+[payload coverage limit](#codex-readiness-setup) also applies.
 
 Original attempts, verdicts, counts and closeout remain in the
 [cr-e37i campaign record](codexreadiness/testdata/codex/0.166.0/records/cr-e37i.json),
