@@ -24568,11 +24568,13 @@ immutable attempt receipts. `Read`, `Decode`, `Put`, `JSON` and `Reindex` share
 controlled mutations without deriving expected verdicts. Do not edit the
 catalog in tests or introduce a second loader.
 
-Tests needing synthetic rollout observations MUST explicitly reuse
-`specimen.modeledObservations` in `codexreadiness/fixture_test.go` on temporary
-specimen copies. It retains coherent indexed command, identity and baseline
-projections; the ordinary copier and `save` never invent observations for
-historical captures.
+Callable and CLI tests needing synthetic rollout observations MUST reuse
+`readinessfix.(*Fixture).ModeledObservations` in
+`test/claude-live/internal/readinessfix/fixture.go` on temporary specimen copies;
+`specimen.modeledObservations` in `codexreadiness/fixture_test.go` adapts it for
+codexreadiness. The builder retains coherent indexed command, identity and baseline
+projections and earns no live credit; the ordinary copier and `save` never invent
+observations for historical captures.
 
 The [0.166.0 catalog](../test/claude-live/codexreadiness/testdata/codex/0.166.0/specimens.json)
 registers real captures from both campaigns. Register retained versions under
