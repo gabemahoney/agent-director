@@ -219,15 +219,17 @@ for recording support and behaviour.
 `DisplayedState` without detail. Non-applicable display fields are empty/nil
 and omitted from JSON. Test `DisplayedState`, never `State`, for a display.
 
-`StatusResult`, `SpawnRow` and `ListRow` also carry:
+`StatusResult`, `SpawnRow` and `ListRow` carry `FamilyState string`
+(JSON `family_state`): `"working"` or `"waiting"`.
+[Usage](../../docs/usage.md#family-state) defines aggregation;
+[Family reporting limits](../../docs/caller-contract.md#family-reporting-limits)
+defines freshness.
+
+`StatusResult` and `SpawnRow` also carry:
 
 - `IdleScreenAvailability` (JSON `idle_screen_availability`):
   `api.IdleScreenAvailable` for Claude/Codex, `api.IdleScreenUnavailable` for
   Cursor. Agentless custom-store rows report available but cannot be sampled.
-- `FamilyState string` (JSON `family_state`): `"working"` or `"waiting"`;
-  [Usage](../../docs/usage.md#family-state) defines aggregation and
-  [Family reporting limits](../../docs/caller-contract.md#family-reporting-limits)
-  defines freshness.
 - `ProcessLiveness string` (JSON `process_liveness`): `"alive"`, `"exited"`
   or `"unknown"`.
 - `Confirmations api.Confirmations` (JSON `confirmations`): exactly `State`,
@@ -246,7 +248,7 @@ Stores without evidence report unknown records. On error, the zero result's
 `StateChangedAt time.Time` (JSON `state_changed_at`); see
 [State change time](../../docs/caller-contract.md#state-change-time).
 
-`SpawnRow` (`Get` and each `GetMany` row) and `ListRow` also expose
+`SpawnRow` (`Get` and each `GetMany` row) also exposes
 `LastTurnErrored *bool` (JSON `last_turn_errored`, always present; nil encodes
 as `null`). It is absent from `StatusResult`. See
 [Codex turn errors](../../docs/caller-contract.md#a-codex-turn-that-ends-in-an-error)
@@ -314,7 +316,7 @@ answering, minimum serving-binary version and failed reads.
 
 `Get` and each found `GetMany` row expose `BusySend`; covered rows also have
 `AgentDefaults`, `Delivery` and `DeliveryCapabilities`. `Status` has defaults
-and delivery facts; `List` has defaults. Reads can
+and delivery facts. Reads can
 [notify a covered-Claude wake after confirmed turn recovery](../../docs/caller-contract.md#lost-end-of-turn-reports);
 only the owned callback delivers. See
 [Busy-send coverage](../../docs/caller-contract.md#busy-send-coverage).
@@ -349,8 +351,10 @@ the [caller contract](../../docs/caller-contract.md#reading-many-agents).
 
 ### List
 
-Enumerate Spawn rows matching a filter set. All filters AND together;
-state values OR together. Returned order is unspecified.
+Enumerate Light Rows matching a filter set. All filters AND together;
+state values OR together. Returned order is unspecified. The
+[caller contract](../../docs/caller-contract.md#reading-many-agents) defines
+the row's fields and bounded `GetMany` reads for any other detail.
 
 ```go
 res, err := c.List(api.ListParams{

@@ -348,7 +348,7 @@ An uncovered row omits `agent_defaults`, the `delivery` inbox and
 from the launch's string [Delivery Setting](#delivery-setting).
 
 A covered row also shows `agent_defaults`, its [settings](#agent-defaults),
-on `get`, `get-many`, `status` and `list`; `delivery`, its inbox, on `get`,
+on `get`, `get-many` and `status`; `delivery`, its inbox, on `get`,
 `get-many` and `status`; and `delivery_capabilities`, what busy send can do
 for it, on `get` and `get-many`: its
 [current launch's admission capabilities](#busy-send-refusals), its
@@ -932,7 +932,7 @@ to the new launch, and the earlier launch's end has already finished any
 force pending there ([Launch end](#launch-end-resume-and-reuse)).
 
 `agent_defaults.confirm_from_transcripts` shows the setting on `status`,
-`get`, `get-many` and `list`. `delivery_capabilities` on `get` and `get-many`
+`get` and `get-many`. `delivery_capabilities` on `get` and `get-many`
 shows what it can do for the agent, whatever the setting:
 `confirm_from_transcripts_capability` is `can_confirm`, `not_needed` or
 `cannot_confirm`, and `confirm_from_transcripts_reason` is a stable code
@@ -1083,7 +1083,14 @@ afterwards; an unconfirmed Message has no lookup.
 
 ## Reading many agents
 
-To poll many agents, use `list` for their IDs, then one `get-many`:
+`list` returns Light Rows: `instance_id`, `state`, `displayed_state`,
+`parent_id`, `labels`, `agent`, `family_state`, `state_changed_at`,
+`integration_mode` and `prompt_marker`, under each field's presence rules,
+and nothing else. Check for agent-director 0.20.0 or later for this shape.
+
+Use `list` to find agents and their state. Read any other field with
+`get-many` on only the IDs needed, in calls of at most
+[`[get_many] id_cap`](configuration.md#keys) IDs, or `get` for one ID:
 
 ```sh
 agent-director get-many agent-a agent-b
@@ -1247,7 +1254,7 @@ authorizes replay of input. See [Cursor operation boundaries](#cursor-operation-
 
 ## Confirmations
 
-`status`, `get`, every `list` row and every `sweep` check carry
+`status`, `get`, each found `get-many` row and every `sweep` check carry
 `process_liveness` and `confirmations` on the Go, CLI, MCP and TypeScript
 surfaces. They report evidence and authorize nothing.
 
@@ -1504,9 +1511,9 @@ ready: the pane can show a menu. The row's `state_changed_at` is the time of
 that recovery write, not of the turn's end.
 
 `get` carries `last_turn_errored: boolean | null` at the top level;
-`get-many` carries it in every found `spawns` row (exactly `get`'s shape), and
-`list` in every `spawns` row. The key is always present on those surfaces,
-never on `status` or `sweep`:
+`get-many` carries it in every found `spawns` row (exactly `get`'s shape).
+The key is always present on those surfaces, never on `list`, `status` or
+`sweep`:
 
 - `true`: the current Codex session's latest observed turn boundary is a
   completion with `payload.error` present. Its value is never read;
@@ -1626,8 +1633,8 @@ shared episode and `since` intact. See **Clearing** below for a
 retained exit. A pre-upgrade binary still running, such as an MCP server,
 keeps its old behaviour until restarted.
 
-Every `status`, `get` and `list` row carries `idle_screen_availability`:
-`available` for Claude and Codex, `unavailable` for Cursor, which never shows
+Every `status`, `get` and found `get-many` row carries
+`idle_screen_availability`: `available` for Claude and Codex, `unavailable` for Cursor, which never shows
 `idle_screen`. It is a capability outcome, not a state. Why Cursor never
 shows `idle_screen` is in
 [architecture](architecture.md#cursor-and-idle_screen).
@@ -1647,8 +1654,9 @@ only while it shows `idle_screen`.
   detail; call `get` for them.
 - **Omissions.** A field that does not apply is absent: never `null`, empty
   or zero. Test for presence, not for a value. The
-  [`confirmations.displayed_state` record](#confirmations) is always present,
-  even when the display is omitted or unavailable; its nullable keys remain.
+  [`confirmations.displayed_state` record](#confirmations) on `status`, `get`
+  and found `get-many` rows is always present, even when the display is
+  omitted or unavailable; its nullable keys remain.
 - **Filtering.** `list --state` selects by stored `state` or
   `displayed_state` before `--limit` and recovery checks. `--state working`
   and `--state idle_screen` both match a stored working row showing
@@ -2419,8 +2427,9 @@ ends the row: a confirmed lost gateway is reported as `missing` without waiting
 for `sweep`, pending grace, a live launch owner or the state settle
 delay, even if its runtime is still alive.
 Alive or unknown evidence leaves its lifecycle state unchanged; unknown evidence
-leaves the row unverified with `liveness_note` `probe_eacces`. A Cursor row with
-no recorded gateway is checked like any other agent's row.
+leaves the row unverified with `liveness_note` `probe_eacces`, read with
+`get` or `get-many`. A Cursor row with no recorded gateway is checked like
+any other agent's row.
 The result is guarded by the examined launch and runtime binding. A gateway
 lost before runtime registration can also be reported missing while no binding
 exists for that instance; a stale binding is not absence. A replacement launch

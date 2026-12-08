@@ -96,8 +96,8 @@ reported `pre_trust` outcome means, is in
 on successive checks for the
 [configured time](configuration.md#idle-screen-timeout-state); `state` stays
 `working`. Selected `status`, `get`, `get-many`, `list` and `sweep` checks can
-observe it; nothing samples between calls. Its separate
-[confirmation record](caller-contract.md#confirmations) reports evidence for
+observe it; nothing samples between calls. On `status`, `get` and `get-many`,
+its separate [confirmation record](caller-contract.md#confirmations) reports evidence for
 the display actually returned, including no display. The fields, filtering
 and what to do are in the
 [caller contract](caller-contract.md#needs-intelligence-and-idle-screen-rows).
@@ -213,8 +213,9 @@ hidden by list filters or limits, using their stored contributions without
 checking those hidden members. Resume, reuse and deletion follow the
 stored relationships; deleted connecting rows are not reconstructed. Native
 helpers and subagent records are separate from AD child spawns and do not
-participate. Each agent's `state` and own-request fields (`permission_requests`,
-`unproven_requests` and `outstanding_prompts`) remain local to that agent.
+participate. Each agent's `state` remains local to that agent, as do its
+own-request fields (`permission_requests`, `unproven_requests` and
+`outstanding_prompts`) on `get` and `get-many`.
 `family_state` reports activity; `waiting` never proves no prompt remains.
 For a descendant's prompt detail, use the
 [Family Summary](permissions.md#outstanding-prompts).
@@ -794,7 +795,7 @@ leaves these fields unchanged. Read `decision` for the
 verdict and the [delivery and proof fields](permissions.md#delivery) for its
 outcome; a reason is not an immutable writer identity.
 
-`get`, `get-many` and `list` carry the same delivery fields on each request in a row's
+`get` and `get-many` carry the same delivery fields on each request in a row's
 `permission_requests`; they list only requests that still await an answer,
 never a closed one. `hook_alive` is `null` when agent-director cannot check
 the relay hook's process (for example from another pid namespace, for a

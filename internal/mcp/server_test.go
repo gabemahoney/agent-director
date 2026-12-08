@@ -116,6 +116,18 @@ func TestToolsListMatchesManifest(t *testing.T) {
 		if tool.Description == "" {
 			t.Errorf("tool %s has an empty description", tool.Name)
 		}
+		if tool.Name == mcp.ToolName("list") {
+			v, ok := manifest.Lookup("list")
+			if !ok {
+				t.Fatal("manifest lacks list")
+			}
+			if !strings.HasPrefix(tool.Description, v.Description) {
+				t.Errorf("list tool description = %q; want manifest summary %q", tool.Description, v.Description)
+			}
+			apitest.AssertAgentTextCase(t, "MCP list summary", v.Description, apitest.DescCase{
+				Name: "Light Row summary", Require: []string{"Light rows; other fields: get-many.", "Filters AND then limit; check fixed IDs. Unordered."},
+			})
+		}
 	}
 	for _, v := range exposedVerbs() {
 		want = append(want, mcp.ToolName(v.Name))

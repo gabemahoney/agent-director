@@ -198,7 +198,7 @@ A recorded session name that is empty or holds a control character, `.`, `:` or
 invalid UTF-8 cannot be used: verbs that look the row up return `ErrInternal`.
 A human removes the row, in order:
 
-1. Identify it: a live row's `list` entry has the `liveness_note`
+1. Identify it: a live row's `get` or `get-many` result has the `liveness_note`
    `tmux_session_name_empty`, `tmux_session_name_control_char` or
    `tmux_session_name_rewritten`; a finished row is in `expire`'s `kept_ids`
    (`ad.expire.kept` reasons: `empty_session_name`,

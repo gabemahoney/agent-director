@@ -16,7 +16,7 @@ import (
 
 // TestAdviceFollow_D1_UnreportedReadPaneThenSendKeys (D1, b.kdf): "To act on it: read-pane, then send-keys with
 // allow_pending (--allow-pending on the CLI); only a caller that looked should type." (get's liveness_note; find-missing
-// and list say the same). Followed after find-missing noted a live pending row, found by liveness_note in get and list:
+// names get/get-many as the note carriers). Followed after find-missing noted a live pending row, found by liveness_note in get:
 // read-pane reads its pane, then Enter-only answers the inspected startup prompt (b.qcf). On a Codex row (a covered
 // Claude row's send-keys takes text only), whose pending Enter then waits for turn activity the agent at its startup
 // prompt does not report: ErrSubmissionUnconfirmed, the keys sent.
@@ -26,9 +26,9 @@ func TestAdviceFollow_D1_UnreportedReadPaneThenSendKeys(t *testing.T) {
 	for _, rf := range []struct{ verb, field, advice string }{
 		{"get", "liveness_note", "To act on it: read-pane, then send-keys with allow_pending (--allow-pending on the CLI); " +
 			"only a caller that looked should type."},
-		{"list", "spawns", "read-pane, and only having looked, send-keys with allow_pending (--allow-pending on the CLI)"},
+		{"list", "spawns", "Read any other field with get-many (or get)."},
 		{"find-missing", "unverified_ids", "a pending row noted unreported (its agent alive, no hook reported since its " +
-			"launch; find it by liveness_note in get or list) are in neither list"},
+			"launch; find it by liveness_note in get or get-many) are in neither list"},
 	} {
 		v, _ := manifest.Lookup(rf.verb)
 		i := slices.IndexFunc(v.ResultFields, func(f manifest.FieldDef) bool { return f.Name == rf.field })

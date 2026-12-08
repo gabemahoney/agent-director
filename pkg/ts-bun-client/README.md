@@ -162,16 +162,19 @@ support and behaviour.
 - `family_state: "working" | "waiting"`; see
   [Family state](../../docs/usage.md#family-state) and
   [Family reporting limits](../../docs/caller-contract.md#family-reporting-limits).
+- Optional `displayed_state`: `"idle_screen"` or the defined-but-unused
+  `"needs_intelligence"`. Test this field, not `state`, for a display.
+
+`StatusResult` and `GetResult` also carry:
+
 - `process_liveness: ProcessLiveness` (`"alive" | "exited" | "unknown"`).
 - `confirmations: Confirmations`: exactly `state`, `process_liveness` and
   `displayed_state`. Each `Confirmation` has non-null `status`
   (`ConfirmationStatus`) and nullable `confirmed_at`, `source`
   (`ConfirmationSource`), `checked_at` and `reason` (`ConfirmationReason`).
   All five keys are present; see [Confirmations](../../docs/caller-contract.md#confirmations).
-- Optional `displayed_state`: `"idle_screen"` or the defined-but-unused
-  `"needs_intelligence"`. Test this field, not `state`, for a display.
 - `idle_screen_availability: IdleScreenAvailability`: `"available"` for
-  Claude/Codex, `"unavailable"` for Cursor.
+  Claude/Codex, `"unavailable"` for Cursor and pane-only agents.
 
 `StatusResult` and `GetResult` also carry display detail, `since` and
 `unchanged_minutes`; `StatusResult` adds `tmux_session_name`. Non-applicable
@@ -180,8 +183,9 @@ See [Displayed states](../../docs/caller-contract.md#needs-intelligence-and-idle
 `GetResult` and `ListRow`, but not `StatusResult`, carry
 `state_changed_at: string`; see [State change time](../../docs/caller-contract.md#state-change-time).
 
-`GetResult` (including each `getMany` row) and `ListRow` also carry
-`last_turn_errored: boolean | null`, always present; `StatusResult` omits it.
+`GetResult` (including each found `getMany` row) also carries
+`last_turn_errored: boolean | null`, always present; `StatusResult` and
+`ListRow` omit it.
 See [Codex turn errors](../../docs/caller-contract.md#a-codex-turn-that-ends-in-an-error)
 for observation semantics and the ordinary-send hold.
 
@@ -228,7 +232,8 @@ answering, minimum serving-binary version, busy-read behavior and failed reads.
 
 `get` and each found `getMany` row expose `busy_send`; covered rows also
 include `agent_defaults`, `delivery` and `delivery_capabilities`. `status`
-has defaults and delivery facts; `list` has defaults. Reads can
+has defaults and delivery facts. For these details on IDs selected by `list`,
+use `getMany`. Reads can
 [notify a covered-Claude wake after confirmed turn recovery](../../docs/caller-contract.md#lost-end-of-turn-reports);
 only the owned callback delivers.
 See [Busy-send coverage](../../docs/caller-contract.md#busy-send-coverage).
@@ -262,6 +267,11 @@ error names its 1-based position.
 Query Spawns with optional filters. `limit` is nonnegative; 0 or omitted means
 no cap.
 
+`ListResult.spawns` contains Light Rows with only the fields and presence rules
+in [Reading many agents](../../docs/caller-contract.md#reading-many-agents).
+Read any other field with `client.getMany` (`get-many`) on only the IDs needed,
+in calls of at most `[get_many] id_cap` IDs, or `client.get` for one ID.
+
 ```ts
 const result = await client.list({ state: ["waiting"] });
 for (const spawn of result.spawns) {
@@ -269,7 +279,7 @@ for (const spawn of result.spawns) {
 }
 ```
 
-Each row, like `get`'s result, carries `agent` (`"claude"`, `"codex"` or `"cursor"`), the agent the row runs.
+Each row's `agent` names the agent it runs.
 A `state` filter keeps a row whose `state` or `displayed_state` is one of its
 values, before any `limit`, so `["working"]` keeps a working row that shows
 `"idle_screen"`. Filters and limit select stored IDs before recovery checks.
@@ -545,7 +555,7 @@ and the summary entry's owning `instance_id` (the containing row's ID for
 own prompts) wherever required. Tokenless Claude/Codex relay-off entries have `request: null` and
 need the owner's pane inspected; follow the
 [caller procedure](../../docs/caller-contract.md#permission-relay).
-`permission_requests` on `get`, `getMany` and `list` remains limited to unanswered requests while
+`permission_requests` on `get` and `getMany` remains limited to unanswered requests while
 the raw state is `check_permission`. Use `getPermission` to follow known
 tokens after they leave those lists. Prompt presence grants no response authority.
 Cursor uses the same fields for permissions and blocking plans, with
@@ -658,10 +668,12 @@ comparing two real versions should use a standard semver library;
 agent-director does not export a comparator.
 
 The floor is a construction check, not feature negotiation: an older CLI
-that meets it can lack `sweep` or `getMany` (`ErrUnknownVerb`) and return
-`status`/`get`/`list`/`findMissing` results without `process_liveness`,
-`confirmations` or `checks`, which the client does not synthesize. Those
-need the CLI release matching this package ([install guide](../../docs/install.md)).
+that meets it can lack `sweep` or `getMany` (`ErrUnknownVerb`), return
+`status`/`get` results without `process_liveness` or `confirmations`, or omit
+`checks` from `sweep`/`findMissing` results. The client does not synthesize
+these fields. Use the CLI release matching this package for the full API
+([install guide](../../docs/install.md)); the Light Row's minimum serving
+version is in [Reading many agents](../../docs/caller-contract.md#reading-many-agents).
 `client.binaryVersion` is the installed CLI's version; `client.version()`
 reports this package's version.
 

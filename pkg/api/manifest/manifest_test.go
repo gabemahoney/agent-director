@@ -922,7 +922,7 @@ func TestSweepAliasManifest(t *testing.T) {
 	if !ok {
 		t.Fatal("missing find-missing")
 	}
-	if alias.Description != "Alias for sweep: identical checks, counters, guards and errors. See sweep for liveness, pending grace and same-user/tmux safety." {
+	if alias.Description != "Sweep alias; same checks/counters/guards/errors. See sweep: liveness, pending grace, same-user/tmux safety." {
 		t.Errorf("alias description = %q", alias.Description)
 	}
 	if len(canonical.Params) != 0 || len(alias.Params) != 0 {
@@ -938,6 +938,11 @@ func TestExperimentalAgentsAbsentFromStaticText(t *testing.T) {
 		body, err := json.Marshal(value)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// Only list's conditional presence rule may name pane-only agents;
+		// every other manifest location and the error catalog stay guarded.
+		if surface == "manifest" {
+			body = []byte(strings.Replace(string(body), "integration_mode (string: pane_only) is present only on Droid and OpenCode rows.", "", 1))
 		}
 		for _, name := range []string{"droid", "opencode"} {
 			if strings.Contains(strings.ToLower(string(body)), name) {

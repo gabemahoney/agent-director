@@ -183,7 +183,9 @@ type stepSpec struct {
 // the shared "Inspect and end a session by hand" block's, which the steps cite
 // by number (TestReadmeOperatorActionsInspectBlock).
 func unusableNameSteps() []stepSpec {
-	identify := []string{"kept_ids", "ad.expire.kept", "agent-director read-pane", "`list`"}
+	// A bare verb also matches the separate warning about escaped name bytes.
+	identify := []string{"kept_ids", "ad.expire.kept", "agent-director read-pane",
+		"a live row's `get` or `get-many` result has the `liveness_note`"}
 	for _, tok := range unusableNameTokens() {
 		identify = append(identify, "`"+tok.note+"`")
 	}

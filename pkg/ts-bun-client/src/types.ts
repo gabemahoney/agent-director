@@ -152,7 +152,7 @@ export type PaneAnswer = "none" | "intent" | "sent" | "outside" | "tool_ran";
 
 /**
  * A permission request's delivery facts, with whether agent evidence proved its dialog gone, on every
- * `get` / `list` permission request and `get`'s `unproven_requests`, on `getPermission` and on
+ * `get` / `get-many` permission request and `get`'s `unproven_requests`, on `getPermission` and on
  * `decide`'s result. Derived on every read. A recorded `decision` is not the outcome:
  * `delivery` is.
  */
@@ -225,7 +225,7 @@ export type ProvenGoneHow = "tool_ran" | "turn_end" | "agent_gone";
 
 /**
  * One permission request with its delivery facts:
- * an open one (still awaiting an answer) in the `permission_requests` of a `get` or `list` row in
+ * an open one (still awaiting an answer) in the `permission_requests` of a `get` or `get-many` row in
  * state check_permission; one that holds the dialog (not proven gone, less a Cursor request of an
  * earlier launch), open or read closed, in `get`'s `unproven_requests`; and the request an
  * `errDetails` names (the base of `RelayFallenBackDetails` and `DialogMaybeOpenDetails`).
@@ -345,15 +345,13 @@ export interface Confirmations {
   displayed_state: Confirmation;
 }
 
-/** One Spawn row returned by the list verb. */
+/**
+ * One Light Row returned by list, with exactly the fields below.
+ * Read other fields with get-many (`Client.getMany`) or get (`Client.get`).
+ */
 export interface ListRow {
-  /** Codex latest task boundary: error-key presence, cleared by task_started; null for other agents or unavailable evidence. Live, independent of state settling; input alone does not clear it or prove readiness. */
-  last_turn_errored: boolean | null;
-  /** Fixed supervised-pane contract; omitted for native integrations. Live rows stay pending, context is null, idle screen unavailable and subagents untracked. */
+  /** Fixed supervised-pane contract on Droid and OpenCode rows; omitted for other agents. Live pane-only rows stay pending. */
   integration_mode?: "pane_only";
-  /** Whether `idle_screen` can apply to the row's agent: `"unavailable"` for Cursor and pane-only agents. */
-  idle_screen_availability: IdleScreenAvailability;
-
   /** Stable Spawn id. */
   instance_id: string;
   /** Parent Spawn id (omitted when launched from a plain shell). */
@@ -371,9 +369,9 @@ export interface ListRow {
    * off), this is the settled state: a state a hook wrote shows only once it has held for
    * settle_ms, and the last settled state shows meanwhile, so a change that reverts sooner never
    * shows; ended, missing and a state a command wrote (spawn, resume, sweep/find-missing) show at once.
-   * Nothing marks a state as late. `family_state` settles independently. Fields such as
-   * `state_changed_at` and `permission_requests`, and the verbs that act on the row, follow its
-   * live state, which can be newer: a refusal can name a state this field does not show yet.
+   * Nothing marks a state as late. `family_state` settles independently. `state_changed_at`
+   * and the verbs that act on the row follow its live state, which can be newer: a refusal
+   * can name a state this field does not show yet.
    */
   state: string;
   /**
@@ -393,24 +391,10 @@ export interface ListRow {
    * task success.
    */
   family_state: "working" | "waiting";
-  /** The recorded agent process at its recorded start identity; Cursor is `"unknown"` (unsupported). Never refreshes `state`. */
-  process_liveness: ProcessLiveness;
-  /** Exactly the `state`, `process_liveness` and `displayed_state` records. */
-  confirmations: Confirmations;
-  /** Canonicalized working directory. */
-  cwd: string;
   /** The agent the row runs. Set at spawn; resume follows it. */
   agent: string;
-  /** tmux session name. */
-  tmux_session_name: string;
-  /** "on" or "off". */
-  relay_mode: string;
   /** Caller-supplied key-value tags. */
   labels: Record<string, string>;
-  /** Row insert time (RFC3339). */
-  started_at: string;
-  /** Most recent hook UPSERT time (RFC3339). */
-  last_seen_at: string;
   /**
    * When the raw state last changed (RFC3339 UTC, millisecond precision), on every row.
    * Soft refreshes and same-state writes leave it; `state` may still show the earlier
@@ -420,59 +404,10 @@ export interface ListRow {
    * can be after the read that first shows `missing`.
    */
   state_changed_at: string;
-  /** Set when state moves to ended (omitted while live). */
-  ended_at?: string | null;
-  /**
-   * Start of the launch in progress (RFC3339 UTC, millisecond precision); present only on a
-   * pending row, omitted otherwise. It follows the row's live state: with `[state] settle_ms`
-   * set, a row whose agent has reported in can read pending without it for up to settle_ms.
-   */
-  launch_started_at?: string | null;
-  /**
-   * RFC3339 timestamp of the first check that noted this live row (left it
-   * unverified, or noted it `unreported`); kept while later checks change
-   * `liveness_note`, `unreported` included. Cleared together with
-   * `liveness_note` when a check finds the agent process alive, except on a
-   * pending row it notes `unreported` and a pending row noted
-   * `provenance_conflict`, which keeps it; omitted/null while the row has no
-   * note.
-   */
-  liveness_unverified_since?: string | null;
-  /**
-   * Reason token of the latest check that left this live row unverified (its
-   * agent process could not be checked and tmux did not settle it), for
-   * example `process_not_seen_session_present`,
-   * `process_not_seen_tmux_unchecked`, `probe_eacces`, `tmux_server_changed`
-   * or `provenance_conflict`; overwritten when the reason changes. Cleared
-   * together with `liveness_unverified_since` when a check finds the agent
-   * process alive, except on a pending row it notes `unreported` and a
-   * pending row noted `provenance_conflict`, which keeps it; omitted/null
-   * while the row has no note. Or `unreported`, on a pending row past the
-   * pending grace period: its agent is alive, but no hook has reported since
-   * its launch, so it may sit at an agent startup screen or idle at its
-   * prompt. The row stays pending. To act on it: `readPane`, then `sendKeys`
-   * with `allow_pending`; only a caller that looked should type. A later
-   * check that finds the agent alive keeps the note; the agent's next hook
-   * clears it. `unreported` never replaces `provenance_conflict`.
-   */
-  liveness_note?: string | null;
-  /**
-   * The row's open permission requests (those still awaiting an answer), each with its
-   * delivery facts; populated only when the row's live state is check_permission, `[]`
-   * otherwise. A row can read waiting, working or ask_user while a request is still open:
-   * follow a tracked request with `getPermission`. Requests are never delayed by
-   * `[state] settle_ms`, so with it set ordinary raw-state settling can also show any state
-   * (even ended or missing) with open requests listed, or check_permission with `[]`, for up
-   * to settle_ms; entering or leaving a `displayed_state` has no such bound (see
-   * `displayed_state`).
-   */
-  permission_requests: PermissionRequestInfo[];
   /** Whole-Family marker, independent of filters and limit, read after all rows' own requests.
    * Always present; {count: 0, owner_ids: []} means empty. Busy means null (unknown, never an
    * all-clear); read again. See docs/caller-contract.md "Permission relay" for recovery. */
   prompt_marker: PromptMarker | null;
-  /** A covered row's published Agent Defaults; omitted for an uncovered row. */
-  agent_defaults?: AgentDefaults;
 }
 
 /**
@@ -1613,7 +1548,7 @@ export interface SweepResult {
    * pending grace period or while its launch runs. A row whose guarded write
    * found it changed or gone, or failed, a row whose note was cleared, and a
    * pending row noted `unreported` (its agent alive, no hook reported since
-   * its launch; find it by `liveness_note` in `get` or `list`) are in neither
+   * its launch; find it by `liveness_note` in `get` or `getMany`) are in neither
    * list. Never null; [] when none.
    */
   unverified_ids: string[];
@@ -1747,7 +1682,7 @@ export interface ListParams {
 
 /** Matching tracked agent rows. */
 export interface ListResult {
-  /** Matching Spawn rows. Empty array when none match. */
+  /** Matching Light Rows. Empty array when none match (never null). */
   spawns: ListRow[];
 }
 

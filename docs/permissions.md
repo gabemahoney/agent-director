@@ -34,7 +34,7 @@ direct questions and questions presented as permission requests. The agent
 never waits in `ask_user` for a question answer through agent-director.
 
 Supported permission and blocking plan requests use `check_permission`,
-`get-permission`, the permission fields of `get`/`list`, and `decide`.
+`get-permission`, the permission fields of `get`/`get-many`, and `decide`.
 Each request has its own `request_token`. Select it by its content, not
 by menu order. An independent child's requests belong to that child's row;
 parent association grants no approval authority.
@@ -275,8 +275,8 @@ The default and override are in [Configuration](configuration.md#keys).
 Each request has its own token and moves the row to `check_permission`.
 Discover [Outstanding Prompts](#outstanding-prompts) through `list` markers
 and `get-many` summaries, or an agent's `get`, even after the main turn ends.
-`permission_requests` on `get` and `list` shows unanswered requests only while the raw state is
-`check_permission`. Read the intended request before deciding:
+`permission_requests` on `get` and `get-many` shows unanswered requests only
+while the raw state is `check_permission`. Read the intended request before deciding:
 
 ```sh
 agent-director get-permission --request-token <token>
@@ -415,9 +415,9 @@ depends on the relay hook:
 [Requests with no recorded settle instant](#requests-with-no-recorded-settle-instant)
 use time-derived delivery.
 
-**Which requests readers show.** `get`, `get-many` and `list` include
+**Which requests readers show.** `get` and `get-many` include
 requests still awaiting an answer in `permission_requests` when the raw
-state is `check_permission`. `get` and `get-many`, not `list`, also include
+state is `check_permission`. They also include
 `unproven_requests`: requests holding the dialog on a live row, including
 ones whose records already read answered. Discover prompts after a main
 turn ends through [Outstanding Prompts](#outstanding-prompts); follow each

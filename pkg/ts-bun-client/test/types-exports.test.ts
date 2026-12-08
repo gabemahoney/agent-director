@@ -78,12 +78,14 @@ function _assertNoCallerRules(spawn: SpawnParams, template: MakeTemplateParams):
 void _assertNoCallerRules;
 
 // Typecheck (b.146 rule 15): decide's delivery is never fallen_back (decide refuses such a request with
-// ErrRelayFallenBack), get's and list's rows carry permission_requests arrays, and get's singular
+// ErrRelayFallenBack), get's rows carry permission_requests arrays, Light Rows omit them, and get's singular
 // permission_request is gone; tsc reports an unused directive if any of these loosens.
 function _assertRelayDeliveryTypes(get: GetResult, row: ListRow, decided: DecideResult): void {
   // @ts-expect-error — decide never reports fallen_back
   const _bad: DecideResult["delivery"] = "fallen_back";
-  const _reqs: PermissionRequestInfo[] = [...get.permission_requests, ...row.permission_requests];
+  const _reqs: PermissionRequestInfo[] = [...get.permission_requests];
+  // @ts-expect-error — Light Rows omit permission_requests; use get/get-many
+  void row.permission_requests;
   const _delivery: Delivery = decided.delivery;
   // @ts-expect-error — GetResult has permission_requests, not permission_request
   void get.permission_request;
@@ -189,6 +191,7 @@ function _assertPromptMarkerTypes(marker: PromptMarker, root: RootPromptMarker, 
   const fromTypes: RootPromptMarker = marker;
   const fields: [number, string[]] = [marker.count, marker.owner_ids];
   const listed: PromptMarker | null = row.prompt_marker;
+  const exact: Equal<ListRow["prompt_marker"], PromptMarker | null> = true;
   const zero: ListRow["prompt_marker"] = { count: 0, owner_ids: [] };
   // @ts-expect-error — count is required
   const noCount: PromptMarker = { owner_ids: [] };
@@ -204,9 +207,31 @@ function _assertPromptMarkerTypes(marker: PromptMarker, root: RootPromptMarker, 
   const omitted: ListRow = {} as Omit<ListRow, "prompt_marker">;
   // A busy Family is unknown; the required marker field accepts null.
   const nullMarker: ListRow["prompt_marker"] = null;
-  void [fromRoot, fromTypes, fields, listed, zero, noCount, noOwners, badCount, badOwners, nullOwners, omitted, nullMarker];
+  void [fromRoot, fromTypes, fields, listed, exact, zero, noCount, noOwners, badCount, badOwners, nullOwners, omitted, nullMarker];
 }
 void _assertPromptMarkerTypes;
+
+// SR-5.1/SR-8.1: both directions reject missing/extra keys and index signatures.
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends
+  (<T>() => T extends B ? 1 : 2) ? true : false;
+type OptionalKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? K : never }[keyof T];
+function _assertLightRowTypes(row: ListRow, get: GetResult, many: GetManyResult): void {
+  const keys: Equal<keyof ListRow, "instance_id" | "state" | "displayed_state" | "parent_id" |
+    "labels" | "agent" | "family_state" | "state_changed_at" | "integration_mode" | "prompt_marker"> = true;
+  const optional: Equal<OptionalKeys<ListRow>, "parent_id" | "displayed_state" | "integration_mode"> = true;
+  const retained: Equal<[
+    ListRow["instance_id"], ListRow["state"], ListRow["displayed_state"], ListRow["parent_id"],
+    ListRow["labels"], ListRow["agent"], ListRow["family_state"], ListRow["state_changed_at"], ListRow["integration_mode"],
+  ], [string, string, "needs_intelligence" | "idle_screen" | undefined, string | undefined,
+    Record<string, string>, string, "working" | "waiting", string, "pane_only" | undefined]> = true;
+  // Marker presence, null and zero are pinned by _assertPromptMarkerTypes above.
+  // @ts-expect-error — last_turn_errored is Full Row detail, including post-SRD drift b.cqr
+  void row.last_turn_errored;
+  const errors: (boolean | null)[] = [get.last_turn_errored, many.spawns[0]!.last_turn_errored];
+  const requests: PermissionRequestInfo[] = many.spawns[0]!.permission_requests;
+  void [keys, optional, retained, errors, requests];
+}
+void _assertLightRowTypes;
 
 // Typecheck (b.5to, SR-6.3/6.7, SR-8.1): Family entries extend the existing prompt
 // shape at the same level; get and get-many require nullable Family fields.
@@ -271,12 +296,14 @@ function _assertFamilyTypes(status: StatusResult, get: GetResult, row: ListRow):
 }
 void _assertFamilyTypes;
 
-// Typecheck (b.ob8): the availability values are a closed union on every read result,
+// Typecheck (b.ob8): the availability values are a closed union on status/get,
 // unchanged_minutes is a status/get detail only, and spawn's override takes a number or null.
 // state stays a plain string (public-surface.test.ts), so its values are no union to pin here;
 // b.zpv: displayed_state is an optional closed union of the Displayed States on every read result.
 function _assertDisplayTypes(status: StatusResult, get: GetResult, row: ListRow): void {
-  const availability: IdleScreenAvailability[] = [status.idle_screen_availability, get.idle_screen_availability, row.idle_screen_availability];
+  const availability: IdleScreenAvailability[] = [status.idle_screen_availability, get.idle_screen_availability];
+  // @ts-expect-error — Light Rows omit availability detail
+  void row.idle_screen_availability;
   const displayed: ("needs_intelligence" | "idle_screen" | undefined)[] = [status.displayed_state, get.displayed_state, row.displayed_state];
   const minutes: (number | undefined)[] = [status.unchanged_minutes, get.unchanged_minutes];
   const override: SpawnParams = { cwd: "/ws", idle_screen_timeout_seconds: null };
@@ -346,8 +373,8 @@ function _assertForceTypes(sent: SendKeysResult, force: ForceResult): void {
 void _assertForceTypes;
 
 // Typecheck (SR-1.3, SR-5.1, SR-5.6): a send names its Message ID; an uncovered send's result stays {}, a
-// covered one's is the Result with a string request_id; the covered-only read blocks are optional, and their
-// types are exported from the package root.
+// covered one's is the Result with a string request_id; status/get's covered-only blocks are optional,
+// Light Rows omit them, and their types are exported from the package root.
 function _assertCoveredSendTypes(client: ad.Client, sent: SendKeysResult, got: GetResult, status: StatusResult, row: ListRow): void {
   const confirmed: Promise<SendKeysResult> = client.sendKeys({ instance_id: "i", text: "t", confirmed_delivery: true, caller_uuid: "u", delivery_request_id: "r" });
   const uncovered: SendKeysResult = {};
@@ -355,7 +382,9 @@ function _assertCoveredSendTypes(client: ad.Client, sent: SendKeysResult, got: G
   const outcome: DeliveryResult["outcome"] = "partial_input_unconfirmed";
   const caps: DeliveryCapabilities | undefined = got.delivery_capabilities;
   const covered: [DeliveryModeLimits | undefined, AgentDefaults | undefined, DeliveryFacts | undefined, AgentDefaults | undefined] = [caps?.modes[0],
-    got.agent_defaults, status.delivery, row.agent_defaults];
+    got.agent_defaults, status.delivery, status.agent_defaults];
+  // @ts-expect-error — Light Rows omit Agent Defaults; status/get retain them
+  void row.agent_defaults;
   // @ts-expect-error — request_id is a string Message ID, never a number
   const numericID: SendKeysResult = { request_id: 1 };
   // @ts-expect-error — list rows carry no delivery block

@@ -536,7 +536,10 @@ export class SubprocessClient {
     return this.#enqueue<MakeTemplateResult>("make-template", params);
   }
 
-  /** list — query Spawns with optional filter params. */
+  /**
+   * list — query Light Rows with optional filter params.
+   * Read other fields with get-many (`Client.getMany`).
+   */
   async list(params: ListParams): Promise<ListResult> {
     this.#assertOpen();
     return this.#enqueue<ListResult>("list", params);

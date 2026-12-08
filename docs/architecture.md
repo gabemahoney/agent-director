@@ -866,11 +866,11 @@ failed row's earlier coherent stored facts and independent selected results.
 Those older facts do not confirm liveness. A replacement launch retains its
 own stored state.
 
-The Client assembles the complete public result, including permission lists,
-BEFORE attempting terminal persistence. No required result read follows a
-write timeout that may leave native work holding the store's sole connection.
-The projection changes only raw/reported state. `ended_at`, liveness and other
-timestamps remain the durable facts read, so this first missing result may lack
+The Client assembles each reader's public result BEFORE attempting terminal
+persistence. Full Row permission lists and detail follow their existing rules. No required
+result read follows a write timeout that may leave native work holding the store's sole connection.
+The projection changes only raw/reported state. For readers that carry them,
+`ended_at`, liveness and other timestamps remain the durable facts read, so this first missing result may lack
 `ended_at` even if the subsequent write succeeds. `launch_started_at` is omitted
 because the projected raw state is terminal. Terminal permission lists are
 empty by the existing read rule; this is no per-request proof of dialog absence,
@@ -885,10 +885,10 @@ repeats the shared guard and atomically closes requests and running subagents,
 advances row version and applies terminal state. An inserted binding, including
 a stale one after examined absence, defeats the close. Changed guards cannot
 close a newer launch. `activeReadStore.finish` keeps rejected writes row-local;
-List prepares `cursorListFallbacks` before persistence and uses their complete
-stored metadata, display and actual request facts only for a refused speculative
-result. Both projections use `listRow`. Failure to read a needed fallback still
-fails the call; no terminal request closeout is fabricated.
+List prepares `cursorListFallbacks` before persistence and uses their earlier
+stored Light Row facts only for a refused speculative result. Both projections
+use `listRow`; the fallback makes no request read solely for projection.
+No terminal request closeout is fabricated.
 Fatal cleanup requires exact owned termination and independent
 `VerifyRuntime(binding, true)`. Its guard permits only the matching binding's monotonic
 termination-bit advancement, retaining every other complete identity/snapshot
@@ -3159,7 +3159,7 @@ migration. Beyond that, the v5 writes follow
 [Versioned writes](#versioned-writes-bfmk-sr-52) below and the rotation
 and reuse archives, which write
 `session_history.life_number` through `upsertSessionHistoryEntry`. Verbs
-report two of the columns, and only for display: `status`, `get` and `list`
+report two of the columns, and only for display: `status`, `get` and `get-many`
 report the launch start as `launch_started_at`, and `get` alone reports the
 recorded socket as `tmux_socket` (see "Where callers see the launch start"
 and "Where the socket is shown" under [Launch identity](#launch-identity)).
@@ -3565,7 +3565,7 @@ Reuse reads a finished row through its own narrow read, `ReadForReuse`
 (`store.ReuseRow`, with the raw `store.RawLife`; see "Versioned writes"). A caller passes `Snapshot` to `MoveToPending`, and builds the `store.ResumePrior` that
 `RestoreAfterFailedResume` takes from `EndedAtText`, `Identity` and the other
 fields the move clears. No verb reports these fields, with two exceptions.
-The launch start: `get` and `list` report `LaunchStartedAtMillis` as
+The launch start: `get` and `get-many` report `LaunchStartedAtMillis` as
 `launch_started_at` on a `pending` row, and `status` reports it through
 `SpawnStatusRow` (see "Where callers see the launch start"). The socket: `get`
 reports `Identity.Socket` as `tmux_socket` on a row in any state (see "Where
@@ -5828,11 +5828,26 @@ Default legacy attribution and `sweep` / `find-missing` remain `ad_find_missing`
 reads and `pause` explicitly select `ad_recovery`.
 
 Status uses lightweight `RecoveryRows` so unrelated full-row metadata cannot
-break it. Get/List retain complete row projections. `ListFilters.IDs` and
-`StoredDisplay` are the store selection seams. A failed optional refresh keeps
+break it. Get/List retain complete internal rows for checks; only Get returns
+a Full Row. `ListFilters.IDs` and `StoredDisplay` are the store selection seams.
+A failed optional refresh keeps
 the complete earlier row, not a lightweight validation row. A final common
 stored projection carries committed changes for the selected families; it is
 not another recovery pass. Context keeps its existing provenance and nullability.
+
+List's public projection (`ListRow` in `pkg/api/list.go`) contains only
+`instance_id`, `state`, `displayed_state`, `parent_id`, `labels`, `agent`,
+`family_state`, `state_changed_at`, `integration_mode` and `prompt_marker`.
+Empty `parent_id` and `displayed_state` are omitted; `integration_mode` is
+present only for pane-only agents. `prompt_marker` is always present, nullable
+when unknown. `listRow` projects stored row/display facts; the marker is
+attached after the counting Family Read. All other fields come from Get/GetMany.
+Stored filters and limit fix the IDs before checks, without refiltering or
+refilling. The liveness, permission, display and family checks, judged request
+reads and eligible zero-wait fallback writes remain; projection creates no
+request output. Validation and other read errors keep a non-nil empty `Spawns`.
+A busy Family Read alone returns null markers with earlier row results intact;
+other Family or judged-request read errors fail the call.
 
 Get, including each GetMany read, uses the optional `ListSessionHistorySnapshot` capability after preceding
 recovery refreshes and before display observation can lease the connection.
@@ -5928,7 +5943,8 @@ change none of their bound versions (see `processProbe` below).
   evidence, so a concurrent record-only commit defeats an older overlay.
   They are response-only and never confirm; non-sampling settlement creates none.
 - `mainFields` (`pkg/api/display.go`): the one projection of
-  `process_liveness` and the three records for status, get, list and sweep checks.
+  `process_liveness` and the three records for status, get/get-many and sweep
+  checks. List runs the shared evidence checks without projecting these fields.
   `withAttempt` (`pkg/api/confirmations.go`) applies an attempt only while
   `fieldAttempt.describes` the returned row and the attempt is no older than
   the record. The checked display and its `displayEvidence` stay paired through
@@ -7134,7 +7150,7 @@ unique.
   `EndCodexTurnSample`; do not replace its revision guards with a fresh read.
 - *Turn-error observation.* `codexLastTurnErrored` uses that same bounded
   scanner independently of lifecycle recovery or state settling. Get/GetMany's
-  `SpawnRow` and each `ListRow` always expose its nullable `last_turn_errored`.
+  `SpawnRow` always exposes its nullable `last_turn_errored`; `ListRow` does not.
   The latest `task_complete`'s exact `payload.error` key presence sets it,
   including a null value; error contents are never decoded, returned or logged.
   `task_started` resets it. No stored error bit, schema change or cache is
@@ -8265,7 +8281,7 @@ A Displayed State changes none of this: it is never read by a guard.
   and family-state settling. Their [Family Read](#family-reporting) selects
   raw-live owners, dialog-holding requests and current-launch off records; reported `waiting` never
   proves a prompt gone, including a Native Subagent prompt after a main turn.
-- Permission requests are never delayed: `get`'s and `list`'s
+- Permission requests are never delayed: `get`'s
   `permission_requests` (listed while the raw state is `check_permission`)
   and `get`'s `unproven_requests` and `outstanding_prompts` (listed while
   the raw state is neither `ended` nor `missing`) follow the raw state.
@@ -8550,15 +8566,16 @@ or cost bound proportional only to outstanding prompts is promised.
 
 `pkg/api/family_prompts.go` owns the optional `familyPromptReader` capability
 and shared projections. Reuse `familyPromptReaderOf`, which asserts on the
-underlying Active Check `source`, following `busySendDefaultsReader`;
+underlying Active Check `source`;
 `*store.Store` support is compile-time checked. Public `GetStore`/`ListStore`
 interfaces and verb signatures stay unchanged. Unsupported custom stores
 return successful nil/JSON null for `prompt_marker`, `outstanding_prompts`
 and `family_outstanding_prompts`, meaning unknown, even on terminal rows.
 
-`readPromptMarkers` takes one whole-store counting read after every projected
-Judged Request Set of a nonempty `list`, including `cursorListFallbacks`, and
-before `run.finish`. It attaches markers after final Cursor row replacements.
+`readPromptMarkers` takes one whole-store counting read after every retained
+request read of a nonempty `list` and before `run.finish`. The retained Cursor
+fallback projects no requests and adds no request read. It attaches markers
+after final Cursor row replacements.
 Empty selections need no read. It counts distinct `(Source, RecordID)` pairs
 per target and orders unique owners by their oldest counted time, then ID.
 Filters/limits select targets without narrowing their Families.
@@ -8620,8 +8637,9 @@ owner leaves `check_permission`; use the
 Unknown-prompt inference is separate future work. Displayed States are report-only
 and computed on demand by the selected `status`, `get`, `list` and `find-missing` checks;
 AD runs no background process or timer for them. Display detection interprets
-neither pane text nor agent logs. `confirmations.displayed_state` reports
-evidence bound to the exact display returned, including no Displayed State;
+neither pane text nor agent logs. On status/get/get-many and sweep checks,
+`confirmations.displayed_state` reports evidence bound to the exact display
+returned, including no Displayed State;
 see **Display evidence** below for stored and response-only records.
 Only an owned-pane sample can confirm it. Unavailable display (Cursor) remains
 `unknown`/`unsupported` with null evidence. User-facing rules are in the
@@ -8638,7 +8656,7 @@ agent must go through.
 | `permissionObservation` | The one all-agent permission evaluation (Claude, Codex, Cursor); it judges every request with the relay's check-before-read verdicts and sends `store.PermissionSample`s to the fallback/settle-out observer. It never samples a pane, enters a Displayed State or records a display attempt, even on failure. It reuses `permissionRead.requests`, or reads them without waiting. See [Readers never wait](#readers-never-wait-problem-4). |
 | `sampleActivePane` / `failedPaneSample` | The owned current-launch sampler through [Shared active checks](#shared-active-checks). It shares `tmux.Sweep`, matches the default `read-pane` fingerprint and never interprets pane text. `PaneSample.Reason` classifies a failed/untrusted sample as `unreadable`, or `deadline` when `Sweep.Spent` says the invocation budget ran out. |
 | `store.IdleScreenApplies` | The eligibility rule used by `Spawn.PaneObservable`: only Claude and Codex may be sampled, whatever a row's timeout override. |
-| `pkg/api/display.go` `idleScreenAvailability` | The shared status/get/list availability projection: Claude and Codex read `available`; Cursor and other nonempty unknown agents read `unavailable`. An empty agent reads `available` for Go custom-store compatibility, without sampling eligibility. |
+| `pkg/api/display.go` `idleScreenAvailability` | The shared status/get/get-many availability projection: Claude and Codex read `available`; Cursor and other nonempty unknown agents read `unavailable`. An empty agent reads `available` for Go custom-store compatibility, without sampling eligibility. |
 | `StateDetail`, `stateDetail` | The one wire shape of the Displayed State shown: `displayed_state`, `since` (RFC3339 UTC, exactly milliseconds) and that state's detail (`unchanged_minutes` for `idle_screen`; `request_token` and `tool_name` are kept for `needs_intelligence`), embedded in `StatusResult` and `SpawnRow`. `ListRow` carries only `DisplayedState` (call `get` for the rest); `StatusResult` adds `tmux_session_name` only while `displayed_state` is present. A field that does not apply is omitted, never null, empty or zero. `api.StateNeedsIntelligence` and `api.StateIdleScreen` are the only state constants pkg/api exports. |
 | `store.ObserveNeedsIntelligenceOutcome`, `store.ObserveIdleScreenOutcome` | Guarded writers returning `DisplayOutcome`: paired `Display`/`Evidence`, affected `Families` and `Committed` (including record-only commits). `ReaderEvidence` is separate response-only no-display evidence; `Observed` carries a committing pane observer's resulting snapshot. When nothing commits, they return the examined snapshot's pair. They recheck through `lockedObservationRow` and atomically commit observation/evidence and affected family changes without waiting for a lock. Existing observer wrappers remain. |
 | `planPermission` (`permissionCandidate`), `planPane`, `planObservation` | The permission plan (fallback clocks; never a display target), the pane target (baseline and qualifying `idle_screen`) and the pure observation/display plan, shared by the unlocked pre-check and locked commit. The guarded observer combines that plan with the [evidence comparison](#best-effort-commits-and-races) to decide whether to write. `planObservation` also ends a stored `needs_intelligence` at once, with its exit record. |
@@ -8961,9 +8979,9 @@ or a second copy:
 - `pkg/api/apitest/display.go` `ReadDisplayExit(dbPath, id)` reads only that
   row's stored `display_exit`, preserving SQL NULL, so lifecycle tests can
   check the writer drained it before any observing write.
-- `pkg/api/confirmations_test.go` `readMain` returns status/get/list values and
-  all three records, including the display, for paired assertions. Its Cursor
-  stored-record case rejects pane evidence as unsupported.
+- `pkg/api/confirmations_test.go` `readMain` returns status/get values and all
+  three records for paired assertions, and checks list's state/display against
+  get. Its Cursor stored-record case rejects pane evidence as unsupported.
 - `internal/store/migration_fixtures_test.go`: `v14ColumnSpecs`,
   `preAddV14Columns` and `seedV13PermissionFixture` for the v13 to v14
   matrices.
@@ -10278,20 +10296,18 @@ projection. A Result is Message columns, kept apart from custody (`place`,
 
 **Must use: the delivery reads.** `store.BusySendDeliveries`
 (`busy_send_observation.go`) carries facts captured with a row read.
-`get`, `get-many` and `status` use `NewBusySendDeliveries` for full observations;
-`list` uses `NewBusySendDefaults` for Agent Defaults only, in one batched
-`readBusySendDefaultsOn` query. Pass the collection through
+`get`, `get-many` and `status` use `NewBusySendDeliveries` for full observations.
+List reads no Agent Defaults. Pass the collection through
 `ListFilters.Delivery` or `RecoveryRowsWithDelivery`: on one zero-wait
 connection acquisition, the reader begins a SQLite read transaction before
 the row SELECT, captures the covered rows' facts in that same snapshot, then
 rolls back. No covered rows means no delivery query.
 
-Projections reuse entries only through `Lookup` / `LookupDefaults`, which
-match both the row snapshot and launch token. Only missing matching facts
-fall back to the separate non-waiting `ReadBusySendObservation` or batched
-`ReadBusySendDefaults` read; fallback errors, including `ErrStoreBusy` while
-the connection is held, propagate. A full collection retains a row's own
-binding error for get/status; list omits defaults for an inconsistent binding.
+Projections reuse entries only through `Lookup`, matching both the row
+snapshot and launch token. Only missing matching facts fall back to the
+separate non-waiting `ReadBusySendObservation`; fallback errors, including
+`ErrStoreBusy` while the connection is held, propagate. The collection retains
+a row's own binding error for get/status.
 Connection/transaction failures fail the row read. These reads emit no input,
 wake, Result change or repair. Held count and bytes count Held Messages,
 apart from reservations.
@@ -11533,7 +11549,7 @@ the new token and the store id, and calls `spawn.CreateAndLabel` on it.
 `ResolveRowLaunchSocket` and creates its session with the shared
 create-and-label step, never with a name-based create.
 
-**Where callers see the launch start.** `status`, `get` and `list` carry
+**Where callers see the launch start.** `status`, `get` and `get-many` carry
 `launch_started_at` (RFC3339 UTC, millisecond precision) only on a
 `pending` row whose stored launch start is a non-zero integer inside the
 years 0 to 9999 UTC; otherwise, on any other state included, the key is
@@ -16922,7 +16938,7 @@ when uncheckable, the hook uses the time cutoff above. The
 [delivery contract](permissions.md#delivery) defines the caller-visible branches.
 Pre-v7 rows retain the
 [time-derived delivery rules](#requests-recorded-before-v7), even when closed. A
-closed request is omitted from the `permission_requests` lists of `get` and `list`;
+closed request is omitted from the `permission_requests` lists of `get` and `get-many`;
 `get-permission` reads it by its token. For `get.unproven_requests` and
 `get.outstanding_prompts`, see
 [The dialog hold](#the-dialog-hold-step-2c).
@@ -16931,7 +16947,7 @@ closed request is omitted from the `permission_requests` lists of `get` and `lis
 `hook_alive`, `hook_gone_at`, `attempted_decision`, `attempted_at`,
 `tool_use_id`, `pane_answer`, `pane_as`, and step 2c's `proven_gone_at`,
 `proven_gone_how` and `unproven_since`), which `decide`'s result,
-`get-permission`'s result, every element of `get`'s and `list`'s
+`get-permission`'s result, every element of `get`'s
 `permission_requests`, of `get`'s `unproven_requests` and of each
 non-null `request` nested in an `outstanding_prompts` or `family_outstanding_prompts` entry
 (also through `get-many`), and the
@@ -17144,13 +17160,16 @@ differ only for a Cursor relay-off request with zero `admitted_at` and
 nothing. The write happens only if the store's write lock is free at that
 moment; busy or failed, it writes nothing, and the reply reports
 `hook_gone_at` as stored. `decide` writes `hook_gone_at` with its own
-bounded wait. `get`, `get-many` and `list` list a row's requests that still await an
-answer, decided or not, only while the row is in `check_permission`, so
-never a closed request (closed with its Spawn, or at the pane); `list`
-rows carry `permission_requests` as `get` does. Selected reads use the bounded
-`activePermissionReader`; their display observation and response share
-`readJudgedRequests`. A listed raw `check_permission` row projects actual
-open requests through `judgedOpenInfos`, preserving narrow-provider fallbacks.
+bounded wait. `get` and `get-many` list a row's requests that still await an
+answer, decided or not, only while the raw state is `check_permission`, so
+never a closed request (closed with its Spawn, or at the pane). Selected
+reads use the bounded `activePermissionReader`; their display observation
+and response assembly share `readJudgedRequests`. List retains each raw
+`check_permission` row's judged request read, reusing the active sample
+unless the final refresh invalidated it, including narrow-provider fallbacks.
+It returns no request array. Its assembly collects stable `RequestDelivery`
+slots from those judged requests for `addGone`/`recordGone`, keeping the
+per-request eligible-attempt and busy-suppression rules without request projection.
 `get` (also each `get-many` read) uses one Judged Request Set
 (`readJudgedRequests`) for a row whose raw state is neither `ended` nor
 `missing`. In one pass, `judgedSpawnInfos` projects three arrays, oldest
@@ -17199,8 +17218,8 @@ permission response authority.
 
 With `[state] settle_ms` set, `status`, `get`, `get-many` and `list` derive the settled state inside
 their own SELECT from the reader's clock (`SettleRead.stateExpr`), so
-settling adds no read, write or wait; the requests they list follow the
-raw state, never the settled one (see
+settling adds no read, write or wait. Request reads and the arrays returned
+by get/get-many follow the raw state, never the settled one (see
 [Settle time (b.3ie)](#settle-time-b3ie)).
 
 Cursor gateway projection, Codex missed-turn recovery and these permission
@@ -17215,7 +17234,7 @@ While a request holds a move to `working`, the working hold
 (`holdWorkingTransition`) preserves the row's current state and clears
 `idle_since`. No other target of `ApplyHookTransitionResult` is held
 (b.at1): `PreToolUse(AskUserQuestion)` moves the row to `ask_user`, and
-`Stop` to `waiting`, with that request still open. `get` and `list` then
+`Stop` to `waiting`, with that request still open. `get` and `get-many` then
 give `[]` in `permission_requests` (filled only while the raw state is
 `check_permission`). `get` and `get-many` still expose it in
 `outstanding_prompts` through the
@@ -17299,7 +17318,7 @@ hook's own write is not held by it, and from then on the agent's moves to
 `working` apply though the request stays open: proof retires response
 authority regardless of the relay hook's liveness. Such a request
 can remain reportable open history (`awaitingAnswerSQL`): `get-permission`
-reads it, `get` and `list` list it while the row's raw state is
+reads it, `get` and `get-many` list it while the row's raw state is
 `check_permission` (not once the row has moved on, though with `[state]
 settle_ms` set `state` can still read `check_permission` for up to the
 settle time; see [Settle time (b.3ie)](#settle-time-b3ie)), and rule 7 refuses
@@ -17440,7 +17459,7 @@ ended close denied is
 `ErrNoOpenPermissionRequest` (`recordedRefusal`), not `ErrAlreadyDecided`
 as for the mark's deny. The Codex move's deny reads the same way, since its
 reason is `ended`. After a resume, a closed request no longer awaits an
-answer: it is omitted from `get` and `list`'s `permission_requests` and
+answer: it is omitted from `get` and `get-many`'s `permission_requests` and
 supplies no awaiting-answer hold on working transitions or repair. Its
 independent dialog hold and visibility in `get.unproven_requests` and
 `get.outstanding_prompts` follow [The dialog hold](#the-dialog-hold-step-2c).
@@ -18040,7 +18059,8 @@ reserve; this repair imposes no shorter bound on those retained holds.
     out (b.omt). `PermissionRequestsForSpawn`:
     every request of the Spawn
     ([get/get-many's shared request projections](#readers-never-wait-problem-4),
-    `list`'s for a `check_permission` row, the send-keys guard, `record-pane-answer`, `decide`'s pre-v7 path and
+    `list`'s internal reads for a `check_permission` row, the send-keys guard,
+    `record-pane-answer`, `decide`'s pre-v7 path and
     its `err_details`, `find-missing`'s repair);
     `PermissionRequestsForSpawnWithin` is
     the same read bounded as `GetPermissionRequestWithin`, which `decide`
@@ -18083,9 +18103,9 @@ reserve; this repair imposes no shorter bound on those retained holds.
 - **`pkg/api/relay_delivery.go`** — `RelayView`, `relayJudge` (`hook`,
   `sender`, `process`), `deliveryOf`, `unprovenSince`, `RequestDelivery`,
   the `Delivery*` constants, `readOneJudged` / `readManyJudged`,
-  `recordGone`, `readJudgedRequests` with `judgedOpenInfos` (`list`) and
-  `judgedSpawnInfos` (`get`/`get-many`), `outstandingPromptOf`,
-  `openRequestInfos`, `RelayHookGone` (see "The liveness verdict", "Derived
+  `recordGone`, `readJudgedRequests` (also retained internally by List),
+  `judgedSpawnInfos` (`get`/`get-many`), `outstandingPromptOf` and
+  `RelayHookGone` (see "The liveness verdict", "Derived
   delivery" and "The dialog hold" above). Later prompt projections must
   reuse `outstandingPromptOf` for recorded requests, as
   [Readers never wait](#readers-never-wait-problem-4) requires.
@@ -18871,8 +18891,8 @@ lookup overlap:
 - `get` projects only the requests that still await an answer for a
   Spawn in `check_permission` as `SpawnRow.PermissionRequests`, each with
   its `decision`, `decision_reason` and delivery facts. It is Spawn-scoped
-  and never surfaces closed requests there. `list` carries the same per
-  row. `get` and each `get-many` row also project
+  and never surfaces closed requests there; `get-many` carries the same per
+  found row. `get` and each `get-many` row also project
   `SpawnRow.UnprovenRequests` and the entries in `SpawnRow.OutstandingPrompts` with nested requests from the
   same Judged Request Set for a raw live row, as
   [Readers never wait](#readers-never-wait-problem-4) defines. Closed
@@ -20690,7 +20710,7 @@ section.
 
 **Liveness notes and ticks (SR-11.4).** Unknown liveness is row metadata,
 never a lifecycle state: the `state` enum is untouched. Two nullable columns
-carry it and `list` and `get` show them: `liveness_note` (why the row is
+carry it and `get` and `get-many` show them: `liveness_note` (why the row is
 unverified, or `unreported`) and `liveness_unverified_since` (the time a
 note first flagged the row in this launch, kept across note changes; every
 launch starts it NULL). The notes in use are:
@@ -20877,7 +20897,7 @@ its pane is recorded or was just adopted (`adoptInSweep`):
 
 A noted row is in neither result list: not `ids`, since it is not marked,
 and not `unverified_ids`, since its agent process was checked and is
-alive; `get` and `list` show the note. The
+alive; `get` and `get-many` show the note. The
 row's `ad.provenance.disagree` records, if any, carry `action`
 `left_unreported`. To act on the row, the caller reads the pane
 (`read-pane`, which reads a row in any state), then answers with
@@ -21210,7 +21230,7 @@ period or held by its launch's owner. A row whose guarded write
 missed or failed in the store, a row found alive (its note cleared or
 none to clear, or a live `pending` row's `provenance_conflict` kept) and a
 live `pending` row noted `unreported` (or found already noted so) are in
-neither list; `get` and `list` show the note. Both lists are sorted and
+neither list; `get` and `get-many` show the note. Both lists are sorted and
 never null, on a failure too: the selection read's error, and
 `ErrClientClosed` from `Client.Sweep` or its alias on a closed Client, come with
 an empty `SweepResult` (counts 0, `Checks`, `IDs`, `UnverifiedIDs` and
@@ -21914,8 +21934,9 @@ adds it here.
 - The row state is the liveness authority; there is no liveness verb.
   `get`, `status`, `list` and `find-missing` judge the rows they select
   through the same [shared active checks](#shared-active-checks), including
-  their tmux liveness fallback. `process_liveness` reports the recorded agent
-  process beside the state and never moves it. A failed `idle_screen` pane sample resets
+  their tmux liveness fallback. On get/get-many, status and sweep checks,
+  `process_liveness` reports the recorded agent process beside the state
+  and never moves it. A failed `idle_screen` pane sample resets
   its baseline and records a failed display attempt, never the row's state (see
   [Displayed State reporting](#displayed-state-reporting)).
 - With `[state] settle_ms` set, `status`, `get` and `list` report ordinary
@@ -21943,7 +21964,7 @@ adds it here.
   row.
 - The pending grace period is 60 s by default and configurable
   (`pending_grace_seconds`), measured from the launch start that `status`,
-  `get` and `list` show. With the key unset, a raised `create_timeout_ms`
+  `get` and `get-many` show. With the key unset, a raised `create_timeout_ms`
   or `pipe_close_wait_ms` can lengthen it past 60 s, to its derived
   minimum (see [`[tmux]` timing settings](#tmux-timing-settings)), so a
   caller waiting out the grace period takes it from the operator, never
@@ -22022,7 +22043,7 @@ adds it here.
 
 - `pending` means a launch (spawn, reuse or resume) is in progress and the
   agent has not reported in; a resumed `pending` row keeps its session id
-  and history. The launch start, shown by `status`, `get` and `list`, lets
+  and history. The launch start, shown by `status`, `get` and `get-many`, lets
   a caller bound how long it waits. A caller that polls a launch polls `status`,
   and calls `read-pane` only while the row is `pending`, at most about
   once a second, backing off once the launch start is old and stopping as
@@ -22059,7 +22080,7 @@ adds it here.
   `send-keys` still refuses the row without `allow_pending`, noted
   or not. The row keeps its `launch_started_at`, so the launch start still
   bounds the caller's wait. The note is in neither of `find-missing`'s
-  result lists (`get` and `list` show it), `liveness_unverified_since` is
+  result lists (`get` and `get-many` show it), `liveness_unverified_since` is
   the time a note first flagged the row in this launch, kept across note
   changes, a later sweep that finds the agent alive keeps the note, and the
   agent's next applied hook clears it (SessionStart moves the row to
@@ -22443,7 +22464,7 @@ the section that describes it in detail.
     'The hook's start second' under
     [The row after the last answer](#the-row-after-the-last-answer-rule-9-problem-3);
   - once the row has moved on, a proven request that still awaits an
-    answer is no longer in `get`'s or `list`'s `permission_requests`
+    answer is no longer in `get`'s or `get-many`'s `permission_requests`
     (listed only while the row's live state is `check_permission`, which
     `state` can still read for up to `[state] settle_ms`) nor in `get`'s
     `unproven_requests` or `outstanding_prompts`; `get-permission` still
@@ -27767,6 +27788,17 @@ values, except for a row the test inserted itself.
     untouched and a locked-store line in `errors.log`; at 60000 ms each waits
     for the release and applies).
 
+**Light Row checks** (`pkg/api/apitest/light_list.go`). Reuse
+`CheckLightListRow` for exact row keys and presence rules, `CheckLightList`
+for the envelope, and `CheckLightListMatchesMany` for retained values and
+markers against Full Rows. `SeedLightListFixture` / `LightListFixture.Check`
+share the state/agent matrix and payload-size checks across transports.
+`CheckRetainedCursorLightList(t, path, list)` seeds a real SQLite version
+conflict and checks the earlier Light Row and final marker. The store path
+must be fresh and the callback must open its client after seeding. **Must use:**
+transport tests of retained Cursor Light Rows call this fixture rather than
+reimplementing its conflict setup.
+
 **Settle-column helpers** (`pkg/api/apitest/settle.go`, b.3ie):
 
 - `SetSettle(dbPath, id, settled, stampMs) error` writes an existing row's
@@ -27803,8 +27835,8 @@ time, and check them with one:
   shared across config variants, `settle_ms` missing and 0);
   `ReadSurfaceCase.CLIArgs`, `SettleVariant.WriteConfig` and
   `ReadSurfaceCases.Golden` give a case's argv, config and golden bytes.
-  The goldens preserve existing fields and include the additive binary
-  `family_state`; unset and 0 must match the same current golden.
+  The goldens pin each reader's current fields, including `family_state`;
+  list rows use the Light Row shape. Unset and 0 must match the same current golden.
 - `ReadSurfaceCases.CheckSettleOn(t, c, got)` checks a case's output under
   `SettleOnConfig` against its golden: the same document with each
   `state` and `family_state` read from their independent settled histories,
@@ -27820,7 +27852,9 @@ time, and check them with one:
   `find-missing` `checks` entry and its exact completion/reason shape.
   Confirmed and failed display
   records are supported. `NormalizeReadSurfaceProbes(t, out, from, to, first, c)`
-  runs it and pins each row's first process confirmation in `first`, one
+  checks list output with `CheckLightList` and returns it unchanged. On
+  other result shapes, it runs the confirmation check and pins each row's
+  first process confirmation in `first`, one
   `map[string]string` shared across all cases over a seeded store. The first
   confirmation must equal `checked_at` within that call; later reads retain
   it, while only `checked_at` must lie within each current call. `c` supplies
@@ -28185,11 +28219,10 @@ never its own phrases.
     check with `AssertAgentTextCase`)
   - `DescSpawnScanRefusal()` (the spawn manifest's label-scan refusal;
     check with `AssertAgentTextCase`)
-  - `DescLaunchStartedAtField(listRow bool)`: the `launch_started_at`
+  - `DescLaunchStartedAtField() DescCase`: the `launch_started_at`
     result text of `status` and `get` (RFC3339 UTC with millisecond
-    precision, shown only on a `pending` row, omitted otherwise). With
-    `listRow` set, it checks `list`'s `spawns` text, which must also name
-    `launch_started_at (timestamp?)`. Check with `AssertAgentTextCase`.
+    precision, shown only on a `pending` row, omitted otherwise). Check
+    with `AssertAgentTextCase`.
   - `DescTmuxSocketField()`: the `tmux_socket` result text of `get` (the
     tmux socket the row's launch uses, omitted for a row from before this
     release). Check with `AssertAgentTextCase`. **Must use** it for any Go
