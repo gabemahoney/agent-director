@@ -151,7 +151,7 @@ type FindMissingResult struct {
 	// whose note was already current. A row whose note write found it
 	// changed, or failed in the store, is not counted, and neither is a
 	// pending row noted unreported (b.kdf): its agent process was checked and
-	// is alive, so it is in neither IDs nor UnverifiedIDs; get, get-many and list show
+	// is alive, so it is in neither IDs nor UnverifiedIDs; get and get-many show
 	// its note.
 	Unverified int `json:"unverified"`
 	// UnverifiedIDs is the sorted slice of instance ids left unverified.

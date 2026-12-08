@@ -109,7 +109,7 @@ var clearLivenessIfSameLifeSQL = `UPDATE spawns
 //     at the pane, or, recorded before schema v7, undecided) is closed, its
 //     closed_at set to the time of the close, so that no request of the row
 //     awaits an answer after the mark, and none holds the row's moves to
-//     working, shows on get and list, or blocks find-missing's
+//     working, shows on get and get-many, or blocks find-missing's
 //     check_permission repair once the row is resumed. An undecided one also
 //     gets decision deny, decision_reason find_missing and decided_at
 //     CURRENT_TIMESTAMP, as before, so a relay polling for the row reads a

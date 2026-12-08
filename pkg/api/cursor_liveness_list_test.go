@@ -110,28 +110,31 @@ func TestCursorListFixedSelectionBeforeGatewayRecovery(t *testing.T) {
 				if err != nil {
 					t.Fatalf("list %d: %v", i+1, err)
 				}
+				apitest.CheckLightList(t, []byte(jsonOf(t, got)))
 				want := map[string]string{}
+				wantRows := map[string]api.ListRow{}
 				for _, row := range selected {
 					state := row.ReportedState
+					marker := &api.PromptMarker{Count: 0, OwnerIDs: []string{}}
 					if row.InstanceID == b.InstanceID {
 						selectedTarget = true
+						if row.State != store.StateMissing {
+							marker = &api.PromptMarker{Count: 1, OwnerIDs: []string{b.InstanceID}}
+						}
 						if tc.missing {
 							state = store.StateMissing
 						}
 					}
 					want[row.InstanceID] = state
+					wantRows[row.InstanceID] = api.ListRow{InstanceID: row.InstanceID, ParentID: row.ParentID,
+						State: state, Agent: row.Agent, FamilyState: row.FamilyState, Labels: row.Labels,
+						StateChangedAt: time.UnixMilli(row.StateChangedMillis).UTC(), PromptMarker: marker}
 				}
 				states := make(map[string]string)
 				for _, row := range got.Spawns {
 					states[row.InstanceID] = row.State
-					// E2 projection only (b.x9o): list builds its response before the deferred save, so
-					// the target shows the projection's own operation_pending attempt.
-					if rec := "pending|-|-|" + e.clock.Now().UTC().Format(displayTS) + "|operation_pending"; tc.deferSave && row.InstanceID == b.InstanceID && conf(row.Confirmations.State) != rec {
-						t.Errorf("list %d: deferred target's state record %s; want %s", i+1, conf(row.Confirmations.State), rec)
-					}
-					// E2 projection only: List suppresses requests on projected missing.
-					if row.State == store.StateMissing && len(row.PermissionRequests) != 0 {
-						t.Error("missing row exposes open permission requests")
+					if expected := wantRows[row.InstanceID]; !reflect.DeepEqual(row, expected) {
+						t.Errorf("list %d: Light Row = %+v; want %+v", i+1, row, expected)
 					}
 				}
 				if !reflect.DeepEqual(states, want) || len(got.Spawns) != len(want) {

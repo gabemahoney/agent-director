@@ -663,8 +663,9 @@ func (s *Store) GetPermissionRequestByToken(requestToken string) (PermissionRow,
 // undecided. Returns an empty slice (not nil) when none exists; nil error on
 // the empty-result case.
 //
-// Used by get's and list's permission_requests and the ErrAmbiguousRequest
-// guard in DecidePermissionRequest. It lists a request proven gone too, as
+// Used by get's and get-many's permission_requests, list's internal request
+// observations and fallback writes, and the ErrAmbiguousRequest guard in
+// DecidePermissionRequest. It lists a request proven gone too, as
 // long as it awaits an answer; ApplyHookTransitionResult's working hold does
 // not read it, but holdsRowSQL, which leaves such a request out (b.omt).
 func (s *Store) OpenPermissionRequestsForSpawn(instanceID string) ([]PermissionRow, error) {

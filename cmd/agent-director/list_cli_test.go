@@ -1,6 +1,7 @@
 package main_test
 
 import (
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -58,4 +59,34 @@ func TestListCLIFlags(t *testing.T) {
 	if stdout, stderr, _ := runSpawnCLI(t, home, fakeDir, "list", "--tmux-session-name", "nonexistent"); stdout != "{\"spawns\":[]}\n" {
 		t.Errorf("list matching nothing stdout = %q; want {\"spawns\":[]} (stderr=%q)", stdout, stderr)
 	}
+}
+
+// SR-8.1/8.2/8.5: the built CLI shares the Go/MCP fixture and independent expectations.
+func TestLightListCLIContract(t *testing.T) {
+	home := t.TempDir()
+	fixture := apitest.SeedLightListFixture(t, stateDB(home))
+	apitest.SettleVariant{Config: &apitest.SettleOnConfig}.WriteConfig(t, filepath.Join(directorDir(home), "config.toml"))
+	fake := buildFakeTmux(t)
+	read := func(args ...string) []byte {
+		out, stderr, code := runSpawnCLI(t, home, fake, args...)
+		if code != 0 || stderr != "" {
+			t.Fatalf("%v: code=%d stderr=%s", args, code, stderr)
+		}
+		return []byte(out)
+	}
+	fixture.Check(t, stateDB(home), func() []byte { return read("list") }, func(ids []string) []byte { return read(append([]string{"get-many"}, ids...)...) })
+}
+
+// TR-T3-1 / SR-8.1: retained fallback must survive the real CLI serialization.
+func TestLightListCLIRetainedCursor(t *testing.T) {
+	home := t.TempDir()
+	apitest.SettleVariant{Config: &apitest.SettleOnConfig}.WriteConfig(t, filepath.Join(directorDir(home), "config.toml"))
+	fake := buildFakeTmux(t)
+	apitest.CheckRetainedCursorLightList(t, stateDB(home), func() []byte {
+		out, stderr, code := runSpawnCLI(t, home, fake, "list")
+		if code != 0 || stderr != "" {
+			t.Fatalf("list: code=%d stderr=%s", code, stderr)
+		}
+		return []byte(out)
+	})
 }

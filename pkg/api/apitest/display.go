@@ -313,10 +313,14 @@ func checkDisplayWire(t testing.TB, raw []byte, agent, verb, session, state, dis
 			t.Errorf("%s/%s emitted %s", agent, verb, k)
 		}
 	}
-	if row["tmux_session_name"] != session {
-		t.Errorf("session=%v; want %s", row["tmux_session_name"], session)
+	if verb == "list" {
+		CheckLightListRow(t, row)
+	} else {
+		if row["tmux_session_name"] != session {
+			t.Errorf("session=%v; want %s", row["tmux_session_name"], session)
+		}
+		checkAvailability(t, row, agent)
 	}
-	checkAvailability(t, row, agent)
 	// b.k6i: get and list carry the raw stamp, the seed's zero stamp, shown
 	// as the Unix epoch; status carries none.
 	if at, ok := row["state_changed_at"]; verb == "status" && ok {
@@ -324,7 +328,7 @@ func checkDisplayWire(t testing.TB, raw []byte, agent, verb, session, state, dis
 	} else if verb != "status" && at != "1970-01-01T00:00:00Z" {
 		t.Errorf("%s/%s state_changed_at=%v; want 1970-01-01T00:00:00Z", agent, verb, at)
 	}
-	if verb != "status" {
+	if verb != "status" && verb != "list" {
 		if _, ok := row["permission_requests"].([]any); !ok {
 			t.Error("permission_requests must remain an array")
 		}

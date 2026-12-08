@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -263,6 +262,15 @@ func TestCursorReadIndependentRecoveryAfterStaleSample(t *testing.T) {
 			e.pc.Set(a.GatewayPID, procfix.Gone())
 			e.pc.Set(b.GatewayPID, procfix.Gone())
 			beforeA, beforeB := e.columns(t, a.InstanceID), e.columns(t, b.InstanceID)
+			selected, err := e.st.ListSpawns(store.ListFilters{StoredDisplay: true,
+				Settle: store.SettleRead{SettleMs: settleMax, NowMs: e.clock.Now().UnixMilli()}})
+			if err != nil || len(selected) != 2 {
+				t.Fatalf("stored selection: %+v %v", selected, err)
+			}
+			earlier := map[string]store.Spawn{}
+			for _, row := range selected {
+				earlier[row.InstanceID] = row
+			}
 			api.SetProcCheckerForTest(c, &cursorReadBarrier{pc: e.pc, once: func() {
 				cursorReadSQL(t, e.dbPath, "UPDATE spawns SET row_version=row_version+1 WHERE instance_id=?", a.InstanceID)
 			}})
@@ -271,6 +279,7 @@ func TestCursorReadIndependentRecoveryAfterStaleSample(t *testing.T) {
 				if err != nil || len(got.Spawns) != 2 {
 					t.Fatalf("independent list lost selected results: %+v %v", got, err)
 				}
+				apitest.CheckLightList(t, []byte(jsonOf(t, got)))
 				seen := map[string]bool{}
 				for _, row := range got.Spawns {
 					if seen[row.InstanceID] {
@@ -279,15 +288,25 @@ func TestCursorReadIndependentRecoveryAfterStaleSample(t *testing.T) {
 					seen[row.InstanceID] = true
 					switch row.InstanceID {
 					case a.InstanceID:
-						if row.State != store.StateWorking || len(row.PermissionRequests) != 1 || row.PermissionRequests[0].RequestToken != tokenA {
+						if row.State != store.StateWorking {
 							t.Fatalf("stale A lost its applicable stored projection: %+v", row)
 						}
 					case b.InstanceID:
-						if row.State != store.StateMissing || len(row.PermissionRequests) != 0 {
+						if row.State != store.StateMissing {
 							t.Fatalf("independent B result suppressed: %+v", row)
 						}
 					default:
 						t.Fatalf("list added unselected row: %+v", row)
+					}
+					stored := earlier[row.InstanceID]
+					want := api.ListRow{InstanceID: row.InstanceID, State: store.StateWorking, Agent: store.AgentCursor,
+						FamilyState: stored.FamilyState, Labels: stored.Labels, StateChangedAt: time.UnixMilli(stored.StateChangedMillis).UTC(),
+						PromptMarker: &api.PromptMarker{Count: 1, OwnerIDs: []string{row.InstanceID}}}
+					if row.InstanceID == b.InstanceID {
+						want.State = store.StateMissing
+					}
+					if !reflect.DeepEqual(row, want) {
+						t.Fatalf("stale/independent Light Row = %+v; want %+v", row, want)
 					}
 				}
 			} else {
@@ -320,8 +339,9 @@ func TestCursorReadIndependentRecoveryAfterStaleSample(t *testing.T) {
 // suppress B. The single-row surfaces retain their own conflict error.
 func TestCursorReadIndependentRecoveryAfterDeferredWriteRejection(t *testing.T) {
 	t.Parallel()
-	for _, surface := range []string{"list", "find-missing", "sweep", "get", "status"} {
+	for _, surface := range []string{"list", "list busy family", "find-missing", "sweep", "get", "status"} {
 		t.Run(surface, func(t *testing.T) {
+			listing := strings.HasPrefix(surface, "list")
 			e, c, a, tokenA := cursorReadLaunch(t)
 			_, _, b, tokenB := cursorReadLaunch(t, e)
 			if err := apitest.SeedParentChild(e.dbPath, a.InstanceID, b.InstanceID); err != nil {
@@ -342,10 +362,37 @@ func TestCursorReadIndependentRecoveryAfterDeferredWriteRejection(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			multi := surface == "list" || surface == "find-missing" || surface == "sweep"
+			// A live check_permission control still needs its Active Check request
+			// sample (read, judge, reread), reused by assembly. The lost rows need
+			// no fallback-only read.
+			var live store.CursorRuntime
+			var liveRequest store.PermissionRow
+			var liveFamily string
+			if listing {
+				var token string
+				_, _, live, token = cursorReadLaunch(t, e)
+				e.pc.Set(live.GatewayPID, procfix.Alive(live.GatewayStart))
+				if err := apitest.SetSettle(e.dbPath, live.InstanceID, store.StateCheckPermission, e.clock.Now().UnixMilli()); err != nil {
+					t.Fatal(err)
+				}
+				liveRequest, err = e.st.GetPermissionRequest(live.InstanceID, token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stored, err := e.st.GetSpawnSettled(live.InstanceID, store.SettleRead{SettleMs: settleMax, NowMs: e.clock.Now().UnixMilli()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				liveFamily = stored.FamilyState
+			}
+			multi := listing || surface == "find-missing" || surface == "sweep"
 			wantProjected := int64(1)
 			if multi {
 				wantProjected = 2
+			}
+			wantReadRows := wantProjected
+			if listing {
+				wantReadRows++ // The same refresh also returns the live control.
 			}
 			writer, err := sql.Open("sqlite", e.dbPath)
 			if err != nil {
@@ -353,6 +400,7 @@ func TestCursorReadIndependentRecoveryAfterDeferredWriteRejection(t *testing.T) 
 			}
 			defer writer.Close()
 			var projected, begins atomic.Int64
+			var requestReads, familyReads, lateRequestReads atomic.Int64
 			var raced atomic.Bool
 			stop, err := api.ObserveClientSQLiteForTest(c, func(d driver.Driver) driver.Driver {
 				return sqliteobserve.Wrap(d, sqliteobserve.Hooks{
@@ -362,6 +410,21 @@ func TestCursorReadIndependentRecoveryAfterDeferredWriteRejection(t *testing.T) 
 						}
 					},
 					Before: func(ctx context.Context, q string) error {
+						if listing && strings.HasPrefix(q, "SELECT ") && strings.Contains(q, "FROM permission_requests pr") && strings.Contains(q, "WHERE pr.instance_id = ?") {
+							requestReads.Add(1)
+							if projected.Load() > 0 || familyReads.Load() > 0 {
+								lateRequestReads.Add(1)
+							}
+						}
+						if listing && strings.HasPrefix(q, "WITH RECURSIVE family_prompt_source(") {
+							familyReads.Add(1)
+							if requestReads.Load() != 2 || projected.Load() != wantReadRows || begins.Load() != 0 {
+								return fmt.Errorf("Family Read out of order: requests=%d projected=%d writes=%d", requestReads.Load(), projected.Load(), begins.Load())
+							}
+							if surface == "list busy family" {
+								return store.ErrStoreBusy
+							}
+						}
 						if q != "BEGIN IMMEDIATE" {
 							return nil
 						}
@@ -391,16 +454,21 @@ func TestCursorReadIndependentRecoveryAfterDeferredWriteRejection(t *testing.T) 
 			// checked against wall-clock bounds around the read.
 			from := time.Now().UnixMilli()
 			switch surface {
-			case "list":
-				// b.x9o: A's reported (settled) value has no stored record, so the
-				// rejected write's attempt shows alone.
+			case "list", "list busy family":
+				// A's stored state has no record. List returns its earlier Light
+				// Row; the rejected invocation's attempt is no longer projected.
 				settle := store.SettleRead{SettleMs: settleMax, NowMs: e.clock.Now().UnixMilli()}
 				if sp, err := e.st.GetSpawnSettled(a.InstanceID, settle); err != nil || sp.StateConfirmation(settle) != store.UnknownConfirmation(store.ReasonNoEvidence) {
 					t.Fatalf("fixture: A's stored state record %+v, %v; want none", sp.StateConfirmation(settle), err)
 				}
 				got, err := c.List(api.ListParams{})
-				if err != nil || len(got.Spawns) != 2 {
+				if err != nil || len(got.Spawns) != 3 {
 					t.Fatalf("late refusal lost selected results: %+v %v", got, err)
+				}
+				apitest.CheckLightList(t, []byte(jsonOf(t, got)))
+				owners := []string{a.InstanceID, b.InstanceID}
+				if requestB.CreatedAt.Before(requestA.CreatedAt) || requestB.CreatedAt.Equal(requestA.CreatedAt) && b.InstanceID < a.InstanceID {
+					owners[0], owners[1] = owners[1], owners[0]
 				}
 				seen := map[string]bool{}
 				for _, row := range got.Spawns {
@@ -410,40 +478,32 @@ func TestCursorReadIndependentRecoveryAfterDeferredWriteRejection(t *testing.T) 
 					seen[row.InstanceID] = true
 					// Family comes from the common stored snapshot, before either
 					// deferred write; no refused missing proof may remove A.
-					if row.FamilyState != store.StateWorking || row.DisplayedState != "" || row.IdleScreenAvailability != "unavailable" {
-						t.Fatalf("incoherent stored family/Cursor display: %+v", row)
-					}
+					want := api.ListRow{InstanceID: row.InstanceID, State: store.StateWorking, Agent: store.AgentCursor,
+						FamilyState: store.StateWorking, Labels: map[string]string{}, StateChangedAt: e.clock.Now().UTC(),
+						PromptMarker: &api.PromptMarker{Count: 1, OwnerIDs: []string{row.InstanceID}}}
 					switch row.InstanceID {
 					case a.InstanceID:
-						if row.State != store.StateWorking || row.ParentID != "" || len(row.PermissionRequests) != 1 {
-							t.Fatalf("refused A retained speculative terminal facts: %+v", row)
-						}
-						// b.x9o: the rejected write is this read's latest attempt for
-						// the stored value list falls back to, never for missing.
-						if want := "not_confirmed|-|-|" + e.clock.Now().UTC().Format(displayTS) + "|stale_observation"; conf(row.Confirmations.State) != want {
-							t.Fatalf("refused A state record %s; want %s", conf(row.Confirmations.State), want)
-						}
-						want := api.PermissionRequestInfo{RequestID: requestA.RequestID, RequestToken: tokenA, ToolName: requestA.ToolName, ToolInput: requestA.ToolInput, RequestedAt: requestA.CreatedAt,
-							RequestDelivery: api.RequestDelivery{Delivery: api.DeliveryNotConfirmed, ConfirmBy: requestA.SettledAt, PaneAnswer: "none"}}
-						gotJSON, err := json.Marshal(row.PermissionRequests[0])
-						if err != nil {
-							t.Fatal(err)
-						}
-						wantJSON, err := json.Marshal(want)
-						if err != nil || string(gotJSON) != string(wantJSON) {
-							t.Fatalf("fallback request lost coherent undecided facts: got=%s want=%s err=%v", gotJSON, wantJSON, err)
-						}
+						want.PromptMarker = &api.PromptMarker{Count: 2, OwnerIDs: owners}
 					case b.InstanceID:
-						if row.State != store.StateMissing || row.ParentID != a.InstanceID || len(row.PermissionRequests) != 0 {
-							t.Fatalf("independent B result lost: %+v", row)
-						}
-						// b.x9o: list projects B before its deferred write commits.
-						if want := "pending|-|-|" + e.clock.Now().UTC().Format(displayTS) + "|operation_pending"; conf(row.Confirmations.State) != want {
-							t.Fatalf("projected B state record %s; want %s", conf(row.Confirmations.State), want)
-						}
+						want.State, want.ParentID = store.StateMissing, a.InstanceID
+					case live.InstanceID:
+						want.State = store.StateCheckPermission
+						want.FamilyState = liveFamily
 					default:
 						t.Fatalf("unselected row added: %+v", row)
 					}
+					if surface == "list busy family" {
+						want.PromptMarker = nil
+					}
+					if !reflect.DeepEqual(row, want) {
+						t.Fatalf("retained/independent Light Row = %+v; want %+v", row, want)
+					}
+				}
+				if requestReads.Load() != 2 || lateRequestReads.Load() != 0 || familyReads.Load() != 1 {
+					t.Fatalf("request/family reads: total=%d after projection=%d family=%d; want two required request reads, no fallback reread, one final Family Read", requestReads.Load(), lateRequestReads.Load(), familyReads.Load())
+				}
+				if pr, err := e.st.GetPermissionRequest(live.InstanceID, liveRequest.RequestToken); err != nil || pr != liveRequest {
+					t.Fatalf("live control request changed: %+v %v", pr, err)
 				}
 			case "find-missing", "sweep":
 				checkedAt := e.clock.Now() // b.9ps: session reporting advances time after these checks.

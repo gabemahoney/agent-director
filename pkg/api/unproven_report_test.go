@@ -153,8 +153,8 @@ func TestGetReportsUnprovenRequests(t *testing.T) {
 
 // TestAskUserRowWithRequestOpen (b.at1): with a background subagent's request
 // A open and not proven gone, the main agent's AskUserQuestion moves the row to
-// ask_user; get and list then give permission_requests [], while get's
-// unproven_requests and get-permission still report A, undecided.
+// ask_user; get then gives permission_requests [] and list a Light Row, while
+// get's unproven_requests and get-permission still report A, undecided.
 func TestAskUserRowWithRequestOpen(t *testing.T) {
 	t.Parallel()
 	tokA := storefix.TestRequestTokenA
@@ -181,12 +181,10 @@ func TestAskUserRowWithRequestOpen(t *testing.T) {
 	}
 	assertOutstanding(t, row, paSubagentID, "open")
 	listed, err := api.List(p.st, p.view(), api.ListParams{})
-	if err != nil || len(listed.Spawns) != 1 || listed.Spawns[0].State != store.StateAskUser {
+	if err != nil || len(listed.Spawns) != 1 || listed.Spawns[0].InstanceID != p.r.ID || listed.Spawns[0].State != store.StateAskUser {
 		t.Fatalf("List = %+v, %v; want the one row, ask_user", listed.Spawns, err)
 	}
-	if raw, _ := jsonField(t, listed.Spawns[0], "permission_requests"); string(raw) != "[]" {
-		t.Errorf("list permission_requests = %s; want []", raw)
-	}
+	apitest.CheckLightListRow(t, paJSON(t, listed.Spawns[0]))
 	a, err := api.GetPermission(p.st, p.view(), api.GetPermissionParams{RequestToken: tokA})
 	if err != nil || a.Decision != nil || a.ProvenGoneAt != nil {
 		t.Errorf("get-permission A = %s, %v; want undecided, not proven gone", jsonOf(t, a), err)

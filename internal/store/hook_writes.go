@@ -459,7 +459,7 @@ var errEndedNotApplied = errors.New("store: ended transition not applied")
 //  3. The close (closeOrphanedRequests, as find-missing's mark closes a
 //     missing row's): every request of the row that still awaits an answer
 //     (awaitingAnswerSQL) gets closed_at, so none awaits an answer once the
-//     row is resumed (none holds its moves to working, shows on get and list,
+//     row is resumed (none holds its moves to working, shows on get and get-many,
 //     refuses send-keys or blocks the check_permission repair); an undecided
 //     one is also denied with decision_reason ended, so a relay hook still
 //     polling for it reads a fail-closed deny; a decided one whose relay hook

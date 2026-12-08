@@ -71,12 +71,13 @@ type RelayView struct {
 
 // RequestDelivery is a permission request's delivery facts (b.146 rule 15),
 // with whether the agent proved its dialog gone (b.146 step 2c), on every
-// request of get's, get-many's and list's permission_requests, get's and
+// request of get's and get-many's permission_requests, get's and
 // get-many's unproven_requests and outstanding_prompts' nested request,
 // get-permission and decide's result. They are
 // derived from the record and a check of the request's relay hook process
 // each time they are read; nothing but hook_gone_at and the fallback clock
-// (fallback_at with its basis) is written for them.
+// (fallback_at with its basis) is written for them. List also derives these
+// facts internally for fallback writes, without returning permission requests.
 type RequestDelivery struct {
 	// fallbackObservation is what this read established about the request's
 	// relay hook, from which store.FallbackClock starts its fallback clock.
@@ -293,7 +294,7 @@ func (j relayJudge) delivery(pr PermissionRow, v hookVerdict, now time.Time) Req
 // even while the hook's parent lives; not_confirmed reports no ack while
 // the hook may still run, and fallen_back follows its disappearance or
 // confirm_by. A closed request no longer awaits an answer, so
-// get, get-many and list do not show it, and decide refuses it as closed
+// get and get-many do not show it among open requests, and decide refuses it as closed
 // (ErrNoOpenPermissionRequest, or ErrAlreadyDecided for the mark's deny),
 // never as fallen back; for a request recorded before schema v7 a close's
 // deny counts as no verdict, as above.
@@ -392,9 +393,10 @@ var (
 	_ permissionFallbackRecorder = (*store.CursorMissingReads)(nil)
 )
 
-// goneSlot is one returned request a reader derived fallen back for which
-// the fallback write would store something (addGone), and the delivery facts
-// to fill once it is written.
+// goneSlot is one request a reader derived fallen back for which the fallback
+// write would store something (addGone), and stable delivery facts to fill
+// once it is written. The facts may belong to response fields or only to a
+// reader's fallback write, as in list.
 type goneSlot struct {
 	id int64
 	d  *RequestDelivery
@@ -525,7 +527,7 @@ func nullableTime(t time.Time) *time.Time {
 }
 
 // permissionRequestInfo projects pr, with its delivery facts d, as one
-// element of get's, get-many's and list's permission_requests, get's and
+// element of get's and get-many's permission_requests, get's and
 // get-many's unproven_requests and the nested request of outstanding_prompts
 // and family_outstanding_prompts.
 func permissionRequestInfo(pr PermissionRow, d RequestDelivery) PermissionRequestInfo {
@@ -539,48 +541,6 @@ func permissionRequestInfo(pr PermissionRow, d RequestDelivery) PermissionReques
 		DecisionReason:  nullableString(pr.DecisionReason),
 		RequestDelivery: d,
 	}
-}
-
-// openRequestInfos reads instanceID's open permission requests (those still
-// awaiting an answer) through read, by the check-before-read rule, and
-// projects them with their delivery facts at j's now. The caller collects
-// those the fallback write would store something for (goneSlotsOf) for its
-// one recordGone.
-func openRequestInfos(read func(string) ([]PermissionRow, error), j relayJudge, instanceID string) ([]PermissionRequestInfo, error) {
-	prs, verdicts, err := readManyJudged(func() ([]PermissionRow, error) { return read(instanceID) }, j)
-	if err != nil {
-		return nil, err
-	}
-	now := j.now()
-	infos := make([]PermissionRequestInfo, 0, len(prs))
-	for _, pr := range prs {
-		infos = append(infos, permissionRequestInfo(pr, j.delivery(pr, verdicts[pr.RequestID], now)))
-	}
-	return infos, nil
-}
-
-// judgedOpenInfos is openRequestInfos projected from requests already read
-// and judged: those that await an answer, oldest first (created_at, then
-// request id), as OpenPermissionRequestsForSpawn selects and orders them.
-func judgedOpenInfos(r *judgedRequestSet, j relayJudge) []PermissionRequestInfo {
-	open := make([]PermissionRow, 0, len(r.rows))
-	for _, pr := range r.rows {
-		if pr.AwaitsAnswer() {
-			open = append(open, pr)
-		}
-	}
-	slices.SortStableFunc(open, func(a, b PermissionRow) int {
-		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.RequestID, b.RequestID)
-	})
-	now := j.now()
-	infos := make([]PermissionRequestInfo, 0, len(open))
-	for _, pr := range open {
-		infos = append(infos, permissionRequestInfo(pr, j.delivery(pr, r.verdicts[pr.RequestID], now)))
-	}
-	return infos
 }
 
 // readJudgedRequests reads every permission request of instanceID through

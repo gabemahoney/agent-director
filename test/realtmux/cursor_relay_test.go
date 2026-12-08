@@ -159,15 +159,13 @@ func TestCursorRelayPublicCallers(t *testing.T) {
 				}
 				return raw
 			}
-			for _, verb := range []string{"get", "list"} {
-				params := map[string]any{}
-				if verb == "get" {
-					params["instance_id"] = id
-				}
-				raw := call(verb, params)
-				if !strings.Contains(string(raw), rows[0].RequestToken) || !strings.Contains(string(raw), rows[1].RequestToken) {
-					t.Fatalf("%s omitted simultaneous requests: %s", verb, raw)
-				}
+			raw := call("get", map[string]any{"instance_id": id})
+			if !strings.Contains(string(raw), rows[0].RequestToken) || !strings.Contains(string(raw), rows[1].RequestToken) {
+				t.Fatalf("get omitted simultaneous requests: %s", raw)
+			}
+			listed := apitest.CheckLightList(t, call("list", map[string]any{}))
+			if len(listed) != 1 || listed[id] == nil {
+				t.Fatalf("list discovery: got %v; want only %s", listed, id)
 			}
 			for _, row := range rows {
 				raw := call("get-permission", map[string]any{"request_token": row.RequestToken})

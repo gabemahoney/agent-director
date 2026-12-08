@@ -30,7 +30,7 @@ func mcpVerbObject(t *testing.T, d mcp.Dispatcher, verb, id string) map[string]j
 }
 
 // TestLaunchStartedAtAndTmuxSocketMCP pins the status, get and list texts on
-// MCP: launch_started_at only for a pending row (SR-22.2/SR-5.5), and
+// MCP: launch_started_at only on pending get/status rows (SR-22.2/SR-5.5), and
 // tmux_socket, the row's recorded socket, on get only (SR-3.3/SR-16.1,
 // AC-LKP-22; SR-5.1 "get also shows tmux_socket"). Every row shape is
 // pkg/api's (TestLaunchStartedAtByVerbAndRow, TestTmuxSocketGetByRow,
@@ -51,7 +51,7 @@ func TestLaunchStartedAtAndTmuxSocketMCP(t *testing.T) {
 	}{
 		{"mls-pending", "get", launch, `"` + custom + `"`},
 		{"mls-pending", "status", launch, ""},
-		{"mls-pending", "list", launch, ""},
+		{"mls-pending", "list", "", ""},
 		{"mls-waiting", "get", "", `"` + custom + `"`},
 		{"mls-waiting", "status", "", ""},
 		{"mls-waiting", "list", "", ""},

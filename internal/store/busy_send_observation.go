@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"strings"
 	"sync"
 	"time"
 )
@@ -114,36 +113,26 @@ func readBusySendObservationOn(ctx context.Context, conn *sql.Conn, storeID, ins
 // connection. A reading verb that has the row thus needs no second
 // acquisition to show them, so covering an agent makes its reads no less
 // available, and the facts are of the very row state read (SR-5.6, SR-9.1).
-// A full collection (NewBusySendDeliveries, for get, get-many and status)
-// takes each covered row's whole delivery observation; a defaults collection
-// (NewBusySendDefaults, for list) takes only the Agent Defaults, in one
-// batched query. Each entry is the latest read of its instance, with the row
-// snapshot and launch token it was read with, and a row's own read error (no
-// consistent binding) rather than failing the row read. Safe for concurrent
-// use.
+// Each collection (NewBusySendDeliveries, for get, get-many and status) takes
+// each covered row's whole delivery observation. Each entry is the latest
+// read of its instance, with the row snapshot and launch token it was read
+// with, and a row's own read error (no consistent binding) rather than failing
+// the row read. Safe for concurrent use.
 type BusySendDeliveries struct {
-	mu           sync.Mutex
-	defaultsOnly bool
-	byID         map[string]busySendDelivery
+	mu   sync.Mutex
+	byID map[string]busySendDelivery
 }
 
 type busySendDelivery struct {
 	snapshot    RowSnapshot
 	token       string
 	observation *BusySendObservation
-	defaults    *BusySendAgentDefaults
 	err         error
 }
 
 // NewBusySendDeliveries returns an empty full collection.
 func NewBusySendDeliveries() *BusySendDeliveries {
 	return &BusySendDeliveries{byID: map[string]busySendDelivery{}}
-}
-
-// NewBusySendDefaults returns an empty defaults collection: Agent Defaults
-// only, as list shows.
-func NewBusySendDefaults() *BusySendDeliveries {
-	return &BusySendDeliveries{defaultsOnly: true, byID: map[string]busySendDelivery{}}
 }
 
 // entry is the delivery facts taken with row's read, if any.
@@ -160,34 +149,16 @@ func (d *BusySendDeliveries) entry(row Spawn) (busySendDelivery, bool) {
 	return e, true
 }
 
-// Lookup returns a full collection's delivery facts taken with row's read:
+// Lookup returns the delivery facts taken with row's read:
 // found is false when none was taken for that instance at row's snapshot and
-// launch token (or the collection holds defaults only), so the caller reads
-// them itself. A nil observation found means its current Launch was not
+// launch token, so the caller reads them itself. A nil observation found means its current Launch was not
 // covered at that read; err is that read's own error.
 func (d *BusySendDeliveries) Lookup(row Spawn) (observation *BusySendObservation, found bool, err error) {
 	e, ok := d.entry(row)
-	if !ok || d.defaultsOnly {
+	if !ok {
 		return nil, false, nil
 	}
 	return e.observation, true, e.err
-}
-
-// LookupDefaults returns the Agent Defaults taken with row's read: found is
-// false when none was taken for that instance at row's snapshot and launch
-// token; ok is false, found, when that read showed none (its current Launch
-// not covered, or no consistent published binding).
-func (d *BusySendDeliveries) LookupDefaults(row Spawn) (defaults BusySendAgentDefaults, ok, found bool) {
-	e, found := d.entry(row)
-	switch {
-	case !found:
-		return BusySendAgentDefaults{}, false, false
-	case e.observation != nil:
-		return e.observation.Defaults, true, true
-	case e.defaults != nil:
-		return *e.defaults, true, true
-	}
-	return BusySendAgentDefaults{}, false, true
 }
 
 // beginRead begins the row read's read transaction when d is set: the row
@@ -221,63 +192,20 @@ func (d *BusySendDeliveries) read(ctx context.Context, conn *sql.Conn, storeID s
 		return nil
 	}
 	got := make(map[string]busySendDelivery, len(covered))
-	if d.defaultsOnly {
-		defaults, err := readBusySendDefaultsOn(ctx, conn, covered)
-		if err != nil {
+	for _, row := range covered {
+		o, err := readBusySendObservationOn(ctx, conn, storeID, row.InstanceID)
+		if err != nil && (isBusy(err) || ctx.Err() != nil) {
 			return err
 		}
-		for _, row := range covered {
-			e := busySendDelivery{snapshot: row.Snapshot, token: row.Identity.Token}
-			if v, ok := defaults[row.InstanceID]; ok {
-				e.defaults = &v
-			}
-			got[row.InstanceID] = e
+		if err != nil {
+			err = fmt.Errorf("store: read busy-send delivery: %w", err)
 		}
-	} else {
-		for _, row := range covered {
-			o, err := readBusySendObservationOn(ctx, conn, storeID, row.InstanceID)
-			if err != nil && (isBusy(err) || ctx.Err() != nil) {
-				return err
-			}
-			if err != nil {
-				err = fmt.Errorf("store: read busy-send delivery: %w", err)
-			}
-			got[row.InstanceID] = busySendDelivery{snapshot: row.Snapshot, token: row.Identity.Token, observation: o, err: err}
-		}
+		got[row.InstanceID] = busySendDelivery{snapshot: row.Snapshot, token: row.Identity.Token, observation: o, err: err}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	maps.Copy(d.byID, got)
 	return nil
-}
-
-// readBusySendDefaultsOn reads rows' published Agent Defaults in one query on
-// conn, keyed by instance id; a row whose current Launch is not covered or
-// that has no consistent published binding has no entry.
-func readBusySendDefaultsOn(ctx context.Context, conn *sql.Conn, rows []Spawn) (map[string]BusySendAgentDefaults, error) {
-	args := make([]any, 0, len(rows))
-	for _, row := range rows {
-		args = append(args, row.InstanceID)
-	}
-	q, err := conn.QueryContext(ctx, `SELECT s.instance_id, c.default_send_mode, c.default_confirmed, c.confirm_from_transcripts
-	    FROM spawns s JOIN busy_conversations c ON c.conversation_id = s.busy_conversation_id
-	        AND c.instance_id = s.instance_id AND c.publication = 'published'
-	    WHERE s.busy_send = 'covered' AND s.instance_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")+`)`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer q.Close()
-	out := make(map[string]BusySendAgentDefaults, len(rows))
-	for q.Next() {
-		var id, mode string
-		var d BusySendAgentDefaults
-		if err := q.Scan(&id, &mode, &d.Confirmed, &d.ConfirmFromTranscripts); err != nil {
-			return nil, err
-		}
-		d.SendMode = BusySendMode(mode)
-		out[id] = d
-	}
-	return out, q.Err()
 }
 
 // readBusySendHeld counts conversation's Held Messages and their bytes and
@@ -341,45 +269,4 @@ func readBusySendForceSummary(ctx context.Context, conn *sql.Conn, storeID, conv
 	}
 	lookup, err := readBusySendForceByID(ctx, conn, storeID, forceID.String)
 	return lookup.ForceResult, err
-}
-
-// ReadBusySendDefaults returns the published Agent Defaults of every listed
-// instance whose current Launch is covered, keyed by instance id; an
-// uncovered or unknown instance has no entry. One read serves a whole list;
-// its waits are bounded by maxWait, as ReadBusySendObservation's are.
-func (s *Store) ReadBusySendDefaults(instanceIDs []string, maxWait time.Duration) (map[string]BusySendAgentDefaults, error) {
-	wanted := make(map[string]bool, len(instanceIDs))
-	for _, id := range instanceIDs {
-		wanted[id] = true
-	}
-	out := make(map[string]BusySendAgentDefaults)
-	if len(wanted) == 0 {
-		return out, nil
-	}
-	err := s.readWithin(maxWait, "store: read busy-send defaults", func(ctx context.Context, conn *sql.Conn) error {
-		rows, err := conn.QueryContext(ctx, `SELECT s.instance_id, c.default_send_mode, c.default_confirmed, c.confirm_from_transcripts
-		    FROM spawns s JOIN busy_conversations c ON c.conversation_id = s.busy_conversation_id
-		        AND c.instance_id = s.instance_id AND c.publication = 'published'
-		    WHERE s.busy_send = 'covered'`)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id, mode string
-			var d BusySendAgentDefaults
-			if err := rows.Scan(&id, &mode, &d.Confirmed, &d.ConfirmFromTranscripts); err != nil {
-				return err
-			}
-			if wanted[id] {
-				d.SendMode = BusySendMode(mode)
-				out[id] = d
-			}
-		}
-		return rows.Err()
-	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
 }

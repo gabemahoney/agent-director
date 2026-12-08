@@ -61,7 +61,7 @@ func familyPromptReaderOf(s any) (familyPromptReader, bool) {
 	return reader, ok
 }
 
-// readPromptMarkers takes one whole-store counting snapshot after all projected
+// readPromptMarkers takes one whole-store counting snapshot after all retained
 // request reads and before deferred Active Check writes. Only returned targets
 // need aggregation; filtering them never narrows their Family's membership.
 // Empty selections and unsupported providers perform no Family read. Errors

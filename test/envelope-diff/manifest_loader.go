@@ -12,7 +12,7 @@
 //	{
 //	  "spawn":   ["instance_id"],
 //	  "version": ["version", "commit"],
-//	  "list":    ["spawns[*].instance_id", "spawns[*].started_at"],
+//	  "list":    [],
 //	  "expire":  []
 //	}
 //

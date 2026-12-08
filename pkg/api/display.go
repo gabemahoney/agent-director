@@ -172,8 +172,8 @@ func observeRow(s any, v RelayView, settle store.SettleRead, row Spawn, read per
 }
 
 // judgedRequestSet is one check-before-read read of every request of a row,
-// with its hook verdicts, which get, get-many and list reuse for the row's request
-// lists and its permission observation.
+// with its hook verdicts, reused for permission observations and fallback writes;
+// get and get-many also project the row's request lists from it.
 type judgedRequestSet struct {
 	rows     []PermissionRow
 	verdicts map[int64]hookVerdict

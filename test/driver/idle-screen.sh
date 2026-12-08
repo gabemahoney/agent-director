@@ -43,17 +43,13 @@ work=()
 last=""
 
 # Exact key sets (docs/caller-contract.md): a status row showing no Displayed
-# State and showing idle_screen; a list row's keys present on a row showing
-# idle_screen and those present only on some.
+# State and showing idle_screen; a root Claude/Codex Light Row showing idle_screen.
 status_plain='["confirmations","context","failure_reason","family_state","idle_screen_availability","process_liveness","state"]'
 status_idle='["confirmations","context","displayed_state","failure_reason","family_state","idle_screen_availability","process_liveness","since","state","tmux_session_name","unchanged_minutes"]'
-list_keys='["agent","confirmations","cwd","displayed_state","family_state","idle_screen_availability","instance_id","labels","last_seen_at","last_turn_errored","permission_requests","process_liveness","prompt_marker","relay_mode","started_at","state","state_changed_at","tmux_session_name"]'
-list_optional='["ended_at","launch_started_at","liveness_note","liveness_unverified_since","parent_id"]'
+list_keys='["agent","displayed_state","family_state","instance_id","labels","prompt_marker","state","state_changed_at"]'
 # A covered row (every Claude launch; busy send covers Claude Code) also shows
-# agent_defaults on status and list, and delivery on status. launch sets the
-# extra keys of the agent it started in status_extra and list_extra.
+# agent_defaults and delivery on status. launch sets status_extra for that agent.
 status_extra='[]'
-list_extra='[]'
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 q() { printf "'%s'" "${1//\'/\'\'}"; }
@@ -145,10 +141,10 @@ launch() {
     shift 2
     local cwd sid tp home out end
     local spawn_extra=() hook_args=()
-    status_extra='[]' list_extra='[]'
+    status_extra='[]'
     if [[ "$agent" == claude ]]; then
         spawn_extra=(--delivery busy_send)
-        status_extra='["agent_defaults","delivery"]' list_extra='["agent_defaults"]'
+        status_extra='["agent_defaults","delivery"]'
     fi
     cwd="$(mktemp -d /tmp/idle-screen-XXXXXX)"
     cwd="$(cd -P "$cwd" && pwd)"
@@ -308,12 +304,9 @@ public)
         # Either filter, the Displayed State or the real state (b.zpv), lists the row.
         for filter in idle_screen working; do
             listed="$(agent-director list --state "$filter")" || fail "list --state $filter exited non-zero"
-            jq -e --arg id "$id" --argjson k "$list_keys" --argjson o "$list_optional" \
-                --argjson x "$list_extra" \
+            jq -e --arg id "$id" --argjson k "$list_keys" \
                 '[.spawns[] | select(.instance_id == $id)] | length == 1 and (.[0] | .state == "working" and .displayed_state == "idle_screen"
-                and (keys - $o) == ($k + $x | sort)
-                and (.confirmations | keys == ["displayed_state","process_liveness","state"])
-                and all(.confirmations[]; keys == ["checked_at","confirmed_at","reason","source","status"]))' <<<"$listed" >/dev/null ||
+                and keys == $k)' <<<"$listed" >/dev/null ||
                 fail "$agent: list --state $filter row: $listed"
             # Check list's effects before another active read can supply them.
             [[ "$(version "$id")" == "$v" ]] || fail "$agent: list re-committed the unchanged display"

@@ -153,8 +153,7 @@ func contractRowsWhere(keep func(id string) bool) []string {
 
 // checkContractList lists states with no cap, then, when want has more than
 // one row, capped at 1, requiring exactly want (one of want under the cap),
-// each row read as CheckRealStateWire requires and carrying its open
-// requests.
+// each row read as CheckRealStateWire requires and carrying no Full Row detail.
 func checkContractList(t testing.TB, s DisplayedStateSurface, states []string, want []string) {
 	t.Helper()
 	limits := []int{0}
@@ -185,7 +184,6 @@ func checkContractList(t testing.TB, s DisplayedStateSurface, states []string, w
 				continue
 			}
 			CheckRealStateWire(t, label+" row "+r.ID, row, "list", state, displayedStateContractShown[r.ID])
-			checkContractRequests(t, label+" row "+r.ID, row, r.ID)
 		}
 		sort.Strings(got)
 		if limit == 1 {
@@ -198,7 +196,7 @@ func checkContractList(t testing.TB, s DisplayedStateSurface, states []string, w
 	}
 }
 
-// checkContractRequests fails unless raw, one get or list row of id, carries
+// checkContractRequests fails unless raw, one get row of id, carries
 // in permission_requests exactly id's open request of
 // displayedStateContractRequests, undecided, or none.
 func checkContractRequests(t testing.TB, label string, raw []byte, id string) {
@@ -243,6 +241,9 @@ func CheckRealStateWire(t testing.TB, label string, raw []byte, verb, state, dis
 	var row map[string]any
 	if err := json.Unmarshal(raw, &row); err != nil {
 		t.Fatalf("ZPV-FAIL %s: %v: %s", label, err, raw)
+	}
+	if verb == "list" {
+		CheckLightListRow(t, row)
 	}
 	if row["state"] != state {
 		t.Errorf("ZPV-FAIL %s: state=%v; want the real state %s: %s", label, row["state"], state, raw)

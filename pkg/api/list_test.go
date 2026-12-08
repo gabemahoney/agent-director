@@ -1,7 +1,6 @@
 package api_test
 
 import (
-	"encoding/json"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
@@ -89,7 +89,7 @@ func (s failingListStore) OpenPermissionRequestsForSpawn(string) ([]api.Permissi
 	return nil, errSentinel
 }
 
-// b.ob8 F2: successful custom rows with no agent retain availability and state.
+// b.ob8 F2: successful custom rows with no agent retain Light Row state and an unknown marker.
 func TestListEmptyAgentAvailability(t *testing.T) {
 	t.Parallel()
 	s := failingListStore{rows: []api.Spawn{{InstanceID: "empty-agent", State: store.StateWorking, FamilyState: store.StateWorking}}}
@@ -98,11 +98,13 @@ func TestListEmptyAgentAvailability(t *testing.T) {
 		t.Fatalf("List=%+v %v", got, err)
 	}
 	row := got.Spawns[0]
-	if row.State != store.StateWorking || row.FamilyState != store.StateWorking || len(row.PermissionRequests) != 0 {
+	if row.State != store.StateWorking || row.FamilyState != store.StateWorking || row.DisplayedState != "" {
 		t.Fatalf("custom list changed row: %+v", row)
 	}
-	assertIdleAvailability(t, row, row.IdleScreenAvailability, api.IdleScreenAvailable)
-	apitest.CheckOrdinaryWire(t, []byte(jsonOf(t, row)), "")
+	apitest.CheckLightList(t, []byte(jsonOf(t, got)))
+	if row.PromptMarker != nil {
+		t.Fatalf("custom provider marker=%+v; want unknown", row.PromptMarker)
+	}
 }
 
 // TestListFailures: a negative limit (b.c4n) and a label not in key=value form
@@ -178,49 +180,51 @@ func TestListShowsRowAgent(t *testing.T) {
 	}
 }
 
-// TestListRowKeySet pins the list row's exact JSON key set with every
-// optional field present: jsonl_path and extra_env, seeded on the row, are
-// dropped; permission_requests (b.146 rule 15) is always there.
+// TestListRowKeySet pins declared fields and JSON tags: zeroing a
+// Dropped Field is not removal (SR-1.5).
 func TestListRowKeySet(t *testing.T) {
 	t.Parallel()
-	dbPath := filepath.Join(t.TempDir(), "state.db")
-	seedWaiting(t, dbPath, "row-parent")
-	if _, err := apitest.SeedSpawn(dbPath, "row-max", store.StateEnded, "/tmp", "on", "", false,
-		apitest.WithJsonlPath("/home/user/.claude/projects/-tmp/s.jsonl"),
-		apitest.WithExtraEnv(map[string]string{"SECRET": "x"}),
-		apitest.WithLivenessUnverifiedSince("2026-09-19T12:34:56Z"),
-		apitest.WithLivenessNote("probe wall"),
-	); err != nil {
-		t.Fatalf("SeedSpawn(row-max): %v", err)
+	typ := reflect.TypeOf(api.ListRow{})
+	got := map[string]string{}
+	for i := 0; i < typ.NumField(); i++ {
+		f := typ.Field(i)
+		got[f.Name] = string(f.Tag)
 	}
-	if err := apitest.SeedParentChild(dbPath, "row-parent", "row-max"); err != nil {
-		t.Fatalf("SeedParentChild: %v", err)
+	want := map[string]string{
+		"InstanceID": `json:"instance_id"`, "Agent": `json:"agent"`, "State": `json:"state"`,
+		"FamilyState": `json:"family_state"`, "Labels": `json:"labels"`, "StateChangedAt": `json:"state_changed_at"`,
+		"PromptMarker": `json:"prompt_marker"`, "ParentID": `json:"parent_id,omitempty"`,
+		"DisplayedState": `json:"displayed_state,omitempty"`, "IntegrationMode": `json:"integration_mode,omitempty"`,
 	}
-	res, err := api.List(openDB(t, dbPath), api.RelayView{}, api.ListParams{TmuxSessionName: "ts-row-max"})
-	if err != nil || len(res.Spawns) != 1 {
-		t.Fatalf("List = %+v, %v; want row-max alone", res.Spawns, err)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ListRow declarations=%v; want %v", got, want)
 	}
-	var m map[string]any
-	if err := json.Unmarshal([]byte(jsonOf(t, res.Spawns[0])), &m); err != nil {
-		t.Fatalf("json.Unmarshal: %v", err)
+}
+
+func TestLightListGoContract(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "state.db")
+	fixture := apitest.SeedLightListFixture(t, path)
+	cfg := filepath.Join(t.TempDir(), "config.toml")
+	apitest.SettleVariant{Config: &apitest.SettleOnConfig}.WriteConfig(t, cfg)
+	c, err := api.New(api.Options{StorePath: path, ConfigPath: cfg, TmuxClient: tmuxfix.NewRecorder()})
+	if err != nil {
+		t.Fatal(err)
 	}
-	got := make([]string, 0, len(m))
-	for k := range m {
-		got = append(got, k)
-	}
-	sort.Strings(got)
-	// The row is Claude's, which busy send covers: it carries agent_defaults.
-	want := []string{"agent", "agent_defaults", "confirmations", "cwd", "ended_at", "family_state", "idle_screen_availability", "instance_id", "labels", "last_seen_at", "last_turn_errored", "liveness_note",
-		"liveness_unverified_since", "parent_id", "permission_requests", "process_liveness", "prompt_marker", "relay_mode", "started_at", "state", "state_changed_at", "tmux_session_name"}
-	if !equalStrings(got, want) {
-		t.Errorf("ListRow keys = %v; want exactly %v", got, want)
-	}
-	if m["idle_screen_availability"] != "available" {
-		t.Errorf("idle_screen_availability = %v; want available on a Claude row", m["idle_screen_availability"])
-	}
-	if reqs, ok := m["permission_requests"].([]any); !ok || len(reqs) != 0 {
-		t.Errorf("permission_requests = %v; want [] on a row not in check_permission", m["permission_requests"])
-	}
+	t.Cleanup(func() { _ = c.Close() })
+	fixture.Check(t, path, func() []byte {
+		result, err := c.List(api.ListParams{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []byte(jsonOf(t, result))
+	}, func(ids []string) []byte {
+		result, err := c.GetMany(ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []byte(jsonOf(t, result))
+	})
 }
 
 // equalStrings is a small helper so the test diffs are direct instead
@@ -287,8 +291,12 @@ func TestListFinalRefreshBusyKeepsCompleteRow(t *testing.T) {
 		if err != nil || got.Spawns == nil || s.refreshes != before+1 {
 			t.Fatalf("List = %+v, %v, refreshes %d; want success after one busy refresh", got, err, s.refreshes-before)
 		}
+		apitest.CheckLightList(t, []byte(jsonOf(t, got)))
 		var ids []string
 		for _, row := range got.Spawns {
+			if row.PromptMarker == nil || row.PromptMarker.Count != 0 || row.PromptMarker.OwnerIDs == nil || len(row.PromptMarker.OwnerIDs) != 0 {
+				t.Fatalf("busy refresh lost empty marker: %+v", row.PromptMarker)
+			}
 			ids = append(ids, row.InstanceID)
 			want, ok := expected[row.InstanceID]
 			if !ok || row.ParentID != want.ParentID || row.State != want.State || row.DisplayedState != want.DisplayedState ||
@@ -391,4 +399,39 @@ func TestListRecoversDeadAgentBeforeGet(t *testing.T) {
 		t.Fatalf("get without recovery providers changed the control: %+v, %v", untouched, err)
 	}
 	e.assertKillCalls(t)
+}
+
+type listAssemblyFailureStore struct {
+	failingListStore
+	requests, family error
+}
+
+func (s listAssemblyFailureStore) OpenPermissionRequestsForSpawn(string) ([]api.PermissionRow, error) {
+	return nil, s.requests
+}
+func (s listAssemblyFailureStore) ReadFamilyPromptCounts(time.Duration) ([]store.FamilyPromptReach, error) {
+	return nil, s.family
+}
+func (s listAssemblyFailureStore) ReadFamilyPrompts(string, time.Duration) (store.FamilyPromptRows, error) {
+	return store.FamilyPromptRows{}, nil
+}
+
+// SR-2.6: errors in retained request assembly and the final Family Read
+// preserve the error identity and discard every partially assembled row.
+func TestLightListAssemblyFailures(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{"requests", "family"} {
+		t.Run(stage, func(t *testing.T) {
+			s := listAssemblyFailureStore{failingListStore: failingListStore{rows: []api.Spawn{{InstanceID: "earlier", State: store.StateWaiting, FamilyState: store.StateWaiting}, {InstanceID: "selected", State: store.StateCheckPermission, FamilyState: store.StateWorking}}}}
+			if stage == "requests" {
+				s.requests = errSentinel
+			} else {
+				s.family = errSentinel
+			}
+			result, err := api.List(s, api.RelayView{}, api.ListParams{})
+			if !errors.Is(err, errSentinel) || result.Spawns == nil || jsonOf(t, result) != `{"spawns":[]}` {
+				t.Fatalf("%s: result=%+v err=%v", stage, result, err)
+			}
+		})
+	}
 }

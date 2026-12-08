@@ -70,8 +70,8 @@ func assertLastTurnErrored(t *testing.T, row map[string]any, want any) {
 	}
 }
 
-// b.cqr: every read reports the error on an already-waiting row, and on
-// both the first recovering read and a later read after working -> waiting.
+// b.cqr: Full Rows report the error; list omits it while retaining both
+// first-read recovery and the later waiting state.
 func TestCodexTurnErroredReadSurfaces(t *testing.T) {
 	t.Parallel()
 	for _, verb := range []string{"get", "get-many", "list"} {
@@ -93,7 +93,11 @@ func TestCodexTurnErroredReadSurfaces(t *testing.T) {
 				c, _ := e.client(t)
 				for read := 1; read <= 2; read++ {
 					row := erroredReadRow(t, c, verb, id)
-					assertLastTurnErrored(t, row, true)
+					if verb == "list" {
+						apitest.CheckLightListRow(t, row)
+					} else {
+						assertLastTurnErrored(t, row, true)
+					}
 					if row["state"] != store.StateWaiting {
 						t.Errorf("read %d state = %v; want waiting", read, row["state"])
 					}
@@ -111,7 +115,7 @@ func TestCodexTurnErroredReadSurfaces(t *testing.T) {
 func TestCodexTurnErroredReadBoundaries(t *testing.T) {
 	t.Parallel()
 	// Full Rows cover all four exact stage values. ReadSurfaces and ReadUnknown
-	// retain list's flag projection and first-read recovery checks.
+	// retain list's flag absence and first-read recovery checks.
 	for _, verb := range []string{"get", "get-many"} {
 		t.Run(verb, func(t *testing.T) {
 			t.Parallel()
@@ -203,7 +207,7 @@ func TestCodexTurnErroredReadPresence(t *testing.T) {
 }
 
 // b.cqr: unsupported agents and unavailable Codex evidence carry explicit
-// null on every read surface; removing a rollout supersedes an observed error.
+// null on Full Rows; list omits the field. Removing a rollout supersedes an error.
 func TestCodexTurnErroredReadUnknown(t *testing.T) {
 	t.Parallel()
 	for _, agent := range []string{"claude", "codex"} {
@@ -222,7 +226,12 @@ func TestCodexTurnErroredReadUnknown(t *testing.T) {
 			c, _ := e.client(t)
 			if agent == "codex" {
 				for _, verb := range []string{"get", "get-many", "list"} {
-					assertLastTurnErrored(t, erroredReadRow(t, c, verb, id), true)
+					row := erroredReadRow(t, c, verb, id)
+					if verb == "list" {
+						apitest.CheckLightListRow(t, row)
+					} else {
+						assertLastTurnErrored(t, row, true)
+					}
 				}
 				if err := os.Remove(rollout); err != nil {
 					t.Fatal(err)
@@ -230,7 +239,12 @@ func TestCodexTurnErroredReadUnknown(t *testing.T) {
 			}
 			for _, verb := range []string{"get", "get-many", "list"} {
 				t.Run(verb, func(t *testing.T) {
-					assertLastTurnErrored(t, erroredReadRow(t, c, verb, id), nil)
+					row := erroredReadRow(t, c, verb, id)
+					if verb == "list" {
+						apitest.CheckLightListRow(t, row)
+					} else {
+						assertLastTurnErrored(t, row, nil)
+					}
 				})
 			}
 		})

@@ -981,8 +981,8 @@ func (s *busyProcessRecordStore) RecordProcessEvidence(row store.Spawn, record s
 }
 
 // TestOneRowsFailedProcessRecordSparesAnother (b.x9o, Epic AC3): in one
-// list, a row whose process record is refused busy reports its attempt,
-// response-only, while another selected row's record commits.
+// list, a row whose process record is refused busy keeps its Light Row,
+// while another selected row's record commits.
 func TestOneRowsFailedProcessRecordSparesAnother(t *testing.T) {
 	t.Parallel()
 	e := newKillEnv(t)
@@ -992,15 +992,20 @@ func TestOneRowsFailedProcessRecordSparesAnother(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	rows := apitest.CheckLightList(t, []byte(jsonOf(t, list)))
+	if len(rows) != 2 {
+		t.Fatalf("list lost selected rows: %+v", list)
+	}
 	for _, row := range list.Spawns {
 		if row.InstanceID != busy.ID && row.InstanceID != fine.ID {
 			t.Fatalf("list returned unexpected row %s", row.InstanceID)
 		}
-		// This response-only list projection cannot be read back from storage.
+		want := store.StateWaiting
 		if row.InstanceID == busy.ID {
-			if got, want := conf(row.Confirmations.ProcessLiveness), "not_confirmed|-|-|"+confAt(now)+"|busy"; got != want {
-				t.Errorf("%s process record %s; want %s", row.InstanceID, got, want)
-			}
+			want = store.StateWorking
+		}
+		if row.State != want {
+			t.Errorf("%s state = %s; want %s", row.InstanceID, row.State, want)
 		}
 	}
 	// With no process checker, get cannot supply the record list must commit.

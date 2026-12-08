@@ -123,7 +123,7 @@ func TestCLIDeliveryFactsJudgeRealProcesses(t *testing.T) {
 				t.Fatalf("list spawns = %v; want the one row", list["spawns"])
 			}
 			row, _ := spawns[0].(map[string]any)
-			assertDeliveryKeys(t, "list's request", onlyRequestOf(t, "list", row))
+			apitest.CheckLightListRow(t, row)
 		})
 	}
 }

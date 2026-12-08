@@ -1,7 +1,7 @@
 package api_test
 
 // relay_delivery_test.go — a permission request's delivery facts (b.146 rules
-// 5, 14 and 15) as get-permission, get and list report them: rule 14's
+// 5, 14 and 15) as get-permission and get report them: rule 14's
 // liveness table, the check-before-read order, readers that never wait for
 // the write lock (problem 4) and hook_gone_at, the facts on the wire, and
 // requests recorded before schema v7, judged by time. Seeds: a relay-on row in
@@ -107,9 +107,9 @@ func (e *relayEnv) getPermission(t *testing.T, s api.GetPermissionStore) api.Get
 	return res
 }
 
-// listed returns request A's element of get's and of list's permission_requests
-// (nil when the row lists none).
-func (e *relayEnv) listed(t *testing.T) (fromGet, fromList *api.PermissionRequestInfo) {
+// listed checks the real list's Light Row against the same fixture's Full Row
+// and returns get's sole open request (nil when no request awaits an answer).
+func (e *relayEnv) listed(t *testing.T) *api.PermissionRequestInfo {
 	t.Helper()
 	row, err := api.Get(e.s, e.view(), e.id)
 	if err != nil {
@@ -119,13 +119,25 @@ func (e *relayEnv) listed(t *testing.T) (fromGet, fromList *api.PermissionReques
 	if err != nil || len(res.Spawns) != 1 {
 		t.Fatalf("List = %+v, %v; want the one row", res.Spawns, err)
 	}
+	listed := res.Spawns[0]
+	apitest.CheckLightListRow(t, paJSON(t, listed))
+	if listed.InstanceID != e.id || listed.State != row.State || listed.FamilyState != row.FamilyState || listed.Agent != row.Agent {
+		t.Errorf("list = %+v; want %s with get's state %s, family %s and agent %s", listed, e.id, row.State, row.FamilyState, row.Agent)
+	}
+	owners := []string{}
+	if len(row.FamilyOutstandingPrompts) != 0 {
+		owners = append(owners, e.id)
+	}
+	if marker := listed.PromptMarker; marker == nil || marker.Count != len(row.FamilyOutstandingPrompts) || !reflect.DeepEqual(marker.OwnerIDs, owners) {
+		t.Errorf("list marker = %+v; want count %d, owners %v", marker, len(row.FamilyOutstandingPrompts), owners)
+	}
+	if len(row.PermissionRequests) > 1 {
+		t.Fatalf("get requests = %+v; want at most one", row.PermissionRequests)
+	}
 	if len(row.PermissionRequests) == 1 {
-		fromGet = &row.PermissionRequests[0]
+		return &row.PermissionRequests[0]
 	}
-	if reqs := res.Spawns[0].PermissionRequests; len(reqs) == 1 {
-		fromList = &reqs[0]
-	}
-	return fromGet, fromList
+	return nil
 }
 
 // aliveIs renders a hook_alive value.
@@ -147,8 +159,8 @@ func aliveIs(b *bool) string {
 // (the start-time reader answers a zombie as no such process, internal/probe's
 // TestLinuxStartTimeReader); the same process alive is not_confirmed; an ack is
 // delivered.
-// get-permission, get and list report the same facts; a reader that finds a
-// request fallen back records hook_gone_at.
+// get-permission and get report the same facts; list returns only a Light Row.
+// A reader that finds a request fallen back records hook_gone_at.
 func TestDeliveryRule14Table(t *testing.T) {
 	t.Parallel()
 	other := relayEnvHook.Starttime + "1"
@@ -197,7 +209,7 @@ func TestDeliveryRule14Table(t *testing.T) {
 				e.now = e.settled
 			}
 
-			fromGet, fromList := e.listed(t)
+			fromGet := e.listed(t)
 			res := e.getPermission(t, e.s)
 
 			if res.Delivery != tc.want || aliveIs(res.HookAlive) != tc.alive || !res.ConfirmBy.Equal(e.settled) ||
@@ -208,13 +220,11 @@ func TestDeliveryRule14Table(t *testing.T) {
 			if gone := res.HookGoneAt != nil; gone != (tc.want == api.DeliveryFallenBack) || gone && !res.HookGoneAt.Equal(e.now) {
 				t.Errorf("hook_gone_at = %v; want %v only when fallen back", res.HookGoneAt, e.now)
 			}
-			for reader, got := range map[string]*api.PermissionRequestInfo{"get": fromGet, "list": fromList} {
-				switch {
-				case tc.acked && got != nil:
-					t.Errorf("%s lists the acked request %+v; want none (no request awaits an answer)", reader, got)
-				case !tc.acked && (got == nil || got.Delivery != tc.want || aliveIs(got.HookAlive) != tc.alive || !got.ConfirmBy.Equal(e.settled)):
-					t.Errorf("%s's request = %+v; want delivery %q, hook_alive %s, confirm_by %v", reader, got, tc.want, tc.alive, e.settled)
-				}
+			switch {
+			case tc.acked && fromGet != nil:
+				t.Errorf("get lists the acked request %+v; want none (no request awaits an answer)", fromGet)
+			case !tc.acked && (fromGet == nil || fromGet.Delivery != tc.want || aliveIs(fromGet.HookAlive) != tc.alive || !fromGet.ConfirmBy.Equal(e.settled)):
+				t.Errorf("get's request = %+v; want delivery %q, hook_alive %s, confirm_by %v", fromGet, tc.want, tc.alive, e.settled)
 			}
 		})
 	}
@@ -780,9 +790,10 @@ func TestFamilyPromptsAbsentCapability(t *testing.T) {
 			}
 			s := &narrowRecoveryStore{s: e.s}
 			list, err := api.List(s, e.view(), api.ListParams{})
-			if err != nil || len(list.Spawns) != 1 || list.Spawns[0].State != state {
+			if err != nil || len(list.Spawns) != 1 || list.Spawns[0].InstanceID != e.id || list.Spawns[0].State != state {
 				t.Fatalf("custom List = %+v, %v", list, err)
 			}
+			apitest.CheckLightListRow(t, paJSON(t, list.Spawns[0]))
 			if marker, present := paJSON(t, list.Spawns[0])["prompt_marker"]; !present || marker != nil {
 				t.Fatalf("custom prompt_marker = %v, present=%v; want explicit null", marker, present)
 			}
@@ -876,10 +887,10 @@ func TestFamilyPromptsDoNotRecordDescendantFallback(t *testing.T) {
 
 // TestReadersNeverWaitForTheWriteLock (b.146 problem 4 and the b.146
 // property): with another process holding the write lock and the store's
-// busy timeout at its largest, get-permission, get, get-many and list return at once
-// with the request fallen back and no hook_gone_at, and write none; once the
-// lock is free a reader records hook_gone_at, and later readers report that
-// first instant.
+// busy timeout at its largest, get-permission, get and get-many return at once
+// with the request fallen back and no hook_gone_at; list returns a Light Row.
+// All write none; once the lock is free a reader records hook_gone_at, and
+// later readers report that first instant.
 func TestReadersNeverWaitForTheWriteLock(t *testing.T) {
 	t.Parallel()
 	p := newPAEnv(t)
@@ -936,17 +947,6 @@ func TestReadersNeverWaitForTheWriteLock(t *testing.T) {
 			r := res.Spawns[0].PermissionRequests[0]
 			return r.HookGoneAt, r.Delivery
 		},
-		"list": func() (*time.Time, string) {
-			res, err := api.List(slow, e.view(), api.ListParams{})
-			if err != nil || len(res.Spawns) != 1 || len(res.Spawns[0].PermissionRequests) != 1 {
-				t.Fatalf("List = %+v, %v", res.Spawns, err)
-			}
-			r := res.Spawns[0].PermissionRequests[0]
-			if marker := res.Spawns[0].PromptMarker; marker == nil || marker.Count != 1 || !reflect.DeepEqual(marker.OwnerIDs, []string{e.id}) {
-				t.Fatalf("held-lock marker = %+v; want one prompt owned by %s", marker, e.id)
-			}
-			return r.HookGoneAt, r.Delivery
-		},
 	}
 	held := make(chan struct{})
 	close(held)
@@ -960,6 +960,18 @@ func TestReadersNeverWaitForTheWriteLock(t *testing.T) {
 			if delivery != api.DeliveryFallenBack || goneAt != nil {
 				t.Errorf("%s = delivery %q, hook_gone_at %v; want fallen_back with none recorded", name, delivery, goneAt)
 			}
+		}
+		start := time.Now()
+		res, err := api.List(slow, e.view(), api.ListParams{})
+		if took := time.Since(start); took > time.Second {
+			t.Errorf("list took %v under a held write lock; want it at once", took)
+		}
+		if err != nil || len(res.Spawns) != 1 || res.Spawns[0].InstanceID != e.id || res.Spawns[0].State != store.StateCheckPermission {
+			t.Fatalf("List = %+v, %v; want the selected check_permission row", res.Spawns, err)
+		}
+		apitest.CheckLightListRow(t, paJSON(t, res.Spawns[0]))
+		if marker := res.Spawns[0].PromptMarker; marker == nil || marker.Count != 1 || !reflect.DeepEqual(marker.OwnerIDs, []string{e.id}) {
+			t.Fatalf("held-lock marker = %+v; want one prompt owned by %s", marker, e.id)
 		}
 	})
 	release()
@@ -1099,8 +1111,8 @@ func hookGoneFailureDiagnostics(t *testing.T, path string, trace *hookGoneTrace)
 // clock, the first read records hook_gone_at at its instant in one write; over
 // one with hook_gone_at stored and a clock, it records that clock in one write.
 // Once stored, later reads attempt none, and get's observation reuses its one
-// judged read. list shows only requests awaiting an answer, so never a
-// pane-answered one.
+// judged read. List's request assembly reads only requests awaiting an answer,
+// so never a pane-answered one; its Light Rows contain no request details.
 func TestReadersSkipFallbackWritesThatStoreNothing(t *testing.T) {
 	t.Parallel()
 	get := func(e *relayEnv, s *readLeaseStore) error {
@@ -1260,7 +1272,7 @@ func TestPreV7RequestsFallBackByTime(t *testing.T) {
 }
 
 // TestDeliveryFactsOnTheWire (b.146 rule 15): get-permission's result and each
-// element of get's and list's permission_requests and of get's
+// element of get's permission_requests and of get's
 // unproven_requests carry every delivery fact as a JSON key, null when unset,
 // never omitted; pane_answer is none and pane_as null before any pane answer
 // (step 2b); proven_gone_at, proven_gone_how and unproven_since are null on
@@ -1268,14 +1280,14 @@ func TestPreV7RequestsFallBackByTime(t *testing.T) {
 func TestDeliveryFactsOnTheWire(t *testing.T) {
 	t.Parallel()
 	e := newRelayEnv(t, store.ProcessIdentity{})
-	fromGet, fromList := e.listed(t)
+	fromGet := e.listed(t)
 	row, err := api.Get(e.s, e.view(), e.id)
 	if err != nil || len(row.UnprovenRequests) != 1 {
 		t.Fatalf("Get = unproven_requests %+v, %v; want request A", row.UnprovenRequests, err)
 	}
 	facts := []string{"delivery", "confirm_by", "hook_alive", "hook_gone_at", "attempted_decision", "attempted_at", "tool_use_id",
 		"pane_answer", "pane_as", "proven_gone_at", "proven_gone_how", "unproven_since"}
-	for name, v := range map[string]any{"get-permission": e.getPermission(t, e.s), "get's request": fromGet, "list's request": fromList,
+	for name, v := range map[string]any{"get-permission": e.getPermission(t, e.s), "get's request": fromGet,
 		"get's unproven request": row.UnprovenRequests[0]} {
 		var m map[string]any
 		if err := json.Unmarshal([]byte(jsonOf(t, v)), &m); err != nil {

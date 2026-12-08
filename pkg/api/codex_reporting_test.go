@@ -1,7 +1,7 @@
 package api_test
 
 // codex_reporting_test.go — SR-8.1's reporting side on Codex rows (E4-T4): the
-// rows' relay requests as get-permission, get and list show them, and the
+// rows' relay requests as get-permission and get show them, and the
 // agent dimension (relayAgents) the decide delivery tests share. The delivery
 // contract is Claude's, unchanged: no Codex-specific delivery is tested.
 
@@ -44,7 +44,7 @@ var codexKinds = []struct {
 	{"network access", "Bash", `{ "command": "curl -sS -m 8 -o /dev/null -w fixture-np-%{http_code} http://example.com/", "description": "network-access http://example.com:80" }`},
 }
 
-// TestCodexRequestsReportedByteForByte: get-permission, get and list show a
+// TestCodexRequestsReportedByteForByte: get-permission and get show a
 // Codex request's tool_name and tool_input exactly as recorded (one case per
 // RN-7 kind), its tool_use_id null, on the wire too; its agent_id is recorded
 // as sent, a subagent's included (pkg/api shows no agent_id, so the store's
@@ -67,21 +67,16 @@ func TestCodexRequestsReportedByteForByte(t *testing.T) {
 				e.pc.Set(relayEnvHook.PID, procfix.Alive(relayEnvHook.Starttime))
 
 				res := e.getPermission(t, e.s)
-				fromGet, fromList := e.listed(t)
+				fromGet := e.listed(t)
 
 				if res.ToolName != k.toolName || res.ToolInput != k.toolInput || res.ToolUseID != nil {
 					t.Errorf("get-permission = tool_name %q, tool_input %q, tool_use_id %v; want %q, %q, null", res.ToolName, res.ToolInput, res.ToolUseID, k.toolName, k.toolInput)
 				}
-				for _, got := range []struct {
-					verb string
-					info *api.PermissionRequestInfo
-				}{{"get", fromGet}, {"list", fromList}} {
-					if got.info == nil {
-						t.Fatalf("%s lists no permission request", got.verb)
-					}
-					if got.info.ToolName != k.toolName || got.info.ToolInput != k.toolInput || got.info.ToolUseID != nil {
-						t.Errorf("%s = tool_name %q, tool_input %q, tool_use_id %v; want %q, %q, null", got.verb, got.info.ToolName, got.info.ToolInput, got.info.ToolUseID, k.toolName, k.toolInput)
-					}
+				if fromGet == nil {
+					t.Fatal("get lists no permission request")
+				}
+				if fromGet.ToolName != k.toolName || fromGet.ToolInput != k.toolInput || fromGet.ToolUseID != nil {
+					t.Errorf("get = tool_name %q, tool_input %q, tool_use_id %v; want %q, %q, null", fromGet.ToolName, fromGet.ToolInput, fromGet.ToolUseID, k.toolName, k.toolInput)
 				}
 				if wire := jsonOf(t, res); !strings.Contains(wire, `"tool_use_id":null`) {
 					t.Errorf("get-permission on the wire = %s; want tool_use_id null", wire)

@@ -1501,11 +1501,12 @@ func TestIdleScreenCommitAndRefreshFailures(t *testing.T) {
 					if len(r.Spawns) != 1 {
 						t.Fatalf("list lost selected row: %+v %v", r, er)
 					}
+					rows := apitest.CheckLightList(t, []byte(jsonOf(t, r)))
+					if rows[e.id] == nil || r.Spawns[0].State != store.StateWorking {
+						t.Fatalf("list changed selected identity/state: %+v", r)
+					}
 					displayed = r.Spawns[0].DisplayedState
-					if cut == "commit unconfirmed" {
-						// Invocation-local list projection: no later read can reproduce it.
-						record = r.Spawns[0].Confirmations.DisplayedState
-					} else {
+					if cut == "final refresh" {
 						// Match list's timeout without sampling: get must expose
 						// list's committed evidence, not hide it or supply its own.
 						readback := e.client(t, apitest.ConfigKeys{IdleScreenTimeoutSeconds: 60})
@@ -1534,7 +1535,9 @@ func TestIdleScreenCommitAndRefreshFailures(t *testing.T) {
 					if displayed != "" || after.DisplayEvidence != before.DisplayEvidence || after.DisplayObservation != before.DisplayObservation || after.ObservationVersion != before.ObservationVersion {
 						t.Fatal("unconfirmed commit advertised or persisted new evidence")
 					}
-					assertPaneRecord(t, record, start, e.now, store.ReasonCommitUnconfirmed)
+					if verb != "list" {
+						assertPaneRecord(t, record, start, e.now, store.ReasonCommitUnconfirmed)
+					}
 					for _, read := range readMain(t, e.s, api.RelayView{}, e.id) {
 						assertPaneRecord(t, read.records.DisplayedState, start, start, "")
 					}

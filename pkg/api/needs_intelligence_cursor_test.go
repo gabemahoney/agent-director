@@ -59,8 +59,12 @@ func TestCursorMissingFollowsStoredFilterAndLimit(t *testing.T) {
 	apitest.HoldWriteLock(t, e.dbPath, time.Minute)
 	listed, err := c.List(api.ListParams{State: []string{store.StateCheckPermission}, Limit: 1})
 	if err != nil || len(listed.Spawns) != 1 || listed.Spawns[0].InstanceID != binding.InstanceID || listed.Spawns[0].State != store.StateMissing ||
-		listed.Spawns[0].DisplayedState != "" || listed.Spawns[0].IdleScreenAvailability != api.IdleScreenUnavailable || len(listed.Spawns[0].PermissionRequests) != 0 {
+		listed.Spawns[0].DisplayedState != "" {
 		t.Fatalf("selected Cursor slot was replaced or not projected: %+v %v", listed, err)
+	}
+	apitest.CheckLightList(t, []byte(jsonOf(t, listed)))
+	if want := (&api.PromptMarker{Count: 1, OwnerIDs: []string{binding.InstanceID}}); !reflect.DeepEqual(listed.Spawns[0].PromptMarker, want) {
+		t.Fatalf("deferred Cursor lost its stored prompt marker: %+v; want %+v", listed.Spawns[0].PromptMarker, want)
 	}
 	missing, err := c.List(api.ListParams{State: []string{store.StateMissing}, Limit: 1})
 	if err != nil || len(missing.Spawns) != 0 {

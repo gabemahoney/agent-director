@@ -11,7 +11,7 @@ import (
 
 // PermissionRequestInfo is the projection of one permission request with its
 // delivery facts: an open one (still awaiting an answer, b.146 rule 9) in the
-// permission_requests of a `get` or `list` row in state `check_permission`;
+// permission_requests of a `get` or `get-many` row in state `check_permission`;
 // one that holds the dialog (not proven gone, b.146 step 2c, less a Cursor
 // request of an earlier launch; PermissionRow.HoldsDialog), open or closed in
 // agent-director's own records, in `get`'s unproven_requests (a row in any
@@ -351,7 +351,7 @@ func nullableTimestamp(s string) *string {
 
 // launchStartedAt maps a row's state and its launch start in milliseconds
 // (0 = absent) to the launch_started_at field shared by status, get and
-// list: nil unless the row is pending with a launch start, otherwise the
+// get-many: nil unless the row is pending with a launch start, otherwise the
 // instant in UTC at millisecond precision (SR-22.2).
 func launchStartedAt(state string, millis int64) *time.Time {
 	if state != store.StatePending || millis == 0 {

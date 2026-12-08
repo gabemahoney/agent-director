@@ -426,6 +426,10 @@ var displayAttemptRecord = regexp.MustCompile(`"displayed_state":\{"status":"not
 // never a second normalizer.
 func NormalizeReadSurfaceProbes(t testing.TB, out string, from, to time.Time, first map[string]string, c ReadSurfaceCase) string {
 	t.Helper()
+	if c.Verb == "list" {
+		CheckLightList(t, []byte(out))
+		return out // Light Rows contain no probe records to normalize.
+	}
 	AssertConfirmationsShape(t, out)
 	type row struct {
 		ID            string `json:"instance_id"`
@@ -499,9 +503,9 @@ var (
 	confirmationTime = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$`)
 )
 
-// AssertConfirmationsShape fails t unless out, one status, get, list or sweep
+// AssertConfirmationsShape fails t unless out, one status, get, get-many or sweep
 // result (b.x9o), gives every agent result (the result itself, or each of
-// list's spawns or sweep's checks) process_liveness alive, exited or unknown and confirmations
+// get-many's spawns or sweep's checks) process_liveness alive, exited or unknown and confirmations
 // of exactly the state, process_liveness and displayed_state records, each of
 // exactly status, confirmed_at, source, checked_at and reason, every one
 // present: statuses, sources and reasons from their enums, times RFC3339 UTC
