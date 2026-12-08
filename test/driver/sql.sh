@@ -23,6 +23,7 @@
 #
 # SQL_BUSY_TIMEOUT_MS sets the wait in whole milliseconds (default 5000).
 # The `.timeout` command it runs prints nothing, so the output is sqlite3's.
+# Batch mode and an empty init file keep user .sqliterc settings out of it.
 #
 # Exit status: sqlite3's own, or 2 when SQL_BUSY_TIMEOUT_MS is not whole
 # milliseconds.
@@ -35,4 +36,4 @@ if [[ ! "$ms" =~ ^[0-9]+$ ]]; then
     exit 2
 fi
 
-exec sqlite3 -cmd ".timeout ${ms}" "$@"
+exec sqlite3 -batch -init /dev/null -cmd ".timeout ${ms}" "$@"

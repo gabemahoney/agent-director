@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -254,8 +257,8 @@ func TestDriverReadsWaitOutAHeldLock(t *testing.T) {
 	}
 }
 
-// TestSQLShPassesArgumentsThrough: sql.sh's flags, SQL and stdin reach sqlite3
-// unchanged, so its exit status and output match a bare sqlite3's.
+// TestSQLShPassesArgumentsThrough: caller flags, SQL and stdin reach sqlite3
+// unchanged, with the same exit status and output under an empty init file.
 func TestSQLShPassesArgumentsThrough(t *testing.T) {
 	db := newStore(t)
 	sqlSh := driverScript(t, "sql.sh")
@@ -272,7 +275,7 @@ func TestSQLShPassesArgumentsThrough(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := run(t, nil, tc.stdin, sqlSh, tc.args...)
-			bare := run(t, nil, tc.stdin, "sqlite3", tc.args...)
+			bare := run(t, nil, tc.stdin, "sqlite3", append([]string{"-batch", "-init", "/dev/null"}, tc.args...)...)
 			if got.code != bare.code || got.stdout != bare.stdout || got.stderr != bare.stderr {
 				t.Errorf("sql.sh: %s\nsqlite3: %s\nwant the same exit status and output", got, bare)
 			}
@@ -283,6 +286,46 @@ func TestSQLShPassesArgumentsThrough(t *testing.T) {
 	}
 	if r := run(t, nil, "", "sqlite3", "-readonly", db, "SELECT count(*) FROM t;"); r.stdout != "1\n" {
 		t.Errorf("t has %q rows after the -readonly write, want 1", r.stdout)
+	}
+}
+
+// b.x6p: sqlite3 reads its passwd home's rc file even with a temporary HOME.
+func TestSQLShIgnoresPasswdHomeSQLiterc(t *testing.T) {
+	if os.Getenv(sandboxguard.EnvVar) != "1" {
+		t.Skip("writes passwd-home .sqliterc: sandbox only")
+	}
+	db := newStore(t)
+	u, err := user.LookupId(strconv.Itoa(os.Getuid()))
+	if err != nil || u.HomeDir == "" {
+		t.Fatalf("passwd home: user %v, error %v", u, err)
+	}
+	// Coordinate with retry.sh and operatorSQLiteRC in pkg/api, and gate the
+	// rc contents so unrelated sqlite3 processes see no changed settings.
+	lock, err := os.OpenFile(filepath.Join(os.TempDir(), "agent-director-sqliterc.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lock.Close() })
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	rcPath := filepath.Join(u.HomeDir, ".sqliterc")
+	f, err := os.OpenFile(rcPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(rcPath) })
+	_, err = f.WriteString(`.read '|printf "%s\n" "$AGENT_DIRECTOR_TEST_SQLITERC"'` + "\n")
+	closeErr := f.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("write rc: %v; close: %v", err, closeErr)
+	}
+	env := []string{"HOME=" + t.TempDir(), "AGENT_DIRECTOR_TEST_SQLITERC=.headers on"}
+	if r := run(t, env, "", "sqlite3", db, "SELECT v FROM t;"); r.code != 0 || r.stdout != "v\ntok-abc\n" {
+		t.Fatalf("plain sqlite3 must demonstrate the rc file applies: %s", r)
+	}
+	if r := run(t, env, "", driverScript(t, "sql.sh"), db, "SELECT v FROM t;"); r.code != 0 || r.stdout != "tok-abc\n" {
+		t.Fatalf("sql.sh must ignore passwd-home .sqliterc: %s", r)
 	}
 }
 
