@@ -2000,8 +2000,9 @@ func TestClaudeCompactSessionStartKeepsHeld(t *testing.T) {
 				t.Fatalf("compact scheduled %d startup hints; want one", len(jobs))
 			}
 			touched := e.wakeMtime(t)
-			if err := hook.RunClaudeStartupWake(context.Background(), e.st, jobs[0], func() bool { return true }, clock, clock.Now, newSilentLogger()); err != nil {
-				t.Fatal(err)
+			if err := hook.RunClaudeStartupWake(context.Background(), e.st, jobs[0], func() bool { return true }, clock, clock.Now, newSilentLogger()); err == nil ||
+				err.Error() != "startup wake budget exhausted with Held Messages" {
+				t.Fatalf("compact startup wake = %v; want budget exhaustion with custody Held", err)
 			}
 			if !touched() {
 				t.Error("compact's finite startup hint did not touch its endpoint")
@@ -2028,87 +2029,222 @@ func TestClaudeCompactSessionStartKeepsHeld(t *testing.T) {
 	}
 }
 
-// Q5 / t2.xis.oo.67: discard every pre-watch hint, release only the finite
-// startup job, then drive FileChanged. No subsequent send or Stop rescues it.
-// Neither startup nor resume creates a force (SR-4.4).
-func TestClaudeStartupWakeDeliversHeldInOrder(t *testing.T) {
+// startupWatcherClock samples real wake-file changes around virtual sleeps.
+// Registration takes a fresh baseline, so a pre-watch touch is genuinely lost.
+type startupWatcherClock struct {
+	*advancingClock
+	sample func()
+}
+
+func (c *startupWatcherClock) Sleep(ctx context.Context, d time.Duration) {
+	c.sample()
+	c.advancingClock.Sleep(ctx, d)
+	c.sample()
+}
+
+// Regression b.z6v: Claude may install FileChanged after the first startup
+// touch. Only a later mtime change may invoke its owned callback.
+func TestClaudeStartupWakeDelayedWatch(t *testing.T) {
 	for _, resumed := range []bool{true, false} {
-		t.Run(fmt.Sprintf("resume=%v", resumed), func(t *testing.T) {
+		for _, delay := range []time.Duration{0, 240, 260, 320, 500, 1000, 4500, 6000} {
+			t.Run(fmt.Sprintf("resume=%v/watch_%dms", resumed, delay), func(t *testing.T) {
+				now := time.Now()
+				clock := &startupWatcherClock{advancingClock: &advancingClock{now: &now}}
+				var job hook.ClaudeStartupWake
+				configure := func(e *wakeEnv, hc *hook.HandleConfig) {
+					hc.Now = clock.Now
+					hc.ScheduleClaudeStartupWake = func(j hook.ClaudeStartupWake) error { job = j; return nil }
+				}
+				var e *wakeEnv
+				if resumed {
+					e = newResumedWakeEnvWithHeld(t, []string{"first", "second"}, configure)
+				} else {
+					e = newWakeEnv(t, store.StatePending, apitest.WithTurnStarts(0), apitest.WithRawAgentArgs(`["--model","opus"]`))
+					hc := hookConfig(envHook(e.id, ""), e.parent)
+					configure(e, &hc)
+					e.admit(t, "0", "first")
+					e.admit(t, "1", "second")
+					want := `{"hookSpecificOutput":{"hookEventName":"SessionStart","watchPaths":["` + e.endpoint + `"]}}` + "\n"
+					if got := ssgHandleWith(t, e.st, hc, string(e.payload(t, "session-start-startup.json", map[string]any{
+						"transcript_path": writeTranscript(t, wakeSession)})), newSilentLogger()); got != want {
+						t.Fatalf("SessionStart = %q; want %q", got, want)
+					}
+				}
+				e.now = clock.Now
+				if job.LaunchToken != e.token {
+					t.Fatal("SessionStart did not schedule this Launch")
+				}
+				exitedAt := clock.Now()
+				registered := false
+				var mtime time.Time
+				var prompts []string
+				clock.sample = func() {
+					info, err := os.Stat(e.endpoint)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !registered {
+						if !clock.Now().Before(exitedAt.Add(delay * time.Millisecond)) {
+							registered, mtime = true, info.ModTime()
+						}
+						return
+					}
+					if !mtime.Equal(info.ModTime()) {
+						mtime = info.ModTime()
+						if got := e.wake(t); got != "" {
+							prompts = append(prompts, got)
+						}
+					}
+				}
+				clock.sample()
+				var logs bytes.Buffer
+				err := hook.RunClaudeStartupWake(context.Background(), e.st, job, func() bool { return true }, clock, clock.Now, log.New(&logs, "", 0))
+				clock.sample()
+				if delay == 6000 {
+					if err == nil || err.Error() != "startup wake budget exhausted with Held Messages" || logs.Len() != 0 {
+						t.Errorf("unreachable watcher: error=%v, log=%q; want exhaustion returned for executable logging", err, logs.String())
+					}
+					if o := e.observe(t); o.HeldCount != 2 || len(prompts) != 0 {
+						t.Fatalf("unreachable watcher: Held=%d prompts=%q; want two Held, no output", o.HeldCount, prompts)
+					}
+				} else {
+					want := "[agent-director: message 1 of 2]\nfirst\n\n[agent-director: message 2 of 2]\nsecond"
+					if err != nil || !reflect.DeepEqual(prompts, []string{want}) {
+						t.Fatalf("watch delay %v: prompts=%q error=%v; want exactly one ordered take-in", delay*time.Millisecond, prompts, err)
+					}
+					e.assertRaced(t, "0", "1")
+					if o := e.observe(t); o.HeldCount != 0 || o.HandoverCount != 0 || o.AwaitingTurnStart != 1 {
+						t.Fatalf("after output: %+v; want no Held and one awaiting take evidence", o)
+					}
+					// Coalesced/repeated changes cannot issue the same Message again,
+					// either while awaiting take evidence or after its exact sighting.
+					for _, taken := range []bool{false, true} {
+						if taken {
+							e.fire(t, e.payload(t, "user-prompt-submit.json", map[string]any{"prompt": claudeWake(want)}))
+						}
+						if err := store.TouchBusySendWake(e.endpoint); err != nil {
+							t.Fatal(err)
+						}
+						clock.sample()
+						if len(prompts) != 1 {
+							t.Fatalf("duplicate take-in (taken=%v): %q", taken, prompts)
+						}
+					}
+					if o := e.observe(t); o.AwaitingTurnStart != 0 {
+						t.Fatalf("after take evidence: %+v; want awaiting cleared", o)
+					}
+					if !clock.Now().Before(job.Deadline) {
+						t.Error("startup job continued after Messages were claimed")
+					}
+				}
+				if clock.Now().After(job.Deadline) {
+					t.Error("startup job exceeded its finite budget")
+				}
+				if n := storefix.ReadBusySendCounts(t, e.db).Forces; n != 0 {
+					t.Errorf("startup wake created %d forces", n)
+				}
+			})
+		}
+	}
+}
+
+// Regression b.z6v: every retry revalidates current authority and custody;
+// the first touch is never permission to continue after an intervening change.
+func TestClaudeStartupWakeStopsDuringRetry(t *testing.T) {
+	for _, change := range []string{"ended", "uncovered", "forced", "claimed"} {
+		t.Run(change, func(t *testing.T) {
+			e := newWakeEnv(t, store.StateWaiting)
+			e.admit(t, "held", "hello")
 			now := time.Now()
 			clock := &advancingClock{now: &now}
-			var jobs []hook.ClaudeStartupWake
-			configure := func(e *wakeEnv, hc *hook.HandleConfig) {
-				hc.Now = clock.Now
-				hc.ScheduleClaudeStartupWake = func(job hook.ClaudeStartupWake) error {
-					jobs = append(jobs, job)
-					return nil
-				}
-			}
-			var e *wakeEnv
-			if resumed {
-				// These Messages were accepted on the old, ended Launch.
-				e = newResumedWakeEnvWithHeld(t, []string{"first", "second"}, configure)
-			} else {
-				e = newWakeEnv(t, store.StatePending, apitest.WithTurnStarts(0), apitest.WithRawAgentArgs(`["--model","opus"]`))
-				hc := hookConfig(envHook(e.id, ""), e.parent)
-				configure(e, &hc)
-				e.admit(t, "0", "first")
-				e.admit(t, "1", "second")
-				var out bytes.Buffer
-				if err := hook.Handle(context.Background(), bytes.NewReader(e.payload(t, "session-start-startup.json", map[string]any{
-					"transcript_path": writeTranscript(t, wakeSession)})), &out, e.st, hc, newSilentLogger()); err != nil {
-					t.Fatal(err)
-				}
-				want := `{"hookSpecificOutput":{"hookEventName":"SessionStart","watchPaths":["` + e.endpoint + `"]}}` + "\n"
-				if out.String() != want {
-					t.Fatalf("SessionStart = %q; want %q", out.String(), want)
-				}
-			}
-			if len(jobs) != 1 {
-				t.Fatalf("scheduled %d startup jobs; want one", len(jobs))
-			}
-			if o := e.observe(t); o.HeldCount != 2 || o.HandoverCount != 0 {
-				t.Fatalf("before watch registration = %+v; want two Held, no hand-over", o)
-			}
-			// Consume SessionStart output and install the watch only now. Aging
-			// the file discards admission's touch and SessionStart preparation.
+			job := hook.ClaudeStartupWake{InstanceID: e.id, LaunchToken: e.token, SessionID: wakeSession,
+				ParentPID: e.parent.PID, ParentStart: e.parent.Start, Deadline: now.Add(5 * time.Second)}
 			touched := e.wakeMtime(t)
-			exited := false
-			clock.runAt, clock.run = 1, func() {
-				if touched() {
-					t.Error("startup job touched before SessionStart exit")
+			transitioned := false
+			clock.runAt, clock.run = 2, func() {
+				if !touched() {
+					t.Fatal("no first touch before retry")
 				}
-				exited = true
+				switch change {
+				case "ended":
+					e.fire(t, e.payload(t, "session-end-prompt-input-exit.json", nil))
+				case "uncovered":
+					if err := apitest.SeedBusySendCoverage(e.db, e.id, store.BusySendNotCovered, store.BusySendCovered); err != nil {
+						t.Fatal(err)
+					}
+				case "forced":
+					e.force(t)
+					// This later Message remains Held beyond the force cutoff.
+					e.admit(t, "later", "after force cutoff")
+				case "claimed":
+					if got := e.wake(t); got != "[agent-director: message 1 of 1]\nhello" {
+						t.Fatalf("claim output = %q", got)
+					}
+				}
+				touched = e.wakeMtime(t)
+				transitioned = true
 			}
-			if err := hook.RunClaudeStartupWake(context.Background(), e.st, jobs[0], func() bool { return exited }, clock, clock.Now, newSilentLogger()); err != nil {
+			if err := hook.RunClaudeStartupWake(context.Background(), e.st, job, func() bool { return true }, clock, clock.Now, newSilentLogger()); err != nil {
 				t.Fatal(err)
 			}
-			if !touched() || now.Sub(jobs[0].Deadline.Add(-5*time.Second)) < 250*time.Millisecond || !now.Before(jobs[0].Deadline) {
-				t.Fatalf("post-watch hint touched=%v, finished=%v, deadline=%v", touched(), now, jobs[0].Deadline)
+			if !transitioned || touched() || !clock.Now().Before(job.Deadline) {
+				t.Fatalf("retry did not stop: transitioned=%v touched=%v at=%v", transitioned, touched(), clock.Now())
 			}
-			if o := e.observe(t); o.HeldCount != 2 || o.HandoverCount != 0 {
-				t.Fatalf("startup hint delivered without FileChanged: %+v", o)
+		})
+	}
+}
+
+// Regression b.z6v, F1: a terminal observation must use facts after the
+// final callback wait, and an unreadable observation cannot confirm Held.
+func TestClaudeStartupWakeTerminalObservation(t *testing.T) {
+	for _, change := range []string{"claimed", "ended", "uncovered", "forced", "unreadable"} {
+		t.Run(change, func(t *testing.T) {
+			e := newWakeEnv(t, store.StateWaiting)
+			e.admit(t, "held", "hello")
+			start := time.Now()
+			now := start
+			clock := &startupWatcherClock{advancingClock: &advancingClock{now: &now}}
+			e.now = clock.Now
+			st := &failRouteFacts{Store: e.st}
+			job := hook.ClaudeStartupWake{InstanceID: e.id, LaunchToken: e.token, SessionID: wakeSession,
+				ParentPID: e.parent.PID, ParentStart: e.parent.Start, Deadline: start.Add(5 * time.Second)}
+			transitioned := false
+			touched := e.wakeMtime(t)
+			clock.sample = func() {
+				if transitioned || clock.Now().Before(start.Add(4550*time.Millisecond)) {
+					return
+				}
+				switch change {
+				case "claimed":
+					if got := e.wake(t); got != "[agent-director: message 1 of 1]\nhello" {
+						t.Fatalf("terminal claim output = %q", got)
+					}
+				case "ended":
+					e.fire(t, e.payload(t, "session-end-prompt-input-exit.json", nil))
+				case "uncovered":
+					if err := apitest.SeedBusySendCoverage(e.db, e.id, store.BusySendNotCovered, store.BusySendCovered); err != nil {
+						t.Fatal(err)
+					}
+				case "forced":
+					e.force(t)
+					e.admit(t, "later", "after force cutoff")
+				case "unreadable":
+					st.n = 1
+				}
+				touched = e.wakeMtime(t)
+				transitioned = true
 			}
-			want := "[agent-director: message 1 of 2]\nfirst\n\n[agent-director: message 2 of 2]\nsecond"
-			if got := e.wake(t); got != want {
-				t.Fatalf("FileChanged = %q; want %q", got, want)
+			var logs bytes.Buffer
+			err := hook.RunClaudeStartupWake(context.Background(), st, job, func() bool { return true }, clock, clock.Now, log.New(&logs, "", 0))
+			if change == "unreadable" {
+				if err == nil || !strings.Contains(err.Error(), "injected route-facts read failure") || strings.Contains(err.Error(), "with Held Messages") {
+					t.Fatalf("terminal unreadable facts = %v; want a read error, no Held assertion", err)
+				}
+			} else if err != nil {
+				t.Fatalf("terminal %s = %v; want no exhaustion error", change, err)
 			}
-			e.assertRaced(t, "0", "1")
-			if o := e.observe(t); o.HeldCount != 0 || o.HandoverCount != 0 || o.AwaitingTurnStart != 1 {
-				t.Fatalf("after FileChanged = %+v; want Final Results and one hand-over awaiting exact take evidence", o)
-			}
-			if got := e.wake(t); got != "" {
-				t.Fatalf("repeated FileChanged duplicated prompt %q", got)
-			}
-			e.fire(t, e.payload(t, "user-prompt-submit.json", map[string]any{"prompt": claudeWake(want)}))
-			if o := e.observe(t); o.AwaitingTurnStart != 0 || o.HandoverCount != 0 {
-				t.Fatalf("after exact take evidence = %+v; want awaiting cleared and Results still Final", o)
-			}
-			if got := e.wake(t); got != "" {
-				t.Errorf("wake after take duplicated prompt %q", got)
-			}
-			if n := storefix.ReadBusySendCounts(t, e.db).Forces; n != 0 {
-				t.Errorf("startup delivery created %d forces; want none (SR-4.4)", n)
+			if !transitioned || touched() || logs.Len() != 0 || !clock.Now().Before(job.Deadline.Add(-250*time.Millisecond)) {
+				t.Fatalf("terminal transition=%v touched=%v log=%q at=%v; want fresh observation before watchdog notice", transitioned, touched(), logs.String(), clock.Now().Sub(start))
 			}
 		})
 	}
@@ -2178,6 +2314,7 @@ func TestClaudeStartupWakeRevalidatesAndExpires(t *testing.T) {
 				wantErr = true
 			case "unreadable facts":
 				st = &failRouteFacts{Store: e.st, n: 1}
+				wantErr = true
 			}
 			var logs bytes.Buffer
 			err := hook.RunClaudeStartupWake(ctx, st, job, func() bool { return name != "hook never exits" }, clock, clock.Now, log.New(&logs, "", 0))
@@ -2194,8 +2331,8 @@ func TestClaudeStartupWakeRevalidatesAndExpires(t *testing.T) {
 			} else if touched() {
 				t.Error("refused startup job touched the endpoint")
 			}
-			if name == "hook never exits" && !now.Equal(job.Deadline) {
-				t.Errorf("never-exiting hook stopped at %v; want its finite deadline %v", now, job.Deadline)
+			if name == "hook never exits" && !now.Before(job.Deadline.Add(-250*time.Millisecond)) {
+				t.Errorf("never-exiting hook stopped at %v; want time for diagnostics before %v", now, job.Deadline)
 			}
 			if now.After(job.Deadline) {
 				t.Error("startup job exceeded its budget")
@@ -2204,8 +2341,11 @@ func TestClaudeStartupWakeRevalidatesAndExpires(t *testing.T) {
 			if r := e.result(t, "held"); r.Final || r.Class != store.BusySendClassHeld {
 				t.Errorf("startup job changed Held custody: %+v", r)
 			}
-			if name == "unreadable facts" && !strings.Contains(logs.String(), "injected route-facts read failure") {
-				t.Errorf("read failure not diagnosed: %q", logs.String())
+			if name == "unreadable facts" && (err == nil || !strings.Contains(err.Error(), "injected route-facts read failure")) {
+				t.Errorf("read failure not returned for executable logging: %v", err)
+			}
+			if logs.Len() != 0 {
+				t.Errorf("startup function duplicated executable diagnostics: %q", logs.String())
 			}
 		})
 	}
@@ -2749,7 +2889,7 @@ func TestClaudeSteerForces(t *testing.T) {
 //   - the ordinary FileChanged wake, the one handler and commit that the
 //     parent Stop (TestClaudeTurnEndResignals), the idle prompt and admission
 //     (TestClaudeWakeDeliversHeldPrompts) and the startup job
-//     (TestClaudeStartupWakeDeliversHeldInOrder) only notify, its hand-over
+//     (TestClaudeStartupWakeDelayedWatch) only notify, its hand-over
 //     claimed before the claim lands at its last look;
 //   - a parent PostToolBatch steer in a turn the agent started after the
 //     claim. (A steer prepared before the claim cannot reach the fence: the

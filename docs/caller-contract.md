@@ -1064,11 +1064,15 @@ switch completed or repeat the resume automatically.
 A resume without a delivery switch keeps saved defaults with the call's
 overrides, and carries Held Messages in accepted order with their options. They
 wait `agent_starting` while the row is `pending`. After Claude's SessionStart
-registers the wake path, startup makes one bounded wake attempt so an idle
-resumed agent receives Held Messages without another send or turn. A spawn
+reports the wake path, startup repeats wake hints with backoff within a
+five-second budget so a delayed watch can still receive a hint. An idle resumed
+agent can receive Held Messages without another send or turn. A spawn
 without a startup prompt gets the same wake; with a startup prompt, its first
-turn's end enables delivery. A failed startup wake is logged and leaves
-Messages Held for the next eligible event. `sweep` and reads can
+turn's end enables delivery. Startup stops when the Messages are claimed, the
+launch changes or ends, or a force call takes over. Before reporting Held exhaustion,
+startup rechecks eligibility and custody. Confirmed Held Messages and an
+unreadable final check produce different diagnostics. Startup changes no
+Message custody; Messages still Held await the next eligible event. `sweep` and reads can
 [notify the wake after confirmed Claude turn recovery](#lost-end-of-turn-reports);
 only the owned callback delivers.
 A failed launch leaves them Held, waiting `launch_ended`.
