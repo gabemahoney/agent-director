@@ -79,6 +79,14 @@ func main() {
 `Version` reads build metadata without store or tmux access. Use `List` to
 check store access.
 
+`New` can use absolute `Options.ConfigPath` and `Options.StorePath` with
+HOME unset, empty or relative. Only paths that need HOME require it:
+the default config path, `~/` values, relative config `db_path` or
+`error_log_path`, and defaults actually used. Unused store and log defaults
+do not require HOME. Explicit config fields are still checked even when
+`StorePath` overrides the store. HOME refusals and structured error facts
+are in the [caller contract](../../docs/caller-contract.md#caller-contract).
+
 `Close` releases this client's store. Audit reporting belongs to the host
 process lifetime; closing a client does not drain accepted process audit
 events or certify their durability.
@@ -756,7 +764,9 @@ For uncovered agents, `SendKeys` answers a pane request using `RequestToken`, `A
 Local errors carry such facts in `api.DetailedError`: its `Err`
 holds the catalogued sentinel (`errors.Is` sees through it) and `Details`
 the object; `api.ErrDetails(err)` returns the `Details` of the first one in
-`err`'s chain, or nil. Delegated `resume` uses the [raw details described below](#errors).
+`err`'s chain. Delegated `resume` uses the [raw details described below](#errors).
+Without either, a required HOME-path refusal returns `{reason: "no_home"}`;
+unrelated errors return nil.
 `ErrPaneChanged` (`PaneChangedDetails`),
 `ErrPaneAnswerInProgress` (`PaneAnswerInProgressDetails`),
 `ErrClaimTooSoon` (`ClaimTooSoonDetails`), `ErrDialogMaybeOpen`

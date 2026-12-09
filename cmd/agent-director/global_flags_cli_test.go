@@ -252,7 +252,7 @@ func TestGlobalFlagCreateIfMissing_StoreOpened(t *testing.T) {
 // included, because the config path cannot be expanded; the store's own
 // refusal of a "~/" path is internal/store's TestRefusedStorePathCreatesNothing (b.4uz).
 func TestGlobalFlag_HomeTildeWithoutHOME_Refused(t *testing.T) {
-	const noHome = `: HOME is unset or empty, so there is no home directory to expand "~" against`
+	const noHome = `: no home directory: HOME is unset or empty`
 	for _, tc := range []struct {
 		name, wantErr, wantDesc string
 		argv                    []string
@@ -260,7 +260,7 @@ func TestGlobalFlag_HomeTildeWithoutHOME_Refused(t *testing.T) {
 		{"--home ~ list", "ErrInvalidFlags", `--home "~"` + noHome, []string{"--home", "~", "list"}},
 		{"--home=~/x list", "ErrInvalidFlags", `--home "~/x"` + noHome, []string{"--home=~/x", "list"}},
 		{"--home ~ version", "ErrInvalidFlags", `--home "~"` + noHome, []string{"--home", "~", "version"}},
-		{"--store-path ~/s.db list", "ErrStoreOpen", "api: expand config path: expand tilde: $HOME is not defined",
+		{"--store-path ~/s.db list", "ErrStoreOpen", "config path: no home directory: HOME is unset or empty",
 			[]string{"--store-path", "~/s.db", "list"}},
 	} {
 		for _, unset := range []bool{false, true} {

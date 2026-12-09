@@ -10,7 +10,67 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/cwdfix"
 )
+
+// b.n81: fallback process HOME must be absolute; an explicit launch HOME,
+// even empty, always wins over ambient HOME without mutating the caller map.
+func TestEffectiveHomePrecedence(t *testing.T) {
+	// Serial: this table changes process HOME and cwd.
+	for _, tc := range []struct {
+		name, process, explicit string
+		present, valid          bool
+	}{
+		{name: "unset fallback", process: "unset"},
+		{name: "empty fallback"},
+		{name: "relative fallback", process: "rel"},
+		{name: "absolute fallback", process: "absolute", valid: true},
+		{name: "empty explicit blocks fallback", process: "absolute", present: true},
+		{name: "relative explicit blocks fallback", process: "absolute", explicit: "rel", present: true},
+		{name: "absolute explicit wins", process: "absolute", explicit: "absolute", present: true, valid: true},
+		{name: "absolute explicit repairs unset", process: "unset", explicit: "absolute", present: true, valid: true},
+		{name: "absolute explicit repairs relative", process: "rel", explicit: "absolute", present: true, valid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cwd := cwdfix.Temp(t)
+			ambient, selected := t.TempDir(), t.TempDir()
+			process := tc.process
+			if process == "absolute" {
+				process = ambient
+			}
+			t.Setenv("HOME", process)
+			if process == "unset" {
+				if err := os.Unsetenv("HOME"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			env := map[string]string{"KEEP": "value"}
+			want := ambient
+			if tc.present {
+				env["HOME"] = tc.explicit
+				if tc.explicit == "absolute" {
+					env["HOME"] = selected
+				}
+				want = env["HOME"]
+			}
+			beforeEnv, before := maps.Clone(env), nativeHomeTree(t, cwd)
+			got, err := effectiveHome(env)
+			if tc.valid {
+				if err != nil || got != want {
+					t.Errorf("effectiveHome = %q, %v; want %q", got, err, want)
+				}
+			} else if err == nil || got != "" {
+				t.Errorf("effectiveHome = %q, %v; want empty path and refusal", got, err)
+			}
+			if !maps.Equal(env, beforeEnv) {
+				t.Error("effectiveHome mutated explicit environment")
+			}
+			if after := nativeHomeTree(t, cwd); !reflect.DeepEqual(after, before) {
+				t.Errorf("effectiveHome changed cwd: before=%v after=%v", before, after)
+			}
+		})
+	}
+}
 
 // b.e37: readiness's successful, unsupported and failed observations are
 // final. A wrapper changing its answer cannot trigger a second probe.

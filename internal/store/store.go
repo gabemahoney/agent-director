@@ -21,6 +21,10 @@ import (
 	"github.com/gabemahoney/agent-director/internal/layout"
 )
 
+// ErrStoreOpen is the shared client/store construction failure category.
+// Specific schema errors retain their own categories.
+var ErrStoreOpen = errors.New("ErrStoreOpen")
+
 // ErrSchemaMismatch is returned by Open/OpenOrInit when the SQLite
 // user_version is non-zero and does not match the schema version this binary
 // understands, and when a store at the current version has no valid store id
@@ -58,7 +62,7 @@ var ErrOldLayout = errors.New("store: this host still has the old agent-director
 // --store-path or Options.StorePath, and no [store] db_path set in the config
 // file (config.Store.DbPathSet), and before anything that can create a file.
 func CheckOldLayout() error {
-	home, err := os.UserHomeDir()
+	home, err := layout.HomeDir()
 	if err != nil || !filepath.IsAbs(home) {
 		return nil
 	}
@@ -74,9 +78,9 @@ func CheckOldLayout() error {
 // user. Callers should use errors.Is to detect it.
 var ErrStoreNotInitialized = errors.New("store: database not initialized")
 
-// errNoHome is returned, wrapped, by Open and OpenOrInit when path starts
-// with "~/" and no home directory can be determined (HOME unset or empty);
-// see expandTilde. Nothing is opened or created.
+// errNoHome is returned, wrapped, by Open and OpenOrInit for bare "~" or
+// leading "~/" when layout.HomeDir refuses unset, empty or relative HOME.
+// See expandTilde. Nothing is opened or created.
 var errNoHome = errors.New("no home directory")
 
 // errEmptyPath is returned, wrapped, by Open and OpenOrInit for an empty
@@ -185,9 +189,9 @@ func Open(path string) (*Store, error) {
 // turning the wait off, is never passed on: the store opens with
 // DefaultBusyTimeoutMs instead (see busyTimeoutOrDefault).
 //
-// A bare "~" or leading "~/" in path is expanded against $HOME; with HOME unset or empty
-// it is refused, never resolved against another home (see expandTilde). An
-// empty path is refused (see resolvePath).
+// A bare "~" or leading "~/" in path is expanded through layout.HomeDir.
+// Unset, empty or relative HOME is refused, without another home source
+// (see expandTilde). An empty path is refused (see resolvePath).
 //
 // On any error the caller does not need to close anything —
 // OpenWithBusyTimeout cleans up the partially-opened *sql.DB before
@@ -220,9 +224,9 @@ func OpenOrInit(path string) (*Store, error) {
 // OpenWithBusyTimeout, a value outside 1 to math.MaxInt32 included: the store
 // opens with DefaultBusyTimeoutMs instead (see busyTimeoutOrDefault).
 //
-// A bare "~" or leading "~/" in path is expanded against $HOME; with HOME unset or empty
-// it is refused, never resolved against another home (see expandTilde). An
-// empty path is refused (see resolvePath).
+// A bare "~" or leading "~/" in path is expanded through layout.HomeDir.
+// Unset, empty or relative HOME is refused, without another home source
+// (see expandTilde). An empty path is refused (see resolvePath).
 //
 // On any error the caller does not need to close anything —
 // OpenOrInitWithBusyTimeout cleans up the partially-opened *sql.DB before

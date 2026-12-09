@@ -53,7 +53,7 @@ func TestAdviceFollow_B26_DeliveryMissingResumeSources(t *testing.T) {
 			fields := apitest.TemplateFields{Delivery: ptr("busy_send")}
 			if tc.source != "" {
 				name = seedRecordTemplate(t, fields)
-				path := filepath.Join(config.TemplatesDir(), name+".toml")
+				path := filepath.Join(mustTemplatesDir(t), name+".toml")
 				switch tc.source {
 				case "deleted":
 					if err := os.Remove(path); err != nil {
@@ -113,7 +113,7 @@ func TestAdviceFollow_B26_DeliveryMissingResumeSources(t *testing.T) {
 			ordered.ConfirmedDelivery = ptr(false)
 			before := e.snapshotBusy(t, "resume", r)
 			files := delegateFiles(t, os.Getenv("HOME"))
-			templates := snapshotTrees(t, []string{config.TemplatesDir()})
+			templates := snapshotTrees(t, []string{mustTemplatesDir(t)})
 			_, err := e.resumeWith(w, r.ID, ordered)
 			assertDeliveryMissing(t, err, name != "")
 			assertResultsUnchanged()
@@ -159,7 +159,7 @@ func TestAdviceFollow_B26_DeliveryMissingResumeSources(t *testing.T) {
 				t.Errorf("call recovery saved a Template link: %v; want %v", row.TemplateName, before.cols.TemplateName)
 			}
 			if !tc.templateFix {
-				if got := snapshotTrees(t, []string{config.TemplatesDir()}); !reflect.DeepEqual(got, templates) {
+				if got := snapshotTrees(t, []string{mustTemplatesDir(t)}); !reflect.DeepEqual(got, templates) {
 					// Launch files may change, but no recovery rewrites a Template.
 					t.Error("call recovery changed Template files")
 				}
@@ -220,7 +220,7 @@ func TestAdviceFollow_A35_DeliveryUnsupportedSources(t *testing.T) {
 					}
 					if source != "call" {
 						p.Template = "source"
-						if _, err := apitest.SeedTemplate(config.TemplatesDir(), "source", apitest.TemplateBody(apitest.TemplateFields{Delivery: ptr("busy_send")})); err != nil {
+						if _, err := apitest.SeedTemplate(mustTemplatesDir(t), "source", apitest.TemplateBody(apitest.TemplateFields{Delivery: ptr("busy_send")})); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -266,7 +266,7 @@ func TestAdviceFollow_A35_DeliveryUnsupportedSources(t *testing.T) {
 					}
 					p.Delivery = nil
 					if source == "template" {
-						if _, err := apitest.SeedTemplate(config.TemplatesDir(), "source", apitest.TemplateBody(apitest.TemplateFields{})); err != nil {
+						if _, err := apitest.SeedTemplate(mustTemplatesDir(t), "source", apitest.TemplateBody(apitest.TemplateFields{})); err != nil {
 							t.Fatal(err)
 						}
 					} else if source == "both" {
@@ -454,7 +454,7 @@ func TestAdviceFollow_B25_ResumeTemplateUnreadable(t *testing.T) {
 	// Serial: it checks every record written to the shared trail since its mark.
 	adviceAssertGoDoc(t, "resume.go", "Resume",
 		"Fix the Template, or state delivery on the call; a switch to busy_send still reads the Template for its Agent Defaults.")
-	if err := os.MkdirAll(config.TemplatesDir(), 0o700); err != nil {
+	if err := os.MkdirAll(mustTemplatesDir(t), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, k := range []struct {
@@ -466,7 +466,7 @@ func TestAdviceFollow_B25_ResumeTemplateUnreadable(t *testing.T) {
 			writeRecordTemplate(t, name, apitest.TemplateFields{Delivery: ptr("")})
 		}},
 		{"unreadable", "ErrInternal", false, func(t *testing.T, name string) {
-			if err := os.Mkdir(filepath.Join(config.TemplatesDir(), name+".toml"), 0o700); err != nil {
+			if err := os.Mkdir(filepath.Join(mustTemplatesDir(t), name+".toml"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -480,7 +480,7 @@ func TestAdviceFollow_B25_ResumeTemplateUnreadable(t *testing.T) {
 			if k.seed == nil {
 				name = "unsafe/" + name
 			} else {
-				t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(config.TemplatesDir(), name+".toml")) })
+				t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(mustTemplatesDir(t), name+".toml")) })
 				k.seed(t, name)
 			}
 			_, loadErr := config.LoadTemplate(name)

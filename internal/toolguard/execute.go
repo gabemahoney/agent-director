@@ -1,18 +1,19 @@
 package toolguard
 
 import (
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/gabemahoney/agent-director/internal/layout"
 )
 
 // decideExecute checks literal spellings, not shell syntax or carried fields.
 // Secret forms, case comparison and cancellation belong to the same resolver
 // as File Tools; no command target is opened or resolved.
 func decideExecute(p payload, entries []string, paths pathResolver) reason {
-	home := os.Getenv("HOME")
-	if !filepath.IsAbs(home) || strings.IndexByte(home, 0) >= 0 {
+	home, homeErr := layout.HomeDir()
+	if homeErr != nil || strings.IndexByte(home, 0) >= 0 {
 		return checkFailed
 	}
 	secrets, err := paths.secretForms(entries)

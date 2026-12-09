@@ -29,8 +29,7 @@ func TestValidateTemplateName(t *testing.T) {
 }
 
 // TestTemplatesDir: the templates dir is <HOME>/.config/agent-director/templates,
-// whatever XDG_CONFIG_HOME says; with no HOME it is the "~/" display form
-// naming the same directory.
+// whatever XDG_CONFIG_HOME says; no HOME returns an error and no path.
 func TestTemplatesDir(t *testing.T) {
 	home := t.TempDir()
 	cases := []struct {
@@ -38,15 +37,15 @@ func TestTemplatesDir(t *testing.T) {
 	}{
 		{"HOME set", home, "", filepath.Join(home, ".config", "agent-director", "templates")},
 		{"HOME set, XDG_CONFIG_HOME elsewhere", home, filepath.Join(t.TempDir(), "xdg"), filepath.Join(home, ".config", "agent-director", "templates")},
-		{"HOME empty", "", "", "~/.config/agent-director/templates"},
-		{"HOME empty, XDG_CONFIG_HOME set", "", filepath.Join(t.TempDir(), "xdg"), "~/.config/agent-director/templates"},
+		{"HOME empty", "", "", ""},
+		{"HOME empty, XDG_CONFIG_HOME set", "", filepath.Join(t.TempDir(), "xdg"), ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", tc.home)
 			t.Setenv("XDG_CONFIG_HOME", tc.xdg)
 
-			if got := config.TemplatesDir(); got != tc.want {
+			if got, err := config.TemplatesDir(); got != tc.want || (err != nil) != (tc.home == "") {
 				t.Errorf("TemplatesDir() = %q, want %q", got, tc.want)
 			}
 		})

@@ -25,7 +25,7 @@ func seedRecordTemplate(t *testing.T, f apitest.TemplateFields) string {
 	t.Helper()
 	name := "resume-" + uuid.NewString()[:8]
 	writeRecordTemplate(t, name, f)
-	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(config.TemplatesDir(), name+".toml")) })
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(mustTemplatesDir(t), name+".toml")) })
 	return name
 }
 
@@ -33,10 +33,10 @@ func seedRecordTemplate(t *testing.T, f apitest.TemplateFields) string {
 // an operator's edit would.
 func writeRecordTemplate(t *testing.T, name string, f apitest.TemplateFields) {
 	t.Helper()
-	if err := os.RemoveAll(filepath.Join(config.TemplatesDir(), name+".toml")); err != nil {
+	if err := os.RemoveAll(filepath.Join(mustTemplatesDir(t), name+".toml")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := apitest.SeedTemplate(config.TemplatesDir(), name, apitest.TemplateBody(f)); err != nil {
+	if _, err := apitest.SeedTemplate(mustTemplatesDir(t), name, apitest.TemplateBody(f)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -377,7 +377,7 @@ func TestBusySendCoveredLaunchDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := apitest.TemplateBody(apitest.TemplateFields{Delivery: ptr("busy_send"), Agent: "claude", SendMode: &steer, ConfirmedDelivery: &on, ConfirmFromTranscripts: &on})
-	if raw, err := os.ReadFile(filepath.Join(config.TemplatesDir(), "covered.toml")); err != nil || string(raw) != body {
+	if raw, err := os.ReadFile(filepath.Join(mustTemplatesDir(t), "covered.toml")); err != nil || string(raw) != body {
 		t.Errorf("saved template = %q, %v; want %q", raw, err, body)
 	}
 	published := func(t *testing.T, id string) store.BusySendAgentDefaults {

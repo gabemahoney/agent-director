@@ -85,10 +85,16 @@ error:
   alert once, never read it as "dead"; a human runs this release's `install.sh`
   (see [Operator actions](operator-actions.md#a-verb-refuses-with-erroldlayout);
   [Upgrade](install.md#upgrade)).
-- With `HOME` unset or empty, a `--home` (TypeScript `home`) of `~` or
-  `~/…` refuses every call with `ErrInvalidFlags`; with no `--home`, every
-  store-opening call returns `ErrStoreOpen`, even with an absolute
-  `--store-path`. Set `HOME` or pass an absolute `--home`.
+- With inherited `HOME` unset, empty or relative, CLI store setup and `serve`
+  return `ErrStoreOpen` with `err_details.reason=no_home`, even with an absolute
+  `--store-path`. Admin client setup uses `details.reason=no_home` instead.
+  Hooks read no cwd-relative config and create no config, store or log there;
+  `FileChanged` stderr stays empty. Set an absolute `HOME` or pass an absolute
+  `--home`. Go library callers can use absolute `ConfigPath` and `StorePath`
+  without usable HOME if no loaded path needs it; see the [Go API](../pkg/api/README.md#quick-start).
+  A real-run admin `migrate-journal` instead returns
+  `ErrJournalMigrationRefused`, `details.refusal.reason=invoking_home_unavailable`,
+  `details.cutover=unknown` and no `steps_committed` when HOME is unusable.
 - `ErrJSONMarshal`: the verb succeeded and its changes stand, but its result
   was lost. Check `get`, `status` or `list` before repeating a call that
   changes something.
@@ -150,6 +156,13 @@ flag owns its next word whatever it spells; neither that word nor an inline
 `--`, unknown flag or malformed flag token. For `get-many`, put all globals
 before the verb ([Reading many agents](#reading-many-agents)).
 `--create-if-missing` always needs a value, exactly `true` or `false`.
+
+`--home` (TypeScript `home`) must resolve to a nonempty absolute path.
+Bare `~` and leading `~/` expand against inherited HOME, which must itself
+be nonempty and absolute. Relative values (`rel`, `.`, `~user`, `~user/…`)
+are refused with `ErrInvalidFlags` before HOME changes, on both binaries
+and every TypeScript verb call. Pass an absolute `--home` to repair unusable
+inherited HOME.
 
 In `--store-path`, bare `~` and leading `~/` expand against the effective
 `HOME` (`--home` when set, otherwise inherited `HOME`). `~user` and
@@ -3182,7 +3195,7 @@ supplies neither ACP approval authority nor proof.
   `err_name` and `err_description` (in the CLI's error JSON, the MCP
   error's `data`, and the TypeScript client's `errDetails`):
   `ErrRelayFallenBack`, `ErrPaneAnswerInProgress`, `ErrClaimTooSoon`,
-  `ErrPaneChanged`, `ErrDialogMaybeOpen`, `ErrTooManyIds`,
+  `ErrPaneChanged`, `ErrDialogMaybeOpen`, `ErrTooManyIds`, `ErrStoreOpen`,
   [`ErrPauseTimeout`](#when-pause-cannot-confirm-exit), and an `ErrInternal`
   from a pane answer whose key was sent (`key_sent` true: read the pane before you
   send anything again). Read facts from it, never from the description; a
@@ -3190,6 +3203,7 @@ supplies neither ACP approval authority nor proof.
 
 | Error | `err_details` |
 |---|---|
+| `ErrStoreOpen` | `reason: "no_home"` when a required HOME-relative path cannot resolve because HOME is unset, empty or relative. Admin client setup carries this object in `details`, without an `err_details` field. |
 | `ErrRelayFallenBack` | The request's `get-permission` fields; `state`; `open_requests`, the agent's other requests awaiting an answer, oldest first, each with `request_token`, `tool_name`, `requested_at`, `delivery`, `hook_alive` and `pane_answer` (`[]` for none, `null` when unreadable). |
 | `ErrDialogMaybeOpen` | The oldest request holding the dialog, with its `get-permission` fields; `state`; `unproven_requests`, the agent's other such requests, oldest first, with the same fields. |
 | `ErrPaneAnswerInProgress` | `request_token`, `pane_as`, `pane_intent_at`, `sender_alive` (`true`, or `null` when uncheckable) and `not_before`. |

@@ -38,6 +38,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/adminapi"
 	"github.com/gabemahoney/agent-director/internal/clisetup"
 	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/oldnames"
 	"github.com/gabemahoney/agent-director/internal/store"
 	pkgapi "github.com/gabemahoney/agent-director/pkg/api"
@@ -137,6 +138,10 @@ func migrateJournalHandler(o clisetup.Overrides, args []string) error {
 	defer stop()
 	cfg, err := config.Load(clisetup.ConfigPath)
 	if err != nil {
+		if errors.Is(err, layout.ErrNoHome) {
+			_, journalErr := adminapi.MigrateJournal(ctx, o.StorePath, options)
+			return writeJournalRefusal(journalErr, &store.InputMigrationResult{})
+		}
 		return writeJournalError("ErrConfigMalformed", err.Error(), nil, nil, adminapi.JournalCommitBeforeAttempt(o.StorePath))
 	}
 	path := o.StorePath
@@ -459,7 +464,7 @@ func runOnClient(o clisetup.Overrides, verb func(*pkgapi.Client) (any, error)) e
 		if errors.As(err, &oe) {
 			name = oe.Name
 		}
-		return writeError(name, err.Error())
+		return writeErrorDetails(name, err.Error(), pkgapi.ErrDetails(err))
 	}
 	defer client.Close()
 	res, err := verb(client)
@@ -483,7 +488,11 @@ func writeJSON(v any) error {
 // writeError writes one error envelope on stderr and returns errDispatch, or
 // the write's own error.
 func writeError(name, desc string) error {
-	b, err := json.Marshal(errorEnvelope{ErrName: name, ErrDescription: desc})
+	return writeErrorDetails(name, desc, nil)
+}
+
+func writeErrorDetails(name, desc string, details any) error {
+	b, err := json.Marshal(errorEnvelope{ErrName: name, ErrDescription: desc, Details: details})
 	if err != nil {
 		return err
 	}

@@ -1623,6 +1623,9 @@ a scope:
 Apply the [file-based classification](install.md#choose-the-upgrade-path)
 first. These commands use the effective HOME only; the shown `--home "$HOME"`
 selects `~/.config/agent-director`. They load no config and open no store.
+`list-versions`, `publish-version` and `rollback-version` refuse an unset,
+empty or relative inherited HOME with `ErrVersionInstallRefused`; pass an
+absolute `--home`.
 Explicit `--store-path`, `--tmux-command` and `--create-if-missing` flags are
 refused, even if their values match defaults.
 

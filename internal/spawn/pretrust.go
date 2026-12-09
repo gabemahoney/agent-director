@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/layout"
 )
 
 // PreTrustOutcome is what one pre-trust step did for a launch (SR-22.6 "The
@@ -153,11 +154,11 @@ func PreTrust(cwd string, extraEnv map[string]string, off bool, cfg config.PreTr
 }
 
 // claudeJSONPath returns the default $HOME/.claude.json path, $HOME being
-// agent-director's own. Held as a var so tests can swap it for a temp file
-// without monkey-patching os.UserHomeDir. claudeJSONFor uses this only when
+// agent-director's own, resolved through layout.HomeDir. Held as a var so
+// tests can substitute a temp file. claudeJSONFor uses this only when
 // the launch's extra env does not set CLAUDE_CONFIG_DIR (absent or empty).
 var claudeJSONPath = func() (string, error) {
-	home, err := os.UserHomeDir()
+	home, err := layout.HomeDir()
 	if err != nil {
 		return "", err
 	}

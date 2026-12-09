@@ -579,7 +579,12 @@ func TestAdviceFollow_G6_LaunchValueAbsoluteOrTilde(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			home := homeDir(t)
-			refused := "[launch]\n" + tc.key + " = " + quoted(tc.bad) + "\n"
+			base := ""
+			if tc.noHome {
+				// Isolate launch advice from the default store/log HOME dependencies.
+				base = "[store]\ndb_path = " + quoted(filepath.Join(t.TempDir(), "state.db")) + "\n[log]\nerror_log_path = " + quoted(filepath.Join(t.TempDir(), "errors.log")) + "\n"
+			}
+			refused := base + "[launch]\n" + tc.key + " = " + quoted(tc.bad) + "\n"
 			if tc.noHome {
 				t.Setenv("HOME", "")
 			}
@@ -597,7 +602,7 @@ func TestAdviceFollow_G6_LaunchValueAbsoluteOrTilde(t *testing.T) {
 				t.Errorf("description %q does not say to use an absolute path", desc)
 			}
 
-			cfg, err := config.Load(makeConfigFile(t, "[launch]\n"+m[1]+" = "+quoted(tc.fixed)+"\n"))
+			cfg, err := config.Load(makeConfigFile(t, base+"[launch]\n"+m[1]+" = "+quoted(tc.fixed)+"\n"))
 
 			want := tc.fixed
 			if strings.HasPrefix(want, "~/") {

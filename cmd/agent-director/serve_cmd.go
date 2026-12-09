@@ -102,7 +102,7 @@ func serveHandlerWith(cfg config.Config, o clisetup.Overrides,
 	mcpClient, err := newClient(mcpClientOptions(o))
 	if err != nil {
 		oe := clisetup.NewOpenError(err)
-		return writeApiErrorAndDispatch(oe.Name, oe.Error())
+		return writeVerbError(oe)
 	}
 	defer mcpClient.Close()
 

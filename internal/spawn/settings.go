@@ -3,7 +3,6 @@ package spawn
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 
@@ -315,7 +314,7 @@ var executablePath = installversion.CaptureExecutable
 //
 // Held as a var so tests can stub it without touching $HOME.
 var helpHookBinPath = func() (string, error) {
-	home, err := os.UserHomeDir()
+	home, err := layout.HomeDir()
 	if err != nil {
 		return "", err
 	}

@@ -30,7 +30,7 @@ func TestTemplateBody_LoadsWithGivenFields(t *testing.T) {
 		ExtraEnv: want.ExtraEnv, Labels: want.AgentDirectorLabels, Permissions: perms,
 		SendMode: want.SendMode, ConfirmedDelivery: want.ConfirmedDelivery, ConfirmFromTranscripts: want.ConfirmFromTranscripts,
 	})
-	if _, err := SeedTemplate(config.TemplatesDir(), "full", body); err != nil {
+	if _, err := SeedTemplate(mustTemplatesDir(t), "full", body); err != nil {
 		t.Fatalf("SeedTemplate: %v", err)
 	}
 	got, err := config.LoadTemplate("full")
@@ -47,4 +47,14 @@ func TestTemplateBody_RawKeys(t *testing.T) {
 	if len(lines) != 4 || !reflect.DeepEqual(lines[:3], raw) || lines[3] != `relay_mode = "off"` {
 		t.Errorf("body lines = %q; want the raw keys %q, then relay_mode", lines, raw)
 	}
+}
+
+// mustTemplatesDir adapts the error-returning path API for valid-HOME fixtures.
+func mustTemplatesDir(t *testing.T) string {
+	t.Helper()
+	dir, err := config.TemplatesDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

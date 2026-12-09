@@ -277,7 +277,11 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 	if options.LoadSession != "" {
 		tr, err = appendTranscript(row.JSONLPath, b)
 	} else {
-		tr, err = open(os.Getenv("HOME"), b)
+		home, homeErr := layout.HomeDir()
+		if homeErr != nil {
+			return homeErr
+		}
+		tr, err = open(home, b)
 	}
 	if err != nil {
 		return err
@@ -396,7 +400,11 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 		if options.mcpExecutable != "" {
 			mcpExe = options.mcpExecutable
 		}
-		guidance, registration, e = cursormcp.New(mcpExe, os.Getenv("HOME"), s, row, b, until)
+		home, homeErr := layout.HomeDir()
+		if homeErr != nil {
+			return nil, homeErr
+		}
+		guidance, registration, e = cursormcp.New(mcpExe, home, s, row, b, until)
 		if e != nil {
 			return nil, e
 		}

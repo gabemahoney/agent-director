@@ -243,7 +243,7 @@ func seedFinished(t *testing.T, e *mcpEnv, id, state string, opts ...apitest.Spa
 // a spawn naming it finds it.
 func seedTemplate(t *testing.T, name string, f apitest.TemplateFields) {
 	t.Helper()
-	if _, err := apitest.SeedTemplate(config.TemplatesDir(), name, apitest.TemplateBody(f)); err != nil {
+	if _, err := apitest.SeedTemplate(mustTemplatesDir(t), name, apitest.TemplateBody(f)); err != nil {
 		t.Fatalf("SeedTemplate(%s): %v", name, err)
 	}
 }
@@ -306,4 +306,14 @@ func spawnArgs(t *testing.T, cwd string, c ptConfig, extra map[string]any) strin
 		args["delivery"] = "busy_send"
 	}
 	return paramJSON(t, args)
+}
+
+// mustTemplatesDir adapts the error-returning path API for valid-HOME fixtures.
+func mustTemplatesDir(t *testing.T) string {
+	t.Helper()
+	dir, err := config.TemplatesDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

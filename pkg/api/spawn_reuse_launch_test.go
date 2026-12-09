@@ -96,7 +96,7 @@ func TestCodexReadinessLaunchClassification(t *testing.T) {
 					p.Delivery = nil
 				}
 				if tc.template {
-					if _, err := apitest.SeedTemplate(config.TemplatesDir(), "readiness", apitest.TemplateBody(apitest.TemplateFields{Agent: "codex", AgentArgs: tc.args})); err != nil {
+					if _, err := apitest.SeedTemplate(mustTemplatesDir(t), "readiness", apitest.TemplateBody(apitest.TemplateFields{Agent: "codex", AgentArgs: tc.args})); err != nil {
 						t.Fatal(err)
 					}
 					p.Template, p.AgentArgs = "readiness", nil
@@ -186,7 +186,7 @@ func TestCodexReadinessEnvironmentAcrossReuse(t *testing.T) {
 			if kind == "template" {
 				templateBody = apitest.TemplateBody(apitest.TemplateFields{Agent: "codex", ExtraEnv: map[string]string{"RUST_LOG": "warn,other=debug", "KEEP": "template"}})
 				var err error
-				templatePath, err = apitest.SeedTemplate(config.TemplatesDir(), "environment", templateBody)
+				templatePath, err = apitest.SeedTemplate(mustTemplatesDir(t), "environment", templateBody)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1514,7 +1514,7 @@ func TestAdviceFollow_A37_DeliveryLaunchCoverage(t *testing.T) {
 			if tc.template != "" {
 				wantName, p.Template = named, named
 				body := apitest.TemplateBody(apitest.TemplateFields{Delivery: ptr(tc.template)})
-				if _, err := apitest.SeedTemplate(config.TemplatesDir(), named, body); err != nil {
+				if _, err := apitest.SeedTemplate(mustTemplatesDir(t), named, body); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1528,7 +1528,7 @@ func TestAdviceFollow_A37_DeliveryLaunchCoverage(t *testing.T) {
 						old.Agent = tc.oldAgent
 					}
 					p.Template, wantName = named, named
-					if _, err := apitest.SeedTemplate(config.TemplatesDir(), named, apitest.TemplateBody(old)); err != nil {
+					if _, err := apitest.SeedTemplate(mustTemplatesDir(t), named, apitest.TemplateBody(old)); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -1542,19 +1542,19 @@ func TestAdviceFollow_A37_DeliveryLaunchCoverage(t *testing.T) {
 				}
 				if tc.repairTemplate {
 					old.Delivery = ptr(tc.template)
-					if _, err := apitest.SeedTemplate(config.TemplatesDir(), named, apitest.TemplateBody(old)); err != nil {
+					if _, err := apitest.SeedTemplate(mustTemplatesDir(t), named, apitest.TemplateBody(old)); err != nil {
 						t.Fatal(err)
 					}
 				} else {
 					p.Delivery = ptr(tc.call)
 				}
 			}
-			templates := snapshotTrees(t, []string{config.TemplatesDir()})
+			templates := snapshotTrees(t, []string{mustTemplatesDir(t)})
 			res, err := c.Spawn(p)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := snapshotTrees(t, []string{config.TemplatesDir()}); !reflect.DeepEqual(got, templates) {
+			if got := snapshotTrees(t, []string{mustTemplatesDir(t)}); !reflect.DeepEqual(got, templates) {
 				t.Error("launch rewrote Template files")
 			}
 			id := res.InstanceID
@@ -1654,7 +1654,7 @@ func TestDeliveryTypedAgentDefaultRefused(t *testing.T) {
 		"typed-cft-false": {Delivery: ptr("typed"), ConfirmFromTranscripts: ptr(false)},
 		"busy-confirmed":  {Delivery: ptr("busy_send"), ConfirmedDelivery: ptr(true)},
 	} {
-		if _, err := apitest.SeedTemplate(config.TemplatesDir(), name, apitest.TemplateBody(f)); err != nil {
+		if _, err := apitest.SeedTemplate(mustTemplatesDir(t), name, apitest.TemplateBody(f)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1730,7 +1730,7 @@ func TestAdviceFollow_A36_TypedLaunchDefaults(t *testing.T) {
 	withSendMode := apitest.TemplateFields{Agent: "claude", Delivery: ptr("busy_send"), SendMode: ptr("wait_turn")}
 	dropTemplateSendMode := func(t *testing.T) {
 		t.Helper()
-		if _, err := apitest.SeedTemplate(config.TemplatesDir(), "follow", apitest.TemplateBody(apitest.TemplateFields{Agent: "claude", Delivery: ptr("busy_send")})); err != nil {
+		if _, err := apitest.SeedTemplate(mustTemplatesDir(t), "follow", apitest.TemplateBody(apitest.TemplateFields{Agent: "claude", Delivery: ptr("busy_send")})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1774,7 +1774,7 @@ func TestAdviceFollow_A36_TypedLaunchDefaults(t *testing.T) {
 				p.Delivery = ptr("typed")
 				if tc.template {
 					p.Template = "follow"
-					if _, err := apitest.SeedTemplate(config.TemplatesDir(), "follow", apitest.TemplateBody(withSendMode)); err != nil {
+					if _, err := apitest.SeedTemplate(mustTemplatesDir(t), "follow", apitest.TemplateBody(withSendMode)); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -1838,4 +1838,14 @@ func (e *killEnv) refuseLaunch(t *testing.T, c *api.Client, r reuseRow, p api.Sp
 		t.Error("refused launch changed launch or Template files")
 	}
 	return err
+}
+
+// mustTemplatesDir adapts the error-returning path API for valid-HOME fixtures.
+func mustTemplatesDir(t *testing.T) string {
+	t.Helper()
+	dir, err := config.TemplatesDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

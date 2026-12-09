@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/gabemahoney/agent-director/internal/layout"
 )
 
 // ChunkBytes forwards inputjournal.ChunkBytes, the most bytes one write carries.
@@ -57,7 +59,7 @@ func launchDir(storeID, token string) (string, error) {
 	if !inputjournal.ValidID(storeID) || !inputjournal.ValidID(token) {
 		return "", fmt.Errorf("launch identity is unavailable")
 	}
-	home, err := os.UserHomeDir()
+	home, err := layout.HomeDir()
 	if err != nil {
 		return "", err
 	}

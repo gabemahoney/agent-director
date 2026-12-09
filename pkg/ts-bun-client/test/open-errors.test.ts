@@ -40,11 +40,81 @@ test.each([
     const err = await withProcessEnv({ HOME: undefined }, () => listRejection(withStorePath ? path.join(dir, "state.db") : undefined));
     expect(err).toBeInstanceOf(ErrStoreOpen);
     expect(err).not.toBeInstanceOf(ErrUnknownErrorName);
-    expect((err as ErrStoreOpen).errDescription).toBe("api: expand config path: expand tilde: $HOME is not defined");
+    // b.n81: callers branch on details, not helper-specific English text.
+    expect((err as ErrStoreOpen).errDetails).toEqual({ reason: "no_home" });
     expect(fs.readdirSync(dir)).toEqual([]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}, 10_000);
+
+// b.n81: the discovery version probe remains usable with inherited bad HOME;
+// the real binary refuses only the subsequent store-opening call.
+test.each([undefined, "", "rel"])("b.n81 inherited HOME=%s refuses list without cwd writes", async (home) => {
+  await withTempHome(async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "n81-cwd-"));
+    const previous = process.cwd();
+    try {
+      process.chdir(cwd);
+      await withProcessEnv({ HOME: home }, async () => {
+        using client = await Client.create({ _cliPath: process.env.CLI_PATH } as Parameters<typeof Client.create>[0]);
+        await client.version({});
+        const err = await client.list({}).then(() => undefined, (err: unknown) => err);
+        // Evaluate effects first so a successful regression cannot hide its files.
+        expect(fs.readdirSync(cwd, { recursive: true })).toEqual([]);
+        expect(err).toBeInstanceOf(ErrStoreOpen);
+        expect((err as ErrStoreOpen).errDetails).toEqual({ reason: "no_home" });
+      });
+    } finally {
+      process.chdir(previous);
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+}, 10_000);
+
+// b.n81 D2: home is forwarded verbatim. Even version() must reject a relative
+// explicit option; Client.create's option-free probe must still succeed first.
+test.each(["rel", ".", "~user", "~user/x"])("b.n81 home option %s refuses before cwd writes", async (home) => {
+  await withTempHome(async (inheritedHome) => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "n81-option-cwd-"));
+    const previous = process.cwd();
+    try {
+      process.chdir(cwd);
+      using client = await Client.create({ home, _cliPath: process.env.CLI_PATH } as Parameters<typeof Client.create>[0]);
+      const errors = [];
+      for (const call of [() => client.version({}), () => client.list({})]) {
+        errors.push(await call().then(() => undefined, (err: unknown) => err));
+      }
+      for (const err of errors) {
+        expect(fs.readdirSync(cwd, { recursive: true })).toEqual([]);
+        expect(fs.readdirSync(inheritedHome)).toEqual([]);
+        expect(err).toBeInstanceOf(ErrInvalidFlags);
+      }
+    } finally {
+      process.chdir(previous);
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+}, 10_000);
+
+// b.n81 baseline green: explicit absolute home repairs inherited relative HOME.
+test("b.n81 absolute home option repairs inherited relative HOME", async () => {
+  await withTempHome(async (home) => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "n81-repair-cwd-"));
+    const previous = process.cwd();
+    try {
+      process.chdir(cwd);
+      await withProcessEnv({ HOME: "rel" }, async () => {
+        using client = await Client.create({ home, createIfMissing: true, _cliPath: process.env.CLI_PATH } as Parameters<typeof Client.create>[0]);
+        expect((await client.list({})).spawns).toEqual([]);
+        expect(fs.existsSync(homeStore(home))).toBe(true);
+        expect(fs.readdirSync(cwd)).toEqual([]);
+      });
+    } finally {
+      process.chdir(previous);
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
 }, 10_000);
 
 test("refused [pause] timeout_seconds → list() rejects with ErrConfigMalformed", async () => {

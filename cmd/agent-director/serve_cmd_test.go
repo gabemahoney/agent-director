@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -29,6 +32,39 @@ func TestNewSignalCtxCancels(t *testing.T) {
 				t.Fatalf("ctx not canceled within 2s of %v", sig)
 			}
 		})
+	}
+}
+
+// b.n81: a successful first setup must not hide a second-client HOME failure
+// whose err_details used to be dropped by serveHandlerWith.
+func TestN81ServeSecondClientNoHomeDetails(t *testing.T) {
+	cwd, home := t.TempDir(), t.TempDir()
+	t.Chdir(cwd)
+	t.Setenv("HOME", home)
+	first, err := pkgapi.New(pkgapi.Options{ConfigPath: filepath.Join(home, "config.toml"), StorePath: filepath.Join(home, "state.db"), CreateIfMissing: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	t.Setenv("HOME", "")
+	_, cause := pkgapi.New(mcpClientOptions(clisetup.Overrides{}))
+	if cause == nil {
+		t.Fatal("missing HOME did not refuse second client")
+	}
+	called := false
+	env := captureEnvelope(t, func() error {
+		return serveHandlerWith(config.Config{}, clisetup.Overrides{}, func(pkgapi.Options) (*pkgapi.Client, error) { called = true; return nil, cause }, []string{"--stdio"})
+	})
+	if !called || env.ErrName != "ErrStoreOpen" {
+		t.Errorf("called=%v envelope=%+v", called, env)
+	}
+	b, err := json.Marshal(env.ErrDetails)
+	if err != nil || string(b) != `{"reason":"no_home"}` {
+		t.Errorf("err_details=%s (%v); want reason=no_home", b, err)
+	}
+	entries, err := os.ReadDir(cwd)
+	if err != nil || len(entries) != 0 {
+		t.Errorf("second setup changed cwd: %v (%v)", entries, err)
 	}
 }
 

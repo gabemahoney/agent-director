@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/gabemahoney/agent-director/internal/layout"
 )
 
 // DetailedError is a verb error that carries err_details: an object of the
@@ -36,9 +38,9 @@ func (e *DetailedError) Error() string { return e.Err.Error() }
 // Unwrap returns Err, so errors.Is and errors.As see the sentinel.
 func (e *DetailedError) Unwrap() error { return e.Err }
 
-// ErrDetails returns err's err_details object: the Details of the first
-// DetailedError in err's chain, or the recipient's raw delegated details,
-// or nil when there is none (b.146 rule 15).
+// ErrDetails returns err's err_details object. Raw delegated details take
+// precedence, then the first DetailedError in the chain. Otherwise a shared
+// HOME refusal returns {reason: no_home}; unrelated errors return nil.
 func ErrDetails(err error) any {
 	var remote *delegatedResumeError
 	if errors.As(err, &remote) && len(remote.remote.Details) != 0 {
@@ -47,6 +49,11 @@ func ErrDetails(err error) any {
 	var de *DetailedError
 	if errors.As(err, &de) {
 		return de.Details
+	}
+	if errors.Is(err, layout.ErrNoHome) {
+		return struct {
+			Reason string `json:"reason"`
+		}{Reason: "no_home"}
 	}
 	return nil
 }

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/gabemahoney/agent-director/internal/layout"
 )
 
 // SafeArgs accepts only options whose normal, empty composer contract is known.
@@ -168,13 +170,7 @@ func PrepareWithVersion(id Identity, command []string, env map[string]string, sa
 }
 
 func effectiveHome(env map[string]string) (string, error) {
-	if home, ok := env["HOME"]; ok {
-		if !filepath.IsAbs(home) {
-			return "", fmt.Errorf("launch HOME must be absolute")
-		}
-		return home, nil
-	}
-	return os.UserHomeDir()
+	return layout.HomeDirFrom(env, true)
 }
 
 // ResolveProgram finds the executable a launch of program would run, so a
