@@ -400,6 +400,8 @@ func TestInjectWriteFailure(t *testing.T) {
 		storefix.WriteFailInputAuthority: true, storefix.WriteFailPermissionResponseIssue: true,
 		// Real send-keys consumers: envelope-diff, MCP and TS smoke tests (t3.xis.ec.9e.du).
 		storefix.WriteFailBusySendForceInsert: true,
+		// TestNotesLifecycleRollback drives fresh/reuse/switch and pruning.
+		storefix.WriteFailNotesInsert: true, storefix.WriteFailNotesDelete: true,
 	}
 	covered := map[storefix.WriteFailureKind]bool{}
 	for _, w := range proxyWrites {

@@ -130,6 +130,8 @@ var moveToPendingSQL = `UPDATE spawns
 // It also stages a busy-send candidate Launch in that transaction, retaining
 // the published coverage/conversation until successful creation. See
 // RecordLaunchIdentity and PublishBusySendLaunch for publication.
+// A Switching Resume copies the published conversation's Notes to its fresh
+// candidate in this same transaction; other resumes write no Notes.
 //
 // The move is one conditional statement (SR-5.6) that applies only while the
 // row is ended or missing and its row snapshot equals examined, compared on
@@ -222,7 +224,12 @@ func (s *Store) MoveToPendingWithExit(instanceID string, examined RowSnapshot, l
 // computed from the agent (b.7ff SR-4.2), and on a Switching Resume a fresh
 // candidate conversation (SR-5.2). The exit evidence is validated, and the
 // earlier Launch's End and Exit applied, before the candidate exists, whether
-// or not the switch drops coverage. An invalid Coverage is refused before
+// or not the switch drops coverage. After staging, a Switching Resume copies
+// any published Notes to its candidate through the shared Notes writer,
+// including pruning, under this transaction's write lock (b.oxn SR-2.4).
+// A copy failure rolls back the entire move; an absent Notes table or record
+// causes no write or table creation. The copy adds no trail event.
+// An invalid Coverage is refused before
 // anything is written. A launch with no Coverage is MoveToPendingWithExit
 // exactly.
 func (s *Store) MoveToPendingWithLaunch(instanceID string, examined RowSnapshot, launchStartedAtMillis int64, token, socket, parentID string, owner LaunchOwner, launch BusySendResumeLaunch, exit *BusySendExitEvidence) (res CondResult, movedVersion int64, err error) {
@@ -263,6 +270,9 @@ func (s *Store) MoveToPendingWithLaunch(instanceID string, examined RowSnapshot,
 		}
 		moved = true
 		if err := s.stageBusySendLaunch(ctx, conn, instanceID, BusySendLaunchResume, launch.Coverage, launch.Defaults, scope, launchStartedAtMillis); err != nil {
+			return err
+		}
+		if err := s.copyNotesForSwitchingResume(ctx, conn, instanceID); err != nil {
 			return err
 		}
 		closed, err = closeOrphanedRequests(ctx, conn, instanceID, DecisionReasonEnded, storeNowMillis())
