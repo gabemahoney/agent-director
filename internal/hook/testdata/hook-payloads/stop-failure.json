@@ -1,0 +1,11 @@
+{
+  "fixture_note": "Synthetic b.zcv payload shaped from Claude Code 2.1.335's StopFailure builder; not a capture.",
+  "session_id": "14b92521-07d3-423a-a337-67987e2de0ab",
+  "transcript_path": "/home/agent/.claude/projects/-work-demo/14b92521-07d3-423a-a337-67987e2de0ab.jsonl",
+  "cwd": "/work/demo",
+  "permission_mode": "default",
+  "hook_event_name": "StopFailure",
+  "error": "invalid_request",
+  "error_details": "Synthetic API error for regression coverage.",
+  "last_assistant_message": "Synthetic refusal-ended response."
+}

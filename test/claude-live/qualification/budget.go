@@ -17,6 +17,9 @@ const HistoricalTurns = 14
 const ShakedownBudget = 32
 const FullRunBudget = 48 // includes one contingency turn, which requires separate authority
 
+const DeliverySwitchPhase = "delivery-switch"
+const DeliverySwitchTurns = 6
+
 type Charge struct {
 	ID           string   `json:"id"`
 	Phase        string   `json:"phase"`
@@ -46,6 +49,8 @@ type AttemptAuthority struct {
 }
 
 type Ledger struct {
+	Invocations map[string]string `json:"invocations,omitempty"`
+
 	Schema   int          `json:"schema"`
 	Identity Identity     `json:"identity"`
 	Kind     string       `json:"kind"`
@@ -79,14 +84,15 @@ func samePriorLedger(a, b *PriorLedger) bool {
 }
 
 type Accounting struct {
-	Historical         int      `json:"historical"`
-	CI                 int      `json:"ci"`
-	Reserved           int      `json:"reserved"`
-	Actual             int      `json:"actual"`
-	E8Remaining        int      `json:"e8_remaining"`
-	ShakedownRemaining int      `json:"shakedown_remaining"`
-	Unreconciled       []string `json:"unreconciled"`
-	PriorActual        int      `json:"prior_actual,omitempty"`
+	Historical              int      `json:"historical"`
+	CI                      int      `json:"ci"`
+	Reserved                int      `json:"reserved"`
+	Actual                  int      `json:"actual"`
+	E8Remaining             int      `json:"e8_remaining"`
+	ShakedownRemaining      int      `json:"shakedown_remaining"`
+	Unreconciled            []string `json:"unreconciled"`
+	PriorActual             int      `json:"prior_actual,omitempty"`
+	DeliverySwitchRemaining int      `json:"delivery_switch_remaining,omitempty"`
 }
 
 // AccountTurns is the shared authority calculation. Future qualification
@@ -97,6 +103,9 @@ func AccountTurns(l Ledger) (Accounting, error) {
 
 func accountTurns(l Ledger, depth int) (Accounting, error) {
 	a := Accounting{Historical: HistoricalTurns, CI: l.Signals.Actual}
+	if l.Kind == DeliverySwitchPhase {
+		a.Historical = 0
+	}
 	if depth > 8 {
 		return a, errors.New("prior qualification chain exceeds its bounded depth")
 	}
@@ -106,8 +115,14 @@ func accountTurns(l Ledger, depth int) (Accounting, error) {
 	if err := l.Identity.Validate(); err != nil {
 		return a, err
 	}
-	if l.Kind != "shakedown" && l.Kind != "full" {
-		return a, errors.New("explicit shakedown or full authority required")
+	if l.Kind != "shakedown" && l.Kind != "full" && l.Kind != DeliverySwitchPhase {
+		return a, errors.New("explicit shakedown, full or delivery-switch authority required")
+	}
+	if l.Kind == DeliverySwitchPhase && (l.Signals != (SignalCharge{}) || l.Prior != nil || len(l.History) != 0 || l.Identity.Previous != "" || len(l.DialogCases) != 0 || len(l.Allowances) != 1 || l.Allowances[l.Identity.Attempt] != DeliverySwitchTurns) {
+		return a, errors.New("delivery-switch requires exactly six starts, no ci/prior/history or Dialog authority")
+	}
+	if err := validateSelection(l.Selected, l.Kind); err != nil {
+		return a, err
 	}
 	if len(l.Selected) == 0 {
 		return a, errors.New("at least one explicitly authorized phase is required")
@@ -240,6 +255,10 @@ func accountTurns(l Ledger, depth int) (Accounting, error) {
 	for _, c := range l.Charges {
 		used += max(c.Reserved, c.Actual)
 	}
+	if l.Kind == DeliverySwitchPhase {
+		a.DeliverySwitchRemaining = DeliverySwitchTurns - used
+		return a, nil
+	}
 	a.E8Remaining = E8Budget - HistoricalTurns - l.Signals.Actual - a.PriorActual - used
 	a.ShakedownRemaining = ShakedownBudget - used
 	if l.Kind == "shakedown" && (a.E8Remaining < 0 || a.ShakedownRemaining < 0) {
@@ -271,6 +290,9 @@ func AttachPriorLedger(l *Ledger, raw []byte) error {
 }
 
 func CaseOwner(id string) (string, bool) {
+	if slices.Contains([]string{"DS1", "DS2", "DS3", "DS4", "DS5", "DS6", "DS-held"}, id) {
+		return DeliverySwitchPhase, true
+	}
 	if slices.Contains([]string{"L1", "L2"}, id) {
 		return "lifecycle", true
 	}
@@ -373,6 +395,9 @@ func Reserve(l *Ledger, c Charge) error {
 	if c.Reconciled || c.Actual != 0 || c.Reserved != 1 {
 		return errors.New("reserve exactly one physical start before input")
 	}
+	if l.Kind == DeliverySwitchPhase && !slices.Contains([]string{"DS1", "DS2", "DS3", "DS4", "DS5", "DS6"}, c.ID) {
+		return errors.New("delivery-switch has only slots DS1 through DS6; no Held or seventh start allowance")
+	}
 	if owner, ok := CaseOwner(c.ID); ok && owner != c.Phase {
 		return errors.New("physical case charged to wrong phase")
 	}
@@ -415,13 +440,15 @@ func NewLedger(i Identity, kind string, signals SignalCharge) (Ledger, error) {
 	l := Ledger{Schema: Schema, Identity: i, Kind: kind, Signals: signals, Allowances: map[string]int{}}
 	allowance := 0
 	for _, p := range Registry() {
-		if kind == "full" || p.Shakedown {
+		if (kind == DeliverySwitchPhase && p.ID == DeliverySwitchPhase) || (kind != DeliverySwitchPhase && p.ID != DeliverySwitchPhase && (kind == "full" || p.Shakedown)) {
 			l.Selected = append(l.Selected, p.ID)
 			allowance += p.Turns
 		}
 	}
 	l.Allowances[i.Attempt] = allowance
-	l.DialogCases = []string{"D1", "D2", "D3", "D4", "D5", "D6"}
+	if kind != DeliverySwitchPhase {
+		l.DialogCases = []string{"D1", "D2", "D3", "D4", "D5", "D6"}
+	}
 	_, err := AccountTurns(l)
 	return l, err
 }
@@ -433,7 +460,7 @@ func validateSelection(selected []string, kind string) error {
 		if err != nil {
 			return err
 		}
-		if seen[id] || (kind == "shakedown" && !p.Shakedown) {
+		if seen[id] || (kind == "shakedown" && !p.Shakedown) || ((kind == DeliverySwitchPhase) != (id == DeliverySwitchPhase)) {
 			return errors.New("invalid phase selection")
 		}
 		seen[id] = true
@@ -448,6 +475,9 @@ func validateSelection(selected []string, kind string) error {
 // previous sealed summary link must be explicitly supplied; no retry is free.
 // Future rerun callers must reuse this gate (docs/architecture.md).
 func NewAttempt(l *Ledger, id string, allowance int, selected, dialogs []string, previous string) error {
+	if l.Kind == DeliverySwitchPhase {
+		return errors.New("delivery-switch has no automatic rerun authority")
+	}
 	if _, err := AccountTurns(*l); err != nil {
 		return err
 	}

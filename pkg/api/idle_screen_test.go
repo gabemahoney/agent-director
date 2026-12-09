@@ -386,7 +386,7 @@ func TestIdleScreenTwoReadersOpposingSweep(t *testing.T) {
 		t.Fatalf("A borrowed B's display/detail: status=%+v get=%+v get-many=%+v list=%+v", got, one, many, listed)
 	}
 	for _, record := range []api.Confirmation{got.Confirmations.DisplayedState, one.Confirmations.DisplayedState,
-		many.Spawns[0].Confirmations.DisplayedState, listed.Confirmations.DisplayedState} {
+		many.Spawns[0].Confirmations.DisplayedState} {
 		assertPaneRecord(t, record, e.now, e.now, "")
 	}
 	// Selection still uses the stored display, even when A's returned row hides it.
@@ -394,7 +394,6 @@ func TestIdleScreenTwoReadersOpposingSweep(t *testing.T) {
 	if err != nil || len(selected.Spawns) != 1 || selected.Spawns[0].InstanceID != e.id || selected.Spawns[0].DisplayedState != "" {
 		t.Fatalf("list --state idle_screen=%+v %v; want the selected row without a display", selected, err)
 	}
-	assertPaneRecord(t, selected.Spawns[0].Confirmations.DisplayedState, e.now, e.now, "")
 	after = e.row(t)
 	if after.CommittedDisplay() != before.CommittedDisplay() || after.DisplayEvidence != before.DisplayEvidence ||
 		after.PaneSHA256 != before.PaneSHA256 || after.PaneSinceMillis != start.UnixMilli() || after.PaneEpoch != before.PaneEpoch {
@@ -801,7 +800,7 @@ func TestIdleScreenObservesOnlyOwnedWorkingPanes(t *testing.T) {
 			for _, after := range []time.Duration{0, 21 * time.Minute, 42 * time.Minute} {
 				e.now = displayAt.Add(after)
 				// b.ob8 F2: exercise sampling-enabled clients on every surface.
-				got, row, listed := clientReported(t, c, e.id)
+				got, row, _ := clientReported(t, c, e.id)
 				if got.State != raw || got.StateDetail != (api.StateDetail{}) || row.StateDetail != (api.StateDetail{}) {
 					t.Fatalf("read at +%s = %+v, %+v; want ordinary %s", after, got, row, raw)
 				}
@@ -811,7 +810,6 @@ func TestIdleScreenObservesOnlyOwnedWorkingPanes(t *testing.T) {
 				}
 				assertIdleAvailability(t, got, got.IdleScreenAvailability, wantAvailability)
 				assertIdleAvailability(t, row, row.IdleScreenAvailability, wantAvailability)
-				assertIdleAvailability(t, listed, listed.IdleScreenAvailability, wantAvailability)
 			}
 			if n := len(e.rec.SocketCallsOf(tmux.CallCapture)); n != 0 {
 				t.Errorf("captures = %d; want none", n)
@@ -1503,7 +1501,26 @@ func TestIdleScreenCommitAndRefreshFailures(t *testing.T) {
 					if len(r.Spawns) != 1 {
 						t.Fatalf("list lost selected row: %+v %v", r, er)
 					}
-					displayed, record = r.Spawns[0].DisplayedState, r.Spawns[0].Confirmations.DisplayedState
+					rows := apitest.CheckLightList(t, []byte(jsonOf(t, r)))
+					if rows[e.id] == nil || r.Spawns[0].State != store.StateWorking {
+						t.Fatalf("list changed selected identity/state: %+v", r)
+					}
+					displayed = r.Spawns[0].DisplayedState
+					if cut == "final refresh" {
+						// Match list's timeout without sampling: get must expose
+						// list's committed evidence, not hide it or supply its own.
+						readback := e.client(t, apitest.ConfigKeys{IdleScreenTimeoutSeconds: 60})
+						api.SetProcCheckerForTest(readback, nil)
+						captures := len(e.rec.SocketCallsOf(tmux.CallCapture))
+						row, getErr := readback.Get(e.id)
+						if getErr != nil {
+							t.Fatal(getErr)
+						}
+						if len(e.rec.SocketCallsOf(tmux.CallCapture)) != captures {
+							t.Fatal("get readback sampled instead of reading list's committed evidence")
+						}
+						record = row.Confirmations.DisplayedState
+					}
 				}
 				if err != nil || !refused.Load() {
 					t.Fatalf("read did not cross the intended cut: %v refused=%v", err, refused.Load())
@@ -1518,7 +1535,9 @@ func TestIdleScreenCommitAndRefreshFailures(t *testing.T) {
 					if displayed != "" || after.DisplayEvidence != before.DisplayEvidence || after.DisplayObservation != before.DisplayObservation || after.ObservationVersion != before.ObservationVersion {
 						t.Fatal("unconfirmed commit advertised or persisted new evidence")
 					}
-					assertPaneRecord(t, record, start, e.now, store.ReasonCommitUnconfirmed)
+					if verb != "list" {
+						assertPaneRecord(t, record, start, e.now, store.ReasonCommitUnconfirmed)
+					}
 					for _, read := range readMain(t, e.s, api.RelayView{}, e.id) {
 						assertPaneRecord(t, read.records.DisplayedState, start, start, "")
 					}

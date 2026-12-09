@@ -24,6 +24,16 @@ import (
 // helper (runFindMissing); process answers come from procfix, tmux answers
 // from a tmuxfix.Recorder.
 
+// isolateFindMissingTrail gives a serial test/subtest its own trail interval.
+// b.kf3: disk checkpoints alone miss accepted records still queued by an earlier
+// sweep. Drain both boundaries, including tests that assert only store notes.
+// Call before holding the writer; parallel tests must use unique row IDs instead.
+func isolateFindMissingTrail(t *testing.T) {
+	t.Helper()
+	drainTrail(t)
+	t.Cleanup(func() { drainTrail(t) })
+}
+
 // fakeFindMissingStore is api.FindMissingStore over a fixed live-row read. It records every write in order with
 // the snapshot it was given and answers each guarded write per row from answers (unset: CondApplied).
 type fakeFindMissingStore struct {

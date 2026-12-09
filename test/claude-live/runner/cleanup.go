@@ -61,17 +61,14 @@ func (r *Run) RefreshTranscriptBindings(ctx context.Context) error {
 func (r *Run) Cleanup(ctx context.Context) error {
 	var problems []error
 	var collect []int
+	var native []int
 	for i := range r.Manifest.Owned {
 		o := r.Manifest.Owned[i]
 		if o.Exited {
 			continue
 		}
 		if o.Native {
-			if err := r.stopNativeProcess(ctx, i); err != nil {
-				problems = append(problems, err)
-			} else {
-				collect = append(collect, i)
-			}
+			native = append(native, i)
 			continue
 		}
 		s, current, err := r.refreshOwned(ctx, i)
@@ -83,9 +80,7 @@ func (r *Run) Cleanup(ctx context.Context) error {
 		if err = r.CheckTurnBudget(); err != nil {
 			r.Problem("turn-budget", "fail", err)
 		}
-		if _, _, e := r.AD(ctx, "cleanup-pane", "read-pane", "--instance-id", o.InstanceID, "--n-lines", "80"); e != nil {
-			r.Problem("pane-evidence", "not_completed", e)
-		}
+		// AD captures read-pane and get before every kill, including retries.
 		_, _, err = r.AD(ctx, "cleanup-kill", "kill", "--instance-id", o.InstanceID)
 		if err != nil {
 			problems = append(problems, err)
@@ -112,7 +107,7 @@ func (r *Run) Cleanup(ctx context.Context) error {
 				problems = append(problems, err)
 				break
 			}
-			gone, procErr := ProcessGone(o.PID, o.ProcessStart)
+			gone, procErr := OwnedProcessGone(o)
 			if gone && getErr == nil && procErr == nil {
 				r.Manifest.Owned[i].Exited = true
 				r.Manifest.Owned[i].StoppedAt = r.Now().UTC()
@@ -143,6 +138,15 @@ func (r *Run) Cleanup(ctx context.Context) error {
 			problems = append(problems, e)
 		}
 		collect = append(collect, i)
+	}
+	// Keep the private server's keeper until all product stop attempts have
+	// captured their panes. Direct native stops enforce the same capture guard.
+	for _, i := range native {
+		if err := r.stopNativeProcess(ctx, i); err != nil {
+			problems = append(problems, err)
+		} else {
+			collect = append(collect, i)
+		}
 	}
 	// All owned stops/bindings happen before a transcript read scans global
 	// recordings, so collection order cannot reject an unobserved sibling.

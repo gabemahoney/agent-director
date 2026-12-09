@@ -1,8 +1,8 @@
 package main_test
 
 // relay_cli_test.go — the relay's delivery facts through the built CLI (b.146
-// rules 14 and 15): get-permission, get and list print every delivery fact
-// and judge a recorded relay hook with the real /proc in the CLI's own pid
+// rules 14 and 15): get-permission and get judge a recorded relay hook
+// with the real /proc in the CLI's own pid
 // namespace: a running or stopped process is alive, an exited or zombie one
 // gone.
 
@@ -51,8 +51,8 @@ func startChild(t *testing.T, argv ...string) (*exec.Cmd, store.ProcessIdentity)
 // TestCLIDeliveryFactsJudgeRealProcesses (rules 14, 15): a request whose relay
 // hook is this process, or a stopped child (state T), reads not_confirmed with
 // hook_alive true; one whose hook exited (reaped) or is a zombie reads
-// fallen_back with hook_alive false. get-permission, get's and list's
-// permission_requests print every delivery fact.
+// fallen_back with hook_alive false. get-permission and get's requests check
+// the values; list's permission_requests pins the delivery field shape.
 func TestCLIDeliveryFactsJudgeRealProcesses(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -123,7 +123,7 @@ func TestCLIDeliveryFactsJudgeRealProcesses(t *testing.T) {
 				t.Fatalf("list spawns = %v; want the one row", list["spawns"])
 			}
 			row, _ := spawns[0].(map[string]any)
-			check("list's request", onlyRequestOf(t, "list", row))
+			apitest.CheckLightListRow(t, row)
 		})
 	}
 }

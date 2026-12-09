@@ -93,6 +93,13 @@ type Owned struct {
 	ProcessStart  string    `json:"process_start"`
 	ObservedTurns int64     `json:"observed_turns,omitempty"`
 	Exited        bool      `json:"exited"`
+
+	// AllowPaneExit is opt-in for startup fixtures that may never run an agent
+	// hook. Agent PID evidence always takes precedence over this fallback.
+	AllowPaneExit bool   `json:"allow_pane_exit,omitempty"`
+	PanePID       int    `json:"pane_pid,omitempty"`
+	PaneStart     string `json:"pane_starttime,omitempty"`
+	EndCause      string `json:"end_cause,omitempty"`
 }
 
 type Case struct {

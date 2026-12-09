@@ -33,7 +33,9 @@ var ErrTemplateNameUnsafe = errors.New("ErrTemplateNameUnsafe")
 var ErrTemplateNotFound = errors.New("ErrTemplateNotFound")
 
 // ErrTemplateMalformed is returned when a template file exists but
-// fails schema validation (unknown keys, wrong types, bad enums).
+// fails schema validation (unknown keys, wrong types, bad enums). When
+// correcting an invalid agent for a Claude launch, also state delivery as
+// busy_send or typed in the template or on the call.
 var ErrTemplateMalformed = errors.New("ErrTemplateMalformed")
 
 // ErrTemplateAgentMissing is returned when a template holds a non-empty
@@ -42,7 +44,9 @@ var ErrTemplateMalformed = errors.New("ErrTemplateMalformed")
 // call gives. The arguments belong to the template's agent (SR-2.1), so a
 // template without one cannot say whose they are. The caller adds the template's
 // agent (make-template's agent, a template's agent key) or removes its
-// agent_args; nothing was written, and the spawn made no row.
+// agent_args; nothing was written, and the spawn made no row. For a
+// template naming claude, make-template also needs delivery as busy_send or
+// typed on the call. For a Claude spawn, state it in the template or on the call.
 var ErrTemplateAgentMissing = errors.New("ErrTemplateAgentMissing")
 
 // ErrTemplateExists is returned by MakeTemplate when the target file

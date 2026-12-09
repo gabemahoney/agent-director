@@ -67,12 +67,13 @@ func TestSendKeysCodexTurnErrorDuringNativePreparation(t *testing.T) {
 
 func TestSendKeysChunkDrainExactSubmission(t *testing.T) {
 	t.Parallel()
-	// Codex's native launch: busy send covers Claude, whose send-keys never reaches native input.
-	for _, agent := range []string{"codex"} {
+	// Native input on either uncovered provider retains submitted proof.
+	for _, agent := range []string{"codex", "claude"} {
 		t.Run(agent, func(t *testing.T) {
 			e := newNativeSubmissionEnv(t)
 			spec := codexSpec(store.StatePending, agentAlive, false)
-			spec.Opts = append(spec.Opts, apitest.WithAgent(agent))
+			spec.SessionID = "native-" + newToken()
+			spec.Opts = append(spec.Opts, apitest.WithAgent(agent), apitest.WithBusySendCapabilities(nil))
 			r := e.seedRow(t, spec)
 			payload := strings.Repeat("a", 511) + "🌍\r\n" + strings.Repeat("界", 6000)
 			normalized := strings.ReplaceAll(payload, "\r", "")
@@ -99,7 +100,9 @@ func TestSendKeysChunkDrainExactSubmission(t *testing.T) {
 				}
 			})
 			result, err := e.send(api.SendKeysParams{InstanceID: r.ID, Text: payload, AllowPending: true, DeliveryRequestID: "request-1"})
-			if err != nil || result.Outcome != "submitted" || result.RequestID != "request-1" || result.RecordID != "new-user-record" || result.RecordSHA256 != "record-hash" {
+			want := api.SendKeysResult{RequestID: "request-1", Outcome: "submitted", SessionID: r.Spawn.SessionID, RecordID: "new-user-record", RecordSHA256: "record-hash"}
+			wantJSON := fmt.Sprintf(`{"request_id":"request-1","outcome":"submitted","session_id":%q,"record_id":"new-user-record","record_sha256":"record-hash"}`, r.Spawn.SessionID)
+			if err != nil || result != want || jsonOf(t, result) != wantJSON {
 				t.Fatalf("result=%+v err=%v", result, err)
 			}
 			assertOrdinaryWrites(t, e.killEnv, r, normalized)
@@ -108,11 +111,22 @@ func TestSendKeysChunkDrainExactSubmission(t *testing.T) {
 }
 func TestSendKeysReadinessRefusesBeforeInput(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"missing marker", "readiness query fails", "initial backlog", "terminal query fails"} {
+	for _, mode := range []string{"missing marker", "readiness query fails", "initial backlog", "terminal query fails", "typed Claude cooked terminal", "typed Claude missing SessionStart"} {
 		t.Run(mode, func(t *testing.T) {
 			e := newNativeSubmissionEnv(t)
-			r := e.seedRow(t, codexSpec(store.StatePending, agentAlive, false))
+			spec := codexSpec(store.StatePending, agentAlive, false)
+			if strings.HasPrefix(mode, "typed Claude") {
+				spec.Opts = agentRowOpts("claude", apitest.WithBusySendCapabilities(nil))
+			}
+			r := e.seedRow(t, spec)
 			switch mode {
+			case "typed Claude cooked terminal":
+				e.env.Input = &capabilityDeliveryBackend{deliveryBackend: e.b, supported: false}
+				e.rec.SetTerminalRaw(r.Socket, r.Spawn.Identity.PaneID, false)
+				e.sessionStartsWhenPolled(t, r, nil)
+			case "typed Claude missing SessionStart":
+				e.env.Input = &capabilityDeliveryBackend{deliveryBackend: e.b, supported: false}
+				e.rec.SetTerminalRaw(r.Socket, r.Spawn.Identity.PaneID, true)
 			case "missing marker":
 				e.b.ready = func() (bool, error) { return false, nil }
 			case "readiness query fails":
@@ -130,6 +144,9 @@ func TestSendKeysReadinessRefusesBeforeInput(t *testing.T) {
 			}
 			if mode == "missing marker" && e.slept != 12*time.Second {
 				t.Fatalf("readiness bound=%v", e.slept)
+			}
+			if strings.HasPrefix(mode, "typed Claude") && (e.slept <= 0 || e.slept > 12*time.Second) {
+				t.Fatalf("fallback readiness wait=%v; want bounded by 12s", e.slept)
 			}
 		})
 	}

@@ -198,7 +198,7 @@ A recorded session name that is empty or holds a control character, `.`, `:` or
 invalid UTF-8 cannot be used: verbs that look the row up return `ErrInternal`.
 A human removes the row, in order:
 
-1. Identify it: a live row's `list` entry has the `liveness_note`
+1. Identify it: a live row's `get` or `get-many` result has the `liveness_note`
    `tmux_session_name_empty`, `tmux_session_name_control_char` or
    `tmux_session_name_rewritten`; a finished row is in `expire`'s `kept_ids`
    (`ad.expire.kept` reasons: `empty_session_name`,
@@ -280,6 +280,9 @@ Inspect each session (steps 1 to 3), then:
   leftover item. "A different instance id": another row's agent, and this spawn
   ended its own row: spawn again with `--reuse-finished`, the row's agent
   (`get` shows it) as `--agent`, and another `--tmux-session-name`.
+
+For a Claude recovery above, also supply delivery on the call or in its
+applicable Template; see [Delivery Setting](caller-contract.md#delivery-setting).
 
 ## A session of another agent-director store
 
@@ -401,6 +404,8 @@ session's label (steps 1 and 2), list its panes (step 4b), look (step 3), then:
 
 - Nothing of value runs there: end the session (steps 4 and 5); a recovery check
   (a state read or `sweep`) then marks the row; resume or reuse the id.
+  For Claude, state [delivery](caller-contract.md#delivery-setting) on the
+  new call unless its Template supplies it.
 - Another program someone uses runs there: leave it, remove only its claim with
   `tmux -u -S '<socket>' set-option -t '<session id>' -u @ad_owner`, and tell
   its owner; a recovery check (a state read or `sweep`) then settles the row.
@@ -419,6 +424,8 @@ panes (step 4b), the agent's `@ad_pane` is `<token> <pane id>`.
   the row `missing` though the agent may still run. End the session with
   `agent-director kill` while the row is live, by hand once `missing`
   (steps 4 and 5), then resume or reuse the id.
+  For Claude, state [delivery](caller-contract.md#delivery-setting) on the
+  new call unless its Template supplies it.
 
 ## A `pending` row with no launch start or token
 
@@ -432,6 +439,8 @@ agent-director process started before it.
    Wanted, or someone else's: leave it; a recovery check (a state read or
    `sweep`) marks the row `missing` once nothing of it runs. Then resume or
    reuse the id.
+   For Claude, state [delivery](caller-contract.md#delivery-setting) on the
+   new call unless its Template supplies it.
 
 ## Stopping a set of agents before a binary change
 
@@ -795,6 +804,8 @@ migrated store. Stop the caller and whatever starts agents (step 1 of
    fields do not exclude a pre-upgrade agent.
 2. Deploy the caller's version; it resumes or reuses those rows (never delete
    them: `resume` needs their current session and launch settings).
+   For Claude, state [delivery](caller-contract.md#delivery-setting) on the
+   new call unless its Template supplies it.
 
 **Back** (the caller's version cannot be deployed): follow
 [Going back to the previous release](#going-back-to-the-previous-release); it
@@ -849,36 +860,138 @@ jq -c 'select(.event == "ad.hook.pane_is_grandparent") | {ts, instance_id, pane_
 The `advice` in the second record follows the row's agent. Fix it per
 [Requirements](install.md#requirements): point the agent's `[launch]` path
 (`claude_path` or `codex_path`) at the native program, or at a wrapper that
-`exec`s it. Then end and relaunch each `pending` row as in the previous item.
+`exec`s it. Then end and relaunch each affected live row as in the previous item.
 
 ## A Codex row stays `pending` or goes `missing` for another reason
 
-A Codex agent reports in at its first prompt, not at its start, so a fresh
-Codex row is `pending` until then; this is not a fault. These causes leave a row
-`pending` past the pending grace period, noted `unreported` (the agent runs
-but no hook reported), or `missing` (the agent's process is
-gone). The `pid_mismatch` cause has its own item above. Look at the pane
-first, read-only, as step 3 of "Inspect and end a session by hand" does: Codex
-usually says what it refuses. Whatever the cause, end and relaunch each
-`pending` row as the [caller contract](caller-contract.md) says once fixed.
+A qualified fresh or reused Codex launch can reach `waiting` before its first
+prompt; see [startup readiness](caller-contract.md#pending-rows-and-startup-screens).
+Without readiness or report-in, a live row can stay `pending` past grace,
+noted `unreported`; a process that exits without an end report can go
+`missing`. The `pid_mismatch` cause has its own item above. Inspect the row's
+own pane first, or attach read-only using step 3 of
+[Inspect and end a session by hand](#inspect-and-end-a-session-by-hand):
+
+```sh
+agent-director get --instance-id '<id>'
+agent-director read-pane --instance-id '<id>' --n-lines 80
+```
+
+`read-pane` targets the row's recorded pane. For the tmux commands below, use
+that row's `tmux_socket`; identify its session ID from `tmux_session_name`
+and verify ownership with steps 1–2 of the linked inspection procedure.
+Inspection alone requires no relaunch.
+When a fix requires one, follow the [live-row sequence](caller-contract.md)
+before starting a replacement.
 
 Every command below that runs Codex (`codex --version` or any other) writes
 Codex's own files, such as `tmp/arg0/...`, into the Codex folder it runs
 against: the default `~/.codex`, or the folder `CODEX_HOME` names. Run it
 against a folder you accept that in.
 
+- **A Startup Screen needs attention.** Wait for loading to finish; inspect
+  and answer trust, sign-in, update or notice choices as the
+  [startup contract](caller-contract.md#pending-rows-and-startup-screens) says.
+  After the screen clears, check `status` again.
+- **Inherited `RUST_LOG` suppresses readiness logging.** A tmux server's
+  global environment, or its session environment refreshed through
+  `update-environment`, can supply a filter that omits the startup module.
+  The live row can remain `pending`/`unreported`. Inspect only that variable:
+
+  ```sh
+  tmux -u -S '<tmux_socket>' show-environment -g RUST_LOG
+  tmux -u -S '<tmux_socket>' show-environment -t '<session id>' RUST_LOG
+  ```
+
+  These are current tmux defaults; they do not establish what the running
+  pane inherited. Changing them does not change that process's logging.
+  For a replacement launch, explicitly supply `extra_env.RUST_LOG` as
+  [Readiness launch settings](settings.md#readiness-launch-settings) describes,
+  using the live-row sequence above to stop the old launch first.
 - **`codex` or `codex_path` is missing, too old, or does not qualify.** The
   program the launch runs is not there, so the pane ends and the row goes
   `missing`; or it is older than the minimum in
   [Requirements](install.md#requirements) and does not understand the launch's
-  settings, so its pane shows an error or the agent never reports. Check the
-  path the launch uses (`[launch] codex_path`, else `codex` on the PATH of the
-  agents' tmux server) and its version:
+  settings, so its pane shows an error or the agent never reports.
+  `readiness_unavailable: version_unqualified` means readiness qualification
+  failed, including an unsuccessful version probe; more waiting does not
+  qualify this launch. Select the executable using the
+  [`[launch] codex_path` rule](configuration.md#keys). For a no-prompt spawn
+  or finished-ID reuse, and for every resume, substitute that rule's selected
+  PATH in this lookup:
 
   ```sh
-  command -v codex
-  codex --version
+  /bin/sh -c '
+    IFS=:; set -f
+    for d in $1; do
+      case "$d" in
+        /*) if [ -f "$d/codex" ] && [ -x "$d/codex" ]; then
+              printf "%s\n" "$d/codex"; break
+            fi ;;
+      esac
+    done
+  ' sh '<lookup PATH>'
   ```
+
+  If `codex_path` is set, skip the lookup and use its configured executable.
+  Otherwise distinguish these results:
+
+  - **Resolved, version unqualified:** a printed path identifies the selected
+    program, provided the lookup PATH and its files have not changed since
+    launch. A failed or unqualified version probe does not discard that path.
+  - **Resolution failed, bare command kept:** no output means the lookup
+    found no executable. Follow the [launch-time fallback rule](configuration.md#keys):
+    agent-director's process PATH may lack Codex while the tmux server's has it.
+    Startup Prompt launches also use launch-time selection.
+
+  To identify the executable actually running, check the launch's labels with
+  [Inspect and end a session by hand](#inspect-and-end-a-session-by-hand), then
+  get its pane process:
+
+  ```sh
+  tmux -u -S '<socket>' display-message -p -t '<pane id>' '#{pane_pid}'
+  ps -ww -p '<pane pid>' -o pid= -o lstart=
+  ```
+
+  On Linux, read the executable path directly:
+
+  ```sh
+  readlink '/proc/<pane pid>/exe'
+  ```
+
+  On macOS, use Python 3 to read the executable file path for that PID:
+
+  ```sh
+  python3 -c '
+  import ctypes, os, sys
+  lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+  lookup = lib.proc_pidpath
+  lookup.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+  lookup.restype = ctypes.c_int
+  path = ctypes.create_string_buffer(4096)
+  if lookup(int(sys.argv[1]), path, len(path)) <= 0:
+      raise SystemExit(os.strerror(ctypes.get_errno()))
+  sys.stdout.buffer.write(path.value + b"\n")
+  ' '<pane pid>'
+  ```
+
+  Compare the PID and start time with this launch's recorded identity before
+  using the result; repeat the identity check after the path lookup.
+  If the commands return no process or path, check the owned pane for an exit
+  or startup error and check process-inspection permissions; do not substitute
+  an executable found on your current PATH. If a wrapper is still running,
+  follow the `pid_mismatch` item above to identify its Codex child.
+  Check the identified executable with the intended account and Codex folder:
+
+  ```sh
+  CODEX_HOME='<intended Codex folder>' '<launch executable>' --version
+  ```
+
+  Keep the selected runtime's existing login and intended `CODEX_HOME`; omit
+  that assignment only for a deliberate default-folder login. Compare the
+  version with [Readiness launch settings](settings.md#readiness-launch-settings).
+  The check does not change this launch's qualification; inspect its owned
+  pane before answering any startup choice.
 
   Fix: install Codex at the minimum version, or set `[launch] codex_path` to
   the native program (see [Requirements](install.md#requirements)); a program
@@ -901,8 +1014,9 @@ against a folder you accept that in.
   folder](multi-account.md#setting-up-a-group-folder) says, or spawn with an
   absolute `CODEX_HOME` outside the system temp folder.
 - **A Codex config turns hooks off or allows managed hooks only.** Codex then
-  runs none of agent-director's hooks, so the row never reports in: it stays
-  `pending`, noted `unreported`, while the agent works at its prompt. The
+  runs none of agent-director's hooks, so the row never reports in: without
+  readiness it stays `pending`, noted `unreported`; with readiness it can
+  read `waiting` without session facts or later turn updates. The
   layers that can do it are the default or group folder's `config.toml`, the
   project's `.codex/` and `/etc/codex`. Look in each for a `hooks` setting
   (`<folder>` is `~/.codex` or the group folder):
@@ -922,9 +1036,10 @@ against a folder you accept that in.
   agent-director's own hooks. With pre-trust `ok` the launch's bypass of the
   hook review covers them and nothing shows. With `pre_trust` `skipped` (the
   spawn or the row set `no_pre_trust`) or `failed`, the pane shows Codex's hook
-  review naming agent-director's hooks, and the row stays `pending`, noted
-  `unreported`. Check the `pre_trust` of the spawn's result (`get` shows
-  `no_pre_trust`) and the pane. Fix: relaunch with pre-trust on (an absolute
+  review naming agent-director's hooks. Apply the
+  [hooks-browser limit](caller-contract.md#pending-rows-and-startup-screens)
+  even if readiness makes the row `waiting`. Check the spawn result's
+  `pre_trust` (`get` shows `no_pre_trust`) and the pane. Fix: relaunch with pre-trust on (an absolute
   `CODEX_HOME`, no `no_pre_trust`), or answer the review in the pane yourself
   by trusting the hooks.
 

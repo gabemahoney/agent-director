@@ -52,7 +52,7 @@ for (const variant of table.variants) {
       for (const c of table.cases) {
         const from = Date.now();
         const result = await call(client, c);
-        const got = normalizeProbes(JSON.stringify(result) + "\n", from, Date.now(), first, String(c.params.instance_id ?? ""));
+        const got = normalizeProbes(JSON.stringify(result) + "\n", from, Date.now(), first, String(c.params.instance_id ?? ""), c.verb);
         const want = fs.readFileSync(path.join(fixtureDir, "golden", `${c.name}.json`), "utf8");
         expect(`${c.name}: ${got}`).toBe(`${c.name}: ${want}`);
       }
@@ -60,7 +60,7 @@ for (const variant of table.variants) {
       const ids = [...gets.map((c) => c.params.instance_id as string), "get-many-unknown"];
       const from = Date.now();
       const result = await client.getMany({ instance_ids: ids });
-      const got = normalizeProbes(JSON.stringify(result) + "\n", from, Date.now(), first, "");
+      const got = normalizeProbes(JSON.stringify(result) + "\n", from, Date.now(), first, "", "getMany");
       const goldens = gets.map((c) => fs.readFileSync(path.join(fixtureDir, "golden", `${c.name}.json`), "utf8").replace(/\n$/, ""));
       expect(got).toBe(`{"spawns":[${goldens.join(",")}],"not_found":["get-many-unknown"]}\n`);
     });

@@ -79,6 +79,7 @@ type replayCase struct {
 	dialogs                                                     []string
 	reverseHooks, siblingFirst, receiptLag, pathLate, realClock bool
 	lateCleanup                                                 bool
+	clockOffset                                                 time.Duration
 }
 
 type replayRecordedEvent struct {
@@ -139,6 +140,7 @@ type setupReplay struct {
 	cleanupStarted    time.Time
 	cleanupUPS        bool
 	workload          *workloadReplay
+	delivery          *deliveryReplay
 	drivers           []replayGateDriver
 	openRaw           func(string) (*sql.DB, error)
 }
@@ -236,6 +238,9 @@ func newSetupReplay(t *testing.T, kit string, tc replayCase) *setupReplay {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// b.3wv: shift the entire replay timeline so lag never rewinds a workload.
+	r.Manifest.Started = r.Manifest.Started.Add(tc.clockOffset)
+	r.Manifest.Deadline = r.Manifest.Deadline.Add(tc.clockOffset)
 	s := &setupReplay{t: t, r: r, tc: tc, clock: r.Manifest.Started, base: r.Manifest.Started.Add(20 * time.Millisecond),
 		stop: errors.New("replay planned first-input boundary"), emitted: map[int]bool{}, ledger: filepath.Join(scope, "ledger.json")}
 	replayDecode(t, filepath.Join(kit, "kit.json"), &s.kit)
@@ -244,7 +249,16 @@ func newSetupReplay(t *testing.T, kit string, tc replayCase) *setupReplay {
 	var capturedGet struct {
 		Capabilities json.RawMessage `json:"delivery_capabilities"`
 	}
-	fixture.Decode("raw/commands/0024.stdout", &capturedGet)
+	var getRef string
+	for _, command := range fixture.Rows("commands.jsonl") {
+		if runner.Text(command, "name") == "cleanup-get" {
+			getRef = runner.Text(command, "stdout")
+		}
+	}
+	if getRef == "" {
+		t.Fatal("fixture lacks a retained cleanup get")
+	}
+	fixture.Decode(getRef, &capturedGet)
 	s.capabilities = capturedGet.Capabilities
 	r.Manifest.RunID = fixture.Manifest.RunID
 	r.Now = func() time.Time {
@@ -281,7 +295,11 @@ func newSetupReplay(t *testing.T, kit string, tc replayCase) *setupReplay {
 	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
 	id := q.Identity{Run: r.Manifest.RunID, Attempt: "synthetic-replay", Candidate: s.kit.BaseCommit + "/" + s.kit.SnapshotTree,
 		Product: s.product.Product, Provider: fixture.Manifest.ProviderVersion, Kit: runner.Digest(replayRead(t, filepath.Join(filepath.Dir(kit), "claude-live-kit.tar.gz")))}
-	l, err := q.NewLedger(id, "full", q.SignalCharge{})
+	kind := "full"
+	if tc.phase == q.DeliverySwitchPhase {
+		kind = q.DeliverySwitchPhase
+	}
+	l, err := q.NewLedger(id, kind, q.SignalCharge{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,6 +452,12 @@ func (s *setupReplay) spawn(argv []string, native bool) *replayParent {
 	if sep < 0 || !strings.Contains(strings.Join(argv[sep+1:], " "), "claude-sonnet-5-5") {
 		s.t.Fatal("invalid production startup argv")
 	}
+	if !native && s.delivery == nil && replayArg(argv[:sep], "--delivery") != "busy_send" {
+		s.t.Fatal("covered Claude startup must state busy_send before agent arguments")
+	}
+	if s.tc.phase == "typed-controls" && slices.Contains(argv[sep+1:], "--permission-mode") {
+		s.t.Fatal("DS permission pin changed E8 startup arguments")
+	}
 	if last := argv[len(argv)-1]; last != "medium" && !strings.HasPrefix(last, "--") {
 		prompt = last
 	}
@@ -451,6 +475,13 @@ func (s *setupReplay) spawn(argv []string, native bool) *replayParent {
 	// A real, harmless owned process makes cleanup's PID/start checks meaningful.
 	// Outlive the phase plus cleanup; the replay explicitly reaps this process.
 	p.child = exec.Command("/bin/sleep", fmt.Sprint(int((runner.PhaseLimit+runner.CleanupReserve)/time.Second)))
+	if s.delivery != nil {
+		if s.delivery.native == nil {
+			s.delivery.native = map[string][]string{}
+		}
+		s.delivery.native[id] = append([]string(nil), argv[sep+1:]...)
+		p.child = s.delivery.process("", s.delivery.native[id])
+	}
 	if err := p.child.Start(); err != nil {
 		s.t.Fatal(err)
 	}
@@ -470,6 +501,10 @@ func (s *setupReplay) spawn(argv []string, native bool) *replayParent {
 		if err != nil {
 			s.t.Fatal(err)
 		}
+	}
+	if s.delivery != nil {
+		s.delivery.spawn(p)
+		return p
 	}
 	if s.workload != nil {
 		s.workload.spawn(p, native)
@@ -763,6 +798,11 @@ func (s *setupReplay) execute(ctx context.Context, argv, _ []string, out, _ io.W
 	if err := ctx.Err(); err != nil {
 		return -1, err
 	}
+	if s.delivery != nil {
+		if handled, code, err := s.delivery.command(ctx, argv, out); handled {
+			return code, err
+		}
+	}
 	if s.workload != nil {
 		if handled, code, err := s.workload.command(ctx, argv, out); handled {
 			return code, err
@@ -829,7 +869,8 @@ func (s *setupReplay) execute(ctx context.Context, argv, _ []string, out, _ io.W
 		}
 		return write(runner.Row{"delivery_capabilities": s.capabilities})
 	case "read-pane":
-		s.cleaning = s.stopped || !strings.Contains(strings.Join(argv, " "), "--n-lines 100")
+		// Pause-error diagnostics also read panes during active work. The
+		// phase wrappers mark cleanup explicitly; a read never advances it.
 		if s.tc.lateCleanup && replayArg(argv, "--instance-id") == s.parent("control").id {
 			// Publish the recorded control UPS only after AD was really
 			// stopped/reaped, while the separately owned control is still live.
@@ -1227,6 +1268,9 @@ func TestQualificationWorkloadReplay(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			base := replayCase{name: tc.name, phase: tc.phase}
+			if tc.kind == "force-ends" {
+				base.clockOffset = -time.Minute
+			}
 			if tc.phase == "dialogs" {
 				base.dialogs = []string{"D1", "D2", "D3"}
 				if tc.kind == "missing-origin" {
@@ -1238,6 +1282,39 @@ func TestQualificationWorkloadReplay(t *testing.T) {
 			s.workload = w
 			s.r.Now, s.r.Commands.Now = w.clock.Now, w.clock.Now
 			w.run()
+			if tc.kind == "force-ends" {
+				// b.3wv: the probe accepts refusals, so check its retained diagnostics.
+				var probe struct {
+					Command runner.Command `json:"command"`
+					Error   string         `json:"error"`
+				}
+				replayDecode(t, filepath.Join(s.r.Evidence.Root, "raw/force-working-pause.json"), &probe)
+				if probe.Error != "synthetic conditional pause refused while working" {
+					t.Errorf("pause probe lost its refusal: %s", probe.Error)
+				}
+				refs, err := filepath.Glob(filepath.Join(s.r.Evidence.Root, "raw/commands/*-inspection.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				found := false
+				for _, ref := range refs {
+					var inspection struct {
+						Pane   runner.Command `json:"pane"`
+						Get    runner.Command `json:"get"`
+						Errors []string       `json:"errors"`
+					}
+					replayDecode(t, ref, &inspection)
+					if inspection.Pane.Name == probe.Command.Name+"-error-pane" {
+						found = true
+						if inspection.Pane.ExitCode != 0 || inspection.Get.ExitCode != 0 || len(inspection.Errors) != 0 {
+							t.Errorf("pause-error inspection failed: %+v", inspection)
+						}
+					}
+				}
+				if !found {
+					t.Error("pause-error inspection record not retained under replay clock lag")
+				}
+			}
 		})
 	}
 }
@@ -1598,6 +1675,10 @@ func (w *workloadReplay) command(ctx context.Context, argv []string, out io.Writ
 		return true, -1, errors.New("unowned native cleanup target")
 	}
 	if op == "pause" {
+		// b.3wv: retain refusal diagnostics when real work outruns replay time.
+		if w.tc.kind == "force-ends" && time.Since(w.clock.Now()) <= 10*time.Second {
+			w.s.t.Fatal("pause-error replay clock must lag wall time by more than ten seconds")
+		}
 		return true, -1, errors.New("synthetic conditional pause refused while working")
 	}
 	if op == "get" {
@@ -1747,6 +1828,9 @@ func (w *workloadReplay) command(ctx context.Context, argv []string, out io.Writ
 		return write(runner.Row{"class": "held", "final": false})
 	}
 	if w.tc.phase == "force-states" {
+		if w.s.cleaning {
+			return true, -1, errors.New("force-state input reached cleanup; check pause diagnostic handling")
+		}
 		request := replayArg(argv, "--delivery-request-id")
 		m := w.enqueue(p, request, text, "wait_turn")
 		if request == "F1" && slices.Contains(argv, "--force") {

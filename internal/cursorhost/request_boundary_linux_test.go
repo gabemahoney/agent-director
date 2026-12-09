@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -22,17 +23,21 @@ import (
 	"github.com/gabemahoney/agent-director/internal/testsupport/sqliteobserve"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
+	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
 func waitRequestTerminal(t *testing.T, r *pendingAuthorization) {
 	t.Helper()
-	until := time.Now().Add(time.Second)
+	until := time.Now().Add(testWaitBudget(cursorProgressWatchdog))
 	for time.Now().Before(until) {
 		if r.terminal.Load() {
 			return
 		}
 		time.Sleep(time.Millisecond)
+	}
+	if r.terminal.Load() {
+		return
 	}
 	t.Fatal("response did not retire")
 }
@@ -385,86 +390,353 @@ func TestCursorOrderedToolPlanOrigins(t *testing.T) {
 func blockProtocol(t *testing.T, p *protocol) func() {
 	t.Helper()
 	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	if err := p.sendGuarded(map[string]any{"blocked": true}, time.Now().Add(time.Second), func() error { close(entered); <-release; return fmt.Errorf("synthetic queue barrier") }, func(error) { close(done) }); err != nil {
+	var once sync.Once
+	var released atomic.Bool
+	var completedAfterRelease bool
+	var completion error
+	barrierErr := errors.New("synthetic queue barrier")
+	// The frame cannot expire during the test. Only the progress watchdog may
+	// diagnose a stuck fixture; normal supervision must not open this barrier.
+	deadline := time.Now().Add(24 * time.Hour)
+	if end, ok := t.Deadline(); ok {
+		deadline = end.Add(time.Hour)
+	}
+	unblock := func() {
+		t.Helper()
+		once.Do(func() {
+			select {
+			case <-done:
+				t.Error("queue barrier completed before explicit release")
+			default:
+			}
+			released.Store(true)
+			close(release)
+			select {
+			case <-done:
+				if !completedAfterRelease || !errors.Is(completion, barrierErr) {
+					t.Errorf("queue barrier completed prematurely: afterRelease=%v err=%v", completedAfterRelease, completion)
+				}
+			case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+				p.close()
+				t.Error("queue barrier completion watchdog expired")
+			}
+		})
+	}
+	t.Cleanup(unblock)
+	if err := p.sendGuarded(map[string]any{"blocked": true}, deadline,
+		func() error { close(entered); <-release; return barrierErr },
+		func(err error) { completedAfterRelease = released.Load(); completion = err; close(done) }); err != nil {
 		t.Fatal(err)
 	}
-	<-entered
-	var once sync.Once
-	unblock := func() { once.Do(func() { close(release) }); <-done }
-	t.Cleanup(unblock)
+	select {
+	case <-entered:
+	case <-done:
+		t.Fatal("queue barrier completed before entry")
+	case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+		p.close()
+		t.Fatal("queue barrier entry watchdog expired")
+	}
 	return unblock
+}
+
+func TestCursorClaimedResponseVerificationOutlastsWriteAllowance(t *testing.T) {
+	// b.gfx h4: verification consumes response authority, not just pipe-write time.
+	for _, mode := range []string{"relay", "native"} {
+		for _, decision := range []string{"allow", "deny"} {
+			t.Run(mode+"/"+decision, func(t *testing.T) {
+				relay := "on"
+				if mode == "native" {
+					relay = "off"
+				}
+				e := newRequestEnv(t, relay, "synthetic-session")
+				wire := &observedWire{}
+				c := e.controller(t, wire, io.Discard)
+				clock := &requestTestClock{Clock: tmuxfix.NewClock(time.Now())}
+				c.clock = clock
+				r := e.admit(t, c, `"live"`, "session/request_permission", cursorfix.Permission(e.binding.SessionID, "shell", "execute"))
+				releaseWriter := blockProtocol(t, c.protocol)
+				option := "reject-once"
+				if decision == "allow" {
+					option = "allow-once"
+				}
+				if mode == "relay" {
+					e.decide(t, r.token, decision)
+				} else {
+					c.choose(r.token, option)
+				}
+				enqueued := clock.Now()
+				if err := continuePermission(c, r); err != nil {
+					t.Fatal(err)
+				}
+				claim, issued := store.ResponseRelayClaimed, store.ResponseRelayIssued
+				if mode == "native" {
+					claim, issued = store.ResponseNativeClaimed, store.ResponseNativeIssued
+				}
+				if pr := e.request(t, r.token); pr.ResponseState != claim || (mode == "relay" && pr.DeliveredAt.IsZero()) {
+					t.Fatalf("missing committed claim/ack before verification: %+v", pr)
+				}
+				next := <-c.protocol.outgoing
+				realGuard := next.guard
+				entered, release := make(chan error, 1), make(chan struct{})
+				var once sync.Once
+				unblock := func() { once.Do(func() { close(release) }) }
+				t.Cleanup(unblock)
+				var guards, issues atomic.Int32
+				next.guard = func() error {
+					err := realGuard()
+					if guards.Add(1) == 1 {
+						entered <- err
+						if err == nil {
+							<-release
+						}
+					}
+					return err
+				}
+				c.protocol.outgoing <- next
+				done := observeQueuedRequest(t, c.protocol, func(issue func() error) func() error {
+					return func() error {
+						if err := issue(); err != nil {
+							return err
+						}
+						issues.Add(1)
+						return nil
+					}
+				})
+				releaseWriter()
+				select {
+				case err := <-entered:
+					if err != nil {
+						t.Fatalf("real initial verification failed before clock advance: %v", err)
+					}
+				case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+					t.Fatal("real response guard did not enter")
+				}
+				clock.advance(transportWriteWait + time.Millisecond)
+				until := r.nativeUntil
+				if mode == "relay" {
+					until = r.settle
+					if decision == "allow" {
+						until = r.timeout
+					}
+				}
+				if !clock.Now().After(enqueued.Add(transportWriteWait)) || !clock.Now().Before(until) || !time.Now().Before(next.deadline) {
+					t.Fatal("clock fixture did not cross only the old response allowance while SQL remained live")
+				}
+				unblock()
+				err := requestCompletion(t, done)
+				want := fmt.Sprintf("{\"id\":\"live\",\"jsonrpc\":\"2.0\",\"result\":{\"outcome\":{\"optionId\":%q,\"outcome\":\"selected\"}}}\n", option)
+				if err != nil || issues.Load() != 1 || string(wire.bytes()) != want {
+					t.Fatalf("live claimed response failed or retired after enqueue+3s verification: completion=%v confirmed_issues=%d bytes=%q want=%q", err, issues.Load(), wire.bytes(), want)
+				}
+				if pr := e.request(t, r.token); pr.Decision != decision || pr.ResponseState != issued || pr.ProvenGone() || pr.Closed() || guards.Load() < 2 || !r.responseDeadline.Equal(next.deadline) {
+					t.Fatalf("complete answer lost its acknowledged verdict or real verification: %+v guards=%d", pr, guards.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestCursorResponseAllowanceFromEnqueue(t *testing.T) {
+	// b.gfx h4: observe the real queued deadline; no arithmetic-only test seam.
+	for _, tc := range []struct {
+		name, mode, decision string
+		lifetime             int
+		query, pipe          int64
+		capped               bool
+		busy                 int
+		allowance            time.Duration
+	}{
+		{"relay allow defaults", "on", "allow", 0, 0, 0, false, 0, 0},
+		{"relay deny defaults", "on", "deny", 0, 0, 0, false, 0, 0},
+		{"native allow defaults", "off", "allow", 0, 0, 0, false, 0, 0},
+		{"native deny defaults", "off", "deny", 0, 0, 0, false, 0, 0},
+		{"finite configured composition", "on", "allow", 0, 250, 50, false, 2000, 3*time.Second + 3*(2*time.Second+2*(250*time.Millisecond+50*time.Millisecond))},
+		// Both original cutoffs lie between the old 3s and composed 42.6s.
+		{"allow lifetime cap", "on", "allow", 30, 0, 0, true, 0, 0},
+		{"settlement cap", "on", "deny", 30, 0, 0, true, 0, 0},
+		{"query saturation", "off", "allow", 0, math.MaxInt64, 0, true, 0, 0},
+		{"pipe saturation", "off", "deny", 0, 0, math.MaxInt64, true, 0, 0},
+		{"composed multiplication saturation", "off", "allow", 0, math.MaxInt64 / int64(time.Millisecond) / 4, 1, true, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRequestEnv(t, tc.mode, "synthetic-session")
+			if tc.lifetime != 0 {
+				e.rep.cfg.Relay.TimeoutSeconds = tc.lifetime
+			}
+			if tc.query != 0 {
+				e.rep.cfg.Tmux.QueryTimeoutMs = tc.query
+			}
+			if tc.pipe != 0 {
+				e.rep.cfg.Tmux.PipeCloseWaitMs = tc.pipe
+			}
+			if tc.busy != 0 {
+				e.rep.cfg.Store.BusyTimeoutMs = tc.busy
+			}
+			wire := &observedWire{}
+			c := e.controller(t, wire, io.Discard)
+			clock := &requestTestClock{Clock: tmuxfix.NewClock(time.Now())}
+			c.clock = clock
+			r := e.admit(t, c, `"allowance"`, "session/request_permission", cursorfix.Permission(e.binding.SessionID, "shell", "execute"))
+			release := blockProtocol(t, c.protocol)
+			if tc.mode == "on" {
+				e.decide(t, r.token, tc.decision)
+			} else {
+				option := "reject-once"
+				if tc.decision == "allow" {
+					option = "allow-once"
+				}
+				c.choose(r.token, option)
+			}
+			enqueued := clock.Now()
+			if err := continuePermission(c, r); err != nil {
+				t.Fatal(err)
+			}
+			want := enqueued.Add(42600 * time.Millisecond)
+			if tc.allowance != 0 {
+				want = enqueued.Add(tc.allowance)
+			}
+			if tc.capped {
+				want = r.nativeUntil
+				if tc.mode == "on" {
+					want = r.settle
+					if tc.decision == "allow" {
+						want = r.timeout
+					}
+				}
+			}
+			next := <-c.protocol.outgoing
+			if !next.deadline.Equal(want) || !r.responseDeadline.Equal(want) {
+				t.Errorf("fixed response allowance=%s controller=%s want=%s (capped=%v)", next.deadline.Sub(enqueued), r.responseDeadline.Sub(enqueued), want.Sub(enqueued), tc.capped)
+			}
+			c.protocol.outgoing <- next
+			done := observeQueuedRequest(t, c.protocol)
+			// Cancel the observed claim before opening the writer, so arithmetic
+			// coverage cannot accidentally authorize an answer.
+			c.cancel()
+			release()
+			if err := requestCompletion(t, done); err == nil || len(wire.bytes()) != 0 {
+				t.Fatalf("cancelled deadline observation emitted: %v %q", err, wire.bytes())
+			}
+		})
+	}
+	t.Run("ordinary frame keeps three seconds", func(t *testing.T) {
+		wire := &observedWire{}
+		p := newProtocol(wire, strings.NewReader(""))
+		defer p.close()
+		release := blockProtocol(t, p)
+		before := time.Now()
+		if err := p.send(map[string]bool{"ordinary": true}); err != nil {
+			t.Fatal(err)
+		}
+		after := time.Now()
+		next := <-p.outgoing
+		if next.deadline.Before(before.Add(3*time.Second)) || next.deadline.After(after.Add(3*time.Second)) {
+			t.Errorf("ordinary frame deadline changed: %s..%s got %s", before, after, next.deadline)
+		}
+		p.outgoing <- next
+		release()
+		if err := completedWrite(t, p); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestCursorQueuedAnswersLoseAuthority(t *testing.T) {
 	// Serial: shared verified pane fixture sets HOME and PATH.
-	for _, decision := range []string{"allow", "deny"} {
-		for _, loss := range []string{"deadline", "settlement retirement", "cancel", "runtime death", "connection", "session", "launch", "deleted ack", "deleted row", "closed"} {
-			t.Run(decision+"/"+loss, func(t *testing.T) {
-				e := newRequestEnv(t, "on", "synthetic-session")
-				wire := &observedWire{}
-				c := e.controller(t, wire, io.Discard)
-				r := e.admit(t, c, `9`, "session/request_permission", cursorfix.Permission(e.binding.SessionID, "shell", "execute"))
-				hold := e.admit(t, c, `10`, "session/request_permission", cursorfix.Permission(e.binding.SessionID, "independent", "execute"))
-
-				if loss == "deadline" {
-					r.timeout = time.UnixMilli(time.Now().Add(150 * time.Millisecond).UnixMilli())
-					r.settle = r.timeout.Add(150 * time.Millisecond)
-					e.exec(t, `UPDATE permission_requests SET settled_at=? WHERE request_token=?`, r.settle.UnixMilli(), r.token)
+	for _, mode := range []string{"relay", "native"} {
+		for _, decision := range []string{"allow", "deny"} {
+			for _, loss := range []string{"deadline", "settlement retirement", "cancel", "runtime death", "connection", "session", "launch", "deleted ack", "deleted row", "closed"} {
+				if mode == "native" && loss != "deadline" {
+					continue // The existing relay matrix owns the other authority losses.
 				}
-				release := blockProtocol(t, c.protocol)
-				e.decide(t, r.token, decision)
-				if err := continuePermission(c, r); err != nil {
-					t.Fatal(err)
+				name := decision + "/" + loss
+				if mode == "native" {
+					name = "native/" + name
 				}
-				if e.request(t, r.token).DeliveredAt.IsZero() {
-					t.Fatal("queued response has no ack")
-				}
-				switch loss {
-				case "deadline":
-					until := r.settle
-					if decision == "allow" {
-						until = r.timeout
+				t.Run(name, func(t *testing.T) {
+					relay := "on"
+					if mode == "native" {
+						relay = "off"
 					}
-					time.Sleep(time.Until(until) + 10*time.Millisecond)
-				case "settlement retirement":
-					r.timeout = time.Now().Add(-time.Millisecond)
-					r.settle = time.Now().Add(-time.Millisecond)
+					e := newRequestEnv(t, relay, "synthetic-session")
+					if loss == "deadline" {
+						e.rep.cfg.Relay.TimeoutSeconds = 30
+					}
+					wire := &observedWire{}
+					c := e.controller(t, wire, io.Discard)
+					clock := &requestTestClock{Clock: tmuxfix.NewClock(time.Now())}
+					c.clock = clock
+					r := e.admit(t, c, `9`, "session/request_permission", cursorfix.Permission(e.binding.SessionID, "shell", "execute"))
+					hold := e.admit(t, c, `10`, "session/request_permission", cursorfix.Permission(e.binding.SessionID, "independent", "execute"))
+
+					release := blockProtocol(t, c.protocol)
+					if mode == "relay" {
+						e.decide(t, r.token, decision)
+					} else {
+						option := "reject-once"
+						if decision == "allow" {
+							option = "allow-once"
+						}
+						c.choose(r.token, option)
+					}
 					if err := continuePermission(c, r); err != nil {
 						t.Fatal(err)
 					}
-				case "cancel":
-					c.cancel()
-				case "runtime death":
-					if err := e.process.terminate(); err != nil {
-						t.Fatal(err)
+					pr := e.request(t, r.token)
+					if !r.queued || (mode == "relay" && pr.DeliveredAt.IsZero()) || (mode == "native" && pr.ResponseState != store.ResponseNativeClaimed) {
+						t.Fatalf("response not durably claimed: %+v", pr)
 					}
-				case "connection":
-					e.exec(t, `UPDATE cursor_runtimes SET bound_connection_id='replacement'`)
-				case "session":
-					e.exec(t, `UPDATE spawns SET session_id='replacement'`)
-				case "launch":
-					e.exec(t, `UPDATE spawns SET launch_token='2222222222222222'`)
-				case "deleted ack":
-					e.exec(t, `UPDATE permission_requests SET delivered_at=NULL WHERE request_token=?`, r.token)
-				case "deleted row":
-					e.exec(t, `DELETE FROM permission_requests WHERE request_token=?`, r.token)
-				case "closed":
-					e.exec(t, `UPDATE permission_requests SET closed_at=CURRENT_TIMESTAMP WHERE request_token=?`, r.token)
-				}
-				release()
-				waitRequestTerminal(t, r)
-				if len(wire.bytes()) != 0 {
-					t.Fatalf("retired %s emitted bytes: %s", decision, wire.bytes())
-				}
-				if got := e.request(t, hold.token); got.ProvenGone() || got.Closed() || got.Decision != "" {
-					t.Fatal("independent hold lost")
-				}
-				c.choose(r.token, "allow-always")
-				continuePermission(c, r)
-				if len(wire.bytes()) != 0 {
-					t.Fatal("retired answer replayed as native")
-				}
-			})
+					switch loss {
+					case "deadline":
+						until := r.settle
+						if decision == "allow" {
+							until = r.timeout
+						}
+						if mode == "native" {
+							until = r.nativeUntil
+						}
+						// b.gfx h4: cross the original authority cutoff, without
+						// expiring SQLite's independent wall-clock operation deadline.
+						clock.advance(until.Sub(clock.Now()) + time.Millisecond)
+					case "settlement retirement":
+						clock.advance(r.settle.Sub(clock.Now()) + time.Millisecond)
+						if err := continuePermission(c, r); err != nil {
+							t.Fatal(err)
+						}
+					case "cancel":
+						c.cancel()
+					case "runtime death":
+						if err := e.process.terminate(); err != nil {
+							t.Fatal(err)
+						}
+					case "connection":
+						e.exec(t, `UPDATE cursor_runtimes SET bound_connection_id='replacement'`)
+					case "session":
+						e.exec(t, `UPDATE spawns SET session_id='replacement'`)
+					case "launch":
+						e.exec(t, `UPDATE spawns SET launch_token='2222222222222222'`)
+					case "deleted ack":
+						e.exec(t, `UPDATE permission_requests SET delivered_at=NULL WHERE request_token=?`, r.token)
+					case "deleted row":
+						e.exec(t, `DELETE FROM permission_requests WHERE request_token=?`, r.token)
+					case "closed":
+						e.exec(t, `UPDATE permission_requests SET closed_at=CURRENT_TIMESTAMP WHERE request_token=?`, r.token)
+					}
+					release()
+					waitRequestTerminal(t, r)
+					if len(wire.bytes()) != 0 {
+						t.Fatalf("retired %s emitted bytes: %s", decision, wire.bytes())
+					}
+					if got := e.request(t, hold.token); got.ProvenGone() || got.Closed() || got.Decision != "" {
+						t.Fatal("independent hold lost")
+					}
+					c.choose(r.token, "allow-always")
+					continuePermission(c, r)
+					if len(wire.bytes()) != 0 {
+						t.Fatal("retired answer replayed as native")
+					}
+				})
+			}
 		}
 	}
 }
@@ -504,6 +776,32 @@ func TestCursorMissingOrFailedAckEmitsNothing(t *testing.T) {
 	}
 }
 
+// signaledDeadlineContext keeps an absolute deadline but lets the test dispatch
+// its expiry after a real boundary, independently of setup scheduling.
+type signaledDeadlineContext struct {
+	context.Context
+	deadline           time.Time
+	done, storeEntered chan struct{}
+	observed, finish   sync.Once
+	mu                 sync.Mutex
+	err                error
+}
+
+func newSignaledDeadlineContext(deadline time.Time) *signaledDeadlineContext {
+	return &signaledDeadlineContext{Context: context.Background(), deadline: deadline, done: make(chan struct{}), storeEntered: make(chan struct{})}
+}
+func (c *signaledDeadlineContext) Deadline() (time.Time, bool) {
+	// The response guard's first deadline query comes from the Store operation,
+	// after current() has admitted it. Done() is also read by the frame supervisor.
+	c.observed.Do(func() { close(c.storeEntered) })
+	return c.deadline, true
+}
+func (c *signaledDeadlineContext) Done() <-chan struct{} { return c.done }
+func (c *signaledDeadlineContext) Err() error            { c.mu.Lock(); defer c.mu.Unlock(); return c.err }
+func (c *signaledDeadlineContext) end(err error) {
+	c.finish.Do(func() { c.mu.Lock(); c.err = err; close(c.done); c.mu.Unlock() })
+}
+
 func TestCursorAckDeadlineAfterLockAndEvidence(t *testing.T) {
 	// Serial: shared verified pane fixture sets HOME and PATH.
 	for _, delay := range []string{"write lock", "evidence"} {
@@ -514,26 +812,238 @@ func TestCursorAckDeadlineAfterLockAndEvidence(t *testing.T) {
 				r := e.admit(t, c, `1`, "session/request_permission", cursorfix.Permission(e.binding.SessionID, "shell", "execute"))
 				e.decide(t, r.token, "allow")
 				until, allowUntil := r.settle, r.timeout
-				cutoff := time.Now().Add(60 * time.Millisecond)
+				cutoff := time.UnixMilli(time.Now().Add(testWaitBudget(cursorProgressWatchdog)).UnixMilli())
 				if deadline == "allow deadline" {
 					allowUntil = cutoff
 				} else {
 					until = cutoff
 					e.exec(t, `UPDATE permission_requests SET settled_at=? WHERE request_token=?`, cutoff.UnixMilli(), r.token)
-					until = time.UnixMilli(cutoff.UnixMilli())
 				}
-				check := c.check
+				expiry := newSignaledDeadlineContext(cutoff)
+				defer expiry.end(context.Canceled)
+				entered, release := make(chan struct{}), make(chan struct{})
+				var once sync.Once
+				unblock := func() { once.Do(func() { close(release) }) }
+				defer unblock()
+				var checks atomic.Int32
+				check := func(row store.Spawn) error {
+					if err := c.check(row); err != nil {
+						return err
+					}
+					checks.Add(1)
+					if delay == "evidence" {
+						close(entered)
+						<-release
+					}
+					return nil
+				}
+				var rollback func()
 				if delay == "write lock" {
-					defer apitest.HoldWriteLock(t, e.path, 120*time.Millisecond)()
-				} else {
-					check = func(row store.Spawn) error { time.Sleep(120 * time.Millisecond); return c.check(row) }
+					db, err := sql.Open("sqlite", e.path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer db.Close()
+					conn, err := db.Conn(context.Background())
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer conn.Close()
+					if _, err = conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+						t.Fatal(err)
+					}
+					var rollbackOnce sync.Once
+					rollback = func() {
+						rollbackOnce.Do(func() {
+							if _, err := conn.ExecContext(context.Background(), "ROLLBACK"); err != nil {
+								t.Error(err)
+							}
+						})
+					}
+					defer rollback()
 				}
-				_, acked, err := e.s.AckCursorDecision(e.binding, r.token, false, until, allowUntil, time.Second, check)
-				if acked || !e.request(t, r.token).DeliveredAt.IsZero() {
-					t.Fatalf("late ack after %s/%s: %v %v", delay, deadline, acked, err)
+				var attempted, observedContext sync.Once
+				operationContext := make(chan context.Context, 1)
+				stop := observeRequestSQLite(t, e.s, sqliteobserve.Hooks{Before: func(ctx context.Context, q string) error {
+					if q == "BEGIN IMMEDIATE" {
+						observedContext.Do(func() { operationContext <- ctx })
+					}
+					return nil
+				}, AfterExec: func(_ context.Context, q string, err error) {
+					if delay == "write lock" && q == "BEGIN IMMEDIATE" && err != nil {
+						attempted.Do(func() { close(entered) })
+					}
+				}})
+				type result struct {
+					acked bool
+					err   error
+				}
+				done := make(chan result, 1)
+				go func() {
+					_, acked, err := e.s.WithContext(expiry).AckCursorDecision(e.binding, r.token, false, until, allowUntil, testWaitBudget(cursorProgressWatchdog), check)
+					done <- result{acked, err}
+				}()
+				select {
+				case <-entered:
+				case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+					t.Fatal("acknowledgement boundary watchdog expired")
+				}
+				if !time.Now().Before(cutoff) {
+					t.Fatal("acknowledgement fixture reached its real deadline during setup")
+				}
+				expiry.end(context.DeadlineExceeded)
+				// The custom parent's cancellation propagates asynchronously. Keep the
+				// real boundary held until the Store operation itself observes expiry.
+				var operation context.Context
+				select {
+				case operation = <-operationContext:
+				case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+					t.Fatal("acknowledgement operation context missing")
+				}
+				select {
+				case <-operation.Done():
+				case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+					t.Fatal("acknowledgement deadline did not propagate")
+				}
+				if !errors.Is(operation.Err(), context.DeadlineExceeded) {
+					t.Fatalf("operation expiry=%v", operation.Err())
+				}
+				if rollback != nil {
+					rollback()
+				}
+				unblock()
+				select {
+				case got := <-done:
+					if got.acked || !errors.Is(got.err, context.DeadlineExceeded) {
+						t.Fatalf("expired acknowledgement after %s/%s: %+v", delay, deadline, got)
+					}
+				case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+					t.Fatal("expired acknowledgement did not return")
+				}
+				// Drain real native work before checking for any late acknowledgement.
+				stop()
+				if delay == "evidence" && checks.Load() != 1 {
+					t.Fatalf("real evidence checks=%d", checks.Load())
+				}
+				if !e.request(t, r.token).DeliveredAt.IsZero() {
+					t.Fatal("expired acknowledgement committed after boundary release")
 				}
 			})
 		}
+	}
+	// Keep the two original wall-clock cutoff obligations independent of the
+	// causally injected in-flight context expiry above.
+	for _, deadline := range []string{"allow deadline", "confirm_by"} {
+		t.Run("expired original/"+deadline, func(t *testing.T) {
+			e := newRequestEnv(t, "on", "synthetic-session")
+			c := e.controller(t, &observedWire{}, io.Discard)
+			r := e.admit(t, c, `1`, "session/request_permission", cursorfix.Permission(e.binding.SessionID, "shell", "execute"))
+			e.decide(t, r.token, "allow")
+			until, allowUntil := r.settle, r.timeout
+			cutoff := time.UnixMilli(time.Now().Add(-time.Millisecond).UnixMilli())
+			if deadline == "allow deadline" {
+				allowUntil = cutoff
+			} else {
+				until = cutoff
+				e.exec(t, `UPDATE permission_requests SET settled_at=? WHERE request_token=?`, cutoff.UnixMilli(), r.token)
+			}
+			_, acked, err := e.s.AckCursorDecision(e.binding, r.token, false, until, allowUntil, testWaitBudget(cursorProgressWatchdog), c.check)
+			if acked || !e.request(t, r.token).DeliveredAt.IsZero() {
+				t.Fatalf("expired original %s acknowledged: %v", deadline, err)
+			}
+		})
+	}
+}
+
+func TestCursorAckPolicyCutoffAfterEvidence(t *testing.T) {
+	// Serial: b.gfx uses the verified HOME/PATH fixture and the original Store ack.
+	e := newRequestEnv(t, "on", "synthetic-session")
+	c := e.controller(t, &observedWire{}, io.Discard)
+	r := e.admit(t, c, `"policy-cutoff"`, "session/request_permission", cursorfix.Permission(e.binding.SessionID, "shell", "execute"))
+	e.decide(t, r.token, "allow")
+	before := e.request(t, r.token)
+	if before.Decision != "allow" || !before.DeliveredAt.IsZero() {
+		t.Fatal("fixture lacks an unacknowledged allow")
+	}
+	policy := tmuxfix.NewClock(time.Now())
+	until, allowUntil := r.settle, r.timeout
+	entered, release := make(chan time.Time, 1), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	operationContext := make(chan context.Context, 1)
+	var observed sync.Once
+	stop := observeRequestSQLite(t, e.s, sqliteobserve.Hooks{Before: func(ctx context.Context, q string) error {
+		if q == "BEGIN IMMEDIATE" {
+			observed.Do(func() { operationContext <- ctx })
+		}
+		return nil
+	}})
+	// This view borrows e.s's pool; only the owning fixture closes that pool.
+	scoped := e.s.WithCursorAckPolicyClockForTest(policy.Now)
+	type result struct {
+		decision string
+		acked    bool
+		err      error
+	}
+	done := make(chan result, 1)
+	var operation context.Context
+	go func() {
+		decision, acked, err := scoped.AckCursorDecision(e.binding, r.token, false, until, allowUntil, testWaitBudget(cursorProgressWatchdog), func(row store.Spawn) error {
+			if err := c.check(row); err != nil {
+				return err
+			}
+			entered <- policy.Now()
+			<-release
+			if operation == nil {
+				return errors.New("test released evidence without observing its context")
+			}
+			return operation.Err()
+		})
+		done <- result{decision, acked, err}
+	}()
+	var entry time.Time
+	select {
+	case entry = <-entered:
+	case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+		t.Fatal("policy-cutoff evidence boundary not reached")
+	}
+	if !entry.Before(allowUntil) {
+		t.Fatalf("policy cutoff was not live at evidence entry: entry=%s cutoff=%s", entry, allowUntil)
+	}
+	select {
+	case operation = <-operationContext:
+	case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+		t.Fatal("ack operation context missing")
+	}
+	if err := operation.Err(); err != nil {
+		t.Fatalf("Store context ended before policy expiry: %v", err)
+	}
+	policy.Advance(allowUntil.Sub(policy.Now()) + time.Millisecond)
+	if policy.Now().Before(allowUntil) || !policy.Now().Before(until) {
+		t.Fatalf("fixture must cross only allowUntil: now=%s allow=%s settlement=%s", policy.Now(), allowUntil, until)
+	}
+	if err := operation.Err(); err != nil {
+		t.Fatalf("advancing policy time ended the Store context: %v", err)
+	}
+	unblock()
+	var got result
+	select {
+	case got = <-done:
+	case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+		t.Fatal("policy-cutoff acknowledgement did not return")
+	}
+	// Drain native work before inspecting durable delivery; no context is expired.
+	stop()
+	after := e.request(t, r.token)
+	if got.err != nil {
+		t.Fatalf("policy refusal came from an operation error: %v", got.err)
+	}
+	if got.acked || got.decision != "" || !after.DeliveredAt.IsZero() {
+		t.Fatalf("late allow acknowledged after evidence crossed its policy cutoff: decision=%q acked=%v delivered_at=%v", got.decision, got.acked, after.DeliveredAt)
+	}
+	if after.Decision != before.Decision || after.ResponseState != before.ResponseState {
+		t.Fatalf("policy expiry rewrote the original allow: before=%+v after=%+v", before, after)
 	}
 }
 
@@ -576,36 +1086,575 @@ func TestCursorPartialAndAckOnlyNeverReplay(t *testing.T) {
 }
 
 func TestProtocolGuardDelayCannotWriteExpiredResponse(t *testing.T) {
-	wrote := make(chan struct{}, 1)
-	wire := &observedWire{first: func() error { wrote <- struct{}{}; return nil }}
-	p := newProtocol(wire, bytes.NewReader(nil))
-	defer p.close()
-	entered, release := make(chan struct{}), make(chan struct{})
-	var calls atomic.Int32
-	done := make(chan error, 1)
-	guard := func() error {
-		if calls.Add(1) == 2 {
-			close(entered)
-			<-release
+	// b.gfx h4: the real timeout supervises callbacks even if they never start.
+	t.Run("real frame timeout", func(t *testing.T) {
+		wire := &observedWire{}
+		p := newProtocol(wire, bytes.NewReader(nil))
+		defer p.close()
+		release := make(chan struct{})
+		defer close(release)
+		var completions atomic.Int32
+		done := make(chan error, 2)
+		deadline := time.Now().Add(40 * time.Millisecond)
+		park := func() error { <-release; return nil }
+		if err := p.sendGuarded(map[string]bool{"allow": true}, deadline, park,
+			func(err error) { completions.Add(1); done <- err }, park); err != nil {
+			t.Fatal(err)
 		}
-		return nil
+		select {
+		case err := <-done:
+			if err == nil || time.Now().Before(deadline) {
+				t.Fatalf("frame did not expire at its original deadline: %v", err)
+			}
+		case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+			t.Fatal("expired frame supervisor did not complete while callbacks were held")
+		}
+		if completions.Load() != 1 || len(wire.bytes()) != 0 {
+			t.Fatalf("supervisor completion/output: %d %q", completions.Load(), wire.bytes())
+		}
+	})
+	// Establish each worker boundary first, then deliberately retire its authority.
+	// The result owns the whole writeFrame call, including its final write gate.
+	for _, phase := range []string{"initial guard", "final guard", "issue"} {
+		t.Run(phase, func(t *testing.T) {
+			wire := &observedWire{}
+			p := newProtocol(wire, bytes.NewReader(nil))
+			defer p.close()
+			entered, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			defer unblock()
+			var calls, issues atomic.Int32
+			park := func() { close(entered); <-release }
+			deadline := time.Now().Add(testWaitBudget(cursorProgressWatchdog))
+			authority := newFrameAuthority(deadline)
+			defer authority.retire()
+			next := outgoingFrame{raw: []byte("forbidden\n"), deadline: deadline,
+				guard: func() error {
+					call := calls.Add(1)
+					if (phase == "initial guard" && call == 1) || (phase == "final guard" && call == 2) {
+						park()
+					}
+					return nil
+				}, issue: func() error {
+					issues.Add(1)
+					if phase == "issue" {
+						park()
+					}
+					return nil
+				}}
+			result := make(chan frameResult, 1)
+			go func() { result <- p.writeFrame(next, authority) }()
+			select {
+			case <-entered:
+			case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+				t.Fatal("worker boundary watchdog expired")
+			}
+			if !time.Now().Before(deadline) {
+				t.Fatal("worker boundary reached after fixture deadline")
+			}
+			authority.retire()
+			unblock()
+			select {
+			case got := <-result:
+				if got.err == nil {
+					t.Error("retired verification worker succeeded")
+				}
+			case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+				t.Fatal("verification worker did not return after release")
+			}
+			wantIssues := int32(0)
+			if phase == "issue" {
+				wantIssues = 1
+			}
+			if len(wire.bytes()) != 0 || issues.Load() != wantIssues {
+				t.Fatalf("completed worker output/issues: %q %d want %d", wire.bytes(), issues.Load(), wantIssues)
+			}
+		})
 	}
-	if err := p.sendGuarded(map[string]bool{"allow": true}, time.Now().Add(40*time.Millisecond), guard, func(err error) { done <- err }); err != nil {
-		t.Fatal(err)
+}
+
+func TestCursorResponseRetirementSupervisesParkedVerification(t *testing.T) {
+	// b.gfx h4: control/close must not wait for a parked authority worker.
+	for _, owner := range []string{"supervisor", "worker"} {
+		for _, action := range []string{"cancel", "close"} {
+			for _, phase := range []string{"initial guard", "confirmed issue", "unconfirmed issue"} {
+				t.Run(owner+"/"+action+"/"+phase, func(t *testing.T) {
+					e := newRequestEnv(t, "on", "synthetic-session")
+					wire := &observedWire{}
+					c := e.controller(t, wire, io.Discard)
+					r := e.admit(t, c, `"supervised"`, "session/request_permission", cursorfix.Permission(e.binding.SessionID, "shell", "execute"))
+					releaseWriter := blockProtocol(t, c.protocol)
+					e.decide(t, r.token, "allow")
+					if err := continuePermission(c, r); err != nil {
+						t.Fatal(err)
+					}
+					next := <-c.protocol.outgoing
+					realGuard, realIssue, realDone := next.guard, next.issue, next.done
+					entered, release := make(chan error, 1), make(chan struct{})
+					var once sync.Once
+					unblock := func() { once.Do(func() { close(release) }) }
+					defer unblock()
+					park := func() { entered <- nil; <-release }
+					var guards, issues, completions atomic.Int32
+					next.guard = func() error {
+						err := realGuard()
+						if guards.Add(1) == 1 && phase == "initial guard" {
+							if err != nil {
+								entered <- err
+							} else {
+								park()
+							}
+						}
+						return err
+					}
+					next.issue = func() error {
+						if err := realIssue(); err != nil {
+							if phase != "initial guard" {
+								entered <- err
+							}
+							return err
+						}
+						issues.Add(1)
+						if phase != "initial guard" {
+							park()
+						}
+						if phase == "unconfirmed issue" {
+							return errors.New("injected committed issue result loss")
+						}
+						return nil
+					}
+					done := make(chan error, 2)
+					next.done = func(err error) { completions.Add(1); realDone(err); done <- err }
+					worker := make(chan frameResult, 1)
+					if owner == "supervisor" {
+						c.protocol.outgoing <- next
+					}
+					releaseWriter()
+					if owner == "worker" {
+						go func() { worker <- c.protocol.writeFrame(next, next.authority) }()
+					}
+					select {
+					case err := <-entered:
+						if err != nil {
+							t.Fatalf("real verification failed before retirement: %v", err)
+						}
+					case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+						t.Fatal("response verification did not park")
+					}
+					started := time.Now()
+					if action == "cancel" {
+						c.cancel()
+					} else {
+						c.close()
+						c.protocol.close()
+					}
+					if owner == "supervisor" {
+						prompt := true
+						select {
+						case err := <-done:
+							if err == nil {
+								t.Error("retired response completed successfully while verification was parked")
+							}
+						case <-time.After(testWaitBudget(time.Second)):
+							prompt = false
+							t.Errorf("%s did not retire %s before the parked worker returned", action, phase)
+						}
+						if prompt && action == "cancel" {
+							controlDone := make(chan error, 1)
+							deadline := started.Add(cancelWait)
+							err := c.protocol.sendGuarded(map[string]string{"method": "session/cancel"}, deadline, nil, func(err error) { controlDone <- err })
+							if err == nil {
+								err = requestCompletion(t, controlDone)
+							}
+							if time.Now().After(deadline) {
+								t.Error("parked response extended the control's original deadline")
+							}
+							if phase == "initial guard" && (err != nil || string(wire.bytes()) != "{\"method\":\"session/cancel\"}\n") {
+								t.Errorf("unwritten initial-guard retirement blocked healthy control: %v %q", err, wire.bytes())
+							}
+						}
+						// Assertions here concern the supervisor while the worker is held.
+						if completions.Load() != 1 || bytes.Contains(wire.bytes(), []byte(`"id":"supervised"`)) {
+							t.Error("parked supervisor completion/output mismatch")
+						}
+						unblock()
+						if !prompt {
+							_ = requestCompletion(t, done)
+						}
+						return
+					}
+					unblock()
+					select {
+					case got := <-worker:
+						if got.err == nil {
+							t.Error("retired real verification worker succeeded")
+						}
+						if completions.Load() != 0 {
+							t.Error("unsupervised worker invoked the completion callback")
+						}
+						// Settle the captured accepted frame after its owned worker returns.
+						next.done(got.err)
+					case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+						t.Fatal("real verification worker did not finish after release")
+					}
+
+					wantIssues := int32(1)
+					wantState := store.ResponseRelayIssued
+					if phase == "initial guard" {
+						wantIssues, wantState = 0, store.ResponseRelayClaimed
+					}
+					if completions.Load() != 1 || issues.Load() != wantIssues || bytes.Contains(wire.bytes(), []byte(`"id":"supervised"`)) {
+						t.Errorf("late worker completion/issue/output: completions=%d issues=%d bytes=%q", completions.Load(), issues.Load(), wire.bytes())
+					}
+					if pr := e.request(t, r.token); pr.ResponseState != wantState || pr.DeliveredAt.IsZero() || pr.ProvenGone() || pr.Closed() {
+						t.Fatalf("retirement changed durable issue/ack evidence: %+v", pr)
+					}
+				})
+			}
+		}
 	}
-	<-entered
-	if err := <-done; err == nil {
-		t.Fatal("transport deadline did not retire slow final evidence check")
+}
+
+func TestCursorRetirementDuringOwnedWritePreservesUncertainty(t *testing.T) {
+	// b.gfx h4: retirement lets a started write finish once; only its bound
+	// or a real write error makes the transport uncertain.
+	for _, boundary := range []string{"cancel", "execution proof", "write return window", "pipe allowance"} {
+		t.Run(boundary, func(t *testing.T) {
+			e := newRequestEnv(t, "on", "synthetic-session")
+			if boundary == "execution proof" {
+				e.startTurn(t)
+			}
+			var reader io.ReadCloser
+			var writer io.WriteCloser
+			if boundary == "write return window" {
+				var err error
+				reader, writer, err = os.Pipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				reader, writer = io.Pipe()
+			}
+			defer reader.Close()
+			wire := &blockedProtocolWriter{WriteCloser: writer, entered: make(chan struct{})}
+			var pane bytes.Buffer
+			c := e.controller(t, wire, &pane)
+			r := e.admit(t, c, `"partial-answer"`, "session/request_permission", cursorfix.Permission(e.binding.SessionID, "shell", "execute"))
+			release := blockProtocol(t, c.protocol)
+			e.decide(t, r.token, "allow")
+			if err := continuePermission(c, r); err != nil {
+				t.Fatal(err)
+			}
+			next := <-c.protocol.outgoing
+			writeReturned := make(chan error, 1)
+			resume := make(chan struct{})
+			var resumeOnce sync.Once
+			resumeWriter := func() { resumeOnce.Do(func() { close(resume) }) }
+			t.Cleanup(resumeWriter)
+			if boundary == "write return window" {
+				wire.afterWrite = func(n int, err error) {
+					if wire.calls.Load() != 1 {
+						return
+					}
+					if err == nil && n != len(next.raw) {
+						err = io.ErrShortWrite
+					}
+					writeReturned <- err
+					<-resume
+				}
+			}
+			originalDone := next.done
+			var completions, issues atomic.Int32
+			var issuedAt time.Time
+			next.done = func(err error) { completions.Add(1); originalDone(err) }
+			c.protocol.outgoing <- next
+			done := observeQueuedRequest(t, c.protocol, func(issue func() error) func() error {
+				return func() error {
+					if err := issue(); err != nil {
+						return err
+					}
+					issues.Add(1)
+					issuedAt = time.Now()
+					return nil
+				}
+			})
+			read := make(chan error, 1)
+			prefix := make([]byte, 1)
+			go func() { _, err := io.ReadFull(reader, prefix); read <- err }()
+			later := make(chan error, 1)
+			if next.deadline.Sub(time.Now()) <= 2*transportWriteWait {
+				t.Fatal("response's original deadline leaves no independent pipe allowance")
+			}
+			release()
+			select {
+			case <-wire.entered:
+			case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+				t.Fatal("answer did not enter owned pipe Write")
+			}
+			// Verification setup must not consume this distinct frame's 3s.
+			// It is still already queued when retirement happens below.
+
+			if err := c.protocol.sendGuarded(map[string]bool{"later": true}, time.Now().Add(transportWriteWait), nil, func(err error) { later <- err }); err != nil {
+				t.Fatal("fixture could not queue later frame before retirement:", err)
+			}
+			started := issuedAt
+
+			// Read one byte before retirement. io.Pipe still blocks the write;
+			// the OS-pipe case instead parks after its entire Write has returned.
+			select {
+			case err := <-read:
+				if err != nil || string(prefix) != "{" {
+					t.Fatalf("partial answer prefix=%q error=%v", prefix, err)
+				}
+			case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+				t.Fatal("owned pipe did not accept the first answer byte")
+			}
+			if boundary == "write return window" {
+				select {
+				case err := <-writeReturned:
+					if err != nil {
+						t.Fatalf("OS write did not return a complete successful frame: %v", err)
+					}
+				case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+					t.Fatal("successful OS write did not reach its return-window barrier")
+				}
+			}
+			if boundary != "pipe allowance" {
+				if time.Since(started) >= transportWriteWait {
+					t.Fatal("retirement fixture missed the live write allowance")
+				}
+				if boundary == "cancel" || boundary == "write return window" {
+					c.cancel()
+				} else if err := c.execution(executionUpdate(e.binding.SessionID, "shell", "completed", flushShellOutput)); err != nil {
+					t.Fatal(err)
+				}
+				if c.protocol.writeFailed.Load() {
+					if boundary == "write return window" {
+						t.Fatal("retirement failed a successful OS write before its phase was marked completed")
+					}
+					t.Fatal("retirement failed an already-started owned write before the reader resumed")
+				}
+				select {
+				case err := <-done:
+					t.Fatalf("retirement completed the still-blocked owned write: %v", err)
+				default:
+				}
+				resumeWriter()
+				// Resume the same reader, accepting the rest of this answer and
+				// the already-queued later frame. Neither frame is resubmitted.
+				laterRaw := []byte("{\"later\":true}\n")
+				remainder := make([]byte, len(next.raw)-len(prefix)+len(laterRaw))
+				go func() { _, err := io.ReadFull(reader, remainder); read <- err }()
+				if err := requestCompletion(t, done); err != nil {
+					t.Fatalf("retired started write did not finish successfully: %v", err)
+				}
+				if err := completedWrite(t, c.protocol); err != nil {
+					t.Fatalf("session observed a failed completed write: %v", err)
+				}
+				if err := requestCompletion(t, later); err != nil {
+					t.Fatalf("retirement failed the already-queued later frame: %v", err)
+				}
+				if err := completedWrite(t, c.protocol); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case err := <-read:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+					t.Fatal("reader did not receive the completed answer and queued frame")
+				}
+				got, want := append(append([]byte(nil), prefix...), remainder...), append(append([]byte(nil), next.raw...), laterRaw...)
+				if !bytes.Equal(got, want) || bytes.Count(got, []byte{'\n'}) != 2 {
+					t.Fatalf("completed frames=%q want=%q", got, want)
+				}
+				freshRaw := []byte("{\"fresh\":true}\n")
+				freshRead := make([]byte, len(freshRaw))
+				go func() { _, err := io.ReadFull(reader, freshRead); read <- err }()
+				fresh := make(chan error, 1)
+				if err := c.protocol.sendGuarded(map[string]bool{"fresh": true}, time.Now().Add(transportWriteWait), nil, func(err error) { fresh <- err }); err != nil {
+					t.Fatalf("retirement rejected a new frame: %v", err)
+				}
+				if err := requestCompletion(t, fresh); err != nil {
+					t.Fatal(err)
+				}
+				if err := completedWrite(t, c.protocol); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case err := <-read:
+					if err != nil || !bytes.Equal(freshRead, freshRaw) {
+						t.Fatalf("new frame=%q error=%v", freshRead, err)
+					}
+				case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+					t.Fatal("reader did not receive the new frame")
+				}
+				pr := e.request(t, r.token)
+				proof := boundary == "execution proof"
+				if !r.sent.Load() || c.protocol.writeFailed.Load() || issues.Load() != 1 || completions.Load() != 1 || pr.ResponseState != store.ResponseRelayIssued || pr.DeliveredAt.IsZero() || pr.ProvenGone() != proof || (proof && pr.ProvenGoneHow != store.ProvenGoneToolRan) || pr.Closed() || !r.responseDeadline.Equal(next.deadline) {
+					t.Fatalf("started-write completion lost its issue/ack/proof/deadline: sent=%v failed=%v issues=%d completions=%d request=%+v", r.sent.Load(), c.protocol.writeFailed.Load(), issues.Load(), completions.Load(), pr)
+				}
+				if strings.Contains(pane.String(), "delivery is unconfirmed") {
+					t.Fatalf("successful completion reported uncertainty: %q", pane.String())
+				}
+				c.choose(r.token, "allow-once")
+				if err := continuePermission(c, r); err != nil {
+					t.Fatal(err)
+				}
+				if wire.calls.Load() != 3 || issues.Load() != 1 || completions.Load() != 1 {
+					t.Fatalf("completed answer was resent: writes=%d issues=%d completions=%d", wire.calls.Load(), issues.Load(), completions.Load())
+				}
+				return
+			}
+			err := requestCompletion(t, done)
+			if boundary == "pipe allowance" && (time.Since(started) < transportWriteWait || !time.Now().Before(next.deadline)) {
+				t.Fatalf("pipe timeout did not shorten the original frame deadline: elapsed=%s original=%s", time.Since(started), next.deadline)
+			}
+			if !r.responseDeadline.Equal(next.deadline) {
+				t.Fatal("pipe phase renewed the original response deadline")
+			}
+			if err == nil || err.Error() != "ACP transport write failed; delivery is uncertain" || !c.protocol.writeFailed.Load() {
+				t.Fatalf("started write lost uncertainty: completion=%v failed=%v", err, c.protocol.writeFailed.Load())
+			}
+			if sessionErr := completedWrite(t, c.protocol); sessionErr == nil || sessionErr.Error() != err.Error() {
+				t.Fatalf("session-facing write failure=%v want=%v", sessionErr, err)
+			}
+			if err := requestCompletion(t, later); err == nil {
+				t.Fatal("failed transport completed its queued later frame successfully")
+			}
+			tail := make(chan []byte, 1)
+			go func() { raw, err := io.ReadAll(reader); tail <- raw; read <- err }()
+			select {
+			case raw := <-tail:
+				if err := <-read; err != nil || len(raw) != 0 {
+					t.Fatalf("retired owned pipe lost clean EOF or emitted a late tail: %q %v", raw, err)
+				}
+			case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+				t.Fatal("retirement did not close the owned pipe")
+			}
+			if !strings.Contains(pane.String(), "delivery is unconfirmed and will not be retried") || r.sent.Load() || !r.terminal.Load() || issues.Load() != 1 || completions.Load() != 1 {
+				t.Fatalf("request completion lost uncertainty/one-use issue: pane=%q sent=%v terminal=%v issues=%d completions=%d", pane.String(), r.sent.Load(), r.terminal.Load(), issues.Load(), completions.Load())
+			}
+			pr := e.request(t, r.token)
+			if pr.DeliveredAt.IsZero() || pr.Decision != "allow" || pr.ResponseState != store.ResponseRelayIssued || pr.ProvenGone() || pr.Closed() {
+				t.Fatalf("partial transport fabricated execution or lost committed acknowledgement: %+v", pr)
+			}
+			facts, err := api.GetPermission(e.s, api.RelayView{}, api.GetPermissionParams{RequestToken: r.token})
+			if err != nil || facts.Delivery != api.DeliveryDelivered {
+				t.Fatalf("public caller lost durable acknowledgement: %+v %v", facts, err)
+			}
+			c.choose(r.token, "allow-once")
+			if err := continuePermission(c, r); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.protocol.notify("session/cancel", map[string]string{"sessionId": e.binding.SessionID}); err == nil {
+				t.Fatal("retired transport admitted a later frame")
+			}
+			if wire.calls.Load() != 1 || issues.Load() != 1 || completions.Load() != 1 {
+				t.Fatalf("uncertain answer or later frame replayed: writes=%d issues=%d completions=%d", wire.calls.Load(), issues.Load(), completions.Load())
+			}
+		})
 	}
-	close(release)
-	// Observe the writer after the final guard resumes, including a late write after timeout completion.
-	select {
-	case <-wrote:
-		t.Fatal("final guard resumed into an expired pipe write")
-	case <-time.After(80 * time.Millisecond):
-	}
-	if len(wire.bytes()) != 0 {
-		t.Fatalf("expired response bytes: %s", wire.bytes())
+}
+
+func TestCursorResponseAuthorityEventsFenceParkedGuard(t *testing.T) {
+	// b.gfx h4 guards: exercise actual controller retirement signals, not
+	// just a completed response's timer or a fabricated authority result.
+	for _, event := range []string{"native expiry", "relay settlement", "execution proof"} {
+		t.Run(event, func(t *testing.T) {
+			mode := "on"
+			if event == "native expiry" {
+				mode = "off"
+			}
+			e := newRequestEnv(t, mode, "synthetic-session")
+			e.startTurn(t)
+			wire := &observedWire{}
+			c := e.controller(t, wire, io.Discard)
+			clock := &requestTestClock{Clock: tmuxfix.NewClock(time.Now())}
+			c.clock = clock
+			r := e.admit(t, c, `"event-answer"`, "session/request_permission", cursorfix.Permission(e.binding.SessionID, "shell", "execute"))
+			releaseWriter := blockProtocol(t, c.protocol)
+			if mode == "off" {
+				c.choose(r.token, "allow-once")
+			} else {
+				e.decide(t, r.token, "allow")
+			}
+			if err := continuePermission(c, r); err != nil {
+				t.Fatal(err)
+			}
+			next := <-c.protocol.outgoing
+			realGuard, realIssue, realDone := next.guard, next.issue, next.done
+			entered, release := make(chan struct{}), make(chan struct{})
+			returned := make(chan error, 1)
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			t.Cleanup(unblock)
+			next.guard = func() error {
+				close(entered)
+				<-release
+				err := realGuard()
+				returned <- err
+				return err
+			}
+			var issues, completions atomic.Int32
+			next.issue = func() error { issues.Add(1); return realIssue() }
+			done := make(chan error, 2)
+			next.done = func(err error) { completions.Add(1); realDone(err); done <- err }
+			c.protocol.outgoing <- next
+			releaseWriter()
+			select {
+			case <-entered:
+			case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+				t.Fatal("response guard did not park")
+			}
+			switch event {
+			case "native expiry", "relay settlement":
+				until := r.settle
+				if event == "native expiry" {
+					until = r.nativeUntil
+				}
+				// Make the captured permission wake win the simultaneous timer
+				// ordering. Do not dispatch the separate response timer first.
+				clock.Clock.Advance(until.Sub(clock.Now()))
+				err := continuePermission(c, r)
+				if (event == "native expiry" && (err == nil || err.Error() != "Cursor native request timed out")) || (event == "relay settlement" && err != nil) {
+					t.Fatalf("wrong authority event result: %v", err)
+				}
+			case "execution proof":
+				if err := c.execution(executionUpdate(e.binding.SessionID, "shell", "completed", flushShellOutput)); err != nil {
+					t.Fatal(err)
+				}
+				if got := e.request(t, r.token); got.ProvenGoneHow != store.ProvenGoneToolRan {
+					t.Fatalf("real execution proof did not commit: %+v", got)
+				}
+			}
+			if err := requestCompletion(t, done); err == nil || !r.terminal.Load() || r.sent.Load() {
+				t.Fatalf("event did not retire parked response: completion=%v terminal=%v sent=%v", err, r.terminal.Load(), r.sent.Load())
+			}
+			unblock()
+			select {
+			case err := <-returned:
+				if err == nil {
+					t.Fatal("late real guard retained authority")
+				}
+			case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+				t.Fatal("late real guard did not return")
+			}
+			if issues.Load() != 0 || completions.Load() != 1 || len(wire.bytes()) != 0 || c.protocol.writeFailed.Load() {
+				t.Fatalf("event lost known-unwritten retirement: issues=%d completions=%d bytes=%q failed=%v", issues.Load(), completions.Load(), wire.bytes(), c.protocol.writeFailed.Load())
+			}
+			if err := c.protocol.notify("session/cancel", map[string]string{"sessionId": e.binding.SessionID}); err != nil {
+				t.Fatal(err)
+			}
+			if err := completedWrite(t, c.protocol); err != nil {
+				t.Fatal(err)
+			}
+			if raw := wire.bytes(); bytes.Count(raw, []byte{'\n'}) != 1 || bytes.Contains(raw, []byte("event-answer")) {
+				t.Fatalf("retired response leaked beside the healthy control: %q", raw)
+			}
+		})
 	}
 }
 
@@ -648,15 +1697,21 @@ func TestCursorAcknowledgedAnswerSurvivesFiniteStoreContention(t *testing.T) {
 				wire.first = func() error { firstByte <- time.Now(); return nil }
 			}
 			c := e.controller(t, wire, io.Discard)
+			if tc.loss == "expiry" {
+				c.protocol.authorityContext = func(deadline time.Time) (context.Context, context.CancelFunc) {
+					ctx := newSignaledDeadlineContext(deadline)
+					return ctx, func() { ctx.end(context.Canceled) }
+				}
+			}
 			first := e.admit(t, c, `"first"`, "session/request_permission", cursorfix.Permission(e.binding.SessionID, "first", "execute"))
 			second := e.admit(t, c, `"second"`, "session/request_permission", cursorfix.Permission(e.binding.SessionID, "second", "execute"))
 			holdFor := 80 * time.Millisecond
 			deadlineEstablished := time.Now()
 			if tc.loss == "expiry" {
-				first.timeout = time.UnixMilli(time.Now().Add(200 * time.Millisecond).UnixMilli())
+				first.timeout = time.UnixMilli(time.Now().Add(30 * time.Second).UnixMilli())
 				first.settle = first.timeout
 				e.exec(t, `UPDATE permission_requests SET settled_at=? WHERE request_token=?`, first.settle.UnixMilli(), first.token)
-				holdFor = 400 * time.Millisecond
+				holdFor = 0
 			}
 			releaseWriter := blockProtocol(t, c.protocol)
 			e.decide(t, first.token, decision)
@@ -671,6 +1726,13 @@ func TestCursorAcknowledgedAnswerSurvivesFiniteStoreContention(t *testing.T) {
 			// Observe the actual product guard, without replacing its authority lookup.
 			next := <-c.protocol.outgoing
 			originalGuard, originalDone := next.guard, next.done
+			var expiry *signaledDeadlineContext
+			if tc.loss == "expiry" {
+				expiry = next.authority.ctx.(*signaledDeadlineContext)
+				if !next.deadline.Equal(first.settle) {
+					t.Fatal("expiry fixture lost the original settlement cap")
+				}
+			}
 			guardErrors := make(chan error, 2)
 			entered, releaseStore := make(chan struct{}), make(chan struct{})
 			type guardObservation struct {
@@ -766,25 +1828,29 @@ func TestCursorAcknowledgedAnswerSurvivesFiniteStoreContention(t *testing.T) {
 			case <-entered:
 			case err := <-holderDone:
 				t.Fatalf("real store holder failed: %v", err)
-			case <-time.After(time.Second):
+			case <-time.After(testWaitBudget(cursorProgressWatchdog)):
 				t.Fatal("store holder did not enter")
 			}
 			holderEntered := time.Now()
 			remaining := time.Until(next.deadline)
 			started := time.Now()
-			if tc.loss != "runtime death" {
+			releaseWriter()
+			var guardEntry time.Time
+			select {
+			case guardEntry = <-guardEntered:
+			case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+				t.Fatalf("guard entry watchdog: holder=%s deadline=%s", holderEntered, next.deadline)
+			}
+			if guardEntry.Before(holderEntered) || !guardEntry.Before(next.deadline) {
+				t.Fatal("guard missed held-store live-deadline boundary")
+			}
+			if tc.loss != "runtime death" && tc.loss != "cancel" && tc.loss != "expiry" {
 				timer := time.AfterFunc(holdFor, unhold)
 				defer timer.Stop()
 			}
-			releaseWriter()
 			if tc.loss == "cancel" {
-				select {
-				case <-guardEntered:
-				case <-time.After(transportWriteWait + time.Second):
-					t.Fatal("cancel guard did not enter")
-				}
 				// b.dcj: cancel on the controller's owning goroutine at the same 40 ms loss point.
-				cancelTimer := time.NewTimer(time.Until(started.Add(40 * time.Millisecond)))
+				cancelTimer := time.NewTimer(time.Until(guardEntry.Add(40 * time.Millisecond)))
 				defer cancelTimer.Stop()
 				<-cancelTimer.C
 				select {
@@ -793,19 +1859,14 @@ func TestCursorAcknowledgedAnswerSurvivesFiniteStoreContention(t *testing.T) {
 				default:
 				}
 				c.cancel()
+				unhold()
 			}
 			if tc.loss == "runtime death" {
-				var guardEntry time.Time
-				select {
-				case guardEntry = <-guardEntered:
-				case <-time.After(transportWriteWait + time.Second):
-					t.Fatalf("runtime-death guard did not enter: holder=%s deadline=%s", holderEntered, next.deadline)
-				}
 				if guardEntry.Before(holderEntered) || !guardEntry.Before(next.deadline) {
 					t.Fatalf("runtime-death guard missed held-store precondition: holder=%s guardEntry=%s deadline=%s", holderEntered, guardEntry, next.deadline)
 				}
 				// Keep the original 40 ms loss point, but release contention only after real death.
-				deathTimer := time.NewTimer(time.Until(started.Add(40 * time.Millisecond)))
+				deathTimer := time.NewTimer(time.Until(guardEntry.Add(40 * time.Millisecond)))
 				defer deathTimer.Stop()
 				<-deathTimer.C
 				deathRequested := time.Now()
@@ -825,7 +1886,7 @@ func TestCursorAcknowledgedAnswerSurvivesFiniteStoreContention(t *testing.T) {
 				var observation guardObservation
 				select {
 				case observation = <-guardReturned:
-				case <-time.After(transportWriteWait + time.Second):
+				case <-time.After(testWaitBudget(cursorProgressWatchdog)):
 					t.Fatalf("runtime-death guard did not return: guardEntry=%s confirmed=%s holderReleased=%s deadline=%s", guardEntry, deathConfirmed, holderReleased, next.deadline)
 				}
 				t.Logf("runtime-death guardExit=%s holderReleased=%v guardErr=%v", observation.exit, observation.holderReleased, observation.err)
@@ -834,26 +1895,30 @@ func TestCursorAcknowledgedAnswerSurvivesFiniteStoreContention(t *testing.T) {
 				}
 			}
 			if tc.loss == "expiry" {
-				var guardEntry time.Time
 				select {
-				case guardEntry = <-guardEntered:
-				case <-time.After(transportWriteWait + time.Second):
-					t.Fatalf("expiry guard did not enter: established=%s ack=%s holder=%s deadline=%s", deadlineEstablished, ackComplete, holderEntered, next.deadline)
+				case <-expiry.storeEntered:
+				case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+					t.Fatal("original guard did not enter Store before expiry")
 				}
+				expiredAt := time.Now()
+				if !expiredAt.Before(next.deadline) {
+					t.Fatal("setup reached the real frame cutoff before injected expiry")
+				}
+				expiry.end(context.DeadlineExceeded)
 				var observation guardObservation
 				select {
 				case observation = <-guardReturned:
-				case <-time.After(transportWriteWait + time.Second):
+				case <-time.After(testWaitBudget(cursorProgressWatchdog)):
 					t.Fatalf("expiry guard did not return: established=%s ack=%s holder=%s guardEntry=%s deadline=%s", deadlineEstablished, ackComplete, holderEntered, guardEntry, next.deadline)
 				}
-				t.Logf("expiry established=%s ack=%s holder=%s guardEntry=%s deadline=%s guardExit=%s holderReleased=%v guardErr=%v", deadlineEstablished, ackComplete, holderEntered, observation.entry, observation.deadline, observation.exit, observation.holderReleased, observation.err)
+				t.Logf("expiry established=%s ack=%s holder=%s guardEntry=%s deadline=%s expiredAt=%s guardExit=%s holderReleased=%v guardErr=%v", deadlineEstablished, ackComplete, holderEntered, observation.entry, observation.deadline, expiredAt, observation.exit, observation.holderReleased, observation.err)
 				if !observation.entry.Before(observation.deadline) {
 					t.Errorf("fixture precondition failed: expiry guard entered after fixed deadline: entry=%s deadline=%s", observation.entry, observation.deadline)
 				}
 				if observation.holderReleased || observation.entry.Before(holderEntered) {
 					t.Error("expiry holder did not remain held throughout the first guard")
 				}
-				if observation.exit.Before(observation.deadline) || !errors.Is(observation.err, store.ErrStoreBusy) || !errors.Is(observation.err, context.DeadlineExceeded) {
+				if observation.exit.Before(expiredAt) || !errors.Is(observation.err, store.ErrStoreBusy) || !errors.Is(observation.err, context.DeadlineExceeded) {
 					t.Errorf("expiry guard did not exhaust its fixed deadline under contention: entry=%s deadline=%s exit=%s err=%v", observation.entry, observation.deadline, observation.exit, observation.err)
 				}
 				unhold()
@@ -861,7 +1926,7 @@ func TestCursorAcknowledgedAnswerSurvivesFiniteStoreContention(t *testing.T) {
 			var writeResult writeObservation
 			select {
 			case writeResult = <-finished:
-			case <-time.After(transportWriteWait + time.Second):
+			case <-time.After(testWaitBudget(cursorProgressWatchdog)):
 				t.Fatal("answer did not finish within existing frame budget")
 			}
 			writeErr := writeResult.err
@@ -877,17 +1942,22 @@ func TestCursorAcknowledgedAnswerSurvivesFiniteStoreContention(t *testing.T) {
 					t.Logf("runtime-death firstByte=none frameComplete=%s", frameComplete)
 				}
 			}
-			if err := <-holderDone; err != nil && tc.loss != "expiry" {
-				t.Fatalf("holder lost real authority: %v", err)
+			select {
+			case err := <-holderDone:
+				if err != nil && tc.loss != "expiry" {
+					t.Fatalf("holder lost real authority: %v", err)
+				}
+			case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+				t.Fatal("store holder completion watchdog expired")
 			}
 			unhold()
-			firstBytes := wire.bytes()
 			var guardErr error
 			select {
 			case guardErr = <-guardErrors:
-			default:
-				t.Fatal("actual guard was not called")
+			case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+				t.Fatal("actual guard result did not arrive")
 			}
+			firstBytes := wire.bytes()
 			pr := e.request(t, first.token)
 			t.Logf("first guard=%v storeBusy=%v completion=%v elapsed=%s finiteHold=%s remainingFrame=%s remainingApproval=%s durableAck=%v firstBytes=%q", guardErr, errors.Is(guardErr, store.ErrStoreBusy), writeErr, elapsed, holdFor, remaining, time.Until(first.timeout), !pr.DeliveredAt.IsZero(), firstBytes)
 			if tc.loss == "expiry" {
@@ -924,11 +1994,13 @@ func TestCursorAcknowledgedAnswerSurvivesFiniteStoreContention(t *testing.T) {
 			if err := continuePermission(c, second); err != nil {
 				t.Fatal(err)
 			}
-			waitRequestTerminalOrSent := time.After(time.Second)
+			waitRequestTerminalOrSent := time.After(testWaitBudget(cursorProgressWatchdog))
 			for !second.sent.Load() && !second.terminal.Load() {
 				select {
 				case <-waitRequestTerminalOrSent:
-					t.Fatal("independent second answer did not finish")
+					if !second.sent.Load() && !second.terminal.Load() {
+						t.Fatal("independent second answer did not finish")
+					}
 				default:
 					time.Sleep(time.Millisecond)
 				}
@@ -963,15 +2035,15 @@ func TestProtocolGuardFailureOnlyInitialFailurePreservesLaterAnswer(t *testing.T
 					}
 					return nil
 				}
-				if err := p.sendGuarded(map[string]string{"id": "first", "optionId": option}, time.Now().Add(time.Second), guard, func(err error) { firstDone <- err }); err != nil {
+				if err := p.sendGuarded(map[string]string{"id": "first", "optionId": option}, time.Now().Add(testWaitBudget(cursorProgressWatchdog)), guard, func(err error) { firstDone <- err }); err != nil {
 					t.Fatal(err)
 				}
 				select {
 				case <-entered:
-				case <-time.After(time.Second):
+				case <-time.After(testWaitBudget(cursorProgressWatchdog)):
 					t.Fatal("guard not reached")
 				}
-				if err := p.sendGuarded(map[string]string{"id": "later", "optionId": option}, time.Now().Add(time.Second), nil, func(err error) { laterDone <- err }); err != nil {
+				if err := p.sendGuarded(map[string]string{"id": "later", "optionId": option}, time.Now().Add(testWaitBudget(cursorProgressWatchdog)), nil, func(err error) { laterDone <- err }); err != nil {
 					t.Fatal(err)
 				}
 				unblock()
@@ -980,7 +2052,7 @@ func TestProtocolGuardFailureOnlyInitialFailurePreservesLaterAnswer(t *testing.T
 					if err == nil {
 						t.Fatal("failed guard succeeded")
 					}
-				case <-time.After(time.Second):
+				case <-time.After(testWaitBudget(cursorProgressWatchdog)):
 					t.Fatal("first completion missing")
 				}
 				select {
@@ -988,7 +2060,7 @@ func TestProtocolGuardFailureOnlyInitialFailurePreservesLaterAnswer(t *testing.T
 					if (err == nil) != (failAt == 1) {
 						t.Fatalf("later completion after guard%d: %v", failAt, err)
 					}
-				case <-time.After(time.Second):
+				case <-time.After(testWaitBudget(cursorProgressWatchdog)):
 					t.Fatal("later completion missing")
 				}
 				if bytes.Contains(wire.bytes(), []byte(`"first"`)) || bytes.Contains(wire.bytes(), []byte(`"later"`)) != (failAt == 1) {

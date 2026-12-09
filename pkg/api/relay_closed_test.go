@@ -4,7 +4,7 @@ package api_test
 // closed_at; b.59i, b.6qr) by find-missing's mark or by the Spawn's terminal
 // SessionEnd: decide refuses it as closed, never as fallen back, while its
 // Spawn is finished and after a resume, recording nothing; get-permission
-// derives its delivery by the ordinary rules; get and list no longer show it,
+// derives its delivery by the ordinary rules; get no longer shows it,
 // and it holds nothing for the resumed agent. Seeds: relay_delivery_test.go's
 // relayEnv, its hook alive until closeGone.
 
@@ -134,8 +134,8 @@ func TestDecideRefusesAClosedRequest(t *testing.T) {
 // TestClosedRequestDelivery (b.146 rules 5, 12, 15; b.59i): a closed
 // request's delivery follows the ordinary rules: not_confirmed while its hook
 // may still run, fallen_back once the hook is gone without an ack
-// (hook_gone_at recorded), delivered once acked. Get and list no longer show
-// it, the Spawn finished or resumed.
+// (hook_gone_at recorded), delivered once acked. Get no longer shows it, the
+// Spawn finished or resumed; list carries no request details.
 func TestClosedRequestDelivery(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -164,7 +164,7 @@ func TestClosedRequestDelivery(t *testing.T) {
 				t.Fatalf("closed request acquired new acknowledgement: %v %v", ack, err)
 			}
 			res := e.getPermission(t, e.s)
-			fromGet, fromList := e.listed(t)
+			fromGet := e.listed(t)
 
 			if res.Delivery != tc.want || aliveIs(res.HookAlive) != tc.alive || !res.ConfirmBy.Equal(e.settled) {
 				t.Errorf("get-permission = delivery %q, hook_alive %s, confirm_by %v; want %q, %s, %v",
@@ -173,8 +173,8 @@ func TestClosedRequestDelivery(t *testing.T) {
 			if gone := res.HookGoneAt != nil; gone != (tc.want == api.DeliveryFallenBack) {
 				t.Errorf("hook_gone_at = %v; want it recorded only when fallen back", res.HookGoneAt)
 			}
-			if fromGet != nil || fromList != nil {
-				t.Errorf("get / list show %+v / %+v; want no request (a closed one no longer awaits an answer)", fromGet, fromList)
+			if fromGet != nil {
+				t.Errorf("get shows %+v; want no request (a closed one no longer awaits an answer)", fromGet)
 			}
 		})
 	}
@@ -184,8 +184,8 @@ func TestClosedRequestDelivery(t *testing.T) {
 // 12): request A, undecided or decided and not acked when its agent's
 // SessionEnd ended the Spawn, holds nothing once the Spawn is resumed: the
 // resumed agent's move to working goes ahead, and when the agent's next
-// request B puts the row in check_permission again, get and list show B alone,
-// which holds the move to working as a request of the current agent does.
+// request B puts the row in check_permission again, get shows B alone and list
+// shows its marker. B holds the move to working as a current-agent request does.
 func TestEndedSpawnsRequestHoldsNothingAfterResume(t *testing.T) {
 	t.Parallel()
 	hookB := store.ProcessIdentity{PID: 54322, Starttime: relayEnvHook.Starttime, PIDNamespace: relayNS}
@@ -220,11 +220,9 @@ func TestEndedSpawnsRequestHoldsNothingAfterResume(t *testing.T) {
 			e.pc.Set(hookB.PID, procfix.Alive(hookB.Starttime))
 			storefix.SeedRelayRequest(t, e.s, e.id, store.RelayRequest{RequestToken: storefix.TestRequestTokenB, ToolName: "Bash",
 				ToolInput: `{"cmd":"pwd"}`, ToolUseID: "toolu_02", Hook: hookB, SettledAt: e.settled})
-			fromGet, fromList := e.listed(t)
-			for reader, got := range map[string]*api.PermissionRequestInfo{"get": fromGet, "list": fromList} {
-				if got == nil || got.RequestToken != storefix.TestRequestTokenB {
-					t.Errorf("%s's permission_requests = %+v; want B alone", reader, got)
-				}
+			fromGet := e.listed(t)
+			if fromGet == nil || fromGet.RequestToken != storefix.TestRequestTokenB {
+				t.Errorf("get's permission_requests = %+v; want B alone", fromGet)
 			}
 			if got := toWorking(); got != store.StateCheckPermission {
 				t.Errorf("state after a move to working with B open = %q; want check_permission, held by B", got)

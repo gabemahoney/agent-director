@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
@@ -111,7 +112,7 @@ func TestBusySendPublicSpawnAllAgents(t *testing.T) {
 		t.Run(agent, func(t *testing.T) {
 			e := newSpawnEnv(t)
 			e.c = agentClientWithConfig(t, e, droidRulesConfig(t, "", "", "droid", "opencode"))
-			params := api.SpawnParams{Agent: agent, CWD: t.TempDir(), NoPreTrust: true}
+			params := api.SpawnParams{Delivery: ordinaryDelivery(agent), Agent: agent, CWD: t.TempDir(), NoPreTrust: true}
 			if agent == "droid" || agent == "opencode" {
 				params.AgentArgs = paneOnlyArgs(agent, "model")
 			}
@@ -238,69 +239,226 @@ func assertBusyBlocks(t *testing.T, out any, id string, covered bool, shown ...s
 
 // TestGetBusySendPersistedProjection (SR-5.6, SR-9.3): get shows a row's
 // recorded coverage, and for a covered row its Agent Defaults, delivery facts
-// and capabilities; status shows the defaults and delivery facts, list the
-// defaults, neither busy_send. An uncovered row shows none of them.
+// and capabilities; status shows the defaults and delivery facts. List omits
+// all these blocks, regardless of coverage. Neither status nor list shows busy_send.
 func TestGetBusySendPersistedProjection(t *testing.T) {
 	t.Parallel()
-	for _, snapshot := range []*store.BusySendLaunchCapabilities{storefix.BusySendWaitOnlyCapabilities(), storefix.BusySendLaterCapabilities()} {
+	for snapshotIndex, snapshot := range []*store.BusySendLaunchCapabilities{storefix.BusySendWaitOnlyCapabilities(), storefix.BusySendLaterCapabilities()} {
 		for _, state := range []string{store.StatePending, store.StateEnded} {
 			for _, coverage := range []store.BusySendCoverage{store.BusySendNotCovered, store.BusySendCovered} {
-				t.Run(state+string(coverage)+"/"+string(snapshot.Modes[len(snapshot.Modes)-1].Mode), func(t *testing.T) {
-					e := newKillEnv(t)
-					// Codex rows, so each row's coverage is only what the case records
-					// (a covered one as a later release would record it).
-					e.rowAgent = "codex"
-					r := e.seedReusable(t, agentGone, reuseRowSpec{State: store.StateEnded})
-					// Pending is seeded independently rather than manufacturing a new launch.
-					id := r.ID
-					if state == store.StatePending {
-						var err error
-						id, err = apitest.SeedSpawn(e.dbPath, "", state, t.TempDir(), "off", "", false, apitest.WithAgent("codex"))
+				for _, agent := range []string{"codex", "claude"} {
+					if agent == store.AgentClaude && (coverage != store.BusySendNotCovered || snapshotIndex != 0) {
+						continue
+					}
+					t.Run(agent+"/"+state+string(coverage)+"/"+string(snapshot.Modes[len(snapshot.Modes)-1].Mode), func(t *testing.T) {
+						e := newKillEnv(t)
+						// Codex retains the capability matrix; typed Claude adds only uncovered parity.
+						e.rowAgent = agent
+						r := e.seedRow(t, killRowSpec{State: store.StateEnded, Agent: agentGone, Opts: []apitest.SpawnOption{apitest.WithBusySendCapabilities(nil)}})
+						// Pending is seeded independently rather than manufacturing a new launch.
+						id := r.ID
+						if state == store.StatePending {
+							var err error
+							id, err = apitest.SeedSpawn(e.dbPath, "", state, t.TempDir(), "off", "", false, apitest.WithAgent(agent), apitest.WithBusySendCapabilities(nil))
+							if err != nil {
+								t.Fatal(err)
+							}
+						}
+						var caps *store.BusySendLaunchCapabilities
+						if coverage == store.BusySendCovered {
+							caps = snapshot
+						}
+						if err := apitest.SeedBusySendCoverage(e.dbPath, id, coverage, store.BusySendCovered, caps); err != nil {
+							t.Fatal(err)
+						}
+						out, err := api.Get(e.st, api.RelayView{}, id)
 						if err != nil {
 							t.Fatal(err)
 						}
-					}
-					var caps *store.BusySendLaunchCapabilities
-					if coverage == store.BusySendCovered {
-						caps = snapshot
-					}
-					if err := apitest.SeedBusySendCoverage(e.dbPath, id, coverage, store.BusySendCovered, caps); err != nil {
-						t.Fatal(err)
-					}
-					out, err := api.Get(e.st, api.RelayView{}, id)
-					if err != nil {
-						t.Fatal(err)
-					}
-					assertBusyPublic(t, out, coverage, snapshot)
-					cMany, _ := e.client(t)
-					many, err := cMany.GetMany([]string{id})
-					if err != nil || len(many.Spawns) != 1 {
-						t.Fatalf("get-many: %+v / %v", many, err)
-					}
-					assertBusyPublic(t, many.Spawns[0], coverage, snapshot)
-					c, _ := e.client(t)
-					status, err := c.Status(id)
-					if err != nil {
-						t.Fatal(err)
-					}
-					assertBusyBlocks(t, status, id, coverage == store.BusySendCovered, "agent_defaults", "delivery")
-					listed, err := c.List(api.ListParams{})
-					if err != nil {
-						t.Fatal(err)
-					}
-					for _, row := range listed.Spawns {
-						assertBusyBlocks(t, row, row.InstanceID, row.InstanceID == id && coverage == store.BusySendCovered, "agent_defaults")
-					}
-					for _, v := range []any{status, listed.Spawns[0]} {
-						if raw, ok := jsonField(t, v, "busy_send"); ok {
-							t.Errorf("status or list gained busy_send=%s", raw)
+						assertBusyPublic(t, out, coverage, snapshot)
+						cMany, _ := e.client(t)
+						many, err := cMany.GetMany([]string{id})
+						if err != nil || len(many.Spawns) != 1 {
+							t.Fatalf("get-many: %+v / %v", many, err)
 						}
-					}
-				})
+						assertBusyPublic(t, many.Spawns[0], coverage, snapshot)
+						c, _ := e.client(t)
+						status, err := c.Status(id)
+						if err != nil {
+							t.Fatal(err)
+						}
+						assertBusyBlocks(t, status, id, coverage == store.BusySendCovered, "agent_defaults", "delivery")
+						listed, err := c.List(api.ListParams{})
+						if err != nil {
+							t.Fatal(err)
+						}
+						for _, row := range listed.Spawns {
+							assertBusyBlocks(t, row, row.InstanceID, false)
+						}
+						for _, v := range []any{status, listed.Spawns[0]} {
+							if raw, ok := jsonField(t, v, "busy_send"); ok {
+								t.Errorf("status or list gained busy_send=%s", raw)
+							}
+						}
+					})
+				}
 			}
 		}
 	}
 
+}
+
+// SR-8.6: defaults failures cannot affect list, including its final row
+// refresh. Full Row readers still read those defaults and surface failures.
+func TestListDoesNotReadBusySendDefaults(t *testing.T) {
+	t.Parallel()
+	for _, failure := range []error{errors.New("defaults read unavailable"), store.ErrStoreBusy} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			e := newKillEnv(t)
+			live := e.seedRow(t, killRowSpec{State: store.StateCheckPermission, RelayOn: true})
+			ended := e.seedRow(t, killRowSpec{State: store.StateEnded, Agent: agentGone})
+			if _, err := apitest.SeedPermissionRequest(e.dbPath, live.ID, "Bash"); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{live.ID, ended.ID} {
+				if err := apitest.SeedBusySendCoverage(e.dbPath, id, store.BusySendCovered, store.BusySendCovered, storefix.BusySendLaterCapabilities()); err != nil {
+					t.Fatal(err)
+				}
+				if err := apitest.SeedBusySendDefaults(e.dbPath, id, store.BusySendAgentDefaults{SendMode: store.BusySendSteerTurn, Confirmed: true, ConfirmFromTranscripts: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c, _ := e.client(t)
+			var defaultsReads, selections, refreshes atomic.Int32
+			var failDefaults atomic.Bool
+			failDefaults.Store(true) // Arm only after seeding and opening the client.
+			stop, err := api.ObserveClientSQLiteForTest(c, func(d driver.Driver) driver.Driver {
+				return sqliteobserve.Wrap(d, sqliteobserve.Hooks{Before: func(_ context.Context, q string) error {
+					q = strings.ToLower(strings.Join(strings.Fields(q), " "))
+					if !strings.HasPrefix(q, "select ") {
+						return nil
+					}
+					if strings.Contains(q, "default_send_mode") {
+						defaultsReads.Add(1)
+						if failDefaults.Load() {
+							return failure
+						}
+					}
+					if strings.Contains(q, "from spawns") && strings.Contains(q, "observation_version") {
+						if strings.Contains(q, "instance_id in (") {
+							refreshes.Add(1)
+						} else {
+							selections.Add(1)
+						}
+					}
+					return nil
+				}})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := stop(context.Background()); err != nil {
+					t.Error(err)
+				}
+			}()
+			listed, err := c.List(api.ListParams{})
+			if err != nil || defaultsReads.Load() != 0 {
+				t.Fatalf("list attempted Agent Defaults read: reads=%d err=%v", defaultsReads.Load(), err)
+			}
+			if selections.Load() == 0 || refreshes.Load() == 0 {
+				t.Fatalf("list did not exercise selection and refresh: %d / %d", selections.Load(), refreshes.Load())
+			}
+			rows := apitest.CheckLightList(t, []byte(jsonOf(t, listed)))
+			if len(rows) != 2 {
+				t.Fatalf("list membership=%v; want %s and %s", rows, live.ID, ended.ID)
+			}
+			for _, r := range []killRow{live, ended} {
+				marker := map[string]any{"count": float64(0), "owner_ids": []any{}}
+				if r.ID == live.ID {
+					marker = map[string]any{"count": float64(1), "owner_ids": []any{live.ID}}
+				}
+				row := rows[r.ID]
+				if row["state"] != r.Spawn.State || row["agent"] != "claude" || !reflect.DeepEqual(row["prompt_marker"], marker) {
+					t.Errorf("list row %s=%v; want state=%s marker=%v", r.ID, row, r.Spawn.State, marker)
+				}
+			}
+			for _, read := range []struct {
+				name string
+				call func() (any, error)
+			}{
+				{"get", func() (any, error) { return c.Get(ended.ID) }},
+				{"get-many", func() (any, error) {
+					many, err := c.GetMany([]string{ended.ID})
+					if err != nil {
+						return nil, err
+					}
+					if len(many.Spawns) != 1 || many.Spawns[0].InstanceID != ended.ID {
+						t.Fatalf("get-many membership=%+v", many)
+					}
+					return many.Spawns[0], nil
+				}},
+				{"status", func() (any, error) { return c.Status(ended.ID) }},
+			} {
+				failDefaults.Store(true)
+				before := defaultsReads.Load()
+				if _, err := read.call(); !errors.Is(err, failure) || defaultsReads.Load() == before {
+					t.Fatalf("%s did not surface defaults failure: reads=%d err=%v", read.name, defaultsReads.Load()-before, err)
+				}
+				failDefaults.Store(false)
+				before = defaultsReads.Load()
+				full, err := read.call()
+				if err != nil || defaultsReads.Load() == before {
+					t.Fatalf("%s defaults control: reads=%d err=%v", read.name, defaultsReads.Load()-before, err)
+				}
+				want := `{"send_mode":"steer_turn","confirmed_delivery":true,"confirm_from_transcripts":true}`
+				if raw, ok := jsonField(t, full, "agent_defaults"); !ok || string(raw) != want {
+					t.Errorf("%s agent_defaults=%s; want %s", read.name, raw, want)
+				}
+			}
+		})
+	}
+}
+
+// This custom-store capability is a trap for accidentally restoring the
+// removed optional defaults read; no production defaults-only method is needed.
+type listDefaultsReadSpy struct {
+	api.ListStore
+	t                                    *testing.T
+	selections, refreshes, defaultsReads int
+}
+
+func (s *listDefaultsReadSpy) ListSpawns(f api.ListFilters) ([]api.Spawn, error) {
+	if f.Delivery != nil {
+		s.t.Error("list supplied a delivery collection")
+	}
+	if f.IDs == nil {
+		s.selections++
+	} else {
+		s.refreshes++
+	}
+	return s.ListStore.ListSpawns(f)
+}
+
+func (s *listDefaultsReadSpy) ReadBusySendDefaults([]string, time.Duration) (map[string]store.BusySendAgentDefaults, error) {
+	s.defaultsReads++
+	return nil, errors.New("list called optional defaults reader")
+}
+
+func TestListSkipsOptionalDefaultsReader(t *testing.T) {
+	t.Parallel()
+	e := newKillEnv(t)
+	r := e.seedRow(t, killRowSpec{State: store.StateEnded, Agent: agentGone})
+	seedBusyCovered(t, e, r.ID)
+	s := &listDefaultsReadSpy{ListStore: e.st, t: t}
+	listed, err := api.List(s, api.RelayView{}, api.ListParams{})
+	if err != nil || s.defaultsReads != 0 || s.selections == 0 || s.refreshes == 0 {
+		t.Fatalf("list defaults=%d selection=%d refresh=%d err=%v", s.defaultsReads, s.selections, s.refreshes, err)
+	}
+	rows := apitest.CheckLightList(t, []byte(jsonOf(t, listed)))
+	if len(rows) != 1 || rows[r.ID]["state"] != store.StateEnded || rows[r.ID]["prompt_marker"] != nil {
+		t.Fatalf("narrow-store list=%v", rows)
+	}
 }
 
 // CR2: the same permitted Gone preflight has three different process facts.

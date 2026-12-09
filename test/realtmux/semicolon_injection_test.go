@@ -126,7 +126,8 @@ func TestResumeAgentArgsEndingInSemicolonRunNoTmuxCommand(t *testing.T) {
 			f := newInjectionFix(t)
 			args := slices.Concat([]string{"--allowedTools", "x;"}, tc.cmd(f.Marker))
 			id, sessionID := f.seedResumable(t, f.CWD, args)
-			_, err := f.API.Resume(api.ResumeParams{InstanceID: id})
+			delivery := "busy_send"
+			_, err := f.API.Resume(api.ResumeParams{InstanceID: id, Delivery: &delivery})
 			f.assertNoSecondCommand(t)
 			if err != nil {
 				t.Fatalf("resume: %s", describe(err))

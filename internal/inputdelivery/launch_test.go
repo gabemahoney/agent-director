@@ -1,6 +1,7 @@
 package inputdelivery
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -8,7 +9,87 @@ import (
 	"testing"
 
 	"github.com/BurntSushi/toml"
+	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
 )
+
+// b.e37: readiness's successful, unsupported and failed observations are
+// final. A wrapper changing its answer cannot trigger a second probe.
+func TestPrepareWithVersionConsumesObservation(t *testing.T) {
+	for _, tc := range []struct{ name, output, status string }{
+		{"native", "codex-cli 0.159.2", "0"},
+		{"readiness only", "codex-cli 0.166.0", "0"},
+		{"other", "codex-cli 0.1.0", "0"},
+		{"empty", "", "0"},
+		{"failed", "codex-cli 0.159.2", "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("HOME", root)
+			program := filepath.Join(root, "agent")
+			count := filepath.Join(root, "probes")
+			env := map[string]string{"PROBE_COUNT": count, "RUST_LOG": "caller=warn", "KEEP": "value"}
+			write := func(output, status string) {
+				t.Helper()
+				script := "#!/bin/sh\nprintf 'probe\\n' >> \"$PROBE_COUNT\"\nprintf '%s\\n' '" + output + "'\nexit " + status + "\n"
+				if err := os.WriteFile(program, []byte(script), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(tc.output, tc.status)
+			observed := ObserveProgramVersion(program, env)
+			if observed.Program != program || tc.status != "0" && observed.Output != "" {
+				t.Fatalf("observation=%+v", observed)
+			}
+			write("codex-cli 0.159.2", "0")
+			id := Identity{StoreID: "0123456789abcdef", Token: "fedcba9876543210", Agent: "codex", CWD: root}
+			persist := &evidencePersistence{}
+			cmd, gotEnv, err := PrepareWithVersion(id, []string{program}, env, true, &observed, persist)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data, err := os.ReadFile(count); err != nil || string(data) != "probe\n" {
+				t.Fatalf("observation was probed again: %q, %v", data, err)
+			}
+			if env["RUST_LOG"] != "caller=warn" || gotEnv["KEEP"] != "value" {
+				t.Fatalf("caller environment changed: %v, %v", env, gotEnv)
+			}
+			if tc.name != "native" {
+				if len(cmd) != 1 || cmd[0] != program || !maps.Equal(gotEnv, env) || persist.launch != nil {
+					t.Fatalf("unsupported observation gained native support: %q, %v, %+v", cmd, gotEnv, persist.launch)
+				}
+				if _, err := os.Stat(filepath.Join(root, ".config", "agent-director", "input")); !os.IsNotExist(err) {
+					t.Fatalf("unsupported observation allocated native files: %v", err)
+				}
+				return
+			}
+			if persist.launch == nil || persist.launch.Capability.Version != "0.159.2" || !persist.launch.Capability.KeymapPinned || !persist.launch.Capability.Safe || gotEnv["RUST_LOG"] != "off,codex_tui=info" {
+				t.Fatalf("carried native observation lost its contract: %+v, %v", persist.launch, gotEnv)
+			}
+			dir, err := launchDir(id.StoreID, id.Token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pinned := map[string]any{}
+			logDir := ""
+			for _, item := range codexfix.Split(t, cmd).Items {
+				if o := item.Override; o != nil {
+					switch o.Key {
+					case "log_dir":
+						logDir, _ = o.Value.(string)
+					case "tui.keymap":
+						pinned["keymap"] = o.Value
+					case "tui.vim_mode_default":
+						pinned["vim_mode_default"] = o.Value
+					}
+				}
+			}
+			if logDir != dir {
+				t.Fatalf("native log directory=%q; want %q", logDir, dir)
+			}
+			assertPinnedCodexComposer(t, map[string]any{"tui": pinned})
+		})
+	}
+}
 
 func TestPreparePinsDiagnosticsToFreshLaunch(t *testing.T) {
 	// Serial: launch provisioning resolves HOME and configuration directories.
@@ -166,7 +247,8 @@ func assertPinnedCodexComposer(t *testing.T, config map[string]any) {
 
 func TestPrepareClaudeForwardsInspectedEnvironment(t *testing.T) {
 	// Serial: launch provisioning reads and forwards caller configuration.
-	for _, mode := range []string{"inherited config", "explicit config", "default home", "explicit home", "relative config", "custom inherited bindings"} {
+	// b.otu: default selection stays empty while inspection uses ~/.claude.
+	for _, mode := range []string{"inherited config", "explicit config", "default home", "missing process key", "explicit empty overrides inherited", "explicit home", "relative config", "custom inherited bindings", "custom default bindings"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("HOME", root)
@@ -176,25 +258,37 @@ func TestPrepareClaudeForwardsInspectedEnvironment(t *testing.T) {
 			if err := os.Chmod(program, 0700); err != nil {
 				t.Fatal(err)
 			}
-			env := map[string]string{}
+			env := map[string]string{"KEEP": "value", "OTHER_EMPTY": ""}
 			home, config := root, filepath.Join(root, ".claude")
+			selection := ""
 			switch mode {
 			case "inherited config", "custom inherited bindings":
 				config = filepath.Join(root, "inherited")
+				selection = config
 				t.Setenv("CLAUDE_CONFIG_DIR", config)
 			case "explicit config":
 				t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(root, "unselected"))
 				config = filepath.Join(root, "selected")
+				selection = config
 				env["CLAUDE_CONFIG_DIR"] = config
+			case "missing process key":
+				if err := os.Unsetenv("CLAUDE_CONFIG_DIR"); err != nil {
+					t.Fatal(err)
+				}
+			case "explicit empty overrides inherited":
+				t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(root, "unselected"))
+				env["CLAUDE_CONFIG_DIR"] = ""
 			case "explicit home":
 				home = filepath.Join(root, "selected-home")
 				config = filepath.Join(home, ".claude")
 				env["HOME"] = home
 			case "relative config":
 				config = "relative-config"
+				selection = config
 				env["CLAUDE_CONFIG_DIR"] = config
 			}
-			if mode == "custom inherited bindings" {
+			before := maps.Clone(env)
+			if mode == "custom inherited bindings" || mode == "custom default bindings" {
 				if err := os.MkdirAll(config, 0700); err != nil {
 					t.Fatal(err)
 				}
@@ -206,14 +300,20 @@ func TestPrepareClaudeForwardsInspectedEnvironment(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got["HOME"] != home || got["CLAUDE_CONFIG_DIR"] != config {
-				t.Fatalf("launch environment=%+v want HOME=%s config=%s", got, home, config)
+			if got["HOME"] != home {
+				t.Errorf("launch HOME=%q; want %q", got["HOME"], home)
+			}
+			if value, set := got["CLAUDE_CONFIG_DIR"]; !set || value != selection {
+				t.Errorf("launch CLAUDE_CONFIG_DIR=%q (set %v); want selection %q (set true)", value, set, selection)
+			}
+			if !maps.Equal(env, before) || got["KEEP"] != "value" {
+				t.Errorf("input environment changed or unrelated entry lost: input=%v want=%v output=%v", env, before, got)
 			}
 			if persist.launch == nil {
 				t.Fatal("capability was not committed")
 			}
 			m := persist.launch.Capability
-			wantSafe := mode != "relative config" && mode != "custom inherited bindings"
+			wantSafe := mode != "relative config" && mode != "custom inherited bindings" && mode != "custom default bindings"
 			if m.Safe != wantSafe || !strings.HasPrefix(m.Transcript, filepath.Join(config, "projects")+string(filepath.Separator)) {
 				t.Fatalf("inspected configuration not bound to launch: %+v", m)
 			}

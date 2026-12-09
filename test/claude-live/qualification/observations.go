@@ -127,8 +127,17 @@ func (e *Exercise) stop(ctx context.Context, iid, label string, pause bool) erro
 	verb := "kill"
 	if pause {
 		verb = "pause"
+		if r.Manifest.Phase == DeliverySwitchPhase {
+			if err = e.deliveryInputGuard(ctx); err != nil {
+				return err
+			}
+		}
 	}
-	if _, _, err = r.AD(ctx, label, verb, "--instance-id", iid); err != nil {
+	command, output, callErr := r.AD(ctx, label, verb, "--instance-id", iid)
+	if r.Manifest.Phase == DeliverySwitchPhase {
+		e.deliveryPublic(command, iid, output)
+	}
+	if err = callErr; err != nil {
 		return err
 	}
 	_, err = r.AwaitState(ctx, iid, 20*time.Second, true, func(s runner.Snapshot) bool {
@@ -154,7 +163,7 @@ func (e *Exercise) stop(ctx context.Context, iid, label string, pause bool) erro
 	return err
 }
 
-func (e *Exercise) resume(ctx context.Context, iid, id string, reuse bool) error {
+func (e *Exercise) resume(ctx context.Context, iid, id string, reuse bool, extra ...string) error {
 	o, err := e.owner(iid)
 	if err != nil {
 		return err
@@ -165,10 +174,21 @@ func (e *Exercise) resume(ctx context.Context, iid, id string, reuse bool) error
 	r := e.Run
 	r.Manifest.Owned = append(r.Manifest.Owned, runner.Owned{InstanceID: iid, CWD: o.CWD, Socket: r.Socket, Started: r.Now().UTC()})
 	args := []string{"resume", "--instance-id", iid}
-	if reuse {
-		args = []string{"spawn", "--reuse-finished", "--agent", "claude", "--cwd", o.CWD, "--instance-id", iid, "--tmux-session-name", iid, "--", "--model", "claude-sonnet-5-5", "--effort", "medium"}
+	// Delivery-switch supplies its override or deliberately reads the recorded Template.
+	if r.Manifest.Phase != DeliverySwitchPhase {
+		args = append(args, "--delivery", "busy_send")
 	}
-	c, _, err := r.AD(ctx, id, args...)
+	args = append(args, extra...)
+	if reuse {
+		args = []string{"spawn", "--reuse-finished", "--agent", "claude", "--delivery", "busy_send", "--cwd", o.CWD, "--instance-id", iid, "--tmux-session-name", iid, "--", "--model", "claude-sonnet-5-5", "--effort", "medium"}
+		if r.Manifest.Phase == DeliverySwitchPhase {
+			args = append(args, "--permission-mode", "default")
+		}
+	}
+	c, output, err := r.AD(ctx, id, args...)
+	if r.Manifest.Phase == DeliverySwitchPhase {
+		e.deliveryPublic(c, iid, output)
+	}
 	e.Observations = append(e.Observations, Observation{Case: id, Instance: iid, Kind: "resume", Command: c.Stdout, Started: c.Started, Ended: c.Ended})
 	return err
 }
@@ -192,7 +212,7 @@ func (e *Exercise) finalize(ctx context.Context) error {
 		if agent := runner.Text(h.Payload, "agent_id"); agent != "" {
 			if !agents[agent] {
 				activity, er := e.collectActivity(h)
-				if er != nil {
+				if er != nil && !activity.TranscriptAbsent {
 					r.Problem("activity-evidence", "not_completed", er)
 				}
 				activities = append(activities, activity)
@@ -244,6 +264,16 @@ func (e *Exercise) finalize(ctx context.Context) error {
 		r.Problem("turn-accounting", "fail", er)
 	}
 	err = UpdateLedger(e.Ledger, func(l *Ledger) error {
+		// A phase may reconcile before its next input. Those exact physical
+		// starts are already spent, not new unexpected usage at finalization.
+		for j := range starts {
+			st := &starts[j]
+			for _, c := range l.Charges {
+				if c.Reconciled && c.Actual == 1 && c.Launch == st.owner.LaunchToken && c.Prompt == runner.Text(st.fact.Payload, "prompt_id")+"@"+st.fact.Reference {
+					st.used = true
+				}
+			}
+		}
 		for i := range l.Charges {
 			c := &l.Charges[i]
 			if c.Attempt != l.Identity.Attempt || c.Phase != r.Manifest.Phase || c.Reconciled {
@@ -383,6 +413,7 @@ func (e *Exercise) finalize(ctx context.Context) error {
 				}
 			}
 		}
+		e.classifyCollectedActivities(l, facts)
 		return nil
 	})
 	allExited := true
@@ -444,6 +475,10 @@ func (e *Exercise) collectActivity(h HookFact) (Activity, error) {
 	}
 	data, err := runner.Read(base, rel)
 	if err != nil {
+		if os.IsNotExist(err) {
+			a.TranscriptAbsent = true
+			a.Reason = "child transcript does not exist"
+		}
 		return a, err
 	}
 	ref := "raw/activity-" + a.Agent + ".jsonl"

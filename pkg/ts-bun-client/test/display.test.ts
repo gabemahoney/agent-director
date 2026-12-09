@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { withTempHome } from "./internal/tempHome.js";
 import { runHelper, homeStore, openClient, withProcessEnv } from "./internal/helper.js";
+import { LIST_KEYS } from "./internal/readSurface.js";
 
 const fixtures = path.resolve(import.meta.dir, "../../../cmd/agent-director/testdata/display");
 const idleScreen = JSON.parse(fs.readFileSync(path.join(fixtures, "idle_screen.json"), "utf8"));
@@ -23,13 +24,10 @@ const realState: Record<string, string> = {
   ordinary: "working",
   "ordinary-cursor": "working",
 };
-const LIST_KEYS = ["agent", "confirmations", "cwd", "family_state", "idle_screen_availability", "instance_id", "labels", "last_seen_at", "last_turn_errored",
-  "permission_requests", "process_liveness", "relay_mode", "started_at", "state", "state_changed_at", "tmux_session_name"];
 /** Every status result's main-field keys beside context and family_state. */
 const MAIN_KEYS = ["confirmations", "context", "failure_reason", "family_state", "process_liveness"];
-/** The busy-send blocks a covered (claude) row adds: status's Agent Defaults and delivery facts, list's Agent Defaults (SR-5.6). */
+/** The busy-send blocks a covered (claude) status adds: Agent Defaults and delivery facts (SR-5.6). */
 const coveredStatusKeys = (agent: string) => (agent === "claude" ? ["agent_defaults", "delivery"] : []);
-const coveredListKeys = (agent: string) => (agent === "claude" ? ["agent_defaults"] : []);
 
 /**
  * b.x9o: the fixtures have no owned pane. Working rows attempt a capture;
@@ -91,16 +89,15 @@ test("idle_screen shows in displayed_state beside state working, and an open per
       const { spawns } = await client.list({ state: [...states], ...(ids.length ? { limit: ids.length } : {}) });
       expect(spawns.map((row) => row.instance_id).sort()).toEqual([...ids]);
       for (const row of spawns) {
-        expect(row).toMatchObject({ state: realState[row.instance_id], idle_screen_availability: availability(row.agent) });
+        expect(row.state).toBe(realState[row.instance_id]);
         if (idle.includes(row.instance_id)) {
           // The exact key set: displayed_state and no detail.
           expect(row.displayed_state).toBe("idle_screen");
-          expect(Object.keys(row).sort()).toEqual([...LIST_KEYS, "displayed_state", ...coveredListKeys(row.agent)].sort());
-          expectDisplayRecord(row, row.agent);
+          expect(Object.keys(row).sort()).toEqual([...LIST_KEYS, "displayed_state"].sort());
         } else {
           expect(row).not.toHaveProperty("displayed_state");
         }
-        if (asking.includes(row.instance_id)) expect(Object.keys(row).sort()).toEqual([...LIST_KEYS, ...coveredListKeys(row.agent)].sort());
+        if (asking.includes(row.instance_id)) expect(Object.keys(row).sort()).toEqual([...LIST_KEYS].sort());
       }
     }
     for (const [id, agent] of [["ordinary", "claude"], ["ordinary-cursor", "cursor"]]) {
@@ -129,7 +126,7 @@ test("the manifest declares the lifecycle states, displayed_state, the idle_scre
 
 // b.x9o: the shipped client exposes successful owned samples and keeps their
 // first confirmation when the pane becomes unreadable in a later process.
-test("display confirmation survives a later missing pane across all client reads", async () => {
+test("display confirmation survives a later missing pane across status/get reads", async () => {
   await withTempHome(async (home) => {
     const store = homeStore(home);
     const id = `display-${crypto.randomUUID()}`;
@@ -142,10 +139,9 @@ test("display confirmation survives a later missing pane across all client reads
       let first: string | null = null;
       for (const failed of [false, true]) {
         if (failed) fs.unlinkSync(session.table as string);
-        for (const verb of ["status", "get", "list"] as const) {
+        for (const verb of ["status", "get"] as const) {
           const from = Date.now();
-          const row = verb === "list" ? (await client.list({})).spawns[0]
-            : await client[verb]({ instance_id: id });
+          const row = await client[verb]({ instance_id: id });
           const to = Date.now();
           const rec = row.confirmations.displayed_state;
           first ??= rec.confirmed_at;

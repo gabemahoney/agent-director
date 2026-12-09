@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/gabemahoney/agent-director/internal/installversion"
+	"github.com/gabemahoney/agent-director/internal/layout"
 )
 
 func (r *Run) Preflight(ctx context.Context) error {
@@ -61,6 +63,69 @@ func (r *Run) Preflight(ctx context.Context) error {
 // uncheckable recorded agents, retains a consistent DB backup and the original
 // DB files, and never repairs legacy links or automatically restores state.
 func (r *Run) Install(ctx context.Context, backup string, recreateV21, maintenance bool) error {
+	return r.InstallWithOptions(ctx, backup, InstallOptions{RecreateV21: recreateV21, Maintenance: maintenance})
+}
+
+// InstallOptions extends the shared installer for qualifications which need an
+// empty store and use product hooks only. Existing signal phases keep defaults.
+type InstallOptions struct {
+	RecreateV21 bool
+	Maintenance bool
+	// FreshStore requires an anchor preflight before any old-store access,
+	// including read-only SQLite opens which can change sidecar files.
+	FreshStore bool
+	NoRecorder bool
+
+	// Same-package scheduler tests can inject failures for the NULL-pid path.
+	// Production leaves this nil and uses ProcessGone.
+	recordedExitProbe func(int, string) (bool, error)
+}
+
+type retainedExitProof struct {
+	InstanceID string `json:"instance_id"`
+	PID        int    `json:"pid"`
+	Start      string `json:"start"`
+	Gone       bool   `json:"gone"`
+}
+
+func confirmRetainedExit(instanceID string, raw []byte, probe func(int, string) (bool, error)) (retainedExitProof, error) {
+	proof := retainedExitProof{InstanceID: instanceID}
+	if strings.TrimSpace(string(raw)) == "" {
+		return proof, fmt.Errorf("retained row %s has no process exit evidence", instanceID)
+	}
+	var recorded map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &recorded); err != nil {
+		return proof, fmt.Errorf("retained row %s has invalid process exit evidence JSON object", instanceID)
+	}
+	if recorded == nil {
+		return proof, fmt.Errorf("retained row %s has no process exit evidence", instanceID)
+	}
+	var verdict string
+	if err := json.Unmarshal(recorded["v"], &verdict); err != nil || verdict != "exited" {
+		return proof, fmt.Errorf("retained row %s does not record an exited process", instanceID)
+	}
+	if err := json.Unmarshal(recorded["pid"], &proof.PID); err != nil || proof.PID <= 0 {
+		return proof, fmt.Errorf("retained row %s has no positive integer process exit pid", instanceID)
+	}
+	if err := json.Unmarshal(recorded["start"], &proof.Start); err != nil || proof.Start == "" {
+		return proof, fmt.Errorf("retained row %s has no non-empty process exit start time", instanceID)
+	}
+	if probe == nil {
+		probe = ProcessGone
+	}
+	gone, err := probe(proof.PID, proof.Start)
+	if err != nil {
+		return proof, fmt.Errorf("retained row %s recorded process exit check failed", instanceID)
+	}
+	if !gone {
+		return proof, fmt.Errorf("retained row %s recorded process exit not confirmed", instanceID)
+	}
+	proof.Gone = gone
+	return proof, nil
+}
+
+func (r *Run) InstallWithOptions(ctx context.Context, backup string, options InstallOptions) error {
+	recreateV21, maintenance := options.RecreateV21, options.Maintenance
 	if !maintenance {
 		return errors.New("install requires --maintenance-window after excluding all old writers")
 	}
@@ -69,12 +134,14 @@ func (r *Run) Install(ctx context.Context, backup string, recreateV21, maintenan
 			return err
 		}
 	}
+	var k Kit
+	var err error
 	if r.Manifest.Candidate == "" {
-		if _, err := r.VerifyCandidate(ctx, false); err != nil {
+		if k, err = r.VerifyCandidate(ctx, false); err != nil {
 			return err
 		}
 	} else {
-		k, err := VerifyKit(r.Kit)
+		k, err = VerifyKit(r.Kit)
 		if err != nil {
 			return err
 		}
@@ -94,6 +161,11 @@ func (r *Run) Install(ctx context.Context, backup string, recreateV21, maintenan
 	cfg, err := Confined(r.Home, ".config/agent-director")
 	if err != nil {
 		return err
+	}
+	if options.FreshStore {
+		if err = r.preflightInstallAnchor(ctx, cfg, k); err != nil {
+			return err
+		}
 	}
 	// Reject relocated stores rather than guessing around their recovery set.
 	config, err := os.ReadFile(filepath.Join(cfg, "config.toml"))
@@ -125,15 +197,27 @@ func (r *Run) Install(ctx context.Context, backup string, recreateV21, maintenan
 		if err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 			return err
 		}
-		rows, err := db.QueryContext(ctx, "SELECT instance_id,state,pid,proc_starttime FROM spawns")
+		hasProcessEvidence := false
+		query := "SELECT instance_id,state,pid,proc_starttime,NULL FROM spawns"
+		if options.FreshStore {
+			if err = db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pragma_table_info('spawns') WHERE name='process_evidence')").Scan(&hasProcessEvidence); err != nil {
+				return err
+			}
+			if hasProcessEvidence {
+				query = "SELECT instance_id,state,pid,proc_starttime,process_evidence FROM spawns"
+			}
+		}
+		rows, err := db.QueryContext(ctx, query)
 		if err != nil {
 			return err
 		}
+		acceptedExits := 0
 		for rows.Next() {
 			var instanceID, state string
 			var pid any
 			var start any
-			if err = rows.Scan(&instanceID, &state, &pid, &start); err != nil {
+			var processEvidence []byte
+			if err = rows.Scan(&instanceID, &state, &pid, &start, &processEvidence); err != nil {
 				rows.Close()
 				return err
 			}
@@ -150,6 +234,22 @@ func (r *Run) Install(ctx context.Context, backup string, recreateV21, maintenan
 			if !ownedLive && state != "ended" && state != "missing" {
 				rows.Close()
 				return errors.New("old agent still live; operator must stop it")
+			}
+			if options.FreshStore && pid == nil {
+				if !hasProcessEvidence {
+					rows.Close()
+					return fmt.Errorf("retained row %s has no process exit evidence column", instanceID)
+				}
+				proof, err := confirmRetainedExit(instanceID, processEvidence, options.recordedExitProbe)
+				if err != nil {
+					rows.Close()
+					return err
+				}
+				acceptedExits++
+				if err = r.Evidence.JSON(fmt.Sprintf("raw/retained-exit-%03d.json", acceptedExits), proof); err != nil {
+					rows.Close()
+					return fmt.Errorf("retained row %s exit proof evidence could not be recorded: %w", instanceID, err)
+				}
 			}
 			if pid != nil && !ownedLive {
 				p, ok := pid.(int64)
@@ -195,15 +295,15 @@ func (r *Run) Install(ctx context.Context, backup string, recreateV21, maintenan
 			return err
 		}
 	}
-	if err = r.Evidence.JSON("raw/backup.json", map[string]any{"path": backup, "schema": version, "recreated": recreateV21}); err != nil {
+	if err = r.Evidence.JSON("raw/backup.json", map[string]any{"path": backup, "schema": version, "recreated": recreateV21 || options.FreshStore}); err != nil {
 		return err
 	}
-	if recreateV21 {
+	if recreateV21 || options.FreshStore {
 		moved := filepath.Join(backup, "original-store")
 		if err = os.Mkdir(moved, 0700); err != nil {
 			return err
 		}
-		for _, name := range []string{"state.db", "state.db-wal", "state.db-shm", "state.db.initlock"} {
+		for _, name := range []string{"state.db", "state.db-wal", "state.db-shm", "state.db-journal", "state.db.initlock"} {
 			p := filepath.Join(cfg, name)
 			if _, err = os.Lstat(p); os.IsNotExist(err) {
 				continue
@@ -219,7 +319,7 @@ func (r *Run) Install(ctx context.Context, backup string, recreateV21, maintenan
 	// Exercise the installer's --no-hooks preservation as well as the later
 	// probe's spawn-time hook merge. Cleanup verifies that every exact entry
 	// survives installation before removing this install phase's recorder.
-	if r.Settings == nil {
+	if r.Settings == nil && !options.NoRecorder {
 		if err = r.StartRecorder([]string{"SessionStart", "FileChanged", "PostToolBatch", "UserPromptSubmit", "Stop"}); err != nil {
 			return err
 		}
@@ -234,6 +334,88 @@ func (r *Run) Install(ctx context.Context, backup string, recreateV21, maintenan
 		r.Problem("installed-candidate", "fail", err)
 	}
 	return err
+}
+
+// This checks only core compatibility. The installer still owns coverage,
+// staging, publication and its own anchor validation.
+func (r *Run) preflightInstallAnchor(ctx context.Context, cfg string, k Kit) (err error) {
+	proof := struct {
+		Schema         int                          `json:"schema"`
+		Outcome        string                       `json:"outcome"`
+		Reason         string                       `json:"reason"`
+		CandidateCore  *installversion.CoreIdentity `json:"candidate_core,omitempty"`
+		AnchoredCore   *installversion.CoreIdentity `json:"anchored_core,omitempty"`
+		RuntimeCommand *Command                     `json:"runtime_command,omitempty"`
+		AdminCommand   *Command                     `json:"admin_command,omitempty"`
+	}{Schema: Schema, Outcome: "refused"}
+	defer func() {
+		if evidenceErr := r.Evidence.JSON("raw/install-anchor-preflight.json", proof); evidenceErr != nil {
+			err = errors.Join(err, fmt.Errorf("install anchor preflight evidence could not be recorded: %w", evidenceErr))
+		}
+	}()
+	var runtimeFacts installversion.Facts
+	for _, component := range []string{"agent-director", "agent-director-admin"} {
+		argument, label := installversion.RuntimeFactsArgument, "runtime"
+		if component == "agent-director-admin" {
+			argument, label = "version-facts", "admin"
+		}
+		command, raw, queryErr := r.Commands.Run(ctx, "install-anchor-"+label+"-facts", 10*time.Second,
+			filepath.Join(r.Kit, "payload", component+"-linux-"+runtime.GOARCH), argument)
+		if label == "runtime" {
+			proof.RuntimeCommand = &command
+		} else {
+			proof.AdminCommand = &command
+		}
+		if queryErr != nil {
+			proof.Reason = label + "_facts_command_failed"
+			return fmt.Errorf("install anchor preflight %s facts could not be recorded: %w", label, queryErr)
+		}
+		var facts installversion.Facts
+		if json.Unmarshal(raw, &facts) != nil || facts.Validate() != nil {
+			proof.Reason = label + "_facts_invalid"
+			return fmt.Errorf("install anchor preflight %s facts invalid", label)
+		}
+		if label == "runtime" {
+			proof.CandidateCore = &installversion.CoreIdentity{CoreVersion: facts.CoreVersion, CoreDeclarationsSHA256: facts.CoreDeclarationsSHA256}
+		}
+		if facts.Version != k.Version || facts.Commit != k.CommitStamp {
+			proof.Reason = label + "_facts_stamp_mismatch"
+			return fmt.Errorf("install anchor preflight %s facts differ from kit stamp", label)
+		}
+		if label == "runtime" {
+			runtimeFacts = facts
+		} else if !runtimeFacts.Equal(facts) {
+			proof.Reason = "facts_pair_mismatch"
+			return errors.New("install anchor preflight runtime/admin facts differ")
+		}
+	}
+	info, statErr := os.Lstat(filepath.Join(cfg, layout.InstallContract))
+	if os.IsNotExist(statErr) {
+		proof.Outcome, proof.Reason = "pass", "anchor_absent"
+		return nil
+	}
+	if statErr != nil {
+		proof.Reason = "anchor_unreadable"
+		return fmt.Errorf("install anchor preflight cannot inspect anchor: %w", statErr)
+	}
+	proof.Reason = "anchor_invalid"
+	if !info.Mode().IsRegular() {
+		return errors.New("install anchor preflight anchor is not a regular file")
+	}
+	if _, err = Confined(cfg, layout.InstallContract); err != nil {
+		return fmt.Errorf("install anchor preflight unsafe anchor: %w", err)
+	}
+	anchor, err := installversion.ReadContract(cfg)
+	if err != nil {
+		return fmt.Errorf("install anchor preflight cannot read valid anchor: %w", err)
+	}
+	proof.AnchoredCore = &installversion.CoreIdentity{CoreVersion: anchor.CoreVersion, CoreDeclarationsSHA256: anchor.CoreDeclarationsSHA256}
+	if *proof.CandidateCore != *proof.AnchoredCore {
+		proof.Reason = "core_mismatch"
+		return errors.New("install anchor preflight candidate does not match permanent core contract; stop for intelligence")
+	}
+	proof.Outcome, proof.Reason = "pass", "anchor_match"
+	return nil
 }
 
 func (r *Run) StartRecorder(events []string) error {

@@ -1,0 +1,2 @@
+{"event":"ad.resume.moved_to_pending","instance_id":"live-9125836c-1ed4-4de1-8c16-069d5270d918-subject-35","prior_state":"ended","ts":"2026-12-05T05:36:36.991Z"}
+{"cause":"codex_tui_readiness_marker","event":"ad.spawn.state_transition","instance_id":"live-9125836c-1ed4-4de1-8c16-069d5270d918-subject-35","new_state":"waiting","prior_state":"pending","triggering_event_name":"codex_ready","ts":"2026-12-05T05:36:38.461Z"}

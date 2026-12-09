@@ -38,6 +38,16 @@ func argvCases() []argvCase {
 	createReply := exitZero(tmuxfix.CreateReplyLine(tmuxfix.RecordedCreate))
 	return slices.Concat([]argvCase{
 		{
+			name:   "launch environment",
+			script: []tmux.RunResult{exitZero("update-environment\n"), exitZero("")},
+			call: func(c *tmux.Client) error {
+				_, err := c.LaunchEnvironment(testSocket, nil, nil, []string{"HOME"})
+				return err
+			},
+			want:    [][]string{{"show-options", "-g", "update-environment"}, {"show-environment", "-gs"}},
+			timeout: testTimeouts.Query,
+		},
+		{
 			// b.47f: the server identity read comes first, so even an empty
 			// listing names the server that answered.
 			name: "lookup",

@@ -109,10 +109,10 @@ func TestAdviceFollow_I4_MCPLiteralReuseSpelling(t *testing.T) {
 			false, "ErrTmuxSessionConflict", "spawn"},
 		{"kill description's live-row step 6",
 			"6. Then resume the row if it has a session id and the caller wants the conversation back; otherwise spawn with " +
-				"reuse_finished (--reuse-finished on the CLI) and the row's agent, which get shows; callers whose ids agent-director mints spawn fresh.",
+				"reuse_finished (--reuse-finished on the CLI) and the row's agent, which get shows; callers whose ids agent-director mints spawn fresh. For Claude, state delivery busy_send or typed in the Template or on the call.",
 			false, "ErrTmuxSessionConflict", "kill"},
 		{"held-name error",
-			"a retry with this id uses the reuse opt-in reuse_finished (--reuse-finished on the CLI) and agent claude (--agent claude on the CLI) once the name is free",
+			"a retry with this id uses the reuse opt-in reuse_finished (--reuse-finished on the CLI) and agent claude (--agent claude on the CLI) and delivery busy_send or typed in the Template or on the call once the name is free",
 			true, "ErrTmuxUnresponsive", ""},
 	}
 	for _, tc := range cases {

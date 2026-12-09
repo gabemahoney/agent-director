@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
 	"github.com/gabemahoney/agent-director/pkg/api"
@@ -122,8 +124,7 @@ func fpAssertNoDisagree(t *testing.T, mark int, id string) {
 // TestFindMissingProcessSelectionVerdict: each agent-process selection crossed with each reader answer, on a
 // live row and on pending rows past grace: only the selected process is read and decides the row; a pending row
 // it finds alive is noted unreported when it records its pane (b.kdf). The cells sweep their own fake stores and
-// run in parallel: the one trail check, that no cell writes a disagree record for the shared id fp-row, holds
-// whatever the others write.
+// run in parallel with a distinct row ID for each cell's trail check.
 func TestFindMissingProcessSelectionVerdict(t *testing.T) {
 	t.Parallel()
 	for _, life := range fpLives {
@@ -136,7 +137,7 @@ func TestFindMissingProcessSelectionVerdict(t *testing.T) {
 					if sel.other != 0 {
 						pc.Set(sel.other, ans.decoy)
 					}
-					r := liveRow("fp-row", append(slices.Clone(life.opts), sel.opts...)...)
+					r := liveRow("fp-"+uuid.NewString(), append(slices.Clone(life.opts), sel.opts...)...)
 					life.snap(&r.Snapshot)
 					st := &fakeFindMissingStore{rows: []store.LiveSpawnIdentity{r}}
 					mark := trailLen(t)

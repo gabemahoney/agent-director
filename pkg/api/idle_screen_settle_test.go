@@ -519,6 +519,15 @@ func TestIdleScreenRawMoveSettlesOut(t *testing.T) {
 			}()
 
 			assertRetained := func() {
+				listed, err := api.List(e.s, api.RelayView{Now: func() time.Time { return e.now }}, api.ListParams{})
+				if err != nil || len(listed.Spawns) != 1 {
+					t.Fatalf("retained list: %+v, %v", listed, err)
+				}
+				if row := listed.Spawns[0]; row.State != raw || row.DisplayedState != api.StateIdleScreen {
+					t.Fatalf("retained list row: %+v; want %s/idle_screen", row, raw)
+				}
+				// b.qzj round 1 CR-1: retained displays obey the Light Row contract.
+				apitest.CheckLightListRow(t, paJSON(t, listed.Spawns[0]))
 				for _, read := range readMain(t, e.s, api.RelayView{Now: func() time.Time { return e.now }}, e.id) {
 					if read.display != api.StateIdleScreen || conf(read.records.DisplayedState) != conf(entered.Confirmations.DisplayedState) {
 						t.Errorf("non-sampling %s changed retained display: %s %s; want %s %s", read.verb, read.display, conf(read.records.DisplayedState), api.StateIdleScreen, conf(entered.Confirmations.DisplayedState))

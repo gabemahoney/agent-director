@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +32,9 @@ import (
 // paneOnlyClient enables the named lane on the existing store/clock/tmux fixture.
 func (e *killEnv) paneOnlyClient(t *testing.T, agent string) (*api.Client, *bytes.Buffer) {
 	t.Helper()
+	if agent == "codex" {
+		return e.configClient(t, "[launch]\ncodex_path = "+strconv.Quote(codexReadinessStandIn(t))+"\n")
+	}
 	path := filepath.Join(t.TempDir(), "config.toml")
 	if err := os.WriteFile(path, []byte(droidRulesConfig(t, "", "", agent)), 0600); err != nil {
 		t.Fatal(err)
@@ -114,6 +118,128 @@ func assertLaneOverlay(t *testing.T, path string, present bool) {
 	if present && err != nil || !present && !os.IsNotExist(err) {
 		t.Errorf("overlay %s: %v; want present=%v", path, err, present)
 	}
+}
+
+// seedLaneResources extends the existing overlay fixture with a prior Codex
+// Start's record, log/database files, and unrelated data that cleanup must keep.
+func seedLaneResources(t *testing.T, agent, storeID, token string) string {
+	t.Helper()
+	if agent != "codex" {
+		return seedLaneOverlay(t, storeID, token)
+	}
+	dir, err := spawn.LaunchDirectory(storeID, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "codex-log"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "codex-readiness.json")
+	if err := os.WriteFile(path, []byte(`{"watched":true,"reason":""}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	seedLaneContents(t, agent, path)
+	return path
+}
+
+// seedLaneContents adds output to already-prepared resources, without creating
+// the directory the product promises to prepare before insert/reset/create.
+func seedLaneContents(t *testing.T, agent, path string) {
+	t.Helper()
+	if agent != "codex" {
+		return
+	}
+	for _, name := range []string{"codex-log/codex-tui.log", "codex-log/logs.sqlite", "codex-log/logs.sqlite-wal", "codex-log/logs.sqlite-shm", "unrelated", "native-evidence"} {
+		if strings.HasPrefix(name, "codex-log/") {
+			if _, err := os.Stat(filepath.Join(filepath.Dir(path), "codex-log")); os.IsNotExist(err) {
+				continue // An unwatched Start has no log folder.
+			}
+		}
+		if err := os.WriteFile(filepath.Join(filepath.Dir(path), name), []byte("private retained content"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func assertLaneResources(t *testing.T, agent, path string, present bool, watched ...bool) {
+	t.Helper()
+	assertLaneOverlay(t, path, present)
+	if agent != "codex" {
+		return
+	}
+	for _, name := range []string{"codex-log", "codex-log/codex-tui.log", "codex-log/logs.sqlite", "codex-log/logs.sqlite-wal", "codex-log/logs.sqlite-shm"} {
+		assertLaneOverlay(t, filepath.Join(filepath.Dir(path), name), present && (len(watched) == 0 || watched[0]))
+	}
+	for _, name := range []string{"unrelated", "native-evidence"} {
+		if data, err := os.ReadFile(filepath.Join(filepath.Dir(path), name)); err != nil || string(data) != "private retained content" {
+			t.Errorf("cleanup changed unrelated %s: %q, %v", name, data, err)
+		}
+	}
+}
+
+func codexReadinessStandIn(t *testing.T) string {
+	t.Helper()
+	path, err := filepath.Abs("../../test/driver/stand-in-codex/codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// Count the shared stand-in's version invocations without duplicating its
+// version responses or interactive behavior. Timeout faults use droidfix.Hang.
+func codexReadinessCountingWrapper(t *testing.T) (program, count string) {
+	t.Helper()
+	program, count = filepath.Join(t.TempDir(), "codex"), filepath.Join(t.TempDir(), "probes")
+	script := "#!/bin/sh\nif [ \"$#\" -eq 1 ] && [ \"$1\" = --version ]; then printf 'probe\\n' >> \"$PROBE_COUNT\"; fi\nexec '" +
+		strings.ReplaceAll(codexReadinessStandIn(t), "'", "'\\''") + "' \"$@\"\n"
+	if err := os.WriteFile(program, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return program, count
+}
+
+func laneResourceName(agent string) string {
+	if agent == "codex" {
+		return "codex-readiness.json"
+	}
+	return "droid-settings.json"
+}
+
+// assertReadiness checks only preparation, not a Readiness Move. All decoding
+// goes through the shared reader, with this Start's store and token.
+func assertReadiness(t *testing.T, storeID, token, want string) string {
+	t.Helper()
+	record, found, err := spawn.ReadCodexReadinessRecord(storeID, token)
+	expected := spawn.CodexReadinessRecord{}
+	if want == "watched" {
+		expected.Watched = true
+	} else if want == "unwatched" {
+		expected.Reason = "version_unqualified"
+	}
+	if err != nil || found != (want != "absent") || record != expected {
+		t.Fatalf("readiness = %+v, found=%v, err=%v; want %s (%+v)", record, found, err, want, expected)
+	}
+	dir, err := spawn.LaunchDirectory(storeID, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, mode := range map[string]os.FileMode{".": 0700, "codex-readiness.json": 0600, "codex-log": 0700} {
+		present := want != "absent"
+		if name == "codex-log" {
+			present = want == "watched"
+		}
+		path := filepath.Join(dir, name)
+		info, err := os.Stat(path)
+		if !present {
+			if name != "." && !os.IsNotExist(err) {
+				t.Errorf("unexpected readiness resource %s: %v", path, err)
+			}
+		} else if err != nil || info.Mode().Perm() != mode || info.IsDir() != (name != "codex-readiness.json") {
+			t.Fatalf("resource %s: %v, %v; want mode %o", path, info, err, mode)
+		}
+	}
+	return dir
 }
 
 // reuseLife is the life a reusable row is seeded in; its earlier history
@@ -263,6 +389,25 @@ func (e *killEnv) seedRequest(t *testing.T, id string) string {
 	return req.RequestToken
 }
 
+// ordinaryDelivery states covered intent only for a resolved Claude agent.
+// Callers resolving an omitted agent through a Template pass that agent here.
+func ordinaryDelivery(agent string) *string {
+	if agent == "claude" || agent == "" {
+		return ptr("busy_send")
+	}
+	return nil
+}
+
+// ordinaryResumeParams states delivery for the recorded agent, including legacy Claude.
+// Explicit ResumeParams bypass this factory so inheritance/typed/omission tests stay literal.
+func ordinaryResumeParams(st *store.Store, id string) api.ResumeParams {
+	p := api.ResumeParams{InstanceID: id}
+	if row, err := st.GetSpawn(id); err == nil && row.TemplateName == "" {
+		p.Delivery = ordinaryDelivery(row.Agent)
+	}
+	return p
+}
+
 // reuseRequest is a reuse call's request beyond the row's id and the opt-in.
 type reuseRequest struct {
 	Name       string            // the requested session name; "" = the row's recorded name
@@ -280,7 +425,7 @@ type reuseRequest struct {
 // (setenvIfChanged: with no parent, as TestMain leaves it, nothing is set).
 func reuseParams(t *testing.T, r reuseRow, q reuseRequest) api.SpawnParams {
 	setenvIfChanged(t, "AGENT_DIRECTOR_INSTANCE_ID", q.Parent)
-	p := api.SpawnParams{Agent: "claude", InstanceID: r.ID, ReuseFinished: true, TmuxSessionName: q.Name, CWD: q.CWD,
+	p := api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", InstanceID: r.ID, ReuseFinished: true, TmuxSessionName: q.Name, CWD: q.CWD,
 		AgentArgs: q.Args, AgentDirectorLabels: q.Labels, NoPreTrust: q.NoPreTrust, ExtraEnv: r.Trust.extraEnv(),
 		IdleScreenTimeoutSeconds: q.Timeout}
 	if p.TmuxSessionName == "" {
@@ -525,7 +670,7 @@ func (e *killEnv) plainSpawnHeld(t *testing.T, k holderKind, late bool) (reuseRo
 	})
 	t.Setenv("AGENT_DIRECTOR_INSTANCE_ID", "")
 	c, _ := e.client(t)
-	_, err := c.Spawn(api.SpawnParams{Agent: "claude", InstanceID: r.ID, TmuxSessionName: r.Name, TmuxSessionNameSupplied: true,
+	_, err := c.Spawn(api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", InstanceID: r.ID, TmuxSessionName: r.Name, TmuxSessionNameSupplied: true,
 		CWD: r.CWD, ExtraEnv: r.Trust.extraEnv()})
 	if len(placed) == 0 {
 		t.Fatalf("no holder of %q was placed on %s", r.Name, r.Socket)

@@ -42,6 +42,9 @@ func Coverage() []CoverageRow {
 		CoverageRow{ID: "scheduler/full-backlog-drain", Source: "SR-8.3 backlog; decision 11", Kind: "scheduler"},
 		CoverageRow{ID: "scheduler/wake-order-guards", Source: "SR-2.5; ok order-point tests", Kind: "scheduler"},
 		CoverageRow{ID: "scheduler/interface-parity", Source: "SR-8.3; CLI/MCP/Go/TypeScript", Kind: "scheduler"})
+	for _, id := range []string{"typed-claude-delivery", "switch-to-typed", "switch-to-busy-send", "resume-allow-memory-read"} {
+		add("sr10.6/"+id, "SR-10.6; E4 kept live cases", []string{DeliverySwitchPhase}, []string{id})
+	}
 	return rows
 }
 

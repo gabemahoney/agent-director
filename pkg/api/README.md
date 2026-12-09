@@ -93,7 +93,9 @@ Launch a tracked agent inside a new tmux session. `Spawn` returns immediately
 with the `instance_id`; use `Status` or `Get` to observe progress.
 
 ```go
+delivery := "busy_send"
 result, err := c.Spawn(api.SpawnParams{
+    Delivery:   &delivery,
     Agent:      "claude",
     CWD:        "/tmp",
     RelayMode:  "on",
@@ -113,24 +115,40 @@ or use a template that names its `Agent`. `MakeTemplateParams.Agent` sets the
 template's agent. Argument merging is defined in
 [Settings](../../docs/settings.md#templates-and-per-call-merge).
 
+`SpawnParams`, `ResumeParams` and `MakeTemplateParams` each have
+`Delivery *string` (`json:"delivery,omitempty"`): nil omits it.
+Values, precedence, switches and refusals are in
+[Delivery Setting](../../docs/caller-contract.md#delivery-setting).
+`ErrDeliveryMissing` and `ErrDeliveryUnsupported` are exported sentinels;
+use `errors.Is` to match them.
+
 Go applications launching or resuming Cursor require an installed
 `$HOME/.config/agent-director/bin/agent-director` whose resolved target is a
 regular executable. See [Installation](../../docs/install.md). Cursor uses
 `Options.StorePath` too; no separate gateway or store parameter is needed.
 
-`SpawnParams.ReuseFinished` starts a fresh conversation on a finished id;
-`Resume(api.ResumeParams{InstanceID: id})` continues the latest recorded
-session. See [life rules](../../docs/usage.md#naming-the-agent) and
-[Pause and resume](../../docs/usage.md#pause-and-resume). Cursor startup and
-asynchronous failures are covered by
+`SpawnParams.ReuseFinished` starts a fresh conversation on a finished id.
+For Claude, `Resume(api.ResumeParams{InstanceID: id, Delivery: &delivery})`
+continues the latest recorded session using the value above. Other agents use
+`Resume(api.ResumeParams{InstanceID: id})`. See
+[life rules](../../docs/usage.md#naming-the-agent) and
+[Pause and resume](../../docs/usage.md#pause-and-resume). For failed resume, see
+[Transcript recovery](../../docs/caller-contract.md#transcript-recovery).
+Cursor startup and asynchronous failures are covered by
 [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries).
+
+`ResumeParams.Allow []string` is an optional Claude permission list, independent
+of Agent Defaults. See [permission meaning and lifetime](../../docs/permissions.md#the-three-arrays)
+and [input refusals](../../docs/caller-contract.md#spawn-and-template-input-refusals).
 
 `SpawnParams.IdleScreenTimeoutSeconds` gives the row its own `idle_screen`
 timeout in whole seconds (0 for none); its range and lifecycle are in
 [Configuration](../../docs/configuration.md#idle-screen-timeout-state).
 
-Claude's defaults are Wait Turn and unconfirmed delivery; resume carries Held
-Messages without replaying startup input.
+Covered Claude's defaults are Wait Turn and unconfirmed delivery. A resume
+without a delivery switch carries Held Messages; every resume preserves the
+agent's conversation without replaying startup input. See
+[resume and switching](../../docs/caller-contract.md#launch-end-resume-and-reuse).
 
 `SpawnParams`, `ResumeParams` and `MakeTemplateParams` take the Agent Defaults
 `SendMode` and `ConfirmedDelivery` and the experimental
@@ -201,15 +219,22 @@ for recording support and behaviour.
 `DisplayedState` without detail. Non-applicable display fields are empty/nil
 and omitted from JSON. Test `DisplayedState`, never `State`, for a display.
 
-`StatusResult`, `SpawnRow` and `ListRow` also carry:
+`StatusResult`, `SpawnRow` and `ListRow` carry `FamilyState string`
+(JSON `family_state`): `"working"` or `"waiting"`.
+[Usage](../../docs/usage.md#family-state) defines aggregation;
+[Family reporting limits](../../docs/caller-contract.md#family-reporting-limits)
+defines freshness.
 
+`StatusResult` and `SpawnRow` also carry:
+
+- Optional `.ReadinessUnavailable` (`readiness_unavailable`), a reason string
+  for the current raw-pending Codex Start: `version_unqualified` or
+  `resume_goal`, with other values allowed. Omitted without a record reason.
+  See the [startup contract](../../docs/caller-contract.md#pending-rows-and-startup-screens)
+  for its meaning and handoff action.
 - `IdleScreenAvailability` (JSON `idle_screen_availability`):
   `api.IdleScreenAvailable` for Claude/Codex, `api.IdleScreenUnavailable` for
   Cursor. Agentless custom-store rows report available but cannot be sampled.
-- `FamilyState string` (JSON `family_state`): `"working"` or `"waiting"`;
-  [Usage](../../docs/usage.md#family-state) defines aggregation and
-  [Family reporting limits](../../docs/caller-contract.md#family-reporting-limits)
-  defines freshness.
 - `ProcessLiveness string` (JSON `process_liveness`): `"alive"`, `"exited"`
   or `"unknown"`.
 - `Confirmations api.Confirmations` (JSON `confirmations`): exactly `State`,
@@ -228,7 +253,7 @@ Stores without evidence report unknown records. On error, the zero result's
 `StateChangedAt time.Time` (JSON `state_changed_at`); see
 [State change time](../../docs/caller-contract.md#state-change-time).
 
-`SpawnRow` (`Get` and each `GetMany` row) and `ListRow` also expose
+`SpawnRow` (`Get` and each `GetMany` row) also exposes
 `LastTurnErrored *bool` (JSON `last_turn_errored`, always present; nil encodes
 as `null`). It is absent from `StatusResult`. See
 [Codex turn errors](../../docs/caller-contract.md#a-codex-turn-that-ends-in-an-error)
@@ -242,13 +267,65 @@ sample when its tmux provider supports capture. Gateway liveness checks need
 the store capabilities and `RelayView.Procs`; read-versus-write guarantees are
 in [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries).
 
+`*store.Store` supports the optional Family Read capability; the public
+store interfaces and function signatures do not require it. Successful
+package-level reads through a custom store without it return nil/JSON null
+for `ListRow.PromptMarker`, `SpawnRow.OutstandingPrompts` and
+`SpawnRow.FamilyOutstandingPrompts`, meaning unknown. Normal `Client` reads
+return a marker object and prompt arrays, including empty values, subject to
+the [busy-read rules](../../docs/caller-contract.md#permission-relay).
+Other Family Read errors and all own request read errors fail the call.
+Failed `Get` returns both prompt arrays as `[]`; failed `GetMany` has empty
+`Spawns` and `NotFound`; failed `List` has no rows.
+
 ---
 
 ### GetMany
 
+Only `Get`'s `SpawnRow` and each found `GetMany` row carry
+`OutstandingPrompts []OutstandingPrompt` (JSON `outstanding_prompts`),
+an array except under the unknown-field rules above. Entries are oldest
+first by `RequestedAt`, then entries with a `Request` before tokenless entries,
+then record order within each group, for determinism rather than chronology.
+`OutstandingPrompt` has these exported fields:
+
+| Go field | JSON key | Type and meaning |
+|---|---|---|
+| `PromptID` | `prompt_id` | `string`; opaque identity, stable across reads, for equality comparisons only. |
+| `Kind` | `kind` | `string`: `open` or `answered_may_still_show`. |
+| `SubagentID` | `subagent_id` | `*string`; reported Native Subagent ID, nil encodes as null. |
+| `ToolName` | `tool_name` | `string`; supplied tool name. |
+| `ToolInput` | `tool_input` | `string`; raw JSON text, not a nested object. |
+| `RequestedAt` | `requested_at` | `time.Time`; when recorded, encoded as RFC3339. |
+| `Request` | `request` | `*PermissionRequestInfo`; the full recorded request with its token, nil/JSON null for tokenless Claude/Codex relay-off prompts. |
+
+Each own nested `Request` equals the matching element of the same row's
+`UnprovenRequests` from that same reading, including delivery facts and
+`HookGoneAt`.
+
+Those rows also carry `FamilyOutstandingPrompts []FamilyPrompt` (JSON
+`family_outstanding_prompts`). `FamilyPrompt` embeds `OutstandingPrompt`
+with all fields above and adds `InstanceID string` (JSON `instance_id`), the
+prompt's owner. Entries are ordered by `RequestedAt`, owner ID, then the
+same record-order tie-break as own prompts. This summary is read after own
+prompts with recorded requests and can differ from them; its nested request
+reports stored `HookGoneAt` without recording fallback for descendants.
+Own tokenless entries come from this full Family reading and stay `open`
+with no request token. An empty array means no known counted prompt; nil means
+unknown under the capability and busy-read rules above. Neither `Get` nor
+`GetMany` carries a marker; `Status` carries no prompt fields.
+Prompt reports follow raw eligibility without a settle delay; a settled
+`State` or `FamilyState` of `waiting` does not empty them.
+See [Outstanding Prompts](../../docs/permissions.md#outstanding-prompts)
+for meanings and coverage, and the
+[caller contract](../../docs/caller-contract.md#permission-relay) for
+answering, minimum serving-binary version and failed reads.
+
 `Get` and each found `GetMany` row expose `BusySend`; covered rows also have
 `AgentDefaults`, `Delivery` and `DeliveryCapabilities`. `Status` has defaults
-and delivery facts; `List` has defaults. Reads deliver nothing. See
+and delivery facts. Reads can
+[notify a covered-Claude wake after confirmed turn recovery](../../docs/caller-contract.md#lost-end-of-turn-reports);
+only the owned callback delivers. See
 [Busy-send coverage](../../docs/caller-contract.md#busy-send-coverage).
 `DeliveryCapabilities.Force` is a `*DeliveryForceCapability` (nil when none)
 whose `States` are `DeliveryForceState` rows
@@ -281,8 +358,10 @@ the [caller contract](../../docs/caller-contract.md#reading-many-agents).
 
 ### List
 
-Enumerate Spawn rows matching a filter set. All filters AND together;
-state values OR together. Returned order is unspecified.
+Enumerate Light Rows matching a filter set. All filters AND together;
+state values OR together. Returned order is unspecified. The
+[caller contract](../../docs/caller-contract.md#reading-many-agents) defines
+the row's fields and bounded `GetMany` reads for any other detail.
 
 ```go
 res, err := c.List(api.ListParams{
@@ -307,6 +386,17 @@ Selection and recovery follow the
 `Limit` caps the rows returned; 0 means no cap. Sentinel errors, each returned before the store is
 read: `ErrListInvalidLabel` (label not in `key=value` form) and
 `ErrInvalidFlags` (`Limit` is negative). See `(*Client).List` godoc.
+
+Each row has `PromptMarker *PromptMarker` (JSON `prompt_marker`), with
+`Count int` (`count`) and `OwnerIDs []string` (`owner_ids`). Count is the
+number of distinct Family prompts, not owners; each owner appears once,
+ordered by its oldest counted `requested_at`, then owner ID. An empty marker
+has count 0 and `[]` owners. Nil means unknown: read again after a busy
+Family Read; unsupported custom stores also return nil as described above.
+List adds no full prompt arrays. Filters and limit do not narrow returned
+rows' Families. Use the
+[two-call procedure](../../docs/caller-contract.md#permission-relay) to read
+their summaries.
 
 ---
 
@@ -388,8 +478,8 @@ if lookup.Result != nil {
 The default is unconfirmed: no pair and no lookup. Result semantics and safe
 repeat rules live in the [caller contract](../../docs/caller-contract.md#message-results).
 
-Uncovered Codex, Cursor and pane-only agents keep their native/manual paths.
-For those agents CR is stripped, LF preserved and one Enter appended unless
+Typed Claude and uncovered Codex, Cursor and pane-only agents use their
+native/manual paths. CR is stripped, LF preserved and one Enter appended unless
 `NoEnter`; empty `Text` sends Enter only and `Key` sends one key alone.
 `ExpectPaneSHA256`, with the inspected `ReadPane`'s `NLines`, guards that
 exact screen. A supported native Codex send returns `Outcome: "submitted"`
@@ -470,9 +560,15 @@ paths:
   `PasteKeysPaneGuarded(socket, paneID, text string, beforeWrite func(enter bool) error) error`.
   It invokes the guard immediately before paste and Enter and stops on refusal,
   with the same framing and error rules as `PasteKeysTmux`.
-Adapters without a needed paste capability receive a pre-input `not_started`
-refusal on that fallback path. The default client provides both.
-See their godoc for each field's contract.
+- `PaneTerminalTmux` is required for Claude fallback readiness: pending ordinary
+  text with Enter and fresh waiting text with or without Enter. See its godoc
+  for the bounded, read-only `PaneTerminalRaw` method contract, and
+  [Fresh Claude input](../../docs/caller-contract.md#fresh-claude-input) for timing
+  and recovery.
+
+Adapters without a needed capability receive a pre-input `not_started`
+refusal before anything is typed on that fallback path. The default client
+provides all three capabilities. See each interface's godoc for its contract.
 
 ---
 
@@ -582,8 +678,10 @@ in any live state. It preserves Held Messages for resume and returns
 [keyless pause](../../docs/caller-contract.md#keyless-pause-of-a-covered-agent).
 For busy uncovered Codex it uses [keyless signal pause](../../docs/caller-contract.md#keyless-pause-of-busy-uncovered-codex),
 with the same `NotPausableDetails` on shutdown refusal.
-For waiting uncovered agents it types exit and can return
-`ErrPauseTimeout` (see [Errors](#errors)). A finished row is a no-op, unless
+For waiting uncovered agents, typed Claude included, it types `/exit` and
+can return `ErrPauseTimeout`; see
+[pause outcomes](../../docs/caller-contract.md#when-pause-cannot-confirm-exit).
+A finished row is a no-op, unless
 a [pause claim](../../docs/caller-contract.md#standing-pause-claims) still
 stands or `OnlyIfWaiting` is refused below.
 

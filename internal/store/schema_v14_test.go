@@ -411,7 +411,7 @@ func TestV14MigrationHistoricFallbackUsability(t *testing.T) {
 						start = pr.CreatedAt
 					}
 					mark := TrailMark(t)
-					// b.zpv: the request keeps the row check_permission however long it waits.
+					// b.zpv: reads never promote this seeded check_permission row to needs_intelligence.
 					for _, offset := range []time.Duration{30 * time.Second, 24 * time.Hour} {
 						now := start.Add(offset)
 						row, err = s.GetSpawn("pre")

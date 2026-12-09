@@ -192,10 +192,10 @@ func (r *realTmux) create(t testing.TB, spec createSpec) (created, error) {
 	if spec.Client == nil {
 		spec.Client = newClient()
 	}
-	r.tr.addSocket(r.Socket)
+	r.TrackSocket(r.Socket)
 	reply, err := spec.Client.NewSessionWithEnvPolicy(r.Socket, spec.Name, spec.Cwd, spec.Envs, spec.Command, spec.Token, spec.InstanceID, spec.StoreID, spec.ExcludeEnv, spec.UnsetEnv, spec.ForwardEnv)
-	r.tr.addProc(reply.ServerPID)
-	r.tr.addProc(reply.PanePID)
+	r.TrackProcess(reply.ServerPID)
+	r.TrackProcess(reply.PanePID)
 	return created{createSpec: spec, Reply: reply}, err
 }
 
@@ -250,8 +250,8 @@ func (c *rawCmd) startSession(t testing.TB, name, instanceID string) rawSession 
 	if err1 != nil || err2 != nil {
 		t.Fatalf("new-session reply pids: %q", out)
 	}
-	c.rt.tr.addProc(serverPID)
-	c.rt.tr.addProc(panePID)
+	c.rt.TrackProcess(serverPID)
+	c.rt.TrackProcess(panePID)
 	return rawSession{ID: f[0], PaneID: f[1], PanePID: panePID, ServerPID: serverPID}
 }
 

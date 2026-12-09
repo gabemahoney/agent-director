@@ -155,7 +155,7 @@ export type PaneAnswer = "none" | "intent" | "sent" | "outside" | "tool_ran";
 
 /**
  * A permission request's delivery facts, with whether agent evidence proved its dialog gone, on every
- * `get` / `list` permission request and `get`'s `unproven_requests`, on `getPermission` and on
+ * `get` / `get-many` permission request and `get`'s `unproven_requests`, on `getPermission` and on
  * `decide`'s result. Derived on every read. A recorded `decision` is not the outcome:
  * `delivery` is.
  */
@@ -216,7 +216,7 @@ export interface RequestDelivery {
  * - `"tool_ran"`: validated correlated Cursor execution output established that exact tool ran
  *   (in practice never on a Claude or Codex row, whose requests carry no `tool_use_id`).
  * - `"turn_end"`: the turn of the agent that asked ended after it was written; the main agent's
- *   Stop or idle-prompt Notification, a Codex main agent's Interrupt (Esc), or a verified
+ *   Stop, StopFailure or idle-prompt Notification, a Codex main agent's Interrupt (Esc), or a verified
  *   Cursor main Stop/Interrupt proves only a durably main-turn-eligible request recorded
  *   before the hook began; a Claude subagent's SubagentStop proves only that subagent's
  *   requests recorded before that hook began. Legacy non-Cursor main requests retain eligibility; Cursor
@@ -228,7 +228,7 @@ export type ProvenGoneHow = "tool_ran" | "turn_end" | "agent_gone";
 
 /**
  * One permission request with its delivery facts:
- * an open one (still awaiting an answer) in the `permission_requests` of a `get` or `list` row in
+ * an open one (still awaiting an answer) in the `permission_requests` of a `get` or `get-many` row in
  * state check_permission; one that holds the dialog (not proven gone, less a Cursor request of an
  * earlier launch), open or read closed, in `get`'s `unproven_requests`; and the request an
  * `errDetails` names (the base of `RelayFallenBackDetails` and `DialogMaybeOpenDetails`).
@@ -251,6 +251,43 @@ export interface PermissionRequestInfo extends RequestDelivery {
   decision_reason: string | null;
 }
 
+/** A relay-on request or relay-off record of a permission prompt that may still show. */
+export interface OutstandingPrompt {
+  /** Opaque prompt identity, stable across reads. */
+  prompt_id: string;
+  /** Relay-on: open while awaiting an answer, otherwise answered_may_still_show until proven gone.
+   * Relay-off: open until proven gone, even if already answered at the pane. */
+  kind: "open" | "answered_may_still_show";
+  /** Reported Native Subagent ID, or null when none was reported; null does not imply main-agent origin. */
+  subagent_id: string | null;
+  /** Supplied tool name. */
+  tool_name: string;
+  /** Raw JSON text of the tool input, not a nested object. */
+  tool_input: string;
+  /** RFC3339 timestamp when the prompt was recorded. */
+  requested_at: string;
+  /** Full recorded relay-on request. For an own outstanding prompt, identical to its same-row
+   * unproven_requests entry; a Family entry uses a separate later reading and keeps hook_gone_at
+   * as stored then. Relay-off entries have null with no request_token: read the owner's pane to answer them. */
+  request: PermissionRequestInfo | null;
+}
+
+/** Distinct outstanding relay-on and relay-off prompts in the whole stored Family, including own prompts
+ * and live descendants through terminal intermediates. Raw ended/missing owners contribute none. */
+export interface PromptMarker {
+  /** Number of distinct prompts, not owners. Zero means no counted prompt. */
+  count: number;
+  /** Each owner once, ordered by its oldest counted prompt then instance_id; [] when count is zero. */
+  owner_ids: string[];
+}
+
+/** An outstanding prompt of either source attributed to its owning row, with the same opaque identity,
+ * kinds and nullable attribution/request meanings as OutstandingPrompt. */
+export interface FamilyPrompt extends OutstandingPrompt {
+  /** The prompt's owner, which may differ from the row whose Family is being read. */
+  instance_id: string;
+}
+
 /**
  * Whether `idle_screen` can apply to a row's agent: `"available"` for Claude and Codex,
  * `"unavailable"` for Cursor and pane-only agents. A capability outcome, never a state.
@@ -263,8 +300,8 @@ export type ProcessLiveness = "alive" | "exited" | "unknown";
 /** A main-field confirmation's status. `confirmed` never means continuously true since `confirmed_at`. */
 export type ConfirmationStatus = "confirmed" | "not_confirmed" | "unknown" | "pending";
 
-/** The kind of evidence behind `confirmed_at`; `store` is a durable agent-director record, never provider receipt. */
-export type ConfirmationSource = "agent_event" | "caller_command" | "process" | "tmux" | "pane" | "transcript" | "store";
+/** The kind of evidence behind `confirmed_at`; `agent_log` is the agent's own log, and `store` is a durable agent-director record, never provider receipt. */
+export type ConfirmationSource = "agent_event" | "agent_log" | "caller_command" | "process" | "tmux" | "pane" | "transcript" | "store";
 
 /** Why the latest attempt did not confirm the field. */
 export type ConfirmationReason =
@@ -312,15 +349,13 @@ export interface Confirmations {
   displayed_state: Confirmation;
 }
 
-/** One Spawn row returned by the list verb. */
+/**
+ * One Light Row returned by list, with exactly the fields below.
+ * Read other fields with get-many (`Client.getMany`) or get (`Client.get`).
+ */
 export interface ListRow {
-  /** Codex latest task boundary: error-key presence, cleared by task_started; null for other agents or unavailable evidence. Live, independent of state settling; input alone does not clear it or prove readiness. */
-  last_turn_errored: boolean | null;
-  /** Fixed supervised-pane contract; omitted for native integrations. Live rows stay pending, context is null, idle screen unavailable and subagents untracked. */
+  /** Fixed supervised-pane contract on Droid and OpenCode rows; omitted for other agents. Live pane-only rows stay pending. */
   integration_mode?: "pane_only";
-  /** Whether `idle_screen` can apply to the row's agent: `"unavailable"` for Cursor and pane-only agents. */
-  idle_screen_availability: IdleScreenAvailability;
-
   /** Stable Spawn id. */
   instance_id: string;
   /** Parent Spawn id (omitted when launched from a plain shell). */
@@ -328,18 +363,23 @@ export interface ListRow {
   /**
    * Current lifecycle state (pending/waiting/working/ask_user/check_permission/ended/missing),
    * never a Displayed State: `displayed_state` carries that beside it. A permission request
-   * keeps its row check_permission however long it waits.
+   * never shows needs_intelligence. Find open prompts through Outstanding Prompts
+   * in docs/permissions.md.
    * pending means a launch (spawn, reuse or resume) is in progress and the agent has not
    * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
    * prompt. A resumed pending row keeps its session id and history.
+   * Watched Codex Starts (spawn/reuse without a Startup Prompt, or resume) can reach
+   * waiting before First Input and SessionStart on current-Start log evidence,
+   * with no new session/transcript/provenance supplied.
+   * See docs/caller-contract.md#pending-rows-and-startup-screens.
    *
    * With `[state] settle_ms` set in the CLI's config.toml (whole milliseconds; 0 or unset is
-   * off), this is the settled state: a state a hook wrote shows only once it has held for
+   * off), this is the settled state: a hook-written state or readiness move shows only once it has held for
    * settle_ms, and the last settled state shows meanwhile, so a change that reverts sooner never
-   * shows; ended, missing and a state a command wrote (spawn, resume, sweep/find-missing) show at once.
-   * Nothing marks a state as late. `family_state` settles independently. Fields such as
-   * `state_changed_at` and `permission_requests`, and the verbs that act on the row, follow its
-   * live state, which can be newer: a refusal can name a state this field does not show yet.
+   * shows; ended, missing and other command-written states (spawn, resume, sweep/find-missing) show at once.
+   * Nothing marks a state as late. `family_state` settles independently. `state_changed_at`
+   * and the verbs that act on the row follow its live state, which can be newer: a refusal
+   * can name a state this field does not show yet.
    */
   state: string;
   /**
@@ -359,24 +399,10 @@ export interface ListRow {
    * task success.
    */
   family_state: "working" | "waiting";
-  /** The recorded agent process at its recorded start identity; Cursor is `"unknown"` (unsupported). Never refreshes `state`. */
-  process_liveness: ProcessLiveness;
-  /** Exactly the `state`, `process_liveness` and `displayed_state` records. */
-  confirmations: Confirmations;
-  /** Canonicalized working directory. */
-  cwd: string;
   /** The agent the row runs. Set at spawn; resume follows it. */
   agent: string;
-  /** tmux session name. */
-  tmux_session_name: string;
-  /** "on" or "off". */
-  relay_mode: string;
   /** Caller-supplied key-value tags. */
   labels: Record<string, string>;
-  /** Row insert time (RFC3339). */
-  started_at: string;
-  /** Most recent hook UPSERT time (RFC3339). */
-  last_seen_at: string;
   /**
    * When the raw state last changed (RFC3339 UTC, millisecond precision), on every row.
    * Soft refreshes and same-state writes leave it; `state` may still show the earlier
@@ -386,55 +412,10 @@ export interface ListRow {
    * can be after the read that first shows `missing`.
    */
   state_changed_at: string;
-  /** Set when state moves to ended (omitted while live). */
-  ended_at?: string | null;
-  /**
-   * Start of the launch in progress (RFC3339 UTC, millisecond precision); present only on a
-   * pending row, omitted otherwise. It follows the row's live state: with `[state] settle_ms`
-   * set, a row whose agent has reported in can read pending without it for up to settle_ms.
-   */
-  launch_started_at?: string | null;
-  /**
-   * RFC3339 timestamp of the first check that noted this live row (left it
-   * unverified, or noted it `unreported`); kept while later checks change
-   * `liveness_note`, `unreported` included. Cleared together with
-   * `liveness_note` when a check finds the agent process alive, except on a
-   * pending row it notes `unreported` and a pending row noted
-   * `provenance_conflict`, which keeps it; omitted/null while the row has no
-   * note.
-   */
-  liveness_unverified_since?: string | null;
-  /**
-   * Reason token of the latest check that left this live row unverified (its
-   * agent process could not be checked and tmux did not settle it), for
-   * example `process_not_seen_session_present`,
-   * `process_not_seen_tmux_unchecked`, `probe_eacces`, `tmux_server_changed`
-   * or `provenance_conflict`; overwritten when the reason changes. Cleared
-   * together with `liveness_unverified_since` when a check finds the agent
-   * process alive, except on a pending row it notes `unreported` and a
-   * pending row noted `provenance_conflict`, which keeps it; omitted/null
-   * while the row has no note. Or `unreported`, on a pending row past the
-   * pending grace period: its agent is alive, but no hook has reported since
-   * its launch, so it may sit at an agent startup screen or idle at its
-   * prompt. The row stays pending. To act on it: `readPane`, then `sendKeys`
-   * with `allow_pending`; only a caller that looked should type. A later
-   * check that finds the agent alive keeps the note; the agent's next hook
-   * clears it. `unreported` never replaces `provenance_conflict`.
-   */
-  liveness_note?: string | null;
-  /**
-   * The row's open permission requests (those still awaiting an answer), each with its
-   * delivery facts; populated only when the row's live state is check_permission, `[]`
-   * otherwise. A row can read waiting, working or ask_user while a request is still open:
-   * follow a tracked request with `getPermission`. Requests are never delayed by
-   * `[state] settle_ms`, so with it set ordinary raw-state settling can also show any state
-   * (even ended or missing) with open requests listed, or check_permission with `[]`, for up
-   * to settle_ms; entering or leaving a `displayed_state` has no such bound (see
-   * `displayed_state`).
-   */
-  permission_requests: PermissionRequestInfo[];
-  /** A covered row's published Agent Defaults; omitted for an uncovered row. */
-  agent_defaults?: AgentDefaults;
+  /** Whole-Family marker, independent of filters and limit, read after all rows' own requests.
+   * Always present; {count: 0, owner_ids: []} means empty. Busy means null (unknown, never an
+   * all-clear); read again. See docs/caller-contract.md "Permission relay" for recovery. */
+  prompt_marker: PromptMarker | null;
 }
 
 /**
@@ -544,6 +525,9 @@ export interface ForceStateCapability {
 // Result wire names follow the json:"..." tags on pkg/api result structs.
 // ---------------------------------------------------------------------------
 
+/** Claude launch delivery setting. */
+export type DeliverySetting = "busy_send" | "typed";
+
 /** A busy-send Send Mode. */
 export type SendMode = "wait_turn" | "steer_turn";
 
@@ -571,6 +555,8 @@ export interface AgentDefaultParams {
 
 /** Parameters for launching a tracked agent. */
 export interface SpawnParams extends AgentDefaultParams {
+  /** Claude requires busy_send or typed on the call or in the Template, else ErrDeliveryMissing. Other agents leave delivery out. */
+  delivery?: DeliverySetting;
   /** Absolute (or ~/-prefixed) path the Spawn's agent starts in. Required. */
   cwd: string;
   /** Named template under ~/.config/agent-director/templates/. */
@@ -670,8 +656,12 @@ export interface SpawnParams extends AgentDefaultParams {
 }
 
 /**
- * The launch result. The row is `pending` from its insert until
- * the agent reports in (Cursor: verified first prompt), then `waiting`.
+ * The launch result. The row starts `pending`, then `waiting` on report-in
+ * (Cursor: verified first prompt), or readiness for a watched Codex spawn/reuse
+ * without a Startup Prompt, including Claude-to-Codex reuse. Eligible status/get/
+ * get-many/list/sweep checks can move it before First Input and SessionStart.
+ * Readiness supplies no session ID, transcript or startup provenance; hooks do.
+ * See docs/caller-contract.md#pending-rows-and-startup-screens.
  * Cursor initialization, session creation and requested mode validation happen
  * asynchronously. This result does not confirm them. Recorded Cursor failures
  * appear as failure_reason on get, get-many and status, and in the gateway pane.
@@ -738,16 +728,21 @@ export interface StatusResult {
   /**
    * Current lifecycle state (pending/waiting/working/ask_user/check_permission/ended/missing),
    * never a Displayed State: `displayed_state` carries that beside it. A permission request
-   * keeps its row check_permission however long it waits.
+   * never shows needs_intelligence. Find open prompts through Outstanding Prompts
+   * in docs/permissions.md.
    * pending means a launch (spawn, reuse or resume) is in progress and the agent has not
    * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
    * prompt. A resumed pending row keeps its session id and history; a caller tells it
    * from a fresh one by its non-empty `session_id`, shown by `get`.
+   * Watched Codex Starts (spawn/reuse without a Startup Prompt, or resume) can reach
+   * waiting before First Input and SessionStart on current-Start log evidence,
+   * with no new session/transcript/provenance supplied.
+   * See docs/caller-contract.md#pending-rows-and-startup-screens.
    *
    * With `[state] settle_ms` set in the CLI's config.toml (whole milliseconds; 0 or unset is
-   * off), this is the settled state: a state a hook wrote shows only once it has held for
+   * off), this is the settled state: a hook-written state or readiness move shows only once it has held for
    * settle_ms, and the last settled state shows meanwhile, so a change that reverts sooner never
-   * shows; ended, missing and a state a command wrote (spawn, resume, sweep/find-missing) show at once.
+   * shows; ended, missing and other command-written states (spawn, resume, sweep/find-missing) show at once.
    * Nothing marks a state as late. The verbs that act on the Spawn follow its live state, which
    * can be newer: a refusal can name a state status does not show yet.
    */
@@ -770,9 +765,18 @@ export interface StatusResult {
   /**
    * Start of the launch in progress (RFC3339 UTC, millisecond precision); present only on a
    * pending row, omitted otherwise. It follows the row's live state: with `[state] settle_ms`
-   * set, a row whose agent has reported in can read pending without it for up to settle_ms.
+   * set, a row that left raw pending can still read pending without it for up to settle_ms.
    */
   launch_started_at?: string | null;
+  /** Current raw-pending Codex Start cannot be watched; version_unqualified includes probe failure.
+   * resume_goal: a qualified resume has a paused, blocked or usage_limited goal, or cannot
+   * rule one out: unknown location (including a custom SQLite home), missing/unopenable/busy
+   * store, another schema or undecodable row. Unreadable launch-socket server environment
+   * also gives resume_goal, including no server on the first resume after a host restart.
+   * Open string; omitted without a current record reason or after raw pending, even during
+   * settling. Grants no authority; see
+   * docs/caller-contract.md#pending-rows-and-startup-screens for handoff. */
+  readiness_unavailable?: string;
   /** A covered row's published Agent Defaults; omitted for an uncovered row. */
   agent_defaults?: AgentDefaults;
   /** A covered row's delivery block; omitted for an uncovered row. */
@@ -805,8 +809,21 @@ export interface GetParams {
   instance_id: string;
 }
 
+/** One archived session of the current life, listed for inspection only. */
+export interface PriorSession {
+  session_id: string;
+  /** Recorded transcript path; may be empty. */
+  jsonl_path: string;
+  /** Archive time (RFC3339). */
+  recorded_at: string;
+}
+
 /** One tracked agent row, with its current session and request facts. */
 export interface GetResult {
+  /** Recorded transcript summary; not a fresh file check. */
+  transcript_status: "present" | "never_written" | "rotated" | "no_session";
+  /** Current life's archived sessions, newest first, excluding the current session; never null. */
+  prior_sessions: PriorSession[];
   /** Codex latest task boundary: error-key presence, cleared by task_started; null for other agents or unavailable evidence. Live, independent of state settling; input alone does not clear it or prove readiness. */
   last_turn_errored: boolean | null;
   /** Published current Launch coverage; pending resume/reuse retains it until successful creation publishes its candidate. */
@@ -848,16 +865,21 @@ export interface GetResult {
   /**
    * Current lifecycle state (pending/waiting/working/ask_user/check_permission/ended/missing),
    * never a Displayed State: `displayed_state` carries that beside it. A permission request
-   * keeps its row check_permission however long it waits.
+   * never shows needs_intelligence. Find open prompts through Outstanding Prompts
+   * in docs/permissions.md.
    * pending means a launch (spawn, reuse or resume) is in progress and the agent has not
    * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
    * prompt. A resumed pending row keeps its session id and history; a non-empty
    * `session_id` tells it from a fresh one.
+   * Watched Codex Starts (spawn/reuse without a Startup Prompt, or resume) can reach
+   * waiting before First Input and SessionStart on current-Start log evidence,
+   * with no new session/transcript/provenance supplied.
+   * See docs/caller-contract.md#pending-rows-and-startup-screens.
    *
    * With `[state] settle_ms` set in the CLI's config.toml (whole milliseconds; 0 or unset is
-   * off), this is the settled state: a state a hook wrote shows only once it has held for
+   * off), this is the settled state: a hook-written state or readiness move shows only once it has held for
    * settle_ms, and the last settled state shows meanwhile, so a change that reverts sooner never
-   * shows; ended, missing and a state a command wrote (spawn, resume, sweep/find-missing) show at once.
+   * shows; ended, missing and other command-written states (spawn, resume, sweep/find-missing) show at once.
    * Nothing marks a state as late. While a `displayed_state` exit settles, it, `since` and its
    * detail keep the previous display's committed values, and `family_state` settles
    * independently. Fields such as `state_changed_at` and `permission_requests`, and the verbs
@@ -922,9 +944,18 @@ export interface GetResult {
   /**
    * Start of the launch in progress (RFC3339 UTC, millisecond precision); present only on a
    * pending row, omitted otherwise. It follows the row's live state: with `[state] settle_ms`
-   * set, a row whose agent has reported in can read pending without it for up to settle_ms.
+   * set, a row that left raw pending can still read pending without it for up to settle_ms.
    */
   launch_started_at?: string | null;
+  /** Current raw-pending Codex Start cannot be watched; version_unqualified includes probe failure.
+   * resume_goal: a qualified resume has a paused, blocked or usage_limited goal, or cannot
+   * rule one out: unknown location (including a custom SQLite home), missing/unopenable/busy
+   * store, another schema or undecodable row. Unreadable launch-socket server environment
+   * also gives resume_goal, including no server on the first resume after a host restart.
+   * Open string; omitted without a current record reason or after raw pending, even during
+   * settling. Grants no authority; see
+   * docs/caller-contract.md#pending-rows-and-startup-screens for handoff. */
+  readiness_unavailable?: string;
   /**
    * RFC3339 timestamp of the first check that noted this live row (left it
    * unverified, or noted it `unreported`); kept while later checks change
@@ -950,7 +981,7 @@ export interface GetResult {
    * prompt. The row stays pending. To act on it: `readPane`, then `sendKeys`
    * with `allow_pending`; only a caller that looked should type. A later
    * check that finds the agent alive keeps the note; the agent's next hook
-   * clears it. `unreported` never replaces `provenance_conflict`.
+   * clears it, as does a Codex readiness move. `unreported` never replaces `provenance_conflict`.
    */
   liveness_note?: string | null;
   /**
@@ -976,6 +1007,31 @@ export interface GetResult {
    * `[state] settle_ms`, so with it set it can disagree with `state` for up to settle_ms.
    */
   unproven_requests: PermissionRequestInfo[];
+  /**
+   * The row's own relay-on and relay-off prompts, ordered by requested_at, relay-on before
+   * relay-off, then numeric record order within each source (a deterministic tie-break,
+   * not inter-source chronology). Own relay-on entries nest the identical unproven_requests
+   * facts; relay-off entries stay open with request null and no request_token.
+   * Raw ended/missing owners contribute none, without settling. Null only on a busy Family
+   * read for a Claude Code or Codex row with stored relay_mode off (unknown, never an all-clear);
+   * read again. Other rows keep their own arrays. Otherwise an array, [] when no known prompt.
+   * The family summary is read after the row's own requests and may differ if facts change.
+   * See docs/caller-contract.md "Permission relay" for recovery and tokenless answers.
+   */
+  outstanding_prompts: OutstandingPrompt[] | null;
+  /**
+   * Own and descendant prompts of both sources once each, ordered by requested_at, owner
+   * instance_id, relay-on before relay-off, then numeric source record order. Raw-live owners
+   * contribute through ended/missing intermediates; a
+   * terminal row can still have live descendants. [] means no known prompt.
+   * Busy means null (unknown, never an all-clear); read again.
+   * Earlier row/request fields stay as read; own outstanding_prompts is also null exactly for
+   * a stored relay-off Claude Code/Codex row. Other rows keep their earlier own arrays.
+   * The family summary is read after the row's own requests and may differ if facts change.
+   * Relay-off entries are open with request null and no request_token.
+   * See docs/caller-contract.md "Permission relay" for recovery and tokenless answers.
+   */
+  family_outstanding_prompts: FamilyPrompt[] | null;
 }
 
 /** The ids whose full rows are requested, in order. */
@@ -1408,8 +1464,16 @@ export interface NotResumableDetails {
 
 /** Parameters for relaunching the latest session. */
 export interface ResumeParams extends AgentDefaultParams {
+  /** Delivery for this Claude launch only; omission reads its recorded Template. Neither states busy_send or typed: ErrDeliveryMissing. Other agents leave delivery out. */
+  delivery?: DeliverySetting;
   /** Id of the finished (ended or missing) row whose latest session is resumed. */
   instance_id: string;
+  /**
+   * permissions.allow entries for this Claude launch only, in caller order;
+   * never saved. Omitted or empty adds none. Codex/Cursor refuse non-empty
+   * lists with ErrPermissionsUnsupported after state and session-ID checks.
+   */
+  allow?: string[];
 }
 
 /**
@@ -1424,9 +1488,12 @@ export interface ResumeParams extends AgentDefaultParams {
  * option's next word counts) is never replayed. Altered Claude short clusters
  * are re-encoded only when needed to preserve their original parsed meaning;
  * otherwise their order and spelling survive. Stored agent_args are unchanged.
- * Resume moved the row to `pending`, keeping
- * its session id and history, until the agent reports in (Cursor: verified first prompt),
- * then `waiting`.
+ * Resume moved the row to `pending`, keeping its session id and history. A watched
+ * Codex Start can reach `waiting` on its log evidence before First Input/SessionStart;
+ * otherwise waiting follows report-in (Cursor: verified first prompt). Readiness adds
+ * no session/transcript/provenance facts or typing; real hooks record session facts.
+ * A plain First Input continues the retained conversation. See
+ * docs/caller-contract.md#pending-rows-and-startup-screens.
  * Cursor loads the latest saved session asynchronously with no fresh fallback;
  * returning does not confirm runtime, load or requested mode success.
  */
@@ -1535,7 +1602,7 @@ export interface SweepResult {
    * pending grace period or while its launch runs. A row whose guarded write
    * found it changed or gone, or failed, a row whose note was cleared, and a
    * pending row noted `unreported` (its agent alive, no hook reported since
-   * its launch; find it by `liveness_note` in `get` or `list`) are in neither
+   * its launch; find it by `liveness_note` in `get` or `getMany`) are in neither
    * list. Never null; [] when none.
    */
   unverified_ids: string[];
@@ -1596,6 +1663,8 @@ export interface ExpireResult {
 
 /** Parameters for writing a named template. */
 export interface MakeTemplateParams extends AgentDefaultParams {
+  /** Store busy_send or typed; required when agent is claude, else ErrDeliveryMissing. Agent-less Templates may omit it; other named agents leave delivery out. */
+  delivery?: DeliverySetting;
   /** Template filename (without extension). Must be filename-safe. Required. */
   name: string;
   /** Default working directory to bake in. */
@@ -1667,7 +1736,7 @@ export interface ListParams {
 
 /** Matching tracked agent rows. */
 export interface ListResult {
-  /** Matching Spawn rows. Empty array when none match. */
+  /** Matching Light Rows. Empty array when none match (never null). */
   spawns: ListRow[];
 }
 

@@ -1,0 +1,5 @@
+{"event":"ad.find_missing.tick","instance_id":"live-f7e9fd7e-7520-4fb7-a86f-c4dec6b2f1ac-subject-50","new_state":null,"prior_state":null,"ts":"2026-12-04T21:56:10.314Z"}
+{"caller_pid":148541,"event":"ad.kill.called","instance_id":"live-f7e9fd7e-7520-4fb7-a86f-c4dec6b2f1ac-subject-50","outcome":"ok","ts":"2026-12-04T21:56:11.071Z"}
+{"event":"ad.find_missing.tick","instance_id":"live-f7e9fd7e-7520-4fb7-a86f-c4dec6b2f1ac-subject-50","new_state":"missing","prior_state":"pending","ts":"2026-12-04T21:56:11.089Z"}
+{"caller_pid":148912,"event":"ad.kill.called","instance_id":"live-f7e9fd7e-7520-4fb7-a86f-c4dec6b2f1ac-subject-50","outcome":"ok","ts":"2026-12-04T21:56:11.152Z"}
+{"caller_pid":153291,"event":"ad.kill.called","instance_id":"live-f7e9fd7e-7520-4fb7-a86f-c4dec6b2f1ac-subject-50","outcome":"ok","ts":"2026-12-04T21:56:21.236Z"}

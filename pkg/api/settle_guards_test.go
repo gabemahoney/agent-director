@@ -194,7 +194,7 @@ func TestSettleGuardResume(t *testing.T) {
 	unsettle(t, c, e.dbPath, r.ID, store.StateMissing, e.clock.Now())
 	before := e.columns(t, r.ID)
 
-	_, err := c.Resume(api.ResumeParams{InstanceID: r.ID})
+	_, err := c.Resume(api.ResumeParams{InstanceID: r.ID, Delivery: ptr("busy_send")})
 
 	assertOneSentinel(t, err, api.ErrSpawnNotResumable)
 	adviceAssertPhrase(t, err, "state="+store.StateWaiting)
@@ -277,7 +277,7 @@ func TestSettleGuardSpawnCollision(t *testing.T) {
 	c := e.settleClient(t)
 	unsettle(t, c, e.dbPath, r.ID, store.StateMissing, e.clock.Now())
 	for _, reuse := range []bool{false, true} {
-		_, err := c.Spawn(api.SpawnParams{Agent: "claude", InstanceID: r.ID, ReuseFinished: reuse, CWD: t.TempDir(),
+		_, err := c.Spawn(api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", InstanceID: r.ID, ReuseFinished: reuse, CWD: t.TempDir(),
 			ExtraEnv: seedTrustConfig(t, t.TempDir(), trustLacksEntry).extraEnv()})
 		assertOneSentinel(t, err, spawn.ErrInstanceIdCollision)
 		adviceAssertPhrase(t, err, r.ID+" already live")

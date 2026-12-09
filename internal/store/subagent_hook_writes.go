@@ -181,7 +181,19 @@ func (s *Store) ApplySubagentAfterWrite(instanceID string, gate HookGate, w Suba
 	if set != 1 {
 		return fmt.Errorf("%s: exactly one write is required, got %d", errPrefix, set)
 	}
+	if w.TurnEnd != nil {
+		s.beforeClaudeEndEffect(gate, "subagent")
+	}
 	err := s.inImmediateTx(instanceID, func(ctx context.Context, conn *sql.Conn) error {
+		if w.TurnEnd != nil {
+			current, err := claudeEndCurrent(ctx, conn, instanceID, gate)
+			if err != nil {
+				return err
+			}
+			if !current {
+				return errFamilyWriteNotApplied
+			}
+		}
 		tx, err := newSubagentTx(ctx, conn, instanceID, gate)
 		if err != nil {
 			return err
@@ -197,6 +209,9 @@ func (s *Store) ApplySubagentAfterWrite(instanceID string, gate HookGate, w Suba
 			return tx.turnEnd(*w.TurnEnd)
 		}
 	})
+	if errors.Is(err, errFamilyWriteNotApplied) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", errPrefix, err)
 	}

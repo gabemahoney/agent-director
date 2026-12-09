@@ -40,7 +40,16 @@ func TestCLICodexTurnErroredReadAndSendEnvelopes(t *testing.T) {
 			}
 			row = rows[0]
 		}
-		if string(row["instance_id"]) != `"`+id+`"` || string(row["last_turn_errored"]) != "true" || string(row["state"]) != `"waiting"` {
+		wantFlag := "true"
+		if args[0] == "list" {
+			wantFlag = ""
+			raw, err := json.Marshal(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			apitest.CheckLightList(t, []byte(`{"spawns":[`+string(raw)+`]}`))
+		}
+		if string(row["instance_id"]) != `"`+id+`"` || string(row["last_turn_errored"]) != wantFlag || string(row["state"]) != `"waiting"` {
 			t.Errorf("%s: instance_id=%s last_turn_errored=%s state=%s; want %s, true, waiting",
 				args[0], row["instance_id"], row["last_turn_errored"], row["state"], id)
 		}

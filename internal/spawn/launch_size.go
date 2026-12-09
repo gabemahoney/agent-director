@@ -24,6 +24,7 @@ type createSizeChecker interface {
 // injected doubles without an exec use the default tmux binary. Native
 // preparation still needs the defensive check at create.
 func CheckCreateSize(req CreateRequest, clients ...LaunchTmux) error {
+	req = normalizeClaudeConfigEnv(req)
 	var checker createSizeChecker = new(tmux.Client)
 	if len(clients) > 0 {
 		if actual, ok := clients[0].(createSizeChecker); ok {

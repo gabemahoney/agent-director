@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"database/sql/driver"
+	"github.com/gabemahoney/agent-director/internal/config"
+	"log"
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/adminapi"
@@ -165,6 +167,14 @@ func TmuxClientOf(c *Client) TmuxClient { return c.tmuxClient }
 // Resume exposes the unexported resumeImpl for white-box unit tests in
 // package api_test. External callers use (c *Client).Resume instead.
 var Resume = resumeImpl
+
+// ResumeWithCodexGoal replaces only the per-call goal check. The production
+// executable/version probe, preparation, store guards and launch still run.
+func ResumeWithCodexGoal(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, storeID string, now func() time.Time, lg *log.Logger, params ResumeParams, check func(spawn.CodexGoalEnvironment, spawn.CodexGoalInput) spawn.CodexGoalResult) (ResumeResult, error) {
+	return resumeImpl(s, t, pc, cfg, storeID, now, lg, params, resumeCall{
+		who: callerIdentity(), parent: spawn.ParentIDFromEnv(), codexGoal: check,
+	})
+}
 
 // ExpandTildeForTest exposes expandTilde for the b.6k1 regression test.
 var ExpandTildeForTest = expandTilde

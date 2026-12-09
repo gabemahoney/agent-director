@@ -186,6 +186,10 @@ func (f *v5Store) reuseReset(r reuseRow, fresh store.Spawn) (store.CondResult, s
 	return f.s.ResetForReuse(r.id, r.read.Snapshot, r.read.Agent, storefix.WithExit(f.t, f.s, r.id, fresh))
 }
 
+// reuseSeededTemplate is the Template on record TestReuseResetApplied seeds,
+// unlike every reset's.
+const reuseSeededTemplate = "seeded-review"
+
 // TestReuseReadForReuse checks the read's state, ended_at text (byte for byte,
 // and parsed only when it parses), snapshot and identity against GetSpawn's,
 // on a row GetSpawn cannot decode too; an unknown id is not found, no error.
@@ -231,7 +235,9 @@ func TestReuseReadForReuse(t *testing.T) {
 }
 
 // TestReuseResetApplied checks exact-agent life retention or advancement,
-// outgoing archives, fresh columns, request deletion, closes and unaffected children.
+// outgoing archives, fresh columns, request deletion, closes and unaffected
+// children. The reset replaces the seeded Template on record with the one it
+// names, or clears it to SQL NULL when it names none (b.7ff SR-2.1).
 func TestReuseResetApplied(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -240,22 +246,23 @@ func TestReuseResetApplied(t *testing.T) {
 		noPreTrust bool   // the reset's own choice
 		want       int64  // stored no_pre_trust
 		freshAgent string // the reset's agent; "" = claude, reuseFresh's
+		template   string // the reset's Template; "" names none
 	}{
-		{"ended, opted-out row reset allowing pre-trust", reuseSpec{}, true, false, 0, ""},
-		{"missing, opted-out row reset allowing pre-trust", reuseSpec{state: store.StateMissing}, true, false, 0, ""},
-		{"ended, allowing row reset opting out, empty parent", reuseSpec{preTrust: true}, false, true, 1, ""},
-		{"ended, no session id", reuseSpec{noSession: true}, true, false, 0, ""},
-		{"ended codex row reset as claude (the seed's agent changes)", reuseSpec{}, true, false, 0, store.AgentClaude},
-		{"ended claude row reset as codex", reuseSpec{opts: []apitest.SpawnOption{apitest.WithAgent(store.AgentClaude)}}, true, false, 0, store.AgentCodex},
-		{"ended claude row reset as claude", reuseSpec{opts: []apitest.SpawnOption{apitest.WithAgent(store.AgentClaude)}}, true, false, 0, store.AgentClaude},
-		{"ended codex row reset as codex", reuseSpec{}, true, false, 0, store.AgentCodex},
-		{"empty stored agent", reuseSpec{handAgent: true, rawAgent: ""}, true, false, 0, store.AgentClaude},
-		{"unknown stored agent", reuseSpec{handAgent: true, rawAgent: "gemini"}, true, false, 0, store.AgentClaude},
-		{"case differs", reuseSpec{handAgent: true, rawAgent: "Claude"}, true, false, 0, store.AgentClaude},
-		{"whitespace differs", reuseSpec{handAgent: true, rawAgent: " claude\n"}, true, false, 0, store.AgentClaude},
-		{"NULL stored agent", reuseSpec{handAgent: true, rawAgent: nil}, true, false, 0, store.AgentClaude},
-		{"blob stored agent", reuseSpec{handAgent: true, rawAgent: []byte("claude")}, true, false, 0, store.AgentClaude},
-		{"empty blob stored agent", reuseSpec{handAgent: true, rawAgent: []byte{}}, true, false, 0, store.AgentCodex},
+		{"ended, opted-out row reset allowing pre-trust", reuseSpec{}, true, false, 0, "", ""},
+		{"missing, opted-out row reset allowing pre-trust", reuseSpec{state: store.StateMissing}, true, false, 0, "", "next-review"},
+		{"ended, allowing row reset opting out, empty parent", reuseSpec{preTrust: true}, false, true, 1, "", ""},
+		{"ended, no session id", reuseSpec{noSession: true}, true, false, 0, "", ""},
+		{"ended codex row reset as claude (the seed's agent changes)", reuseSpec{}, true, false, 0, store.AgentClaude, "claude-review"},
+		{"ended claude row reset as codex", reuseSpec{opts: []apitest.SpawnOption{apitest.WithAgent(store.AgentClaude)}}, true, false, 0, store.AgentCodex, "codex-review"},
+		{"ended claude row reset as claude", reuseSpec{opts: []apitest.SpawnOption{apitest.WithAgent(store.AgentClaude)}}, true, false, 0, store.AgentClaude, ""},
+		{"ended codex row reset as codex", reuseSpec{}, true, false, 0, store.AgentCodex, ""},
+		{"empty stored agent", reuseSpec{handAgent: true, rawAgent: ""}, true, false, 0, store.AgentClaude, ""},
+		{"unknown stored agent", reuseSpec{handAgent: true, rawAgent: "gemini"}, true, false, 0, store.AgentClaude, ""},
+		{"case differs", reuseSpec{handAgent: true, rawAgent: "Claude"}, true, false, 0, store.AgentClaude, ""},
+		{"whitespace differs", reuseSpec{handAgent: true, rawAgent: " claude\n"}, true, false, 0, store.AgentClaude, ""},
+		{"NULL stored agent", reuseSpec{handAgent: true, rawAgent: nil}, true, false, 0, store.AgentClaude, ""},
+		{"blob stored agent", reuseSpec{handAgent: true, rawAgent: []byte("claude")}, true, false, 0, store.AgentClaude, ""},
+		{"empty blob stored agent", reuseSpec{handAgent: true, rawAgent: []byte{}}, true, false, 0, store.AgentCodex, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -266,7 +273,11 @@ func TestReuseResetApplied(t *testing.T) {
 			}
 			wantTracking := launchTracking(wantAgent)
 			tc.spec.tracked = wantTracking == 0 // seeded the other way, so the reset's write is not vacuous
+			tc.spec.opts = append(append([]apitest.SpawnOption{}, tc.spec.opts...), apitest.WithTemplateName(reuseSeededTemplate))
 			r := seedReuseRow(t, f, tc.spec)
+			if r.before.TemplateName != reuseSeededTemplate {
+				t.Fatalf("seeded template_name %#v; want %q, or the reset's write is vacuous", r.before.TemplateName, reuseSeededTemplate)
+			}
 			wantReadAgent, _ := r.before.Agent.(string)
 			if r.read.Agent != wantReadAgent {
 				t.Fatalf("ReadForReuse agent = %q; want exact text-or-empty %q", r.read.Agent, wantReadAgent)
@@ -289,6 +300,7 @@ func TestReuseResetApplied(t *testing.T) {
 			if tc.freshAgent != "" {
 				fresh.Agent = tc.freshAgent
 			}
+			fresh.TemplateName = tc.template
 			if r.before.EndReportedAt != reuseEndReported || r.before.SubagentTracking != 1-wantTracking {
 				t.Fatalf("seeded end_reported_at = %v, subagent_tracking = %v; want %d and %d, or the checks are vacuous",
 					r.before.EndReportedAt, r.before.SubagentTracking, reuseEndReported, 1-wantTracking)
@@ -310,7 +322,7 @@ func TestReuseResetApplied(t *testing.T) {
 				"parent_id": a.ParentID, "launch_token": a.LaunchToken, "tmux_socket": a.TmuxSocket,
 				"session_id": a.SessionID, "jsonl_path": a.JSONLPath, "pid": a.PID, "proc_starttime": a.ProcStarttime,
 				"ended_at": a.EndedAt, "liveness_unverified_since": a.LivenessUnverifiedSince, "liveness_note": a.LivenessNote,
-				"agent": a.Agent, "end_reported_at": a.EndReportedAt, "subagent_tracking": a.SubagentTracking}
+				"agent": a.Agent, "end_reported_at": a.EndReportedAt, "subagent_tracking": a.SubagentTracking, "template_name": a.TemplateName}
 			for col, g := range identityColumns(a) {
 				got[col] = g
 			}
@@ -321,12 +333,18 @@ func TestReuseResetApplied(t *testing.T) {
 				"labels": `{"team":"z"}`, "extra_env": `{"NEW":"1"}`, "parent_id": parent, "launch_token": "a1b2c3d4e5f60718",
 				"tmux_socket": "/tmp/ad-reuse-test/new-sock", "session_id": nil, "jsonl_path": nil, "pid": nil,
 				"proc_starttime": nil, "ended_at": nil, "liveness_unverified_since": nil, "liveness_note": nil,
-				"agent": wantAgent, "end_reported_at": nil, "subagent_tracking": wantTracking}
+				"agent": wantAgent, "end_reported_at": nil, "subagent_tracking": wantTracking, "template_name": nil}
+			if tc.template != "" {
+				want["template_name"] = tc.template
+			}
 			for col, w := range wantIdentityColumns(store.LaunchIdentity{}) {
 				want[col] = w
 			}
 			if !reflect.DeepEqual(got, want) || v != r.read.Snapshot.RowVersion+1 {
 				t.Errorf("reset version %d, row:\n got  %v\n want %v", v, got, want)
+			}
+			if sp, err := f.s.GetSpawn(r.id); err != nil || sp.TemplateName != tc.template {
+				t.Errorf("GetSpawn after the reset: TemplateName %q, %v; want %q", sp.TemplateName, err, tc.template)
 			}
 			if reqs := f.reuseRequests(t, r.id); len(r.requests) != 2 || len(reqs) != 0 {
 				t.Errorf("the id's requests %d -> %d; want 2 -> 0", len(r.requests), len(reqs))

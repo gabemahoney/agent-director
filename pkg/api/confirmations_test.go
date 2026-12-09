@@ -55,9 +55,10 @@ type mainRead struct {
 }
 
 // readMain reads id through status, get and list over s with view (each a
-// checked read when view has a process reader) and returns the three. An
-// optional settle clock selects the Client's identical settled projections.
-// Tests in this package must reuse this helper for status/get/list confirmation assertions.
+// checked read when view has a process reader). It returns status/get details
+// and checks list's state/display against get. Repeated list detail assertions
+// are covered by each caller's get case; response-only list projections are
+// tested separately. An optional settle clock selects settled projections.
 func readMain(t *testing.T, s *store.Store, view api.RelayView, id string, settle ...store.SettleRead) []mainRead {
 	t.Helper()
 	status, get, listRows := api.Status, api.Get, api.List
@@ -85,13 +86,17 @@ func readMain(t *testing.T, s *store.Store, view api.RelayView, id string, settl
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
+	matches := 0
 	for _, row := range list.Spawns {
 		if row.InstanceID == id {
-			reads = append(reads, mainRead{"list", row.State, row.DisplayedState, row.ProcessLiveness, row.Confirmations})
+			matches++
+			if row.State != got.State || row.DisplayedState != got.DisplayedState {
+				t.Errorf("list: state/display %s/%s; want get's %s/%s", row.State, row.DisplayedState, got.State, got.DisplayedState)
+			}
 		}
 	}
-	if len(reads) != 3 {
-		t.Fatalf("list returned no row %s", id)
+	if matches != 1 {
+		t.Fatalf("list returned %d rows for %s; want one", matches, id)
 	}
 	return reads
 }
@@ -943,11 +948,11 @@ func TestCheckedReadOutcomes(t *testing.T) {
 	e := newKillEnv(t)
 	ended, live := e.seedRow(t, killRowSpec{State: store.StateEnded}), e.seedRow(t, killRowSpec{State: store.StateWorking})
 	var adapters []string
-	for _, a := range []string{"liveness", "cursor_gateway", "codex_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback", "native_proof"} {
+	for _, a := range []string{"liveness", "cursor_gateway", "codex_readiness", "codex_turn", "claude_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback", "native_proof"} {
 		adapters = append(adapters, a+"=unattempted")
 	}
 	finished := append([]string{}, adapters...)
-	for _, a := range []string{"liveness", "cursor_gateway", "codex_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback"} {
+	for _, a := range []string{"liveness", "cursor_gateway", "codex_readiness", "codex_turn", "claude_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback"} {
 		finished = append(finished, a+"=inapplicable")
 	}
 	got := api.ActiveCheckOutcomesForTest(context.Background(), e.st, api.RelayView{}, []api.Spawn{ended.Spawn})
@@ -976,8 +981,8 @@ func (s *busyProcessRecordStore) RecordProcessEvidence(row store.Spawn, record s
 }
 
 // TestOneRowsFailedProcessRecordSparesAnother (b.x9o, Epic AC3): in one
-// list, a row whose process record is refused busy reports its attempt,
-// response-only, while another selected row's record commits.
+// list, a row whose process record is refused busy keeps its Light Row,
+// while another selected row's record commits.
 func TestOneRowsFailedProcessRecordSparesAnother(t *testing.T) {
 	t.Parallel()
 	e := newKillEnv(t)
@@ -987,11 +992,29 @@ func TestOneRowsFailedProcessRecordSparesAnother(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{busy.ID: "not_confirmed|-|-|" + confAt(now) + "|busy", fine.ID: confirmed(now, "process")}
+	rows := apitest.CheckLightList(t, []byte(jsonOf(t, list)))
+	if len(rows) != 2 {
+		t.Fatalf("list lost selected rows: %+v", list)
+	}
 	for _, row := range list.Spawns {
-		if got := conf(row.Confirmations.ProcessLiveness); got != want[row.InstanceID] {
-			t.Errorf("%s process record %s; want %s", row.InstanceID, got, want[row.InstanceID])
+		if row.InstanceID != busy.ID && row.InstanceID != fine.ID {
+			t.Fatalf("list returned unexpected row %s", row.InstanceID)
 		}
+		want := store.StateWaiting
+		if row.InstanceID == busy.ID {
+			want = store.StateWorking
+		}
+		if row.State != want {
+			t.Errorf("%s state = %s; want %s", row.InstanceID, row.State, want)
+		}
+	}
+	// With no process checker, get cannot supply the record list must commit.
+	row, err := api.Get(e.st, api.RelayView{}, fine.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := conf(row.Confirmations.ProcessLiveness), confirmed(now, "process"); got != want {
+		t.Errorf("get after list: %s process record %s; want %s", fine.ID, got, want)
 	}
 	if storedProcess(t, e.st, busy.ID) != "" || storedProcess(t, e.st, fine.ID) == "" {
 		t.Error("want only the other row's record stored")

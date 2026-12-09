@@ -1,0 +1,2 @@
+{"cause":"codex_tui_readiness_marker","event":"ad.spawn.state_transition","instance_id":"live-d8507f71-a2d0-479b-8e20-9f7cfbfc8b03-subject-44","new_state":"waiting","prior_state":"pending","triggering_event_name":"codex_ready","ts":"2026-12-05T05:18:11.841Z"}
+{"allow_pending":true,"caller_pid":365025,"event":"ad.send_keys.called","instance_id":"live-d8507f71-a2d0-479b-8e20-9f7cfbfc8b03-subject-44","outcome":"ErrSubmissionUnconfirmed","row_state":"pending","ts":"2026-12-05T05:18:31.205Z"}

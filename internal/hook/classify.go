@@ -51,7 +51,7 @@ var terminalSessionEndReasons = map[string]bool{
 // wire shape for Codex and Cursor. Missing fields have their zero values;
 // non-string values fail decoding, except null, which leaves a string alone.
 // Claude's decoder keeps that rule for the ten SR-5.1 classifier fields and
-// treats non-string values of the other six fields as absent.
+// treats non-string values of the other optional fields as absent.
 //
 // SessionEnd carries the exit cause in one of several field names across
 // Claude Code versions (`reason`, `matcher`, `endReason`). We accept all
@@ -85,7 +85,8 @@ type payload struct {
 	TurnID string `json:"turn_id"`
 	// Prompt is a UserPromptSubmit's prompt text. Only Claude's table reads
 	// it, for the main agent's take evidence (recordClaudeSighting).
-	Prompt string `json:"prompt"`
+	Prompt   string `json:"prompt"`
+	PromptID string `json:"-"` // Decoded only by Claude's tolerant wire type.
 	// FilePath is a FileChanged hook's changed path. Only Claude's table
 	// reads it, for busy send's owned wake (handleClaudeWake).
 	FilePath string `json:"file_path"`
@@ -125,6 +126,7 @@ func decodeClaudePayload(raw []byte, dst *payload) error {
 		SessionID        json.RawMessage `json:"session_id"`
 		TurnID           json.RawMessage `json:"turn_id"`
 		Prompt           json.RawMessage `json:"prompt"`
+		PromptID         json.RawMessage `json:"prompt_id"`
 		FilePath         json.RawMessage `json:"file_path"`
 	}
 	var p payload
@@ -146,6 +148,7 @@ func decodeClaudePayload(raw []byte, dst *payload) error {
 	dst.SessionID = rawString(p.SessionID)
 	dst.TurnID = rawString(p.TurnID)
 	dst.Prompt = rawString(p.Prompt)
+	dst.PromptID = rawString(p.PromptID)
 	dst.FilePath = rawString(p.FilePath)
 	return nil
 }
@@ -198,6 +201,8 @@ func ResolveAgent(raw string) (string, error) {
 // use NewState / SoftRefresh / SessionID to drive the gated row write, and
 // EventName for telemetry / log lines on unknown events.
 type ClassifyResult struct {
+	// PromptID correlates a main Claude start or end, never input authority.
+	PromptID string
 	// Agent is the agent whose table classified the hook: store.AgentClaude,
 	// store.AgentCodex or store.AgentCursor.
 	Agent string
@@ -343,11 +348,15 @@ const (
 // EventNameStop is the main agent's end of turn.
 const EventNameStop = "Stop"
 
+// EventNameStopFailure is Claude's end of turn after an API error.
+const EventNameStopFailure = "StopFailure"
+
 // TurnEnded reports whether the result is the main agent's end of turn (b.146
 // step 2c): a Stop, or the idle-prompt Notification (WaitingIfWorking), with
-// no agent_id, or, for a Codex result, an Interrupt with no agent_id (Esc
-// during a running turn, RN-8; SR-8.2). Claude Code sends either of its two
-// only once the main agent's turn has ended, and Codex sends its Interrupt
+// no agent_id, a Claude StopFailure with no agent_id, or, for a Codex result,
+// an Interrupt with no agent_id (Esc during a running turn, RN-8; SR-8.2).
+// Claude Code sends its turn ends only once the main agent's turn has ended,
+// and Codex sends its Interrupt
 // only once the turn is cancelled, so no permission dialog the main agent
 // asked before it is still waiting. A hook carrying an agent_id (a subagent or
 // an in-process teammate) is not one: a background subagent can outlive the
@@ -367,7 +376,9 @@ func (r ClassifyResult) TurnEnded() bool {
 	if r.AgentID != "" {
 		return false
 	}
-	return r.EventName == EventNameStop || r.WaitingIfWorking || ((r.Agent == store.AgentCodex || r.Agent == store.AgentCursor) && r.EventName == EventNameInterrupt)
+	return r.EventName == EventNameStop || r.WaitingIfWorking ||
+		(r.Agent == store.AgentClaude && r.EventName == EventNameStopFailure) ||
+		((r.Agent == store.AgentCodex || r.Agent == store.AgentCursor) && r.EventName == EventNameInterrupt)
 }
 
 // SubagentStopped reports whether the result is a Claude subagent's end of
@@ -439,7 +450,7 @@ func PeekEventNameForAgent(agent string, raw []byte) string {
 // store.AgentCodex or store.AgentCursor; "" is claude): SRD §5.2's for Claude,
 // SR-6.2's for Codex, or Cursor's gateway reports. Unknown event names are
 // soft refreshes marked UnknownEvent. Claude treats non-string values of
-// the six non-classifier fields as absent; its ten classifier fields and
+// the optional non-classifier fields as absent; its ten classifier fields and
 // all Codex/Cursor fields retain their string decode rules, including null.
 //
 // JSON syntax/type failures and an agent other than claude, codex or cursor
@@ -497,6 +508,9 @@ func classifyClaude(p payload) ClassifyResult {
 		res.NewState = store.StateWorking
 		if p.AgentID == "" {
 			res.Prompt = p.Prompt
+			if store.ValidClaudePromptID(p.PromptID) {
+				res.PromptID = p.PromptID
+			}
 		}
 	case "PreToolUse":
 		if p.ToolName == ToolAskUserQuestion {
@@ -510,6 +524,14 @@ func classifyClaude(p payload) ClassifyResult {
 		res.NewState = store.StateWorking
 	case EventNameStop:
 		res.NewState = store.StateWaiting
+	case EventNameStopFailure:
+		// Child and helper failures carry their own query's agent_id even
+		// when they share the parent's session. They do not end its turn.
+		if p.AgentID == "" {
+			res.NewState = store.StateWaiting
+		} else {
+			res.SoftRefresh = true
+		}
 	case "Notification":
 		// b.svb: the main agent's idle-prompt Notification returns a working
 		// row, or a relayed check_permission row with no request that still
@@ -554,6 +576,9 @@ func classifyClaude(p payload) ClassifyResult {
 		// info-log so the operator notices a new Claude Code event.
 		res.SoftRefresh = true
 		res.UnknownEvent = true
+	}
+	if p.AgentID == "" && res.TurnEnded() && store.ValidClaudePromptID(p.PromptID) {
+		res.PromptID = p.PromptID
 	}
 	return res
 }

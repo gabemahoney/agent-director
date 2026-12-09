@@ -37,7 +37,7 @@ func TestMixedVersionCoreABI(t *testing.T) {
 	for writer := range b.generations {
 		t.Run(b.generations[writer].name, func(t *testing.T) {
 			f := newFixture(t)
-			wantIdentity := map[string]string{"core_version": "busy-send-core-v1:", "core_declarations_sha256": "48949be96b1ee5db31161ee71b9d2aa594003801298819194c64b05446612601"}
+			wantIdentity := map[string]string{"core_version": "busy-send-core-v1:", "core_declarations_sha256": "1ac85adca8b51496fec7e8e05c54bccfc20d5d83889e8fbe5295f9212461f70a"}
 			for _, d := range f.drivers {
 				exact(t, value[map[string]string](t, d.call("identity", nil)), wantIdentity)
 			}

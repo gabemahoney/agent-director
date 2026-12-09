@@ -16,6 +16,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
+	"github.com/gabemahoney/agent-director/internal/trail"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
@@ -144,7 +145,8 @@ func fskAssertDisagree(t *testing.T, before int, id, socket, server, verdict str
 // that socket; rows the process decides take none; a different server or a provenance_conflict leaves its row
 // unverified while the socket's later rows are still judged from the one lookup.
 func TestFindMissingSocketsOneLookupPerSocket(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	third := "/tmp/fsk-third/default"
 	conflict := tmuxfix.Valid(tmuxfix.Token, "r1", tmuxfix.StoreID)
 	cases := []struct {
@@ -182,6 +184,7 @@ func TestFindMissingSocketsOneLookupPerSocket(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			isolateFindMissingTrail(t)
 			st, res, before := fskSweep(t, c.rec, fskChecker(), nil, c.rows...)
 			fskAssertRows(t, st, res, before, c.want)
 			fskAssertCalls(t, c.rec, c.calls...)
@@ -192,6 +195,7 @@ func TestFindMissingSocketsOneLookupPerSocket(t *testing.T) {
 // b.86d: fskSweep's trail readers must see a move tick queued behind a busy real writer.
 func TestFindMissingSocketsSlowTrail(t *testing.T) {
 	// Serial: it holds the process-wide trail singleton's mutex.
+	isolateFindMissingTrail(t)
 	id := "fsk-" + uuid.NewString()
 	rec := tmuxfix.NewRecorder()
 	row := liveRow(id, unknownEvidence())
@@ -203,10 +207,41 @@ func TestFindMissingSocketsSlowTrail(t *testing.T) {
 	fskAssertCalls(t, rec, lookupOn(apitest.TestSocket))
 }
 
+// b.kf3: a budget-only subtest can return with g's note still queued. The next
+// subtest must exclude that note even when it reuses the row alias g.
+func TestFindMissingSocketsPriorSubtestTrail(t *testing.T) {
+	// Serial: it holds the process-wide trail writer across a subtest boundary.
+	isolateFindMissingTrail(t)
+	var release func()
+	t.Run("budget spent", func(child *testing.T) {
+		isolateFindMissingTrail(child)
+		release = holdTrail(t)
+		// A scoped cleanup drain releases the writer; without that drain the next
+		// subtest releases it only after taking its disk checkpoint.
+		trailReaderEntries.Store(child, func() { release() })
+		t.Cleanup(func() { trailReaderEntries.Delete(child) })
+		st := &fakeFindMissingStore{rows: []store.LiveSpawnIdentity{liveRow("g", unknownEvidence())}}
+		res, _, before := sweepFrom(child, st, fskChecker(), fmSweep{budget: fmBudgetSpent})
+		fskAssertRows(child, st, res, before, map[string]fskWant{"g": fskNoted("probe_eacces")})
+		if pending := trail.Default().Status().Pending; pending != 1 {
+			child.Fatalf("pending ticks = %d; want the prior subtest's one queued note", pending)
+		}
+	})
+	t.Run("gone", func(t *testing.T) {
+		isolateFindMissingTrail(t)
+		st, res, before := fskSweep(t, tmuxfix.NewRecorder(), fskChecker(), nil, liveRow("g", unknownEvidence()))
+		if release != nil {
+			release()
+		}
+		fskAssertRows(t, st, res, before, map[string]fskWant{"g": fskMarked("tmux_absent")})
+	})
+}
+
 // TestFindMissingSocketsStopRulePerSocket: a hung, unavailable or permission-denied socket (lookup or adoption
 // listing) takes one call and one query timeout; its later rows are not called while the other socket's are judged.
 func TestFindMissingSocketsStopRulePerSocket(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	cases := []struct {
 		name    string
 		failure tmux.Failure
@@ -220,6 +255,7 @@ func TestFindMissingSocketsStopRulePerSocket(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			isolateFindMissingTrail(t)
 			// r1 is a lost reply's row: Ours, with its pane to adopt; the other rows of its socket would read Gone.
 			r1 := liveRow("r1", withServer())
 			rec := fmOurs(r1).Script(apitest.TestSocket, tmuxfix.Script{Failure: c.failure}, c.call)
@@ -249,7 +285,8 @@ func TestFindMissingSocketsStopRulePerSocket(t *testing.T) {
 // the recorded socket marks the row while the recorded server process is gone, else notes tmux_server_changed;
 // only a listing, empty or not, logs server_restarted (b.47f).
 func TestFindMissingSocketsRecordedServerCheck(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	replies := []struct {
 		name     string
 		rec      func() *tmuxfix.Recorder
@@ -277,6 +314,7 @@ func TestFindMissingSocketsRecordedServerCheck(t *testing.T) {
 	for _, reply := range replies {
 		for _, srv := range servers {
 			t.Run(reply.name+"/"+srv.name, func(t *testing.T) {
+				isolateFindMissingTrail(t)
 				pc := procfix.New()
 				pc.Set(fmServer.PID, srv.proc)
 				want, server, verdict, reasons := fskMarked("tmux_absent"), tmux.ServerRestarted, "gone", reply.restarts
@@ -300,10 +338,11 @@ func TestFindMissingSocketsRecordedServerCheck(t *testing.T) {
 // an unusable-name pre-release row read first resolves none and makes no call, and the usable one after it is
 // resolved (or refused) as the first.
 func TestFindMissingSocketsNoSocketRule(t *testing.T) {
-	// Serial: it sets TMUX, TMUX_TMPDIR with t.Setenv; it checks the shared trail by literal row ids other
-	// find-missing tests reuse.
+	// Serial: it sets TMUX, TMUX_TMPDIR with t.Setenv and scopes the shared trail.
+	isolateFindMissingTrail(t)
 	f := fmuReps()[1]
 	t.Run("caller's TMUX names another server", func(t *testing.T) {
+		isolateFindMissingTrail(t)
 		caller := filepath.Join(t.TempDir(), "caller")
 		t.Setenv("TMUX", caller+",4242,0")
 		t.Setenv("TMUX_TMPDIR", t.TempDir())
@@ -318,6 +357,7 @@ func TestFindMissingSocketsNoSocketRule(t *testing.T) {
 	})
 
 	t.Run("no per-user directory", func(t *testing.T) {
+		isolateFindMissingTrail(t)
 		tmpdir, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {
 			t.Fatalf("EvalSymlinks: %v", err)
@@ -337,6 +377,7 @@ func TestFindMissingSocketsNoSocketRule(t *testing.T) {
 	})
 
 	t.Run("unusable socket directory", func(t *testing.T) {
+		isolateFindMissingTrail(t)
 		file := filepath.Join(t.TempDir(), "not-a-dir")
 		if err := os.WriteFile(file, nil, 0o600); err != nil {
 			t.Fatalf("write %s: %v", file, err)
@@ -367,7 +408,8 @@ func fskUnusable(id string, f unusableNameFixture, opts ...fmRowOpt) store.LiveS
 // no budget: a budget for one call still looks up the usable rows; each socket's one lookup judges them. After its
 // socket stopped, or with the budget spent, it still gets its own note, not the "not called" one.
 func TestFindMissingSocketsUnusableName(t *testing.T) {
-	// Serial: it checks the shared trail by literal row ids other find-missing tests reuse.
+	// Serial: isolateFindMissingTrail bounds the shared trail to this test.
+	isolateFindMissingTrail(t)
 	third, oneCall := "/tmp/fsk-third/default", fskQueryTimeout*3/2
 	type world struct {
 		name   string
@@ -403,6 +445,7 @@ func TestFindMissingSocketsUnusableName(t *testing.T) {
 		}
 		for _, w := range worlds {
 			t.Run(f.label+"/"+w.name, func(t *testing.T) {
+				isolateFindMissingTrail(t)
 				rec, clock := w.rec, tmuxfix.NewClock(fmNow)
 				if rec == nil {
 					rec = tmuxfix.NewRecorder()

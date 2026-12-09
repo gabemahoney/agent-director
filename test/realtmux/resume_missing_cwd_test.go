@@ -39,7 +39,8 @@ func TestResumeRemovedCwdIsCwdNotFound(t *testing.T) {
 			}
 			before := readRow(t, f.DBPath, id)
 
-			_, err = f.API.Resume(api.ResumeParams{InstanceID: id})
+			delivery := "busy_send"
+			_, err = f.API.Resume(api.ResumeParams{InstanceID: id, Delivery: &delivery})
 
 			if !errors.Is(err, spawn.ErrCwdNotFound) {
 				t.Errorf("resume error = %s, want ErrCwdNotFound", describe(err))

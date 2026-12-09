@@ -671,11 +671,18 @@ func TestTerminalAdmissionReservesOneIdleTurn(t *testing.T) {
 			events := make(chan terminalInput, 8)
 			var admission promptAdmission
 			if handoff {
-				admission.waiting(func() bool { return true })
+				admission.waiting(func(time.Time) admissionVerdict { return admissionVerdict{eligible: true} })
 			} else {
 				admission.confirm()
 			}
-			restore := terminalInputLoop(slave, io.Discard, events, admission.take)
+			restore := terminalInputLoop(slave, io.Discard, events, func() bool {
+				observation := admission.take()
+				if observation.receipt != nil {
+					eligible, err := observation.receipt.wait()
+					return eligible && err == nil
+				}
+				return observation.accepted
+			})
 			defer restore()
 			if _, err := master.Write([]byte("first\r")); err != nil {
 				t.Fatal(err)

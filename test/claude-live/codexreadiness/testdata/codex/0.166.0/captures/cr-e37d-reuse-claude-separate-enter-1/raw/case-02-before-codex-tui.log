@@ -1,0 +1,1 @@
+2026-12-03T23:13:34.143123Z  INFO codex_tui::app::startup: tui startup initial frame scheduled duration_ms=519 bootstrap_ms=3 thread_and_widget_ms=1 initial_session_ms=0 event_stream_ms=0

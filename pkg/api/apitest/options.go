@@ -53,7 +53,10 @@ type spawnOpts struct {
 }
 
 // WithBusySendCapabilities supplies complete immutable creation facts to
-// SeedSpawn (reusable fixture). nil explicitly creates an uncovered Launch.
+// SeedSpawn (reusable fixture). nil explicitly creates an uncovered Launch;
+// on the default Claude row that is a typed Claude row (b.7ff SR-4.1), as a
+// spawn with delivery typed records it: not_covered on the row, its current
+// Launch and its published conversation, with no capabilities or route.
 // Use storefix's named synthetic presets for a later provider or Wait-only case.
 func WithBusySendCapabilities(c *store.BusySendLaunchCapabilities) SpawnOption {
 	return func(o *spawnOpts) { o.busyCapabilities, o.busyCapabilitiesSet = c, true }
@@ -385,6 +388,16 @@ func WithNoSubagentTracking() SpawnOption {
 // non-negative integer.
 func WithTurnStarts(n int64) SpawnOption {
 	return func(o *spawnOpts) { o.set("turn_starts", n) }
+}
+
+// WithTemplateName stores name as the row's schema-v21 template_name, the
+// Template on record that the row's latest spawn or reuse named and a Claude
+// resume reads (b.7ff SR-2) (reusable fixture). Without it, or with "", the
+// row has none (NULL), as a spawn naming no Template or a row from before the
+// column leaves it; a named value is stored as given, and no Template file is
+// written (seed one with SeedTemplate).
+func WithTemplateName(name string) SpawnOption {
+	return func(o *spawnOpts) { o.set("template_name", nullIfZero(name)) }
 }
 
 // SeededSubagentMs is the instant, in Unix milliseconds, SeedSubagent and

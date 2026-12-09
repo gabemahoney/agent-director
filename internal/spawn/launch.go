@@ -116,8 +116,9 @@ func launchAgentError(agent string) error {
 // PreTrustFailed (SR-22.6 "The field"). Every error path returns its error
 // and no outcome.
 //
-// Launch does not wait for the agent to come up: the row stays pending until
-// the first SessionStart hook moves it.
+// Launch does not wait for the agent to come up. Report-in or an eligible
+// Codex Start's Readiness Move can end pending; readiness supplies no session
+// or transcript facts.
 func Launch(s *store.Store, t LaunchTmux, pc tmux.ProcChecker, r Resolved, minted bool, cfg config.Config, now func() time.Time, lg *log.Logger) (string, PreTrustOutcome, error) {
 	socket, err := ResolveLaunchSocket()
 	if err != nil {
@@ -138,6 +139,7 @@ func Launch(s *store.Store, t LaunchTmux, pc tmux.ProcChecker, r Resolved, minte
 	if err != nil {
 		return "", "", err
 	}
+	r = ResolveCodexReadiness(r, cfg)
 	c, err := ComposeLaunch(r, cfg)
 	if err != nil {
 		return "", "", err

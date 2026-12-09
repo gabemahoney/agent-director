@@ -51,7 +51,16 @@ func TestMCPCodexTurnErroredReadAndSendEnvelopes(t *testing.T) {
 			}
 			row = rows[0]
 		}
-		if string(row["instance_id"]) != `"`+id+`"` || string(row["last_turn_errored"]) != "true" || string(row["state"]) != `"waiting"` {
+		wantFlag := "true"
+		if tc.tool == "list" {
+			wantFlag = ""
+			raw, err := json.Marshal(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			apitest.CheckLightList(t, []byte(`{"spawns":[`+string(raw)+`]}`))
+		}
+		if string(row["instance_id"]) != `"`+id+`"` || string(row["last_turn_errored"]) != wantFlag || string(row["state"]) != `"waiting"` {
 			t.Errorf("%s: instance_id=%s last_turn_errored=%s state=%s; want %s, true, waiting",
 				tc.tool, row["instance_id"], row["last_turn_errored"], row["state"], id)
 		}
@@ -159,7 +168,7 @@ func TestMCPDialogMaybeOpenByAgent(t *testing.T) {
 }
 
 // TestMCPCodexRelayDeliveryFacts: get-permission, each request of get's and
-// list's rows and decide's result carry every delivery fact for a Codex row,
+// decide's result carry every delivery fact for a Codex row; list carries no detail,
 // with the Codex request's tool_use_id null and nothing proven; the facts are
 // those of a Claude row (the delivery value set is unchanged).
 func TestMCPCodexRelayDeliveryFacts(t *testing.T) {
@@ -185,7 +194,7 @@ func TestMCPCodexRelayDeliveryFacts(t *testing.T) {
 	if err := json.Unmarshal(listed["spawns"], &list.Spawns); err != nil || len(list.Spawns) != 1 {
 		t.Fatalf("list spawns = %s (%v); want the one row", listed["spawns"], err)
 	}
-	assertMCPDeliveryKeys(t, "list's request", onlyMCPRequest(t, "list", list.Spawns[0]))
+	apitest.CheckLightList(t, []byte(`{"spawns":[`+string(list.Spawns[0])+`]}`))
 	decided := callToolText(t, e.d, "decide", paramJSON(t, map[string]any{"instance_id": id, "request_token": req.RequestToken,
 		"decision": "allow", "max_wait_ms": 2000}))
 	assertMCPDeliveryKeys(t, "decide", decided)

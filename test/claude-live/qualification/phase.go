@@ -42,6 +42,7 @@ func Registry() []Phase {
 		{"user-hooks", 2, false, []string{"hook-block", "hook-context", "post-sighting-hook", "never-sighted-hold", "stale-unknown"}},
 		{"esc-gap", 4, true, []string{"esc-typed-recovery", "esc-resume-recovery", "esc-notification", "esc-input-placement"}},
 		{"uncovered", 0, false, []string{"uncovered-agents"}},
+		{DeliverySwitchPhase, DeliverySwitchTurns, false, []string{"typed-claude-delivery", "switch-to-typed", "switch-to-busy-send", "resume-allow-memory-read"}},
 	}
 }
 
@@ -156,6 +157,20 @@ func PreparePhase(ctx context.Context, r *runner.Run, ledgerPath string) error {
 	if !slices.Contains(l.Selected, r.Manifest.Phase) {
 		return errors.New("phase not selected by this attempt's authority")
 	}
+	if r.Manifest.Phase == DeliverySwitchPhase {
+		if l.Kind != DeliverySwitchPhase || len(l.Charges) != 0 || len(l.Invocations) != 0 {
+			return errors.New("delivery-switch requires fresh isolated authority; no repeat authorized")
+		}
+		if err := UpdateLedger(ledgerPath, func(current *Ledger) error {
+			if len(current.Invocations) != 0 || len(current.Charges) != 0 {
+				return errors.New("delivery-switch invocation already claimed; no retry authorized")
+			}
+			current.Invocations = map[string]string{DeliverySwitchPhase: r.Manifest.RunID}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
 	if err = r.Preflight(ctx); err != nil {
 		return err
 	}
@@ -215,6 +230,8 @@ func Dispatch(ctx context.Context, r *runner.Run, options Options) error {
 			return err
 		}
 		switch r.Manifest.Phase {
+		case DeliverySwitchPhase:
+			return DeliverySwitch(ctx, e)
 		case "signals":
 			return nil // Retained ci proof is charged once in the ledger.
 		case "setup-launches":

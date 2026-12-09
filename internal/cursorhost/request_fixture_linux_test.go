@@ -345,7 +345,7 @@ func requestCompletion(t *testing.T, done <-chan error) error {
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(testWaitBudget(4 * time.Second)):
+	case <-time.After(testWaitBudget(cursorProgressWatchdog)):
 		t.Fatal("request completion missing")
 		return nil
 	}

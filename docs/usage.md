@@ -30,8 +30,8 @@ events from all lives. A switch neither hides nor stops child spawns: `list --pa
 The record rules are in [Read an agent's subagent records](#read-an-agents-subagent-records).
 
 For example, Claude runs and ends on an id, then Codex runs and ends on
-that id, then `spawn --reuse-finished --agent claude` on the same id carries
-`--resume` in its agent arguments. Claude starts fresh: the selector is
+that id, then `spawn --reuse-finished --agent claude --delivery busy_send`
+on the same id carries `--resume` in its agent arguments. Claude starts fresh: the selector is
 removed, resumes nothing, and never reopens the old Claude session. Switching
 back always starts another new life. In the reverse direction, a Codex
 `resume` or `fork` request on a finished Claude id starts Codex fresh while
@@ -57,27 +57,31 @@ hooks or typing setting; an option is refused even after the `--`. The full list
 
 ## Spawn states
 
-A row is `pending` while its launch is in progress and its agent has not
-reported in; it becomes `waiting` once it does. If the agent runs but never
-reports in, the shared recovery checks can note it `unreported` (see
-[Maintenance](maintenance.md)).
+A row starts `pending` while its launch is in progress. It becomes `waiting`
+on report-in or, for a qualified Codex 0.166.0 launch, startup readiness.
+A fresh Codex spawn or finished-ID reuse, including Claude-to-Codex reuse,
+with no Startup Prompt, or a Codex resume that passes the
+[goal check](caller-contract.md#pending-rows-and-startup-screens), can reach
+`waiting` on the first eligible `status`, `get`, `get-many`, `list` or `sweep`
+after its current launch's readiness evidence appears, without input or a new turn.
 
-A Codex agent reports in at its first prompt, not when its screen opens, so
-its row stays `pending` until someone prompts it. Until then `pause` and
-`send-keys` without `allow_pending` (`--allow-pending` on the CLI) are
-refused on uncovered agents (once the agent has exited with an end
-report, `pause` ends the row instead; see the
-[caller contract](caller-contract.md#when-a-codex-agent-exits)). Pass the first prompt in the `spawn`
-arguments, or read the pane with `read-pane` and then type with
-`allow_pending` (see
-[Ordinary text submission](caller-contract.md#ordinary-text-submission)).
+Once `waiting`, ordinary first input needs neither `allow_pending` nor pane
+inspection, subject to the
+[startup contract and Named Limits](caller-contract.md#pending-rows-and-startup-screens).
+A Startup Prompt supplied in launch arguments keeps hook-driven report-in
+at the first prompt. Resume drops the saved Startup Prompt; its plain first
+input continues the retained conversation. Session identity and
+transcript availability are separate from readiness; see
+[The session](hooks.md#the-session). For a row that stays `pending`, follow
+the linked startup contract.
+
 After the first prompt the row moves with Codex's own events: a turn's
 prompt and tools read `working`, its end (`Stop`, or Esc) reads `waiting`,
 and a permission request reads `check_permission`. A turn that ends in an
 error sends no event; an eligible read or sweep can move it to `waiting` (see
 [The Codex turn](hooks.md#the-codex-turn)). No Codex tool reads `ask_user`.
 A session change in the agent (`/clear`, `/new`, `/fork`, `/resume`) shows
-from the next prompt, and the `SessionEnd` that `/exit` sends leaves the
+from the next prompt, and a `SessionEnd` received after `/exit` leaves the
 row's state as it is, until a recovery check or `pause` sees the agent gone (see
 [How a Codex row ends](hooks.md#how-a-codex-row-ends)). After Codex's `/review` the row can
 read `working` until the next prompt. The events and the limits are in
@@ -91,25 +95,30 @@ agent may wait at the prompt. What the mark is for each agent, and what the
 reported `pre_trust` outcome means, is in
 [Settings](settings.md#pre-trust-for-codex).
 
-`state` is always the agent's own state. Beside it, `displayed_state` reads
+`state` follows the agent's reports and the
+[bounded recovery checks](caller-contract.md#bounded-recovery-on-state-reads),
+including Codex startup readiness above. Beside it, `displayed_state` reads
 `idle_screen` while a `working` Claude or Codex agent's pane looks the same
 on successive checks for the
 [configured time](configuration.md#idle-screen-timeout-state); `state` stays
 `working`. Selected `status`, `get`, `get-many`, `list` and `sweep` checks can
-observe it; nothing samples between calls. Its separate
-[confirmation record](caller-contract.md#confirmations) reports evidence for
+observe it; nothing samples between calls. On `status`, `get` and `get-many`,
+its separate [confirmation record](caller-contract.md#confirmations) reports evidence for
 the display actually returned, including no display. The fields, filtering
 and what to do are in the
 [caller contract](caller-contract.md#needs-intelligence-and-idle-screen-rows).
 
 ## Send Modes
 
-Claude Code is covered by busy send. Every `send-keys` stores a nonempty
+Claude Code with `delivery: busy_send` is covered by busy send; `typed` is
+uncovered. See [Delivery Setting](caller-contract.md#delivery-setting) and
+[Busy-send coverage](caller-contract.md#busy-send-coverage).
+For covered Claude, every `send-keys` stores a nonempty
 ordinary Message, including while the agent works or starts; it types no keys.
 Codex, Cursor and the experimental agents keep their existing input paths.
 Read `get.busy_send` for the current launch's coverage.
 
-Claude offers two Send Modes, which decide when a Message reaches a working
+Covered Claude offers two Send Modes, which decide when a Message reaches a working
 agent:
 
 - `wait_turn` waits for the agent's turn to end.
@@ -118,9 +127,10 @@ agent:
   an agent while it works.
 
 While the agent is idle, either goes in as soon as it safely can. Neither
-interrupts or cancels the turn or answers a Dialog. The model sees
-`[agent-director: message N of M]` before each Message body. Batching, order,
-timing, risks and limits are in
+interrupts or cancels the turn or answers a Dialog. Covered Messages arrive
+as Claude Code hook feedback, with an agent-director separator before each
+body; your system prompt needs to account for that channel. Framing,
+batching, order, timing, risks and limits are in
 [Wait Turn delivery and waits](caller-contract.md#wait-turn-delivery-and-waits)
 and [Steer Turn delivery](caller-contract.md#steer-turn-delivery).
 
@@ -131,7 +141,7 @@ For a worker, send a confirmed Message with your own Caller UUID and Message ID,
 then read its actual Result:
 
 ```sh
-id=$(agent-director spawn --agent claude --cwd "$PWD" | jq -r '.instance_id')
+id=$(agent-director spawn --agent claude --delivery busy_send --cwd "$PWD" | jq -r '.instance_id')
 caller=7af00f9e-f42d-4a24-9cc1-c9697d17c261
 message=review-1
 agent-director send-keys --instance-id "$id" --text 'Review the project entry points' \
@@ -144,7 +154,7 @@ A bot that steers its agent can make Steer Turn and Confirmed Delivery the
 agent's [Agent Defaults](#agent-defaults), so each send names only its pair:
 
 ```sh
-id=$(agent-director spawn --agent claude --cwd "$PWD" --send-mode steer_turn \
+id=$(agent-director spawn --agent claude --delivery busy_send --cwd "$PWD" --send-mode steer_turn \
     --confirmed-delivery | jq -r '.instance_id')
 agent-director send-keys --instance-id "$id" --text 'Finish this step, then report' \
     --caller-uuid "$caller" --delivery-request-id status-1
@@ -179,8 +189,10 @@ what a force returns in each agent state, and its limits, are in
 Covered Messages default to `send_mode: wait_turn` and
 `confirmed_delivery: false`. `spawn` and `make-template` accept
 `--send-mode` and `--confirmed-delivery`; each send can override them.
-`resume` keeps the conversation's defaults unless it supplies replacements.
-See [Agent Defaults](caller-contract.md#agent-defaults) for precedence.
+A resume without a delivery switch keeps the conversation's defaults unless
+it supplies replacements. See [Agent Defaults](caller-contract.md#agent-defaults)
+for precedence and [delivery switches](caller-contract.md#launch-end-resume-and-reuse)
+for switching resumes.
 
 For reconnection, see [Pause and resume](#pause-and-resume). For the experimental
 `confirm_from_transcripts` setting, see
@@ -207,9 +219,13 @@ hidden by list filters or limits, using their stored contributions without
 checking those hidden members. Resume, reuse and deletion follow the
 stored relationships; deleted connecting rows are not reconstructed. Native
 helpers and subagent records are separate from AD child spawns and do not
-participate. Permissions remain per agent: a descendant's request affects
-the family value without appearing as the ancestor's state or permission
-details. See [reporting limits](caller-contract.md#family-reporting-limits)
+participate. Each agent's `state` remains local to that agent, as do its
+own-request fields (`permission_requests`, `unproven_requests` and
+`outstanding_prompts`) on `get` and `get-many`.
+`family_state` reports activity. Neither its `waiting` nor the agent's own
+`waiting` proves no prompt remains. For own and descendant prompt detail, use the
+[Family Summary](permissions.md#outstanding-prompts).
+See [reporting limits](caller-contract.md#family-reporting-limits)
 before acting on a family value.
 
 ## Fresh Cursor use
@@ -339,7 +355,7 @@ Availability and persistence failures are covered by the
 `<basename(cwd)>-<id[:8]>`:
 
 ```sh
-agent-director spawn --cwd "$PWD" --agent claude --tmux-session-name status-agent
+agent-director spawn --cwd "$PWD" --agent claude --delivery busy_send --tmux-session-name status-agent
 ```
 
 The name must be non-empty, at most 64 bytes, valid UTF-8, with none of `#`,
@@ -668,7 +684,7 @@ Every `running` record of the agent turns `lost` with `close_reason`
 
 - The agent exits and its row becomes `ended`. A session end that only clears
   or compacts the conversation closes nothing (see
-  [Hooks](hooks.md#the-eleven-state-tracking-hooks)). A Codex row becomes
+  [Hooks](hooks.md#the-twelve-state-tracking-hooks)). A Codex row becomes
   `ended` once a recovery check or `pause` sees its agent gone (see
   [How a Codex row ends](hooks.md#how-a-codex-row-ends)).
 - A [recovery check](caller-contract.md#bounded-recovery-on-state-reads)
@@ -707,7 +723,7 @@ With `--relay-mode=on`, an agent permission prompt moves the row to
 `check_permission` and waits for your `decide`:
 
 ```sh
-id=$(agent-director spawn --cwd "$PWD" --agent claude --relay-mode=on \
+id=$(agent-director spawn --cwd "$PWD" --agent claude --delivery busy_send --relay-mode=on \
        | jq -r '.instance_id')
 
 token=$(agent-director get --instance-id "$id" \
@@ -785,7 +801,7 @@ leaves these fields unchanged. Read `decision` for the
 verdict and the [delivery and proof fields](permissions.md#delivery) for its
 outcome; a reason is not an immutable writer identity.
 
-`get`, `get-many` and `list` carry the same delivery fields on each request in a row's
+`get` and `get-many` carry the same delivery fields on each request in a row's
 `permission_requests`; they list only requests that still await an answer,
 never a closed one. `hook_alive` is `null` when agent-director cannot check
 the relay hook's process (for example from another pid namespace, for a
@@ -889,13 +905,14 @@ exact screen.
 
 ```sh
 agent-director make-template --name dev --cwd /repos/widget --agent claude \
+    --delivery busy_send \
     --agent-args --model --agent-args opus \
     --label project=widget --allow 'Bash(npm test)'
 
 agent-director spawn --template dev --label run=$(date +%s)
 ```
 
-The template names its agent, so that `spawn` needs no `--agent`.
+The template supplies the agent and delivery, so `spawn` needs neither flag.
 `--overwrite` replaces an existing template atomically.
 Template values receive the same [launch-size checks](caller-contract.md#launch-size-and-representation)
 as per-call arguments and environment when the agent launches.
@@ -913,6 +930,9 @@ On uncovered Codex in `working`, `check_permission` or `ask_user`, plain
 `pause` sends an identity-checked SIGTERM and keeps the session for `resume`; see
 [busy Codex pause](caller-contract.md#keyless-pause-of-busy-uncovered-codex).
 On uncovered `waiting` agents, `pause` asks the agent to exit. All keep the row.
+A Codex row that reads `waiting` from readiness can be paused before its First
+Input; see [Codex exit handling](caller-contract.md#when-a-codex-agent-exits)
+for session availability and recovery.
 `resume` relaunches
 it under the same id with the last agent's latest reported session, so the
 conversation carries on if that agent can reopen it. `resume` accepts no
@@ -935,9 +955,10 @@ not manufacture `waiting`. Transient queued, provisionally held and
 editable draft text are not restored. Session-selector filtering is defined in
 the [Cursor caller contract](caller-contract.md#cursor-operation-boundaries).
 
-For Claude, `send-keys` continues through busy send, carrying Held Messages in
-accepted order. The resumed launch's startup wakes an idle agent to receive
-them without another send; see [startup delivery](caller-contract.md#launch-end-resume-and-reuse).
+For covered Claude resumed without a delivery switch, `send-keys` continues
+through busy send, carrying Held Messages in accepted order. Startup wakes
+an idle agent to receive them without another send; see
+[startup delivery and switching](caller-contract.md#launch-end-resume-and-reuse).
 A migrated Claude launch without a route holds
 `route_unavailable` until reconnected. For Codex, `send-keys` uses its input fallback. Native confirmed
 [ordinary text submission](caller-contract.md#ordinary-text-submission)
@@ -970,19 +991,17 @@ precedence over replayed settings. `resume` does not apply spawn's argument refu
 [argument recognition limits](caller-contract.md#spawn-and-template-input-refusals).
 A resumed Claude row stays `pending` until Claude reports SessionStart,
 then becomes `waiting`; startup or trust waits and missed hooks can prolong
-`pending`. A resumed Codex row reports in
-only at its first prompt, so it reads `pending` until then and `pause` and
-`send-keys` without `allow_pending` are refused (see
-[Spawn states](#spawn-states); once the agent has exited with an end report,
-`pause` ends the row instead, see the
-[caller contract](caller-contract.md#when-a-codex-agent-exits)).
+`pending`. A qualified Codex resume that passes the goal check can reach
+`waiting` before its first input, retaining its session and history; see
+[Spawn states](#spawn-states). For pending or unavailable readiness, follow
+the [startup contract](caller-contract.md#pending-rows-and-startup-screens).
 
 To reconnect covered Claude without ending a turn it started after you looked,
 pause it only if it is waiting, and resume only once that pause succeeds:
 
 ```sh
 agent-director pause --instance-id "$id" --only-if-waiting &&
-    agent-director resume --instance-id "$id"
+    agent-director resume --instance-id "$id" --delivery busy_send
 ```
 
 An error is never permission to resume: act on its
@@ -990,6 +1009,16 @@ An error is never permission to resume: act on its
 agents, use `pause` without `--only-if-waiting` and run `resume` after it
 succeeds; on a timeout, follow the
 [pause timeout procedure](caller-contract.md#when-pause-cannot-confirm-exit).
+
+For a Claude row, add permission rules to that resume call by repeating `--allow`:
+
+```sh
+agent-director resume --instance-id "$id" --delivery busy_send \
+    --allow 'Read(./notes/**)' --allow 'Read(./docs/**)'
+```
+
+See [permission meaning and lifetime](permissions.md#the-three-arrays) and
+[input refusals](caller-contract.md#spawn-and-template-input-refusals).
 
 On a waiting Codex row `pause` clears a draft of up to 64 lines before it types
 `/exit`, and ends the row itself once the agent exits (see the

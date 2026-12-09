@@ -20,6 +20,7 @@ import (
 
 type Row map[string]any
 type Snapshot struct {
+	StoreID       string           `json:"store_id,omitempty"`
 	Observed      time.Time        `json:"observed"`
 	ReadCompleted time.Time        `json:"read_completed"`
 	InstanceID    string           `json:"instance_id"`
@@ -29,7 +30,7 @@ type Snapshot struct {
 // These columns are deliberately named. Never add SELECT *, source environment,
 // config, labels, or other instances' text to a live evidence export.
 var queries = map[string]string{
-	"spawns":    `SELECT instance_id,state,session_id,jsonl_path,pid,proc_starttime,launch_token,tmux_socket,launch_started_at,turn_starts FROM spawns WHERE instance_id=?`,
+	"spawns":    `SELECT instance_id,state,session_id,jsonl_path,pid,proc_starttime,launch_token,tmux_socket,tmux_session_name,pane_id,pane_pid,launch_started_at,turn_starts FROM spawns WHERE instance_id=?`,
 	"launches":  `SELECT launch_id,store_id,instance_id,launch_token,phase,provider,route_kind,route_id,connection_generation,wake_path,recorded_at_ms,ended_at_ms,end_cause FROM busy_send_launches WHERE instance_id=? ORDER BY recorded_at_ms`,
 	"messages":  `SELECT message_id,instance_id,text,text_sha256,accepted_seq,accepted_at_ms,send_mode,place,handover_id,bound_launch_id,bound_session_id,result_class,result_reason FROM busy_send_messages WHERE instance_id=? ORDER BY accepted_seq`,
 	"handovers": `SELECT handover_id,instance_id,launch_id,launch_token,session_id,boundary,forced,force_id,expected_turn_starts,intent_turn_starts,intent_running_turn,claimed_at_ms,closed_at_ms FROM busy_send_handovers WHERE instance_id=? ORDER BY handover_seq`,
@@ -59,7 +60,17 @@ var activityQueries = map[string]string{
 	"prompts":  `SELECT 1 AS issued FROM busy_send_prompts WHERE handover_id IN (SELECT handover_id FROM busy_send_handovers WHERE instance_id=?) LIMIT 1`,
 }
 
+// ObserveIdentity is the shared narrow, read-only launch collector. It includes
+// no environment or unrelated conversation data and never runs active checks.
+func ObserveIdentity(ctx context.Context, path, id string) (Snapshot, error) {
+	return observeBound(ctx, path, id, map[string]string{"spawns": `SELECT instance_id,agent,state,life_number,session_id,jsonl_path,pid,proc_starttime,launch_token,tmux_socket,pane_id,pane_pid,pane_starttime,launch_started_at,end_reported_at,turn_starts,cwd FROM spawns WHERE instance_id=?`}, true)
+}
+
 func observe(ctx context.Context, path, id string, selected map[string]string) (Snapshot, error) {
+	return observeBound(ctx, path, id, selected, false)
+}
+
+func observeBound(ctx context.Context, path, id string, selected map[string]string, bindStore bool) (Snapshot, error) {
 	s := Snapshot{Observed: time.Now().UTC(), InstanceID: id, Tables: map[string][]Row{}}
 	if id == "" {
 		return s, errors.New("observation requires an owned instance")
@@ -78,6 +89,11 @@ func observe(ctx context.Context, path, id string, selected map[string]string) (
 	var schema int
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schema); err != nil {
 		return s, err
+	}
+	if bindStore {
+		if err = tx.QueryRowContext(ctx, "SELECT value FROM store_meta WHERE key='store_id'").Scan(&s.StoreID); err != nil {
+			return s, err
+		}
 	}
 	for name, q := range selected {
 		if schema > 0 && schema < 21 {
@@ -149,6 +165,16 @@ func Number(row Row, key string) int64 {
 func (r *Run) Observe(ctx context.Context, id string) (Snapshot, error) {
 	ctx, c := context.WithTimeout(ctx, 3*time.Second)
 	defer c()
+	for _, owned := range r.Manifest.Owned {
+		if owned.InstanceID == id && owned.AllowPaneExit {
+			selected := make(map[string]string, len(queries))
+			for name, query := range queries {
+				selected[name] = query
+			}
+			selected["spawns"] = strings.Replace(queries["spawns"], "SELECT instance_id,", "SELECT instance_id,pane_pid,pane_starttime,", 1)
+			return observe(ctx, filepath.Join(r.Home, ".config/agent-director/state.db"), id, selected)
+		}
+	}
 	return Observe(ctx, filepath.Join(r.Home, ".config/agent-director/state.db"), id)
 }
 
@@ -204,6 +230,21 @@ func (r *Run) BindOwned(s Snapshot) error {
 		o.LaunchToken, o.SessionID, o.Transcript = Text(row, "launch_token"), Text(row, "session_id"), Text(row, "jsonl_path")
 		if socket := Text(row, "tmux_socket"); socket != "" && socket != o.Socket {
 			return errors.New("spawn used another tmux socket")
+		}
+		if o.AllowPaneExit {
+			if o.PID > 0 && (int(Number(row, "pid")) != o.PID || o.ProcessStart != "" && Text(row, "proc_starttime") != o.ProcessStart) {
+				return errors.New("recorded agent process identity changed; no pane fallback")
+			}
+			pid, start := int(Number(row, "pane_pid")), Text(row, "pane_starttime")
+			if o.PanePID > 0 && (pid != o.PanePID || o.PaneStart != "" && start != o.PaneStart) {
+				return errors.New("owned pane process identity changed")
+			}
+			o.PanePID, o.PaneStart, o.EndCause = pid, start, ""
+			for _, launch := range s.Tables["launches"] {
+				if Text(launch, "launch_token") == o.LaunchToken && Text(launch, "instance_id") == o.InstanceID {
+					o.EndCause = Text(launch, "end_cause")
+				}
+			}
 		}
 		o.PID, o.ProcessStart = int(Number(row, "pid")), Text(row, "proc_starttime")
 		for _, l := range s.Tables["launches"] {
@@ -330,6 +371,9 @@ func (r *Run) ReadTranscript(o Owned) ([]byte, error) {
 }
 
 func (r *Run) CollectFiles(o Owned) error {
+	if o.Native && o.Agent == "fixture" {
+		return nil
+	}
 	if o.Agent != "" && o.Agent != "claude" {
 		return r.collectTrail(o)
 	}
@@ -387,6 +431,10 @@ func ProcessGone(pid int, start string) (bool, error) {
 }
 
 func processGone(pid int, start string, readFile func(string) ([]byte, error)) (bool, error) {
+	return processGoneChecked(pid, start, readFile, false)
+}
+
+func processGoneChecked(pid int, start string, readFile func(string) ([]byte, error), strict bool) (bool, error) {
 	if pid <= 0 || start == "" {
 		return false, errors.New("process identity unavailable")
 	}
@@ -407,10 +455,42 @@ func processGone(pid int, start string, readFile func(string) ([]byte, error)) (
 	if len(fields) < 20 {
 		return false, errors.New("short process stat")
 	}
+	if strict && fields[19] != start {
+		return false, errors.New("pane PID start identity does not match")
+	}
 	return fields[19] != start || fields[0] == "Z" || fields[0] == "X", nil
 }
 
+// OwnedProcessGone preserves normal agent-PID checks. Only explicitly opted-in
+// no-input owners with no recorded agent identity may use the bound pane process
+// together with the same launch's process_exited cause. Reuse this rule in live
+// cleanup and retained campaign close rather than adding another exit inference.
+func OwnedProcessGone(o Owned) (bool, error) {
+	if o.PID != 0 || o.ProcessStart != "" || !o.AllowPaneExit {
+		return ProcessGone(o.PID, o.ProcessStart)
+	}
+	if o.Native || o.Agent != "codex" || o.LaunchToken == "" || o.EndCause != "process_exited" {
+		return false, errors.New("pane exit lacks an owned no-agent launch's process_exited cause")
+	}
+	return processGoneChecked(o.PanePID, o.PaneStart, os.ReadFile, true)
+}
+
+// CheckOwnedExit refreshes an opted-in owner before applying the shared rule;
+// default owners retain their existing direct agent process check.
+func (r *Run) CheckOwnedExit(ctx context.Context, index int) (bool, error) {
+	o := r.Manifest.Owned[index]
+	if o.AllowPaneExit {
+		_, current, err := r.refreshOwned(ctx, index)
+		if err != nil {
+			return false, err
+		}
+		o = current
+	}
+	return OwnedProcessGone(o)
+}
+
 // OwnedPrefix separates resumed Launch artifacts without changing signal captures.
+// Future lifecycle cases/tests must reuse this naming policy with LaunchArtifacts.
 func (r *Run) OwnedPrefix(o Owned) string {
 	if r.LaunchArtifacts && o.LaunchToken != "" {
 		return o.InstanceID + "-" + o.LaunchToken

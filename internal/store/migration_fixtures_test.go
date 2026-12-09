@@ -2087,13 +2087,15 @@ func seedV13PermissionFixture(t *testing.T, path string) {
 	})
 }
 
-// v21ColumnSpecs are the busy-send core's three spawns columns as table_info
-// shows them, appended after observation_writer in schema order. Their CHECK
-// clauses are TestBusySendCoreContract's.
+// v21ColumnSpecs are the busy-send core's four spawns columns as table_info
+// shows them, appended after observation_writer in schema order: template_name
+// (b.7ff SR-2) is nullable with no default, so the hop leaves it NULL on every
+// existing row. Their CHECK clauses are TestBusySendCoreContract's.
 var v21ColumnSpecs = []columnSpec{
 	{"spawns", "busy_send", "TEXT", true, "'not_covered'"},
 	{"spawns", "busy_conversation_id", "TEXT", false, ""},
 	{"spawns", "turn_starts", "INTEGER", true, "0"},
+	{"spawns", "template_name", "TEXT", false, ""},
 }
 
 // The ids of makeV20Fixture's rows besides v16's 'pre'.

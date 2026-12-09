@@ -24,6 +24,55 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
+func TestCodexReadinessPairedCommandClock(t *testing.T) {
+	// CR-3: scheduling time belongs to both endpoints; no real sleep is needed.
+	for _, delta := range []time.Duration{75 * time.Millisecond, -time.Millisecond} {
+		r, clock := runnerFixture(t)
+		r.Commands.Execute = func(ctx context.Context, _ []string, _ []string, out, _ io.Writer) (int, error) {
+			RecordCommandPID(ctx, 123)
+			clock.Advance(delta)
+			_, err := io.WriteString(out, "{}")
+			return 0, err
+		}
+		row, _, err := r.Commands.Run(context.Background(), "paired-clock", time.Second, "synthetic")
+		if err != nil || row.DurationNS != int64(delta) || row.Ended.Sub(row.Started) != delta || row.ClockJump != (delta < 0) || row.PID != 123 {
+			t.Fatalf("unpaired endpoints: %+v %v", row, err)
+		}
+	}
+}
+
+func TestCodexReadinessSubscriptionProjection(t *testing.T) {
+	for _, output := range []string{"Logged in using ChatGPT\n", "Not logged in", "Logged in using API key", "Logged in using ChatGPT\ninterim-secret-canary", ""} {
+		r, _ := runnerFixture(t)
+		calls := 0
+		r.Commands.Execute = func(_ context.Context, argv, _ []string, out, _ io.Writer) (int, error) {
+			calls++
+			if strings.Join(argv, "|") != "/synthetic/codex|login|status" {
+				t.Errorf("unexpected provider operation: %v", argv)
+			}
+			_, err := io.WriteString(out, output)
+			return 0, err
+		}
+		err := r.CodexSubscription(context.Background(), "/synthetic/codex")
+		if (err == nil) != (output == "Logged in using ChatGPT\n") || calls != 1 {
+			t.Fatalf("subscription gate: %v calls=%d", err, calls)
+		}
+		if err := r.Commands.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		index, err := r.Evidence.Index()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name := range index {
+			b := readFixture(t, filepath.Join(r.Evidence.Root, name))
+			if bytes.Contains(b, []byte("interim-secret-canary")) || bytes.Contains(b, []byte("Logged in using")) {
+				t.Fatalf("raw login output retained in %s", name)
+			}
+		}
+	}
+}
+
 func TestClaudeLiveEvidenceConfinement(t *testing.T) {
 	r, _ := runnerFixture(t)
 	outside := t.TempDir()
@@ -115,7 +164,7 @@ func TestClaudeLiveCollectorReadOnlyScopedAllowlist(t *testing.T) {
 		t.Fatal(err)
 	}
 	columns := map[string]string{
-		"spawns":    "instance_id state session_id jsonl_path pid proc_starttime launch_token tmux_socket launch_started_at turn_starts",
+		"spawns":    "instance_id state session_id jsonl_path pid proc_starttime launch_token tmux_socket tmux_session_name pane_id pane_pid launch_started_at turn_starts",
 		"launches":  "launch_id store_id instance_id launch_token phase provider route_kind route_id connection_generation wake_path recorded_at_ms ended_at_ms end_cause",
 		"messages":  "message_id instance_id text text_sha256 accepted_seq accepted_at_ms send_mode place handover_id bound_launch_id bound_session_id result_class result_reason",
 		"handovers": "handover_id instance_id launch_id launch_token session_id boundary forced force_id expected_turn_starts intent_turn_starts intent_running_turn claimed_at_ms closed_at_ms",
@@ -315,7 +364,8 @@ func TestClaudeLiveCollectRetainsOverBudgetEvidence(t *testing.T) {
 	if Number(exported.Tables["spawns"][0], "turn_starts") != 7 {
 		t.Fatal("budget evidence not retained")
 	}
-	if string(readFixture(t, filepath.Join(r.Evidence.Root, "raw/commands/0001.stdout"))) != "retained pane\n" {
+	pane := stopCommand(t, r, "over-budget-pane", owned.InstanceID)
+	if string(readFixture(t, filepath.Join(r.Evidence.Root, pane.Stdout))) != "retained pane\n" {
 		t.Fatal("pane evidence not retained")
 	}
 }

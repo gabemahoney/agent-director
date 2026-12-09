@@ -12,6 +12,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
@@ -25,6 +26,157 @@ func manyIDs(n int) []string {
 		ids[i] = fmt.Sprintf("many-%02d", i)
 	}
 	return ids
+}
+
+// A caller can discover actionable Family prompts in two reads at its loaded cap.
+func TestGetManyFamilyDiscovery(t *testing.T) {
+	t.Parallel()
+	e := newPaneEnv(t, paneSpec{agent: store.AgentClaude})
+	storefix.RegisterStorePath(t, e.s, e.dbPath)
+	e.pc.Set(relayEnvHook.PID, procfix.Alive(relayEnvHook.Starttime))
+	const cap = 2
+	bots := []string{"bot-claude", "bot-codex", "bot-quiet"}
+	for i, id := range []string{bots[0], bots[1], bots[2], "child-claude", "child-codex"} {
+		agent := store.AgentClaude
+		if id == bots[1] || id == "child-codex" {
+			agent = store.AgentCodex
+		}
+		opts := []apitest.SpawnOption{apitest.WithAgent(agent), apitest.WithNoPane(),
+			apitest.WithPID(6000 + i), apitest.WithProcStarttime(apitest.LinuxProcStarttime)}
+		if slices.Contains(bots, id) {
+			opts = append(opts, apitest.WithRawLabels(`{"role":"bot"}`))
+		}
+		if _, err := apitest.SeedSpawn(e.dbPath, id, store.StateWaiting, "/tmp", "on", "session-"+id, false, opts...); err != nil {
+			t.Fatal(err)
+		}
+		e.pc.Set(6000+i, procfix.Alive(apitest.LinuxProcStarttime))
+	}
+	for i, child := range []string{"child-claude", "child-codex"} {
+		if err := apitest.SeedParentChild(e.dbPath, bots[i], child); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settled := e.now.Add(time.Hour)
+	want := map[string][]api.FamilyPrompt{}
+	// Distinct inputs and reported native IDs must survive the nested projection.
+	for i, spec := range []struct {
+		owner, bot, token, tool, input, native string
+
+		answered bool
+	}{
+		{bots[0], bots[0], storefix.TestRequestTokenA, "Bash", ` { "command" : "pwd" } `, "native-claude", false},
+		{"child-claude", bots[0], storefix.TestRequestTokenB, "Read", `{"file_path":"/tmp/a","offset":2}`, "reported-child-claude", true},
+		{bots[1], bots[1], storefix.TestRequestTokenC, "Write", `{"file_path":"/tmp/b", "content":"line\nnext"}`, "native-codex", true},
+		{"child-codex", bots[1], "dddddddd-dddd-4ddd-addd-dddddddddddd", "Bash", `{"command":"printf hello", "description":null}`, "reported-child-codex", false},
+	} {
+		storefix.SeedRelayRequest(t, e.s, spec.owner, store.RelayRequest{RequestToken: spec.token,
+			ToolName: spec.tool, ToolInput: spec.input, AgentID: spec.native, Hook: relayEnvHook, SettledAt: settled})
+		pr, err := e.s.GetPermissionRequest(spec.owner, spec.token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		created := e.now.Add(time.Duration(i-10) * time.Minute).Truncate(time.Second)
+		if err := apitest.SetPermissionFacts(e.dbPath, pr.RequestID, apitest.PermissionTimes(created, e.now, settled, time.Time{}, time.Time{}, "")); err != nil {
+			t.Fatal(err)
+		}
+		alive := true
+		request := api.PermissionRequestInfo{RequestID: pr.RequestID, RequestToken: spec.token,
+			ToolName: spec.tool, ToolInput: spec.input, RequestedAt: created,
+			RequestDelivery: api.RequestDelivery{Delivery: api.DeliveryNotConfirmed, ConfirmBy: settled, HookAlive: &alive, PaneAnswer: "none"}}
+		kind := "open"
+		if spec.answered {
+			if ok, err := e.s.DecidePermissionRequest(spec.owner, spec.token, "allow", "", store.WriterProcessDecide); err != nil || !ok {
+				t.Fatalf("decide %s: %v, %v", spec.owner, ok, err)
+			}
+			if _, _, ok, err := e.s.AckRelayDecision(spec.owner, spec.token, e.now, store.DefaultLockWait, nil); err != nil || !ok {
+				t.Fatalf("ack %s: %v, %v", spec.owner, ok, err)
+			}
+			decision := "allow"
+			request.Decision = &decision
+			request.Delivery = api.DeliveryDelivered
+			at := e.now
+			request.UnprovenSince = &at
+			kind = "answered_may_still_show"
+		}
+		native := spec.native
+		want[spec.bot] = append(want[spec.bot], api.FamilyPrompt{InstanceID: spec.owner,
+			OutstandingPrompt: api.OutstandingPrompt{PromptID: fmt.Sprintf("on:%d", pr.RequestID), Kind: kind,
+				SubagentID: &native, ToolName: spec.tool, ToolInput: spec.input, RequestedAt: created, Request: &request}})
+	}
+	// One off record per Family sits beside retained actionable on requests.
+	// The bot-only list still discovers descendants it did not return.
+	for i, child := range []string{"child-claude", "child-codex"} {
+		p := familySeedOffPrompt(t, e.s, e.dbPath, child, "OffRead", "{\n \"path\": \"λ\\tfile\"\n}", "off-native-"+child, e.now.Add(-time.Minute))
+		want[bots[i]] = append(want[bots[i]], api.FamilyPrompt{InstanceID: child, OutstandingPrompt: p})
+		if err := seedAgentState(e.s, e.dbPath, child, store.StateWaiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// paneEnv supplies the fakes and clock; this local client needs a cap that
+	// ConfigKeys does not expose. Load it through the same public constructor.
+	cfg := filepath.Join(t.TempDir(), "config.toml")
+	writeConfig(t, cfg, "[get_many]\nid_cap = 2\n")
+	c, err := api.New(api.Options{StorePath: e.dbPath, ConfigPath: cfg, TmuxClient: e.rec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	api.SetProcCheckerForTest(c, e.pc)
+	api.SetClockForTest(c, func() time.Time { return e.now })
+	api.SetSelfPIDNSForTest(c, func() (string, bool) { return relayNS, true })
+	listed, err := c.List(api.ListParams{Labels: []string{"role=bot"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, all := []string{}, []string{}
+	markers := map[string]*api.PromptMarker{}
+	for _, row := range listed.Spawns {
+		all = append(all, row.InstanceID)
+		if row.PromptMarker == nil {
+			t.Fatalf("%s has a null marker", row.InstanceID)
+		}
+		if row.PromptMarker.Count > 0 {
+			selected = append(selected, row.InstanceID)
+			markers[row.InstanceID] = row.PromptMarker
+		} else if row.InstanceID != bots[2] || jsonOf(t, row.PromptMarker) != `{"count":0,"owner_ids":[]}` {
+			t.Fatalf("unexpected empty marker: %s", jsonOf(t, row))
+		}
+	}
+	slices.Sort(all)
+	if !slices.Equal(all, bots) || len(selected) != cap || selected[0] == selected[1] {
+		t.Fatalf("filtered bots=%v, positive IDs=%v; want %v and %d distinct positives", all, selected, bots, cap)
+	}
+	got, err := c.GetMany(selected)
+	if err != nil || len(got.Spawns) != cap || len(got.NotFound) != 0 {
+		t.Fatalf("discovery GetMany: %s, %v", jsonOf(t, got), err)
+	}
+	for i, row := range got.Spawns {
+		if row.InstanceID != selected[i] || jsonOf(t, row.FamilyOutstandingPrompts) != jsonOf(t, want[row.InstanceID]) {
+			t.Fatalf("%s Family prompts\ngot: %s\nwant: %s", row.InstanceID, jsonOf(t, row.FamilyOutstandingPrompts), jsonOf(t, want[row.InstanceID]))
+		}
+		owners := []string{}
+		for _, prompt := range row.FamilyOutstandingPrompts {
+			if prompt.Request != nil {
+				request, err := c.GetPermission(api.GetPermissionParams{RequestToken: prompt.Request.RequestToken})
+				if err != nil || request.RequestID != prompt.Request.RequestID || request.RequestToken != prompt.Request.RequestToken || request.ToolInput != prompt.ToolInput {
+					t.Fatalf("discovered on token no longer addresses its owner: %+v, %v", request, err)
+				}
+			} else if wire := paJSON(t, prompt); wire["request"] != nil || len(wire) != 8 {
+				t.Fatalf("discovered off prompt fabricated request facts: %s", jsonOf(t, prompt))
+			}
+			if !slices.Contains(owners, prompt.InstanceID) {
+				owners = append(owners, prompt.InstanceID)
+			}
+		}
+		marker := markers[row.InstanceID]
+		if marker.Count != len(row.FamilyOutstandingPrompts) || !slices.Equal(marker.OwnerIDs, owners) {
+			t.Fatalf("%s marker=%s; summary owners=%v", row.InstanceID, jsonOf(t, marker), owners)
+		}
+	}
+	refused, err := c.GetMany(append(slices.Clone(selected), bots[2]))
+	if !errors.Is(err, api.ErrTooManyIds) || api.ErrDetails(err) != (api.TooManyIdsDetails{IdCap: cap}) || jsonOf(t, refused) != `{"spawns":[],"not_found":[]}` {
+		t.Fatalf("cap-plus-one: %s, %v, details=%+v", jsonOf(t, refused), err, api.ErrDetails(err))
+	}
 }
 
 func TestGetManyValidatesBeforeReading(t *testing.T) {

@@ -457,12 +457,13 @@ data and spending rules.
 
 `get`, `get-many`, `list` and `status` carry `integration_mode: "pane_only"`
 (omitted for other agents; Go `IntegrationMode`). A live row stays `pending`; it never
-reports work, idle, questions or permission waits. Context fields are all
-`null`, `idle_screen_availability` is `unavailable`, and `list-subagents`
-returns `tracked: false` with an empty list. Hook reports change none of these.
+reports work, idle, questions or permission waits. On `get` and `get-many`,
+context fields are all `null` and `idle_screen_availability` is `unavailable`;
+`status` also reports that availability. `list-subagents` returns
+`tracked: false` with an empty list. Hook reports change none of these.
 Past the pending grace period, a recovery check that finds the agent alive
-sets `liveness_note: unreported`; this is expected, and the hook diagnoses in
-[Operator actions](operator-actions.md) do not apply.
+sets `liveness_note: unreported`, read with `get` or `get-many`. This is
+expected; the hook diagnoses in [Operator actions](operator-actions.md) do not apply.
 
 `pause`, `resume`, `decide`, `record-pane-answer` and `send-keys` with
 `delivery_request_id` refuse with `ErrAgentCapabilityUnsupported` before any

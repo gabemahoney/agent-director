@@ -7,6 +7,7 @@ package api_test
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -20,6 +21,59 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// b.e37: a duplicate create proves no start even if the guarded end write
+// loses. Reclamation must wait until held-name handling has finished.
+func TestCodexReadinessHeldNameCleanup(t *testing.T) {
+	// Serial: it owns HOME and injects store writes at the tmux boundaries.
+	for _, mode := range []string{"ended", "changed", "write failed", "lookup unavailable"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			e := newReuseEnv(t)
+			c, _ := e.paneOnlyClient(t, "codex")
+			id, path := heldID(), ""
+			e.rec.Script(tmuxfix.AnySocket, tmuxfix.Script{Failure: tmux.FailDuplicate}, tmux.CallCreate)
+			e.rec.AfterCall(tmux.CallCreate, func(call tmuxfix.SocketCall, _ error) {
+				dir := assertReadiness(t, e.storeID, call.Token, "watched")
+				path = filepath.Join(dir, "codex-readiness.json")
+				seedLaneContents(t, "codex", path)
+				e.seedHolder(t, killRow{ID: id, Name: call.Target, Socket: call.Socket, StoreID: e.storeID}, holderForeign)
+				switch mode {
+				case "changed":
+					apitest.SeedSessionID(t, e.dbPath, id, uuid.NewString())
+				case "write failed":
+					storefix.InjectWriteFailure(t, e.dbPath, storefix.WriteFailReuseRestore, id)
+				case "lookup unavailable":
+					e.rec.Script(call.Socket, tmuxfix.Script{Failure: tmux.FailTimeout}, tmux.CallLookup)
+				}
+			})
+			handled := false
+			e.rec.AfterCall(tmux.CallLookup, func(tmuxfix.SocketCall, error) {
+				if path != "" {
+					handled = true
+					assertLaneResources(t, "codex", path, true)
+				}
+			})
+			_, err := c.Spawn(api.SpawnParams{Agent: "codex", InstanceID: id, CWD: t.TempDir()})
+			want := api.ErrTmuxSessionConflict
+			if mode == "lookup unavailable" {
+				want = api.ErrTmuxUnresponsive
+			}
+			if !errors.Is(err, want) || !handled {
+				t.Fatalf("held handling=%v, err=%v; want %v", handled, err, want)
+			}
+			assertLaneResources(t, "codex", path, false)
+			row := e.columns(t, id)
+			state := store.StateEnded
+			if mode == "changed" || mode == "write failed" {
+				state = store.StatePending
+			}
+			if row.State != state {
+				t.Fatalf("state=%v; want %s", row.State, state)
+			}
+		})
+	}
+}
 
 // TestSpawnHeldNameReleasesTheHold: after "duplicate session", an end write that another versioned write kept from
 // applying, or that failed in the store, leaves the row pending with no launch owner recorded (one version more

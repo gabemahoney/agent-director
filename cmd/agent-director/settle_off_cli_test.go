@@ -11,7 +11,8 @@ import (
 )
 
 // settleOffCaptureEnv, set to 1, makes TestSettleOffCLI write the "unset"
-// variant's stdout as each case's golden instead of comparing it. The goldens
+// variant's list stdout as its golden instead of comparing it. Full Row
+// goldens are always compared and never rewritten by this capture. The goldens
 // pin the output from before b.3ie's settle time, so they are captured once on
 // that code and are regenerated only for a deliberate change to get's or list's
 // output. So far: E2's agent field (b.ssz), the one byte it changed, and the
@@ -57,7 +58,7 @@ func TestSettleOffCLI(t *testing.T) {
 					continue
 				}
 				stdout = apitest.NormalizeReadSurfaceProbes(t, stdout, from, time.Now(), first, c)
-				if capture && v.Name == "unset" {
+				if capture && v.Name == "unset" && c.Verb == "list" {
 					if err := os.WriteFile(cases.GoldenPath(c.Name), []byte(stdout), 0o644); err != nil {
 						t.Fatalf("capture %s: %v", c.Name, err)
 					}

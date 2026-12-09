@@ -3,7 +3,8 @@ package api_test
 // busy_send_lifecycle_test.go: a covered row's custody through the lifecycle
 // verbs (SR-6.1 to SR-6.3; M1 G4, M2 NothingTakenAfterExit; Task
 // t2.xis.oo.sf): kill's and sweep's Launch End carried through a resume on a
-// restarted Client, and the lifecycle fixture (lcEnv) and checks the
+// restarted Client, or ended by a Switching Resume (b.7ff SR-5), and the
+// lifecycle fixture (lcEnv) and checks the
 // owned-issuer exclusion tests share: those run as the literal-follow tests
 // of the refusals' advice (advice_follow_busy_send_lifecycle_test.go), and
 // administrator deletion's batch, decision 15 included, is delete_test.go's.
@@ -12,9 +13,11 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +26,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
@@ -276,7 +280,7 @@ func TestBusySendLifecycleResumeCarriesCustody(t *testing.T) {
 				t.Fatal(err)
 			}
 			c, _ := l.client(t)
-			if _, err := c.Resume(api.ResumeParams{InstanceID: l.r.ID}); err != nil {
+			if _, err := c.Resume(api.ResumeParams{InstanceID: l.r.ID, Delivery: ptr("busy_send")}); err != nil {
 				t.Fatalf("resume: %v", err)
 			}
 
@@ -338,7 +342,7 @@ type lcVerb struct {
 // other than "ok" is returned as an error carrying it.
 var (
 	lcResume = lcVerb{name: "resume", refusal: "ErrSpawnNotResumable", run: func(_ *testing.T, l *lcEnv, c *api.Client) error {
-		_, err := c.Resume(api.ResumeParams{InstanceID: l.r.ID})
+		_, err := c.Resume(api.ResumeParams{InstanceID: l.r.ID, Delivery: ptr("busy_send")})
 		return err
 	}}
 	lcReuse = lcVerb{name: "reuse", refusal: "ErrInstanceIdCollision", retired: "conversation_replaced", run: func(t *testing.T, l *lcEnv, c *api.Client) error {
@@ -356,6 +360,229 @@ var (
 		return nil
 	}}
 )
+
+// lcResumeTyped is a resume stating delivery typed: of l's covered row, a
+// Switching Resume, which retires its record delivery_switched (b.7ff SR-5.2).
+var lcResumeTyped = lcVerb{name: "resume with delivery typed", refusal: "ErrSpawnNotResumable", retired: "delivery_switched",
+	run: func(_ *testing.T, l *lcEnv, c *api.Client) error {
+		_, err := c.Resume(api.ResumeParams{InstanceID: l.r.ID, Delivery: ptr("typed")})
+		return err
+	}}
+
+// assertOwnedHooks fails unless create's Claude settings (the argument after
+// --settings) carry busy send's owned hooks exactly when covered; the exact
+// hooks are TestHookExecFormLaunchArgv's.
+func assertOwnedHooks(t *testing.T, create tmuxfix.SocketCall, covered bool) {
+	t.Helper()
+	var settings struct {
+		Hooks map[string]json.RawMessage `json:"hooks"`
+	}
+	if i := slices.Index(create.Command, "--settings"); i < 0 || i+1 >= len(create.Command) {
+		t.Fatalf("create argv %q has no --settings", create.Command)
+	} else if err := json.Unmarshal([]byte(create.Command[i+1]), &settings); err != nil {
+		t.Fatal(err)
+	}
+	for evt, present := range map[string]bool{"FileChanged": covered, "PostToolBatch": covered, "SessionStart": true} {
+		if _, ok := settings.Hooks[evt]; ok != present {
+			t.Errorf("settings hook %s present %t; want %t", evt, ok, present)
+		}
+	}
+}
+
+// lcInputs is the launch inputs of cols that every resume keeps: the agent's
+// conversation (cwd, session, transcript), its saved launch settings and the
+// Template on record.
+func lcInputs(cols apitest.SpawnColumns) []any {
+	return []any{cols.Agent, cols.CWD, cols.TmuxSessionName, cols.SessionID, cols.JSONLPath, cols.AgentArgs, cols.ExtraEnv,
+		cols.Labels, cols.RelayMode, cols.NoPreTrust, cols.TemplateName}
+}
+
+// endResumed finishes l's row after its resume created a session: the
+// session goes and a check marks the row missing, so it can be resumed again.
+func (l *lcEnv) endResumed(t *testing.T) {
+	t.Helper()
+	adviceEndSession(t, l.rec, l.r.Socket, rplSessionNamed(t, l.rec, l.r.Socket, storedFormOf(l.r.Name)).ID)
+	row, err := l.st.GetSpawn(l.r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, res, err := l.st.MarkMissingIfSameLife(l.r.ID, row.Snapshot); err != nil || res != store.CondApplied {
+		t.Fatalf("mark the resumed row missing = %v, %v; want applied", res, err)
+	}
+}
+
+// assertResumed fails unless l's row's latest resume continued the agent's
+// conversation (b.7ff SR-5.2): its one new create runs claude --resume on the
+// row's session with its saved arguments, the saved prompt and every Message
+// left out, in its cwd, with none of a Template's other settings, and the
+// row keeps inputs. The create's owned hooks and the get and get-many
+// projections agree with coverage, the row's, its current resume Launch's (on
+// the published record, with a route only when covered) and that record's;
+// defaults is get's agent_defaults ("" for none).
+func (l *lcEnv) assertResumed(t *testing.T, creates int, inputs []any, coverage store.BusySendCoverage, defaults string) {
+	t.Helper()
+	all := l.rec.SocketCallsOf(tmux.CallCreate)
+	if len(all) != creates {
+		t.Fatalf("%d creates; want %d", len(all), creates)
+	}
+	create := all[creates-1]
+	cmd := create.Command
+	if len(cmd) < 5 || !slices.Equal(cmd[:4], []string{"claude", "--resume", l.r.Spawn.SessionID, "--settings"}) ||
+		!slices.Equal(cmd[5:], []string{"--model", "opus"}) || create.Cwd != l.r.CWD || create.Envs["CONFLICT_ENV"] != "" ||
+		strings.Contains(strings.Join(cmd, "\x00"), "msg-body-") {
+		t.Errorf("create %+v; want claude --resume %s --settings <json> --model opus in %s, no prompt, Message or Template setting",
+			create, l.r.Spawn.SessionID, l.r.CWD)
+	}
+	assertOwnedHooks(t, create, coverage == store.BusySendCovered)
+	if got := lcInputs(l.columns(t, l.r.ID)); !reflect.DeepEqual(got, inputs) {
+		t.Errorf("row launch inputs = %v; want kept %v", got, inputs)
+	}
+	assertBusyLaunchPhase(t, l.dbPath, l.r.ID, "resume", "current", coverage)
+	facts := busyFacts(t, l.dbPath, l.r.ID)
+	for _, cv := range facts.Conversations {
+		if cv.ID == facts.Binding && (cv.Publication != "published" || cv.Provider != "claude" || cv.Coverage != string(coverage)) {
+			t.Errorf("published record %+v; want claude's, %s", cv, coverage)
+		}
+	}
+	for _, lf := range facts.Launches {
+		if lf.Phase == "current" && lf.RouteKind.Valid != (coverage == store.BusySendCovered) {
+			t.Errorf("current Launch route %+v with coverage %s", lf.RouteKind, coverage)
+		}
+	}
+	many, err := l.c.GetMany([]string{l.r.ID})
+	if err != nil || len(many.Spawns) != 1 {
+		t.Fatalf("get-many = %+v, %v", many, err)
+	}
+	out, err := l.c.Get(l.r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []api.SpawnRow{out, many.Spawns[0]} {
+		raw, _ := jsonField(t, row, "agent_defaults")
+		_, delivery := jsonField(t, row, "delivery")
+		if facts.Coverage != coverage || row.BusySend != coverage || string(raw) != defaults || delivery != (coverage == store.BusySendCovered) {
+			t.Errorf("row coverage %s, get busy_send %s, agent_defaults %s, delivery shown %t; want %s, %s", facts.Coverage, row.BusySend, raw, delivery, coverage, defaults)
+		}
+	}
+}
+
+// TestBusySendLifecycleSwitchToTyped (b.7ff SR-1.3, SR-1.5, SR-1.6, SR-5;
+// formal model M3's reuse): resume switches a covered row whose Launch ended
+// with an issued Message and Held ones to typed, by the call (over the
+// Template on record's busy_send) or by that Template, changed to typed, with
+// none on the call. While the creation runs, get and get-many show the
+// covered record and its saved Agent Defaults, and a Message is admitted to
+// it under them. The publication replaces the record (assertRetired): each
+// Held Message, the one admitted meanwhile included, ends Final not_started
+// delivery_switched, and the issued one keeps its Result. The row, its
+// Launch and its new record are typed, with no owned hooks, route or Agent
+// Defaults; nothing is typed or woken, and the conversation goes on
+// (assertResumed). A later resume reads
+// the Template again: with none on the call, its busy_send switches back with
+// its Agent Defaults over the out-of-the-box values; typed on the call keeps
+// the typed record.
+func TestBusySendLifecycleSwitchToTyped(t *testing.T) {
+	t.Parallel()
+	const saved = `{"send_mode":"steer_turn","confirmed_delivery":true,"confirm_from_transcripts":true}`
+	for _, source := range []string{"call", "Template"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			tmpl := apitest.TemplateFields{Agent: "claude", AgentArgs: []string{"--model", "conflict-model"}, CWD: t.TempDir(),
+				ExtraEnv: map[string]string{"CONFLICT_ENV": "on"}, Labels: map[string]string{"conflict": "on"},
+				Delivery: ptr("busy_send"), SendMode: ptr("steer_turn"), ConfirmFromTranscripts: ptr(true)}
+			name := seedRecordTemplate(t, tmpl)
+			l := newLifecycleEnv(t, killRowSpec{State: store.StateWaiting, Opts: []apitest.SpawnOption{apitest.WithTemplateName(name),
+				apitest.WithRawAgentArgs(`["--model","opus","startup prompt: say hi"]`)}}, procfix.Gone())
+			if err := apitest.SeedBusySendDefaults(l.dbPath, l.r.ID, store.BusySendAgentDefaults{SendMode: store.BusySendSteerTurn,
+				Confirmed: true, ConfirmFromTranscripts: true}); err != nil {
+				t.Fatal(err)
+			}
+			l.pc.Set(l.r.AgentPID, procfix.Gone())
+			adviceEndSession(t, l.rec, l.r.Socket, l.r.Session.ID)
+			l.sweep(t, l.c)
+			issued, held, prior, inputs := lcLookup(t, l.c, "lc-0"), l.held(t), busyFacts(t, l.dbPath, l.r.ID), lcInputs(l.columns(t, l.r.ID))
+			p := api.ResumeParams{InstanceID: l.r.ID}
+			if source == "call" {
+				p.Delivery = ptr("typed")
+			} else {
+				changed := tmpl
+				changed.Delivery, changed.SendMode, changed.ConfirmFromTranscripts = ptr("typed"), nil, nil
+				writeRecordTemplate(t, name, changed)
+			}
+			adviceOnceAfter(l.rec, tmux.CallCreate, func() {
+				many, err := l.c.GetMany([]string{l.r.ID})
+				if err != nil || len(many.Spawns) != 1 {
+					t.Fatalf("get-many while pending = %+v, %v", many, err)
+				}
+				out, err := l.c.Get(l.r.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, row := range []api.SpawnRow{out, many.Spawns[0]} {
+					if raw, _ := jsonField(t, row, "agent_defaults"); row.BusySend != store.BusySendCovered || string(raw) != saved ||
+						row.Delivery == nil || row.Delivery.HeldCount != int64(len(held)) {
+						t.Errorf("read while the switch is pending: busy_send %s, agent_defaults %s, delivery %+v; want the covered record's, %s, %d Held",
+							row.BusySend, raw, row.Delivery, saved, len(held))
+					}
+				}
+				// The switch's staging and creation typed and woke nothing.
+				l.assertNoInput(t)
+				busyAdmit(t, l.c, api.SendKeysParams{InstanceID: l.r.ID, Text: "msg-body-pending", CallerUUID: ptr(busyCaller), DeliveryRequestID: "lc-3"})
+				// An accepted send wakes the published current Launch's route; only
+				// the switch's own wakes count after it (assertNoInput).
+				l.woken()
+				for _, m := range busyFacts(t, l.dbPath, l.r.ID).Messages {
+					if m.RequestID.String == "lc-3" && (m.Conversation != prior.Binding || !m.Confirmed || m.SendMode != "steer_turn") {
+						t.Errorf("Message admitted while pending = %+v; want it in %s, confirmed steer_turn by the saved defaults", m, prior.Binding)
+					}
+				}
+			})
+
+			if _, err := l.c.Resume(p); err != nil {
+				t.Fatalf("switching resume: %v", err)
+			}
+
+			l.assertRetired(t, lcResumeTyped, l.c, issued, held, prior.Binding)
+			if got, want := lcLookup(t, l.c, "lc-3"), lcNotStarted(l.r.ID, "lc-3", "delivery_switched"); !reflect.DeepEqual(got, want) {
+				t.Errorf("lc-3 = %+v; want %+v", got, want)
+			}
+			switched := busyFacts(t, l.dbPath, l.r.ID)
+			for _, cv := range switched.Conversations {
+				if cv.ID == prior.Binding && (cv.Publication != "retired" || cv.RetiredReason.String != "conversation_replaced" || cv.ReplacedBy.String != switched.Binding) {
+					t.Errorf("earlier record %+v; want it retired conversation_replaced by %s", cv, switched.Binding)
+				}
+			}
+			if switched.Binding == prior.Binding {
+				t.Fatal("the switch kept the earlier record")
+			}
+			l.assertResumed(t, 1, inputs, store.BusySendNotCovered, "")
+			l.assertNoInput(t)
+
+			l.endResumed(t)
+			again := api.ResumeParams{InstanceID: l.r.ID}
+			if source == "Template" {
+				again.Delivery = ptr("typed")
+			}
+			if _, err := l.c.Resume(again); err != nil {
+				t.Fatalf("second resume: %v", err)
+			}
+			facts := busyFacts(t, l.dbPath, l.r.ID)
+			if source == "Template" {
+				// Typed again keeps the typed record.
+				if facts.Binding != switched.Binding || len(facts.Conversations) != len(switched.Conversations) {
+					t.Errorf("record %s of %d; want the typed record %s kept", facts.Binding, len(facts.Conversations), switched.Binding)
+				}
+				l.assertResumed(t, 2, inputs, store.BusySendNotCovered, "")
+				return
+			}
+			// The call's typed was not saved: the Template's busy_send switches back.
+			if facts.Binding == switched.Binding {
+				t.Error("the switch back kept the typed record")
+			}
+			l.assertResumed(t, 2, inputs, store.BusySendCovered, `{"send_mode":"steer_turn","confirmed_delivery":false,"confirm_from_transcripts":true}`)
+		})
+	}
+}
 
 // lcSnapshot is what a refused lifecycle verb must leave unchanged: l's row,
 // its busy-send facts and the tmux creates.

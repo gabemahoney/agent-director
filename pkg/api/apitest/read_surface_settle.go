@@ -36,7 +36,7 @@ func (cs ReadSurfaceCases) CheckSettleOn(t testing.TB, c ReadSurfaceCase, got st
 	switch c.Verb {
 	case "status", "get":
 		id, _ := c.Params["instance_id"].(string)
-		want = settledRow(t, parseJSONDoc(t, c.Name+" golden", cs.Golden(t, c.Name)), id)
+		want = settledRow(t, parseJSONDoc(t, c.Name+" golden", cs.Golden(t, c.Name)), id, false)
 	case "list":
 		want = cs.settledList(t, c)
 	default:
@@ -63,7 +63,7 @@ func (cs ReadSurfaceCases) settledList(t testing.TB, c ReadSurfaceCase) map[stri
 	}
 	rows := []any{}
 	for _, r := range all {
-		row := settledRow(t, r.(map[string]any), "")
+		row := settledRow(t, r.(map[string]any), "", true)
 		if len(rows) < limit && (filter == nil || slices.Contains(filter, row["state"].(string))) {
 			rows = append(rows, row)
 		}
@@ -74,8 +74,9 @@ func (cs ReadSurfaceCases) settledList(t testing.TB, c ReadSurfaceCase) map[stri
 // settledRow returns a copy of row (row id's, or its own instance_id's when id
 // is "") with its state read as settled (ReadSurfaceSettled) and that value's
 // state record (ReadSurfaceSettledConfirmation), failing t when row has no
-// state among the seven or no confirmations.
-func settledRow(t testing.TB, row map[string]any, id string) map[string]any {
+// state among the seven, or a Full Row has no confirmations. Light Rows
+// retain their exact shape without synthesizing a confirmation record.
+func settledRow(t testing.TB, row map[string]any, id string, light bool) map[string]any {
 	t.Helper()
 	state, _ := row["state"].(string)
 	if !slices.Contains(readSurfaceStates, state) {
@@ -89,16 +90,20 @@ func settledRow(t testing.TB, row map[string]any, id string) map[string]any {
 	if id == "" {
 		id, _ = row["instance_id"].(string)
 	}
-	records, ok := row["confirmations"].(map[string]any)
-	if !ok {
-		t.Fatalf("golden row %v: no confirmations", row)
+	if light {
+		CheckLightListRow(t, row)
+	} else {
+		records, ok := row["confirmations"].(map[string]any)
+		if !ok {
+			t.Fatalf("golden row %v: no confirmations", row)
+		}
+		settled := make(map[string]any, len(records))
+		for k, v := range records {
+			settled[k] = v
+		}
+		settled["state"] = ReadSurfaceSettledConfirmation(id)
+		out["confirmations"] = settled
 	}
-	settled := make(map[string]any, len(records))
-	for k, v := range records {
-		settled[k] = v
-	}
-	settled["state"] = ReadSurfaceSettledConfirmation(id)
-	out["confirmations"] = settled
 	family, ok := row["family_state"].(string)
 	if !ok || !slices.Contains([]string{store.StateWorking, store.StateWaiting}, family) {
 		t.Fatalf("invalid golden family_state: %v", row)

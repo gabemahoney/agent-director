@@ -191,11 +191,12 @@ func LoadCapture(root string) (Capture, error) {
 			}
 			evidence.TranscriptRef = "raw/" + prefix + "-transcript.jsonl"
 			data, er := c.read(evidence.TranscriptRef)
+			incomplete := false
 			if er != nil {
 				if _, indexed := m.Artifacts[evidence.TranscriptRef]; indexed {
 					return c, er
 				}
-				if er = c.expectedNoTranscript(o); er != nil {
+				if incomplete, er = c.expectedNoTranscript(o); er != nil {
 					return c, er
 				}
 				evidence.TranscriptRef = "raw/" + prefix + "-transcript-absence.json"
@@ -204,6 +205,9 @@ func LoadCapture(root string) (Capture, error) {
 			evidence.Transcript, evidence.TranscriptError = signals.ParseSessionTranscript(data, o.SessionID)
 			if evidence.TranscriptError != nil {
 				return c, corrupt("invalid owned transcript: %v", evidence.TranscriptError)
+			}
+			if incomplete {
+				evidence.TranscriptError = absent("owned transcript absent after typed command attempt; intake remains unproven")
 			}
 		}
 		if !o.Native {
@@ -400,19 +404,20 @@ func scopeRelative(root, name string) (string, error) {
 	return filepath.ToSlash(rel), err
 }
 
-// Missing transcript files are admissible only with a bounded explicit absence
-// observation and a proven no-input launch, or the actual native H1 block.
-func (c Capture) expectedNoTranscript(o runner.Owned) error {
+// Missing transcripts need a bounded owned absence observation. A failed typed
+// delivery attempt is retained as incomplete so its command and independent
+// evidence can still be judged; true never means proven absence of model input.
+func (c Capture) expectedNoTranscript(o runner.Owned) (incomplete bool, err error) {
 	var absence struct {
 		Instance, Launch, Session, Reason string
 		Observed                          time.Time
 	}
 	ref := "raw/" + o.InstanceID + "-" + o.LaunchToken + "-transcript-absence.json"
 	if err := c.json(ref, &absence); err != nil {
-		return absent("missing transcript lacks its owned absence observation")
+		return false, absent("missing transcript lacks its owned absence observation")
 	}
 	if absence.Instance != o.InstanceID || absence.Launch != o.LaunchToken || absence.Session != o.SessionID || absence.Reason != "not_exist" || absence.Observed.Before(o.Started) || absence.Observed.After(c.Manifest.Finished) || !o.Exited {
-		return corrupt("invalid transcript absence scope/interval/exit")
+		return false, corrupt("invalid transcript absence scope/interval/exit")
 	}
 	starts := 0
 	sessionStart := false
@@ -424,22 +429,25 @@ func (c Capture) expectedNoTranscript(o runner.Owned) error {
 		sessionStart = sessionStart || h.Receipt.Event == "SessionStart"
 	}
 	if !sessionStart {
-		return absent("no-input owner lacks its SessionStart")
+		return false, absent("no-input owner lacks its SessionStart")
 	}
 	if starts == 0 {
+		if c.deliveryMissingTranscriptAttempt(o) {
+			return true, nil
+		}
 		for _, ob := range c.Observations {
 			if ob.Instance != o.InstanceID || ob.Kind != "resume" {
 				continue
 			}
 			command, ok := c.Commands[ob.Command]
 			if ok && hasVerb(command.Argv, "spawn") && hasFlag(command.Argv, "--reuse-finished") && len(command.Argv) > 0 && command.ExitCode == 0 && !o.Started.After(command.Started) && command.Ended.After(o.Started) {
-				return nil
+				return false, nil
 			}
 		}
-		return absent("missing journal is not a proven fresh no-input reuse")
+		return false, absent("missing journal is not a proven fresh no-input reuse")
 	}
 	if c.Manifest.Phase != "user-hooks" || !strings.HasSuffix(o.InstanceID, "-H1") || starts != 1 {
-		return absent("missing journal cannot prove requested model input")
+		return false, absent("missing journal cannot prove requested model input")
 	}
 	for ref := range c.Manifest.Artifacts {
 		if !strings.HasPrefix(ref, "raw/user-hook-fixtures/") || !strings.HasSuffix(ref, "/receipt.json") {
@@ -454,10 +462,10 @@ func (c Capture) expectedNoTranscript(o runner.Owned) error {
 			continue
 		}
 		if runner.Text(input, "session_id") == o.SessionID && runner.Text(input, "cwd") == o.CWD && runner.Text(input, "prompt_id") == rec.Prompt && output["decision"] == "block" {
-			return nil
+			return false, nil
 		}
 	}
-	return absent("H1 journal absence has no bound genuine block")
+	return false, absent("H1 journal absence has no bound genuine block")
 }
 func boolInt(b bool) int {
 	if b {

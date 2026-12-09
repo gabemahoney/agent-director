@@ -2,6 +2,7 @@ package cursorhost
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/store"
 )
 
@@ -30,6 +32,7 @@ type pendingAuthorization struct {
 	lastProof                    []byte
 	responseDeadline             time.Time
 	responseDone                 bool
+	response                     *frameAuthority // assigned and retired by the controller
 	session                      string
 	generation                   uint64
 	auth                         *authorization
@@ -273,8 +276,40 @@ func (c *requestController) cancel() {
 		r.wait.stop()
 		r.terminal.Store(true)
 		r.retired.Store(true)
+		r.retireResponse()
 		c.removeKeys(r.token)
 	}
+}
+
+func (r *pendingAuthorization) retireResponse() {
+	if r.response != nil {
+		r.response.retire()
+	}
+}
+
+// permissionResponseAllowance composes the three verified transactions (each
+// with two pane queries) and the transport write. It never wraps into a short
+// or negative allowance; enqueue still caps it by the original request cutoff.
+func permissionResponseAllowance(cfg config.Config) time.Duration {
+	busy := int64(cfg.Store.EffectiveBusyTimeoutMs())
+	if busy > math.MaxInt64/int64(time.Millisecond) {
+		return time.Duration(math.MaxInt64)
+	}
+	allowance := transportWriteWait
+	for _, term := range []struct {
+		duration time.Duration
+		count    time.Duration
+	}{
+		{time.Duration(busy) * time.Millisecond, 3},
+		{cfg.Tmux.EffectiveQueryTimeout(), 6},
+		{cfg.Tmux.EffectivePipeCloseWait(), 6},
+	} {
+		if term.duration > (time.Duration(math.MaxInt64)-allowance)/term.count {
+			return time.Duration(math.MaxInt64)
+		}
+		allowance += term.duration * term.count
+	}
+	return allowance
 }
 func (c *requestController) open() bool {
 	for _, r := range c.requests {
@@ -303,17 +338,31 @@ func (c *requestController) enqueue(r *pendingAuthorization, decision, option st
 		// already-established native bound, never a replay of this frame.
 		until = r.timeout
 	}
-	deadline := c.clock.Now().Add(transportWriteWait)
+	deadline := c.clock.Now().Add(permissionResponseAllowance(c.rep.cfg))
 	if until.Before(deadline) {
 		deadline = until
 	}
 	r.responseDeadline = deadline
+	authority := c.protocol.newFrameAuthority(deadline)
+	r.response = authority
+	timer := c.clock.AfterFunc(max(deadline.Sub(c.clock.Now()), 0), func() { authority.retire() })
+	s := c.rep.store.WithContext(authority.ctx)
 	binding := r.binding
 	current := func() error {
-		if r.generation != c.generation.Load() || r.terminal.Load() || (relay && r.retired.Load()) || !c.clock.Now().Before(deadline) {
+		if authority.ctx.Err() != nil || r.generation != c.generation.Load() || r.terminal.Load() || (relay && r.retired.Load()) || !c.clock.Now().Before(deadline) {
 			return fmt.Errorf("Cursor request response retired")
 		}
 		return nil
+	}
+	refusal := func(err error) error {
+		// Interrupted acquisition still requires an authority recheck. A
+		// confirmed request retirement is not transient store contention;
+		// live contention and deadline/unknown-commit errors keep their cause.
+		if errors.Is(err, store.ErrStoreBusy) && authority.ctx.Err() == context.Canceled &&
+			(r.generation != c.generation.Load() || r.terminal.Load() || (relay && r.retired.Load())) {
+			return current()
+		}
+		return answerRefusal(err)
 	}
 	check := func(row store.Spawn) error {
 		if e := VerifyRuntime(binding, false); e != nil {
@@ -328,8 +377,8 @@ func (c *requestController) enqueue(r *pendingAuthorization, decision, option st
 		if e := current(); e != nil {
 			return e
 		}
-		if e := c.rep.store.CheckCursorAnswer(binding, r.token, relay, deadline, check); e != nil {
-			return answerRefusal(e)
+		if e := s.CheckCursorAnswer(binding, r.token, relay, deadline, check); e != nil {
+			return refusal(e)
 		}
 		return current()
 	}
@@ -337,12 +386,14 @@ func (c *requestController) enqueue(r *pendingAuthorization, decision, option st
 		if e := current(); e != nil {
 			return e
 		}
-		if e := c.rep.store.IssueCursorAnswer(binding, r.token, relay, deadline, check); e != nil {
-			return answerRefusal(e)
+		if e := s.IssueCursorAnswer(binding, r.token, relay, deadline, check); e != nil {
+			return refusal(e)
 		}
 		return current()
 	}
-	return c.protocol.sendGuarded(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(r.auth.frame.ID), "result": result}, deadline, guard, func(e error) {
+	done := func(e error) {
+		timer.Stop()
+		authority.retire()
 		if e == nil {
 			r.sent.Store(true)
 		} else if errors.Is(e, errAnswerTurnEnded) {
@@ -353,7 +404,20 @@ func (c *requestController) enqueue(r *pendingAuthorization, decision, option st
 			fmt.Fprint(c.out, "Cursor response failed or retired; delivery is unconfirmed and will not be retried\r\n")
 		}
 		c.deliver(requestWake{storeID: r.storeID, token: r.token, binding: binding, generation: r.generation, kind: responseCompleted, deadline: deadline, err: e})
-	}, issue)
+	}
+	state := &frameRequestState{generation: &c.generation, expectedGeneration: r.generation, terminal: &r.terminal}
+	if relay {
+		state.relayRetired = &r.retired
+	}
+	e = c.protocol.sendFrame(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(r.auth.frame.ID), "result": result}, outgoingFrame{
+		deadline: deadline, guard: guard, issue: issue, done: done,
+		authority: authority, requestState: state,
+	})
+	if e != nil {
+		timer.Stop()
+		authority.retire()
+	}
+	return e
 }
 
 // errAnswerTurnEnded marks a queued answer the store refused at its final
@@ -373,6 +437,7 @@ func (c *requestController) advanceRequest(r *pendingAuthorization) error {
 	if r.generation != c.generation.Load() {
 		r.terminal.Store(true)
 		r.retired.Store(true)
+		r.retireResponse()
 		c.removeKeys(r.token)
 	}
 	if r.terminal.Load() || r.sent.Load() {
@@ -382,6 +447,7 @@ func (c *requestController) advanceRequest(r *pendingAuthorization) error {
 	if !now.Before(r.nativeUntil) {
 		r.terminal.Store(true)
 		r.retired.Store(true)
+		r.retireResponse()
 		c.removeKeys(r.token)
 		return fmt.Errorf("Cursor native request timed out")
 	}
@@ -393,6 +459,7 @@ func (c *requestController) advanceRequest(r *pendingAuthorization) error {
 	}
 	if r.relay && !now.Before(r.settle) {
 		r.retired.Store(true)
+		r.retireResponse()
 		if r.queued {
 			r.terminal.Store(true)
 			c.removeKeys(r.token)
@@ -443,6 +510,7 @@ func (c *requestController) advanceRequest(r *pendingAuthorization) error {
 		}
 		if pr.Closed() || pr.ProvenGone() || pr.PaneAnswered() {
 			r.terminal.Store(true)
+			r.retireResponse()
 			c.removeKeys(r.token)
 			return nil
 		}
@@ -517,6 +585,7 @@ func (c *requestController) execution(params json.RawMessage) error {
 		r.wait.stop()
 		r.terminal.Store(true)
 		r.retired.Store(true)
+		r.retireResponse()
 		c.removeKeys(r.token)
 		c.prerequisites++
 		return nil

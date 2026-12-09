@@ -16,6 +16,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/cursorfix"
+	"github.com/gabemahoney/agent-director/pkg/api"
 )
 
 type submissionRecord struct {
@@ -131,16 +132,29 @@ type completeInput struct {
 }
 
 func (i *completeInput) start(in *os.File, out io.Writer, emit func(terminalInput), admit func() bool, choices ...func(rune) (string, string, bool)) func() {
-	i.admit, i.emit = admit, emit
+	// b.gfx: direct test input shares the terminal goroutine's callbacks.
+	var callbacks sync.Mutex
+	i.admit = func() bool {
+		callbacks.Lock()
+		defer callbacks.Unlock()
+		return admit()
+	}
+	i.emit = func(v terminalInput) {
+		callbacks.Lock()
+		defer callbacks.Unlock()
+		emit(v)
+	}
 	close(i.ready)
-	return terminalLoop(in, out, emit, admit, choices...)
+	return terminalLoop(in, out, i.emit, i.admit, choices...)
 }
 
-// submit retries admission as a user retries a refused Enter: a busy turn's
-// eligibility check fails closed past admissionCheckWait (100 ms) under load.
+// submit observes one completed input. A slow check stays with that observation;
+// the controller, rather than a fixture retry, settles its eventual disposition.
 func (i *completeInput) submit(t *testing.T, c *cursorSession, text string) {
 	t.Helper()
-	c.wait(t, "completed input consumption-time authority", i.admit)
+	if !i.admit() {
+		t.Fatal("completed input was refused at consumption")
+	}
 	i.emit(terminalInput{text: text, accepted: true})
 }
 
@@ -198,9 +212,17 @@ func beginConfiguredCursorSession(t *testing.T, options Options, scenario cursor
 	return c
 }
 
+const cursorProgressWatchdog = 30 * time.Second
+
 func (c *cursorSession) wait(t *testing.T, label string, predicate func() bool) {
 	t.Helper()
-	until := time.Now().Add(testWaitBudget(3 * time.Second))
+	until := time.Now().Add(testWaitBudget(cursorProgressWatchdog))
+	if deadline, ok := t.Deadline(); ok {
+		// Leave time for the session's existing five-second teardown.
+		if latest := deadline.Add(-testWaitBudget(5 * time.Second)); latest.Before(until) {
+			until = latest
+		}
+	}
 	for !predicate() {
 		select {
 		case err := <-c.done:
@@ -214,6 +236,9 @@ func (c *cursorSession) wait(t *testing.T, label string, predicate func() bool) 
 		default:
 		}
 		if time.Now().After(until) {
+			if predicate() {
+				return
+			}
 			if label == "held FIFO completion" || c.waitFailureDiagnostics {
 				t.Logf("rotation wait failure label=%q deadline expired; session ended=%v reason=%v", label, c.ended, c.endErr)
 				c.captureFailure(t, label)
@@ -580,4 +605,40 @@ func (b *saveBarrier) fatal(t *testing.T, c *cursorSession, text string) {
 		}
 	}
 	rotationNoBytes(t, c, text)
+}
+
+// decide accepts a genuine concurrent gateway ack only for this live Run.
+// Direct-controller requestEnv.decide retains its strict not_confirmed assertion.
+func (c *cursorSession) decide(t *testing.T, token, decision string, stores ...api.DecideStore) api.DecideResult {
+	t.Helper()
+	var s api.DecideStore = c.e.s
+	if len(stores) != 0 {
+		s = stores[0]
+	}
+	zero := int64(0)
+	return c.decideWithWait(t, token, decision, s, &zero)
+}
+
+// Only the forced-ack fixture omits the API operation deadline; live callers
+// retain zero lock-wait parameters through decide above (b.gfx).
+func (c *cursorSession) decideWithWait(t *testing.T, token, decision string, s api.DecideStore, maxWait *int64) api.DecideResult {
+	t.Helper()
+	result, err := api.Decide(s, api.RelayView{}, api.DecideParams{InstanceID: c.e.binding.InstanceID, RequestToken: token, Decision: decision, MaxWaitMs: maxWait})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.HookAlive != nil {
+		t.Fatalf("gateway-local decision invented hook liveness: %+v", result)
+	}
+	switch result.Delivery {
+	case api.DeliveryNotConfirmed:
+	case api.DeliveryDelivered:
+		got := c.e.request(t, token)
+		if got.DeliveredAt.IsZero() || got.Decision != decision {
+			t.Fatalf("API decision lacks this request's stored ack/verdict: result=%+v row=%+v", result, got)
+		}
+	default:
+		t.Fatalf("unexpected live-Run decision delivery: %+v", result)
+	}
+	return result
 }

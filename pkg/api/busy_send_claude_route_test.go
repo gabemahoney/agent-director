@@ -20,6 +20,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
+	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
 // paneParent is a hook's parent process: the row's recorded pane process.
@@ -278,4 +279,271 @@ func TestBusySendClaudeForceRoute(t *testing.T) {
 		t.Errorf("c = %+v, %v; want delivered, not forced", c.Result, err)
 	}
 	assertNoInputPath(t, ne)
+}
+
+// b.x5p: a recovered end supplies one content-free wake. Only the owned
+// callback emits a prompt; repeated reads/late Stop cannot reissue custody.
+// Two failed turns admit two distinct Messages, with no empty-queue loop.
+func TestBusySendClaudeRecoveredTurns(t *testing.T) {
+	t.Parallel()
+	ne := newNativeSubmissionEnv(t)
+	e := ne.killEnv
+	data := claudeTurnFixture(t, nil)
+	r, path := seedClaudeTurn(t, e, data, claudeTurnPrompt)
+	seedBusyCovered(t, e, r.ID)
+	wake, touched := busyWake(t, e, r.ID)
+	c, _ := e.client(t)
+	changed := map[string]any{"file_path": wake, "event": "change"}
+	callback := func(want string) {
+		t.Helper()
+		var stderr wakeBuffer
+		err := fireClaudeHook(t, e, r.ID, claudeTurnSession, "FileChanged", changed, &stderr)
+		if stderr.String() != want || (want != "" && !errors.Is(err, hook.ErrRewake)) || (want == "" && err != nil) {
+			t.Errorf("callback = %q, %v; want %q", stderr.String(), err, want)
+		}
+	}
+	for i, text := range []string{"first distinct Message", "second distinct Message"} {
+		delivery := coveredSend(t, ne, api.SendKeysParams{InstanceID: r.ID, Text: text})
+		if delivery.Class != "held" || delivery.Wait == nil || delivery.Wait.Reason != "turn_running" {
+			t.Fatalf("admission = %+v; want Held turn_running", delivery)
+		}
+		touched() // Discard admission's notification, already consumed while working.
+		callback("")
+		if i == 1 {
+			// The previous Message's prompt is now the failed, correlated turn.
+			writeClaudeTurn(t, path, bytes.ReplaceAll(data, []byte(claudeTurnPrompt), []byte(claudeTurnNext)))
+		}
+		got, err := c.Get(r.ID)
+		if err != nil || got.State != store.StateWaiting || !touched() {
+			t.Fatalf("recovery %d = %s, %v; want waiting and one wake touch", i+1, got.State, err)
+		}
+		// A read may notify but must never emit a prompt itself.
+		facts := busyFacts(t, e.dbPath, r.ID)
+		if len(facts.Messages) != i+1 || facts.Messages[i].Place != "held" {
+			t.Fatalf("before owned callback: %+v; want next Message still Held", facts.Messages)
+		}
+		if _, err := c.Status(r.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Get(r.ID); err != nil {
+			t.Fatal(err)
+		}
+		if touched() {
+			t.Error("repeated reads touched the wake without a new recovery")
+		}
+		body := "[agent-director: message 1 of 1]\n" + text
+		callback(body)
+		callback("") // Awaiting take evidence fences duplicate callbacks.
+		if err := fireClaudeHook(t, e, r.ID, claudeTurnSession, "Stop", map[string]any{"transcript_path": path}, nil); err != nil {
+			t.Fatal(err)
+		}
+		touched() // A genuine late Stop may send another content-free hint.
+		callback("")
+		prompt := claudeTurnNext
+		if i == 1 {
+			prompt = "66666666-6666-4666-8666-666666666666"
+		}
+		startClaudeTurn(t, e, r.ID, path, prompt, claudeWakePrompt(body))
+		facts = busyFacts(t, e.dbPath, r.ID)
+		if len(facts.Messages) != i+1 {
+			t.Fatalf("Messages after sighting: %+v", facts.Messages)
+		}
+		for _, message := range facts.Messages {
+			if message.Place != "closed" {
+				t.Errorf("sighted Message custody = %s; want closed", message.Place)
+			}
+		}
+	}
+	// The last admitted turn also fails, now with no Held work.
+	writeClaudeTurn(t, path, bytes.ReplaceAll(data, []byte(claudeTurnPrompt), []byte("66666666-6666-4666-8666-666666666666")))
+	touched()
+	got, err := c.Get(r.ID)
+	if err != nil || got.State != store.StateWaiting || touched() {
+		t.Errorf("empty-queue recovery = %s, %v; want waiting without wake touch", got.State, err)
+	}
+	callback("")
+	assertNoInputPath(t, ne)
+}
+
+// b.x5p: a hint cannot override a new turn, Dialog or earlier Awaiting input.
+// Reads with no qualified recovery must never become periodic wake sources.
+func TestBusySendClaudeRecoveryDeliveryGuards(t *testing.T) {
+	t.Parallel()
+	for _, hold := range []string{"new turn", "dialog", "awaiting", "no recovery", "empty queue"} {
+		t.Run(hold, func(t *testing.T) {
+			t.Parallel()
+			ne := newNativeSubmissionEnv(t)
+			e := ne.killEnv
+			data := claudeTurnFixture(t, nil)
+			r, path := seedClaudeTurn(t, e, data, claudeTurnPrompt)
+			seedBusyCovered(t, e, r.ID)
+			wake, touched := busyWake(t, e, r.ID)
+			c, _ := e.client(t)
+			changed := map[string]any{"file_path": wake, "event": "change"}
+			callback := func(want string) {
+				t.Helper()
+				var stderr wakeBuffer
+				err := fireClaudeHook(t, e, r.ID, claudeTurnSession, "FileChanged", changed, &stderr)
+				if stderr.String() != want || (want != "" && !errors.Is(err, hook.ErrRewake)) || (want == "" && err != nil) {
+					t.Fatalf("guard callback = %q, %v; want %q", stderr.String(), err, want)
+				}
+			}
+			if hold == "awaiting" {
+				// Issue an earlier Message, deliberately withholding its sighting.
+				if err := fireClaudeHook(t, e, r.ID, claudeTurnSession, "Stop", map[string]any{"transcript_path": path}, nil); err != nil {
+					t.Fatal(err)
+				}
+				coveredSend(t, ne, api.SendKeysParams{InstanceID: r.ID, Text: "earlier unsighted"})
+				callback("[agent-director: message 1 of 1]\nearlier unsighted")
+				startClaudeTurn(t, e, r.ID, path, claudeTurnNext, "unrelated pane prompt")
+				writeClaudeTurn(t, path, bytes.ReplaceAll(data, []byte(claudeTurnPrompt), []byte(claudeTurnNext)))
+			}
+			if hold != "empty queue" {
+				coveredSend(t, ne, api.SendKeysParams{InstanceID: r.ID, Text: "must remain Held"})
+			}
+			touched()
+			if hold == "no recovery" {
+				writeClaudeTurn(t, path, bytes.ReplaceAll(data, []byte(`"prompt_too_long"`), []byte(`"unknown_error"`)))
+			}
+			if hold == "dialog" {
+				if _, err := apitest.SeedPermissionRequest(e.dbPath, r.ID, "Bash"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first, err := c.Get(r.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (hold == "empty queue" || hold == "awaiting") && first.State != store.StateWaiting {
+				t.Errorf("%s recovery = %s; want waiting", hold, first.State)
+			}
+			shouldWake := hold == "new turn"
+			if woke := touched(); woke != shouldWake {
+				t.Errorf("%s recovery wake = %t; want %t", hold, woke, shouldWake)
+			}
+			if hold == "new turn" {
+				if first.State != store.StateWaiting {
+					t.Errorf("recovery before new start = %s; want waiting", first.State)
+				}
+				// Commit B after the recovery hint, before the callback.
+				startClaudeTurn(t, e, r.ID, path, claudeTurnNext, "new live turn")
+			}
+			for range 2 {
+				if _, err := c.Get(r.ID); err != nil {
+					t.Fatal(err)
+				}
+				if touched() {
+					t.Error("read touched wake without a newly eligible recovered end")
+				}
+			}
+			callback("")
+			got, err := c.Get(r.ID)
+			if err != nil || got.Delivery == nil {
+				t.Fatalf("guarded delivery = %+v, %v", got.Delivery, err)
+			}
+			wantHeld, wantAwaiting := int64(1), int64(0)
+			if hold == "empty queue" {
+				wantHeld = 0
+			}
+			if hold == "awaiting" {
+				wantAwaiting = 1
+			}
+			if got.Delivery.HeldCount != wantHeld || got.Delivery.AwaitingTurnStart != wantAwaiting {
+				t.Errorf("guarded queue = %+v; want held %d awaiting %d", got.Delivery, wantHeld, wantAwaiting)
+			}
+			assertNoInputPath(t, ne)
+		})
+	}
+}
+
+// recoveryWakeStore observes the real recovery commit's returned hint without
+// replacing its transaction, eligibility checks or the API's notification.
+type recoveryWakeStore struct {
+	*store.Store
+	commits int
+	wake    string
+}
+
+func (s *recoveryWakeStore) EndClaudeTurnSample(sample store.ClaudeTurnSample, wait time.Duration) (bool, string, error) {
+	applied, wake, err := s.Store.EndClaudeTurnSample(sample, wait)
+	s.commits++
+	s.wake = wake
+	return applied, wake, err
+}
+
+// b.x5p, test-review blocker 1: real force/pause claims suppress recovery's
+// hint even with Held > 0 and Awaiting = 0. Recovery itself still commits.
+func TestBusySendClaudeRecoveryClaimHolds(t *testing.T) {
+	t.Parallel()
+	for _, hold := range []string{"none", "running force", "standing pause"} {
+		t.Run(hold, func(t *testing.T) {
+			t.Parallel()
+			ne := newNativeSubmissionEnv(t)
+			e := ne.killEnv
+			data := claudeTurnFixture(t, nil)
+			r, path := seedClaudeTurn(t, e, data, claudeTurnPrompt)
+			seedBusyCovered(t, e, r.ID)
+			wake, touched := busyWake(t, e, r.ID)
+			pub, err := e.st.GetBusySendPublishedLaunch(r.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch hold {
+			case "running force":
+				coveredSend(t, ne, api.SendKeysParams{InstanceID: r.ID, Text: "force owns this Message"})
+				claim, err := e.st.ClaimBusySendForce(context.Background(), store.BusySendForceClaimRequest{
+					InstanceID: r.ID, Launch: pub, ForceID: uuid.NewString(), OwnerCallID: uuid.NewString(),
+					ActiveBudget: time.Minute, CleanupBudget: time.Second, At: e.clock.Now()})
+				if err != nil || claim.Handover == nil || claim.Force.Outcome != store.BusySendForceRunning {
+					t.Fatalf("force claim = %+v, %v; want running", claim, err)
+				}
+			case "standing pause":
+				// The conditional claim starts while waiting. A later external
+				// prompt may report working without releasing its standing fence.
+				if err := fireClaudeHook(t, e, r.ID, claudeTurnSession, "Stop", map[string]any{"transcript_path": path}, nil); err != nil {
+					t.Fatal(err)
+				}
+				claim, err := e.st.ClaimBusySendPauseWithin(context.Background(), store.BusySendPauseRequest{
+					InstanceID: r.ID, LaunchID: pub.LaunchID, LaunchToken: pub.LaunchToken,
+					OwnerCallID: uuid.NewString(), Deadline: e.clock.Now().Add(time.Minute), Now: e.clock.Now}, time.Second)
+				if err != nil || claim.Kind != store.BusySendPauseDecisionClaimed || claim.Claim == nil {
+					t.Fatalf("pause claim = %+v, %v; want standing claim", claim, err)
+				}
+				startClaudeTurn(t, e, r.ID, path, claudeTurnNext, "external prompt while pause stands")
+				writeClaudeTurn(t, path, bytes.ReplaceAll(data, []byte(claudeTurnPrompt), []byte(claudeTurnNext)))
+			}
+			// A running force already owns its frozen membership; this later
+			// admission supplies still-Held work outside that hand-over.
+			coveredSend(t, ne, api.SendKeysParams{InstanceID: r.ID, Text: "must remain Held"})
+			touched() // Discard notifications from admission/setup only.
+			gate := store.HookGate{ParentPID: r.Spawn.Identity.PanePID, ParentStart: r.Spawn.Identity.PaneStarttime, SessionID: claudeTurnSession}
+			facts, err := e.st.ReadBusySendRouteFacts(context.Background(), r.ID, gate)
+			if err != nil || !facts.GateHolds || !facts.Covered || facts.Held != 1 || facts.Awaiting != 0 {
+				t.Fatalf("before recovery = %+v, %v; want covered Held 1/Awaiting 0", facts, err)
+			}
+			before := busyFacts(t, e.dbPath, r.ID)
+			observed := &recoveryWakeStore{Store: e.st}
+			got, err := api.Get(observed, api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
+			if err != nil || got.State != store.StateWaiting || got.Confirmations.State.Source == nil || *got.Confirmations.State.Source != "transcript" {
+				t.Fatalf("recovery under %s = %s, %+v, %v; want waiting/transcript", hold, got.State, got.Confirmations.State, err)
+			}
+			wantWake := ""
+			if hold == "none" {
+				wantWake = wake
+			}
+			if observed.commits != 1 || observed.wake != wantWake {
+				t.Errorf("recovery commits %d, hint %q; want one commit and hint %q", observed.commits, observed.wake, wantWake)
+			}
+			if woke := touched(); woke != (hold == "none") {
+				t.Errorf("recovery wake touch = %t under %s; want %t", woke, hold, hold == "none")
+			}
+			if after := busyFacts(t, e.dbPath, r.ID); !reflect.DeepEqual(after.Messages, before.Messages) {
+				t.Errorf("recovery changed Message custody: before %+v, after %+v", before.Messages, after.Messages)
+			}
+			if got.Delivery == nil || got.Delivery.HeldCount != 1 || got.Delivery.AwaitingTurnStart != 0 {
+				t.Errorf("recovery changed Held/Awaiting: %+v", got.Delivery)
+			}
+			assertNoInputPath(t, ne)
+		})
+	}
 }

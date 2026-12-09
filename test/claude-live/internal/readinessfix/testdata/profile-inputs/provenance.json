@@ -1,0 +1,36 @@
+{
+  "purpose": "Immutable file bytes for generated TEST source kits; no live qualification evidence.",
+  "profile": "codex-0166-fallback-20s-v2",
+  "files": [
+    {
+      "path": "docs/caller-contract.md",
+      "sha256": "3104062b58050e40340ef010365a115735886c15b9d700c08fa5c6073a2a8bb9",
+      "bytes": 204014,
+      "revision": "c2deeb6a"
+    },
+    {
+      "path": "pkg/api/sendkeys.go",
+      "sha256": "9064b090ebd1c0fa96d04a61af2728146ba73fe33b04d4b0f1b614f179c65e0d",
+      "bytes": 74105,
+      "revision": "c2deeb6a"
+    },
+    {
+      "path": "pkg/api/sendkeys_trail.go",
+      "sha256": "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+      "bytes": 2736,
+      "revision": "c2deeb6a"
+    },
+    {
+      "path": "pkg/api/sendkeys_legacy_submission.go",
+      "sha256": "6799b57419c51b3eb88d4c4b04ce92b4e96ba3e75c2f494686341d7e39283586",
+      "bytes": 3564,
+      "revision": "c2deeb6a"
+    },
+    {
+      "path": "pkg/api/input_admission.go",
+      "sha256": "c50c7f5affa4582ec35cc6b5eb95e7962263e545319e9ec7c1d86ee241736ff3",
+      "bytes": 7594,
+      "revision": "c2deeb6a"
+    }
+  ]
+}

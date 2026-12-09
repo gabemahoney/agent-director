@@ -13,6 +13,7 @@ package api_test
 import (
 	"context"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -188,7 +189,14 @@ func TestPaneOnlyUnsupportedVerbsWriteNothing(t *testing.T) {
 				run        func() error
 			}{
 				{"pause", "ErrAgentCapabilityUnsupported", func() error { _, err := c.Pause(context.Background(), api.PauseParams{InstanceID: p.r.ID}); return err }},
-				{"resume", "ErrAgentCapabilityUnsupported", func() error { _, err := c.Resume(api.ResumeParams{InstanceID: p.r.ID}); return err }},
+				{"resume", "ErrAgentCapabilityUnsupported", func() error {
+					_, original := c.Resume(api.ResumeParams{InstanceID: p.r.ID})
+					_, err := c.Resume(api.ResumeParams{InstanceID: p.r.ID, Allow: []string{"Read(/notes/**)"}})
+					if original == nil || err == nil || err.Error() != original.Error() || !reflect.DeepEqual(api.ErrDetails(err), api.ErrDetails(original)) {
+						t.Fatalf("allow changed pane-only refusal: %v / %v", err, original)
+					}
+					return err
+				}},
 				{"decide", "ErrAgentCapabilityUnsupported", func() error {
 					_, err := c.Decide(api.DecideParams{InstanceID: p.r.ID, RequestToken: storefix.TestRequestTokenA, Decision: "deny"})
 					return err

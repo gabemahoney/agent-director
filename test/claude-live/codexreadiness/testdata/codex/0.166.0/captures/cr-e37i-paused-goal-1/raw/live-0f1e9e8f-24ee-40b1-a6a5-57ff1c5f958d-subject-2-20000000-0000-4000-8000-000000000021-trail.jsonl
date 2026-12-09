@@ -1,0 +1,13 @@
+{"cause":"codex_tui_readiness_marker","event":"ad.spawn.state_transition","instance_id":"live-0f1e9e8f-24ee-40b1-a6a5-57ff1c5f958d-subject-2","new_state":"waiting","prior_state":"pending","triggering_event_name":"codex_ready","ts":"2026-12-05T02:17:16.277Z"}
+{"allow_pending":false,"caller_pid":1100800,"event":"ad.send_keys.called","instance_id":"live-0f1e9e8f-24ee-40b1-a6a5-57ff1c5f958d-subject-2","outcome":"ok","row_state":"waiting","ts":"2026-12-05T02:17:16.383Z"}
+{"event":"ad.spawn.state_transition","instance_id":"live-0f1e9e8f-24ee-40b1-a6a5-57ff1c5f958d-subject-2","new_state":"waiting","prior_state":"waiting","triggering_event_name":"SessionStart","ts":"2026-12-05T02:17:17.577Z"}
+{"event":"ad.hook.fired","instance_id":"live-0f1e9e8f-24ee-40b1-a6a5-57ff1c5f958d-subject-2","ts":"2026-12-05T02:17:17.578Z"}
+{"event":"ad.spawn.state_transition","instance_id":"live-0f1e9e8f-24ee-40b1-a6a5-57ff1c5f958d-subject-2","new_state":"working","prior_state":"waiting","triggering_event_name":"UserPromptSubmit","ts":"2026-12-05T02:17:17.629Z"}
+{"event":"ad.hook.fired","instance_id":"live-0f1e9e8f-24ee-40b1-a6a5-57ff1c5f958d-subject-2","ts":"2026-12-05T02:17:17.631Z"}
+{"event":"ad.spawn.state_transition","instance_id":"live-0f1e9e8f-24ee-40b1-a6a5-57ff1c5f958d-subject-2","new_state":"waiting","prior_state":"working","triggering_event_name":"Stop","ts":"2026-12-05T02:17:18.641Z"}
+{"event":"ad.hook.fired","instance_id":"live-0f1e9e8f-24ee-40b1-a6a5-57ff1c5f958d-subject-2","ts":"2026-12-05T02:17:18.642Z"}
+{"event":"ad.find_missing.tick","instance_id":"live-0f1e9e8f-24ee-40b1-a6a5-57ff1c5f958d-subject-2","new_state":"ended","prior_state":"waiting","ts":"2026-12-05T02:17:24.388Z"}
+{"event":"ad.resume.moved_to_pending","instance_id":"live-0f1e9e8f-24ee-40b1-a6a5-57ff1c5f958d-subject-2","prior_state":"ended","ts":"2026-12-05T02:17:25.258Z"}
+{"caller_pid":1104749,"event":"ad.kill.called","instance_id":"live-0f1e9e8f-24ee-40b1-a6a5-57ff1c5f958d-subject-2","outcome":"ok","ts":"2026-12-05T02:17:28.536Z"}
+{"event":"ad.find_missing.tick","instance_id":"live-0f1e9e8f-24ee-40b1-a6a5-57ff1c5f958d-subject-2","new_state":"missing","prior_state":"pending","ts":"2026-12-05T02:18:30.199Z"}
+{"caller_pid":1138723,"event":"ad.kill.called","instance_id":"live-0f1e9e8f-24ee-40b1-a6a5-57ff1c5f958d-subject-2","outcome":"ok","ts":"2026-12-05T02:18:35.247Z"}

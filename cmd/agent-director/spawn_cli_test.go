@@ -237,7 +237,7 @@ func TestSpawnCLIAgentRefusals(t *testing.T) {
 		name, errName, desc string
 		flags               []string
 	}{
-		{"wrong case", "ErrAgentInvalid", `agent "Claude" (want claude, codex or cursor)`, []string{"--agent", "Claude"}},
+		{"wrong case", "ErrAgentInvalid", `agent "Claude" (want claude, codex or cursor); for a Claude launch, also state delivery as busy_send or typed in the template or on the call`, []string{"--agent", "Claude"}},
 		{"empty counts as not given", "ErrAgentMissing", "--agent on the CLI", []string{"--agent="}},
 		{"codex allow", "ErrPermissionsUnsupported", noPerms, []string{"--agent", "codex", "--allow", "Bash"}},
 		{"codex deny", "ErrPermissionsUnsupported", noPerms, []string{"--agent", "codex", "--deny", "Bash"}},
@@ -406,7 +406,7 @@ func TestSpawnCLISwitchResumeOutput(t *testing.T) {
 			transcript := apitest.SeedJsonlUnder(t, t.TempDir(), t.TempDir(), "S1")
 			home, id, _ := seedRowOnSocket(t, store.StateEnded, apitest.WithAgent("codex"), apitest.WithLifeNumber(1),
 				apitest.WithSessionHistory(apitest.SessionHistorySeed{SessionID: "S1", JSONLPath: transcript, Life: 0}))
-			argv := append([]string{"spawn", "--cwd", t.TempDir(), "--instance-id", id, "--reuse-finished", "--agent", "claude", "--no-pre-trust", "--"}, args...)
+			argv := append([]string{"spawn", "--cwd", t.TempDir(), "--instance-id", id, "--reuse-finished", "--agent", "claude", "--delivery", "busy_send", "--no-pre-trust", "--"}, args...)
 			stdout, stderr, code := runSpawnCLI(t, home, fakeDir, argv...)
 			var result map[string]json.RawMessage
 			if code != 0 || json.Unmarshal([]byte(stdout), &result) != nil {
@@ -455,7 +455,7 @@ func TestSpawnCLIResumePolicyRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home, id, _ := seedRowOnSocket(t, store.StateEnded, apitest.WithAgent(tc.agent))
 			before := rowColumns(t, home, id)
-			argv := append([]string{"spawn", "--agent", "claude", "--cwd", t.TempDir(), "--instance-id", id, "--reuse-finished", "--no-pre-trust", "--"}, tc.args...)
+			argv := append([]string{"spawn", "--agent", "claude", "--delivery", "busy_send", "--cwd", t.TempDir(), "--instance-id", id, "--reuse-finished", "--no-pre-trust", "--"}, tc.args...)
 			stdout, stderr, code := runSpawnCLI(t, home, fakeDir, argv...)
 			envelope := assertOnlyEnvelope(t, stdout, lastJSONLine(stderr), code, "ErrSpawnDeniedFlag")
 			if envelope.ErrDescription != tc.bare || strings.Contains(envelope.ErrDescription, "-rS1") {
@@ -466,5 +466,41 @@ func TestSpawnCLIResumePolicyRefusals(t *testing.T) {
 			}
 			assertInvocationKinds(t, home)
 		})
+	}
+}
+
+// b.8gf: repeatable allow values survive the CLI unchanged and remain call-only.
+func TestResumeCLIAllow(t *testing.T) {
+	home, fakeDir, cwd := t.TempDir(), buildFakeTmux(t), t.TempDir()
+	id := "resume-allow-" + uuid.NewString()
+	sid := "session-" + id
+	transcript := apitest.SeedJsonlUnder(t, filepath.Join(home, ".claude"), cwd, sid)
+	_, err := apitest.SeedSpawn(stateDB(home), id, store.StateEnded, cwd, "off", sid, true,
+		apitest.WithTmuxSocket(spawnSocket(t, home)), apitest.WithJsonlPath(transcript), apitest.WithNoPreTrust())
+	if err != nil {
+		t.Fatal(err)
+	}
+	allow := []string{"Read(/notes/team space/**)", "", " Read(./雪,*) "}
+	out, stderr, code := runSpawnCLI(t, home, fakeDir, "resume", "--instance-id", id, "--delivery", "busy_send",
+		"--allow", allow[0], "--allow=", "--allow", allow[2])
+	var result struct {
+		InstanceID string `json:"instance_id"`
+		PreTrust   string `json:"pre_trust"`
+	}
+	if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &result) != nil || result.InstanceID != id || result.PreTrust != "skipped" {
+		t.Fatalf("resume = %s, %s, %d", out, stderr, code)
+	}
+	invocations := assertInvocationKinds(t, home, "list-sessions", "new-session")
+	argv := invocations[1]
+	index := slices.Index(argv, "--settings")
+	if index < 0 || index+1 >= len(argv) {
+		t.Fatalf("missing launch settings: %q", argv)
+	}
+	var settings struct{ Permissions struct{ Allow []string } }
+	if err := json.Unmarshal([]byte(argv[index+1]), &settings); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(settings.Permissions.Allow, allow) {
+		t.Fatalf("allow = %q; want %q", settings.Permissions.Allow, allow)
 	}
 }

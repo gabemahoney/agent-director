@@ -112,6 +112,7 @@ func TestCursorReuseDirectoryRestoration(t *testing.T) {
 			before := e.columns(t, r.ID)
 			p := reuseParams(t, r, reuseRequest{NoPreTrust: true})
 			p.Agent = "cursor"
+			p.Delivery = ordinaryDelivery(p.Agent)
 			p.ExtraEnv = map[string]string{"CURSOR_CONFIG_DIR": "/new/config"}
 			if fail {
 				e.rec.Script(tmuxfix.AnySocket, tmuxfix.Script{Failure: tmux.FailUnrecognized, ExitStatus: 1, Times: 1}, tmux.CallCreate)

@@ -23,6 +23,8 @@ type TemplateFields struct {
 	Labels      map[string]string           // [labels]
 	Permissions *config.TemplatePermissions // [permissions] allow, deny and ask
 
+	Delivery *string // delivery (nil omits it; an explicit empty value is encoded)
+
 	// The busy-send Agent Defaults and confirm_from_transcripts: nil leaves
 	// the key out; any value, false and "" included, is written.
 	SendMode               *string // send_mode
@@ -63,6 +65,7 @@ func TemplateBody(f TemplateFields) string {
 		Permissions:         f.Permissions,
 
 		SendMode:               f.SendMode,
+		Delivery:               f.Delivery,
 		ConfirmedDelivery:      f.ConfirmedDelivery,
 		ConfirmFromTranscripts: f.ConfirmFromTranscripts,
 	}

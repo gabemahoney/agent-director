@@ -18,11 +18,10 @@
  *     uses freshly-emitted .d.ts files rather than stale ones from a prior
  *     build. The Bun.spawnSync call is synchronous; the recipe is cheap
  *     (a few seconds) on this small package.
- *   - Any deliberate breaking change to a pre-existing exported type
- *     produces a non-empty diff and fails the test. Additive new exports
- *     also produce a diff; the operator updates the golden file and
- *     reviews the diff to confirm the change is purely additive (the
- *     PRD's byte-identical-surface acceptance criterion).
+ *   - Every public declaration change produces a diff. Update the golden
+ *     only after reviewing the authorized change, including an intentional
+ *     break such as Light Rows. Named guards also protect contracts after
+ *     regeneration.
  */
 
 import { test, expect, beforeAll } from "bun:test";
@@ -82,10 +81,8 @@ test.each([...TRACKED])(
     const actual = fs.readFileSync(actualPath, "utf-8");
     const expected = fs.readFileSync(goldenPath, "utf-8");
 
-    // Direct byte equality. Mismatch indicates either an additive change
-    // (regenerate the golden after confirming the change is purely
-    // additive) or a deliberate-or-accidental break to a pre-existing
-    // export (fix the source or roll the change back).
+    // Direct byte equality. Review every mismatch against the authorized
+    // contract before regenerating; the named guards remain independent.
     expect(actual).toBe(expected);
   }
 );
@@ -183,6 +180,28 @@ function interfaceBody(src: string, name: string): string {
 const typesGolden = () =>
   fs.readFileSync(path.join(fixtureDir, "types.d.ts.golden"), "utf-8");
 
+test("public-surface: ListRow declares exactly the ten Light Row fields and presence rules", () => {
+  const golden = typesGolden();
+  expect(golden).toMatch(/export interface ListRow\s*\{/);
+  // Compare declarations only, preserving index signatures and any extra member.
+  const members = interfaceBody(golden, "ListRow").replace(/\/\*[\s\S]*?\*\//g, "")
+    .split("\n").map((line) => line.trim()).filter(Boolean).sort();
+  expect(members).toEqual([
+    'integration_mode?: "pane_only";', "instance_id: string;", "parent_id?: string;", "state: string;",
+    'displayed_state?: "needs_intelligence" | "idle_screen";', 'family_state: "working" | "waiting";',
+    "agent: string;", "labels: Record<string, string>;", "state_changed_at: string;", "prompt_marker: PromptMarker | null;",
+  ].sort());
+});
+
+test("public-surface: Full Rows retain permission_requests and last_turn_errored, Light Rows omit them", () => {
+  const golden = typesGolden();
+  const full = interfaceBody(golden, "GetResult");
+  expect(full).toMatch(/\bpermission_requests\s*:\s*PermissionRequestInfo\[\]\s*;/);
+  expect(full).toMatch(/\blast_turn_errored\s*:\s*boolean\s*\|\s*null\s*;/);
+  expect(interfaceBody(golden, "GetManyResult")).toMatch(/\bspawns\s*:\s*GetResult\[\]\s*;/);
+  expect(interfaceBody(golden, "ListRow")).not.toMatch(/^\s*(permission_requests|last_turn_errored)\??\s*:/m);
+});
+
 // b.ivj D2: callers can read string|null directly; list keeps its existing contract.
 test("public-surface: failure_reason is required and nullable on get/status only", () => {
   const golden = typesGolden();
@@ -209,10 +228,14 @@ test.each(["StatusResult", "GetResult", "ListRow"])(
   }
 );
 
-test("public-surface: ListRow & GetResult carry additive-optional liveness fields (SR-8.3)", () => {
+test("public-surface: GetResult retains optional nullable liveness fields; ListRow omits them", () => {
   const golden = typesGolden();
   for (const iface of ["ListRow", "GetResult"]) {
     const body = interfaceBody(golden, iface);
+    if (iface === "ListRow") {
+      expect(body).not.toMatch(/^\s*(liveness_unverified_since|liveness_note)\??\s*:/m);
+      continue;
+    }
     // Additive-optional + nullable: `?: string | null`. The `?` (optional)
     // is what makes the field omittable — matching the Go pointer+omitempty
     // surface — and `| null` matches the nullable store column.
@@ -228,8 +251,12 @@ test("public-surface: ListRow & GetResult carry additive-optional liveness field
 });
 
 test.each(["StatusResult", "GetResult", "ListRow"])(
-  "public-surface: %s carries additive-optional nullable launch_started_at (SR-22.2)",
+  "public-surface: %s preserves its launch_started_at presence rule",
   (iface) => {
+    if (iface === "ListRow") {
+      expect(interfaceBody(typesGolden(), iface)).not.toMatch(/^\s*launch_started_at\??\s*:/m);
+      return;
+    }
     // Optional (`?`) mirrors the Go pointer+omitempty key that is absent off
     // a pending row; `| null` follows the liveness-field precedent above.
     expect(
@@ -376,9 +403,10 @@ test.each(["StatusResult"])(
 );
 
 test.each(["StatusResult", "GetResult", "ListRow"])(
-  "public-surface: %s has the required idle_screen_availability, the optional displayed_state (b.zpv) and the correct detail subset", (name) => {
+  "public-surface: %s retains displayed_state and its availability/detail subset", (name) => {
     const body = interfaceBody(typesGolden(), name);
-    expect(body).toMatch(/\bidle_screen_availability\s*:\s*IdleScreenAvailability\s*;/);
+    if (name === "ListRow") expect(body).not.toMatch(/^\s*idle_screen_availability\??\s*:/m);
+    else expect(body).toMatch(/\bidle_screen_availability\s*:\s*IdleScreenAvailability\s*;/);
     expect(body).toMatch(/\bdisplayed_state\?\s*:\s*"needs_intelligence"\s*\|\s*"idle_screen"\s*;/);
     for (const [field, type] of [["since", "string"], ["request_token", "string"], ["tool_name", "string"], ["unchanged_minutes", "number"]]) {
       const declaration = new RegExp(`\\b${field}\\?\\s*:\\s*${type}\\s*;`);
@@ -389,8 +417,12 @@ test.each(["StatusResult", "GetResult", "ListRow"])(
 );
 
 test.each(["StatusResult", "GetResult", "ListRow", "SweepCheck"])(
-  "public-surface: %s requires process_liveness and confirmations (b.x9o)", (iface) => {
+  "public-surface: %s preserves its process_liveness and confirmations contract", (iface) => {
     const body = interfaceBody(typesGolden(), iface);
+    if (iface === "ListRow") {
+      expect(body).not.toMatch(/^\s*(process_liveness|confirmations)\??\s*:/m);
+      return;
+    }
     expect(body).toMatch(/\bprocess_liveness\s*:\s*ProcessLiveness\s*;/);
     expect(body).toMatch(/\bconfirmations\s*:\s*Confirmations\s*;/);
   }
@@ -407,13 +439,13 @@ test("public-surface: Confirmations holds exactly three records of exactly five 
   const union = (name: string) => golden.match(new RegExp(`export type ${name} = ([^;]+);`))?.[1].replace(/\s+/g, " ").trim();
   expect(union("ProcessLiveness")).toBe(`"alive" | "exited" | "unknown"`);
   expect(union("ConfirmationStatus")).toBe(`"confirmed" | "not_confirmed" | "unknown" | "pending"`);
-  expect(union("ConfirmationSource")).toBe(`"agent_event" | "caller_command" | "process" | "tmux" | "pane" | "transcript" | "store"`);
+  expect(union("ConfirmationSource")).toBe(`"agent_event" | "agent_log" | "caller_command" | "process" | "tmux" | "pane" | "transcript" | "store"`);
   expect(union("ConfirmationReason")).toBe(`"no_evidence" | "unreadable" | "busy" | "stale_observation" | "deadline" | "operation_pending" | "pending_grace" | "unsupported" | "commit_unconfirmed"`);
 });
 
-test("public-surface: only status, get and list agent results carry confirmations or process_liveness (b.x9o)", () => {
+test("public-surface: only status, get and sweep checks carry confirmations or process_liveness", () => {
   const golden = typesGolden();
-  const carriers = new Set(["StatusResult", "GetResult", "ListRow", "SweepCheck", "Confirmations"]);
+  const carriers = new Set(["StatusResult", "GetResult", "SweepCheck", "Confirmations"]);
   for (const [, name] of golden.matchAll(/^export interface (\w+)/gm)) {
     if (carriers.has(name!)) continue;
     // Nested requests, subagents, receipts, details and errors gain no wrapper.
@@ -454,7 +486,7 @@ test("public-surface: only get rows require the persisted busy_send union", () =
 test.each([
   ["GetResult", ["agent_defaults", "delivery", "delivery_capabilities"]],
   ["StatusResult", ["agent_defaults", "delivery"]],
-  ["ListRow", ["agent_defaults"]],
+  ["ListRow", []],
 ] as const)("public-surface: %s carries exactly its optional covered-only blocks", (iface, want) => {
   const declared = [...interfaceBody(typesGolden(), iface).matchAll(/^\s*(agent_defaults|delivery|delivery_capabilities)(\??)\s*:/gm)];
   expect(declared.map(([, name, optional]) => `${name}${optional}`)).toEqual(want.map((name) => `${name}?`));
@@ -479,3 +511,13 @@ test("public-surface: delivery_capabilities declares force and Confirm From Tran
     ["ForceStateCapability", /\boutcome\s*:\s*"handed_over"\s*\|\s*"pending"\s*\|\s*"refused"\s*;/],
   ] as const) expect(interfaceBody(types, iface), iface).toMatch(shape);
 });
+
+
+test.each(["StatusResult", "GetResult", "ListRow"])(
+  "public-surface: %s keeps readiness reasons on Full Rows only",
+  (iface) => {
+    const body = interfaceBody(typesGolden(), iface);
+    if (iface === "ListRow") expect(body).not.toMatch(/\breadiness_unavailable\??\s*:/);
+    else expect(body).toMatch(/\breadiness_unavailable\?\s*:\s*string\s*;/);
+  }
+);

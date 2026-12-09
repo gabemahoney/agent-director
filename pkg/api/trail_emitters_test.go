@@ -575,7 +575,7 @@ func TestScanNameHeldSynchronous(t *testing.T) {
 	baseline := trail.Default().Status()
 	done := make(chan error, 1)
 	go func() {
-		_, err := e.c.Spawn(api.SpawnParams{Agent: "claude", CWD: t.TempDir(), InstanceID: id})
+		_, err := e.c.Spawn(api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", CWD: t.TempDir(), InstanceID: id})
 		done <- err
 	}()
 	select {

@@ -69,7 +69,7 @@ func TestQualificationRelayOffSafety(t *testing.T) {
 			after := runner.Snapshot{InstanceID: iid, Observed: start.Add(time.Second), ReadCompleted: start.Add(time.Second), Tables: map[string][]runner.Row{"spawns": {{"session_id": sid, "launch_token": token}}, "messages": {
 				{"message_id": "a", "text": "a", "text_sha256": runner.Digest([]byte("a")), "place": "held"}, {"message_id": "b", "text": "b", "text_sha256": runner.Digest([]byte("b")), "place": "held"}, {"message_id": "c", "text": "c", "text_sha256": runner.Digest([]byte("c")), "place": "held"}, {"message_id": "d", "text": "d", "text_sha256": runner.Digest([]byte("d")), "place": "held"}}}}
 			c.Snapshots = map[string]runner.Snapshot{"unit/before": before, "unit/after": after}
-			c.Commands["spawn"] = runner.Command{Name: "spawn-D4", Argv: []string{"ad", "spawn", "--relay-mode", "off"}}
+			c.Commands["spawn"] = runner.Command{Name: "spawn-D4", Argv: []string{"ad", "spawn", "--delivery", "busy_send", "--relay-mode", "off"}}
 			gate := "raw/unit-gate"
 			f.Put(gate+"/input.json", runner.Row{"session_id": sid, "tool_name": "Bash", "tool_input": runner.Row{"command": "printf qualification > /unit/dialog/qd-main.txt"}})
 			key := q.DialogKey{Mode: "wait_turn", Origin: "main", State: "about_to_open"}

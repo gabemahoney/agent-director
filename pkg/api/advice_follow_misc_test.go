@@ -92,9 +92,9 @@ func TestAdviceFollow_F11_StateChangedAtSinceYourTime(t *testing.T) {
 			t.Fatalf("%s not applied: %s", event, a.Reason)
 		}
 		got, row, listed := clientReported(t, c, id)
-		if got.State != want || !row.LastSeenAt.After(old) || !listed.LastSeenAt.After(old) {
-			t.Fatalf("after %s: state %q, last_seen_at get %v, list %v; want %s, moved past %v",
-				event, got.State, row.LastSeenAt, listed.LastSeenAt, want, old)
+		if got.State != want || !row.LastSeenAt.After(old) {
+			t.Fatalf("after %s: state %q, get last_seen_at %v; want %s, moved past %v",
+				event, got.State, row.LastSeenAt, want, old)
 		}
 		return row, listed
 	}

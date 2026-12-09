@@ -47,6 +47,9 @@ func TestLaunchProgram(t *testing.T) {
 		{"spawn", map[string][]string{"claude": {"--settings"}, "codex": {"--no-daemon", "--no-alt-screen"}}, func(t *testing.T, agent, path string) ([]string, string) {
 			e := newLaunchEnv(t)
 			e.r.Agent, e.r.AgentArgs = agent, nil
+			if agent != store.AgentClaude {
+				e.r.Delivery = nil
+			}
 			setLaunchPath(&e.cfg, agent, path)
 			id := e.mustLaunch()
 			return e.onlyCreate().Command, fmt.Sprintf("%+v", e.row(id))
@@ -54,6 +57,9 @@ func TestLaunchProgram(t *testing.T) {
 		{"reuse", map[string][]string{"claude": {"--settings"}, "codex": {"--no-daemon", "--no-alt-screen"}}, func(t *testing.T, agent, path string) ([]string, string) {
 			e := newLaunchEnv(t)
 			e.r.Agent, e.r.AgentArgs = agent, nil
+			if agent != store.AgentClaude {
+				e.r.Delivery = nil
+			}
 			setLaunchPath(&e.cfg, agent, path)
 			c, err := ComposeLaunch(e.r, e.cfg)
 			if err != nil {
@@ -136,6 +142,7 @@ func TestComposeRefusesUnknownAgents(t *testing.T) {
 		{"ComposeLaunch", func(t *testing.T, agent string) error {
 			e := newLaunchEnv(t)
 			e.r.Agent = agent
+			e.r.Delivery = nil
 			c, err := ComposeLaunch(e.r, e.cfg)
 			if err != nil && (len(c.Create.Command) != 0 || c.Row.InstanceID != "") {
 				t.Errorf("ComposeLaunch returned %+v with its error; want the zero value", c)
@@ -177,6 +184,7 @@ func TestCodexLaunchWritesNoClaudeJSON(t *testing.T) {
 	stub := withStubClaudeJSON(t)
 	seedFile(t, stub, seed)
 	e.r.Agent = store.AgentCodex
+	e.r.Delivery = nil
 
 	id, outcome := e.mustLaunchOutcome()
 
@@ -197,9 +205,9 @@ func TestCodexLaunchWritesNoClaudeJSON(t *testing.T) {
 func TestReuseRetryNamesTheAgent(t *testing.T) {
 	const optIn = "a retry with this id uses the reuse opt-in reuse_finished (--reuse-finished on the CLI) and "
 	for agent, tail := range map[string]string{
-		"claude": "agent claude (--agent claude on the CLI)",
+		"claude": "agent claude (--agent claude on the CLI) and delivery busy_send or typed in the Template or on the call",
 		"codex":  "agent codex (--agent codex on the CLI)",
-		"":       "the row's agent, which get shows",
+		"":       "the row's agent, which get shows and, for Claude, delivery busy_send or typed in the Template or on the call",
 	} {
 		if got := ReuseRetry(agent); got != optIn+tail {
 			t.Errorf("ReuseRetry(%q) = %q; want %q", agent, got, optIn+tail)

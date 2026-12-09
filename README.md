@@ -53,7 +53,11 @@ with Claude Code, and `--schedule` to also schedule the two sweeps (see
 
 ```sh
 agent=claude   # or codex; cursor on Linux
-id=$(agent-director spawn --cwd "$PWD" --agent "$agent" -- "what is 2+2?" | jq -r '.instance_id')
+if [ "$agent" = claude ]; then
+    id=$(agent-director spawn --cwd "$PWD" --agent "$agent" --delivery busy_send -- "what is 2+2?" | jq -r '.instance_id')
+else
+    id=$(agent-director spawn --cwd "$PWD" --agent "$agent" -- "what is 2+2?" | jq -r '.instance_id')
+fi
 
 agent-director list --state waiting
 

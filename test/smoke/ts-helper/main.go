@@ -27,6 +27,8 @@
 //	                     default; --subagent-id is generated if empty).
 //	seed-template        Write a .toml template file.
 //	seed-empty-store     Initialise a fresh SQLite store.
+//	seed-codex-goal      Create a qualified WAL goal fixture at --codex-home,
+//	                     for --thread-id and --status (none means no row).
 //	seed-row-session     Write a seeded row's own labelled session and pane
 //	                     into test/fake-tmux's table for the row's socket
 //	                     (--capture sets the pane's capture text;
@@ -71,6 +73,7 @@ func main() {
 
 // availableSubcmds is the ordered list used for error messages and json-schema.
 var availableSubcmds = []string{
+	"seed-codex-goal",
 	"seed-droid-guard",
 	"seed-spawn",
 	"seed-parent-child",
@@ -102,6 +105,8 @@ func dispatch(args []string, stdout, stderr io.Writer) int {
 	}
 
 	switch args[0] {
+	case "seed-codex-goal":
+		return cmdSeedCodexGoal(args[1:], stdout, stderr)
 	case "seed-droid-guard":
 		return cmdSeedDroidGuard(args[1:], stdout, stderr)
 	case "seed-spawn":
@@ -156,6 +161,7 @@ func cmdSeedSpawn(args []string, stdout, stderr io.Writer) int {
 		id                 = fs.String("id", "", "instance_id (UUID); auto-generated if empty")
 		relayMode          = fs.String("relay-mode", "off", "relay_mode value (on|off); defaults to off")
 		sessionID          = fs.String("session-id", "", "session_id; non-empty enables resume pre-flight")
+		readinessFixture   = fs.String("readiness-fixture", "", "prepare readiness through the shared stand-in: mismatch, failed, watched, prompt, resume-goal or resume-watched")
 		codexErroredTurn   = fs.Bool("codex-errored-turn", false, "seed the captured errored Codex turn's agent, session and rollout")
 		contextFixture     = fs.String("context-fixture", "", "named sanitized context fixture; seeds its agent, session and transcript")
 		contextWriterPID   = fs.Int("context-writer-pid", 0, "live test-owned process retained by the caller for fresh Codex context")
@@ -288,6 +294,12 @@ func cmdSeedSpawn(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		printError(stderr, err)
 		return 1
+	}
+	if *readinessFixture != "" {
+		if _, err := apitest.PrepareCodexReadiness(*storePath, instanceID, *readinessFixture); err != nil {
+			printError(stderr, err)
+			return 1
+		}
 	}
 	if *wakePath != "" {
 		if err := apitest.SeedBusySendRoute(*storePath, instanceID, "claude_hooks", *wakePath); err != nil {
@@ -616,6 +628,7 @@ func cmdSeedEmptyStore(args []string, stdout, stderr io.Writer) int {
 // result fields and their JSON types.  This is intentionally a simple
 // observability aid rather than a full JSON Schema document.
 var resultSchemas = map[string]map[string]string{
+	"seed-codex-goal":       {"path": "string"},
 	"seed-droid-guard":      {"list": "string", "config": "string"},
 	"install-write-failure": {"handle": "string"},
 	"remove-write-failure":  {"handle": "string"},

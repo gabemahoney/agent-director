@@ -112,7 +112,11 @@ func agentSpelling(agent string) string {
 // reuse opt-in in its one spelling (reuseOptIn), then the agent
 // (agentSpelling).
 func reuseSpawn(agent string) string {
-	return reuseOptIn + " and " + agentSpelling(agent)
+	args := reuseOptIn + " and " + agentSpelling(agent)
+	if agent == "" || agent == agentClaude {
+		args += " and delivery busy_send or typed in the Template or on the call"
+	}
+	return args
 }
 
 // heldNameFree ends the retry guidance's opted-in retry.
@@ -406,9 +410,9 @@ func DescSpawnHeldName() DescCase {
 	return DescCase{
 		Name: "spawn manifest, held name",
 		Require: []string{
-			"already held", "ends its new row at once", "ErrTmuxSessionConflict naming the holder",
+			"Name held", "ends its new row at once", "ErrTmuxSessionConflict names the holder",
 			"holder vanished", "ErrTmuxSessionConflict is CONFLICT (permanent until a human looks)",
-			"another row's", "another agent-director store", "must not be ended", "no valid instance id",
+			"another row's/store's session is another agent; never end it", "no valid instance id",
 			OperatorActionsDoc, "spawn the id again with " + reuseOptInSpelling + " and the row's agent",
 		},
 		MustNot: []string{

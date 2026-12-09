@@ -317,7 +317,7 @@ func TestEnvelopeParityPaneOnly(t *testing.T) {
 				if verb == "list" {
 					args, toolArgs = []string{verb}, `{}`
 				}
-				fixture := apitest.ReadSurfaceCase{Params: map[string]any{"instance_id": id}}
+				fixture := apitest.ReadSurfaceCase{Verb: verb, Params: map[string]any{"instance_id": id}}
 				from := time.Now()
 				out, stderr, code := runCLIWithHome(t, home, args...)
 				if code != 0 || stderr != "" {

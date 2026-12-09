@@ -63,6 +63,17 @@
 //     sees how long a store connection waits for it ([store]
 //     busy_timeout_ms, b.c7f).
 //
+// # Light Row surface contract
+//
+// SeedLightListFixture extends SeedSpawn and the display/family fixtures for
+// Go, CLI and MCP. CheckLightList rejects extra fields; CheckLightListMatchesMany
+// compares every retained value and Family Summary marker without masking
+// Full Row confirmations. It never imports pkg/api or derives expected keys
+// from the production type or manifest.
+// CheckRetainedCursorLightList uses registered Cursor bindings and a SQLite
+// version conflict to check actual CLI/MCP fallback rows and final markers.
+// Future Light Row tests must reuse these helpers for the checks they cover.
+//
 // # Read-surface goldens (b.3ie)
 //
 //   - SeedReadSurfaceStore seeds the fixed store (a row in every state, rows

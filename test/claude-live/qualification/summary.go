@@ -246,7 +246,7 @@ func AggregateQualification(ledger Ledger, captures []Capture, previous *Qualifi
 	}
 	// ci remains mandatory and separately charged, although it is not one of
 	// the six selected shakedown invocations.
-	if len(byPhase["signals"]) == 0 {
+	if ledger.Kind != DeliverySwitchPhase && len(byPhase["signals"]) == 0 {
 		for _, c := range captures {
 			checks := c.ciResults()
 			if aggregateResults(checks) == "pass" {
@@ -259,6 +259,9 @@ func AggregateQualification(ledger Ledger, captures []Capture, previous *Qualifi
 		}
 	}
 	for _, phase := range Registry() {
+		if (ledger.Kind == DeliverySwitchPhase) != (phase.ID == DeliverySwitchPhase) {
+			continue
+		}
 		checks := byPhase[phase.ID]
 		if slices.Contains(ledger.Selected, phase.ID) && phase.ID != "signals" && !current[phase.ID] {
 			checks = PhaseResult(runner.Manifest{Phase: phase.ID}, nil).Results
@@ -291,7 +294,11 @@ func AggregateQualification(ledger Ledger, captures []Capture, previous *Qualifi
 			}
 		}
 	}
-	s.Coverage = ResolveCoverageEvidence(captures, byPhase)
+	for _, row := range ResolveCoverageEvidence(captures, byPhase) {
+		if (ledger.Kind == DeliverySwitchPhase) == slices.Contains(row.Phases, DeliverySwitchPhase) {
+			s.Coverage = append(s.Coverage, row)
+		}
+	}
 	if previous != nil {
 		old := map[string]CoverageEvidence{}
 		for _, row := range previous.Coverage {
@@ -319,10 +326,15 @@ func AggregateQualification(ledger Ledger, captures []Capture, previous *Qualifi
 	}
 	sort.SliceStable(s.ForceStates, func(i, j int) bool { return s.ForceStates[i].SignalID < s.ForceStates[j].SignalID })
 	scopes := AggregatePhaseResults(ledger.Kind, ledger.Selected, byPhase, s.Coverage, s.Results)
-	s.MeasurementGaps = measurementGaps(byPhase, s.Coverage, s.Results)
+	if ledger.Kind != DeliverySwitchPhase {
+		s.MeasurementGaps = measurementGaps(byPhase, s.Coverage, s.Results)
+	}
 	s.Results = scopes.Results
 	s.SelectedStatus, s.FullStatus, s.MeasurementStatus, s.Status = scopes.SelectedStatus, scopes.FullStatus, scopes.MeasurementStatus, scopes.Status
 	s.Rerun = "qualification-rerun --ledger LEDGER --attempt NEW --allowance N --phase SELECTED --dialog-cases D1,D2,D3,D4,D5,D6 --previous SUMMARY_JSON (new explicit MI authority required)"
+	if ledger.Kind == DeliverySwitchPhase {
+		s.Rerun = "No retry or extra phase authorized; stop for the Managing Intelligence."
+	}
 	return s, nil
 }
 
@@ -342,10 +354,28 @@ type ScopeResults struct {
 // Future status-only consumers must reuse this seam without treating it as
 // capture validation; see docs/architecture.md.
 func AggregatePhaseResults(kind string, selectedPhases []string, phases map[string][]runner.Result, coverage []CoverageEvidence, prerequisites []runner.Result) ScopeResults {
+	if kind == DeliverySwitchPhase {
+		checks := append([]runner.Result{}, prerequisites...)
+		phaseChecks := phases[DeliverySwitchPhase]
+		if len(phaseChecks) == 0 {
+			phaseChecks = PhaseResult(runner.Manifest{Phase: DeliverySwitchPhase}, nil).Results
+		}
+		checks = append(checks, phaseChecks...)
+		for _, row := range coverage {
+			if slices.Contains(row.Phases, DeliverySwitchPhase) {
+				checks = append(checks, result(row.ID, row.Status, row.Reason, "kept delivery cases", row.Results))
+			}
+		}
+		status := aggregateResults(checks)
+		return ScopeResults{Status: status, SelectedStatus: status, FullStatus: "not_completed", MeasurementStatus: "not_completed", Results: checks}
+	}
 	full := append([]runner.Result{}, prerequisites...)
 	selected := append([]runner.Result{}, prerequisites...)
 	measure := append([]runner.Result{}, prerequisites...)
 	for _, phase := range Registry() {
+		if phase.ID == DeliverySwitchPhase {
+			continue
+		}
 		checks := phases[phase.ID]
 		if len(checks) == 0 {
 			checks = PhaseResult(runner.Manifest{Phase: phase.ID}, nil).Results
@@ -359,6 +389,9 @@ func AggregatePhaseResults(kind string, selectedPhases []string, phases map[stri
 		}
 	}
 	for _, row := range coverage {
+		if slices.Contains(row.Phases, DeliverySwitchPhase) {
+			continue
+		}
 		if row.Status == "named_premise" || row.Status == "claude_inapplicable" {
 			continue
 		}

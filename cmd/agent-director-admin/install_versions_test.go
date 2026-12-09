@@ -22,9 +22,10 @@ import (
 func TestVersionAdminFacts(t *testing.T) {
 	home := t.TempDir()
 	core, digest := store.BusySendCoreContractIdentity()
-	// b.kii PM1 deliberately replaces the unreleased v21 declarations.
+	// b.kii PM1 deliberately replaces the unreleased v21 declarations, and
+	// b.7ff D2 appends spawns.template_name to them.
 	// Pin independently so runtime/admin agreeing on stale facts cannot pass.
-	if core != "busy-send-core-v1:" || digest != "48949be96b1ee5db31161ee71b9d2aa594003801298819194c64b05446612601" {
+	if core != "busy-send-core-v1:" || digest != "1ac85adca8b51496fec7e8e05c54bccfc20d5d83889e8fbe5295f9212461f70a" {
 		t.Fatalf("compiled core = %s/%s; want final capability contract", core, digest)
 	}
 	covered := store.BusySendCoveredAgents()

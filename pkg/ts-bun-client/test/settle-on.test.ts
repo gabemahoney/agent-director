@@ -3,7 +3,7 @@
  * status, get and list report the settled state and nothing else changes: over
  * ts-helper's read-surface store (rows scrambled to read as `settled[state]`)
  * every result is its settle-off golden with only `state` read as settled and
- * its state record that settled value's (no new field, no new state value; a
+ * its Full Row/status state record that settled value's (no new field, no new state value; a
  * raw value's record never follows it), and list's state filter and limit apply to
  * the settled state. A row's settle columns placed by ts-helper set-settle read
  * the settled state until the raw one has held settle_ms.
@@ -57,9 +57,11 @@ function expected(c: ReadSurfaceCase, settled: Record<string, string>, records: 
   const asSettled = (row: Row, id = String(row.instance_id)): Row => {
     expect(Object.keys(settled)).toContain(row.state);
     expect(["working", "waiting"]).toContain(String(row.family_state));
+    const result = { ...row, state: settled[row.state]!, family_state: row.family_state === "working" ? "waiting" : "working" };
+    if (c.verb === "list") return result;
     expect(Object.keys(records)).toContain(id);
     const confirmations = { ...(row.confirmations as Record<string, unknown>), state: records[id] };
-    return { ...row, state: settled[row.state]!, family_state: row.family_state === "working" ? "waiting" : "working", confirmations };
+    return { ...result, confirmations };
   };
   if (c.verb !== "list") return asSettled(golden(c.name) as Row, String(c.params.instance_id));
   const all = (golden("list") as { spawns: Row[] }).spawns.map((row) => asSettled(row));
@@ -78,7 +80,7 @@ test("settle-on: status, get and list give each golden with only the state read 
     for (const c of table.cases) {
       const from = Date.now();
       const result = await call(client, c);
-      const got = JSON.parse(normalizeProbes(JSON.stringify(result), from, Date.now(), first, String(c.params.instance_id ?? "")));
+      const got = JSON.parse(normalizeProbes(JSON.stringify(result), from, Date.now(), first, String(c.params.instance_id ?? ""), c.verb));
       expect({ case: c.name, result: got }).toEqual({ case: c.name, result: expected(c, settled, records) });
     }
   });

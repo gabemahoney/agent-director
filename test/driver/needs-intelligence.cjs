@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Fallen-back permission requests in the Docker harness (needs-intelligence
 // Epic), against the shipped binary. b.zpv: a known permission request never
-// shows needs_intelligence, however long it waits, on every agent with the
-// relay on and on Cursor with it off: public reads report check_permission
-// with no displayed_state, list --state check_permission lists the row, a
+// shows needs_intelligence. These seeded rows have no later lifecycle hooks,
+// so public reads retain check_permission with no displayed_state,
+// list --state check_permission lists the row, a
 // read still establishes and persists the request's fallback clock, and the
 // send-keys/decide guards still refuse. Busy Codex pause ends its owned process
 // keylessly (b.y7g); Cursor pause still refuses.
@@ -42,9 +42,8 @@ const BUSY_RETRY_MS = 10000;
 const TIMEOUT_S = 1;
 const STATUS_KEYS = ['confirmations', 'context', 'failure_reason', 'family_state', 'idle_screen_availability', 'process_liveness', 'state'];
 const DETAIL_KEYS = ['displayed_state', 'since', 'request_token', 'tool_name', 'unchanged_minutes', 'stuck_reason'];
-// A list row's keys present on every row, and those present only on some.
-const LIST_KEYS = ['agent', 'confirmations', 'cwd', 'family_state', 'idle_screen_availability', 'instance_id', 'labels', 'last_seen_at', 'last_turn_errored', 'permission_requests', 'process_liveness', 'relay_mode', 'started_at', 'state', 'state_changed_at', 'tmux_session_name'];
-const LIST_OPTIONAL = ['ended_at', 'launch_started_at', 'liveness_note', 'liveness_unverified_since', 'parent_id'];
+// These root Codex/Cursor Light Rows have no optional fields.
+const LIST_KEYS = ['agent', 'family_state', 'instance_id', 'labels', 'prompt_marker', 'state', 'state_changed_at'];
 const q = value => "'" + String(value).replaceAll("'", "''") + "'";
 const availability = agent => agent === 'cursor' ? 'unavailable' : 'available';
 
@@ -204,8 +203,7 @@ if (mode === 'public') {
  assert.deepEqual(list.data.spawns.map(r => r.instance_id).sort(), ids, 'list --state check_permission');
  for (const row of list.data.spawns) {
   assert.equal(row.state, 'check_permission', `${row.instance_id} list: state`);
-  assert.equal(row.idle_screen_availability, availability(row.agent), `${row.instance_id} list: idle_screen_availability`);
-  assert.deepEqual(Object.keys(row).filter(key => !LIST_OPTIONAL.includes(key)).sort(), LIST_KEYS, `${row.instance_id} list: keys`);
+  assert.deepEqual(Object.keys(row).sort(), LIST_KEYS, `${row.instance_id} list: keys`);
  }
  const shown = call('list', '--state', 'needs_intelligence');
  assert.equal(shown.status, 0, shown.stderr);

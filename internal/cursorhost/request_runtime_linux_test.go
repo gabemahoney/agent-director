@@ -5,6 +5,7 @@ package cursorhost
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -278,20 +279,72 @@ func TestCursorPublicWaitingPromptAdmission(t *testing.T) {
 			}
 			consumed := make(chan struct{})
 			secondConsumed := make(chan struct{})
-			var once sync.Once
-			// The redraw of an unsubmitted sentinel proves Enter's admission callback
-			// has run. It conveys input consumption only, never inferred public state.
-			pane := &observedWire{observe: func(p []byte) {
-				if bytes.Equal(p, []byte("\r\x1b[2K> ~")) {
-					once.Do(func() { close(consumed) })
-				}
-				if bytes.Equal(p, []byte("\r\x1b[2K> ^")) {
-					close(secondConsumed)
-				}
-			}}
+			var firstOnce, secondOnce sync.Once
+			// b.gfx: real emit returns after consumption-time admission and mailbox
+			// insertion. A delayed or omitted redraw cannot establish that boundary.
+			starter := func(in *os.File, out io.Writer, emit func(terminalInput), admit func() bool, choices ...func(rune) (string, string, bool)) func() {
+				return terminalLoop(in, out, func(v terminalInput) {
+					emit(v)
+					switch v.text {
+					case "typed":
+						firstOnce.Do(func() { close(consumed) })
+					case "second":
+						secondOnce.Do(func() { close(secondConsumed) })
+					}
+				}, admit, choices...)
+			}
+			pane := &observedWire{}
 			done := make(chan error, 1)
 			ended := false
-			go func() { done <- Run(Options{Runtime: e.runtime.Program, InitialPrompt: tc.initial}, slave, pane) }()
+			checkRunning := func(label string) {
+				t.Helper()
+				select {
+				case runErr := <-done:
+					ended = true
+					t.Fatalf("%s: Run ended %v; pane=%s", label, runErr, pane.bytes())
+				default:
+				}
+			}
+			waitProgress := func(label string, predicate func() bool) {
+				t.Helper()
+				until := time.Now().Add(testWaitBudget(cursorProgressWatchdog))
+				for {
+					checkRunning(label)
+					if predicate() {
+						checkRunning(label)
+						return
+					}
+					if time.Now().After(until) {
+						ready := predicate()
+						checkRunning(label)
+						if ready {
+							return
+						}
+						t.Fatalf("%s: progress watchdog expired; pane=%s", label, pane.bytes())
+					}
+					time.Sleep(time.Millisecond)
+				}
+			}
+			waitRun := func() (error, bool) {
+				timer := time.NewTimer(testWaitBudget(cursorProgressWatchdog))
+				defer timer.Stop()
+				select {
+				case runErr := <-done:
+					ended = true
+					return runErr, true
+				case <-timer.C:
+					select {
+					case runErr := <-done:
+						ended = true
+						return runErr, true
+					default:
+						return nil, false
+					}
+				}
+			}
+			go func() {
+				done <- runWithInput(Options{Runtime: e.runtime.Program, InitialPrompt: tc.initial}, slave, pane, openTranscript, starter)
+			}()
 			t.Cleanup(func() {
 				if ended {
 					return
@@ -299,26 +352,17 @@ func TestCursorPublicWaitingPromptAdmission(t *testing.T) {
 				os.WriteFile(filepath.Join(dir, "release"), nil, 0600)
 				os.WriteFile(filepath.Join(secondDir, "release"), nil, 0600)
 				master.Write([]byte("\x15/exit\r"))
-				select {
-				case err := <-done:
-					if err != nil {
-						t.Errorf("Run exit: %v; pane %s", err, pane.bytes())
-					}
-				case <-time.After(testWaitBudget(5 * time.Second)):
+				if runErr, finished := waitRun(); !finished {
 					slave.Close()
-					t.Error("Run cleanup timed out")
+					t.Error("Run cleanup progress watchdog expired")
+				} else if runErr != nil {
+					t.Errorf("Run exit: %v; pane %s", runErr, pane.bytes())
 				}
 			})
-			until := time.Now().Add(testWaitBudget(3 * time.Second))
-			for {
-				if _, err := os.Stat(filepath.Join(dir, "entered")); err == nil {
-					break
-				}
-				if time.Now().After(until) {
-					t.Fatalf("actual %s/%s report barrier not reached; pane %s", tc.event, tc.phase, pane.bytes())
-				}
-				time.Sleep(time.Millisecond)
-			}
+			waitProgress(fmt.Sprintf("actual %s/%s report barrier", tc.event, tc.phase), func() bool {
+				_, err := os.Stat(filepath.Join(dir, "entered"))
+				return err == nil
+			})
 			row, err := e.s.GetSpawn(e.binding.InstanceID)
 			if err != nil || row.State != tc.state {
 				t.Fatalf("actual committed row=%+v err=%v want=%s", row, err, tc.state)
@@ -347,11 +391,14 @@ func TestCursorPublicWaitingPromptAdmission(t *testing.T) {
 			if _, err = master.Write([]byte(tc.keys + "~")); err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case <-consumed:
-			case <-time.After(testWaitBudget(time.Second)):
-				t.Fatal("terminal reader did not consume submitted Enter before hook release")
-			}
+			waitProgress("submitted Enter consumed before hook release", func() bool {
+				select {
+				case <-consumed:
+					return true
+				default:
+					return false
+				}
+			})
 			// Restore authority only after consumption: a refused Enter must never
 			// become a queued turn when readiness later returns.
 			switch tc.loss {
@@ -369,30 +416,38 @@ func TestCursorPublicWaitingPromptAdmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.second {
-				until = time.Now().Add(testWaitBudget(3 * time.Second))
-				for {
-					if _, err := os.Stat(filepath.Join(secondDir, "entered")); err == nil {
-						break
-					}
-					if time.Now().After(until) {
-						t.Fatalf("first turn did not reach post-confirm submission barrier: %s", pane.bytes())
-					}
-					time.Sleep(time.Millisecond)
-				}
+				waitProgress("post-confirm submission report barrier", func() bool {
+					_, err := os.Stat(filepath.Join(secondDir, "entered"))
+					return err == nil
+				})
 				if _, err := master.Write([]byte("\x15second\r^")); err != nil {
 					t.Fatal(err)
 				}
-				select {
-				case <-secondConsumed:
-				case <-time.After(testWaitBudget(time.Second)):
-					t.Fatal("second Enter not consumed before first turn completes")
-				}
+				waitProgress("second Enter consumed before first turn completes", func() bool {
+					select {
+					case <-secondConsumed:
+						return true
+					default:
+						return false
+					}
+				})
 				if err := os.WriteFile(filepath.Join(secondDir, "release"), nil, 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
-			until = time.Now().Add(testWaitBudget(2 * time.Second))
-			for {
+			// b.gfx: admission is prompt; protected completion/reporting has no
+			// two-second promise. Observe all conjuncts under the progress watchdog.
+			until := time.Now().Add(testWaitBudget(cursorProgressWatchdog))
+			var missing []string
+			var lastRow store.Spawn
+			var lastGetErr error
+			complete := func() bool {
+				select {
+				case runErr := <-done:
+					ended = true
+					t.Fatalf("completion observation: Run ended %v; pane=%s", runErr, pane.bytes())
+				default:
+				}
 				frames := e.runtime.Frames(t)
 				prompts, typed := 0, false
 				for _, f := range frames {
@@ -404,25 +459,52 @@ func TestCursorPublicWaitingPromptAdmission(t *testing.T) {
 				refused := bytes.Contains(pane.bytes(), []byte("Cursor input refused while starting or busy"))
 				completed, getErr := e.s.GetSpawn(e.binding.InstanceID)
 				initialSeen := tc.initial == "" || prompts >= 1
-				if getErr == nil && completed.State == store.StateWaiting && initialSeen && prompts == tc.wantPrompts && (refused || typed) {
-					break
+				lastRow, lastGetErr = completed, getErr
+				missing = missing[:0]
+				if getErr != nil {
+					missing = append(missing, "successful GetSpawn")
+				} else if completed.State != store.StateWaiting {
+					missing = append(missing, "committed waiting state")
 				}
+				if !initialSeen {
+					missing = append(missing, "initial prompt")
+				}
+				if prompts != tc.wantPrompts {
+					missing = append(missing, fmt.Sprintf("exact prompt count (got %d, want %d)", prompts, tc.wantPrompts))
+				}
+				if !refused && !typed {
+					missing = append(missing, "typed prompt or explicit refusal")
+				}
+				return len(missing) == 0
+			}
+			for !complete() {
 				if time.Now().After(until) {
-					t.Fatalf("no actual admission/refusal outcome after hook release: frames=%v pane=%s", frames, pane.bytes())
+					if complete() {
+						break
+					}
+					var outcomes []submissionRecord
+					path := row.JSONLPath
+					if lastRow.JSONLPath != "" {
+						path = lastRow.JSONLPath
+					}
+					raw, readErr := os.ReadFile(path)
+					for _, line := range bytes.Split(raw, []byte{'\n'}) {
+						var r submissionRecord
+						if json.Unmarshal(line, &r) == nil && r.Kind == "turn_outcome" {
+							outcomes = append(outcomes, r)
+						}
+					}
+					t.Fatalf("completion watchdog expired: missing=%v row=%+v getErr=%v frames=%v protectedCompletionPresent=%t outcomes=%+v transcriptErr=%v pane=%s", missing, lastRow, lastGetErr, e.runtime.Frames(t), len(outcomes) > 0, outcomes, readErr, pane.bytes())
 				}
 				time.Sleep(time.Millisecond)
 			}
 			if _, err = master.Write([]byte("\x15/exit\r")); err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case err = <-done:
-				if err != nil {
-					t.Fatalf("Run ended: %v; pane %s", err, pane.bytes())
-				}
-				ended = true
-			case <-time.After(testWaitBudget(3 * time.Second)):
-				t.Fatal("Run did not process queued submission and exit")
+			if runErr, finished := waitRun(); !finished {
+				t.Fatal("Run and cleanup progress watchdog expired after exit")
+			} else if runErr != nil {
+				t.Fatalf("Run ended: %v; pane %s", runErr, pane.bytes())
 			}
 			frames := e.runtime.Frames(t)
 			prompts := 0

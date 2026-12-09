@@ -14,6 +14,80 @@ import (
 )
 
 // These histories are synthetic accounting inputs, never live qualification evidence.
+func TestDeliverySwitchAccounting(t *testing.T) {
+	id := Identity{Run: "synthetic", Attempt: "once", Candidate: "candidate", Product: "product", Provider: "provider", Kit: "kit"}
+	newLedger := func(t *testing.T) Ledger {
+		t.Helper()
+		l, err := NewLedger(id, DeliverySwitchPhase, SignalCharge{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	for _, exitStarts := range []int{0, 1} {
+		t.Run(fmt.Sprint("DS4-", exitStarts), func(t *testing.T) {
+			l := newLedger(t)
+			if !reflect.DeepEqual(l.Selected, []string{DeliverySwitchPhase}) || len(l.DialogCases) != 0 || l.Allowances[id.Attempt] != 6 {
+				t.Fatalf("authority: %+v", l)
+			}
+			for i := 1; i <= 6; i++ {
+				slot := fmt.Sprintf("DS%d", i)
+				if err := Reserve(&l, Charge{ID: slot, Phase: DeliverySwitchPhase, Attempt: id.Attempt, Reserved: 1}); err != nil {
+					t.Fatal(err)
+				}
+				n := 1
+				if i == 4 {
+					n = exitStarts
+				}
+				if err := Reconcile(&l, slot, "launch", slot, n, []string{"synthetic/" + slot}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a, err := AccountTurns(l)
+			if err != nil || a.Historical != 0 || a.CI != 0 || a.PriorActual != 0 || a.Reserved != 6 || a.Actual != 5+exitStarts || a.DeliverySwitchRemaining != 0 {
+				t.Fatalf("accounting: %+v %v", a, err)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*Ledger)
+	}{
+		{"selection", func(l *Ledger) { l.Selected = []string{"groups"} }},
+		{"mixed-selection", func(l *Ledger) { l.Selected = append(l.Selected, "groups") }},
+		{"ci-count", func(l *Ledger) { l.Signals.Actual = 1 }},
+		{"ci-capture", func(l *Ledger) { l.Signals.Capture = "synthetic-ci" }},
+		{"prior", func(l *Ledger) { l.Prior = &PriorLedger{} }},
+		{"history", func(l *Ledger) { l.History = map[string]AttemptAuthority{"old": {Identity: id}} }},
+		{"previous", func(l *Ledger) { l.Identity.Previous = "old" }},
+		{"dialogs", func(l *Ledger) { l.DialogCases = []string{"D1"} }},
+		{"expanded", func(l *Ledger) { l.Allowances[id.Attempt] = 7 }},
+		{"rerun", func(l *Ledger) { l.Allowances["again"] = 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLedger(t)
+			tc.change(&l)
+			before, _ := json.Marshal(l)
+			path := filepath.Join(t.TempDir(), "ledger.json")
+			if err := os.WriteFile(path, before, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := UpdateLedger(path, func(l *Ledger) error {
+				return Reserve(l, Charge{ID: "DS1", Phase: DeliverySwitchPhase, Attempt: id.Attempt, Reserved: 1})
+			}); err == nil {
+				t.Fatal("incompatible authority accepted")
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("refusal changed durable ledger: %v", err)
+			}
+		})
+	}
+	if _, err := NewLedger(id, DeliverySwitchPhase, SignalCharge{Capture: "synthetic-ci"}); err == nil {
+		t.Fatal("CI authority accepted at initialization")
+	}
+}
+
 func TestAccountingApprovedBudgets(t *testing.T) {
 	for _, tc := range []struct {
 		name string

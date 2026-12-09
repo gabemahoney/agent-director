@@ -10,12 +10,15 @@ package store_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/gabemahoney/agent-director/internal/hook"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
@@ -506,7 +509,8 @@ func hgRawRow(t *testing.T, f *v5Store, id string) map[string]any {
 // owned main-agent Claude UserPromptSubmit (gate.ClaudeTurnStart) advances
 // turn_starts by one in the statement of its applied working write, or of its
 // held write under an open permission request, which changes nothing else but
-// idle_since (cleared) and the version, even when idle_since was already NULL.
+// idle_since (cleared), the version and optional predecessor history, even
+// when idle_since was already NULL.
 // A Codex row, another session's row, a hook the handler did not mark (a
 // subagent's) or one whose gate does not hold counts nothing, and a held write
 // that counts nothing writes nothing. A transaction failing at COMMIT after
@@ -627,9 +631,147 @@ func TestHookGateClaudeTurnStart(t *testing.T) {
 					want[k] = v
 				}
 				want["turn_starts"], want["row_version"], want["idle_since"] = before["turn_starts"].(int64)+tc.turns, before["row_version"].(int64)+1, nil
+				if tc.turns > 0 {
+					// b.iyw: a held start now also records bounded predecessor
+					// history. Its original state evidence must stay intact.
+					var oldEvidence, newEvidence map[string]any
+					if err := json.Unmarshal([]byte(before["state_evidence"].(string)), &oldEvidence); err != nil {
+						t.Fatal(err)
+					}
+					if err := json.Unmarshal([]byte(after["state_evidence"].(string)), &newEvidence); err != nil {
+						t.Fatal(err)
+					}
+					wantHistory := map[string]any{"session": before["session_id"], "token": before["launch_token"],
+						"life": float64(before["life_number"].(int64)), "starts": float64(before["turn_starts"].(int64) + tc.turns),
+						"last": "", "previous": []any{}}
+					if !reflect.DeepEqual(newEvidence["claude_end"], wantHistory) {
+						t.Fatalf("held start history = %v; want %v", newEvidence["claude_end"], wantHistory)
+					}
+					delete(newEvidence, "claude_end")
+					if !reflect.DeepEqual(newEvidence, oldEvidence) {
+						t.Fatalf("held start changed original evidence: got %v; want %v", newEvidence, oldEvidence)
+					}
+					want["state_evidence"] = after["state_evidence"]
+				}
 			}
 			if !reflect.DeepEqual(after, want) {
 				t.Errorf("row after the hook:\n got  %v\n want %v", after, want)
+			}
+		})
+	}
+}
+
+// b.iyw CR1: counted held starts must establish predecessor order even when
+// a legacy row has no state confirmation. The optional history is not one.
+func TestHookGateClaudeEndHeldLegacyEvidence(t *testing.T) {
+	for _, evidence := range []struct {
+		name  string
+		value any
+	}{
+		{"SQL_NULL", nil},
+		{"JSON_null", "null"},
+		{"array", "[]"},
+		{"number", "42"},
+		{"string", `"legacy"`},
+		{"malformed", "not JSON"},
+		{"object", `{"retained":"legacy"}`},
+	} {
+		for _, event := range []string{"Stop", "StopFailure", "Notification"} {
+			t.Run(evidence.name+"/"+event, func(t *testing.T) {
+				f := newV5Store(t)
+				id := hgSeed(t, f, hgRow{state: store.StateCheckPermission, session: lateHistorySession,
+					opts: []apitest.SpawnOption{apitest.WithRelayMode("on")}})
+				// The schema's NOT NULL life uses zero for legacy rows.
+				execRaw(t, f.path, `UPDATE spawns SET state_evidence=?, life_number=0 WHERE instance_id=?`, evidence.value, id)
+				if _, err := apitest.SeedPermissionRequest(f.path, id, "Bash"); err != nil {
+					t.Fatal(err)
+				}
+				requests, err := f.s.PermissionRequestsForSpawn(id)
+				if err != nil || len(requests) != 1 || requests[0].ProvenGone() || requests[0].Decision != "" {
+					t.Fatalf("permission hold setup = %+v, %v", requests, err)
+				}
+				entry := requests[0].CreatedAt.Add(2 * time.Second)
+				configure := func(hc *hook.HandleConfig) {
+					env := hc.Env
+					hc.Env = func(key string) string {
+						if key == hook.EnvRelayMode {
+							return "on"
+						}
+						return env(key)
+					}
+					hc.Now, hc.Start = func() time.Time { return entry }, entry
+					hc.RelayHookGone = func(store.PermissionRow) bool { return false }
+				}
+				for n := 1; n <= 2; n++ {
+					lateHistoryHook(t, f, id, lateHistorySession, "UserPromptSubmit", lateHistoryPrompt(n), nil, configure)
+					row, err := f.s.GetSpawn(id)
+					if err != nil || row.State != store.StateCheckPermission || row.TurnStarts != int64(n) {
+						t.Fatalf("start %d was not genuinely held/counted: %+v, %v", n, row, err)
+					}
+					if got := row.StateConfirmation(store.SettleRead{}); got.Status != store.ConfirmationUnknown {
+						t.Errorf("held start synthesized a state confirmation: %+v", got)
+					}
+				}
+				before := hgRawRow(t, f, id)
+				beforeRequests, err := f.s.PermissionRequestsForSpawn(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lateHistoryHook(t, f, id, lateHistorySession, event, lateHistoryPrompt(1), nil, configure)
+				afterRequests, err := f.s.PermissionRequestsForSpawn(id)
+				if err != nil || !reflect.DeepEqual(beforeRequests, afterRequests) {
+					t.Errorf("A's end changed B's permission proof/request: before %+v, after %+v, err %v", beforeRequests, afterRequests, err)
+				}
+				if after := hgRawRow(t, f, id); !reflect.DeepEqual(before, after) {
+					t.Errorf("A's end changed B's row: state %v -> %v, version %v -> %v", before["state"], after["state"], before["row_version"], after["row_version"])
+				}
+				if evidence.name == "object" {
+					var record map[string]any
+					if err := json.Unmarshal([]byte(before["state_evidence"].(string)), &record); err != nil || record["retained"] != "legacy" {
+						t.Errorf("existing object member lost: %v, %v", record, err)
+					}
+				}
+				lateHistoryHook(t, f, id, lateHistorySession, event, lateHistoryPrompt(2), nil, configure)
+				row, err := f.s.GetSpawn(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				requests, err = f.s.PermissionRequestsForSpawn(id)
+				if row.State != store.StateWaiting || row.RowVersion <= before["row_version"].(int64) || err != nil ||
+					len(requests) != 1 || !requests[0].ProvenGone() || requests[0].ProvenGoneHow != store.ProvenGoneTurnEnd {
+					t.Errorf("B's real end was not accepted: state %s, requests %+v, err %v", row.State, requests, err)
+				}
+			})
+		}
+	}
+}
+
+// b.iyw CR1 sweep: a same-context writer that deliberately leaves the state
+// unconfirmed must still retain known predecessor order, without inventing a
+// confirmation. MarkMissingIfSameLife with no evidence source takes that path.
+func TestHookGateClaudeEndHistoryWithoutConfirmation(t *testing.T) {
+	for _, event := range []string{"Stop", "StopFailure", "Notification"} {
+		t.Run(event, func(t *testing.T) {
+			f := newV5Store(t)
+			id := hgSeed(t, f, hgRow{state: store.StateWaiting, session: lateHistorySession})
+			for n := 1; n <= 2; n++ {
+				lateHistoryHook(t, f, id, lateHistorySession, "UserPromptSubmit", lateHistoryPrompt(n), nil)
+			}
+			row, err := f.s.GetSpawn(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, res, err := f.s.MarkMissingIfSameLife(id, row.Snapshot); err != nil || res != store.CondApplied {
+				t.Fatalf("unconfirmed writer = %v, %v", res, err)
+			}
+			row, err = f.s.GetSpawn(id)
+			if err != nil || row.State != store.StateMissing || row.StateConfirmation(store.SettleRead{}).Status != store.ConfirmationUnknown {
+				t.Fatalf("missing row acquired a confirmation: %+v, %v", row, err)
+			}
+			before := hgRawRow(t, f, id)
+			lateHistoryHook(t, f, id, lateHistorySession, event, lateHistoryPrompt(1), nil)
+			if after := hgRawRow(t, f, id); !reflect.DeepEqual(before, after) {
+				t.Errorf("unconfirmed writer lost predecessor order: state %v -> %v, version %v -> %v", before["state"], after["state"], before["row_version"], after["row_version"])
 			}
 		})
 	}

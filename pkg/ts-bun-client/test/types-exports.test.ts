@@ -6,7 +6,9 @@
 
 import { test, expect } from "bun:test";
 import * as ad from "../src/index.js";
-import type { VersionResult, SpawnParams, MakeTemplateParams, StatusResult, GetResult, ListRow, DecideResult, PermissionRequestInfo, Delivery } from "../src/types.js";
+import type { VersionResult, SpawnParams, MakeTemplateParams, StatusResult, GetResult, GetManyResult, ListRow, DecideResult, PermissionRequestInfo, OutstandingPrompt, PromptMarker, FamilyPrompt } from "../src/types.js";
+import type { OutstandingPrompt as RootOutstandingPrompt, PromptMarker as RootPromptMarker, FamilyPrompt as RootFamilyPrompt } from "../src/index.js";
+import type { Delivery, DeliverySetting } from "../src/index.js";
 import type { SweepParams, SweepResult, SweepCheck, FindMissingParams, FindMissingResult, DialogMaybeOpenDetails, ProvenGoneHow, IdleScreenAvailability } from "../src/index.js";
 import type { SendKeysResult, ResumeParams, PauseParams, GetForceResult, GetDeliveryResult, ForceResult, ForceOutcome, ForceReason, DeliveryResult, CantSendDetails, SendAcceptedForceFailedDetails } from "../src/index.js";
 import type { AgentDefaults, DeliveryFacts, DeliveryCapabilities, DeliveryModeLimits, ForceCapability, ForceStateCapability, ConfirmFromTranscriptsCapability } from "../src/index.js";
@@ -76,12 +78,14 @@ function _assertNoCallerRules(spawn: SpawnParams, template: MakeTemplateParams):
 void _assertNoCallerRules;
 
 // Typecheck (b.146 rule 15): decide's delivery is never fallen_back (decide refuses such a request with
-// ErrRelayFallenBack), get's and list's rows carry permission_requests arrays, and get's singular
+// ErrRelayFallenBack), get's rows carry permission_requests arrays, Light Rows omit them, and get's singular
 // permission_request is gone; tsc reports an unused directive if any of these loosens.
 function _assertRelayDeliveryTypes(get: GetResult, row: ListRow, decided: DecideResult): void {
   // @ts-expect-error — decide never reports fallen_back
   const _bad: DecideResult["delivery"] = "fallen_back";
-  const _reqs: PermissionRequestInfo[] = [...get.permission_requests, ...row.permission_requests];
+  const _reqs: PermissionRequestInfo[] = [...get.permission_requests];
+  // @ts-expect-error — Light Rows omit permission_requests; use get/get-many
+  void row.permission_requests;
   const _delivery: Delivery = decided.delivery;
   // @ts-expect-error — GetResult has permission_requests, not permission_request
   void get.permission_request;
@@ -111,6 +115,160 @@ function _assertUnprovenTypes(get: GetResult, row: ListRow, info: PermissionRequ
   void _state;
 }
 void _assertUnprovenTypes;
+
+// Typecheck (b.5to, SR-5.1/2, SR-8.1): both exports carry the seven required fields;
+// get and every get-many row require an array or explicit null when unknown.
+function _assertOutstandingPromptTypes(prompt: OutstandingPrompt, root: RootOutstandingPrompt, info: PermissionRequestInfo,
+  get: GetResult, many: GetManyResult): void {
+  const fromRoot: OutstandingPrompt = root;
+  const fromTypes: RootOutstandingPrompt = prompt;
+  const fields: [string, "open" | "answered_may_still_show", string | null, string, string, string, PermissionRequestInfo | null] =
+    [prompt.prompt_id, prompt.kind, prompt.subagent_id, prompt.tool_name, prompt.tool_input, prompt.requested_at, prompt.request];
+  const open: OutstandingPrompt = { prompt_id: "prompt", kind: "open", subagent_id: "worker", tool_name: "Bash",
+    tool_input: '{"command":"pwd"}', requested_at: "2026-11-23T12:00:00Z", request: info };
+  const answered: RootOutstandingPrompt = { ...open, kind: "answered_may_still_show", subagent_id: null, request: null };
+  const off: RootOutstandingPrompt = { ...open, request: null };
+  const offMain: OutstandingPrompt = { ...off, subagent_id: null };
+  const arrays: (OutstandingPrompt[] | null)[] = [get.outstanding_prompts, many.spawns[0]!.outstanding_prompts];
+  const empty: GetResult["outstanding_prompts"] = [];
+  const populated: GetManyResult["spawns"][number]["outstanding_prompts"] = [open, answered, off, offMain];
+  // @ts-expect-error — null describes the whole unknown array, never an element
+  const nullGetElement: GetResult["outstanding_prompts"] = [null];
+  // @ts-expect-error — get-many inherits the same non-null prompt elements
+  const nullManyElement: GetManyResult["spawns"][number]["outstanding_prompts"] = [null];
+  // @ts-expect-error — invented kinds are not part of the public union
+  const badKind: OutstandingPrompt["kind"] = "answered";
+  // @ts-expect-error — subagent_id may be null
+  const assumedSubagent: string = prompt.subagent_id;
+  // @ts-expect-error — request may be null
+  const assumedRequest: PermissionRequestInfo = prompt.request;
+  // @ts-expect-error — tool_input is raw JSON text, never a parsed object
+  const parsedInput: OutstandingPrompt["tool_input"] = { command: "pwd" };
+  // @ts-expect-error — requested_at is a wire timestamp string
+  const numericTime: OutstandingPrompt["requested_at"] = 0;
+  // @ts-expect-error — get requires outstanding_prompts, even when empty
+  const omittedGet: GetResult = {} as Omit<GetResult, "outstanding_prompts">;
+  // @ts-expect-error — each get-many row requires outstanding_prompts too
+  const omittedMany: GetManyResult["spawns"][number] = {} as Omit<GetManyResult["spawns"][number], "outstanding_prompts">;
+  // D6: a busy Family Read on a stored relay-off Claude/Codex row is unknown.
+  const nullGet: GetResult["outstanding_prompts"] = null;
+  const nullMany: GetManyResult["spawns"][number]["outstanding_prompts"] = null;
+  // @ts-expect-error — unknown is explicit null, never an omitted/undefined field
+  const undefinedGet: GetResult["outstanding_prompts"] = undefined;
+  // @ts-expect-error — each get-many entry also requires the field
+  const undefinedMany: GetManyResult["spawns"][number]["outstanding_prompts"] = undefined;
+  void [fromRoot, fromTypes, fields, arrays, empty, populated, badKind, assumedSubagent, assumedRequest,
+    parsedInput, numericTime, omittedGet, omittedMany, nullGet, nullMany, undefinedGet, undefinedMany,
+    nullGetElement, nullManyElement];
+}
+void _assertOutstandingPromptTypes;
+
+// Typecheck (b.5to, D6): callers must narrow the unknown own array before using it.
+function _assertOwnPromptNarrowing(get: GetResult, many: GetManyResult): void {
+  // @ts-expect-error — get's own array can be unknown
+  get.outstanding_prompts.map(prompt => prompt.tool_name);
+  // @ts-expect-error — every get-many row can independently be unknown
+  many.spawns[0]!.outstanding_prompts.map(prompt => prompt.tool_name);
+  if (get.outstanding_prompts !== null) {
+    const prompts: RootOutstandingPrompt[] = get.outstanding_prompts;
+    const names: string[] = get.outstanding_prompts.map(prompt => prompt.tool_name);
+    void [prompts, names];
+  }
+  for (const row of many.spawns) {
+    if (row.outstanding_prompts === null) continue;
+    const prompts: OutstandingPrompt[] = row.outstanding_prompts;
+    const tokens: (string | null)[] = row.outstanding_prompts.map(prompt =>
+      prompt.request === null ? null : prompt.request.request_token);
+    void [prompts, tokens];
+  }
+}
+void _assertOwnPromptNarrowing;
+
+// Typecheck (b.5to, SR-6.2/6.7, SR-8.1): both marker exports require a count and
+// owner array; list rows require a marker field, nullable when the Family is busy.
+function _assertPromptMarkerTypes(marker: PromptMarker, root: RootPromptMarker, row: ListRow): void {
+  const fromRoot: PromptMarker = root;
+  const fromTypes: RootPromptMarker = marker;
+  const fields: [number, string[]] = [marker.count, marker.owner_ids];
+  const listed: PromptMarker | null = row.prompt_marker;
+  const exact: Equal<ListRow["prompt_marker"], PromptMarker | null> = true;
+  const zero: ListRow["prompt_marker"] = { count: 0, owner_ids: [] };
+  // @ts-expect-error — count is required
+  const noCount: PromptMarker = { owner_ids: [] };
+  // @ts-expect-error — owner_ids is required, even when empty
+  const noOwners: PromptMarker = { count: 0 };
+  // @ts-expect-error — count is a number
+  const badCount: PromptMarker["count"] = "1";
+  // @ts-expect-error — owner_ids contains string instance IDs
+  const badOwners: PromptMarker["owner_ids"] = [1];
+  // @ts-expect-error — owner_ids is never null
+  const nullOwners: PromptMarker["owner_ids"] = null;
+  // @ts-expect-error — every list row requires its marker
+  const omitted: ListRow = {} as Omit<ListRow, "prompt_marker">;
+  // A busy Family is unknown; the required marker field accepts null.
+  const nullMarker: ListRow["prompt_marker"] = null;
+  void [fromRoot, fromTypes, fields, listed, exact, zero, noCount, noOwners, badCount, badOwners, nullOwners, omitted, nullMarker];
+}
+void _assertPromptMarkerTypes;
+
+// SR-5.1/SR-8.1: both directions reject missing/extra keys and index signatures.
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends
+  (<T>() => T extends B ? 1 : 2) ? true : false;
+type OptionalKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? K : never }[keyof T];
+function _assertLightRowTypes(row: ListRow, get: GetResult, many: GetManyResult): void {
+  const keys: Equal<keyof ListRow, "instance_id" | "state" | "displayed_state" | "parent_id" |
+    "labels" | "agent" | "family_state" | "state_changed_at" | "integration_mode" | "prompt_marker"> = true;
+  const optional: Equal<OptionalKeys<ListRow>, "parent_id" | "displayed_state" | "integration_mode"> = true;
+  const retained: Equal<[
+    ListRow["instance_id"], ListRow["state"], ListRow["displayed_state"], ListRow["parent_id"],
+    ListRow["labels"], ListRow["agent"], ListRow["family_state"], ListRow["state_changed_at"], ListRow["integration_mode"],
+  ], [string, string, "needs_intelligence" | "idle_screen" | undefined, string | undefined,
+    Record<string, string>, string, "working" | "waiting", string, "pane_only" | undefined]> = true;
+  // Marker presence, null and zero are pinned by _assertPromptMarkerTypes above.
+  // @ts-expect-error — last_turn_errored is Full Row detail, including post-SRD drift b.cqr
+  void row.last_turn_errored;
+  // @ts-expect-error — readiness_unavailable is Full Row detail (b.qzj/main merge)
+  void row.readiness_unavailable;
+  const readiness: (string | undefined)[] = [get.readiness_unavailable, many.spawns[0]!.readiness_unavailable];
+  void readiness;
+  const errors: (boolean | null)[] = [get.last_turn_errored, many.spawns[0]!.last_turn_errored];
+  const requests: PermissionRequestInfo[] = many.spawns[0]!.permission_requests;
+  void [keys, optional, retained, errors, requests];
+}
+void _assertLightRowTypes;
+
+// Typecheck (b.5to, SR-6.3/6.7, SR-8.1): Family entries extend the existing prompt
+// shape at the same level; get and get-many require nullable Family fields.
+function _assertFamilyPromptTypes(family: FamilyPrompt, root: RootFamilyPrompt, prompt: OutstandingPrompt,
+  get: GetResult, many: GetManyResult): void {
+  const fromRoot: FamilyPrompt = root;
+  const fromTypes: RootFamilyPrompt = family;
+  const inherited: OutstandingPrompt = family;
+  const owner: string = family.instance_id;
+  const flat: FamilyPrompt = { ...prompt, instance_id: "owner" };
+  const off: RootFamilyPrompt = { ...flat, kind: "open", subagent_id: "worker", request: null };
+  const offMain: FamilyPrompt = { ...off, subagent_id: null };
+  const arrays: (FamilyPrompt[] | null)[] = [get.family_outstanding_prompts, many.spawns[0]!.family_outstanding_prompts];
+  const empty: GetResult["family_outstanding_prompts"] = [];
+  const populated: GetManyResult["spawns"][number]["family_outstanding_prompts"] = [flat, off, offMain];
+  // @ts-expect-error — the owner's instance_id is required beside the prompt fields
+  const noOwner: FamilyPrompt = prompt;
+  // @ts-expect-error — owner identity is a string
+  const badOwner: FamilyPrompt["instance_id"] = 1;
+  // @ts-expect-error — owner identity is never null
+  const nullOwner: FamilyPrompt["instance_id"] = null;
+  // @ts-expect-error — get requires its Family array, even when empty
+  const omittedGet: GetResult = {} as Omit<GetResult, "family_outstanding_prompts">;
+  // @ts-expect-error — every get-many row requires its Family array too
+  const omittedMany: GetManyResult["spawns"][number] = {} as Omit<GetManyResult["spawns"][number], "family_outstanding_prompts">;
+  // A busy Family is unknown on get.
+  const nullGet: GetResult["family_outstanding_prompts"] = null;
+  // Each get-many entry can independently have an unknown busy Family.
+  const nullMany: GetManyResult["spawns"][number]["family_outstanding_prompts"] = null;
+  void [fromRoot, fromTypes, inherited, owner, arrays, empty, populated, noOwner, badOwner, nullOwner,
+    omittedGet, omittedMany, nullGet, nullMany];
+}
+void _assertFamilyPromptTypes;
 
 // Typecheck (SR-1.1, SR-2.1): agent is an optional string input on spawn and make-template and a required
 // string on get's and list's rows; tsc reports an unused directive if any of these changes.
@@ -142,12 +300,14 @@ function _assertFamilyTypes(status: StatusResult, get: GetResult, row: ListRow):
 }
 void _assertFamilyTypes;
 
-// Typecheck (b.ob8): the availability values are a closed union on every read result,
+// Typecheck (b.ob8): the availability values are a closed union on status/get,
 // unchanged_minutes is a status/get detail only, and spawn's override takes a number or null.
 // state stays a plain string (public-surface.test.ts), so its values are no union to pin here;
 // b.zpv: displayed_state is an optional closed union of the Displayed States on every read result.
 function _assertDisplayTypes(status: StatusResult, get: GetResult, row: ListRow): void {
-  const availability: IdleScreenAvailability[] = [status.idle_screen_availability, get.idle_screen_availability, row.idle_screen_availability];
+  const availability: IdleScreenAvailability[] = [status.idle_screen_availability, get.idle_screen_availability];
+  // @ts-expect-error — Light Rows omit availability detail
+  void row.idle_screen_availability;
   const displayed: ("needs_intelligence" | "idle_screen" | undefined)[] = [status.displayed_state, get.displayed_state, row.displayed_state];
   const minutes: (number | undefined)[] = [status.unchanged_minutes, get.unchanged_minutes];
   const override: SpawnParams = { cwd: "/ws", idle_screen_timeout_seconds: null };
@@ -180,6 +340,27 @@ function _assertBusySendTypes(client: ad.Client, force: GetForceResult, delivery
 }
 void _assertBusySendTypes;
 
+// DeliverySetting is a separate, closed launch setting on all three params;
+// the existing Delivery result type remains pinned above.
+function _assertDeliverySettingTypes(setting: DeliverySetting, spawn: SpawnParams, resume: ResumeParams, template: MakeTemplateParams): void {
+  const closed: "busy_send" | "typed" = setting;
+  const values: DeliverySetting[] = ["busy_send", "typed"];
+  const supplied: [SpawnParams, ResumeParams, MakeTemplateParams] = [
+    { cwd: "/ws", delivery: setting }, { instance_id: "i", delivery: setting }, { name: "t", delivery: setting },
+  ];
+  const optional: (DeliverySetting | undefined)[] = [spawn.delivery, resume.delivery, template.delivery];
+  // @ts-expect-error — DeliverySetting has exactly busy_send and typed
+  const badSetting: DeliverySetting = "delivered";
+  // @ts-expect-error — spawn cannot widen delivery to string
+  const badSpawn: SpawnParams = { cwd: "/ws", delivery: "" };
+  // @ts-expect-error — resume takes the launch setting, not a Delivery result
+  const badResume: ResumeParams = { instance_id: "i", delivery: "delivered" };
+  // @ts-expect-error — make-template takes the same two literals
+  const badTemplate: MakeTemplateParams = { name: "t", delivery: "other" };
+  void [closed, values, supplied, optional, badSetting, badSpawn, badResume, badTemplate];
+}
+void _assertDeliverySettingTypes;
+
 // Typecheck (SR-4.1, SR-4.3; MI decision 10): a forced send's result carries its force_result, every
 // force_result its carried_results, and a read's outcome may be running, with reason "".
 function _assertForceTypes(sent: SendKeysResult, force: ForceResult): void {
@@ -196,8 +377,8 @@ function _assertForceTypes(sent: SendKeysResult, force: ForceResult): void {
 void _assertForceTypes;
 
 // Typecheck (SR-1.3, SR-5.1, SR-5.6): a send names its Message ID; an uncovered send's result stays {}, a
-// covered one's is the Result with a string request_id; the covered-only read blocks are optional, and their
-// types are exported from the package root.
+// covered one's is the Result with a string request_id; status/get's covered-only blocks are optional,
+// Light Rows omit them, and their types are exported from the package root.
 function _assertCoveredSendTypes(client: ad.Client, sent: SendKeysResult, got: GetResult, status: StatusResult, row: ListRow): void {
   const confirmed: Promise<SendKeysResult> = client.sendKeys({ instance_id: "i", text: "t", confirmed_delivery: true, caller_uuid: "u", delivery_request_id: "r" });
   const uncovered: SendKeysResult = {};
@@ -205,7 +386,9 @@ function _assertCoveredSendTypes(client: ad.Client, sent: SendKeysResult, got: G
   const outcome: DeliveryResult["outcome"] = "partial_input_unconfirmed";
   const caps: DeliveryCapabilities | undefined = got.delivery_capabilities;
   const covered: [DeliveryModeLimits | undefined, AgentDefaults | undefined, DeliveryFacts | undefined, AgentDefaults | undefined] = [caps?.modes[0],
-    got.agent_defaults, status.delivery, row.agent_defaults];
+    got.agent_defaults, status.delivery, status.agent_defaults];
+  // @ts-expect-error — Light Rows omit Agent Defaults; status/get retain them
+  void row.agent_defaults;
   // @ts-expect-error — request_id is a string Message ID, never a number
   const numericID: SendKeysResult = { request_id: 1 };
   // @ts-expect-error — list rows carry no delivery block

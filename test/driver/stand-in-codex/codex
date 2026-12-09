@@ -1,8 +1,8 @@
 #!/bin/bash
 # Stand-in `codex` for the Docker harness (SRD SR-5.0, SR-14.3, SR-22.9).
 #
-# agent-director launches `codex` from the PATH of the process that spawns,
-# or the program named in [launch] codex_path. This file stands in for it.
+# agent-director launches the program named in [launch] codex_path when set,
+# or a program named codex as described below. This file stands in for it.
 # It records the arguments and the environment the launch gave it where a
 # case can read them, then ends as an interactive bash under the same pid, so
 # the shell IS the pane process tmux reported at the create and a hook typed
@@ -14,9 +14,21 @@
 #
 #   PATH=/opt/driver/stand-in-codex:$PATH agent-director spawn --agent codex --cwd /tmp
 #
-# (tmux looks `codex` up on the PATH of the tmux client that runs
-# new-session, which is agent-director's own PATH; `--extra-env PATH=...`
-# does NOT select this file.)
+# A no-prompt spawn or reuse resolves codex using --extra-env PATH when set,
+# otherwise agent-director's own PATH, for both its version probe and launch.
+# Keep the PATH-prefix convention above so the fixture also works for Starts
+# with a Startup Prompt.
+#
+# Shared controls (reuse this fixture; do not add another Codex fake):
+# AD_CODEX_VERSION overrides the whole --version output, including empty;
+# AD_CODEX_VERSION_EXIT overrides its status (default 0).
+# AD_CODEX_READINESS_MODE=emit (unset default), delay, withhold or exit:
+# emit writes the marker before hooks/interaction; delay waits up to 30 seconds
+# for absolute AD_CODEX_READINESS_RELEASE_FILE; withhold stays live without a
+# marker; exit completes capture then exits without any hook. Other modes
+# ignore the release file. pid means capture complete, never marker emitted.
+# The supplied -c log_dir folder must already exist. No product readiness
+# record is written here; launch capture is test evidence only.
 #
 # What it records, in ${AD_CODEX_RECORD_DIR:-/tmp/stand-in-codex}/<id>/ where
 # <id> is AGENT_DIRECTOR_INSTANCE_ID (nothing is recorded when it is unset or
@@ -66,7 +78,7 @@
 # timeout to 50 ms, both from the PROMPT_COMMAND function below, so the
 # Escape does nothing and the line typed next is read as typed.
 #
-# Launch arguments are ignored except in the opt-in Droid modes below.
+# Launch arguments supply log_dir; opt-in Droid modes check their own argv.
 # --noprofile --norc: nothing from the
 # image's dotfiles runs; -i: the shell reads commands from the pane's
 # terminal.
@@ -75,6 +87,7 @@
 # stand-in's (test/realtmux/codex_standin_test.go); a realtmux test compares
 # them, so change both together.
 
+__stand_in_codex_droid_checks() {
 # Opt-in Droid rules fixture. The checker has no launch identity, so its
 # caller supplies a record directory. The normal launch still uses the
 # shared recorder and interactive shell below, including all no-rules cases.
@@ -115,7 +128,18 @@ if [[ -n "${AD_DROID_GUARD_RECORD_DIR:-}" ]]; then
     done
 fi
 
+}
+
 # >>> shared with test/realtmux/codex_standin_test.go
+# An exact version probe has no identity and no launch-side effects.
+if [[ $# == 1 && "$1" == --version ]]; then
+    printf '%s\n' "${AD_CODEX_VERSION-codex-cli 0.166.0}"
+    exit "${AD_CODEX_VERSION_EXIT:-0}"
+fi
+# Only Docker defines the launch-only Droid checks. Version probes skip them.
+if declare -F __stand_in_codex_droid_checks >/dev/null; then
+    __stand_in_codex_droid_checks "$@"
+fi
 id="${AGENT_DIRECTOR_INSTANCE_ID:-}"
 dir=""
 if [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]]; then
@@ -129,6 +153,59 @@ if [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]]; then
     pwd -P >"$dir/cwd"
     printf '%s\n' "$$" >"$dir/pid"
 fi
+# Capture completion (pid) is not readiness. Early exit sends no end hook.
+[[ "${AD_CODEX_READINESS_MODE:-emit}" != exit ]] || exit 0
+# Parse actual argv and TOML, never shell-evaluate a setting. A foreground
+# helper preserves this pane's PID while it waits for the optional barrier.
+python3 - "$@" <<'PY_CODEX_READINESS' || exit 96
+import os
+import sys
+import time
+import tomllib
+
+try:
+    mode = os.environ.get("AD_CODEX_READINESS_MODE", "emit")
+    if mode not in ("emit", "delay", "withhold"):
+        raise ValueError("invalid AD_CODEX_READINESS_MODE")
+    release = os.environ.get("AD_CODEX_READINESS_RELEASE_FILE", "")
+    if mode == "delay" and not os.path.isabs(release):
+        raise ValueError("delay requires an absolute AD_CODEX_READINESS_RELEASE_FILE")
+    args = sys.argv[1:]
+    log_setting = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            break
+        value = None
+        if arg in ("-c", "--config"):
+            i += 1
+            value = args[i]
+        elif arg.startswith("--config="):
+            value = arg[len("--config="):]
+        elif arg.startswith("-c"):
+            value = arg[2:]
+        if value is not None and value.partition("=")[0].strip() == "log_dir":
+            log_setting = value
+        i += 1
+    if log_setting is not None:
+        log_dir = tomllib.loads(log_setting)["log_dir"]
+        if not isinstance(log_dir, str) or not os.path.isabs(log_dir) or not os.path.isdir(log_dir):
+            raise ValueError("log_dir must be an existing absolute directory")
+        if mode == "delay":
+            deadline = time.monotonic() + 30
+            while not os.path.exists(release):
+                if time.monotonic() >= deadline:
+                    raise ValueError("readiness release barrier timed out")
+                time.sleep(0.02)
+        if mode != "withhold":
+            fd = os.open(os.path.join(log_dir, "codex-tui.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "w") as log:
+                log.write("tui startup initial frame scheduled\n")
+except (ValueError, IndexError, OSError) as error:
+    print("stand-in codex readiness configuration failed: " + str(error), file=sys.stderr)
+    sys.exit(1)
+PY_CODEX_READINESS
 if [[ -n "$dir" && -n "${AD_CODEX_HOOK:-}" ]]; then
     for _ in {1..1500}; do
         [[ -e "$dir/go" ]] && break

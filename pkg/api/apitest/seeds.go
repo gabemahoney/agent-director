@@ -91,7 +91,8 @@ import (
 // WithAgent or WithEndReportedAt says otherwise. Options also seed matching
 // core provider/life/token facts, and the final agent's busy-send coverage
 // (seedAgentCoverage), in their transaction. Its Turn Start counter is
-// the insert's 0 unless WithTurnStarts says otherwise.
+// the insert's 0 unless WithTurnStarts says otherwise, and it has no Template
+// on record (template_name NULL) unless WithTemplateName names one.
 //
 // Returns the instance_id that was written.
 func SeedSpawn(dbPath, id, state, cwd, relayMode, sessionID string, createStore bool, opts ...SpawnOption) (string, error) {

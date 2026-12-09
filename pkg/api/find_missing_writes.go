@@ -182,7 +182,9 @@ type EndedMover interface {
 // call it, so each emits the same records, in order. Busy uncovered Codex
 // signal pause supplies signalPauseEnd instead: verified exit needs no end
 // report, and its bounded transaction guards the captured Launch while
-// refreshing the same Launch's snapshot (including process-based missing):
+// refreshing the same Launch's snapshot (including process-based missing).
+// Waiting-keys pause without a report supplies pauseExitEnd after delivery
+// and same-launch exit verification, retaining the live snapshot guard:
 //
 //  1. the move's transaction, which closes the row's permission requests and
 //     subagent records and, once it commits, writes each denied request's
@@ -367,7 +369,8 @@ func noteTickReason(readNote, note string) (string, bool) {
 // examined; a store error is logged on lg and never fails the sweep. A clear
 // never ticks, and the row is in neither result list whatever the outcome
 // (Listed is always false). A pending row the sweep notes unreported never
-// comes here (aliveRow), so its note stays until the agent's next hook.
+// comes here (aliveRow); an applied hook or a successful Codex Readiness Move
+// clears its note and unverified time.
 func clearLivenessNote(s FindMissingStore, id string, examined RowSnapshot, readNote string, lg FindMissingLogger) findMissingWrite {
 	if readNote == "" {
 		return findMissingWrite{}

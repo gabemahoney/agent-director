@@ -64,6 +64,7 @@ func assertUnownedLookups(t *testing.T, rec *tmuxfix.Recorder, sockets ...string
 // return exactly the public fields in deterministic order, and leave rows/trail untouched.
 func TestFindMissingUnownedSessions(t *testing.T) {
 	// Serial: it sets TMUX/TMUX_TMPDIR and checks all trail records since its mark.
+	isolateFindMissingTrail(t)
 	def := filepath.Join(userSocketDir(useOwnTmuxTmpdir(t)), "default")
 	liveSocket := filepath.Join(t.TempDir(), "live")
 	finishedSocket := filepath.Join(t.TempDir(), "finished")
@@ -143,6 +144,7 @@ func TestFindMissingUnownedSessions(t *testing.T) {
 // b.9ps: reporting reuses row lookups and their stopped sockets and virtual-time budget.
 func TestFindMissingUnownedSessionsSweepBudget(t *testing.T) {
 	// Serial: it sets TMUX/TMUX_TMPDIR with t.Setenv.
+	isolateFindMissingTrail(t)
 	for _, tc := range []struct {
 		name   string
 		budget time.Duration
@@ -156,6 +158,7 @@ func TestFindMissingUnownedSessionsSweepBudget(t *testing.T) {
 		{"row spends shared budget", time.Nanosecond, false, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			isolateFindMissingTrail(t)
 			def := filepath.Join(userSocketDir(useOwnTmuxTmpdir(t)), "default")
 			st, _ := seedPaneRow(t, apitest.WithPID(fskUnreadablePID), apitest.WithProcStarttime(fmStart), apitest.WithNoPane())
 			orphan := tmuxfix.SeedSession{ID: "$1", Name: "orphan", Created: fmNow.Unix(),

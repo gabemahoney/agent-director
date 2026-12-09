@@ -244,7 +244,7 @@ func TestMCPRelayDeliveryFacts(t *testing.T) {
 	if err := json.Unmarshal(listed["spawns"], &list.Spawns); err != nil || len(list.Spawns) != 1 {
 		t.Fatalf("list spawns = %s (%v); want the one row", listed["spawns"], err)
 	}
-	assertMCPDeliveryKeys(t, "list's request", onlyMCPRequest(t, "list", list.Spawns[0]))
+	apitest.CheckLightList(t, []byte(`{"spawns":[`+string(list.Spawns[0])+`]}`))
 	decided := callToolText(t, e.d, "decide", paramJSON(t, map[string]any{"instance_id": id, "request_token": tok,
 		"decision": "allow", "max_wait_ms": 2000}))
 	assertMCPDeliveryKeys(t, "decide", decided)

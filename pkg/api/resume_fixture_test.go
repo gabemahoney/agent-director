@@ -14,6 +14,7 @@ package api_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
@@ -40,20 +42,21 @@ var errInjectedStore = errors.New("injected store failure: database is locked")
 
 // hookedResumeStore implements api.ResumeStore (and RecordLaunchIdentity)
 // over a real store: a test can fail the move or the restore (failMove,
-// failRestore) and run a function once after GetSpawn (afterGet), the exit
-// scope read (afterScope) or the move (afterMove), cleared before it runs, so
-// a nested resume does not rerun it. moveToken is the last move's token. Safe
-// for concurrent use.
+// failRestore) and run a function once after the row and binding examination
+// (afterExamination), the exit scope read (afterScope) or the move (afterMove),
+// cleared before it runs, so a nested resume does not rerun it. moveToken is
+// the last move's token. Safe for concurrent use.
 type hookedResumeStore struct {
 	st *store.Store
 
 	hookLock
-	moveErr    error
-	restoreErr error
-	afterGetFn func()
-	afterScFn  func()
-	afterMvFn  func()
-	moveToken  string
+	moveErr        error
+	restoreErr     error
+	afterExFn      func()
+	afterScFn      func()
+	afterMvFn      func()
+	afterRestoreFn func()
+	moveToken      string
 }
 
 // failMove makes every later MoveToPending return err (nil: errInjectedStore), writing nothing.
@@ -77,11 +80,12 @@ func (w *hookLock) failPublication(err error) {
 	w.publishErr = orInjected(err)
 }
 
-// afterGet runs fn once, when the next GetSpawn returns (after the examination, before the move).
-func (w *hookedResumeStore) afterGet(fn func()) {
+// afterExamination runs fn once after reading both the row and published binding,
+// before the lookup and move, so deletion races do not interrupt the examination.
+func (w *hookedResumeStore) afterExamination(fn func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.afterGetFn = fn
+	w.afterExFn = fn
 }
 
 // afterScope runs fn once, when the next exit scope read returns (after the
@@ -97,6 +101,13 @@ func (w *hookedResumeStore) afterMove(fn func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.afterMvFn = fn
+}
+
+// afterRestore observes outcome handling before any old-token reclamation.
+func (w *hookedResumeStore) afterRestore(fn func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.afterRestoreFn = fn
 }
 
 // orInjected returns err, or errInjectedStore when err is nil.
@@ -139,18 +150,30 @@ func (h *hookLock) injected(err *error) error {
 	return *err
 }
 
-// GetSpawn delegates, then runs the afterGet hook.
+// GetSpawn delegates; the initial examination also needs the published binding.
 func (w *hookedResumeStore) GetSpawn(instanceID string) (api.Spawn, error) {
-	row, err := w.st.GetSpawn(instanceID)
-	if fn := w.take(&w.afterGetFn); fn != nil {
-		fn()
-	}
-	return row, err
+	return w.st.GetSpawn(instanceID)
 }
 
 // ListSessionHistory delegates.
 func (w *hookedResumeStore) ListSessionHistory(instanceID string, life int64) ([]api.SessionHistoryEntry, error) {
 	return w.st.ListSessionHistory(instanceID, life)
+}
+
+// GetBusySendConversationBinding completes the examination before running its race hook.
+func (w *hookedResumeStore) GetBusySendConversationBinding(instanceID string) (store.BusySendConversationBinding, error) {
+	binding, err := w.st.GetBusySendConversationBinding(instanceID)
+	if fn := w.take(&w.afterExFn); fn != nil {
+		fn()
+	}
+	return binding, err
+}
+
+// MoveToPendingWithLaunch keeps the same fault and race hooks for explicit delivery.
+func (w *hookedResumeStore) MoveToPendingWithLaunch(instanceID string, examined api.RowSnapshot, launchStartedAtMillis int64, token, socket, parentID string, owner api.LaunchOwner, launch store.BusySendResumeLaunch, exit *store.BusySendExitEvidence) (api.CondResult, int64, error) {
+	return w.move(token, func() (api.CondResult, int64, error) {
+		return w.st.MoveToPendingWithLaunch(instanceID, examined, launchStartedAtMillis, token, socket, parentID, owner, launch, exit)
+	})
 }
 
 // MoveToPending delegates unless failMove is set, then runs the afterMove hook.
@@ -200,6 +223,11 @@ func (w *hookedResumeStore) ReadBusySendExitScope(instanceID string) (store.Busy
 
 // RestoreAfterFailedResume delegates unless failRestore is set.
 func (w *hookedResumeStore) RestoreAfterFailedResume(instanceID string, movedVersion int64, prior api.ResumePrior) (api.CondResult, error) {
+	defer func() {
+		if fn := w.take(&w.afterRestoreFn); fn != nil {
+			fn()
+		}
+	}()
 	w.mu.Lock()
 	w.restores++
 	w.mu.Unlock()
@@ -235,6 +263,7 @@ type resumeEnv struct {
 	c       *api.Client
 	storeID string
 	socket  string
+	goal    func(spawn.CodexGoalEnvironment, spawn.CodexGoalInput) spawn.CodexGoalResult
 }
 
 // resumeLookupQ is the virtual time charged for resume's pre-launch lookup: the default Q.
@@ -279,10 +308,55 @@ func newResumeEnv(t *testing.T) *resumeEnv {
 	return e
 }
 
-// resume runs resume on id through the export_test seam with e's parts.
-func (e *resumeEnv) resume(id string) (api.ResumeResult, error) {
+// resume runs resume on id with optional per-call inputs through the export_test seam.
+func (e *resumeEnv) resume(id string, params ...api.ResumeParams) (api.ResumeResult, error) {
+	p := api.ResumeParams{}
+	if len(params) != 0 {
+		p = params[0]
+	} else {
+		p = ordinaryResumeParams(e.st, id)
+	}
+	p.InstanceID = id
+	if e.goal != nil {
+		return api.ResumeWithCodexGoal(e.store, e.rec, e.pc, e.cfg, e.storeID, e.clock.Now, e.lg, p, e.goal)
+	}
 	return api.Resume(e.store, e.rec, e.pc, e.cfg, e.storeID, e.clock.Now, e.lg,
-		api.ResumeParams{InstanceID: id})
+		p)
+}
+
+// seedResumeReadinessResources adds wake/settings sentinels to E1's real prior-Start
+// resources: resume must reclaim readiness alone, unlike a broad reclaim.
+func seedResumeReadinessResources(t *testing.T, storeID, token string) string {
+	t.Helper()
+	path := seedLaneResources(t, "codex", storeID, token)
+	for _, name := range []string{store.BusySendWakeFile, "droid-settings.json", "claude-settings.json"} {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(path), name), []byte("retain settings and wake"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return path
+}
+
+func assertResumeReadinessResources(t *testing.T, path string, present bool) {
+	t.Helper()
+	assertLaneResources(t, "codex", path, present)
+	for _, name := range []string{store.BusySendWakeFile, "droid-settings.json", "claude-settings.json"} {
+		if data, err := os.ReadFile(filepath.Join(filepath.Dir(path), name)); err != nil || string(data) != "retain settings and wake" {
+			t.Errorf("resume changed %s: %q, %v", name, data, err)
+		}
+	}
+}
+
+func assertResumeRetainedWarning(t *testing.T, e *resumeEnv, token, state string) {
+	t.Helper()
+	dir, err := spawn.LaunchDirectory(e.storeID, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("WARN: retained launch files may be unreachable after failed launch: store_id=%q launch_token=%q row_state=%q owning_path=%q\n", e.storeID, token, state, dir)
+	if got := e.logs.String(); got != want {
+		t.Errorf("retained-file handoff = %q; want %q", got, want)
+	}
 }
 
 // moveStart is the launch start a resume called now records: now plus the lookup's Q.

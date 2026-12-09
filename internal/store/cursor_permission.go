@@ -92,6 +92,22 @@ func (s *Store) InsertCursorRequest(b CursorRuntime, req RelayRequest, cap int, 
 	return e
 }
 
+// WithCursorAckPolicyClockForTest returns a view sharing s's pool whose
+// AckCursorDecision reads now() for its request-cutoff comparisons. Test-only;
+// never Close the view.
+func (s *Store) WithCursorAckPolicyClockForTest(now func() time.Time) *Store {
+	scoped := *s
+	scoped.cursorAckPolicyClockForTest = now
+	return &scoped
+}
+
+func (s *Store) cursorAckPolicyNow() time.Time {
+	if s.cursorAckPolicyClockForTest != nil {
+		return s.cursorAckPolicyClockForTest()
+	}
+	return time.Now()
+}
+
 // AckCursorDecision reuses first-writer decision/timeout/ack contracts in one
 // authenticated transaction. Both allow and deny require this committed ack.
 // at is sampled after lock/evidence checks; the finite deadline is immutable.
@@ -115,14 +131,14 @@ func (s *Store) AckCursorDecision(b CursorRuntime, token string, timeout bool, u
 		if e != nil {
 			return e
 		}
-		if pr.Closed() || pr.ProvenGone() || pr.PaneAnswer != PaneAnswerNone || pr.SettledAt.IsZero() || !pr.SettledAt.Equal(until) || !time.Now().Before(pr.SettledAt) {
+		if pr.Closed() || pr.ProvenGone() || pr.PaneAnswer != PaneAnswerNone || pr.SettledAt.IsZero() || !pr.SettledAt.Equal(until) || !s.cursorAckPolicyNow().Before(pr.SettledAt) {
 			return nil
 		}
-		timeout = timeout || !time.Now().Before(allowUntil)
+		timeout = timeout || !s.cursorAckPolicyNow().Before(allowUntil)
 		// A committed first-writer allow is not permission to acknowledge
 		// after the approval deadline. Keep it unacknowledged for truthful
 		// settlement/fallback instead of rewriting or emitting a late allow.
-		if pr.Decision == "allow" && !time.Now().Before(allowUntil) {
+		if pr.Decision == "allow" && !s.cursorAckPolicyNow().Before(allowUntil) {
 			return nil
 		}
 		if timeout {

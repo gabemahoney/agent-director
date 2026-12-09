@@ -39,7 +39,8 @@ func openDB(t *testing.T, dbPath string) *store.Store {
 }
 
 // emptyGetJSON is the row every Get failure encodes: agent_args, labels,
-// permission_requests, unproven_requests and prior_sessions empty, never null,
+// permission_requests, unproven_requests, outstanding_prompts, family_outstanding_prompts
+// and prior_sessions empty, never null,
 // every other field zero (b.4nt); confirmations keeps its three records, each
 // with all five keys.
 const emptyConfirmationJSON = `{"status":"","confirmed_at":null,"source":null,"checked_at":null,"reason":null}`
@@ -48,7 +49,7 @@ const emptyGetJSON = `{"last_turn_errored":null,"context":` + contextfix.Unknown
 	`,"displayed_state":` + emptyConfirmationJSON + `},"cwd":"","agent":"","tmux_session_name":"",` +
 	`"agent_args":[],"relay_mode":"","jsonl_path":"","session_id":"","labels":{},` +
 	`"started_at":"0001-01-01T00:00:00Z","last_seen_at":"0001-01-01T00:00:00Z","state_changed_at":"0001-01-01T00:00:00Z",` +
-	`"permission_requests":[],"unproven_requests":[],"transcript_status":"","prior_sessions":[]}`
+	`"permission_requests":[],"unproven_requests":[],"outstanding_prompts":[],"family_outstanding_prompts":[],"transcript_status":"","prior_sessions":[]}`
 
 // jsonOf returns v's JSON encoding.
 func jsonOf(t *testing.T, v any) string {
@@ -257,11 +258,11 @@ func TestGetReadsAndErrors(t *testing.T) {
 	}
 }
 
-// TestLivenessFieldsGetAndList pins SR-8.3 on get and list: the nullable
+// TestLivenessFieldsGet pins SR-8.3 on get: the nullable
 // liveness fields are omitted while NULL; liveness_unverified_since is
 // normalized to RFC3339 UTC from SQLite CURRENT_TIMESTAMP text, kept when
 // already RFC3339 and passed through verbatim when neither (never dropped).
-func TestLivenessFieldsGetAndList(t *testing.T) {
+func TestLivenessFieldsGet(t *testing.T) {
 	t.Parallel()
 	rows := []struct{ id, since, note, wantSince string }{
 		{"live-null", "", "", ""},
@@ -281,25 +282,14 @@ func TestLivenessFieldsGetAndList(t *testing.T) {
 		seedWaiting(t, dbPath, r.id, opts...)
 	}
 	s := openDB(t, dbPath)
-	list, err := api.List(s, api.RelayView{}, api.ListParams{})
-	if err != nil {
-		t.Fatalf("List: %v", err)
-	}
 	for _, r := range rows {
 		got, err := api.Get(s, api.RelayView{}, r.id)
 		if err != nil {
 			t.Fatalf("Get(%s): %v", r.id, err)
 		}
-		i := slices.IndexFunc(list.Spawns, func(l api.ListRow) bool { return l.InstanceID == r.id })
-		if i < 0 {
-			t.Fatalf("List has no row %s", r.id)
-		}
-		l := list.Spawns[i]
 		t.Run(r.id, func(t *testing.T) {
 			assertOptionalString(t, got, "liveness_unverified_since", got.LivenessUnverifiedSince, r.wantSince)
 			assertOptionalString(t, got, "liveness_note", got.LivenessNote, r.note)
-			assertOptionalString(t, l, "liveness_unverified_since", l.LivenessUnverifiedSince, r.wantSince)
-			assertOptionalString(t, l, "liveness_note", l.LivenessNote, r.note)
 		})
 	}
 }

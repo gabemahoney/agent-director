@@ -35,10 +35,14 @@ type CreateRequest struct {
 	Input             inputdelivery.Persistence
 	Agent             string
 	OrdinaryInputSafe bool
-	Socket            string
-	Name              string
-	CWD               string
-	Env               map[string]string
+	// ProgramVersion carries an earlier probe, including an unsuccessful one.
+	ProgramVersion *inputdelivery.ProgramVersion
+	Socket         string
+	Name           string
+	CWD            string
+	// Env retains Claude's empty selection marker until native preparation;
+	// normalizeClaudeConfigEnv translates it to the pane unset policy.
+	Env map[string]string
 	// ExcludeEnv removes ambient selectors from this create's client.
 	ExcludeEnv []string
 	// UnsetEnv removes stale session/global values before exec, except values
@@ -123,12 +127,13 @@ type CreateOutcome struct {
 // create and label by id carries req.StoreID as the label's last field.
 func CreateAndLabel(t LaunchTmux, req CreateRequest) CreateOutcome {
 	if req.Agent != "" {
-		command, env, err := inputdelivery.Prepare(inputdelivery.Identity{StoreID: req.StoreID, Token: req.Token, InstanceID: req.InstanceID, Socket: req.Socket, CWD: req.CWD, Agent: req.Agent}, req.Command, req.Env, req.OrdinaryInputSafe, req.Input)
+		command, env, err := inputdelivery.PrepareWithVersion(inputdelivery.Identity{StoreID: req.StoreID, Token: req.Token, InstanceID: req.InstanceID, Socket: req.Socket, CWD: req.CWD, Agent: req.Agent}, req.Command, req.Env, req.OrdinaryInputSafe, req.ProgramVersion, req.Input)
 		if err != nil {
 			return CreateOutcome{Kind: CreateFailed, BeforeCreate: true, Cause: asCallError(tmux.CallCreate, err)}
 		}
 		req.Command, req.Env = command, env
 	}
+	req = normalizeClaudeConfigEnv(req)
 	var reply tmux.CreateReply
 	var err error
 	if req.UnsetEnv != nil || len(req.ForwardEnv) > 0 {

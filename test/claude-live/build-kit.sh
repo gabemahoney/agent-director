@@ -60,9 +60,22 @@ cp "$source_dir/docs/caller-contract.md" "$kit/docs/caller-contract.md"
 cp "$source_dir/internal/spawn/launch.go" "$kit/qualification/launch.go"
 cp "$source_dir/internal/store/spawns.go" "$kit/qualification/spawns.go"
 cp "$identity" "$kit/qualification/source-inventory.json"
+# Bind every source mode/type/blob identity to the recorded Git snapshot tree.
+git -C "$source_dir" ls-tree -rz --full-tree "$tree" > "$kit/qualification/source-tree.records"
+
+# The startup-state oracle is the reviewed base documentation, not a paid run.
+mkdir -p "$kit/readiness/base-050aee2d"
+cp "$source_dir/test/claude-live/codexreadiness/startup-states-050aee2d.txt" "$kit/readiness/base-050aee2d/usage.md"
+
+# Readiness profiles bind their semantics to these candidate source bytes.
+for name in docs/caller-contract.md pkg/api/sendkeys.go pkg/api/sendkeys_trail.go pkg/api/sendkeys_legacy_submission.go pkg/api/input_admission.go; do
+    mkdir -p "$kit/readiness/$(dirname "$name")"
+    cp "$source_dir/$name" "$kit/readiness/$name"
+done
 
 git -C "$source_dir" diff --binary HEAD > "$work/source.diff"
 diff_hash=$(sha256sum < "$work/source.diff"); diff_hash=${diff_hash%% *}
+cp "$work/source.diff" "$kit/qualification/source.diff"
 head_tree=$(git -C "$source_dir" rev-parse 'HEAD^{tree}')
 dirty=false
 if [[ -s $work/source.diff || $head_tree != "$tree" ]]; then dirty=true; fi
@@ -78,7 +91,21 @@ done < "$work/kit-files"
 jq -n --arg base "$base" --arg tree "$tree" --arg source "$source_hash" --arg diff "$diff_hash" --argjson dirty "$dirty" --arg version "$version" --arg platform "$target" --slurpfile files "$work/files.json" \
     '{schema:1,base_commit:$base,snapshot_tree:$tree,source_sha256:$source,diff_sha256:$diff,dirty:$dirty,version:$version,commit_stamp:$base,platform:$platform,files:$files[0]}' > "$kit/kit.json"
 "$kit/bin/claude-live" verify-kit --kit "$kit" > "$work/verified.json"
-tar -C "$kit" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf "$work/claude-live-kit.tar.gz" bin payload skills docs qualification kit.json
+# Parent directories can carry setgid even with umask 077. Clear special bits
+# explicitly (numeric chmod alone preserves setgid on directories).
+find "$kit" -type d -exec chmod u=rwx,go=,a-s,a-t {} +
+unsafe_dir=$(find "$kit" -type d -perm /7022 -print -quit)
+[[ -z $unsafe_dir ]] || { echo 'kit directory has unsafe mode bits' >&2; exit 2; }
+# Staging directories can inherit setgid from TMPDIR; preserve ordinary
+# permissions but clear every special bit in the archive headers.
+tar -C "$kit" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode='a-s,a-t' -czf "$work/claude-live-kit.tar.gz" bin payload skills docs qualification readiness kit.json
+# Check the completed archive before publishing anything. Read a saved listing
+# so a failed tar cannot be hidden by a successful loop/process substitution.
+LC_ALL=C tar --numeric-owner -tvzf "$work/claude-live-kit.tar.gz" > "$work/archive-members"
+[[ -s $work/archive-members ]] || { echo 'kit archive has no members' >&2; exit 2; }
+while IFS=' ' read -r member_mode member_details; do
+    [[ $member_mode =~ ^[-d][rwx-]{9}$ ]] || { echo 'kit archive contains an unsafe member type or mode' >&2; exit 2; }
+done < "$work/archive-members"
 archive_hash=$(sha256sum < "$work/claude-live-kit.tar.gz"); archive_hash=${archive_hash%% *}
 printf '%s  claude-live-kit.tar.gz\n' "$archive_hash" > "$work/claude-live-kit.tar.gz.sha256"
 cp "$kit/kit.json" "$work/kit.json"

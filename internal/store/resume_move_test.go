@@ -54,9 +54,10 @@ func moveIdentity() store.LaunchIdentity {
 
 // moveSpec overrides seedMoveRow's full ended row.
 type moveSpec struct {
-	state string                // "" = ended
-	agent string                // "" = moveAgent
-	opts  []apitest.SpawnOption // after the defaults; a later option wins
+	state       string                // "" = ended
+	agent       string                // "" = moveAgent
+	opts        []apitest.SpawnOption // after the defaults; a later option wins
+	noEndReport bool                  // omit the default end report for a live readiness sample
 }
 
 // moveRow is a seeded row as resume examines it before the move.
@@ -89,9 +90,12 @@ func seedMoveRow(t *testing.T, f *v5Store, spec moveSpec) moveRow {
 		apitest.WithTmuxSessionName("move-ts"), apitest.WithRawLabels(`{"team":  "a", "b":"2"}`),
 		apitest.WithRawAgentArgs(`["--model",   "opus"]`), apitest.WithRawExtraEnv(`{"K":  "v"}`),
 		apitest.WithJsonlPath("/tmp/ad-move-test/cur.jsonl"), apitest.WithPID(4242),
-		apitest.WithAgent(agent), apitest.WithEndReportedAt(moveEndReported), apitest.WithIdleScreenTimeout(int64(90)),
+		apitest.WithAgent(agent), apitest.WithIdleScreenTimeout(int64(90)),
 		apitest.WithTurnStarts(moveTurnStarts), apitest.WithSessionHistory(apitest.SessionHistorySeed{SessionID: "sess-move-old", JSONLPath: "/tmp/ad-move-test/old.jsonl",
 			Life: 2, RecordedAt: time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)}),
+	}
+	if !spec.noEndReport {
+		opts = append(opts, apitest.WithEndReportedAt(moveEndReported))
 	}
 	if launchTracking(agent) == 1 {
 		opts = append(opts, apitest.WithNoSubagentTracking()) // a seeded row is tracked unless told otherwise

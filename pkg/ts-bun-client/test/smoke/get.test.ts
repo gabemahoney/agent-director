@@ -36,6 +36,14 @@ test("get: happy path — returns full spawn row fields", async () => {
     }
     expect(result.launch_started_at).toBeUndefined();
     expect(result.agent).toBe("claude");
+    // b.g82: transcript fields must be readable from the typed get result.
+    const transcriptStatus: "present" | "never_written" | "rotated" | "no_session" = result.transcript_status;
+    expect(transcriptStatus).toBe("no_session");
+    expect(result.prior_sessions).toEqual([]);
+    for (const prior of result.prior_sessions) {
+      const fields: string[] = [prior.session_id, prior.jsonl_path, prior.recorded_at];
+      expect(fields.every((value) => typeof value === "string")).toBe(true);
+    }
     // b.cqr: unsupported agents carry explicit null through the CLI envelope.
     expect(result.last_turn_errored).toBeNull();
     // Busy send covers claude (SR-9.1): get shows its out-of-the-box Agent Defaults, an empty inbox and

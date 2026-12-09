@@ -538,10 +538,10 @@ var errorCases = append(append(append(append(append(append([]errorCase{
 			return filepath.Dir(dbPath), nil
 		},
 		params: func(_ map[string]any) map[string]any {
-			return map[string]any{"instance_id": "id-err-nr-1"}
+			return resumeParams("id-err-nr-1")
 		},
 		cliArgv: func(_ map[string]any) []string {
-			return []string{"resume", "--instance-id", "id-err-nr-1"}
+			return resumeArgv("id-err-nr-1")
 		},
 	},
 

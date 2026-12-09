@@ -9,9 +9,10 @@ and [Codex configuration reference](https://developers.openai.com/codex/config-r
 
 Claude launches receive inline JSON through `--settings` containing:
 
-- State-tracking `hooks`, described in [Hooks](hooks.md#the-eleven-state-tracking-hooks).
-- Optional `permissions.allow`, `deny` and `ask` from spawn parameters, plus
-  `disable_ask_user`. See [Permissions](permissions.md).
+- State-tracking `hooks`, described in [Hooks](hooks.md#the-twelve-state-tracking-hooks).
+- Optional `permissions.allow`, `deny` and `ask` from spawn parameters, or
+  `permissions.allow` from resume, plus the configured `disable_ask_user` deny.
+  See [permission meaning and lifetime](permissions.md#the-three-arrays).
 - `statusLine` and `subagentStatusLine` callbacks for
   [experimental context fullness](caller-contract.md#experimental-context-fullness).
   They forward the input, output and exit status of status-line commands in
@@ -65,6 +66,50 @@ It writes nothing in the Codex folder, project `.codex/` or spawn's cwd.
   [pre-trust](#pre-trust-for-codex) is `ok`. Folder trust replaces any
   `projects` table in the caller's launch arguments.
 
+### Readiness launch settings
+
+Codex spawns and finished-ID reuses, including Claude-to-Codex reuse, receive
+readiness logging settings when Codex reports `codex-cli 0.166.0` and the
+launch has no startup prompt. Any operand in `agent_args`, including a word
+after `--`, counts as a startup prompt. A resume drops that saved prompt and
+receives these settings when the same version qualifies and the
+[goal check](caller-contract.md#pending-rows-and-startup-screens) passes.
+Other agents do not receive them.
+
+`-c log_dir` points to
+`~/.config/agent-director/launch/<store_id>/<launch_token>/codex-log/`, under
+agent-director's `HOME`, even with a custom database or `CODEX_HOME`.
+It relocates both Codex's plaintext `codex-tui.log` and its logs database.
+The setting follows [Codex's layers](#codexs-layers); no Codex configuration
+file is rewritten.
+
+agent-director appends `codex_tui::app::startup=info` to `RUST_LOG` only when
+the resolved call/template `extra_env` (the saved map on resume) explicitly
+supplies that key. Other directives are preserved; an explicit empty value becomes just that directive.
+If the key is absent, agent-director sets no readiness `RUST_LOG` and does not
+copy an inherited value. Generated settings never enter the saved map, so
+directives do not accumulate across resumes.
+
+The readiness record, `codex-readiness.json`, sits beside `codex-log/`.
+A no-prompt spawn or reuse with an unqualified version, and a resume with
+`version_unqualified` or `resume_goal`, gets the record only, with no readiness
+log folder. Each watched Start has a new log folder.
+Before launch, agent-director prepares the record at 0600 and the launch and
+log folders at 0700.
+
+Eligible expiry and reuse reclaim these resources, as do held-name and
+definite no-start failures under the launch cleanup guards. A resume also
+reclaims only the previous Start's readiness resources after its move and
+launch outcome handling, once no old session remains and the old process is
+gone or unrecorded. Wake, settings and native-input files are retained. See
+[launch-file lifecycle](architecture.md#per-agent-launch-composition).
+Cleanup removes the record and current-user regular files immediately inside `codex-log/`,
+then empty folders. Links, nested content, foreign-owned or special entries
+and unrelated files survive. Uncertain launches can retain resources; use
+[operator session inspection](operator-actions.md#inspect-and-end-a-session-by-hand)
+to establish which launch still runs. Native-input evidence below has its
+own retention policy.
+
 ### Ordinary delivery launch settings
 
 A fresh launch using the arguments supported by
@@ -78,9 +123,10 @@ additions, Claude's version, config directory or keybindings.
 
 - **Claude Code:** a generated `--session-id`,
   `--debug-file <evidence-dir>/claude-debug.log` and `-d hooks`.
-  The launch receives agent-director's `HOME` and the selected
-  [`CLAUDE_CONFIG_DIR`](multi-account.md). These additions also apply with a
-  relative config directory or an existing or unreadable `keybindings.json`.
+  The launch pins agent-director's `HOME` and the selected
+  [`CLAUDE_CONFIG_DIR`](multi-account.md), or unsets the selector for the
+  default configuration. These additions also apply with a relative config
+  directory or an existing or unreadable `keybindings.json`.
 - **Codex:** `-c log_dir="<evidence-dir>"`, `RUST_LOG=off,codex_tui=info`,
   a pinned Codex 0.159.2 keymap through `-c tui.keymap=…`, and
   `-c tui.vim_mode_default=false`. These override user, project and cloud
@@ -195,7 +241,7 @@ Pass Claude Code's `--setting-sources` through `agent_args` to exclude selected
 user, project or local settings:
 
 ```sh
-agent-director spawn --cwd /tmp --agent claude -- --setting-sources project,local
+agent-director spawn --cwd /tmp --agent claude --delivery busy_send -- --setting-sources project,local
 ```
 
 This excludes user settings but keeps project and local settings.
@@ -213,6 +259,7 @@ agent's native settings merge.
 | Field | Rule |
 | --- | --- |
 | Scalars (`cwd`, `relay_mode`, `agent`) | Non-empty per-call value replaces the template; empty falls back |
+| `delivery` | Stated per-call value replaces the Template for that launch; omitted inherits; empty is invalid |
 | Maps (`extra_env`, `labels`) | Merge keys; per-call keys win |
 | `permissions.allow`, `deny`, `ask` | Concatenate template entries then per-call entries |
 | `agent_args` | Supplied per-call list replaces the template's entire list; otherwise inherit for the same agent |
@@ -221,6 +268,8 @@ Omitted permission lists inherit unchanged. `extra_env` keys must be valid
 environment names; `HOME` and `AGENT_DIRECTOR_*` are reserved.
 For account selection, use [Multi-Account](multi-account.md).
 Input refusals belong to the [caller contract](caller-contract.md#spawn-and-template-input-refusals).
+Delivery validation and resume's current-Template rule are in
+[Delivery Setting](caller-contract.md#delivery-setting).
 
 ### The agent and its arguments
 
@@ -252,6 +301,7 @@ Keys within `[extra_env]` and `[labels]` remain case-sensitive:
 cwd        = "/home/me/repos/widget"
 relay_mode = "off"
 agent      = "claude"
+delivery   = "busy_send"
 agent_args = ["--model", "opus"]
 
 [labels]
@@ -266,6 +316,6 @@ deny  = ["Bash(rm)"]
 agent-director spawn --template dev --label env=dev --allow 'Bash(jq)'
 ```
 
-The spawn inherits the cwd, agent, arguments and deny list. Its labels are
-`project=widget` and `env=dev`; its allow list contains `Bash(npm test)` and
-`Bash(jq)`.
+The spawn inherits the cwd, agent, delivery, arguments and deny list. Its
+labels are `project=widget` and `env=dev`; its allow list contains
+`Bash(npm test)` and `Bash(jq)`.

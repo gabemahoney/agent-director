@@ -1,0 +1,2 @@
+{"event":"ad.spawn.state_transition","instance_id":"live-8098dc15-f228-479a-b94f-96ec5bd6e4f3-subject-25","new_state":"waiting","prior_state":"pending","triggering_event_name":"SessionStart","ts":"2026-12-04T21:48:52.535Z"}
+{"event":"ad.hook.fired","instance_id":"live-8098dc15-f228-479a-b94f-96ec5bd6e4f3-subject-25","ts":"2026-12-04T21:48:52.557Z"}

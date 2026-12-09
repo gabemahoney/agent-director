@@ -5,7 +5,7 @@
 # A hook moves a row only when the `agent-director hook` process is a direct
 # child of the row's recorded pane process. So a case never pipes a hook
 # from its own shell: it spawns with the stand-in claude
-# (`PATH=/opt/driver/stand-in-claude:$PATH agent-director spawn ...`, which
+# (`PATH=/opt/driver/stand-in-claude:$PATH agent-director spawn --delivery busy_send ...`, which
 # makes an interactive bash the pane process; see
 # stand-in-claude/claude for why the PATH prefix and not --extra-env) and
 # calls this helper, which types

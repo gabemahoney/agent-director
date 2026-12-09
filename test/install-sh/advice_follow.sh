@@ -170,7 +170,7 @@ ADMIN_NUL="$ROOT/bin/agent-director-admin-nul"
 # one more (store.go swapped in through a build overlay, the tree untouched).
 mkdir -p "$ROOT/probe-home"
 HOME="$ROOT/probe-home" "$BIN" list >/dev/null || die "probe list"
-SCHEMA="$("$SQLITE" "$ROOT/probe-home/.config/agent-director/state.db" 'PRAGMA user_version;')"
+SCHEMA="$("$SQLITE" -batch -init /dev/null "$ROOT/probe-home/.config/agent-director/state.db" 'PRAGMA user_version;')"
 # The genuine pre-cutover fixture remains v15 across later schema hops.
 PRE_CUTOVER_SCHEMA=15
 [[ "$SCHEMA" =~ ^[0-9]+$ ]] || die "read schema version: $SCHEMA"
@@ -537,11 +537,11 @@ journal_verify() {
 pre_cutover_store() {
     local db="$1" fixture="${2:-$HERE/testdata/pre-cutover-v15.sql}"
     rm -f "$db" "$db-wal" "$db-shm"
-    "$SQLITE" "$db" <"$fixture" || return 1
+    "$SQLITE" -batch -init /dev/null "$db" <"$fixture" || return 1
     # Released stores use WAL. Finish setup and close the connection before
     # byte snapshots; a DELETE fixture would exercise the ordinary WAL-init
     # header change instead of sentinel-failure preservation (J15).
-    "$SQLITE" "$db" 'PRAGMA journal_mode=WAL;' >/dev/null || return 1
+    "$SQLITE" -batch -init /dev/null "$db" 'PRAGMA journal_mode=WAL;' >/dev/null || return 1
     chmod 600 "$db"
 }
 
@@ -662,7 +662,7 @@ expect_nothing_installed() {
     [[ ! -e "$1/.config/agent-director/bin/agent-director" ]] || bad "agent-director installed after the refusal"
     [[ ! -e "$1/.config/agent-director/admin/agent-director-admin" ]] || bad "agent-director-admin installed after the refusal"
 }
-db_version() { "$SQLITE" "$1/.config/agent-director/state.db" 'PRAGMA user_version;'; }
+db_version() { "$SQLITE" -batch -init /dev/null "$1/.config/agent-director/state.db" 'PRAGMA user_version;'; }
 sentinel() { printf '%s' "$1/.config/agent-director/migrate-authorized"; }
 
 run_test() {
@@ -1187,7 +1187,7 @@ j6_break_hop() {
     case "$SCHEMA" in
         14)
             J6_FIRST_COLUMN=permission_epoch J6_CONFLICT_COLUMN=observation_version
-            "$SQLITE" "$1" "ALTER TABLE spawns DROP COLUMN permission_epoch;
+            "$SQLITE" -batch -init /dev/null "$1" "ALTER TABLE spawns DROP COLUMN permission_epoch;
                 ALTER TABLE spawns DROP COLUMN observation_version;
                 ALTER TABLE spawns DROP COLUMN display_observation;
                 ALTER TABLE spawns DROP COLUMN display_exit;
@@ -1203,7 +1203,7 @@ j6_break_hop() {
             ;;
         15)
             J6_FIRST_COLUMN=codex_turn J6_CONFLICT_COLUMN=codex_turn_ended
-            "$SQLITE" "$1" "ALTER TABLE spawns DROP COLUMN codex_turn;
+            "$SQLITE" -batch -init /dev/null "$1" "ALTER TABLE spawns DROP COLUMN codex_turn;
                 ALTER TABLE spawns DROP COLUMN codex_turn_ended;" || return 1
             ;;
         16|17|18|19|20|21)
@@ -1215,9 +1215,9 @@ j6_break_hop() {
         *) bad "j6_break_hop has no failure injection for v$SCHEMA"; return 1 ;;
     esac
     if [[ "$SCHEMA" -lt 16 ]]; then
-        "$SQLITE" "$1" "ALTER TABLE spawns ADD COLUMN $J6_CONFLICT_COLUMN TEXT GENERATED ALWAYS AS (NULL) VIRTUAL;" || return 1
+        "$SQLITE" -batch -init /dev/null "$1" "ALTER TABLE spawns ADD COLUMN $J6_CONFLICT_COLUMN TEXT GENERATED ALWAYS AS (NULL) VIRTUAL;" || return 1
     fi
-    "$SQLITE" "$1" "
+    "$SQLITE" -batch -init /dev/null "$1" "
         INSERT INTO spawns(instance_id,state,cwd,tmux_session_name,relay_mode,agent,family_state,family_settled_state,family_changed_ms) VALUES ('j6','ended','/tmp','ad-j6','off','claude','waiting','waiting',0);
         INSERT INTO permission_requests(instance_id,request_token,tool_name,tool_input,main_turn_end_eligible) VALUES ('j6','aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa','Bash','{}',1);"
 }
@@ -1225,7 +1225,7 @@ j6_repair_hop() {
     if [[ "$SCHEMA" -ge 16 ]]; then
         "$TS_HELPER" remove-write-failure --store "$1" --handle "$J6_FAILURE_HANDLE" >/dev/null
     else
-        "$SQLITE" "$1" "ALTER TABLE spawns DROP COLUMN $J6_CONFLICT_COLUMN;"
+        "$SQLITE" -batch -init /dev/null "$1" "ALTER TABLE spawns DROP COLUMN $J6_CONFLICT_COLUMN;"
     fi
 }
 
@@ -1242,12 +1242,12 @@ j6_expect_step_failed() {
 j6_assert_rollback() {
     local db="$J6H/.config/agent-director/state.db"
     [[ "$(db_version "$J6H")" == $PRE_CUTOVER_SCHEMA ]] || bad "failed migration stamped v$SCHEMA"
-    [[ "$("$SQLITE" "$db" '.sha3sum --schema')" == "$J6_BEFORE" ]] || bad "failed migration changed schema or data"
+    [[ "$("$SQLITE" -batch -init /dev/null "$db" '.sha3sum --schema')" == "$J6_BEFORE" ]] || bad "failed migration changed schema or data"
     if [[ "$SCHEMA" -ge 16 ]]; then
-        [[ "$("$SQLITE" "$db" "SELECT count(*) FROM sqlite_master WHERE name IN ('input_launches','input_attempts','input_imports'); SELECT count(*) FROM store_meta WHERE key='native_input_authority';")" == $'0\n0' ]] \
+        [[ "$("$SQLITE" -batch -init /dev/null "$db" "SELECT count(*) FROM sqlite_master WHERE name IN ('input_launches','input_attempts','input_imports'); SELECT count(*) FROM store_meta WHERE key='native_input_authority';")" == $'0\n0' ]] \
             || bad "failed cutover retained native DDL or authority"
     else
-        [[ "$("$SQLITE" "$db" "SELECT count(*) FROM pragma_table_info('spawns') WHERE name='$J6_FIRST_COLUMN';")" == 0 ]] \
+        [[ "$("$SQLITE" -batch -init /dev/null "$db" "SELECT count(*) FROM pragma_table_info('spawns') WHERE name='$J6_FIRST_COLUMN';")" == 0 ]] \
             || bad "failed migration retained its first column addition ($J6_FIRST_COLUMN)"
     fi
 }
@@ -1264,7 +1264,7 @@ j6_failing_migration() {
     if [[ "${1:-}" == pre-0.11.0 ]]; then j11_pre_admin "$J6H" || return 1; fi
     pre_cutover_store "$J6H/.config/agent-director/state.db" || { bad "damage store"; return 1; }
     j6_break_hop "$J6H/.config/agent-director/state.db" || { bad "damage store"; return 1; }
-    J6_BEFORE="$("$SQLITE" "$J6H/.config/agent-director/state.db" '.sha3sum --schema')"
+    J6_BEFORE="$("$SQLITE" -batch -init /dev/null "$J6H/.config/agent-director/state.db" '.sha3sum --schema')"
     J6ARGV=(bash "$LOOSE" --binary "$BIN" --admin-binary "$ADMIN" --keep-prior --no-hooks --no-symlink)
     run_journal "$J6H" "${J6ARGV[@]}"
     if [[ "${1:-}" == pre-0.11.0 ]]; then
@@ -1307,34 +1307,34 @@ test_J6_MigrationFailedRerunRetries() {
     expect_rc 0 "re-run once the cause is gone" || return
     [[ "$(db_version "$J6H")" == "$SCHEMA" ]] || bad "store at v$(db_version "$J6H"); want v$SCHEMA"
     [[ ! -e "$(sentinel "$J6H")" ]] || bad "sentinel not consumed by the successful migration"
-    [[ "$("$SQLITE" "$J6H/.config/agent-director/state.db" "SELECT main_turn_end_eligible FROM permission_requests WHERE instance_id='j6';")" == 1 ]] \
+    [[ "$("$SQLITE" -batch -init /dev/null "$J6H/.config/agent-director/state.db" "SELECT main_turn_end_eligible FROM permission_requests WHERE instance_id='j6';")" == 1 ]] \
         || bad "corrected retry did not preserve the historical main request"
-    [[ "$("$SQLITE" "$J6H/.config/agent-director/state.db" "SELECT count(*) FROM pragma_table_info('spawns') WHERE name IN ('codex_startup','claude_capacity') AND type='TEXT' AND \"notnull\"=0 AND dflt_value IS NULL;")" == 2 ]] \
+    [[ "$("$SQLITE" -batch -init /dev/null "$J6H/.config/agent-director/state.db" "SELECT count(*) FROM pragma_table_info('spawns') WHERE name IN ('codex_startup','claude_capacity') AND type='TEXT' AND \"notnull\"=0 AND dflt_value IS NULL;")" == 2 ]] \
         || bad "corrected retry did not add both nullable provenance columns"
-    [[ "$("$SQLITE" "$J6H/.config/agent-director/state.db" "SELECT codex_startup IS NULL AND claude_capacity IS NULL FROM spawns WHERE instance_id='j6';")" == 1 ]] \
+    [[ "$("$SQLITE" -batch -init /dev/null "$J6H/.config/agent-director/state.db" "SELECT codex_startup IS NULL AND claude_capacity IS NULL FROM spawns WHERE instance_id='j6';")" == 1 ]] \
         || bad "corrected retry fabricated provenance for the historical spawn"
-    [[ "$("$SQLITE" "$J6H/.config/agent-director/state.db" "SELECT family_state || '|' || family_settled_state || '|' || family_changed_ms FROM spawns WHERE instance_id='j6';")" == 'waiting|waiting|0' ]] \
+    [[ "$("$SQLITE" -batch -init /dev/null "$J6H/.config/agent-director/state.db" "SELECT family_state || '|' || family_settled_state || '|' || family_changed_ms FROM spawns WHERE instance_id='j6';")" == 'waiting|waiting|0' ]] \
         || bad "corrected retry changed the historical row's family history"
     if [[ "$SCHEMA" == 14 ]]; then
-        [[ "$("$SQLITE" "$J6H/.config/agent-director/state.db" "SELECT permission_epoch=0 AND observation_version=0 AND display_observation IS NULL AND display_exit IS NULL AND idle_screen_timeout_seconds IS NULL AND pane_sha256 IS NULL AND pane_since_ms IS NULL AND pane_epoch IS NULL FROM spawns WHERE instance_id='j6';")" == 1 ]] \
+        [[ "$("$SQLITE" -batch -init /dev/null "$J6H/.config/agent-director/state.db" "SELECT permission_epoch=0 AND observation_version=0 AND display_observation IS NULL AND display_exit IS NULL AND idle_screen_timeout_seconds IS NULL AND pane_sha256 IS NULL AND pane_since_ms IS NULL AND pane_epoch IS NULL FROM spawns WHERE instance_id='j6';")" == 1 ]] \
             || bad "corrected retry fabricated permission observations, a pane baseline or a timeout override for the historical spawn"
-        [[ "$("$SQLITE" "$J6H/.config/agent-director/state.db" "SELECT owner_launch_token IS NULL AND owner_permission_epoch IS NULL AND admitted_at IS NULL AND fallback_at IS NULL AND fallback_basis IS NULL FROM permission_requests WHERE instance_id='j6';")" == 1 ]] \
+        [[ "$("$SQLITE" -batch -init /dev/null "$J6H/.config/agent-director/state.db" "SELECT owner_launch_token IS NULL AND owner_permission_epoch IS NULL AND admitted_at IS NULL AND fallback_at IS NULL AND fallback_basis IS NULL FROM permission_requests WHERE instance_id='j6';")" == 1 ]] \
             || bad "corrected retry fabricated historical ownership or fallback facts"
     fi
     if [[ "$SCHEMA" == 15 || "$SCHEMA" -ge 16 ]]; then
-        [[ "$("$SQLITE" "$J6H/.config/agent-director/state.db" "SELECT count(*) FROM pragma_table_info('spawns') WHERE name IN ('codex_turn','codex_turn_ended') AND type='TEXT' AND \"notnull\"=0 AND dflt_value IS NULL;")" == 2 ]] \
+        [[ "$("$SQLITE" -batch -init /dev/null "$J6H/.config/agent-director/state.db" "SELECT count(*) FROM pragma_table_info('spawns') WHERE name IN ('codex_turn','codex_turn_ended') AND type='TEXT' AND \"notnull\"=0 AND dflt_value IS NULL;")" == 2 ]] \
             || bad "corrected retry did not add both nullable Codex turn columns"
-        [[ "$("$SQLITE" "$J6H/.config/agent-director/state.db" "SELECT codex_turn IS NULL AND codex_turn_ended IS NULL FROM spawns WHERE instance_id='j6';")" == 1 ]] \
+        [[ "$("$SQLITE" -batch -init /dev/null "$J6H/.config/agent-director/state.db" "SELECT codex_turn IS NULL AND codex_turn_ended IS NULL FROM spawns WHERE instance_id='j6';")" == 1 ]] \
             || bad "corrected retry fabricated a Codex turn for the historical spawn"
     fi
     if [[ "$SCHEMA" -ge 19 ]]; then
-        [[ "$("$SQLITE" "$J6H/.config/agent-director/state.db" "SELECT count(*) FROM pragma_table_info('spawns') WHERE name IN ('state_evidence','settled_evidence','process_evidence','display_evidence') AND type='TEXT' AND \"notnull\"=0 AND dflt_value IS NULL;")" == 4 ]] \
+        [[ "$("$SQLITE" -batch -init /dev/null "$J6H/.config/agent-director/state.db" "SELECT count(*) FROM pragma_table_info('spawns') WHERE name IN ('state_evidence','settled_evidence','process_evidence','display_evidence') AND type='TEXT' AND \"notnull\"=0 AND dflt_value IS NULL;")" == 4 ]] \
             || bad "corrected retry did not add the three nullable evidence columns"
-        [[ "$("$SQLITE" "$J6H/.config/agent-director/state.db" "SELECT state_evidence IS NULL AND settled_evidence IS NULL AND process_evidence IS NULL AND display_evidence IS NULL FROM spawns WHERE instance_id='j6';")" == 1 ]] \
+        [[ "$("$SQLITE" -batch -init /dev/null "$J6H/.config/agent-director/state.db" "SELECT state_evidence IS NULL AND settled_evidence IS NULL AND process_evidence IS NULL AND display_evidence IS NULL FROM spawns WHERE instance_id='j6';")" == 1 ]] \
             || bad "corrected retry fabricated main-field evidence for the historical spawn"
     fi
     if [[ "$SCHEMA" -ge 21 ]]; then
-        [[ "$("$SQLITE" "$J6H/.config/agent-director/state.db" "SELECT count(*) FROM spawns s JOIN busy_conversations c ON c.conversation_id = s.busy_conversation_id JOIN busy_send_launches l ON l.conversation_id = c.conversation_id WHERE s.instance_id='j6' AND c.publication='published' AND l.phase='current' AND l.kind='migrated' AND s.turn_starts=0;")" == 1 ]] \
+        [[ "$("$SQLITE" -batch -init /dev/null "$J6H/.config/agent-director/state.db" "SELECT count(*) FROM spawns s JOIN busy_conversations c ON c.conversation_id = s.busy_conversation_id JOIN busy_send_launches l ON l.conversation_id = c.conversation_id WHERE s.instance_id='j6' AND c.publication='published' AND l.phase='current' AND l.kind='migrated' AND s.turn_starts=0;")" == 1 ]] \
             || bad "corrected retry did not record the historical spawn's one conversation and current Launch"
     fi
     local ran="  schema  : authorized migration v$PRE_CUTOVER_SCHEMA→v$SCHEMA (sentinel $(sentinel "$J6H"))"
@@ -1398,7 +1398,7 @@ test_J6_NewerStoreInstallNewer() {
     local h; h="$(new_home)"
     run "$h" bash "$LOOSE" --binary "$BIN" --admin-binary "$ADMIN" --no-hooks --no-symlink
     expect_rc 0 "first install" || return
-    "$SQLITE" "$h/.config/agent-director/state.db" "PRAGMA user_version = $((SCHEMA + 1));"
+    "$SQLITE" -batch -init /dev/null "$h/.config/agent-director/state.db" "PRAGMA user_version = $((SCHEMA + 1));"
     run "$h" bash "$LOOSE" --binary "$BIN" --admin-binary "$ADMIN" --no-hooks --no-symlink
     expect_exit5 ErrSchemaMismatch "store newer than the binary" || return
     local none="  schema  : state.db at v$((SCHEMA + 1)); no migration authorization needed"
@@ -1573,7 +1573,7 @@ test_J7_VersionMismatchRerun() {
         if ((version < SCHEMA)); then
             pre_cutover_store "$J7H/.config/agent-director/state.db" || continue
         else
-            "$SQLITE" "$J7H/.config/agent-director/state.db" "PRAGMA user_version = $version;"
+            "$SQLITE" -batch -init /dev/null "$J7H/.config/agent-director/state.db" "PRAGMA user_version = $version;"
         fi
         if ((version > SCHEMA)); then
             run_journal "$J7H" "${J7ARGV[@]}"
@@ -1681,7 +1681,7 @@ test_J7_FailedReadRerun() {
         printed="$({ [[ -z "$err" ]] || echo "$err"; [[ -z "$out" ]] || echo "$out"; } | sed 's/^/    /')"
         [[ "$(j7_shown)" == "$printed" ]] \
             || bad "$what: the report shows \"$(j7_shown)\" under \"<unreadable>\"; want all the read printed, \"$printed\""
-        expect_advice "Reading state.db's user_version (sqlite3 PRAGMA user_version) failed, so the install could not $could Re-running this install retries the read."
+        expect_advice "Reading state.db's user_version failed, so the install could not $could Re-running this install retries the read."
         if grep -qF "contact the maintainers" "$ERR"; then
             bad "$what: the failure tells the operator to contact the maintainers"
         fi
@@ -1765,7 +1765,7 @@ test_J7_NotAVersionBeforeOpenRerun() {
             version=$PRE_CUTOVER_SCHEMA call=1 stand_in="$answer"
         else
             version="$answer" call=0 stand_in=""
-            "$SQLITE" "$J7H/.config/agent-director/state.db" "PRAGMA user_version = $version;"
+            "$SQLITE" -batch -init /dev/null "$J7H/.config/agent-director/state.db" "PRAGMA user_version = $version;"
         fi
         j7_run "$call" "$stand_in" "$err" 0
         expect_exit5 ErrVersionUnreadable "step 2's read printed \"$printed\"" || continue
@@ -1778,7 +1778,7 @@ test_J7_NotAVersionBeforeOpenRerun() {
         else
             could="tell whether state.db needs a migration. No migration was authorized."
         fi
-        j7_not_a_version "$printed" "Reading state.db's user_version (sqlite3 PRAGMA user_version) printed the output above, not a whole number (0 or more), so the install could not $could"
+        j7_not_a_version "$printed" "Reading state.db's user_version printed the output above, not a whole number (0 or more), so the install could not $could"
         j7_rerun_same ErrVersionUnreadable "$call" "$stand_in" "$err" 0 || continue
         [[ "$(db_version "$J7H")" == "$version" ]] || bad "\"$printed\": store moved off v$version: v$(db_version "$J7H")"
         if [[ "$changed" == state.db ]]; then
@@ -1806,7 +1806,7 @@ test_J7_NotAVersionAfterOpenRerun() {
         expect_exit5 ErrVersionUnreadable "older store, step 5's read printed \"$answer\"" || continue
         [[ "$(head -n 1 "$ERR")" == "$want" ]] || bad "\"$answer\": first stderr line \"$(head -n 1 "$ERR")\"; want \"$want\""
         j7_schema_unreadable
-        j7_not_a_version "$answer" "Reading state.db's user_version (sqlite3 PRAGMA user_version) printed the output above, not a whole number (0 or more), so the install could not check the migration."
+        j7_not_a_version "$answer" "Reading state.db's user_version printed the output above, not a whole number (0 or more), so the install could not check the migration."
         j7_rerun_same 0 2 "$answer" || continue # step 2's read is the first
         j7_warned "    $answer"
         j7_rerun_verified "\"$answer\", re-run with the real sqlite3"
@@ -1827,7 +1827,7 @@ test_J7_UnreadableAfterProbeRerun() {
         j7_installed || continue
         J7_RETAINED_SENTINEL="{\"from\":$PRE_CUTOVER_SCHEMA,\"to\":$SCHEMA}"
         printf '%s' "$J7_RETAINED_SENTINEL" >"$(sentinel "$J7H")"
-        before="$("$SQLITE" "$J7H/.config/agent-director/state.db" '.sha3sum --schema')"
+        before="$("$SQLITE" -batch -init /dev/null "$J7H/.config/agent-director/state.db" '.sha3sum --schema')"
         j7_run 2 "$answer" # step 2's read, then step 3's after the probe
         expect_exit5 ErrVersionUnreadable "step 3's read after the probe answered \"$answer\"" || continue
         [[ "$(head -n 1 "$ERR")" == "install.sh: reading state.db's schema version FAILED" ]] \
@@ -1837,16 +1837,16 @@ test_J7_UnreadableAfterProbeRerun() {
             bad "\"$answer\": a step-3 verdict after its read gave no version: $(grep -F "  schema  : " "$OUT")"
         fi
         if [[ -z "$answer" ]]; then
-            j7_unreadable "Reading state.db's user_version (sqlite3 PRAGMA user_version) failed, so the install could not $could Re-running this install retries the read."
+            j7_unreadable "Reading state.db's user_version failed, so the install could not $could Re-running this install retries the read."
             j7_rerun_same ErrVersionUnreadable 2 "$answer" || continue
             j7_rerun_verified "re-run once the read works"
         else
-            j7_not_a_version "$answer" "Reading state.db's user_version (sqlite3 PRAGMA user_version) printed the output above, not a whole number (0 or more), so the install could not $could" retained_sentinel
+            j7_not_a_version "$answer" "Reading state.db's user_version printed the output above, not a whole number (0 or more), so the install could not $could" retained_sentinel
             j7_rerun_same ErrVersionUnreadable 2 "$answer" || continue
             j7_rerun_verified "\"$answer\", re-run with the real sqlite3"
         fi
         [[ "$(cat "$(sentinel "$J7H")")" == "$J7_RETAINED_SENTINEL" ]] || bad "current store consumed a stale sentinel"
-        [[ "$("$SQLITE" "$J7H/.config/agent-director/state.db" '.sha3sum --schema')" == "$before" ]] || bad "probe-read failure/retry changed current schema or data"
+        [[ "$("$SQLITE" -batch -init /dev/null "$J7H/.config/agent-director/state.db" '.sha3sum --schema')" == "$before" ]] || bad "probe-read failure/retry changed current schema or data"
     done
 }
 
@@ -1872,7 +1872,7 @@ test_J7_GateReadFailedRerun() {
     [[ "$(head -n 1 "$ERR")" == "install.sh: reading state.db's schema version FAILED" ]] \
         || bad "first stderr line \"$(head -n 1 "$ERR")\""
     grep -qxF "  state.db: $h/.config/agent-director/state.db" "$ERR" || bad "the failure does not name state.db: $(flat "$ERR")"
-    j7_unreadable "Reading state.db's user_version (sqlite3 PRAGMA user_version) failed, so the install could not $could Re-running this install retries the read."
+    j7_unreadable "Reading state.db's user_version failed, so the install could not $could Re-running this install retries the read."
     [[ "$(j14_snap "$h")" == "$before" ]] || bad "the refusal changed $h: $(diff <(echo "$before") <(j14_snap "$h"))"
     [[ "$(db_version "$h")" == $PRE_RENAME_SCHEMA ]] || bad "store moved off v$PRE_RENAME_SCHEMA: v$(db_version "$h")"
     j7_rerun_verified "re-run once the read works" || return
@@ -2456,10 +2456,10 @@ j14_config() {
 # keep_older <db>: lay and mark a genuine pre-cutover fixture at <db>, so a
 # later check can tell it was migrated in place rather than replaced.
 keep_older() {
-    pre_cutover_store "$1" && "$SQLITE" "$1" "CREATE TABLE kept_store (x);" || bad "mark the store at $1"
+    pre_cutover_store "$1" && "$SQLITE" -batch -init /dev/null "$1" "CREATE TABLE kept_store (x);" || bad "mark the store at $1"
 }
 # is_kept <db>: 1 when the store at <db> is one keep_older marked, else 0.
-is_kept() { "$SQLITE" "$1" "SELECT count(*) FROM sqlite_master WHERE name = 'kept_store';"; }
+is_kept() { "$SQLITE" -batch -init /dev/null "$1" "SELECT count(*) FROM sqlite_master WHERE name = 'kept_store';"; }
 
 # expect_store <home> <db> <context> [migrated]: after a successful install, the
 # store at <db> is at v$SCHEMA and the only one under <home>, with no sentinel
@@ -2467,7 +2467,7 @@ is_kept() { "$SQLITE" "$1" "SELECT count(*) FROM sqlite_master WHERE name = 'kep
 # keep_older marked, migrated in place by a migration the run authorized beside it.
 expect_store() {
     local h="$1" db="$2" ctx="$3" dir="${2%/*}"
-    [[ "$("$SQLITE" "$db" 'PRAGMA user_version;')" == "$SCHEMA" ]] || bad "$ctx: no store at v$SCHEMA at $db"
+    [[ "$("$SQLITE" -batch -init /dev/null "$db" 'PRAGMA user_version;')" == "$SCHEMA" ]] || bad "$ctx: no store at v$SCHEMA at $db"
     [[ "$(find "$h" -type f -name '*.db')" == "$db" ]] || bad "$ctx: stores under HOME: $(find "$h" -type f -name '*.db' | tr '\n' ' '); want only $db"
     if compgen -G "$dir/migrate-authorized*" >/dev/null || compgen -G "$h/.config/agent-director/migrate-authorized*" >/dev/null; then
         bad "$ctx: sentinel left: $(compgen -G "$dir/migrate-authorized*"; compgen -G "$h/.config/agent-director/migrate-authorized*")"
@@ -2614,7 +2614,7 @@ test_J14_LaunchRefusedFixAndRerun() {
         run_journal "$h" "${J7ARGV[@]}"
         expect_rc 0 "\"$broken\": re-run after the change to \"$fixed\"" || continue
         [[ "$(cat "$cfg")" == "$(printf '%b' "$fixed")" ]] || bad "\"$broken\": config.toml is not the fixed one after the install: $(cat "$cfg")"
-        [[ "$("$SQLITE" "$h/.config/agent-director/state.db" 'PRAGMA user_version;')" == "$SCHEMA" ]] \
+        [[ "$("$SQLITE" -batch -init /dev/null "$h/.config/agent-director/state.db" 'PRAGMA user_version;')" == "$SCHEMA" ]] \
             || bad "\"$broken\": no store at v$SCHEMA at the default path"
     done 3<<'EOF'
 [Launch]\nclaude_path = ""|agent-director reads this header as [launch]: its TOML decoder matches names regardless of letter case. Write it as [launch].|[launch]\nclaude_path = ""
@@ -2737,9 +2737,9 @@ test_J15_SentinelTempFailedFixAndRerun() {
         run_journal "$h" "${J7ARGV[@]}"
         expect_rc 0 "$shown: first install" || continue
         keep_older "$db"
-        [[ "$("$SQLITE" "$db" 'PRAGMA journal_mode;')" == wal ]] || { bad "$shown: fixture is not a closed released WAL store"; continue; }
+        [[ "$("$SQLITE" -batch -init /dev/null "$db" 'PRAGMA journal_mode;')" == wal ]] || { bad "$shown: fixture is not a closed released WAL store"; continue; }
         sum="$(sha256sum "$db")"
-        logical_sum="$("$SQLITE" "$db" '.sha3sum --schema')"
+        logical_sum="$("$SQLITE" -batch -init /dev/null "$db" '.sha3sum --schema')"
         PATH_EXTRA="$SENTINEL_MKTEMP_FAILS"
         backup="$h.journal-backup-$RUN_N"
         run_journal "$h" "${J7ARGV[@]}"
@@ -2752,7 +2752,7 @@ test_J15_SentinelTempFailedFixAndRerun() {
             bad "$shown: left beside the store: $(compgen -G "$sentinel*")"
         fi
         [[ "$(sha256sum "$db")" == "$sum" ]] || bad "$shown: the store changed"
-        [[ "$("$SQLITE" "$db" '.sha3sum --schema')" == "$logical_sum" ]] || bad "$shown: schema/data changed"
+        [[ "$("$SQLITE" -batch -init /dev/null "$db" '.sha3sum --schema')" == "$logical_sum" ]] || bad "$shown: schema/data changed"
         [[ ! -e "$backup/COMPLETE" ]] || bad "$shown: failed sentinel authorized completed cutover backup"
         PATH_EXTRA="" # what mktemp's error named is fixed
         run_journal "$h" "${J7ARGV[@]}"
@@ -2896,7 +2896,7 @@ j17_template_refused() {
 # j17_newer_store: a store one version newer than BIN.
 j17_newer_store() {
     j7_installed || return 1
-    "$SQLITE" "$J7H/.config/agent-director/state.db" "PRAGMA user_version = $((SCHEMA + 1));"
+    "$SQLITE" -batch -init /dev/null "$J7H/.config/agent-director/state.db" "PRAGMA user_version = $((SCHEMA + 1));"
     run_journal "$J7H" "${J7ARGV[@]}"
 }
 # j17_mismatch: an older store whose step-5 read gives the pre-migration version.
@@ -2996,7 +2996,7 @@ test_J17_ExitFiveCauseLineDecidesRemedy() {
     local -a J7ARGV # j17_fake sets its own
     run "$(new_home)" bash "$LOOSE" --help
     expect_rc 0 "install.sh --help" || return
-    [[ "$(flat "$OUT")" == *'Every exit 5 ends with one line on stderr, its last, naming the cause: `install.sh: err_name=<Name>`. Branch on <Name>, never on the text above it. ErrVersionInstallRefused preserves the admin publication details; unreadable or interrupted output means an unknown outcome, not rollback. Correct the cause and rerun the same install with the same tag, pair and flags for forward recovery: docs/operator-actions.md "Recovering a versioned install". Other causes: ErrVersionUnreadable (re-run), ErrConfigMalformed (fix config.toml, then re-run), ErrSchemaMismatch (install a newer agent-director), ErrSchemaVerifyFailed (needs a human), ErrMoveConflict (the directory layout cannot be moved as it is: the message names the one cause and its remedy; change nothing else, apply the remedy, re-run), ErrAgentsLive (an agent or an agent-director process runs against the old ~/.agent-director, or its live rows could not be read: stop whatever starts agents, then every agent, every serve and every caller, and re-run; a re-run reads the rows again), ErrMoveFailed (moving ~/.agent-director to ~/.config/agent-director failed before the rename, a full disk being the usual cause: the partial new directory was removed and the old directory is untouched; fix the cause and re-run), or, when the store open fails another way, agent-director'"'"'s own err_name. ErrTemplateMalformed is agent-director'"'"'s own catalogued name (errnames.Catalog); fix the template the message names, then re-run. ErrMoveConflict, ErrAgentsLive and ErrMoveFailed come from the move of AD'"'"'s directory (SR-11.7), which this release makes once on an upgrade from a release that kept its files in ~/.agent-director, before any binary is replaced; ErrMoveConflict and ErrAgentsLive are raised in pre-flight, changing nothing. They are install.sh'"'"'s own names, as ErrVersionUnreadable is, not agent-director'"'"'s. An upgrade that crosses the native-input journal cutover adds three: ErrJournalMigrationRefused (pre-flight refused, or the cutover refused and the installer put the previous install back: the install is as before the run; fix the reported cause, then re-run with a new --journal-backup directory), ErrJournalMigrationIncomplete (the install did not finish successfully, though the cutover may have committed, and this release stays installed; follow the message, then docs/operator-actions.md "install.sh stops with ErrJournalMigrationIncomplete") and ErrSchemaVerifyFailed for a restore that could not finish (needs a human; put the listed copies back as docs/operator-actions.md "Putting back a kept install" describes). ErrJournalMigrationIncomplete is install.sh'"'"'s own name.'* ]] \
+    [[ "$(flat "$OUT")" == *'Every exit 5 ends with one line on stderr, its last, naming the cause: `install.sh: err_name=<Name>`. Branch on <Name>, never on the text above it. ErrVersionInstallRefused preserves the admin publication details; unreadable or interrupted output means an unknown outcome, not rollback. Correct the cause and rerun the same install with the same tag, pair and flags for forward recovery: docs/operator-actions.md "Recovering a versioned install". Other causes: ErrVersionUnreadable (re-run unless the read reports ErrUnknownVerb), ErrConfigMalformed (fix config.toml, then re-run), ErrSchemaMismatch (install a newer agent-director), ErrSchemaVerifyFailed (needs a human), ErrMoveConflict (the directory layout cannot be moved as it is: the message names the one cause and its remedy; change nothing else, apply the remedy, re-run), ErrAgentsLive (an agent or an agent-director process runs against the old ~/.agent-director, or its live rows could not be read: stop whatever starts agents, then every agent, every serve and every caller, and re-run; a re-run reads the rows again), ErrMoveFailed (moving ~/.agent-director to ~/.config/agent-director failed before the rename, a full disk being the usual cause: the partial new directory was removed and the old directory is untouched; fix the cause and re-run), or, when the store open fails another way, agent-director'"'"'s own err_name. ErrTemplateMalformed is agent-director'"'"'s own catalogued name (errnames.Catalog); fix the template the message names, then re-run. ErrMoveConflict, ErrAgentsLive and ErrMoveFailed come from the move of AD'"'"'s directory (SR-11.7), which this release makes once on an upgrade from a release that kept its files in ~/.agent-director, before any binary is replaced; ErrMoveConflict and ErrAgentsLive are raised in pre-flight, changing nothing. They are install.sh'"'"'s own names, as ErrVersionUnreadable is, not agent-director'"'"'s. An upgrade that crosses the native-input journal cutover adds three: ErrJournalMigrationRefused (pre-flight refused, or the cutover refused and the installer put the previous install back: the install is as before the run; fix the reported cause, then re-run with a new --journal-backup directory), ErrJournalMigrationIncomplete (the install did not finish successfully, though the cutover may have committed, and this release stays installed; follow the message, then docs/operator-actions.md "install.sh stops with ErrJournalMigrationIncomplete") and ErrSchemaVerifyFailed for a restore that could not finish (needs a human; put the listed copies back as docs/operator-actions.md "Putting back a kept install" describes). ErrJournalMigrationIncomplete is install.sh'"'"'s own name.'* ]] \
         || bad "--help lacks the cause-line contract: $(flat "$OUT")"
     [[ "$(flat "$OUT")" == *'ErrUpgradeRefused is also install.sh'*'found live rows (agents_live) or could not read them (agent_rows_unreadable). Pre-flight changed nothing; follow the envelope'* ]] \
         || bad "--help lacks the exempt live-row refusal: $(flat "$OUT")"
@@ -3483,7 +3483,7 @@ need_old_release() {
     (cd "$src" && CGO_ENABLED=0 go build -o "$OLD_REL_BIN" ./cmd/agent-director) || die "go build $OLD_REL_TAG"
     mkdir -p "$h/.agent-director" || die "mkdir $h/.agent-director"
     HOME="$h" "$OLD_REL_BIN" list >/dev/null || die "$OLD_REL_TAG list"
-    "$SQLITE" "$h/.agent-director/state.db" ".backup \"$OLD_REL_STORE\"" || die "copy the $OLD_REL_TAG store"
+    "$SQLITE" -batch -init /dev/null "$h/.agent-director/state.db" ".backup \"$OLD_REL_STORE\"" || die "copy the $OLD_REL_TAG store"
     OLD_REL_STATE=ok
 }
 
@@ -3517,7 +3517,7 @@ old_home() {
 # old_row <home> <id> <state>: a row in <home>'s old store. A live state's
 # agent is gone (its pid is none), as after a crash.
 old_row() {
-    "$SQLITE" "$1/.agent-director/state.db" "INSERT INTO spawns (claude_instance_id, state, cwd, tmux_session_name, relay_mode, pid, proc_starttime)
+    "$SQLITE" -batch -init /dev/null "$1/.agent-director/state.db" "INSERT INTO spawns (claude_instance_id, state, cwd, tmux_session_name, relay_mode, pid, proc_starttime)
         VALUES ('$2', '$3', '/tmp', 's-$2', 'off', 4194000, '1');" || die "old_row $2"
 }
 
@@ -3594,7 +3594,7 @@ moved() {
     KEPT="${kepts[0]}"
     [[ ! -e "$h/.agent-director" ]] || bad "$2: $h/.agent-director is still there"
     [[ ! -e "$n/.move-incomplete" ]] || bad "$2: the marker is still in $n"
-    [[ "$("$SQLITE" "$db" 'PRAGMA user_version;')" == "$SCHEMA" ]] || bad "$2: the store $db is not at v$SCHEMA"
+    [[ "$("$SQLITE" -batch -init /dev/null "$db" 'PRAGMA user_version;')" == "$SCHEMA" ]] || bad "$2: the store $db is not at v$SCHEMA"
     grep -qF "kept    : $KEPT" "$OUT" || bad "$2: the run does not say it kept $KEPT: $(flat "$OUT")"
 }
 
@@ -4652,9 +4652,9 @@ test_J34_JournalMaintenanceStopAndRestartVerification() {
     extra="$h/custom-input" backup="$h/journal-backup"
     mkdir -p "${db%/*}" "$extra" || { bad "make private roots"; return; }
     chmod 700 "${db%/*}" "$extra"
-    "$SQLITE" "$db" <"$HERE/testdata/v0.11.1-store.sql" >/dev/null || { bad "load released fixture"; return; }
+    "$SQLITE" -batch -init /dev/null "$db" <"$HERE/testdata/v0.11.1-store.sql" >/dev/null || { bad "load released fixture"; return; }
     chmod 600 "$db"
-    prior="$("$SQLITE" "$db" 'PRAGMA user_version')"
+    prior="$("$SQLITE" -batch -init /dev/null "$db" 'PRAGMA user_version')"
     before="$(sha256sum "$db")"
     printf '{"from":%s,"to":%s}' "$prior" "$SCHEMA" >"$(sentinel "$h")"
     for answer in first repeat; do
@@ -4700,10 +4700,10 @@ test_J34_JournalMaintenanceStopAndRestartVerification() {
     backup="$h/journal-backup-2"
     run "$h" "${J7ARGV[@]}" --journal-maintenance-window --journal-roots-complete --journal-backup "$backup" --journal-legacy-root "$extra"
     expect_rc 0 "same authorized install after actual writer exit" || return
-    [[ "$("$SQLITE" "$db" 'PRAGMA user_version')" == "$SCHEMA" ]] || bad "schema not current"
-    [[ "$("$SQLITE" "$db" "SELECT value FROM store_meta WHERE key='native_input_authority'")" == sqlite-v1:* ]] || bad "no committed input authority"
+    [[ "$("$SQLITE" -batch -init /dev/null "$db" 'PRAGMA user_version')" == "$SCHEMA" ]] || bad "schema not current"
+    [[ "$("$SQLITE" -batch -init /dev/null "$db" "SELECT value FROM store_meta WHERE key='native_input_authority'")" == sqlite-v1:* ]] || bad "no committed input authority"
     [[ -f "$backup/COMPLETE" && -d "$backup/legacy-2" ]] || bad "backup lacks completion or extra root"
-    [[ "$("$SQLITE" "$backup/database" 'PRAGMA user_version')" == "$prior" ]] || bad "backup is not the prior database"
+    [[ "$("$SQLITE" -batch -init /dev/null "$backup/database" 'PRAGMA user_version')" == "$prior" ]] || bad "backup is not the prior database"
     [[ ! -e "$(sentinel "$h")" ]] || bad "authorized migration did not consume sentinel"
     journal_verify "$h" "$extra"
     run "$h" "$BIN" list

@@ -151,7 +151,7 @@ type FindMissingResult struct {
 	// whose note was already current. A row whose note write found it
 	// changed, or failed in the store, is not counted, and neither is a
 	// pending row noted unreported (b.kdf): its agent process was checked and
-	// is alive, so it is in neither IDs nor UnverifiedIDs; get, get-many and list show
+	// is alive, so it is in neither IDs nor UnverifiedIDs; get and get-many show
 	// its note.
 	Unverified int `json:"unverified"`
 	// UnverifiedIDs is the sorted slice of instance ids left unverified.
@@ -217,12 +217,13 @@ const (
 	// adopted) and whose agent process is alive, but which no hook has
 	// reported since its launch (b.kdf, b.146 rule 10; aliveRow). The agent
 	// may sit at a Claude Code startup screen or idle at its prompt; the row
-	// stays pending, and whoever looks at its pane decides what to type. A
+	// stays pending unless an eligible Codex Readiness Move succeeds, and
+	// whoever looks at its pane decides what to type. A
 	// later sweep that finds the agent alive keeps it; a sweep that cannot
 	// check the process may overwrite it with an unverified note. Every note
 	// change keeps the time a note first flagged the row
-	// (liveness_unverified_since), and the agent's next hook clears both
-	// (every applied hook does). It never overwrites provenance_conflict.
+	// (liveness_unverified_since); an applied hook or a successful Codex
+	// Readiness Move clears both. It never overwrites provenance_conflict.
 	noteUnreported = store.LivenessNoteUnreported
 )
 
@@ -368,8 +369,8 @@ func findMissingAction(r findMissingRow) string {
 //     other gateway verdict leaves it protected and unnoted.
 //  3. Every other row is judged by its agent process (judgeLiveRow): alive
 //     leaves it live and clears any note it carries, except that a `pending`
-//     row whose pane is recorded (or was just adopted) stays pending and is
-//     noted unreported (b.kdf, b.146 rule 10; aliveRow,
+//     row whose pane is recorded (or was just adopted), without a successful
+//     Codex Readiness Move, stays pending and is noted unreported (b.kdf, b.146 rule 10; aliveRow,
 //     writeUnreportedNote): its agent runs, but no hook has reported since
 //     its launch. Such a row is in neither result list; a row already noted
 //     unreported is not written again, a note write keeps the time a note
@@ -660,14 +661,16 @@ func clockNow(now func() time.Time) time.Time {
 // from: the one the sweep read, or the one its adoption just found.
 //
 // A pending row whose ident records its pane is noted unreported
-// (unreportedRow; b.kdf, b.146 rule 10) and stays pending. The row is past
+// (unreportedRow; b.kdf, b.146 rule 10) and stays pending when no Codex
+// Readiness Move has succeeded. The row is past
 // its grace period and not held by a live launch owner (the caller skipped it
 // otherwise), and its agent is alive, but no hook has reported since its
 // launch. The agent may sit at a Claude Code startup screen, shown before any
 // hook runs, or idle at its prompt, for example after its SessionStart hook
 // died before its write; only something that reads the pane can tell
 // these apart, so the sweep reports the row rather than moving it to waiting.
-// Such a row never reaches clearRow, so the sweep never clears its note.
+// Such a row never reaches clearRow; an applied hook or a successful Codex
+// Readiness Move clears its note and unverified time.
 //
 // Note precedence: provenance_conflict wins over unreported. Such a pending
 // row whose note is provenance_conflict (more than one session carries its
@@ -829,12 +832,14 @@ func (r *findMissingRun) emitDisagree(it LiveSpawnIdentity, row findMissingRow) 
 // agent's SessionEnd) whose process is gone is moved to ended instead and is
 // not in ids or count; a Codex row without an end report, or judged on tmux
 // evidence alone, is marked missing as any row. A `pending` row whose recorded (or just adopted)
-// pane process is alive instead stays pending with liveness note unreported:
+// pane process is alive, without a successful Codex Readiness Move, instead
+// stays pending with liveness note unreported:
 // the agent is alive, but no hook has reported since its launch. It may sit
 // at a Claude Code startup screen or idle at its prompt, for example after
 // its SessionStart hook died. The caller looks at the pane (ReadPane reads a
 // row in any state) and, only having looked, types (SendKeys with
-// AllowPending); the agent's next hook clears the note. A mark denies the row's open
+// AllowPending); an applied hook or a successful Codex Readiness Move clears
+// the note and its unverified time. A mark denies the row's open
 // permission requests in the same transaction, so a row marked missing never
 // keeps an open request.
 //

@@ -5,6 +5,7 @@ package smoke_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 )
 
 func init() {
+	busySend := "busy_send"
 	// ── spawn ─────────────────────────────────────────────────────────────
 	seeders["spawn"] = seederSpec{
 		Manifest: mustVerb("spawn"),
@@ -24,6 +26,7 @@ func init() {
 				CWD:        "/tmp",
 				Agent:      "claude",
 				RelayMode:  "off",
+				Delivery:   &busySend,
 			})
 		},
 		Error: func(c *api.Client, _ context.Context) error {
@@ -153,7 +156,7 @@ func init() {
 		SeedKind: seedResumable,
 		SeedID:   "smoke-resume-id",
 		Happy: func(c *api.Client, id string, _ context.Context) (any, error) {
-			return c.Resume(api.ResumeParams{InstanceID: id})
+			return c.Resume(api.ResumeParams{InstanceID: id, Delivery: &busySend})
 		},
 		Error: func(c *api.Client, _ context.Context) error {
 			_, err := c.Resume(api.ResumeParams{InstanceID: bogusID})
@@ -270,9 +273,10 @@ func init() {
 		SeedID:   "",
 		Happy: func(c *api.Client, _ string, _ context.Context) (any, error) {
 			return c.MakeTemplate(api.MakeTemplateParams{
-				Name:  "smoke-template",
-				CWD:   "/tmp",
-				Agent: "claude",
+				Name:     "smoke-template",
+				CWD:      "/tmp",
+				Agent:    "claude",
+				Delivery: &busySend,
 			})
 		},
 		Error: func(c *api.Client, _ context.Context) error {
@@ -289,22 +293,40 @@ func init() {
 		Manifest: mustVerb("list"),
 		SeedKind: seedPendingLaunch,
 		SeedID:   "smoke-list-id",
-		Happy: func(c *api.Client, _ string, _ context.Context) (any, error) {
-			return c.List(api.ListParams{})
+		Happy: func(c *api.Client, id string, _ context.Context) (any, error) {
+			result, err := c.List(api.ListParams{})
+			if err != nil {
+				return result, err
+			}
+			if len(result.Spawns) != 1 || result.Spawns[0].InstanceID != id {
+				return result, fmt.Errorf("list membership: got %v; want only %s", result.Spawns, id)
+			}
+			// The manifest checks the outer result. Independently pin the root
+			// pending Light Row, including absence of launch_started_at.
+			raw, err := json.Marshal(result.Spawns[0])
+			if err != nil {
+				return result, err
+			}
+			var row map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &row); err != nil {
+				return result, err
+			}
+			keys := []string{"agent", "family_state", "instance_id", "labels", "prompt_marker", "state", "state_changed_at"}
+			if len(row) != len(keys) {
+				return result, fmt.Errorf("list Light Row keys: got %s; want %v", raw, keys)
+			}
+			for _, key := range keys {
+				if _, ok := row[key]; !ok {
+					return result, fmt.Errorf("list Light Row missing %s: %s", key, raw)
+				}
+			}
+			return result, nil
 		},
 		Error: func(c *api.Client, _ context.Context) error {
 			// Invalid label format triggers ErrListInvalidLabel before
 			// the store is reached.
 			_, err := c.List(api.ListParams{Labels: []string{"no-equals-sign"}})
 			return err
-		},
-		LaunchStartedAt: func(result any, id string) *time.Time {
-			for _, r := range result.(api.ListResult).Spawns {
-				if r.InstanceID == id {
-					return r.LaunchStartedAt
-				}
-			}
-			return nil
 		},
 	}
 

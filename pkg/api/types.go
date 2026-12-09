@@ -12,6 +12,22 @@ type VerbSummary struct {
 	Description string `json:"description"`
 }
 
+// VerbHelp is the static manifest metadata returned by HelpVerb.
+// Params is a fresh slice in manifest order, empty rather than nil.
+type VerbHelp struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Params      []VerbHelpParam `json:"params"`
+}
+
+// VerbHelpParam describes a verb parameter without imposing CLI syntax.
+type VerbHelpParam struct {
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Required    bool   `json:"required"`
+	Description string `json:"description"`
+}
+
 // SpawnParams is the typed input for the spawn verb.
 // Re-exported from internal/spawn so callers do not import internal/*.
 type SpawnParams = spawn.SpawnParams

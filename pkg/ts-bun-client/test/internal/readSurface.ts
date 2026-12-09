@@ -9,6 +9,9 @@ import { expect } from "bun:test";
 /** apitest.ReadSurfaceProbed. */
 export const PROBED = "probed-by-this-read";
 
+/** Independent mandatory Light Row inventory; optional keys are checked by each fixture. */
+export const LIST_KEYS = ["agent", "family_state", "instance_id", "labels", "prompt_marker", "state", "state_changed_at"];
+
 const probedRecord =
   /"process_liveness":\{"status":"confirmed","confirmed_at":"([^"]*)","source":"process","checked_at":"([^"]*)","reason":null\}/g;
 
@@ -16,11 +19,14 @@ const probedRecord =
  * Pin first confirmations per row in one map per seeded store. A first sample
  * has equal times; every latest check is in this call's window. After those
  * assertions only the two process times and failed pane check are normalized.
- * instanceID identifies status results, which omit the row id.
+ * instanceID identifies status results, which omit the row id. The explicit
+ * verb leaves list bytes untouched: the golden comparison must see every key.
  * Must use: a TS read-surface test normalizes probe times through this, never
  * a second normalizer.
  */
-export function normalizeProbes(out: string, fromMs: number, toMs: number, first: Map<string, string>, instanceID: string): string {
+export function normalizeProbes(out: string, fromMs: number, toMs: number, first: Map<string, string>, instanceID: string,
+  verb: "list" | "get" | "getMany" | "status"): string {
+  if (verb === "list") return out;
   type Row = { instance_id?: string; confirmations: { process_liveness: {
     status: string; confirmed_at: string; source: string; checked_at: string;
   } } };

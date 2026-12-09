@@ -2,6 +2,7 @@ package spawn
 
 import (
 	"fmt"
+	"path/filepath"
 
 	"github.com/gabemahoney/agent-director/internal/config"
 )
@@ -41,7 +42,7 @@ func codexProgram(cfg config.Config) string {
 // --enable write_stdin_approval; a copy after `--` is the prompt and does not
 // count). The only failures are a binary path that cannot be resolved, as for
 // Claude's settings.
-func codexSettingsBlock(args []string, cwd string, preTrust PreTrustOutcome, cfg config.Config) ([]string, error) {
+func codexSettingsBlock(args []string, cwd string, preTrust PreTrustOutcome, cfg config.Config, logDir string) ([]string, error) {
 	exe, err := executablePath()
 	if err != nil {
 		return nil, fmt.Errorf("resolve agent-director path: %w", err)
@@ -53,6 +54,7 @@ func codexSettingsBlock(args []string, cwd string, preTrust PreTrustOutcome, cfg
 		QuestionOff: cfg.Defaults.DisableAskUser,
 		CWD:         cwd,
 		PreTrustOK:  preTrust == PreTrustOK,
+		LogDir:      logDir,
 	}
 	if in.InjectHelp {
 		in.HelpBin, err = helpHookBinPath()
@@ -92,11 +94,25 @@ func codexArgvTail(args, block []string) []string {
 //
 // with the settings block of codexSettingsBlock.
 func composeCodexCommand(r Resolved, preTrust PreTrustOutcome, cfg config.Config) ([]string, error) {
-	block, err := codexSettingsBlock(r.AgentArgs, r.CWD, preTrust, cfg)
+	program := codexProgram(cfg)
+	logDir := ""
+	if r.codexReadiness != nil {
+		if r.codexReadiness.version.Program != "" {
+			program = r.codexReadiness.version.Program
+		}
+		if r.codexReadiness.record.Watched {
+			dir, err := LaunchDirectory(r.LaunchStoreID, r.LaunchToken)
+			if err != nil {
+				return nil, err
+			}
+			logDir = filepath.Join(dir, codexLogDirectory)
+		}
+	}
+	block, err := codexSettingsBlock(r.AgentArgs, r.CWD, preTrust, cfg, logDir)
 	if err != nil {
 		return nil, err
 	}
-	return append([]string{codexProgram(cfg)}, codexArgvTail(r.AgentArgs, block)...), nil
+	return append([]string{program}, codexArgvTail(r.AgentArgs, block)...), nil
 }
 
 // composeCodexResumeCommand composes the argv of a Codex resume (SR-7.4,
@@ -110,11 +126,10 @@ func composeCodexCommand(r Resolved, preTrust PreTrustOutcome, cfg config.Config
 // wins over stored arguments that turn the tool on. ComposeRelaunch first
 // extracts parsed session selectors and their owned values and drops the
 // saved prompt; this composer adds no spawn validation.
-func composeCodexResumeCommand(sessionID string, args []string, cwd string, preTrust PreTrustOutcome, cfg config.Config) ([]string, error) {
-	block, err := codexSettingsBlock(args, cwd, preTrust, cfg)
+func composeCodexResumeCommand(sessionID string, r Resolved, preTrust PreTrustOutcome, cfg config.Config) ([]string, error) {
+	command, err := composeCodexCommand(r, preTrust, cfg)
 	if err != nil {
 		return nil, err
 	}
-	cmd := []string{codexProgram(cfg), "resume", sessionID}
-	return append(cmd, codexArgvTail(args, block)...), nil
+	return append([]string{command[0], "resume", sessionID}, command[1:]...), nil
 }

@@ -190,6 +190,39 @@ func TestResolveTemplateNotFound(t *testing.T) {
 	}
 }
 
+// Omission inherits; a stated value replaces without losing Template provenance.
+// Empty input remains present for the API's earlier validation boundary.
+func TestResolveDelivery(t *testing.T) {
+	busy, typed, empty := "busy_send", "typed", ""
+	withTemplates(t, map[string]apitest.TemplateFields{
+		"bare":  {Agent: "codex"},
+		"busy":  {Agent: "claude", Delivery: &busy},
+		"typed": {Delivery: &typed},
+	})
+	for _, tc := range []struct {
+		name, template string
+		call, want     *string
+		templateSource bool
+	}{
+		{"neither", "bare", nil, nil, false},
+		{"no-template", "", &busy, &busy, false},
+		{"call-only", "bare", &typed, &typed, false},
+		{"inherit-busy", "busy", nil, &busy, true},
+		{"inherit-agentless-typed", "typed", nil, &typed, true},
+		{"override-busy", "busy", &typed, &typed, true},
+		{"override-typed", "typed", &busy, &busy, true},
+		{"empty-does-not-inherit", "busy", &empty, &empty, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := spawn.SpawnParams{Template: tc.template, Delivery: tc.call}
+			r, err := spawn.Resolve(p, config.Default())
+			if err != nil || !reflect.DeepEqual(r.Delivery, tc.want) || r.TemplateDeliverySupplied != tc.templateSource {
+				t.Fatalf("Resolve delivery=%v Template source=%t, %v; want %v/%t", r.Delivery, r.TemplateDeliverySupplied, err, tc.want, tc.templateSource)
+			}
+		})
+	}
+}
+
 // Switching drops selectors only after template argument ownership and replacement resolve.
 func TestResolveCursorSwitchSelectorsAndTemplateOwnership(t *testing.T) {
 	withTemplates(t, map[string]apitest.TemplateFields{

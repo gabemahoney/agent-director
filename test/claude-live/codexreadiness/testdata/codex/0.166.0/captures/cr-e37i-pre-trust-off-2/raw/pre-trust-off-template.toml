@@ -1,0 +1,7 @@
+cwd = "/home/tests/ad-test/cr-e37i/untrusted-pre-trust-off-2"
+agent = "codex"
+agent_args = ["--model", "gpt-6.1-sol", "-c", "model_reasoning_effort=\"low\"", "--sandbox", "read-only", "--ask-for-approval", "never", "-c", "project_root_markers=[\".readiness-trust-root\"]"]
+
+[extra_env]
+  CODEX_HOME = "/home/tests/ad-test/home/.codex"
+  CODEX_SQLITE_HOME = ""

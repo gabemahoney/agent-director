@@ -88,6 +88,8 @@ var Catalog = []Entry{
 	{Name: "ErrSpawnNotPausable", Err: api.ErrSpawnNotPausable},
 	{Name: "ErrPauseTimeout", Err: api.ErrPauseTimeout},
 	{Name: "ErrSubmissionUnconfirmed", Err: api.ErrSubmissionUnconfirmed},
+	{Name: "ErrDeliveryUnsupported", Err: api.ErrDeliveryUnsupported},
+	{Name: "ErrDeliveryMissing", Err: api.ErrDeliveryMissing, Description: "Claude requires delivery: state busy_send or typed in the Template or on the call; a resume with no Template on record needs it on the call. Nothing was written or launched; no err_details."},
 	{Name: "ErrCantSend", Err: api.ErrCantSend},
 	{Name: "ErrSendAcceptedForceFailed", Err: api.ErrSendAcceptedForceFailed},
 	{Name: "ErrListInvalidLabel", Err: api.ErrListInvalidLabel},

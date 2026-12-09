@@ -109,7 +109,7 @@ var clearLivenessIfSameLifeSQL = `UPDATE spawns
 //     at the pane, or, recorded before schema v7, undecided) is closed, its
 //     closed_at set to the time of the close, so that no request of the row
 //     awaits an answer after the mark, and none holds the row's moves to
-//     working, shows on get and list, or blocks find-missing's
+//     working, shows on get and get-many, or blocks find-missing's
 //     check_permission repair once the row is resumed. An undecided one also
 //     gets decision deny, decision_reason find_missing and decided_at
 //     CURRENT_TIMESTAMP, as before, so a relay polling for the row reads a
@@ -253,6 +253,30 @@ func (s *Store) MarkEndedIfSameLife(instanceID string, examined RowSnapshot) (pr
 func (s *Store) MarkEndedIfSameLifeFrom(instanceID string, examined RowSnapshot, exit ProcessExit) (priorState string, res CondResult, recorded bool, err error) {
 	args := endedIfSameLifeArgs(instanceID, examined, exit)
 	priorState, res, err = s.terminalMarkIfSameLife("store: mark ended if same life", markEndedIfSameLifeSQL, args,
+		instanceID, DecisionReasonEnded, &recorded)
+	return priorState, res, recorded && err == nil && res == CondApplied, err
+}
+
+// MarkPauseEndedIfSameLifeFrom records a waiting-keys pause's deliberate end
+// without requiring SessionEnd. Its caller must have delivered /exit and
+// verified the recorded agent's exit on the same Launch. The live Codex row
+// must still hold examined and record exit's complete pid/start identity.
+// Missing exit evidence or a failed guard is CondChanged, with nothing written.
+// Reuse this transaction and markEndedSameLife's outcome reporting for this
+// pause path: the state, process evidence and terminal cleanup commit together.
+// Ordinary recovery must keep using the end-report-gated MarkEndedIfSameLifeFrom.
+func (s *Store) MarkPauseEndedIfSameLifeFrom(instanceID string, examined RowSnapshot, exit ProcessExit) (priorState string, res CondResult, recorded bool, err error) {
+	if exit.PID <= 0 || exit.Start == "" || exit.AtMillis <= 0 {
+		return "", CondChanged, false, nil
+	}
+	statement := markEndedSetSQL + `
+  WHERE instance_id = ? AND ` + liveStateGuardSQL + ` AND ` + snapshotMatchSQL + `
+    AND agent = '` + AgentCodex + `'
+    AND ((COALESCE(pid, 0) = ? AND COALESCE(proc_starttime, '') = ?)
+      OR (COALESCE(pane_pid, 0) = ? AND COALESCE(pane_starttime, '') = ?))`
+	args := endedIfSameLifeArgs(instanceID, examined, exit)
+	args = append(args, exit.PID, exit.Start, exit.PID, exit.Start)
+	priorState, res, err = s.terminalMarkIfSameLife("store: end keys pause if same life", statement, args,
 		instanceID, DecisionReasonEnded, &recorded)
 	return priorState, res, recorded && err == nil && res == CondApplied, err
 }
@@ -425,6 +449,9 @@ func terminalMarkOnConn(ctx context.Context, conn *sql.Conn, storeID, errPrefix,
 	if err != nil {
 		return "", 0, nil, fmt.Errorf("%s: close permission requests: %w", errPrefix, err)
 	}
+	if err := deleteRelayOffPrompts(ctx, conn, instanceID); err != nil {
+		return "", 0, nil, fmt.Errorf("%s: delete relay-off prompts: %w", errPrefix, err)
+	}
 	if err := closeSubagentsAgentGone(connQuerier{ctx: ctx, conn: conn}, instanceID, at); err != nil {
 		return "", 0, nil, fmt.Errorf("%s: %w", errPrefix, err)
 	}
@@ -446,9 +473,9 @@ const (
 	// whose agent is alive but has not reported through any hook since its
 	// launch (NoteUnreportedIfSameLife). The agent may sit at a Claude Code
 	// startup screen or idle at its prompt, which only something that reads
-	// its pane can tell apart. The row stays pending; the agent's next
-	// applied hook clears the note, as every applied hook clears the
-	// liveness columns.
+	// its pane can tell apart. Without a successful Codex Readiness Move,
+	// the row stays pending. An applied hook or that move clears the note
+	// and its unverified time.
 	LivenessNoteUnreported = "unreported"
 	// LivenessNoteProvenanceConflict is the note of a row whose lookup found
 	// more than one session carrying its launch's label, so which session is
@@ -497,7 +524,9 @@ var noteUnreportedIfSameLifeSQL = `UPDATE spawns
 // sweeps do not advance row_version, is the caller's rule. It emits no trail
 // event: ticks stay with the caller.
 //
-// The agent's next applied hook clears the note: SessionStart moves the row
+// A successful Codex Readiness Move clears the note and its unverified time
+// without session or transcript facts. An applied hook also clears the note:
+// SessionStart moves the row
 // to waiting and records its identity, and a UserPromptSubmit moves it to
 // working and records its session id when the row has none.
 //
@@ -665,6 +694,8 @@ func (s *Store) AdoptIdentityIfSameLife(instanceID string, examined RowSnapshot,
 // committed, records the display exit that the transaction drains and emits
 // after commit, and clears that display's record (keepDisplayEvidence). The durable request records that no longer hold the row
 // are its state record's evidence (source store, confirmations.go).
+// A repair to working keeps the current Claude prompt in the new confirmation;
+// an idle repair to waiting ends that correlation. All predicates use the old row.
 var repairCheckPermissionSQL = `UPDATE spawns
     SET state = ` + repairNewStateSQL + `,
         permission_epoch = permission_epoch + 1,
@@ -676,8 +707,11 @@ var repairCheckPermissionSQL = `UPDATE spawns
         observation_version = observation_version + 1,
         settled_state = ` + repairNewStateSQL + `,
         settled_evidence = NULL,
-        state_evidence = json_object('v', ` + repairNewStateSQL + `, 'life', life_number, 'token', launch_token,
-          'epoch', permission_epoch + 1, 'at', ` + nowMsSQL + `, 'src', '` + EvidenceStore + `', 'checked', ` + nowMsSQL + `),
+        state_evidence = ` + preserveClaudeEndHistory(`json_patch(json_object('v', `+repairNewStateSQL+`, 'life', life_number, 'token', launch_token,
+          'epoch', permission_epoch + 1, 'at', `+nowMsSQL+`, 'src', '`+EvidenceStore+`', 'checked', `+nowMsSQL+`),
+          CASE WHEN idle_since IS NULL AND agent IN ('claude', '') AND `+stateEvidenceCurrentSQL+`
+            AND `+claudeTurnRecordSQL+` IS NOT NULL
+          THEN json_object('claude_turn', json(`+claudeTurnRecordSQL+`)) ELSE '{}' END)`) + `,
         state_changed_ms = ` + nowMsSQL + `,
         ` + launchStartClear + `,
         ` + rowVersionAdvance + `

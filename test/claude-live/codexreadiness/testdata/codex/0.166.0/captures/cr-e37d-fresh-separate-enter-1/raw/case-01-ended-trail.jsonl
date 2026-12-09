@@ -1,0 +1,10 @@
+{"cause":"codex_tui_readiness_marker","event":"ad.spawn.state_transition","instance_id":"live-dfa97d1b-b604-4fd4-adf5-81c489797eef-subject-25","new_state":"waiting","prior_state":"pending","triggering_event_name":"codex_ready","ts":"2026-12-03T23:10:54.883Z"}
+{"allow_pending":false,"caller_pid":1446528,"event":"ad.send_keys.called","instance_id":"live-dfa97d1b-b604-4fd4-adf5-81c489797eef-subject-25","outcome":"ok","row_state":"waiting","ts":"2026-12-03T23:10:54.960Z"}
+{"allow_pending":false,"caller_pid":1446589,"event":"ad.send_keys.called","instance_id":"live-dfa97d1b-b604-4fd4-adf5-81c489797eef-subject-25","outcome":"ok","row_state":"waiting","ts":"2026-12-03T23:10:54.987Z"}
+{"event":"ad.spawn.state_transition","instance_id":"live-dfa97d1b-b604-4fd4-adf5-81c489797eef-subject-25","new_state":"waiting","prior_state":"waiting","triggering_event_name":"SessionStart","ts":"2026-12-03T23:10:56.091Z"}
+{"event":"ad.hook.fired","instance_id":"live-dfa97d1b-b604-4fd4-adf5-81c489797eef-subject-25","ts":"2026-12-03T23:10:56.092Z"}
+{"event":"ad.spawn.state_transition","instance_id":"live-dfa97d1b-b604-4fd4-adf5-81c489797eef-subject-25","new_state":"working","prior_state":"waiting","triggering_event_name":"UserPromptSubmit","ts":"2026-12-03T23:10:56.110Z"}
+{"event":"ad.hook.fired","instance_id":"live-dfa97d1b-b604-4fd4-adf5-81c489797eef-subject-25","ts":"2026-12-03T23:10:56.111Z"}
+{"event":"ad.spawn.state_transition","instance_id":"live-dfa97d1b-b604-4fd4-adf5-81c489797eef-subject-25","new_state":"waiting","prior_state":"working","triggering_event_name":"Stop","ts":"2026-12-03T23:10:57.336Z"}
+{"event":"ad.hook.fired","instance_id":"live-dfa97d1b-b604-4fd4-adf5-81c489797eef-subject-25","ts":"2026-12-03T23:10:57.337Z"}
+{"event":"ad.find_missing.tick","instance_id":"live-dfa97d1b-b604-4fd4-adf5-81c489797eef-subject-25","new_state":"ended","prior_state":"waiting","ts":"2026-12-03T23:11:02.738Z"}

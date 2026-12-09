@@ -72,16 +72,16 @@ const familyStateText = "Complete stored family (self and live descendants at ev
 var familyStateField = FieldDef{Name: "family_state", Type: "string", Description: familyStateText, AllowedValues: []string{"working", "waiting"}}
 
 // processLivenessText and confirmationsText describe the main-field evidence
-// every status, get, get-many and list agent result carries (SR-4.1, SR-4.5).
+// every status, get and get-many agent result carries (SR-4.1, SR-4.5).
 const processLivenessText = "The recorded agent process at its recorded start identity: alive, exited or unknown. A Helper, tmux session or descendant never makes it alive, and an unreadable start identity, no recorded identity or a protected pending launch leaves it unknown or unconfirmed. Cursor reports unknown (reason unsupported): only its Helper's gateway is probed. Its evidence is confirmations.process_liveness; a live process never confirms or refreshes state."
-const confirmationsText = "Exactly three records, state, process_liveness and displayed_state, each with exactly status (confirmed, not_confirmed, unknown or pending), confirmed_at (RFC3339 UTC with millisecond precision, or null: the first confirmation of this exact returned value and owner in its current stay; later same-value evidence advances only checked_at), source (agent_event, caller_command, process, tmux, pane, transcript or store; null exactly when confirmed_at is), checked_at (the latest attempt, an unsuccessful one included, or null; reading stored facts never advances it) and reason (null when confirmed; otherwise no_evidence, unreadable, busy, stale_observation, deadline, operation_pending, pending_grace, unsupported or commit_unconfirmed). Every key is present and nulls are explicit. confirmed means the returned value has supporting evidence with no later unresolved failed attempt; it does not mean continuous truth since confirmed_at; not_confirmed records a failed latest attempt with its reason, keeping an older applicable confirmed_at or null when none exists; unknown with reason no_evidence has no applicable evidence or attempt; pending means a still-owned operation or pending-launch protection prevented the attempt and promises no retry. store confirms a durable agent-director record or intent, never provider receipt. Settling and the passage of time create no confirmation; state's record follows the settled value shown. displayed_state's record is for the display returned, a Displayed State or none (displayed_state omitted): only a successful sample of the row's own pane confirms it (source pane), a failed sample is its latest attempt, and the display shown while an entry or exit settles keeps its own record; no applicable display evidence or attempt is unknown (reason no_evidence), while a failed latest attempt without an earlier confirmation is not_confirmed with its reason and null confirmed_at/source; For Cursor and pane-only agents it is always unknown (reason unsupported). family_state has no record: its freshness is unconfirmed. Freshness never authorizes a command."
+const confirmationsText = "Exactly three records, state, process_liveness and displayed_state, each with exactly status (confirmed, not_confirmed, unknown or pending), confirmed_at (RFC3339 UTC with millisecond precision, or null: the first confirmation of this exact returned value and owner in its current stay; later same-value evidence advances only checked_at), source (agent_event, agent_log, caller_command, process, tmux, pane, transcript or store; null exactly when confirmed_at is), checked_at (the latest attempt, an unsuccessful one included, or null; reading stored facts never advances it) and reason (null when confirmed; otherwise no_evidence, unreadable, busy, stale_observation, deadline, operation_pending, pending_grace, unsupported or commit_unconfirmed). Every key is present and nulls are explicit. confirmed means the returned value has supporting evidence with no later unresolved failed attempt; it does not mean continuous truth since confirmed_at; not_confirmed records a failed latest attempt with its reason, keeping an older applicable confirmed_at or null when none exists; unknown with reason no_evidence has no applicable evidence or attempt; pending means a still-owned operation or pending-launch protection prevented the attempt and promises no retry. agent_log is the agent's own log. store confirms a durable agent-director record or intent, never provider receipt. Settling and the passage of time create no confirmation; state's record follows the settled value shown. displayed_state's record is for the display returned, a Displayed State or none (displayed_state omitted): only a successful sample of the row's own pane confirms it (source pane), a failed sample is its latest attempt, and the display shown while an entry or exit settles keeps its own record; no applicable display evidence or attempt is unknown (reason no_evidence), while a failed latest attempt without an earlier confirmation is not_confirmed with its reason and null confirmed_at/source; For Cursor and pane-only agents it is always unknown (reason unsupported). family_state has no record: its freshness is unconfirmed. Freshness never authorizes a command."
 
 var processLivenessField = FieldDef{Name: "process_liveness", Type: "string", Description: processLivenessText, Nullable: false, AllowEmpty: false, AllowedValues: []string{"alive", "exited", "unknown"}}
 var confirmationsField = FieldDef{Name: "confirmations", Type: "object", Description: confirmationsText, Nullable: false, AllowEmpty: false, AllowedValues: nil}
 
 var failureReasonField = FieldDef{Name: "failure_reason", Type: "string?", Description: "Sanitized failure recorded by the Cursor gateway for the reported state's current interval: waiting means a failed turn, missing a failed session. Always present; null when no applicable reason is recorded. Only agent cursor records reasons; Claude Code, Codex and other agents return null regardless of their outcome. Follows state settling, survives reads, and clears when the next prompt or lifecycle transition replaces that state's evidence, including rotation or a new launch. Raw runtime message and data are never included. Not a confirmations.state.reason value or permission to replay input.", Nullable: true, AllowEmpty: false, AllowedValues: nil}
 
-const lastTurnErroredText = "Live observation of the current Codex session's latest rollout task boundary: true for task_complete with payload.error present (its value is never read), false for a clean completion or the next task_started. Always present on get, get-many rows and list rows; null for other agents or unavailable bounded rollout evidence. Independent of state settling; input or a menu answer alone does not clear it. Not menu detection, composer readiness or permission to replay input."
+const lastTurnErroredText = "Live observation of the current Codex session's latest rollout task boundary: true for task_complete with payload.error present (its value is never read), false for a clean completion or the next task_started. Always present on get and get-many rows; null for other agents or unavailable bounded rollout evidence. Independent of state settling; input or a menu answer alone does not clear it. Not menu detection, composer readiness or permission to replay input."
 
 var lastTurnErroredField = FieldDef{Name: "last_turn_errored", Type: "bool?", Description: lastTurnErroredText, Nullable: true, AllowEmpty: false, AllowedValues: nil}
 
@@ -99,10 +99,10 @@ var displayedStateEnum = []string{"needs_intelligence", "idle_screen"}
 
 // needsIntelligenceText describes the needs_intelligence Displayed State and
 // what both Displayed States share, for all caller surfaces.
-const needsIntelligenceText = "displayed_state carries a report-only Displayed State beside state, never in place of it, and is omitted while none shows. needs_intelligence means an unknown prompt inferred on the agent's screen, one that is not a permission request agent-director knows about; nothing infers it yet, so no row shows it. A permission request never shows needs_intelligence, however long it waits: its row stays check_permission. [state] needs_intelligence_timeout_seconds is still accepted and range-checked (1 to 9223372036) but has no effect. since is the successful check that committed entry into the Displayed State, in RFC3339 UTC with exactly millisecond precision. Clearing retains displayed_state and its detail through settlement. Observation writes never wait and skipped samples retain the committed display. Displayed States are report-only: raw command guards and dialog holds remain authoritative; a waiting live member contributes working to family_state only while it shows idle_screen. No background observation is added."
+const needsIntelligenceText = "displayed_state carries a report-only Displayed State beside state, never in place of it, and is omitted while none shows. needs_intelligence means an unknown prompt inferred on the agent's screen, one that is not a permission request agent-director knows about; nothing infers it yet, so no row shows it. A permission request never shows needs_intelligence. Find open prompts through Outstanding Prompts in docs/permissions.md. [state] needs_intelligence_timeout_seconds is still accepted and range-checked (1 to 9223372036) but has no effect. since is the successful check that committed entry into the Displayed State, in RFC3339 UTC with exactly millisecond precision. Clearing retains displayed_state and its detail through settlement. Observation writes never wait and skipped samples retain the committed display. Displayed States are report-only: raw command guards and dialog holds remain authoritative; a waiting live member contributes working to family_state only while it shows idle_screen. No background observation is added."
 
 // idleScreenText describes the idle_screen Displayed State and its
-// availability, for all caller surfaces.
+// availability on Full Rows; list carries only displayed_state.
 const idleScreenText = "displayed_state idle_screen marks a working Claude or Codex row (its state stays working) whose own pane fingerprint (read-pane's default pane_sha256) stayed identical across successful samples for the row's spawn idle_screen_timeout_seconds, else [state] idle_screen_timeout_seconds (whole seconds, default/zero 1200, range 1 to 9223372036), followed by ordinary settling detected on checks: the agent may be hung or working quietly, so look before acting. Panes are sampled by eligible status, get, get-many, list and sweep/find-missing checks, never in the background. Identical samples are a hint, not proof of inactivity (healthy quiet work can qualify). The first successful sample starts the baseline, a changed fingerprint restarts it and clears the condition, and a failed or untrusted capture resets it; an earlier turn or launch supplies no evidence. check_permission and ask_user never qualify. Cursor and pane-only agents report idle_screen_availability unavailable and never this state."
 
 // displayedStateField is displayed_state on every status, get, get-many and list row.
@@ -112,11 +112,11 @@ var requestTokenField = FieldDef{Name: "request_token", Type: "string?", Descrip
 var toolNameField = FieldDef{Name: "tool_name", Type: "string?", Description: "Only while displayed_state is needs_intelligence, which nothing shows yet; a permission request never sets it.", Nullable: true, AllowEmpty: false, AllowedValues: nil}
 var unchangedMinutesField = FieldDef{Name: "unchanged_minutes", Type: "int?", Description: "Completed minutes, rounded down, of the committed unchanged observation period; only while displayed_state is idle_screen.", Nullable: true, AllowEmpty: false, AllowedValues: nil}
 
-// availabilityField is idle_screen_availability on every status, get, get-many and list
+// availabilityField is idle_screen_availability on every status, get and get-many
 // row: a capability outcome, never a state.
 var availabilityField = FieldDef{Name: "idle_screen_availability", Type: "string", Description: "Whether idle_screen can apply to the row's agent: available for Claude and Codex, unavailable for Cursor and pane-only agents. A capability outcome, never a state.", Nullable: false, AllowEmpty: false, AllowedValues: []string{"available", "unavailable"}}
 
-// paneOnlyContract describes the shared lane on every read surface.
+// paneOnlyContract describes the full supervised-pane contract.
 const paneOnlyContract = "pane_only is the fixed supervised-pane contract: a live row stays pending; all context fields are null, idle_screen_availability is unavailable and list-subagents is tracked false with an empty list. Provider reports are ignored. Plain send-keys requires allow_pending and returns an empty manual result without native proof or deduplication. pause, resume, decide, record-pane-answer and native-delivery inputs are unsupported. Inspection, kill and reconciliation remain available with the experimental flag off."
 
 var integrationModeField = FieldDef{Name: "integration_mode", Type: "string?", Description: "Present only for pane-only agents; omitted for other agents. " + paneOnlyContract, Nullable: true, AllowEmpty: false, AllowedValues: []string{"pane_only"}}
@@ -158,7 +158,7 @@ const liveRowSequence = "Live-row sequence (a pending row included): " +
 	"3. Run sweep, then check status; repeat about 5 s apart until ended or missing, at most three runs. " +
 	"4. Still live: kill once more, wait about 5 s, run sweep once more and check. " +
 	"5. Still live: escalate to a human. " +
-	"6. Then resume the row if it has a session id and the caller wants the conversation back; otherwise spawn with " + ReuseOptInSpelling + " and " + RowAgentPointer + "; callers whose ids agent-director mints spawn fresh."
+	"6. Then resume the row if it has a session id and the caller wants the conversation back; otherwise spawn with " + ReuseOptInSpelling + " and " + RowAgentPointer + "; callers whose ids agent-director mints spawn fresh. For Claude, state delivery busy_send or typed in the Template or on the call."
 
 // liveRowSequencePointer is SR-18.6's one-sentence pointer to the live-row
 // sequence, verbatim. It ends the sweep and spawn Descriptions (after
@@ -201,11 +201,11 @@ const expireCleanupPointer = "Agents never run expire (operator-scheduled finish
 // which reach neither help nor MCP tools/list. It names the window's override
 // by its bare param name (b.ro3), as make-template's param texts do, so an MCP
 // caller is not told a CLI-only spelling and help does not grow.
-const expireDescription = "Delete finished rows (ended/missing) whose ended_at is older than the retention window (defaults.expire_retention_days; older_than overrides). " +
-	"It reads tmux to decide, deleting a row only if its agent's recorded process is not seen running and tmux shows no session of the agent. " +
+const expireDescription = "Delete ended/missing rows older by ended_at than defaults.expire_retention_days (older_than overrides). " +
+	"It reads tmux to decide: delete only if no recorded agent process is seen running and tmux shows no agent session. " +
 	"It never kills a session or touches transcripts. " + missingNotProofShort + " " +
 	"Finished rows are removed by an operator-scheduled expire at the default retention, run as the same user and in the same tmux environment as the agents; it keeps and reports rows whose session runs or cannot be checked. " +
-	"Agents never run it, least of all with a zero window. " +
+	"Agents never run it (even with a zero window). " +
 	"A run as another user, as root or against another tmux server can wrongly delete rows."
 
 // sameEnvConsequences is SR-18.7's two consequences of the same-user,
@@ -262,41 +262,46 @@ const reuseFinishedDescription = "Opt in to reusing an explicit instance_id whos
 
 // killDescription is kill's Description (SR-6.1, SR-1.7, SR-18.1, SR-18.2,
 // SR-18.7, SR-18.9; decision-0930b Q4), ending with the live-row sequence.
-const killDescription = "End the agent of a live row's current launch (pending included): " +
-	"kill ends the agent's pane and that launch's labelled session on the row's recorded socket, by tmux id, and succeeds only once the agent process and every other process found in the session's panes are gone; otherwise it returns ErrTmuxKillFailed. kill_sent says whether a kill was sent. " +
-	"With no session of the launch found, an agent process gone or not recorded is success, nothing sent; one running in another session's pane has that pane ended and is checked again. " +
+const killDescription = "End current live launch's agent (pending included): " +
+	"pane and labelled session by tmux id on row's recorded socket; succeeds only once the agent process and every other process found in the session's panes are gone; otherwise it returns ErrTmuxKillFailed. kill_sent says whether a kill was sent. " +
+	"No launch session: agent process gone/unrecorded succeeds, nothing sent; if in another session's pane, end it and recheck. " +
 	"On a finished row (ended or missing) kill is a no-op success with kill_sent false and no tmux call. " + missingNotProofShort + " " +
-	"kill never changes the row's state: a state read or sweep marks it once its agent process is gone. kill never signals a process itself; one the agent started can outlive a successful kill. " +
-	"On a pending row, before the launch created its session, kill returns kill_sent false and does not stop the launch. kill never ends an earlier launch's session. " +
+	"kill never changes the row's state: a state read or sweep marks it once its agent process is gone. kill directly signals no process; a process the agent started may outlive success. " +
+	"Before pending session creation: kill_sent false, launch not stopped. Never end an earlier launch's session. " +
 	"Success is judged per call: after ErrTmuxKillFailed names a non-agent process outliving the kill, a retried kill checks only the agent process and its success means only that the agent is gone; the named process needs a human (see docs/operator-actions.md). If the row finishes while kill waits and the agent outlives the wait, kill returns ErrTmuxKillFailed; a retried kill is a finished-row no-op. " +
-	"Errors (for kill, GONE is success): ErrTmuxKillFailed (UNAVAILABLE): after a kill the agent process or another process of the session's panes ran past the kill exit wait, or the process cannot be checked and its labelled session remains, or no session or pane of this launch was found while the agent process runs; retry later. ErrTmuxUnresponsive (UNAVAILABLE): tmux did not answer usably, before or after a kill was sent; retry later with backoff. ErrTmuxSessionConflict (CONFLICT, permanent until a human looks): the session found is not this launch's, or tmux holds conflicting labels; no kill was sent (see docs/operator-actions.md). ErrTmuxNotAvailable (ENVIRONMENT): tmux could not be run, its socket is not accessible to this user, or this is not the agent's tmux server; an operator must fix it. A repeated kill right after the last session on its tmux server ends can get ErrTmuxUnresponsive or ErrTmuxNotAvailable while the server exits; wait and check again. None of these errors means that the agent is dead. " +
+	"Errors (for kill, GONE is success): ErrTmuxKillFailed (UNAVAILABLE): an agent or other session pane process outlived the kill exit wait, or the process cannot be checked and its labelled session remains, or no launch session/pane was found while the agent runs; retry later. ErrTmuxUnresponsive (UNAVAILABLE): tmux did not answer usably, before or after a kill was sent; retry later with backoff. ErrTmuxSessionConflict (CONFLICT, permanent until a human looks): found session is not this launch's, or tmux has conflicting labels; no kill was sent (see docs/operator-actions.md). ErrTmuxNotAvailable (ENVIRONMENT): tmux cannot run, its socket is not accessible to this user, or this is not the agent's tmux server; an operator must fix it. A repeated kill right after the last session on its tmux server ends can get ErrTmuxUnresponsive or ErrTmuxNotAvailable while the server exits; wait and check again. None of these errors means that the agent is dead. " +
 	"Run kill as the agents' user in their tmux environment. " + sameEnvConsequences + " " + expireCleanupPointer + " " +
 	"A live row whose recorded tmux session name cannot be used (empty, or containing a control character or a character tmux stores differently) gets ErrInternal with no tmux call; removing the row is a human's decision (see docs/operator-actions.md). " +
 	liveRowSequence
 
 // settledStateText is the settle-time text (b.3ie, [state] settle_ms) that
-// ends the state result texts of status and get and list's spawns text: the
+// ends the state result texts of status and get: the
 // setting's range, settled state and retained status/get/get-many detail, independent
 // family settling, live fields and raw command guards. List has no detail.
 // It also covers host-wide reach, unmarked delay and the short-turn limit.
 // No verb Description carries it: those reach help, whose size has a
 // hard cap (cmd/agent-director/help_size_test.go); list's state param text
 // carries the filter's part, for MCP tools/list.
-const settledStateText = "With [state] settle_ms set in config.toml (whole milliseconds from 0 to 60000, 0 or unset is off; a value outside that range is refused, never capped), state is the settled state: a state a hook wrote shows only once it has held that long, and the last settled state shows meanwhile, so a change that reverts sooner never shows; ended, missing and a state a command wrote (spawn, resume, sweep/find-missing) show at once. Nothing marks a state as late, and the setting covers every caller on the host. A turn shorter than settle_ms never shows (a waiting agent that replies sooner reads waiting throughout), so keep it at 1000 to 2000. While an exit from a Displayed State settles, status, get, get-many and list retain its displayed_state, and status, get and get-many its committed since and state-specific detail; list has no detail. family_state settles independently. Fields such as state_changed_at and permission_requests follow the live state. Commands (send-keys, decide, pause, resume, kill, sweep/find-missing, expire, spawn) keep raw-state guards: a refusal can name a state status does not show yet."
+const settledStateText = "With [state] settle_ms set in config.toml (whole milliseconds from 0 to 60000, 0 or unset is off; a value outside that range is refused, never capped), state is the settled state: a hook-written state or readiness move shows only once it has held that long, and the last settled state shows meanwhile, so a change that reverts sooner never shows; ended, missing and other command-written states (spawn, resume, sweep/find-missing) show at once. Nothing marks a state as late, and the setting covers every caller on the host. A turn shorter than settle_ms never shows (a waiting agent that replies sooner reads waiting throughout), so keep it at 1000 to 2000. While an exit from a Displayed State settles, status, get, get-many and list retain its displayed_state, and status, get and get-many its committed since and state-specific detail; list has no detail. family_state settles independently. Fields such as state_changed_at and permission_requests follow the live state. Commands (send-keys, decide, pause, resume, kill, sweep/find-missing, expire, spawn) keep raw-state guards: a refusal can name a state status does not show yet."
 
-// launchStartLiveSentence ends the launch_started_at texts of status and get
-// and list's spawns text (b.3ie): the field follows the row's live state, so
+const readinessUnavailableText = "A current raw-pending Codex Start cannot be watched. version_unqualified includes an unsuccessful version probe. resume_goal: a qualified resume has a paused, blocked or usage_limited goal, or cannot rule one out: unknown location (including a custom SQLite home), missing/unopenable/busy store, another schema or undecodable row. An unreadable launch-socket server environment, including no running server on the first resume after a host restart, also gives resume_goal. Open string. Omitted without a current Start record reason, including watched/no-record Starts, other agents and rows that have left raw pending even during settling. A caller unable to read panes stops waiting for waiting and hands the row to a person or an LLM. The field authorizes nothing. See docs/caller-contract.md#pending-rows-and-startup-screens."
+
+// codexReadinessText describes the readiness exception for watched Codex Starts.
+const codexReadinessText = "Watched Codex Starts (spawn/reuse without a Startup Prompt, including Claude-to-Codex reuse, or resume) can reach waiting on readiness evidence at an eligible status/get/get-many/list/sweep before First Input and SessionStart. This supplies no session id, transcript or startup provenance; real hooks supply them. See docs/caller-contract.md#pending-rows-and-startup-screens."
+
+// launchStartLiveSentence describes launch_started_at on status, get and
+// get-many (b.3ie): the field follows the row's live state, so
 // with a settle time a row whose agent has reported in can read pending
 // without it.
-const launchStartLiveSentence = "It follows the row's live state: with [state] settle_ms set, a row whose agent has reported in can read pending without it for up to settle_ms."
+const launchStartLiveSentence = "It follows the row's live state: with [state] settle_ms set, a row that left raw pending can still read pending without it for up to settle_ms."
 
 // stateChangedAtText is the state_changed_at text of get's result and list's
 // spawns text (b.k6i): the raw state's last change, which neither soft
 // refreshes nor settling move, unlike last_seen_at and state.
-const stateChangedAtText = "When the row's raw state last changed: RFC3339 UTC with millisecond precision, on every row, pending included. A hook or command that changes the raw state moves it; a write of the same state and a hook that only refreshes last_seen_at leave it, so compare it, not last_seen_at, with your own time to learn whether the state changed since. It is the raw time: with [state] settle_ms set, state may still show the earlier settled value. It is not since, the entry into a Displayed State. 1970-01-01T00:00:00Z means the raw state has not changed since agent-director began recording it. A Cursor row that get, get-many or list finds lost reads missing at once; state_changed_at moves when that mark is stored, which can be after the read that first shows missing."
+const stateChangedAtText = "When the row's raw state last changed: RFC3339 UTC with millisecond precision, on every row, pending included. A hook, readiness move or command that changes the raw state moves it; a write of the same state and a hook that only refreshes last_seen_at leave it, so compare it, not last_seen_at, with your own time to learn whether the state changed since. It is the raw time: with [state] settle_ms set, state may still show the earlier settled value. It is not since, the entry into a Displayed State. 1970-01-01T00:00:00Z means the raw state has not changed since agent-director began recording it. A Cursor row that get, get-many or list finds lost reads missing at once; state_changed_at moves when that mark is stored, which can be after the read that first shows missing."
 
 // permissionRequestsDescription is the text of the permission_requests field
-// of get's result and of each list row (b.146 rule 15).
+// of get's result and of each get-many row (b.146 rule 15).
 const permissionRequestsDescription = "Open permission requests: those that still await an answer (not acked by their relay hook and not answered at the pane, decided or not; a request with no recorded settle instant while undecided). Always a non-null array ([] when empty). Populated only when the row's live state is check_permission; empty array for all other states (a row can read waiting, working or ask_user while a request is still open: follow a tracked request with get-permission). Requests are never delayed by [state] settle_ms, so with it set ordinary raw-state settling can also show any state (even ended or missing) with open requests listed, or check_permission with [], for up to settle_ms; displayed_state settles on checks instead, with no such bound. Each element: request_id (int) — autoincrement row id; request_token (string) — UUIDv4 request token, pass to decide verb to target this row; tool_name (string) — the supplied tool name or Cursor action title/plan name; tool_input (string) — raw JSON string of the tool's input, NOT a nested object (consumers parse it themselves). Cursor preserves the received permission/plan params envelope byte for byte, including options and absent/null fields, without adding internal context; requested_at (RFC3339 timestamp) — when the request was recorded; decision and decision_reason (string?) — the recorded verdict, not the outcome; and the delivery facts as get-permission returns them: delivery (delivered, not_confirmed or fallen_back), confirm_by (timestamp), hook_alive (bool?), hook_gone_at (timestamp?), attempted_decision (string?), attempted_at (timestamp?), tool_use_id (string?), pane_answer (none or intent on an open request), pane_as (string?), proven_gone_at (timestamp?), proven_gone_how (string?) and unproven_since (timestamp?). get, get-many and list never wait for the store's write lock."
 
 const contextDescription = "Experimental context estimate: agent internals and this output shape have no stable-format guarantee. Always an object with used_tokens (integer?), window_tokens (integer?), fraction (number?; used_tokens divided by window_tokens), source (string?) and as_of (RFC3339 UTC timestamp with millisecond precision?). Unknown retains all five keys with null values. Readings estimate last-response occupancy, never cumulative billing. Claude 2.1.280 first-party pairs automatically composed capacity callbacks with on-demand transcript usage for the same resolved model, response and current live writer, without provider, endpoint or window overrides. Codex 0.159.2 OpenAI requires admitted fresh-startup provenance and a current live writer; existing, resumed or unproven sessions return unknown. Its sequential rollouts pair last_token_usage.total_tokens with the same session's reported usable model_context_window; source codex_jsonl_last_token_usage. as_of is the source measurement time, never read time. Claude and Codex usage is read on demand without a usage cache or wall-clock age cutoff; stored capacity metadata is not cached usage. Missing, malformed, incomplete, unsupported or unresolvable evidence yields unknown; compaction requires later valid usage. Both Cursor versions have successful native interactive captures. Managed ACP lacks the ordinary usage-bearing afterAgentResponse/stop path, exposes only stopReason in prompt results and exposes no manual /summarize command. Both versions have a native shared-resource preCompact executor path; automatic managed delivery remains unqualified. Cursor context is unknown in this build; numeric support is deferred until upstream ACP supplies usage. Pane-only agents always return unknown with all five context fields null."
@@ -318,7 +323,7 @@ const subagentsDescription = "Every subagent record of the row's current life, a
 
 // deliveryFactFields are a permission request's delivery facts besides
 // delivery itself (b.146 rule 15), as decide and get-permission return them
-// and as every element of get's, get-many's and list's permission_requests carries them.
+// and as every element of get's and get-many's permission_requests carries them.
 // Each verb puts its own delivery field, whose values differ, before them.
 var deliveryFactFields = []FieldDef{
 	{Name: "confirm_by", Type: "timestamp", Description: "RFC3339 time by which not_confirmed ends: the relay hook's kill instant plus 2 s, by when its hook has acked (delivered) or is gone (fallen_back). With no recorded settle instant: requested_at plus the relay window plus 2 s. Cursor uses a finite persisted per-request settlement independent of gateway lifetime; relay-off requests settle immediately.", Nullable: false, AllowEmpty: false, AllowedValues: nil},
@@ -330,7 +335,7 @@ var deliveryFactFields = []FieldDef{
 	{Name: "pane_answer", Type: "string", Description: "How the request was answered at the pane. none: no pane answer recorded through agent-director (something outside it, such as a person at tmux, may still have answered it). intent: a pane answer through send-keys was started and whether its key was typed is unknown. sent: its key was sent or the Cursor gateway recorded its native choice (decision_reason pane); this does not establish ACP delivery, agent receipt or execution. outside: a caller recorded it answered outside agent-director (record-pane-answer, decision_reason pane_outside). tool_ran: validated correlated Cursor execution output established its tool ran (in practice never on a Claude or Codex row, whose requests carry no tool_use_id). That close preserves any earlier verdict and non-null reason, inferring allow only when undecided and filling a missing reason with tool_ran. These facts grant no response authority. A request with sent, outside or tool_ran is closed and stays delivery fallen_back.", Nullable: false, AllowEmpty: false, AllowedValues: []string{"none", "intent", "sent", "outside", "tool_ran"}},
 	{Name: "pane_as", Type: "string?", Description: "The verdict a pane answer claims: allow, deny, or unknown (an outside record that did not see the answer); null when none was recorded. Public send-keys and outside records store a claim without screen verification or proof. Before answering ACP, Cursor additionally requires a sent claim to match the actual selected option verdict; an outside record never authorizes an ACP answer.", Nullable: true, AllowEmpty: false, AllowedValues: []string{"allow", "deny", "unknown"}},
 	{Name: "proven_gone_at", Type: "timestamp?", Description: "When the agent proved the request's permission dialog gone; null until then. agent-director's own records (delivered, a pane answer, record-pane-answer) are not proof. While it is null, plain send-keys to the live spawn without expect_pane_sha256, and waiting uncovered pause, are refused (ErrDialogMaybeOpen), unless it is a Cursor request of an earlier launch of the row.", Nullable: true, AllowEmpty: false, AllowedValues: nil},
-	{Name: "proven_gone_how", Type: "string?", Description: "How it was proven gone. tool_ran: validated correlated Cursor execution output established that exact tool ran (in practice never on a Claude or Codex row, whose requests carry no tool_use_id). turn_end: the turn of the agent that asked ended after it was written; the main agent's Stop or idle-prompt Notification, a Codex main agent's Interrupt (Esc), or a verified Cursor main Stop/Interrupt proves only a durably main-turn-eligible request recorded before the hook began; a Claude subagent's SubagentStop proves only that subagent's requests recorded before that hook began. Legacy non-Cursor main requests retain eligibility; Cursor unknown-origin and child requests are ineligible even without a child id. Decisions, delivery acknowledgements and pane-answer claims do not grant eligibility. Every Cursor request of a prompt turn not otherwise proven or closed is instead proven turn_end by its gateway when that turn completes; one with a pending execution proof keeps it. agent_gone: its non-Cursor spawn was marked missing, ended or resumed. Null until proven.", Nullable: true, AllowEmpty: false, AllowedValues: []string{"tool_ran", "turn_end", "agent_gone"}},
+	{Name: "proven_gone_how", Type: "string?", Description: "How it was proven gone. tool_ran: validated correlated Cursor execution output established that exact tool ran (in practice never on a Claude or Codex row, whose requests carry no tool_use_id). turn_end: the turn of the agent that asked ended after it was written; the main agent's Stop, StopFailure or idle-prompt Notification, a Codex main agent's Interrupt (Esc), or a verified Cursor main Stop/Interrupt proves only a durably main-turn-eligible request recorded before the hook began; a Claude subagent's SubagentStop proves only that subagent's requests recorded before that hook began. Legacy non-Cursor main requests retain eligibility; Cursor unknown-origin and child requests are ineligible even without a child id. Decisions, delivery acknowledgements and pane-answer claims do not grant eligibility. Every Cursor request of a prompt turn not otherwise proven or closed is instead proven turn_end by its gateway when that turn completes; one with a pending execution proof keeps it. agent_gone: its non-Cursor spawn was marked missing, ended or resumed. Null until proven.", Nullable: true, AllowEmpty: false, AllowedValues: []string{"tool_ran", "turn_end", "agent_gone"}},
 	{Name: "unproven_since", Type: "timestamp?", Description: "For a request not proven gone that no longer awaits an answer in agent-director's records: when its record stopped awaiting one (its relay hook's ack, its pane answer's or record-pane-answer's write, or the close of its spawn's requests; a request with no recorded settle instant: its recorded verdict). Null while it still awaits an answer, and once proven gone.", Nullable: true, AllowEmpty: false, AllowedValues: nil},
 }
 
@@ -361,11 +366,11 @@ var sendKeysLinesParam = func() ParamDef {
 
 // sweepResultFields is shared by the canonical verb and its retained alias.
 var sweepResultFields = []FieldDef{
-	{Name: "checks", Type: "[]SweepCheck", Description: "Sorted by instance_id, once per agent whose raw state was live at selection. Rows already ended/missing are omitted; agents remain if they later finish, change, disappear or are unattempted. Never null; [] when empty. Each entry carries instance_id (string), state (string, the lifecycle value as on status), displayed_state (optional string, omitted when absent), family_state (working or waiting, stored and freshness unconfirmed), idle_screen_availability (available or unavailable), process_liveness (alive, exited or unknown), confirmations (exactly the state, process_liveness and displayed_state records), completion (complete or incomplete) and reason (null for complete; otherwise deadline, busy, unreadable, stale_observation, no_evidence, commit_unconfirmed, unsupported or unattempted). Complete means every eligible adapter was attempted or inapplicable, not that fields were confirmed; an attempted failure can be complete. Interrupted and unattempted rows retain stored applicable evidence with no new evidence timestamps. No input, answer, signal, restart or retry is authorized. An initial selection error fails the call; per-agent failures do not suppress others. Transport termination does not promise a returned partial result or prove rollback. " + processLivenessText + " " + confirmationsText, Nullable: false, AllowEmpty: true, AllowedValues: nil},
+	{Name: "checks", Type: "[]SweepCheck", Description: "Sorted by instance_id, once per agent whose raw state was live at selection. Rows already ended/missing are omitted; agents remain if they later finish, change, disappear or are unattempted. Never null; [] when empty. Each entry carries instance_id (string), state (string, the lifecycle value as on status), displayed_state (optional string, omitted when absent), family_state (working or waiting, stored and freshness unconfirmed), idle_screen_availability (available or unavailable), process_liveness (alive, exited or unknown), confirmations (exactly the state, process_liveness and displayed_state records), completion (complete or incomplete) and reason (null for complete; otherwise deadline, busy, unreadable, stale_observation, no_evidence, commit_unconfirmed, unsupported or unattempted). Complete means every eligible adapter was attempted or inapplicable, not that fields were confirmed; an attempted failure can be complete. Interrupted and unattempted rows retain stored applicable evidence with no new evidence timestamps. No input, answer, restart or retry is authorized. A confirmed qualified Claude turn-end recovery may notify its covered wake once when Held work has no Awaiting, dialog, force or pause hold; only the owned callback delivers. An initial selection error fails the call; per-agent failures do not suppress others. Transport termination does not promise a returned partial result or prove rollback. " + processLivenessText + " " + confirmationsText, Nullable: false, AllowEmpty: true, AllowedValues: nil},
 	{Name: "count", Type: "int", Description: "Number of rows this sweep marked `missing` (the length of ids). Codex rows moved to `ended` and other repairs do not increment this count. Zero means no rows were marked missing.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 	{Name: "ids", Type: "[]string", Description: "Sorted IDs of rows this sweep marked `missing`, on process or tmux evidence: rows whose agent process (the SessionStart one or the recorded pane's) is dead, and rows whose process could not be checked and tmux found no session or pane of their current launch; a pending row only past the pending grace period, and never while the spawn, reuse or resume that began its launch still runs, except a Cursor row whose exact recorded gateway is gone, which neither protects. A row whose guarded write found it changed or gone, or failed, is in neither list, and so is a Codex row the sweep moved to `ended` (its agent process gone and an end report held) and a pending row the sweep notes unreported (its agent alive) or finds already noted so. `missing` is a check's judgement on available evidence, not proof that the agent has exited. Never null; [] when none.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 	{Name: "unverified", Type: "int", Description: "Number of live rows this sweep left unverified (the length of unverified_ids).", Nullable: false, AllowEmpty: true, AllowedValues: nil},
-	{Name: "unverified_ids", Type: "[]string", Description: "Sorted IDs of live rows this sweep left unverified with a liveness note, whether it wrote the note or found it already current: rows whose agent process could not be checked and which tmux did not mark, for example because their own session is present, tmux could not tell or was unavailable, or tmux was not called, or their recorded tmux session name cannot be used (empty, a control character, or a character tmux stores differently: no tmux call, and a liveness note of its own; removing such a row is a human's decision, see docs/operator-actions.md). Never a pending row inside the pending grace period or while its launch runs. A row whose guarded write found it changed or gone, or failed, a row whose note was cleared, and a pending row noted unreported (its agent alive, no hook reported since its launch; find it by liveness_note in get or list) are in neither list. Never null; [] when none.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
+	{Name: "unverified_ids", Type: "[]string", Description: "Sorted IDs of live rows this sweep left unverified with a liveness note, whether it wrote the note or found it already current: rows whose agent process could not be checked and which tmux did not mark, for example because their own session is present, tmux could not tell or was unavailable, or tmux was not called, or their recorded tmux session name cannot be used (empty, a control character, or a character tmux stores differently: no tmux call, and a liveness note of its own; removing such a row is a human's decision, see docs/operator-actions.md). Never a pending row inside the pending grace period or while its launch runs. A row whose guarded write found it changed or gone, or failed, a row whose note was cleared, and a pending row noted unreported (its agent alive, no hook reported since its launch; find it by liveness_note in get or get-many) are in neither list. Never null; [] when none.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 	{Name: "unowned_sessions", Type: "[]UnownedSession", Description: "Read-only report of sessions with a valid label for this store whose instance id matches no row of any status. Always present and non-null; [] when none. See docs/caller-contract.md#sweep-results.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 }
 
@@ -394,10 +399,10 @@ func coveredOnlyLaunch(value string) string {
 }
 
 // coveredOnlyTemplate is the same for make-template, whose agent-less
-// template defers the decision to the spawn that uses it.
+// template defers the decision to the spawn that uses it unless delivery is typed.
 func coveredOnlyTemplate(value string) string {
 	return "Covered Agents only: for a template whose agent busy send does not cover, setting it" + included(value) +
-		" is refused with ErrCantSend, reason agent_not_covered (a send_mode that agent is not offered: steer_unsupported), and nothing is written; a template with no agent stores it, and the spawn that uses it decides."
+		" is refused with ErrCantSend, reason agent_not_covered (a send_mode that agent is not offered: steer_unsupported), and nothing is written; a template with no agent stores it for spawn to decide, unless delivery is typed, which refuses it with ErrCantSend, reason agent_not_covered."
 }
 
 // agentDefaultParams are the Agent Defaults and confirm_from_transcripts
@@ -426,12 +431,12 @@ const forceOutcomesText = "Every outcome is a success. refused: no_held_messages
 // Lookup's result and a Covered Agent's send-keys result.
 const deliveryResultText = "class (held, queued, delivered_confirmed, sent_unconfirmed or not_started), final, reason, resend_safe and retry_with (true/new_id only for not_started), wait (null when final; else reason, since and optional earlier pair), forced, instance_id, launch_token (null until bound), session_id (omitted until bound), evidence_kind (null without receipt), record_id and record_sha256 (omitted without receipt) and outcome (submitted, not_started, submission_unconfirmed or partial_input_unconfirmed). Never Message text or raw evidence."
 
-// coveredRow begins each busy-send read field get, status and list show only
+// coveredRow begins each busy-send read field get, get-many and status show only
 // for a covered row (SR-5.6).
 const coveredRow = "Covered Agents only (omitted otherwise): "
 
 // agentDefaultsField is a covered row's published Agent Defaults on get,
-// get-many, status and list.
+// get-many and status.
 var agentDefaultsField = FieldDef{Name: "agent_defaults", Type: "object?", Description: coveredRow + "the published Agent Defaults a Message takes when its send names none, send_mode and confirmed_delivery, and the experimental confirm_from_transcripts.", Nullable: true, AllowEmpty: false}
 
 // deliveryField is a covered row's inbox facts on get, get-many and status.
@@ -454,7 +459,7 @@ var lookupField = FieldDef{Name: "lookup", Type: "string", Description: "found, 
 var Verbs = []VerbDef{
 	{
 		Name:        "help",
-		Description: "JSON verbs for SessionStart/SessionEnd reason=compact hooks. Aliases: --help, -h.",
+		Description: "JSON verbs: SessionStart/SessionEnd reason=compact hooks. --help, -h.",
 		Callable:    false,
 		HandleFree:  false,
 		Params:      []ParamDef{},
@@ -474,10 +479,11 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "spawn",
-		Description: "Launch a tracked tmux agent. Returns the instance_id and pre_trust (ok, skipped or failed); the row is pending from its insert until the agent reports in, then waiting. Creation bounded by the create timeout: ErrTmuxUnresponsive (UNAVAILABLE, transient): the session may have been created; the row stays pending; do not retry until get shows the row ended or missing, since a retry without an explicit id would start a second agent; then retry an explicit id with the reuse opt-in and " + RowAgentPointer + ". This store's session labelled by an explicit id but no row (left over from an earlier life): ErrTmuxSessionConflict; nothing is written. Name already held: spawn ends its new row at once (unless stated otherwise): ErrTmuxSessionConflict naming the holder's tmux id and whether its label names this id; ErrTmuxSessionCreate (LAUNCH FAILURE) if holder vanished first, ErrTmuxNotAvailable (ENVIRONMENT) or ErrTmuxUnresponsive if tmux cannot run/be read. ErrTmuxSessionConflict is CONFLICT (permanent until a human looks): another row's/another agent-director store's session must not be ended; a leftover of an earlier life or a session with no valid instance id is a human's to end (see docs/operator-actions.md); then, if refused for a held name, spawn the id again with " + ReuseOptInSpelling + " and the row's agent. Size/NUL check: ErrInvalidFlags; no writes. ErrInternal, nothing created or changed: the collision pre-check could not read the store (id use unknown), or a reuse's archive of the previous session or its change failed (a busy store included), or an unusable recorded name on reuse (see kill). " + liveRowSequencePointer,
+		Description: "Launch tmux; Claude needs delivery busy_send/typed via call/Template. Returns instance_id and pre_trust (ok, skipped or failed). Starts pending; waiting follows report-in or watched Codex spawn/reuse readiness without a Startup Prompt. Readiness supplies no session/transcript/provenance; see docs/caller-contract.md#pending-rows-and-startup-screens. Create timeout: ErrTmuxUnresponsive (UNAVAILABLE, transient): session may have been created; row stays pending; do not retry until get shows the row ended or missing, since a retry without an explicit id would start a second agent; then retry an explicit id with the reuse opt-in and " + RowAgentPointer + ". This store's explicit-id session with no row (left over from an earlier life): ErrTmuxSessionConflict; nothing is written. Name held: spawn ends its new row at once (unless error says otherwise); ErrTmuxSessionConflict names the holder's tmux id and label match to this id; ErrTmuxSessionCreate (LAUNCH FAILURE) if holder vanished first, ErrTmuxNotAvailable (ENVIRONMENT) or ErrTmuxUnresponsive if tmux fails. ErrTmuxSessionConflict is CONFLICT (permanent until a human looks): another row's/store's session is another agent; never end it; a leftover of an earlier life or a session with no valid instance id is a human's to end (see docs/operator-actions.md); then, if refused for a held name, spawn the id again with " + ReuseOptInSpelling + " and the row's agent. Size/NUL: ErrInvalidFlags; no writes. ErrInternal, nothing changed: collision pre-check cannot read the store (id use unknown), reuse's archive of the previous session or change failed (busy store included), or unusable recorded name on reuse (see kill). " + liveRowSequencePointer,
 		Callable:    true,
 		HandleFree:  false,
 		Params: append([]ParamDef{
+			{Name: "delivery", Type: "string", Description: "Claude requires delivery busy_send or typed on the call or in the Template, else ErrDeliveryMissing before writes/launch. A call value overrides the Template for this launch only; omission inherits it. Other agents refuse delivery from either source with ErrDeliveryUnsupported; remove it from the call and, if set there, name a Template without delivery, remove its delivery, or launch without the Template. Invalid call values are ErrInvalidFlags; Template load errors still come first for a valid call value.", Required: false, Nullable: false, AllowEmpty: false, AllowedValues: []string{"busy_send", "typed"}},
 			{
 				Name:          "cwd",
 				Type:          "string",
@@ -634,6 +640,8 @@ var Verbs = []VerbDef{
 			{Name: "dropped_args", Type: "[]string", Description: "Original resume arguments removed on a finished-agent switch, in argv order. Omitted when empty; starts fresh and resumes nothing.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 		},
 		ErrorNames: []string{
+			"ErrDeliveryUnsupported",
+			"ErrDeliveryMissing",
 			"ErrCwdMissing",
 			"ErrCwdNotAPath",
 			"ErrCwdNotFound",
@@ -669,7 +677,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "status",
-		Description: "Check row; state: pending/waiting/working/ask_user/check_permission/ended/missing; displayed_state idle_screen: working pane unchanged across reads. pending: launch (spawn/reuse/resume) underway; no SessionStart hook yet; may be loading or at a startup prompt; resumed keeps session id/history.",
+		Description: "State: pending/waiting/working/ask_user/check_permission/ended/missing; displayed_state idle_screen: unchanged working pane. pending: launch (spawn/reuse/resume) underway; no SessionStart hook yet; may be loading or at a startup prompt; resumed keeps session id/history. Codex readiness: see spawn/resume.",
 		Callable:    true,
 		HandleFree:  false,
 		Params: []ParamDef{
@@ -687,7 +695,7 @@ var Verbs = []VerbDef{
 			{
 				Name:          "state",
 				Type:          "string",
-				Description:   "Current state, one of the allowed values. pending: a launch (spawn, reuse or resume) is in progress and the agent has not reported in yet (its SessionStart hook); it may be loading or waiting at a startup prompt. A resumed pending row keeps its session id and history (non-empty session_id). `missing` is a check's judgement on available evidence, not proof that the agent has exited. " + needsIntelligenceText + " " + idleScreenText + " " + settledStateText,
+				Description:   "Current state, one of the allowed values. pending: a launch (spawn, reuse or resume) is in progress and the agent has not reported in yet (its SessionStart hook); it may be loading or waiting at a startup prompt. A resumed pending row keeps its session id and history (non-empty session_id). " + codexReadinessText + " `missing` is a check's judgement on available evidence, not proof that the agent has exited. " + needsIntelligenceText + " " + idleScreenText + " " + settledStateText,
 				Nullable:      false,
 				AllowEmpty:    false,
 				AllowedValues: stateEnum,
@@ -701,6 +709,13 @@ var Verbs = []VerbDef{
 			integrationModeField,
 			displayedStateField, displaySinceField, requestTokenField, toolNameField, unchangedMinutesField,
 			{Name: "tmux_session_name", Type: "string?", Description: "Attach target; present only while displayed_state is.", Nullable: true, AllowEmpty: false, AllowedValues: nil},
+			{
+				Name:        "readiness_unavailable",
+				Type:        "string?",
+				Description: readinessUnavailableText,
+				Nullable:    false,
+				AllowEmpty:  true, // The zero Go value is omitted by omitempty.
+			},
 			{
 				Name:          "launch_started_at",
 				Type:          "timestamp?",
@@ -719,7 +734,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "get",
-		Description: "Check identity, state, session, tmux socket.",
+		Description: "Identity/state/session/tmux socket.",
 		Callable:    true,
 		HandleFree:  false,
 		Params: []ParamDef{
@@ -740,7 +755,7 @@ var Verbs = []VerbDef{
 			{Name: "instance_id", Type: "string", Description: "Stable id of the Spawn.", Nullable: false, AllowEmpty: false, AllowedValues: nil},
 			{Name: "context", Type: "object", Description: contextDescription, Nullable: false, AllowEmpty: false, AllowedValues: nil},
 			{Name: "parent_id", Type: "string", Description: "Parent Spawn id (AGENT_DIRECTOR_INSTANCE_ID env at spawn time), empty when launched by a human shell.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
-			{Name: "state", Type: "string", Description: "Current state, one of the allowed values. pending: a launch (spawn, reuse or resume) is in progress and the agent has not reported in yet (its SessionStart hook); it may be loading or waiting at a startup prompt. A resumed pending row keeps its session id and history (non-empty session_id). `missing` is a check's judgement on available evidence, not proof that the agent has exited. " + needsIntelligenceText + " " + idleScreenText + " " + settledStateText, Nullable: false, AllowEmpty: false, AllowedValues: stateEnum},
+			{Name: "state", Type: "string", Description: "Current state, one of the allowed values. pending: a launch (spawn, reuse or resume) is in progress and the agent has not reported in yet (its SessionStart hook); it may be loading or waiting at a startup prompt. A resumed pending row keeps its session id and history (non-empty session_id). " + codexReadinessText + " `missing` is a check's judgement on available evidence, not proof that the agent has exited. " + needsIntelligenceText + " " + idleScreenText + " " + settledStateText, Nullable: false, AllowEmpty: false, AllowedValues: stateEnum},
 			familyStateField,
 			failureReasonField,
 			processLivenessField,
@@ -761,11 +776,14 @@ var Verbs = []VerbDef{
 			{Name: "last_seen_at", Type: "timestamp", Description: "Last hook UPSERT time.", Nullable: false, AllowEmpty: false, AllowedValues: nil},
 			{Name: "state_changed_at", Type: "timestamp", Description: stateChangedAtText, Nullable: false, AllowEmpty: false, AllowedValues: nil},
 			{Name: "ended_at", Type: "timestamp?", Description: "Set when state moves to ended (omitted while live).", Nullable: true, AllowEmpty: false, AllowedValues: nil},
+			{Name: "readiness_unavailable", Type: "string?", Description: readinessUnavailableText, Nullable: false, AllowEmpty: true},
 			{Name: "launch_started_at", Type: "timestamp?", Description: "Start of the launch in progress: RFC3339 UTC with millisecond precision. Present only while the row is pending; omitted otherwise. " + launchStartLiveSentence, Nullable: true, AllowEmpty: false, AllowedValues: nil},
 			{Name: "liveness_unverified_since", Type: "timestamp?", Description: "RFC3339 timestamp of the first check that noted this live row (left it unverified, or noted it unreported); kept while later checks change liveness_note, unreported included. Cleared to NULL together with liveness_note when a check finds the agent process alive, except on a pending row it notes unreported and a pending row noted provenance_conflict, which keeps it; null/omitted while the row has no note.", Nullable: true, AllowEmpty: false, AllowedValues: nil},
-			{Name: "liveness_note", Type: "string?", Description: "Reason token of the latest check that left this live row unverified (its agent process could not be checked and tmux did not settle it), for example process_not_seen_session_present, process_not_seen_tmux_unchecked, probe_eacces, tmux_server_changed or provenance_conflict; overwritten when the reason changes. Cleared to NULL together with liveness_unverified_since when a check finds the agent process alive, except on a pending row it notes unreported and a pending row noted provenance_conflict, which keeps it; null/omitted while the row has no note. Or unreported, on a pending row past the pending grace period: its agent is alive, but no hook has reported since its launch, so it may sit at an agent startup screen or idle at its prompt. The row stays pending. To act on it: read-pane, then send-keys with allow_pending (--allow-pending on the CLI); only a caller that looked should type. A later check that finds the agent alive keeps the note; the agent's next hook clears it. unreported never replaces provenance_conflict.", Nullable: true, AllowEmpty: false, AllowedValues: nil},
+			{Name: "liveness_note", Type: "string?", Description: "Reason token of the latest check that left this live row unverified (its agent process could not be checked and tmux did not settle it), for example process_not_seen_session_present, process_not_seen_tmux_unchecked, probe_eacces, tmux_server_changed or provenance_conflict; overwritten when the reason changes. Cleared to NULL together with liveness_unverified_since when a check finds the agent process alive, except on a pending row it notes unreported and a pending row noted provenance_conflict, which keeps it; null/omitted while the row has no note. Or unreported, on a pending row past the pending grace period: its agent is alive, but no hook has reported since its launch, so it may sit at an agent startup screen or idle at its prompt. The row stays pending. To act on it: read-pane, then send-keys with allow_pending (--allow-pending on the CLI); only a caller that looked should type. A later check that finds the agent alive keeps the note; the agent's next hook or a Codex readiness move clears it. unreported never replaces provenance_conflict.", Nullable: true, AllowEmpty: false, AllowedValues: nil},
 			{Name: "permission_requests", Type: "[]object", Description: permissionRequestsDescription, Nullable: false, AllowEmpty: true, AllowedValues: nil},
 			{Name: "unproven_requests", Type: "[]object", Description: "Every permission request of the row that the agent has not proven gone (proven_gone_at null), less Cursor requests of an earlier launch of the row, oldest first, in any state but ended and missing ([] on those). Unlike permission_requests it also lists requests agent-director's records read closed (delivered, answered at the pane, or recorded answered outside it), each with unproven_since: a request that stays unproven a while after it is a reason to read the pane, since its dialog may still be on it. Elements have the same fields as permission_requests'. While it is not empty, plain send-keys without expect_pane_sha256, and waiting uncovered pause, are refused. Always a non-null array. It follows the row's live state: with [state] settle_ms set, a row can read ended or missing with requests here for up to settle_ms.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
+			{Name: "outstanding_prompts", Type: "[]object", Description: "The row's own relay-on and relay-off permission prompts that may still be on screen, ordered by requested_at, relay-on before relay-off, then numeric source record order. The cross-source tie-break is deterministic, not chronological; prompt_id is opaque. Raw ended/missing owners contribute none, without [state] settle_ms delay. An array ([] when empty); null only on a busy Family read for a Claude Code or Codex row with stored relay_mode off (unknown, never an all-clear); read again. Other rows keep their own arrays; earlier row/request fields stand. Each element: prompt_id (string), stable across reads; kind (string), open while a relay-on request awaits an answer, otherwise answered_may_still_show until proven gone; relay-off entries stay open until proven gone, even after a pane answer; subagent_id (string or null), reported Native Subagent ID, whose null does not imply main-agent origin; tool_name (string); tool_input (string), raw JSON text; requested_at (timestamp); request (object or null), the full relay-on request identical in every field to its unproven_requests entry, including delivery facts and hook_gone_at. Relay-off entries have request null and no request_token. The family summary is read after the row's own requests and may differ if facts change. See docs/caller-contract.md \"Permission relay\" for recovery and tokenless answers.", Nullable: true, AllowEmpty: true, AllowedValues: nil},
+			{Name: "family_outstanding_prompts", Type: "[]object", Description: "Outstanding relay-on and relay-off permission prompts in the whole stored Family, own prompts included once each. An array ([] when empty); null on a busy Family read (unknown, never an all-clear); read again. Earlier row/request fields stand; own outstanding_prompts is also null exactly for stored-relay-off Claude Code/Codex rows. Other errors fail the call. Ordered by requested_at, owner instance_id, relay-on before relay-off, then numeric source record order; the cross-source tie-break is deterministic, not chronological. Owners contribute by raw state other than ended/missing, without settling; live descendants reach ancestors through retained ended/missing intermediates, so terminal targets can have Family prompts. Each element has owner instance_id (string) beside all outstanding_prompts fields: opaque prompt_id; kind open or answered_may_still_show; nullable reported subagent_id; tool_name (string); tool_input (string), raw JSON text; requested_at (timestamp); request (object or null), the full relay-on request with request_token and delivery facts as permission_requests describes. Relay-off entries stay open until proven gone, with request null and no request_token. The family summary is read after the row's own requests and may differ if facts change. See docs/caller-contract.md \"Permission relay\" for recovery and tokenless answers.", Nullable: true, AllowEmpty: true, AllowedValues: nil},
 			{Name: "transcript_status", Type: "string", Description: "Derived operator-facing summary of the current session's transcript state: 'present' (jsonl_path recorded), 'never_written' (session id but NULL jsonl_path and prior_sessions is empty — no transcript path is recorded in the current life), 'rotated' (NULL jsonl_path but prior_sessions is non-empty — the current life has history under a different session id), or 'no_session' (no session_id yet). Session history belongs to a life; 'never_written' and 'rotated' are decided on the same entries prior_sessions lists. Same-agent reuse retains the history; an agent switch or switch back starts a new life with no history. A failed reuse's applied restore returns the pre-reuse life.", Nullable: false, AllowEmpty: false, AllowedValues: []string{"present", "never_written", "rotated", "no_session"}},
 			{Name: "prior_sessions", Type: "[]object", Description: "Archived prior sessions of the current life, newest first, excluding the row's current session id. Same-agent reuse retains session history; an agent switch or switch back starts a new life, hiding earlier lives. Resume continues only the current session; older sessions are listed for inspection only. A failed reuse's applied restore returns the pre-reuse life's history. Always a non-null array ([] when empty). Each element: session_id (string) — archived session id; jsonl_path (string) — archived transcript path (may be empty); recorded_at (timestamp) — when the archive was written (the rotation moment).", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 		},
@@ -792,7 +810,7 @@ var Verbs = []VerbDef{
 			},
 		},
 		ResultFields: []FieldDef{
-			{Name: "spawns", Type: "[]object", Description: "For each id with a record, in the order given, exactly the row get returns; see get's result fields. Never null; [] when none are found.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
+			{Name: "spawns", Type: "[]object", Description: "For each id with a record, in input order, exactly the row get returns, including outstanding_prompts and family_outstanding_prompts. A busy Family read leaves that entry's Family field null and also its own outstanding_prompts null exactly for stored-relay-off Claude Code/Codex rows (unknown, never an all-clear); read again. Earlier row/request fields and other entries stand. The family summary is read after the row's own requests and may differ if facts change. See get's fields for element shapes, kinds, ordering and nullability, and docs/caller-contract.md \"Permission relay\" for recovery and tokenless answers. Never null; [] when none are found. Each row carries optional readiness_unavailable (string). " + readinessUnavailableText, Nullable: false, AllowEmpty: true, AllowedValues: nil},
 			{Name: "not_found", Type: "[]string", Description: "Ids with no record, in the order given. Never null; [] when every id is found.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 		},
 		ErrorNames: []string{
@@ -967,7 +985,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "read-pane",
-		Description: "Capture this agent's last N pane lines (default 25, uncapped). ANSI escapes stripped, unicode glyphs kept, unless `ansi=true` (raw bytes). tmux errors: ErrTmuxCaptureFailed (GONE: only it means the row's session is not there), ErrTmuxUnresponsive (UNAVAILABLE), ErrTmuxSessionConflict (CONFLICT), ErrTmuxNotAvailable (ENVIRONMENT). " + unusableNamePointer,
+		Description: "Capture this agent's last N pane lines (default 25, uncapped). Strip ANSI; keep unicode glyphs; `ansi=true`: raw bytes. tmux errors: ErrTmuxCaptureFailed (GONE: only it means the row's session is not there), ErrTmuxUnresponsive (UNAVAILABLE), ErrTmuxSessionConflict (CONFLICT), ErrTmuxNotAvailable (ENVIRONMENT). " + unusableNamePointer,
 		Callable:    true,
 		HandleFree:  false,
 		Params: []ParamDef{
@@ -1231,12 +1249,13 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name: "resume",
-		Description: "Resume latest ended/missing: saved args/env/cwd/transcript; new tmux. Cursor: native-history loss fails async, no fallback. No prompt/input/readiness/decisions/proof replay. " + missingNotProofShort + " Cwd best-effort pre-trust unless the row's latest spawn set no_pre_trust; pre-trust failure never fails the resume. Returns the instance_id and pre_trust (ok, skipped or failed). Moves the row to pending, keeping its session id and history; stays pending until the agent reports in, then waiting (Cursor: first verified prompt). Post-move non-timeout failure restores the row's prior ended or missing state if applied; errors reported. Lost tmux reply: success; no restore/retry. ErrTmuxNotAvailable ENVIRONMENT; ErrTmuxSessionCreate LAUNCH FAILURE (preflight: row untouched). Timeout: ErrTmuxUnresponsive (UNAVAILABLE, transient); the session may have been created and the row stays pending; do not retry until get shows the row ended or missing. Pre-move unchanged: ErrTmuxSessionConflict, human; ErrTmuxUnresponsive (starting/stopping), retry. Held create: restore/refuse. A pending row (a launch in progress): ErrSpawnNotResumable. Cursor: keep row/session/transcript/artifacts. " +
-			"Fresh: follow kill; survivors: STOP, human (docs/operator-actions.md#inspect-and-end-a-session-by-hand); spawn agent=cursor, project cwd, omit instance_id, same HOME, supported extra_env/template intent. None: personal login/no custom dirs; dirs don't isolate accounts. Unavailable intent/needs protected data: STOP, human; no saved-env edit/drop credential intent. Saved credential/bad-dir: ErrReservedEnvKey pre-mutation. " +
-			"No delegate reply: ErrInternal, Launch may exist; get, no retry. ErrInternal: control-character id/unusable recorded name (see kill); record failure, no tmux/launch.",
+		Description: "Resume latest ended/missing: saved args/env/cwd/transcript; new tmux. Claude needs delivery busy_send/typed via call/recorded Template. Cursor history loss fails async; no fallback. No prompt/input/readiness/decisions/proof replay. " + missingNotProofShort + " Cwd best-effort pre-trust unless the row's latest spawn set no_pre_trust; pre-trust failure never fails the resume. Returns instance_id and pre_trust (ok, skipped or failed). Moves the row to pending, keeping its session id and history; waiting on report-in (Cursor: verified first prompt) or watched Codex logs before First Input/SessionStart. Plain First Input continues; no new session facts/typing: docs/caller-contract.md#pending-rows-and-startup-screens. Non-timeout failure restores the row's prior ended or missing state if applied; errors reported. Lost tmux reply: success; no restore/retry. ErrTmuxNotAvailable ENVIRONMENT; ErrTmuxSessionCreate LAUNCH FAILURE; preflight unchanged. Timeout: ErrTmuxUnresponsive UNAVAILABLE/transient; the session may have been created and the row stays pending; do not retry until get shows the row ended or missing. Pre-move unchanged: ErrTmuxSessionConflict, human; ErrTmuxUnresponsive (starting/stopping), retry. Held create: restore/refuse. A pending row (a launch in progress): ErrSpawnNotResumable. Cursor: keep row/session/transcript/artifacts. " +
+			"Fresh: follow kill; survivors: STOP, human (docs/operator-actions.md#inspect-and-end-a-session-by-hand); spawn agent=cursor, project cwd, omit instance_id, same HOME, supported extra_env/template intent. None: personal login/default dirs; dirs don't isolate accounts. Unavailable intent/needs protected data: STOP, human; no saved-env edit/drop credential intent. Saved credential/bad-dir: ErrReservedEnvKey pre-mutation. " +
+			"No delegate reply: ErrInternal, possible Launch; get, no retry. ErrInternal: control-character id/unusable recorded name (see kill); log, no tmux/launch.",
 		Callable:   true,
 		HandleFree: false,
 		Params: append([]ParamDef{
+			{Name: "delivery", Type: "string", Description: "Claude requires delivery busy_send or typed for this launch only: the call's, else its recorded Template's. None on record, missing or without delivery: ErrDeliveryMissing before writes/launch; state it on the call, or in that Template when applicable. Other agents refuse a supplied setting with ErrDeliveryUnsupported before delegation; leave delivery off the call. Invalid values are ErrInvalidFlags before row lookup.", Required: false, Nullable: false, AllowEmpty: false, AllowedValues: []string{"busy_send", "typed"}},
 			{
 				Name:          "instance_id",
 				Type:          "string",
@@ -1246,7 +1265,16 @@ var Verbs = []VerbDef{
 				AllowEmpty:    false,
 				AllowedValues: nil,
 			},
-		}, agentDefaultParams("Omitted keeps the conversation's. ", coveredOnlyLaunch)...),
+			{
+				Name:          "allow",
+				Type:          "[]string",
+				Description:   "permissions.allow entries for this Claude launch only; never saved. Caller order retained; CLI flag repeatable. Omitted or empty adds none. Codex/Cursor refuse entries with ErrPermissionsUnsupported after state and session-ID checks.",
+				Required:      false,
+				Nullable:      false,
+				AllowEmpty:    true,
+				AllowedValues: nil,
+			},
+		}, agentDefaultParams("Omitted keeps the conversation's only without a delivery switch; see docs/caller-contract.md#launch-end-resume-and-reuse. ", coveredOnlyLaunch)...),
 		ResultFields: []FieldDef{
 			{Name: "instance_id", Type: "string", Description: "The same id passed in (resume keeps the instance id).", Nullable: false, AllowEmpty: false, AllowedValues: nil},
 			{
@@ -1259,12 +1287,15 @@ var Verbs = []VerbDef{
 			},
 		},
 		ErrorNames: []string{
+			"ErrDeliveryUnsupported",
+			"ErrDeliveryMissing",
 			"ErrInvalidFlags",
 			"ErrCantSend",
 			"ErrAgentCapabilityUnsupported",
 			"ErrSpawnNotFound",
 			"ErrSpawnNotResumable",
 			"ErrNoSessionId",
+			"ErrPermissionsUnsupported",
 			"ErrReservedEnvKey",
 			"ErrCwdNotFound",
 			"ErrCwdNotADirectory",
@@ -1274,11 +1305,14 @@ var Verbs = []VerbDef{
 			"ErrTmuxSessionCreate",
 			"ErrTmuxUnresponsive",
 			"ErrTmuxSessionConflict",
+			"ErrTemplateMalformed",
+			"ErrTemplateAgentMissing",
+			"ErrTemplateNameUnsafe",
 		},
 	},
 	{
 		Name:         "sweep",
-		Description:  "One bounded pass of status/get/list recovery checks on a fixed all-agent snapshot: liveness, missed Codex turn ends, stale check_permission, display, provisional transcripts, late input proof. No input, answer, restart or signal. Liveness uses the agent process at its recorded start identity, never children or copied IDs; no process environment is read. A dead agent marks missing (Codex with an end report: ended, not in ids), without tmux. Only an uncheckable or unrecorded process uses tmux (Cursor only if unrecorded), once per recorded socket (else caller's). No session, or (with no recorded pane) no pane with its launch token, marks missing; else an owned session leaves it unverified. Cursor uses its exact gateway: gone overrides pending protections; unknown stays unverified, no tmux fallback. Unusable tmux leaves it unverified; held names are untouched (docs/operator-actions.md). ErrProbeUnsupported: never returned. `missing` is a check's judgement on available evidence, not proof that the agent has exited. Run as the agents' user in their tmux environment: another user, root or another server can mark live rows missing; see kill. " + expireCleanupPointer + " Pending launches are protected while launching or within pending_grace_seconds (default 60 s) of launch start, not started_at; an unreadable start is judged at once. Past grace, a running agent with no hook report gets liveness_note unreported: read-pane before send-keys with allow_pending. " + liveRowSequencePointer,
+		Description:  "One bounded snapshot of all agents: liveness, Codex readiness, Codex/Claude turn ends, stale check_permission, display, provisional transcripts, late input proof. No input/answer/restart; only qualified Claude recovery may touch its covered wake. Liveness uses the agent process at its recorded start identity, never children or copied IDs; no process environment is read. A dead agent marks missing (Codex with an end report: ended, not in ids), without tmux. Only an uncheckable or unrecorded process uses tmux (Cursor only if unrecorded), once per recorded socket (else caller's). No session, or (with no recorded pane) no pane with its launch token, marks missing; else an owned session leaves it unverified. Cursor uses its exact gateway: gone overrides pending protections; unknown stays unverified, no tmux fallback. Unusable tmux leaves it unverified; held names are untouched (docs/operator-actions.md). ErrProbeUnsupported: never returned. `missing` is a check's judgement on available evidence, not proof that the agent has exited. Run as the agents' user in their tmux environment: another user, root or another server can mark live rows missing; see kill. " + expireCleanupPointer + " Liveness protects pending launches while launching or within pending_grace_seconds (default 60 s) of launch start, not started_at; an unreadable start is judged at once. Past grace, a running agent with no hook report gets liveness_note unreported: read-pane before send-keys with allow_pending. " + liveRowSequencePointer,
 		Callable:     true,
 		HandleFree:   false,
 		Params:       []ParamDef{},
@@ -1287,7 +1321,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:         "find-missing",
-		Description:  "Alias for sweep: identical checks, counters, guards and errors. See sweep for liveness, pending grace and same-user/tmux safety.",
+		Description:  "Sweep alias; same checks/counters/guards/errors. See sweep: liveness, pending grace, same-user/tmux safety.",
 		Callable:     true,
 		HandleFree:   false,
 		Params:       []ParamDef{},
@@ -1320,10 +1354,11 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "make-template",
-		Description: "Save preset ~/.config/agent-director/templates/NAME.toml. Per-invocation params (template, instance_id, tmux_session_name, reuse_finished) are refused.",
+		Description: "Save ~/.config/agent-director/templates/NAME.toml. Refuse template/instance_id/tmux_session_name/reuse_finished. Claude needs delivery busy_send or typed.",
 		Callable:    true,
 		HandleFree:  false,
 		Params: append([]ParamDef{
+			{Name: "delivery", Type: "string", Description: "Store delivery = busy_send or typed. An invalid value is ErrTemplateMalformed. A named non-Claude agent refuses it with ErrDeliveryUnsupported; leave delivery off the call. With typed, any Agent Default is ErrCantSend agent_not_covered, even without an agent. A named Claude agent requires it (ErrDeliveryMissing before writes); an agent-less Template may omit it, storing no key.", Required: false, Nullable: false, AllowEmpty: false, AllowedValues: []string{"busy_send", "typed"}},
 			{
 				Name:          "name",
 				Type:          "string",
@@ -1428,6 +1463,8 @@ var Verbs = []VerbDef{
 			{Name: "path", Type: "string", Description: "Absolute path of the written template file.", Nullable: false, AllowEmpty: false, AllowedValues: nil},
 		},
 		ErrorNames: []string{
+			"ErrDeliveryUnsupported",
+			"ErrDeliveryMissing",
 			"ErrTemplateNameUnsafe",
 			"ErrTemplateExists",
 			"ErrTemplateMalformed",
@@ -1442,7 +1479,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "list",
-		Description: "Select rows (filters AND, then limit); check fixed IDs. Unordered.",
+		Description: "Light rows; other fields: get-many. Filters AND then limit; check fixed IDs. Unordered.",
 		Callable:    true,
 		HandleFree:  false,
 		Params: []ParamDef{
@@ -1502,7 +1539,7 @@ var Verbs = []VerbDef{
 			},
 		},
 		ResultFields: []FieldDef{
-			{Name: "spawns", Type: "[]Spawn", Description: "Matching rows. State filtering occurs before limit. A row showing a Displayed State carries displayed_state (string?) beside its state, with since/request_token/tool_name/unchanged_minutes omitted. " + needsIntelligenceText + " " + idleScreenText + " Every row carries idle_screen_availability (string: available for Claude and Codex, unavailable for Cursor and pane-only agents), a capability outcome, never a state. Empty array when none match (never null). Each row carries family_state (string: working or waiting). " + familyStateText + " Each row carries process_liveness (string: alive, exited or unknown). " + processLivenessText + " Each row carries confirmations (object). " + confirmationsText + " Each row carries optional integration_mode (string: pane_only; omitted for other agents). " + paneOnlyContract + " Each row carries agent (string: the agent it runs) and liveness_unverified_since (timestamp?, the time a check first noted the row, kept while the note changes) and liveness_note (string?, the latest check's reason token, overwritten when the reason changes; or unreported on a pending row whose agent is alive but has not reported through any hook since its launch, kept by a check that finds the agent alive and cleared by the agent's next hook: read-pane, and only having looked, send-keys with allow_pending (--allow-pending on the CLI)), both omitted while NULL and cleared together when a check finds the agent process alive (except on a pending row noted unreported or provenance_conflict), and launch_started_at (timestamp?), the start of the launch in progress (RFC3339 UTC with millisecond precision), omitted unless the row is pending. " + launchStartLiveSentence + " Each row carries state_changed_at (timestamp), as get's: " + stateChangedAtText + " Each row's state takes the same values as status, with the same meaning of pending: a launch (spawn, reuse or resume) in progress whose agent has not reported in yet; a resumed pending row keeps its session id and history. `missing` is a check's judgement on available evidence, not proof that the agent has exited. " + settledStateText + " Each row also carries permission_requests, as get's: " + permissionRequestsDescription + " A covered row carries agent_defaults, as get's; an uncovered row omits it. last_turn_errored (bool?): " + lastTurnErroredText, Nullable: false, AllowEmpty: true, AllowedValues: nil},
+			{Name: "spawns", Type: "[]Spawn", Description: "Matching Light Rows; empty array when none match (never null). State filtering occurs before limit; checks retain the selected IDs even if their state changes. Every row carries exactly instance_id (string, stable row id), state (string, as status: pending, waiting, working, ask_user, check_permission, ended or missing), labels (object of caller-supplied string key/value pairs), agent (string, the agent it runs), family_state (string: working or waiting), state_changed_at (timestamp) and prompt_marker (object or null). parent_id (string) is omitted for a root row; displayed_state (string: idle_screen or needs_intelligence) is present only while a Displayed State shows; integration_mode (string: pane_only) is present only on Droid and OpenCode rows. Read any other field with get-many (or get). Each row has the same meaning of pending: a launch (spawn, reuse or resume) in progress whose agent has not reported in; a resumed pending row keeps its session id and history. " + codexReadinessText + " `missing` is a check's judgement on available evidence, not proof that the agent has exited. With [state] settle_ms set, a hook-written state or readiness move settles; state_changed_at follows raw state. Commands (send-keys, decide, pause, resume, kill, sweep/find-missing, expire, spawn) keep raw-state guards. displayed_state is report-only, beside state: idle_screen marks a working Claude or Codex row whose own pane stayed unchanged across successful checks for its configured idle-screen timeout; quiet work can qualify, so look before acting. Entering or clearing the display settles on checks. Nothing infers needs_intelligence yet. A permission request never shows needs_intelligence. Find open prompts through Outstanding Prompts in docs/permissions.md. " + familyStateText + " Each row carries state_changed_at (timestamp): " + stateChangedAtText + " Each row carries an always-present nullable prompt_marker object: count (int), the number of distinct outstanding relay-on and relay-off prompts in the whole stored Family, and owner_ids ([]string), each owner once ordered by its oldest counted prompt then instance_id. The empty marker is {count: 0, owner_ids: []}. A busy Family read leaves all markers null (unknown, never an all-clear); read again. Earlier row facts stand; other errors fail the call. Raw-live owners (neither ended nor missing) reach ancestors through retained ended/missing intermediates. Filters and limit never narrow Family membership; parent filtering returns direct children, each with its own marker. Markers follow all rows' own request readings and may differ if facts change. See docs/caller-contract.md \"Permission relay\" for recovery and tokenless answers. The marker changes no state filter or family_state.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 		},
 		ErrorNames: []string{
 			"ErrInvalidFlags",
@@ -1512,7 +1549,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "list-subagents",
-		Description: "Agent's subagent records; tracked status.",
+		Description: "Its subagent records; tracked status.",
 		Callable:    true,
 		HandleFree:  false,
 		Params: []ParamDef{
@@ -1590,7 +1627,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "version",
-		Description: "JSON: {version, commit, config_dir}. Aliases: --version, -v.",
+		Description: "JSON: {version, commit, config_dir}. --version, -v.",
 		Callable:    true,
 		HandleFree:  true,
 		Params:      []ParamDef{},

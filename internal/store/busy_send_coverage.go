@@ -48,8 +48,11 @@ func BusySendCoverageForAgent(agent string) BusySendCoverage {
 	return BusySendNotCovered
 }
 
-// ResumeLaunchCoverage is the new-Launch preflight rule: a resume can add
-// coverage but cannot remove its conversation's coverage. Current-Launch
+// ResumeLaunchCoverage is the new-Launch rule of a resume whose coverage no
+// Delivery Setting decides (every agent but Claude, and a Claude resume with
+// no setting): it can add coverage but cannot remove its conversation's
+// coverage. A Claude resume with a Delivery Setting records that setting's
+// coverage instead (b.7ff SR-4.1; BusySendResumeLaunch). Current-Launch
 // decisions instead use GetBusySendCoverage or the already-read Spawn.BusySend.
 func ResumeLaunchCoverage(conversation BusySendCoverage, agent string) BusySendCoverage {
 	if conversation == BusySendCovered {
@@ -81,10 +84,11 @@ func (s *Store) GetBusySendCoverage(instanceID string) (BusySendCoverage, error)
 	return decodeBusySendCoverage(raw)
 }
 
-// GetBusySendConversationCoverage reads the published binding for new-Launch
-// resume preflight, before any write, with ResumeLaunchCoverage. Missing or
-// corrupt bindings are errors, never an uncovered answer. Fresh spawn/reuse
-// preflight uses BusySendCoverageForAgent with the new agent instead.
+// GetBusySendConversationCoverage is the coverage of the published binding
+// (GetBusySendConversationBinding), read without writing. Missing or corrupt
+// bindings are errors, never an uncovered answer. Resume's preflight reads
+// the whole binding once instead, for its delegation, its Delivery Setting's
+// switch detection and ResumeLaunchCoverage alike.
 func (s *Store) GetBusySendConversationCoverage(instanceID string) (BusySendCoverage, error) {
 	fact, err := s.GetBusySendConversationBinding(instanceID)
 	return fact.Coverage, err

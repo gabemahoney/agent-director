@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/cursorpolicy"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/trail"
 )
@@ -39,6 +40,22 @@ type HookStore interface {
 type outcomeTransitioner interface {
 	ApplyHookTransitionResult(instanceID string, gate store.HookGate, newState string, softRefresh bool, triggeringEventName, jsonlPath string, jsonlPresent bool) (store.UpsertOutcome, store.HookApplied, error)
 }
+
+// relayOffRecorder adds prompt recording to the ordinary transition's existing
+// transaction. Production always takes it; narrow HookStore doubles retain
+// their ordinary transition fallback.
+type relayOffRecorder interface {
+	ApplyRelayOffPermission(instanceID string, gate store.HookGate, prompt store.RelayOffPrompt, jsonlPath string, jsonlPresent bool) (store.UpsertOutcome, store.HookApplied, error)
+}
+
+// relayOffProver deletes observational prompts without touching relay requests.
+// A narrow double without it proves nothing.
+type relayOffProver interface {
+	ProveRelayOffPromptsGone(instanceID string, gate store.HookGate, proof store.RequestProof) (int64, error)
+}
+
+var _ relayOffRecorder = (*store.Store)(nil)
+var _ relayOffProver = (*store.Store)(nil)
 
 // toolRanCloser is an optional extension of HookStore for the PostToolUse
 // close of a request whose tool ran (b.146 rule 13). *store.Store satisfies
@@ -132,7 +149,7 @@ type HandleConfig struct {
 	// Start is the instant the hook process started, on Now's clock:
 	// cmd/agent-director reads time.Now first thing in the hook verb. The
 	// relay hook's kill instant is Start plus RelayTimeout (b.146 rule 4),
-	// and the main agent's Stop, idle-prompt Notification or (Codex) Interrupt
+	// and the main agent's Stop, Claude StopFailure, idle-prompt Notification or (Codex) Interrupt
 	// proves gone only
 	// the requests recorded before the second of Start (the turn_end proof's
 	// cut, store.RequestProof.RecordedBefore; b.omt), so Start must be the
@@ -266,17 +283,19 @@ func (hc HandleConfig) self() store.ProcessIdentity {
 // that write is logged, so no_pane_recorded is written for SessionStart only
 // after its bounded wait (recordSessionStart). Only
 // SessionStart waits, a subagent's never does, and the wait makes no tmux
-// call. Every other event but a relayed PermissionRequest (whose write is
-// runRelay's) is one gated ApplyHookTransitionResult with the payload's
+// call. Ordinary events use one gated ApplyHookTransitionResult with the payload's
 // session id, transcript path and its presence on disk; the session id is
-// recorded, never a gate. The main agent's idle-prompt Notification is
+// recorded, never a gate. A relayed PermissionRequest uses runRelay; an
+// unrelayed Claude/Codex PermissionRequest uses ApplyRelayOffPermission to
+// add its record to the same ordinary state transaction. The main agent's
+// idle-prompt Notification is
 // ApplyHookWaitingIfWorking instead, with the same gate and records: a row
 // working, or relayed and in check_permission with no permission request that
 // holds it (one that still awaits an answer and is not proven gone; b.omt),
 // returns to waiting, any other row is soft refreshed, and
 // either way the row records idle_since (applyOrdinaryHook; b.svb, b.146
 // problem 3). On a relayed row, a Claude PostToolUse or PostToolUseFailure
-// carrying a tool_use_id, the main agent's Stop or idle-prompt
+// carrying a tool_use_id, the main agent's Stop, Claude StopFailure or idle-prompt
 // Notification (Codex: its Stop or Interrupt, with no agent_id), and a Claude
 // subagent's SubagentStop (b.wbs) first prove permission requests' dialogs
 // gone (proveRequestsGone; b.146 step 2c), with the same gate, a turn end
@@ -289,6 +308,9 @@ func (hc HandleConfig) self() store.ProcessIdentity {
 // (ClassifyResult.ToolRan is never true for one): Codex's permission requests
 // carry no tool_use_id. Nor do Claude's, so a Claude PostToolUse matches none
 // either (b.wbs).
+// Without the relay, the same Claude/Codex turn-end predicates delete their
+// current-launch relay-off records before the state write, through the shared
+// conservative proof cuts. No tool-run proof applies to those records.
 //
 // The agent (HandleConfig.Agent, the verb's --agent): its raw value is
 // validated once ad.hook.fired is armed (ResolveAgent); an invalid one is a
@@ -323,8 +345,8 @@ func (hc HandleConfig) self() store.ProcessIdentity {
 // the receipt time; without an agent_id they are the soft refresh alone, and
 // ad.hook.fired's upsert_outcome is the transaction's. A PreToolUse,
 // PostToolUse or PostToolUseFailure whose tool_name is Agent, and a main-agent
-// Stop, run the entry transaction after their ordinary write, and only when it
-// applied (runSubagentAfterWrite); a Stop first reads whether a claimable launch
+// Stop or StopFailure, run the entry transaction after their ordinary write, only when it
+// applied (runSubagentAfterWrite); a turn end first reads whether a claimable launch
 // is old enough to close. A failure of that transaction logs one line (instance
 // id and event name) and leaves upsert_outcome the row write's. No payload
 // string is logged and nothing is written to stdout.
@@ -362,12 +384,12 @@ func (hc HandleConfig) self() store.ProcessIdentity {
 // invocation at the parent's tool boundary (handleClaudeSteer), which may
 // write one Steer Turn prompt as stdout's additionalContext; Handle then
 // returns nil and the hook exits 0, whatever it wrote. A
-// main Stop or idle-prompt Notification whose write applied touches the
+// main Stop, StopFailure or idle-prompt Notification whose write applied touches the
 // Launch's wake endpoint when Messages are Held and no earlier issued input
 // awaits take evidence, or when a force was abandoned by its call
 // (resignalClaudeWake). A main UserPromptSubmit or SessionStart whose write
 // applied finishes such a force itself (recoverClaudeAbandonedForce). A main
-// Stop reads, before its own write, which input issued at a tool boundary into
+// Stop or StopFailure reads, before its own write, which input issued at a tool boundary into
 // the turn it ends already had its completion committed, with its output
 // observed before the hook's start (readClaudeTurnEnd; the time comparison
 // relies on the wall clock), and once its write applied records that as take
@@ -558,7 +580,20 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 		res.EventName == "SessionStart" && res.SoftRefresh
 	codexTurnGate(&gate, res)
 	claudeTurnGate(&gate, res)
-	// SR-3.3: a parent Claude Stop's take evidence counts only steered output
+	// Sample before the steer entry read and any end effect. Each writer
+	// rechecks this generation and positive predecessor order under its lock.
+	if res.Agent == store.AgentClaude && res.TurnEnded() {
+		if sampler, ok := st.(interface {
+			SampleClaudeEnd(string) (*store.ClaudeEndSample, error)
+		}); ok {
+			gate.ClaudeEnd, err = sampler.SampleClaudeEnd(instanceID)
+			if err != nil {
+				failClosed(fmt.Sprintf("sample Claude turn end (instance=%s): %v", instanceID, err))
+				return nil
+			}
+		}
+	}
+	// SR-3.3: a parent Claude Stop or StopFailure's take evidence counts only steered output
 	// whose completion was committed before its entry read, observed before
 	// the hook's start, so it reads that before its own write.
 	turnEnd := readClaudeTurnEnd(ctx, st, instanceID, gate, res, start, logger)
@@ -607,7 +642,7 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 			}
 			gate.SessionID = b.SessionID
 			until, e := time.Parse(time.RFC3339Nano, claim.Deadline)
-			if e != nil || !time.Now().Before(until) || until.After(time.Now().Add(3*time.Second)) {
+			if e != nil || !time.Now().Before(until) || until.After(time.Now().Add(cursorpolicy.MaxCancellationWait)) {
 				return nil
 			}
 			_, e = actual.RotateCursorSession(examined, gate, res.SessionID, transcriptPath, until, func(row store.Spawn) error {
@@ -682,6 +717,8 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 	default:
 		if relayActive {
 			proveRequestsGone(st, hc, start, instanceID, gate, res, logger)
+		} else if res.Agent == store.AgentClaude || res.Agent == store.AgentCodex {
+			proveRelayOffPromptsGone(st, start, instanceID, gate, res, logger)
 		}
 		if relayActive && res.ToolRan() {
 			closeToolRan(st, hc, instanceID, gate, res.ToolUseID, logger)
@@ -699,6 +736,18 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 			// through to the soft refresh.
 			upsertOutcome, applied, wrote, err = applyEndReport(st, instanceID, gate, res, transcriptPath, jsonlPresent)
 		}
+		if !wrote && err == nil && !relayActive && res.EventName == EventNamePermissionRequest &&
+			(res.Agent == store.AgentClaude || res.Agent == store.AgentCodex) {
+			if recorder, ok := st.(relayOffRecorder); ok {
+				pp, decodeErr := readPermissionPayload(raw)
+				if decodeErr != nil {
+					logf(logger, "hook: unmarshal permission payload (instance=%s): %v", instanceID, decodeErr)
+				}
+				prompt := store.RelayOffPrompt{ToolName: pp.ToolName, ToolInput: string(pp.ToolInput), AgentID: res.AgentID}
+				upsertOutcome, applied, err = recorder.ApplyRelayOffPermission(instanceID, gate, prompt, transcriptPath, jsonlPresent)
+				wrote = true
+			}
+		}
 		if !wrote && err == nil {
 			upsertOutcome, applied, err = applyOrdinaryHook(st, instanceID, gate, res, transcriptPath, jsonlPresent)
 		}
@@ -708,7 +757,7 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 			return nil
 		}
 		if applied.Applied && !isSubagentLifecycle(res) {
-			// b.xjn: the Agent tool's launch hooks and a main-agent Stop follow
+			// b.xjn: the Agent tool's launch hooks and a main-agent Stop or StopFailure follow
 			// their applied row write with the entry transaction. A held
 			// working transition counts as applied.
 			runSubagentAfterWrite(st, instanceID, gate, res, raw, start, logger)
@@ -717,7 +766,7 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 			// SR-3.3, SR-3.5: an owned main-agent Claude UserPromptSubmit
 			// carrying AD's own wake is the take evidence for it; as
 			// provider-input completion (SR-3.1) it then finishes a force
-			// abandoned by its call. A main Stop is the take evidence for
+			// abandoned by its call. A main Stop or StopFailure is the take evidence for
 			// input issued into its turn at a tool boundary whose completion
 			// its entry read found committed; then it, or an idle
 			// prompt, re-signals a covered Launch's wake.
@@ -730,7 +779,7 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 
 	if applied.Applied {
 		// An eligible main-agent hook fills only its session's NULL path.
-		healHookTranscript(st, instanceID, res, transcriptPath, logger)
+		healHookTranscript(st, instanceID, gate, res, transcriptPath, logger)
 	}
 
 	if !applied.Applied && applied.Reason != "" {
@@ -742,7 +791,9 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 }
 
 // applyOrdinaryHook is Handle's gated write of every event but SessionStart
-// and a relayed PermissionRequest, with ad.hook.fired's upsert_outcome. The
+// and a PermissionRequest recorded by either source, with ad.hook.fired's
+// upsert_outcome. Narrow stores without relay-off recording also use it for
+// their ordinary PermissionRequest. The
 // main agent's idle-prompt Notification (res.WaitingIfWorking) is
 // ApplyHookWaitingIfWorking: a row working, or relayed and in
 // check_permission with no permission request that holds it (one that still
@@ -792,11 +843,21 @@ func applyEndReport(st HookStore, instanceID string, gate store.HookGate, res Cl
 // main session id and its own rollout, never heals to the Review thread's
 // rollout. Claude state reads and sweeps also try conventional-path recovery.
 // A store without HealJsonlPath heals nothing; an error logs one line (fail-open).
-func healHookTranscript(st HookStore, instanceID string, res ClassifyResult, transcriptPath string, logger *log.Logger) {
+func healHookTranscript(st HookStore, instanceID string, gate store.HookGate, res ClassifyResult, transcriptPath string, logger *log.Logger) {
 	if !res.HealsTranscript || res.SessionID == "" || transcriptPath == "" {
 		return
 	}
 	if !strings.Contains(filepath.Base(transcriptPath), res.SessionID) || !transcriptPresent(transcriptPath) {
+		return
+	}
+	if gate.ClaudeEnd != nil {
+		if healer, ok := st.(interface {
+			HealClaudeEndPath(string, store.HookGate, string) error
+		}); ok {
+			if err := healer.HealClaudeEndPath(instanceID, gate, transcriptPath); err != nil {
+				logf(logger, "hook: heal end transcript (instance=%s): %v", instanceID, err)
+			}
+		}
 		return
 	}
 	h, ok := st.(jsonlHealer)
@@ -866,7 +927,7 @@ func closeToolRan(st HookStore, hc HandleConfig, instanceID string, gate store.H
 // tool_use_id (ToolRan; never a Codex hook) proves the requests with that
 // tool_use_id gone, tool_ran (none, in practice: Claude's PermissionRequest
 // carries no tool_use_id, so its requests are recorded with none; b.wbs); the
-// main agent's Stop or idle-prompt Notification, a Codex Interrupt with no
+// main agent's Stop, Claude StopFailure or idle-prompt Notification, a Codex Interrupt with no
 // agent_id, or a verified Cursor main Stop/Interrupt (TurnEnded; child/unknown
 // events prove nothing), proves every durably eligible request recorded
 // before start, the hook's start (Handle's, from HandleConfig.Start),
@@ -914,6 +975,28 @@ func proveRequestsGone(st HookStore, hc HandleConfig, start time.Time, instanceI
 	}
 }
 
+// proveRelayOffPromptsGone runs at the same before-state-write point as relay
+// proof, using the same classification predicates and hook-start time. It has
+// no tool-run proof or response authority. Store failures are fail-open: log,
+// leave the records and continue the hook's own state/lifecycle write.
+func proveRelayOffPromptsGone(st HookStore, start time.Time, instanceID string, gate store.HookGate, res ClassifyResult, logger *log.Logger) {
+	proof := store.RequestProof{How: store.ProvenGoneTurnEnd, RecordedBefore: start}
+	switch {
+	case res.TurnEnded():
+	case res.SubagentStopped():
+		proof.AgentID = res.AgentID
+	default:
+		return
+	}
+	p, ok := st.(relayOffProver)
+	if !ok {
+		return
+	}
+	if _, err := p.ProveRelayOffPromptsGone(instanceID, gate, proof); err != nil {
+		logf(logger, "hook: prove relay-off prompts gone (instance=%s, event=%s): %v", instanceID, res.EventName, err)
+	}
+}
+
 // sessionStartWaitInterval is how often SessionStart re-reads its row while it
 // waits for its launch's identity write (SR-22.9).
 const sessionStartWaitInterval = 250 * time.Millisecond
@@ -944,7 +1027,8 @@ const sessionStartWaitInterval = 250 * time.Millisecond
 // result or its no_pane_recorded, with no trail record; so can any other
 // death of the hook (OOM, a crash, an overloaded host).
 //
-// Such a death leaves the row pending although its agent runs. find-missing
+// Without a successful Codex Readiness Move, such a death leaves the row
+// pending although its agent runs. find-missing
 // reports it (b.kdf): once the row is past its pending grace period and no
 // longer held by a live launch owner, a find-missing run that finds its pane
 // process alive writes liveness note unreported and leaves the row pending,
@@ -954,7 +1038,9 @@ const sessionStartWaitInterval = 250 * time.Millisecond
 // its launch: it may sit at a Claude Code startup screen or idle at its
 // prompt, and only something that reads the pane can tell which. The caller
 // looks (read-pane) and only a caller that looked types (send-keys
-// with allow_pending). The agent's next applied hook clears the note: a
+// with allow_pending). A successful Codex Readiness Move clears the note
+// and its unverified time without session or transcript facts. The agent's
+// next applied hook also clears the note: a
 // SessionStart that writes later still records the session identity and
 // reports waiting unless it preserves an active state; a UserPromptSubmit
 // moves it to working. D1 (ordinary hooks follow SessionStart's write) is an

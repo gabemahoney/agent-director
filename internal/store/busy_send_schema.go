@@ -47,14 +47,16 @@ import (
 
 // busy_conversations is the conversation inbox (SR-2.1 "Conversation inbox";
 // M1's lane), one row per conversation of an instance:
-//   - conversation_id: opaque AD-made identity. A resumed Launch keeps it; a
-//     fresh reuse creates a new one even when life_number does not change.
+//   - conversation_id: opaque AD-made identity. A Launch resumed without a
+//     switch keeps it; a fresh reuse or a Switching Resume (b.7ff SR-5.2)
+//     creates a new one even when life_number does not change.
 //   - generation: the instance's conversation generation, 1 for its first,
 //     independent of life_number and of the provider session.
 //   - publication: BusySendPublication. One published and at most one
 //     candidate per instance (the two partial unique indexes); a candidate is
-//     a fresh reuse's conversation, kept apart while its creation is pending
-//     or uncertain, so admissions keep binding to the published one (SR-6.3).
+//     a fresh reuse's or Switching Resume's conversation, kept apart while its
+//     creation is pending or uncertain, so admissions keep binding to the
+//     published one (SR-6.3).
 //   - provider: the published provider (the agent kind of the Launch that
 //     published it); it never changes after publication.
 //   - busy_send: the conversation's coverage (SR-9.1). It never decreases:
@@ -112,8 +114,9 @@ const busyConversationsDDL = `CREATE TABLE IF NOT EXISTS busy_conversations (
 //   - life_number, launch_token: the spawns row's life and launch token the
 //     Launch began with; launch_token is NULL when none was recorded.
 //   - conversation_id: the conversation the Launch serves. A resume's
-//     Launch serves the published conversation; a fresh reuse's serves its
-//     candidate until publication.
+//     Launch without a switch serves the published conversation; a fresh reuse's, or a
+//     Switching Resume's (b.7ff SR-5.2), serves its candidate until
+//     publication.
 //   - provider, busy_send: the Launch's agent kind and its coverage, fixed
 //     when the Launch is created from the launching version's covered set
 //     (SR-9.1) and kept until it ends. spawns.busy_send repeats the current
@@ -137,8 +140,9 @@ const busyConversationsDDL = `CREATE TABLE IF NOT EXISTS busy_conversations (
 //     value. The publication that makes this Launch current applies them to
 //     the conversation in the same transaction; a failed, uncertain or
 //     replaced candidate never does, so the published values stay (SR-6.3).
-//     Only a resume Launch carries them: a reuse stages its defaults on its
-//     candidate conversation, and a spawn publishes them at once.
+//     Only a resume Launch carries them: a reuse or Switching Resume stages
+//     its defaults on its candidate conversation, and a spawn publishes them
+//     at once.
 //   - revision: owned by the lifecycle writers (spawn, reuse, resume,
 //     Launch End) and the route's connection writer.
 //   - ended_at_ms, end_cause: the Launch End and its evidence
@@ -701,6 +705,12 @@ type busySendSpawnColumn struct {
 //   - turn_starts: the current Launch's Turn Start counter (b.7si t1.7si.nc
 //     SR-1.4), never negative: every write that begins a Launch resets it to
 //     0, and a hand-over captures it with its emission intent.
+//   - template_name: the Template the row's latest spawn or reuse named, NULL
+//     when it named none (b.7ff SR-2, decision D2): written only by spawn's
+//     insert, reuse's reset and that reset's restore, and read only by a
+//     Claude resume for its Delivery Setting. Its declaration is part of the
+//     prerelease v21 core, so a v21 store built before it is refused at open;
+//     the hop leaves it NULL on every existing row.
 var busySendSpawnColumns = []busySendSpawnColumn{
 	{"busy_send", "TEXT", true, sql.NullString{String: "'not_covered'", Valid: true},
 		`ALTER TABLE spawns ADD COLUMN busy_send TEXT NOT NULL DEFAULT 'not_covered' CHECK(busy_send IN ('not_covered', 'covered'))`},
@@ -708,6 +718,8 @@ var busySendSpawnColumns = []busySendSpawnColumn{
 		`ALTER TABLE spawns ADD COLUMN busy_conversation_id TEXT`},
 	{"turn_starts", "INTEGER", true, sql.NullString{String: "0", Valid: true},
 		`ALTER TABLE spawns ADD COLUMN turn_starts INTEGER NOT NULL DEFAULT 0 CHECK(typeof(turn_starts) = 'integer' AND turn_starts >= 0)`},
+	{"template_name", "TEXT", false, sql.NullString{},
+		`ALTER TABLE spawns ADD COLUMN template_name TEXT`},
 }
 
 // The core's identity in store_meta: busySendCoreKey's value is
@@ -1171,6 +1183,12 @@ func v21ValueChecks(plan v21Plan, storeID string) []v21Check {
 		checks = append(checks, v21Check{
 			query:   `SELECT EXISTS (SELECT 1 FROM spawns WHERE typeof(turn_starts) <> 'integer' OR turn_starts < 0)`,
 			refusal: "invalid spawns.turn_starts",
+		})
+	}
+	if plan.columns["template_name"] {
+		checks = append(checks, v21Check{
+			query:   `SELECT EXISTS (SELECT 1 FROM spawns WHERE typeof(template_name) NOT IN ('text', 'null'))`,
+			refusal: "invalid spawns.template_name",
 		})
 	}
 	tables := plan.objects["busy_conversations"] && plan.objects["busy_send_launches"]
