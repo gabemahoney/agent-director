@@ -1,6 +1,6 @@
 package store
 
-// "~/" store path expansion (b.hvf, b.4uz): Open and OpenOrInit resolve "~/"
+// Tilde store path expansion (b.hvf, b.4uz, b.3in): Open and OpenOrInit resolve ~ and ~/
 // against $HOME and refuse it with errNoHome when HOME is unset or empty,
 // never falling back to the passwd home. They refuse "" with errEmptyPath (b.8up).
 
@@ -118,7 +118,7 @@ func TestRefusedStorePathCreatesNothing(t *testing.T) {
 }
 
 // TestExpandTilde: "~/" joins $HOME and is refused with errNoHome when HOME is
-// unset or empty; any other path is returned unchanged, with or without HOME.
+// unset or empty; bare ~ follows the same rule (b.3in).
 func TestExpandTilde(t *testing.T) {
 	const home = "/b-hvf/home"
 	for _, tc := range []struct {
@@ -131,6 +131,8 @@ func TestExpandTilde(t *testing.T) {
 		{"unset HOME refused", "", "~/a/x.db", "", true, errNoHome},
 		{"absolute unchanged", home, "/abs/x.db", "/abs/x.db", false, nil},
 		{"relative unchanged", home, "rel/x.db", "rel/x.db", false, nil},
+		{"bare tilde uses HOME (b.3in)", home, "~", home, false, nil},
+		{"bare tilde without HOME (b.3in)", "", "~", "", true, errNoHome},
 		{"tilde-user unchanged", home, "~other/x.db", "~other/x.db", false, nil},
 		{"absolute unchanged without HOME", "", "/abs/x.db", "/abs/x.db", true, nil},
 	} {
@@ -141,5 +143,36 @@ func TestExpandTilde(t *testing.T) {
 				t.Errorf("expandTilde(%q) = %q, %v; want %q, %v", tc.path, got, err, tc.want, tc.wantErr)
 			}
 		})
+	}
+}
+
+// b.3in F2: both openers diagnose directories before SQLite; a file still opens.
+func TestDirectoryStorePathRefused(t *testing.T) {
+	for name, open := range map[string]func(string) (*Store, error){"Open": Open, "OpenOrInit": OpenOrInit} {
+		for _, tilde := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/tilde=%t", name, tilde), func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				path := home
+				if tilde {
+					path = "~"
+				}
+				s, err := open(path)
+				if s != nil {
+					_ = s.Close()
+					t.Error("opened a directory")
+				}
+				const want = "store: store path names a directory; expected a database file"
+				if err == nil || err.Error() != want {
+					t.Errorf("error=%v; want %q", err, want)
+				}
+				if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+					t.Errorf("home=%v, %v; want empty", entries, err)
+				}
+				file := filepath.Join(home, "state.db")
+				openStoreID(t, OpenOrInit, file)
+				openStoreID(t, open, file)
+			})
+		}
 	}
 }

@@ -13,6 +13,7 @@ import { Client } from "../src/client.js";
 import {
   type AgentDirectorError,
   ErrConfigMalformed,
+  ErrInvalidFlags,
   ErrOldLayout,
   ErrSchemaMigrationRequired,
   ErrSchemaMismatch,
@@ -97,5 +98,24 @@ test.each([
     expect(err).toBeInstanceOf(cls);
     expect(err).not.toBeInstanceOf(ErrUnknownErrorName);
     expect((err as AgentDirectorError).errDescription).toContain(desc);
+  });
+}, 10_000);
+
+// b.3in: storePath tilde syntax is resolved by the real CLI, never under cwd.
+test.each(["~", "~user/x.db", "~user"])("storePath %s creates nothing in cwd", async (storePath) => {
+  await withTempHome(async (homeDir) => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "store-tilde-cwd-"));
+    const previous = process.cwd();
+    try {
+      process.chdir(cwd);
+      using client = await Client.create({ storePath, home: homeDir, _cliPath: process.env.CLI_PATH } as Parameters<typeof Client.create>[0]);
+      const err = await rejection(client.list({}));
+      expect(err).toBeInstanceOf(storePath === "~" ? ErrStoreOpen : ErrInvalidFlags);
+      if (storePath === "~") expect((err as ErrStoreOpen).errDescription).toBe("api: open store: store: store path names a directory; expected a database file");
+      expect(fs.readdirSync(cwd)).toEqual([]);
+    } finally {
+      process.chdir(previous);
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
   });
 }, 10_000);

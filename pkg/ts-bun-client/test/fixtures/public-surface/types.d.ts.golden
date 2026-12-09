@@ -21,13 +21,14 @@ export interface Logger {
  * `storePath`, `home` and `tmuxCommand` are forwarded verbatim; the TS Client
  * does no tilde expansion of its own. The CLI subprocess, which inherits this
  * process's environment, expands `~`: a bare `~` or a leading `~/` in `home`
- * against the inherited `HOME`, then a leading `~/` in `storePath` and
- * `tmuxCommand` (and a bare `~` in `tmuxCommand`) against the resulting
+ * against the inherited `HOME`, then bare `~` or leading `~/` in `storePath`
+ * and `tmuxCommand` against the resulting
  * `HOME`, which is `home` when set. The CLI never resolves `~` against the
  * passwd home: with `HOME` unset or empty, a `~` or `~/` `home` rejects every
  * call with `ErrInvalidFlags`, and with no `home` either, every call that
  * opens the store is refused. Other values, relative paths included, are
- * forwarded unchanged and the CLI resolves them.
+ * forwarded unchanged and the CLI resolves them. In `storePath`, `~user`
+ * and `~user/…` reject with `ErrInvalidFlags` before the verb runs.
  *
  * An empty `storePath`, `home` or `tmuxCommand` is forwarded as given (e.g.
  * `--store-path ""`); the CLI rejects it on every verb call, which then
@@ -36,7 +37,9 @@ export interface Logger {
 export interface ClientOptions {
     /**
      * Path to the SQLite store file. Forwarded verbatim as `--store-path` to the
-     * CLI subprocess, which expands a leading `~/`.
+     * CLI subprocess, which expands bare `~` or leading `~/` against the effective
+     * HOME. Bare `~` names a directory and fails with `ErrStoreOpen`; `~user`
+     * and `~user/…` fail with `ErrInvalidFlags`.
      *
      * When omitted, the CLI's three-tier default resolution applies:
      *   1. CLI flag (this field, when set) → 2. [store] db_path in

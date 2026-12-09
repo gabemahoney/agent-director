@@ -62,8 +62,10 @@ use the binary's configuration and defaults. The `using` form calls
 - `callTimeoutMs`: defaults to 30,000 ms per subprocess call. Allow enough
   time for configured pause waits, input delivery and reply overhead.
 
-Paths are forwarded verbatim. The binary expands `~` against `home` when
-set, otherwise `HOME`, never the passwd home. It applies `home` before
+Paths are forwarded verbatim. In `storePath`, the binary expands bare `~`
+and leading `~/` against `home` when set, otherwise `HOME`, never the passwd
+home. See the [store-path rules](../../docs/caller-contract.md#cli-arguments)
+for directory opens and unsupported `~user` forms. It applies `home` before
 expanding `storePath` or `tmuxCommand`. Environment refusals and timeout handling are in the
 [caller contract](../../docs/caller-contract.md#caller-contract); a timeout
 does not prove the operation stopped.

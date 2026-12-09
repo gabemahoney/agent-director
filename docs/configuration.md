@@ -57,6 +57,8 @@ error_log_path = "~/.config/agent-director/errors.log"
 # kill_exit_wait_ms = 5000
 ```
 
+For explicit `--store-path` overrides, see the [store-path rules](caller-contract.md#cli-arguments).
+
 ## Keys
 
 Whole numbers unless stated; 0 gives the default (not for `[relay] poll_*`).

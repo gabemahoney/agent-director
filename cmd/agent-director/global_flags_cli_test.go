@@ -55,6 +55,36 @@ func TestGlobalFlagsOpenTheirStore(t *testing.T) {
 			}
 		})
 	}
+	// b.3in: bare tilde opens HOME itself; user lookup syntax is never a cwd path.
+	for _, tc := range []struct{ name, path, wantErr string }{
+		{"bare", "~", "ErrStoreOpen"},
+		{"user path", "~user/x.db", "ErrInvalidFlags"},
+		{"user", "~user", "ErrInvalidFlags"},
+	} {
+		for _, after := range []bool{false, true} {
+			for _, inline := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/after=%t/inline=%t", tc.name, after, inline), func(t *testing.T) {
+					home, effective, cwd := t.TempDir(), t.TempDir(), t.TempDir()
+					flags := []string{"--home", effective, "--store-path", tc.path}
+					if inline {
+						flags = []string{"--home=" + effective, "--store-path=" + tc.path}
+					}
+					args := append(slices.Clone(flags), "list")
+					if after {
+						args = append([]string{"list"}, flags...)
+					}
+					stdout, stderr, code := runInDir(t, cwd, home, args...)
+					env := assertOnlyEnvelope(t, stdout, stderr, code, tc.wantErr)
+					if tc.path == "~" && env.ErrDescription != "api: open store: store: store path names a directory; expected a database file" {
+						t.Errorf("directory error = %q", env.ErrDescription)
+					}
+					assertHomeTree(t, cwd)
+					assertHomeTree(t, home)
+				})
+			}
+		}
+	}
+
 }
 
 // TestGlobalFlagStorePathReachesServeMCPTools: with --store-path, serve's MCP
@@ -253,4 +283,33 @@ func TestGlobalFlag_HomeTildeWithoutHOME_Refused(t *testing.T) {
 			})
 		}
 	}
+}
+
+// b.3in: serve must reject the same store paths before starting its MCP loop.
+func TestServeStorePathTilde(t *testing.T) {
+	for _, tc := range []struct{ path, wantErr string }{{"~", "ErrStoreOpen"}, {"~user/x.db", "ErrInvalidFlags"}} {
+		t.Run(tc.path, func(t *testing.T) {
+			home, cwd := t.TempDir(), t.TempDir()
+			stdout, stderr, code := runInDir(t, cwd, home, "serve", "--stdio", "--store-path", tc.path)
+			env := assertOnlyEnvelope(t, stdout, stderr, code, tc.wantErr)
+			if tc.path == "~" && env.ErrDescription != "api: open store: store: store path names a directory; expected a database file" {
+				t.Errorf("directory error = %q", env.ErrDescription)
+			}
+			assertHomeTree(t, cwd)
+		})
+	}
+}
+
+// b.3in Round 2: early expansion must retain API cleaning for strict opens.
+func TestStorePathTildeCleanStrict(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	apitest.SeedStore(t, filepath.Join(home, "state.db"))
+	stdout, stderr, code := runInDir(t, cwd, home, "--store-path", "~/absent/../state.db", "--create-if-missing", "false", "list")
+	if code != 0 || stderr != "" || stdout != "{\"spawns\":[]}\n" {
+		t.Fatalf("strict list: exit=%d stdout=%q stderr=%q; want existing store", code, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(home, "absent")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("absent component stat=%v; want missing", err)
+	}
+	assertHomeTree(t, cwd)
 }

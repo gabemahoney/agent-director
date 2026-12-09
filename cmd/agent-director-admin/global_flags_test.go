@@ -152,3 +152,20 @@ func TestAdminTmuxCommandFlag(t *testing.T) {
 		t.Errorf("sessions after kill-finished = %+v; want none", left)
 	}
 }
+
+// b.3in: admin expands bare tilde and refuses user lookup syntax without cwd files.
+func TestAdminStorePathTilde(t *testing.T) {
+	for _, tc := range []struct{ path, wantErr string }{{"~", "ErrStoreOpen"}, {"~user/x.db", "ErrInvalidFlags"}} {
+		t.Run(tc.path, func(t *testing.T) {
+			home, cwd := t.TempDir(), t.TempDir()
+			stdout, stderr, code := runBinIn(t, adminPath, cwd, []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}, "--store-path="+tc.path, "kill-finished", "--instance-id", "absent")
+			env := assertOnlyEnvelope(t, stdout, stderr, code, tc.wantErr)
+			if tc.path == "~" && env.ErrDescription != "api: open store: store: store path names a directory; expected a database file" {
+				t.Errorf("directory error = %q", env.ErrDescription)
+			}
+			if entries, err := os.ReadDir(cwd); err != nil || len(entries) != 0 {
+				t.Errorf("cwd = %v, %v; want empty", entries, err)
+			}
+		})
+	}
+}
