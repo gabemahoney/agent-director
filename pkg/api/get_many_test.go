@@ -313,7 +313,7 @@ func TestGetManyFailureKeepsEarlierWritesAndStops(t *testing.T) {
 
 func TestGetManyDoesNotWaitForWriter(t *testing.T) {
 	t.Parallel()
-	e := newPaneEnv(t, paneSpec{agent: store.AgentClaude})
+	e := newPaneEnv(t, paneSpec{agent: store.AgentClaude, opts: []apitest.SpawnOption{apitest.WithNotes("committed active-row Notes\n雪")}})
 	c := e.client(t, apitest.ConfigKeys{StoreBusyTimeoutMs: 10000})
 	before := e.row(t)
 	release := apitest.HoldWriteLock(t, e.dbPath, time.Minute)
@@ -322,6 +322,10 @@ func TestGetManyDoesNotWaitForWriter(t *testing.T) {
 	elapsed := time.Since(start)
 	if err != nil || len(got.Spawns) != 1 || elapsed > 2*time.Second {
 		t.Fatalf("read under lock: %+v %v after %s", got, err, elapsed)
+	}
+	// b.oxn: the independent Notes read also succeeds under this WAL writer.
+	if got.Spawns[0].Notes == nil || *got.Spawns[0].Notes != "committed active-row Notes\n雪" {
+		t.Fatalf("active-row Notes under writer = %v", got.Spawns[0].Notes)
 	}
 	if !reflect.DeepEqual(before, e.row(t)) {
 		t.Fatal("write committed under held lock")

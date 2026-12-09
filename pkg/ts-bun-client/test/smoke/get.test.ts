@@ -9,7 +9,7 @@
  * Error path: unknown id → ErrSpawnNotFound.
  */
 
-import { test, expect } from "bun:test";
+import { test, expect, expectTypeOf } from "bun:test";
 import { expectedContext } from "../internal/contextFixture.js";
 import * as path from "path";
 import { withTempHome } from "../internal/tempHome.js";
@@ -36,6 +36,9 @@ test("get: happy path — returns full spawn row fields", async () => {
     }
     expect(result.launch_started_at).toBeUndefined();
     expect(result.agent).toBe("claude");
+    expectTypeOf(result.notes).toEqualTypeOf<string | null>();
+    const notes: string | null = result.notes;
+    expect(notes).toBe("");
     // b.g82: transcript fields must be readable from the typed get result.
     const transcriptStatus: "present" | "never_written" | "rotated" | "no_session" = result.transcript_status;
     expect(transcriptStatus).toBe("no_session");

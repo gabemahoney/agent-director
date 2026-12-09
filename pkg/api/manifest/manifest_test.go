@@ -663,7 +663,7 @@ func TestSpawnHasAllSRDErrorNames(t *testing.T) {
 }
 
 func TestGetManyHasSRDErrorNames(t *testing.T) {
-	assertErrorNames(t, "get-many", "GetMany", true, "ErrInvalidFlags", "ErrTooManyIds", "ErrStoreBusy")
+	assertErrorNames(t, "get-many", "GetMany", true, "ErrInvalidFlags", "ErrTooManyIds", "ErrSpawnNotFound", "ErrStoreBusy")
 }
 
 func TestGetManyDescription(t *testing.T) {

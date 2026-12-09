@@ -926,6 +926,11 @@ export interface GetResult {
   jsonl_path: string;
   session_id: string;
   labels: Record<string, string>;
+  /**
+   * Current Notes text, empty when none is stored.
+   * Null means unread this time (store busy or no Notes reader); read again.
+   */
+  notes: string | null;
   /** Row insert time (RFC3339). */
   started_at: string;
   /** Last hook UPSERT time (RFC3339). */
