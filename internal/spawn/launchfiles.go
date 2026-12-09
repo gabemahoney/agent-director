@@ -106,6 +106,11 @@ func (d *launchDirectories) close(rollback bool, ops launchFileOps) error {
 	return errors.Join(failures...)
 }
 
+// Setgid only controls group inheritance; it grants no access to this directory.
+func privateLaunchDirMode(mode uint32) bool {
+	return mode&0777 == 0700 && mode&(04000|01000) == 0
+}
+
 func openLaunchDirectories(storeID, token string, create bool) (*launchDirectories, error) {
 	d := &launchDirectories{}
 	if _, err := LaunchDirectory(storeID, token); err != nil {
@@ -157,7 +162,7 @@ func openLaunchDirectories(storeID, token string, create bool) (*launchDirectori
 		if err = unix.Fstat(next, &st); err != nil {
 			return d, err
 		}
-		if st.Uid != uint32(os.Geteuid()) || st.Mode&0022 != 0 || (i >= 2 && st.Mode&07777 != 0700) {
+		if st.Uid != uint32(os.Geteuid()) || st.Mode&0022 != 0 || (i >= 2 && !privateLaunchDirMode(uint32(st.Mode))) {
 			return d, &unsafeLaunchDirectoryError{path: path, owner: st.Uid, mode: uint32(st.Mode & 07777), private: i >= 2}
 		}
 	}
