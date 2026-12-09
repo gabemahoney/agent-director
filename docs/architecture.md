@@ -9503,16 +9503,18 @@ input.
 
 **Must use:** prepare generated files through `PrepareLaunchFiles`, after
 composition and before `insertPending` / `ResetForReuse` or resume's
-pre-trust and `MoveToPending`. The token directory and described `codex-log`
-child are 0700; each regular file, including the
-readiness record, is created exclusively at 0600 through directory-relative,
+pre-trust and `MoveToPending`. Private launch directories, including the token
+directory and described `codex-log` child, require owner-only 0700 permissions;
+setgid is allowed, while setuid, sticky, group and other access bits are refused.
+Each regular file, including the readiness record, is created exclusively at
+0600 through directory-relative,
 no-follow operations. There is no launch-file I/O between that row write and
 tmux create. Preparation failure launches nothing, writes no row and preserves
 the old reuse/resume row and resources; rollback removes only this attempt's files
 and empty directories, children before parents. Ownership/mode refusals
 identify the unsafe component's absolute path, observed UID or mode, and
-repair so operators can fix it; reclaim warnings use the same diagnostic. Other failures retain
-their causes without printing their paths or values, and incomplete cleanup
+repair so operators can fix it (`chmod 00700` for refused private-directory
+modes); reclaim warnings use the same diagnostic. Other failures retain their causes without printing their paths or values, and incomplete cleanup
 emits a safe warning.
 
 **Must use:** reclaim through `ReclaimLaunchFiles` only after definite no-start
