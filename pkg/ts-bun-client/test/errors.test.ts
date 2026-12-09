@@ -27,6 +27,8 @@ import {
   ErrAgentInvalid,
   ErrAgentMissing,
   ErrCantSend,
+  ErrRowChanged,
+  type RowChangedDetails,
   ErrDeliveryMissing,
   ErrDeliveryUnsupported,
   ErrSendAcceptedForceFailed,
@@ -244,4 +246,17 @@ test.each([
   const err = new ErrSystemInstallUnreachable("/bin", reason, opts);
   expect(err).toMatchObject({ exitCode: null, signal: null, diagnostic: null, ...opts });
   expect(err.message.endsWith(tail)).toBe(true);
+});
+
+// b.rho: preserve the typed error and its exact two-field details through
+// JSON and both factories; the state stays the raw lifecycle value.
+test.each(["kill", "send-keys"])("%s: ErrRowChanged details round-trip (b.rho)", (verb) => {
+  const details = { row_version: 37, state: "working" } satisfies RowChangedDetails;
+  const envelope = JSON.parse(JSON.stringify({ err_name: "ErrRowChanged", err_description: "read and decide again", err_details: details }));
+  for (const err of [thrownBy(() => throwFromEnvelope(verb, envelope)),
+    errorFromEnvelope(verb, envelope.err_name, envelope.err_description, envelope.err_details)]) {
+    expect(err).toBeInstanceOf(ErrRowChanged);
+    expect((err as ErrRowChanged).errDetails).toEqual(details);
+    expect((err as ErrRowChanged).verb).toBe(verb);
+  }
 });

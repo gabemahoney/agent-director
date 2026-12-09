@@ -375,10 +375,17 @@ function buildGet(p: GetParams): string[] {
   return ["get", "--instance-id", p.instance_id];
 }
 
+function rowVersionFlags(verb: string, value: number | undefined): string[] {
+  if (value === undefined) return [];
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+    throw new ErrInvalidFlags(verb, "ErrInvalidFlags", `${verb}: if_row_version must be a non-negative safe integer`);
+  return ["--if-row-version", String(value)];
+}
+
 function buildSendKeys(p: SendKeysParams): string[] {
+  const f: string[] = ["send-keys", "--instance-id", p.instance_id, ...rowVersionFlags("send-keys", p.if_row_version)];
   refuseMalformedUnicode("send-keys", "text", p.text);
   refuseMalformedUnicode("send-keys", "delivery_request_id", p.delivery_request_id);
-  const f: string[] = ["send-keys", "--instance-id", p.instance_id];
   if (p.text !== undefined) f.push("--text", p.text);
   if (p.allow_pending === true) f.push("--allow-pending");
   // The raw-key fields are forwarded whenever present, false and 0 included,
@@ -440,7 +447,7 @@ function buildReadPane(p: ReadPaneParams): string[] {
 }
 
 function buildKill(p: KillParams): string[] {
-  return ["kill", "--instance-id", p.instance_id];
+  return ["kill", "--instance-id", p.instance_id, ...rowVersionFlags("kill", p.if_row_version)];
 }
 
 function buildDecide(p: DecideParams): string[] {

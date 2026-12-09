@@ -440,3 +440,22 @@ function _assertAcceptedForceFailedDetails(details: SendAcceptedForceFailedDetai
   void [result, missing, partial];
 }
 void _assertAcceptedForceFailedDetails;
+
+// b.rho: these compile-only checks also ensure the root re-exports the details.
+function _assertRowVersionTypes(get: GetResult, many: GetManyResult, row: ListRow, status: StatusResult): void {
+  const versions: number[] = [get.row_version, many.spawns[0]!.row_version];
+  const send: ad.SendKeysParams = { instance_id: "id", key: "Escape", if_row_version: 0 };
+  const kill: ad.KillParams = { instance_id: "id", if_row_version: 37 };
+  const details: ad.RowChangedDetails = { row_version: 37, state: "working" };
+  const exact: Equal<keyof ad.RowChangedDetails, "row_version" | "state"> = true;
+  // @ts-expect-error — every full row requires row_version
+  const omitted: GetResult = {} as Omit<GetResult, "row_version">;
+  // @ts-expect-error — versions are integers on the wire, represented as numbers
+  const text: ad.KillParams = { instance_id: "id", if_row_version: "37" };
+  // @ts-expect-error — list stays light
+  void row.row_version;
+  // @ts-expect-error — status gains no row version
+  void status.row_version;
+  void [versions, send, kill, details, exact, omitted, text];
+}
+void _assertRowVersionTypes;

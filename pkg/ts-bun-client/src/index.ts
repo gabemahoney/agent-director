@@ -65,6 +65,7 @@ export {
   ErrTmuxSessionConflict,
   ErrTmuxKillFailed,
   ErrSpawnNotInteractive,
+  ErrRowChanged,
   ErrSubmissionUnconfirmed,
   ErrDeliveryUnsupported,
   ErrDeliveryMissing,
@@ -141,6 +142,7 @@ export type {
 // err_details shapes (b.146 rule 15), the values of AgentDirectorError.errDetails.
 export type {
   TooManyIdsDetails,
+  RowChangedDetails,
   PauseTimeoutDetails,
   RelayFallenBackDetails,
   OpenRequestFacts,

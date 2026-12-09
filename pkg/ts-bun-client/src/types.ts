@@ -827,6 +827,8 @@ export interface PriorSession {
 
 /** One tracked agent row, with its current session and request facts. */
 export interface GetResult {
+  /** Opaque row version; every row write advances it. Pass it back as if_row_version. */
+  row_version: number;
   /** Recorded transcript summary; not a fresh file check. */
   transcript_status: "present" | "never_written" | "rotated" | "no_session";
   /** Current life's archived sessions, newest first, excluding the current session; never null. */
@@ -1063,6 +1065,8 @@ export interface GetManyResult {
 export interface SendKeysParams {
   /** Id of the Spawn whose pane will receive the keys. */
   instance_id: string;
+  /** Refuse unless the row still has this version from get or getMany; omitted is unguarded. */
+  if_row_version?: number;
   /**
    * Text to deliver to the pane on a plain call. CR bytes stripped; LF preserved; Enter
    * appended unless `no_enter`. Empty or omitted text sends Enter only: it submits what is
@@ -1175,6 +1179,8 @@ export interface ReadPaneResult {
 export interface KillParams {
   /** Id of the Spawn to kill. */
   instance_id: string;
+  /** Refuse unless the row still has this version from get or getMany; omitted is unguarded. */
+  if_row_version?: number;
 }
 
 /** Whether the call sent a kill. */
@@ -1304,6 +1310,12 @@ export interface RecordPaneAnswerResult {
 export interface TooManyIdsDetails {
   /** Maximum number of ids accepted in one call. */
   id_cap: number;
+}
+
+/** ErrRowChanged's errDetails: the current row version and raw lifecycle state; nothing was sent or killed. */
+export interface RowChangedDetails {
+  row_version: number;
+  state: string;
 }
 
 /**

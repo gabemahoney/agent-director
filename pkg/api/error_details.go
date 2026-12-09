@@ -16,7 +16,7 @@ import (
 // and its text is the description. Details is the err_details object, one of
 // RelayFallenBackDetails, PaneAnswerInProgressDetails, ClaimTooSoonDetails,
 // PaneChangedDetails, PaneKeySentDetails, DialogMaybeOpenDetails,
-// PauseTimeoutDetails, TooManyIdsDetails, CantSendDetails,
+// PauseTimeoutDetails, TooManyIdsDetails, RowChangedDetails, CantSendDetails,
 // SendAcceptedForceFailedDetails, NotPausableDetails or NotResumableDetails.
 // A delegated resume retains the recipient's raw details, including unknown
 // fields and explicit null.
@@ -69,6 +69,13 @@ type NotResumableDetails struct {
 type TooManyIdsDetails struct {
 	// IdCap is the maximum number of ids the Client accepts in one call.
 	IdCap int `json:"id_cap"`
+}
+
+// RowChangedDetails is ErrRowChanged's err_details: the row's current version
+// and raw lifecycle state. A stale guard sent no input and killed nothing.
+type RowChangedDetails struct {
+	RowVersion int64  `json:"row_version"`
+	State      string `json:"state"`
 }
 
 // CantSendDetails is ErrCantSend's err_details (SR-9.4): the refusal's class

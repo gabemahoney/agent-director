@@ -246,6 +246,13 @@ func (s *Store) CheckInputGuard(ctx context.Context, expected *inputjournal.Laun
 			return err
 		}
 		defer rollbackConn(ctx, conn)
+		// A caller precondition takes precedence over native authority refusals
+		// while preparation still owns it, including a launch-less fallback.
+		if g.IfRowVersion != nil {
+			if err := checkRowVersion(ctx, conn, g.Identity.InstanceID, *g.IfRowVersion); err != nil {
+				return err
+			}
+		}
 		if expected != nil {
 			if _, err := sameInputLaunch(ctx, conn, *expected); err != nil {
 				return err
@@ -439,6 +446,12 @@ func (s *Store) CreateInputLaunch(ctx context.Context, l inputjournal.Launch) er
 func (s *Store) BindInputLaunch(ctx context.Context, expected inputjournal.Launch, g inputjournal.Guard) (*inputjournal.Launch, error) {
 	var result *inputjournal.Launch
 	err := s.inputWrite(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		if g.IfRowVersion != nil {
+			if err := checkRowVersion(ctx, conn, g.Identity.InstanceID, *g.IfRowVersion); err != nil {
+				return err
+			}
+		}
+
 		l, err := sameInputLaunch(ctx, conn, expected)
 		if err != nil {
 			return err
@@ -488,6 +501,12 @@ func (s *Store) SaveInputAttempt(ctx context.Context, expected inputjournal.Laun
 	}
 	var result *inputjournal.Launch
 	err = s.inputWrite(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		if g.IfRowVersion != nil {
+			if err := checkRowVersion(ctx, conn, g.Identity.InstanceID, *g.IfRowVersion); err != nil {
+				return err
+			}
+		}
+
 		l, err := sameInputLaunch(ctx, conn, expected)
 		if err != nil {
 			return err

@@ -467,3 +467,27 @@ func TestGetManyStopsAnUnansweringSocket(t *testing.T) {
 		})
 	}
 }
+
+// b.rho: every batch entry carries its own stored version, zero included;
+// batch ordering and missing-ID handling must not transfer a neighbor's version.
+func TestGetManyRowVersions(t *testing.T) {
+	t.Parallel()
+	e := newKillEnv(t)
+	for i, id := range []string{"zero", "positive"} {
+		e.seedRow(t, killRowSpec{ID: id, State: store.StateEnded, Opts: []apitest.SpawnOption{apitest.WithRowVersion(int64(i * 37))}})
+	}
+	c, _ := e.client(t)
+	got, err := c.GetMany([]string{"positive", "absent", "zero"})
+	if err != nil || len(got.Spawns) != 2 || !slices.Equal(got.NotFound, []string{"absent"}) {
+		t.Fatalf("get-many shape: rows %d, not_found %v, err %v", len(got.Spawns), got.NotFound, err)
+	}
+	for i, want := range []int64{37, 0} {
+		if got.Spawns[i].RowVersion != want {
+			t.Errorf("entry %d row_version = %d; want %d", i, got.Spawns[i].RowVersion, want)
+		}
+		one, err := c.Get(got.Spawns[i].InstanceID)
+		if err != nil || one.RowVersion != got.Spawns[i].RowVersion {
+			t.Errorf("entry %d differs from sequential get: version %d, err %v", i, one.RowVersion, err)
+		}
+	}
+}

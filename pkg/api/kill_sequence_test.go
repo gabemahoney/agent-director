@@ -40,6 +40,70 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
+// b.rho: same-state hooks invalidate caller observations, including a hook
+// after target discovery. A guarded adoption must not invalidate itself.
+func TestActionsRowVersionHookRace(t *testing.T) {
+	t.Parallel()
+	for _, verb := range []string{"send", "kill"} {
+		for _, at := range []string{"before action", "after lookup", "adoption", "adoption race"} {
+			t.Run(verb+"/"+at, func(t *testing.T) {
+				e := newKillEnv(t)
+				e.rowAgent = store.AgentCodex
+				adoption := at == "adoption" || at == "adoption race"
+				// Keep the recorded agent pane so a hook still has a producer;
+				// the missing server identity requires the verb's own adoption.
+				spec := killRowSpec{NoServerIdentity: adoption}
+				r := e.seedRow(t, spec)
+				observed := r.Spawn.RowVersion
+				current := r.Spawn
+				before := e.columns(t, r.ID)
+				injected := false
+				write := func() {
+					if injected {
+						return
+					}
+					injected = true
+					current = e.softRowHook(t, r.ID)
+					before = e.columns(t, r.ID)
+				}
+				if at == "before action" {
+					write()
+				} else if at != "adoption" {
+					e.rec.AfterCall(tmux.CallLookup, func(tmuxfix.SocketCall, error) { write() })
+				}
+				e.setAfterCall(tmux.CallKillPane, procfix.Gone(), r.AgentPID)
+				var err error
+				if verb == "send" {
+					_, err = e.sendKeys(api.SendKeysParams{InstanceID: r.ID, Key: "Escape", IfRowVersion: &observed})
+				} else {
+					var res api.KillResult
+					res, err = e.killParams(api.KillParams{InstanceID: r.ID, IfRowVersion: &observed})
+					if at != "adoption" && res.KillSent {
+						t.Error("hook race sent a kill")
+					}
+				}
+				if at == "adoption" {
+					if err != nil {
+						t.Fatalf("own adoption refused: %v", err)
+					}
+					row, rerr := e.st.GetSpawn(r.ID)
+					if rerr != nil || row.RowVersion != observed+1 || row.Identity.PaneID == "" {
+						t.Fatalf("adoption: version=%d pane=%q err=%v; want exactly one write", row.RowVersion, row.Identity.PaneID, rerr)
+					}
+					return
+				}
+				if !injected {
+					t.Fatal("hook injection never ran")
+				}
+				e.assertNothingSent(t)
+				e.assertNoCalls(t, tmux.CallKillPane, tmux.CallKillSession)
+				e.assertRowUnchanged(t, r.ID, before)
+				assertRowChanged(t, err, current)
+			})
+		}
+	}
+}
+
 // The call sequences kill makes.
 var (
 	seqOurs      = []tmux.Call{tmux.CallLookup, tmux.CallListPanes, tmux.CallKillPane, tmux.CallKillSession}

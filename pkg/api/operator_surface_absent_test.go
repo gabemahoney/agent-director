@@ -1,8 +1,8 @@
 package api_test
 
 // operator_surface_absent_test.go pins b.vqr on the Go client's public
-// surface: kill takes only an instance id, and there is no exported delete.
-// Both operator actions live on the off-PATH agent-director-admin binary.
+// surface: kill takes only an instance id and the optional row guard, and
+// there is no exported delete. Both operator actions live on the off-PATH agent-director-admin binary.
 
 import (
 	"go/ast"
@@ -17,16 +17,16 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api"
 )
 
-// TestKillParamsHasOnlyInstanceID: KillParams has exactly one field,
-// InstanceID; the finished-row opt-in is not part of pkg/api.
-func TestKillParamsHasOnlyInstanceID(t *testing.T) {
+// TestKillParamsHasNoFinishedRowOptIn: KillParams has exactly InstanceID and
+// the b.rho row guard IfRowVersion; the finished-row opt-in is not part of pkg/api.
+func TestKillParamsHasNoFinishedRowOptIn(t *testing.T) {
 	t.Parallel()
 	typ := reflect.TypeOf(api.KillParams{})
 	var fields []string
 	for i := 0; i < typ.NumField(); i++ {
 		fields = append(fields, typ.Field(i).Name)
 	}
-	if want := []string{"InstanceID"}; !slices.Equal(fields, want) {
+	if want := []string{"InstanceID", "IfRowVersion"}; !slices.Equal(fields, want) {
 		t.Errorf("KillParams fields = %v; want exactly %v", fields, want)
 	}
 }

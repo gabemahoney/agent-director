@@ -35,6 +35,11 @@ var ErrClientClosed = errors.New("api: client is closed")
 // its current launch (SR-7.1, SR-18.14, SR-22.8).
 var ErrSpawnNotInteractive = errors.New("ErrSpawnNotInteractive")
 
+// ErrRowChanged means if_row_version differs from the current row version.
+// Nothing was sent or killed. Its err_details (RowChangedDetails) carries
+// the current row_version and raw state, including for a finished row.
+var ErrRowChanged = errors.New("ErrRowChanged")
+
 // ErrSubmissionUnconfirmed means ordinary delivery was refused or remains
 // unconfirmed, or manual, permission-pane or pause dispatch or input cleanup
 // could not confirm its outcome. SubmissionUnconfirmedDetails distinguishes

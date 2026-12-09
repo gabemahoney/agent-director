@@ -487,6 +487,14 @@
       ],
       "result_fields": [
         {
+          "name": "row_version",
+          "type": "int",
+          "description": "Opaque row version, advanced by every write to the row, including soft refreshes and recovery notes. Pass it back as if_row_version to send-keys or kill; it implies no state check.",
+          "nullable": false,
+          "allow_empty": true,
+          "allowed_values": null
+        },
+        {
           "name": "last_turn_errored",
           "type": "bool?",
           "description": "Live observation of the current Codex session's latest rollout task boundary: true for task_complete with payload.error present (its value is never read), false for a clean completion or the next task_started. Always present on get and get-many rows; null for other agents or unavailable bounded rollout evidence. Independent of state settling; input or a menu answer alone does not clear it. Not menu detection, composer readiness or permission to replay input.",
@@ -922,6 +930,15 @@
       "handle_free": false,
       "params": [
         {
+          "name": "if_row_version",
+          "type": "int",
+          "description": "Optional row_version from get or get-many. A different current version is ErrRowChanged, with nothing sent or killed; err_details carries the current row_version and raw state. Negative or non-integer values are ErrInvalidFlags. Omitted: unguarded.",
+          "required": false,
+          "nullable": false,
+          "allow_empty": false,
+          "allowed_values": null
+        },
+        {
           "name": "instance_id",
           "type": "string",
           "description": "Id of the live Spawn to drive.",
@@ -1125,6 +1142,7 @@
         "ErrAgentCapabilityUnsupported",
         "ErrInvalidFlags",
         "ErrSpawnNotFound",
+        "ErrRowChanged",
         "ErrCantSend",
         "ErrSendAcceptedForceFailed",
         "ErrSpawnNotInteractive",
@@ -1348,6 +1366,15 @@
       "handle_free": false,
       "params": [
         {
+          "name": "if_row_version",
+          "type": "int",
+          "description": "Optional row_version from get or get-many. A different current version is ErrRowChanged, including on a finished row, with nothing sent or killed; err_details carries the current row_version and raw state. Negative or non-integer values are ErrInvalidFlags. Omitted: unguarded.",
+          "required": false,
+          "nullable": false,
+          "allow_empty": false,
+          "allowed_values": null
+        },
+        {
           "name": "instance_id",
           "type": "string",
           "description": "Id of the Spawn to kill.",
@@ -1370,6 +1397,8 @@
       "error_names": [
         "ErrInvalidFlags",
         "ErrSpawnNotFound",
+        "ErrRowChanged",
+        "ErrStoreBusy",
         "ErrTmuxNotAvailable",
         "ErrTmuxKillFailed",
         "ErrTmuxUnresponsive",

@@ -639,7 +639,7 @@ func (r *pauseRun) exit(t PauseTmux, env PauseEnv, params PauseParams) (sent boo
 		}
 		owned := r.row
 		owned.Identity = r.adoption.Identity
-		if err = recordManualDelivery(session, deliveryIdentity(owned, r.s.StoreID())); err != nil {
+		if err = recordManualDelivery(session, deliveryIdentity(owned, r.s.StoreID()), nil); err != nil {
 			return false, err
 		}
 	}

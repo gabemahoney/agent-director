@@ -644,6 +644,7 @@ func sendKeysFlagSet(p *pkgapi.SendKeysParams) *flag.FlagSet {
 	fs := flag.NewFlagSet("send-keys", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&p.InstanceID, "instance-id", "", "id of the Spawn to drive")
+	fs.Var(optionalInt64Value{&p.IfRowVersion}, "if-row-version", "require the row_version from get or get-many; a mismatch is ErrRowChanged, with nothing sent")
 	fs.StringVar(&p.Text, "text", "", "text to type into the Spawn's input (default empty: Enter only)")
 	fs.BoolVar(&p.AllowPending, "allow-pending", false, "also allow a pending row (a spawn, reuse or resume whose agent has not reported in yet); keys go only to a session started by the row's current launch; ended and missing rows are still rejected")
 	fs.BoolVar(&p.NoEnter, "no-enter", false, "type --text with no Enter after it")
@@ -764,6 +765,7 @@ func killFlagSet(p *pkgapi.KillParams) *flag.FlagSet {
 	fs := flag.NewFlagSet("kill", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&p.InstanceID, "instance-id", "", "id of the Spawn to kill")
+	fs.Var(optionalInt64Value{&p.IfRowVersion}, "if-row-version", "require the row_version from get or get-many; a mismatch is ErrRowChanged, with nothing killed")
 	fs.VisitAll(clisetup.TrackSingleFlag)
 	return fs
 }

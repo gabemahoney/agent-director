@@ -82,6 +82,9 @@ type OutstandingPrompt struct {
 // cross-reference against the schema doc without translation.
 type SpawnRow struct {
 	StateDetail
+	// RowVersion is the opaque row version, advanced by every write to the row.
+	// Pass it back as IfRowVersion to condition send-keys or kill on this read.
+	RowVersion int64 `json:"row_version"`
 	// LastTurnErrored observes Codex's latest rollout task boundary: true for
 	// task_complete with payload.error present, false for a clean completion
 	// or a new task_started, null for other agents or unavailable evidence.
@@ -567,6 +570,7 @@ func getSettled(s GetStore, v RelayView, settle store.SettleRead, instanceID str
 		return emptySpawnRow(), err
 	}
 	out := SpawnRow{
+		RowVersion:              row.RowVersion,
 		LastTurnErrored:         codexLastTurnErrored(row),
 		BusySend:                row.BusySend,
 		Context:                 contextOf(row.ContextEvidence()),

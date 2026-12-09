@@ -100,6 +100,9 @@ type SendKeysParams struct {
 	DeliveryRequestID string `json:"delivery_request_id"`
 	// InstanceID identifies the Spawn whose pane will receive the keys.
 	InstanceID string `json:"instance_id"`
+	// IfRowVersion refuses the call unless the row still has this version.
+	// Nil leaves the call unguarded; zero is a supplied version.
+	IfRowVersion *int64 `json:"if_row_version,omitempty"`
 	// Text is the string to deliver to the agent's own pane on a plain call.
 	// CR bytes (0x0D) are stripped before delivery; LF bytes (0x0A) are
 	// preserved as input newlines. A single Enter is appended to submit the
@@ -500,7 +503,8 @@ type sendKeysGuard struct {
 //     no server identity or no pane (a lost create reply), what the lookup
 //     and the pane whose @ad_pane names the row's launch token show is used
 //     for this call and written once, guarded on the row as read; the write's
-//     outcome never changes the result (SR-3.6). No agent's pane:
+//     outcome never changes an unguarded result (SR-3.6). A guarded
+//     adoption propagates its refusal before input. No agent's pane:
 //     ErrTmuxSessionConflict ("the agent's pane was not found"), nothing sent.
 //   - Leftover: on a pending row ErrSpawnNotInteractive ("not this launch's
 //     session"), otherwise ErrTmuxSessionConflict; nothing sent.
@@ -646,6 +650,10 @@ func sendKeys(s SendKeysStore, t SendKeysTmux, env SendKeysEnv, params SendKeysP
 
 // run is the send-keys flow; the returned error is SendKeys'.
 func (r *sendKeysRun) run(params SendKeysParams) (resultErr error) {
+	if err := validateRowVersion(params.IfRowVersion); err != nil {
+		return err
+	}
+	guardRow := newRowGuard(params.IfRowVersion)
 	if err := checkSendMode("send-keys", params.SendMode); err != nil {
 		return err
 	}
@@ -659,20 +667,28 @@ func (r *sendKeysRun) run(params SendKeysParams) (resultErr error) {
 	// returned only once the row is known not to be covered.
 	plan, planErr := planSendKeys(params)
 	row, err := r.s.GetSpawn(params.InstanceID)
-	if errors.Is(err, store.ErrSpawnNotFound) && callerUUID != nil && (params.DeliveryRequestID != "" || params.DeliveryRequestIDSupplied) {
+	if errors.Is(err, store.ErrSpawnNotFound) && params.IfRowVersion == nil && callerUUID != nil && (params.DeliveryRequestID != "" || params.DeliveryRequestIDSupplied) {
 		// An owned pair's repeat returns its Result after the record's
 		// deletion too (SR-1.2); a pair no Message owns is ErrSpawnNotFound.
 		return r.sendCovered(nil, params, callerUUID)
 	}
 	if err != nil {
+		if params.IfRowVersion != nil {
+			return err
+		}
 		if planErr != nil {
 			return planErr
 		}
 		return err
 	}
 	r.facts.RowState = row.State
+	// Reserved for b.66h's launch comparison, before the row comparison.
+	if err := guardRow.compare(row); err != nil {
+		return err
+	}
 	// Coverage is the current Launch's recorded fact, decided before every
-	// guard, capability check, journal, relay write and input below: a
+	// capability check, journal, relay write and input below, after the caller's
+	// row comparison: a
 	// Covered Agent's send goes only through admission (SR-3.9), and a
 	// busy-send option to an agent busy send does not cover is refused
 	// (SR-9.2).
@@ -727,6 +743,7 @@ func (r *sendKeysRun) run(params SendKeysParams) (resultErr error) {
 		// No native journal, readiness, deduplication or proof applies to this
 		// lane. Retain the ordinary owned-pane, hash and literal input guards.
 		r.keysRun = newKeysRun("send-keys", r.t, r.env.Relay.Procs, row, r.s.StoreID(), socket, r.s)
+		r.rowGuard = guardRow
 		return r.sendPrepared(plan, params)
 	}
 	if row.Identity.Token != "" {
@@ -758,6 +775,7 @@ func (r *sendKeysRun) run(params SendKeysParams) (resultErr error) {
 		}
 	}
 	r.keysRun = newKeysRun("send-keys", r.t, r.env.Relay.Procs, row, r.s.StoreID(), socket, r.s)
+	r.rowGuard = guardRow
 	if !r.automatic && row.Agent == store.AgentCodex && ordinary {
 		if reason := codexPasteRefusal(plan.text); reason != "" {
 			return deliveryNotStarted(row, reason)
@@ -983,6 +1001,9 @@ func (r *sendKeysRun) sendKey(paneID string, launch tmux.Launch, k paneKey) erro
 			return err
 		}
 	}
+	if err := r.checkRowGuard(); err != nil {
+		return err
+	}
 	if r.beforeWrite != nil {
 		if err := r.beforeWrite(); err != nil {
 			return err
@@ -1031,6 +1052,9 @@ func (r *sendKeysRun) paneAnswer(paneID string, launch tmux.Launch, plan sendKey
 	id, token := r.row.InstanceID, params.RequestToken
 	intent, written, err := r.s.RecordPaneIntent(id, token, params.As, r.env.self(), r.j.now, store.DefaultLockWait,
 		func(sp Spawn, rows []PermissionRow) error {
+			if err := r.rowGuard.compare(sp); err != nil {
+				return err
+			}
 			if err := sendKeysStateGuard(sp, params); err != nil {
 				return err
 			}
@@ -1046,6 +1070,7 @@ func (r *sendKeysRun) paneAnswer(paneID string, launch tmux.Launch, plan sendKey
 		return fmt.Errorf("%w: %s request %s no longer awaits an answer; nothing was sent",
 			store.ErrNoOpenPermissionRequest, id, token)
 	}
+	r.rowGuard.consume()
 	priorCheck := r.beforeWrite
 	r.beforeWrite = func() error {
 		if priorCheck != nil {
@@ -1278,14 +1303,21 @@ func isInteractiveState(state string) bool {
 // Errors:
 //   - [ErrAgentCapabilityUnsupported]: DeliveryRequestID requests native
 //     delivery for a pane-only row; nothing is sent. Omit it for manual input.
-//   - [ErrInvalidFlags]: instance_id is empty or the params' shape is
-//     refused (a pane answer without As allow or deny, Key or ExpectPaneSHA256,
-//     or with Text; As without
-//     RequestToken; Key with Text; NoEnter with neither; a Key that is not a
-//     named key or one character; a malformed hash; a negative NLines; a
-//     SendMode other than wait_turn or steer_turn; a CallerUUID that is not
-//     a hyphenated hexadecimal UUID); nothing was read or sent.
+//   - [ErrInvalidFlags]: instance_id is empty, IfRowVersion is negative,
+//     SendMode is not wait_turn or steer_turn, or CallerUUID is not a
+//     hyphenated hexadecimal UUID; these validations precede any row read.
+//     Send-form refusals are deferred until after the row read and optional
+//     row comparison, once the row is known not covered: a pane answer
+//     without As allow or deny, Key or ExpectPaneSHA256, or with Text; As
+//     without RequestToken; Key with Text; NoEnter with neither; a Key that
+//     is not a named key or one character; a malformed hash; or negative
+//     NLines. With a well-formed guard, ErrSpawnNotFound or ErrRowChanged
+//     therefore wins over these send-form errors. A matching guard can
+//     return ErrInvalidFlags after reading the row. Nothing is sent.
 //   - [ErrSpawnNotFound]: no row exists for the instance id.
+//   - [ErrRowChanged]: IfRowVersion differs from the current row version;
+//     nothing was sent or killed. err_details ([RowChangedDetails]) carries
+//     the current row_version and raw state.
 //   - [ErrCantSend]: the call names SendMode, ConfirmedDelivery, CallerUUID
 //     or Force and busy send does not cover the row's current Launch: reason
 //     agent_not_covered, resend_safe true, retry_with new_send

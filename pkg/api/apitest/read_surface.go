@@ -288,11 +288,14 @@ func pinReadSurfaceTimes(dbPath string, rows []readSurfaceRow) error {
 	defer func() { _ = tx.Rollback() }() // no-op after Commit
 	for i, r := range rows {
 		seen, settled := readSurfaceSeen(i), readSurfaceSettledRecordAt(i).UnixMilli()
-		if _, err := tx.Exec(`UPDATE spawns SET last_seen_at = ?,
+		// b.rho: surface fixtures pin distinct stored versions after their hook
+		// sequence, just as they pin timestamps. Read evidence alone does not
+		// advance row_version, so get and later get-many share exact goldens.
+		if _, err := tx.Exec(`UPDATE spawns SET last_seen_at = ?, row_version = ?,
 		    state_evidence = CASE WHEN json_valid(state_evidence) THEN json_set(state_evidence, '$.at', ?, '$.checked', ?) END,
 		    settled_evidence = CASE WHEN json_valid(settled_evidence) THEN json_set(settled_evidence, '$.at', ?, '$.checked', ?) END
 		  WHERE instance_id = ?`,
-			seen.Format(storeTimestampLayout), seen.UnixMilli(), seen.UnixMilli(), settled, settled, r.id); err != nil {
+			seen.Format(storeTimestampLayout), int64(100+i), seen.UnixMilli(), seen.UnixMilli(), settled, settled, r.id); err != nil {
 			return fmt.Errorf("SeedReadSurfaceStore: pin last_seen_at of %s: %w", r.id, err)
 		}
 	}

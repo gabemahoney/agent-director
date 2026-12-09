@@ -52,7 +52,7 @@ func TestKillCLIHappyPath(t *testing.T) {
 	}
 }
 
-// TestKillIncludeFinishedIsUnknownFlag: kill takes only --instance-id
+// TestKillIncludeFinishedIsUnknownFlag: kill takes no finished-row opt-in
 // (SR-6.8, b.vqr), so the former finished-row opt-in, in any form, is
 // ErrInvalidFlags with no usage text, no tmux call and no ad.kill.called
 // line, leaving a finished row and its own session as they were (ending it is
@@ -90,8 +90,12 @@ func TestKillHelpDoesNotRun(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &help); err != nil {
 		t.Fatal(err)
 	}
-	if help.Name != "kill" || len(help.Params) != 1 || help.Params[0].Name != "instance_id" {
-		t.Errorf("kill help = %+v; want kill with only instance_id", help)
+	params := make(map[string]bool, len(help.Params))
+	for _, p := range help.Params {
+		params[p.Name] = p.Required
+	}
+	if help.Name != "kill" || len(help.Params) != 2 || !reflect.DeepEqual(params, map[string]bool{"instance_id": true, "if_row_version": false}) {
+		t.Errorf("kill help = %+v; want instance_id and optional if_row_version (b.rho)", help)
 	}
 	if apitest.OperatorActionNames.MatchString(stdout) {
 		t.Errorf("SR-6.8: kill help names an operator action: %s", stdout)
@@ -115,5 +119,41 @@ func assertKillCLIDidNotRun(t *testing.T, home, id, socket string, before apites
 	}
 	if kc := eventsOf(trailOrNil(t, home), "ad.kill.called"); len(kc) != 0 {
 		t.Errorf("kill wrote ad.kill.called %v; want none (kill did not run)", kc)
+	}
+}
+
+// b.rho: finished-row no-op remains conditional when the caller supplied a
+// version. Omission and matching zero still succeed; stale zero must refuse.
+func TestKillCLIRowVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version int64
+		args    []string
+		stale   bool
+	}{
+		{"omitted", 37, nil, false}, {"zero matches", 0, []string{"--if-row-version", "0"}, false},
+		{"positive matches", 37, []string{"--if-row-version", "37"}, false}, {"zero stale", 37, []string{"--if-row-version", "0"}, true},
+		{"positive stale", 38, []string{"--if-row-version", "37"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, id, _ := seedRowOnSocket(t, store.StateEnded, apitest.WithRowVersion(tc.version))
+			before := rowColumns(t, home, id)
+			stdout, stderr, code := runSpawnCLI(t, home, buildFakeTmux(t), append([]string{"kill", "--instance-id", id}, tc.args...)...)
+			if tc.stale {
+				assertOnlyEnvelope(t, stdout, stderr, code, "ErrRowChanged")
+				var envelope struct {
+					Details map[string]any `json:"err_details"`
+				}
+				if err := json.Unmarshal([]byte(stderr), &envelope); err != nil || !reflect.DeepEqual(envelope.Details, map[string]any{"row_version": float64(tc.version), "state": store.StateEnded}) {
+					t.Errorf("details = %v, decode %v", envelope.Details, err)
+				}
+			} else if code != 0 || stderr != "" || stdout != "{\"kill_sent\":false}\n" {
+				t.Fatalf("kill: exit %d stdout %q stderr %q", code, stdout, stderr)
+			}
+			assertInvocationKinds(t, home)
+			if after := rowColumns(t, home, id); !reflect.DeepEqual(after, before) {
+				t.Error("guarded finished-row kill changed the row")
+			}
+		})
 	}
 }

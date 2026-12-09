@@ -133,6 +133,8 @@ func errorName(err error) string {
 		return "ErrTmuxSendKeys"
 	case errors.Is(err, ErrSpawnNotInteractive):
 		return "ErrSpawnNotInteractive"
+	case errors.Is(err, ErrRowChanged):
+		return "ErrRowChanged"
 	case errors.Is(err, ErrSubmissionUnconfirmed):
 		return "ErrSubmissionUnconfirmed"
 	case errors.Is(err, ErrDeliveryUnsupported):

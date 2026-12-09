@@ -477,7 +477,7 @@ var busySendOptionParams = map[string]string{
 // omitToUnset is the null refusal's advice for a setting omission leaves unset.
 const omitToUnset = "omit it to leave it unset"
 
-// refuseNullBusySendOptions refuses an optional busy-send setting of v given
+// refuseNullBusySendOptions refuses an optional busy-send setting or row guard given
 // as JSON null with api.ErrInvalidFlags, naming the param and its expected
 // type and adding busySendOptionParams' text, before anything is decoded or
 // run. checkParamNames has already refused arguments that are not a JSON
@@ -489,6 +489,9 @@ func refuseNullBusySendOptions(v manifest.VerbDef, args json.RawMessage) error {
 	}
 	for _, p := range v.Params {
 		added, setting := busySendOptionParams[p.Name]
+		if p.Name == "if_row_version" {
+			added, setting = "omit it to leave the call unguarded", true
+		}
 		if p.Required || !setting {
 			continue
 		}
