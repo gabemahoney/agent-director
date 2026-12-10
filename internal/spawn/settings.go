@@ -10,6 +10,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/installversion"
 	"github.com/gabemahoney/agent-director/internal/layout"
+	"github.com/gabemahoney/agent-director/internal/store"
 )
 
 // hookEventName is the event-key string used in Claude Code's settings.
@@ -51,9 +52,9 @@ var hookEvents = []hookEventName{
 // hookFileChanged is busy send's owned wake (SR-3.4): registered, with
 // asyncRewake, only for a covered Claude Launch (Resolved.BusySendCovered),
 // beside the twelve state-tracking events, never as a state report.
-// Claude Code runs it in the background when a path the SessionStart hook
-// returned in watchPaths changes; its exit 2 hands its stderr to the agent as
-// a wake prompt.
+// Claude Code runs it for any watched file change; its exit 2 hands its stderr
+// to the agent as a wake prompt. A separate empty entry names the wake file
+// during process setup, except paths requiring the legacy watchPaths route.
 const hookFileChanged hookEventName = "FileChanged"
 
 // hookPostToolBatch is busy send's owned steer (SR-3.4): registered, as a
@@ -225,6 +226,14 @@ func synthesizeSettings(r Resolved, cfg config.Config) (string, error) {
 		hooks[string(hookFileChanged)] = []any{map[string]any{"hooks": []any{
 			map[string]any{"type": "command", "command": exe, "args": []string{"hook"}, "asyncRewake": true},
 		}}}
+		wake, err := store.BusySendWakePath(r.LaunchStoreID, r.LaunchToken)
+		if err != nil {
+			return "", err
+		}
+		if claudeStaticWakePathSafe(wake) {
+			entries := hooks[string(hookFileChanged)].([]any)
+			hooks[string(hookFileChanged)] = append(entries, map[string]any{"matcher": wake, "hooks": []any{}})
+		}
 		// The owned steer, synchronous so its stdout reaches the running
 		// turn: exec form, no matcher and no timeout of its own.
 		hooks[string(hookPostToolBatch)] = []any{map[string]any{"hooks": []any{
@@ -297,7 +306,7 @@ func mergePermissions(p *Permissions, disableAUQ bool) (allow, deny, ask []strin
 	return allow, deny, ask
 }
 
-// executablePath shares the startup helper's own-image capture rule: a ready
+// executablePath captures this executable's own image: a ready
 // immutable directory named for this binary's compiled stamp, or the resolved
 // build path outside a layout. An unsafe in-layout lookup refuses generation;
 // it never falls back to current, the permanent entry or an unresolved path.
@@ -305,6 +314,10 @@ func mergePermissions(p *Permissions, disableAUQ bool) (allow, deny, ask []strin
 // context hooks. Optional help deliberately keeps the permanent entry.
 // Held as a var so tests can stub it without touching the actual filesystem.
 var executablePath = installversion.CaptureExecutable
+
+func claudeStaticWakePathSafe(path string) bool {
+	return store.ClaudeStaticWakePathSafe(path)
+}
 
 // helpHookBinPath returns the canonical install-tree path of the
 // agent-director binary used in the inject_help_hook SessionStart

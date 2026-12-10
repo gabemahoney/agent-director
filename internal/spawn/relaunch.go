@@ -91,7 +91,7 @@ type ComposedRelaunch struct {
 // The environment and the settings (the same hooks as a fresh spawn) are
 // composed from the row; a Claude resume that in.BusySendCoverage covers also
 // gets busy send's owned wake registration, whose endpoint its new Launch's
-// record names and its own SessionStart hook creates. ExtraEnv is restored from the persisted
+// record names and launch preparation creates before Claude starts. ExtraEnv is restored from the persisted
 // row (in.Row.ExtraEnv, decoded by GetSpawn) so a resumed spawn keeps its
 // original env, including CLAUDE_CONFIG_DIR (a claude spawn's inherited one
 // too, which ComposeLaunch records), CODEX_HOME and any auth vars. This is the
@@ -167,6 +167,10 @@ func ComposeRelaunch(in RelaunchInput, cfg config.Config) (ComposedRelaunch, err
 		r.AgentArgs = extractClaudeArgs(withoutOperands(in.Row.AgentArgs, read.Positionals, read.DoubleDash), true).Args
 		r.BusySendCovered = in.BusySendCoverage == store.BusySendCovered
 		settings, err := synthesizeSettings(r, cfg)
+		if err != nil {
+			return ComposedRelaunch{}, err
+		}
+		files, err = claudeWakeFiles(r)
 		if err != nil {
 			return ComposedRelaunch{}, err
 		}

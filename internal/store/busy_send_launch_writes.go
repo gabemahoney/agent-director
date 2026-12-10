@@ -180,12 +180,15 @@ func (s *Store) insertBusySendLaunch(ctx context.Context, conn *sql.Conn, instan
 // transaction that records the Launch (SR-3.4, SR-7.2): route kind
 // claude_hooks, its Launch id as route identity, connection generation 0 and
 // its own content-free wake endpoint (BusySendWakePath of its store and launch
-// token), which its own SessionStart hook creates before it returns the path
-// to watch (internal/spawn PrepareBusySendWake). A candidate Launch's route is
-// its own and serves no send until the Launch is published; a Launch with no
-// token, another provider or no coverage, or whose token or home cannot name a
-// wake endpoint, records none: its Held Messages wait route_unavailable, the
-// outcome callers read, and the Launch itself still starts.
+// token). Ordinary launch preparation creates the file before Claude starts
+// (internal/spawn PrepareLaunchFiles). SessionStart returns no watch path when
+// ClaudeStaticWakePathSafe is true; otherwise it uses the legacy watchPaths
+// route with the idempotent internal/spawn PrepareBusySendWake fallback.
+// A candidate Launch's route is its own and serves no send until publication.
+// Another provider or no coverage records no Claude route. A missing token or
+// a token or home that cannot name an endpoint also leaves the route unset
+// and returns no error from this helper. Ordinary launch composition validates
+// the endpoint before this write, so an invalid endpoint fails composition.
 func recordBusySendClaudeRoute(ctx context.Context, conn busySendLaunchSQL, storeID, launchID, provider string, coverage BusySendCoverage) error {
 	if provider != AgentClaude || coverage != BusySendCovered {
 		return nil

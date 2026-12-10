@@ -129,6 +129,7 @@ func rebindSyntheticProfile(t *testing.T, f *specimen, profile Profile, toolchai
 func TestCodexReadinessSyntheticProfileControls(t *testing.T) {
 	for _, profile := range []Profile{
 		{ID: retainedV3ProfileID, Inputs: retainedV3ContractInputs, PendingSeconds: 20},
+		{ID: retainedV7ProfileID, Inputs: retainedV7ContractInputs, PendingSeconds: 20},
 		{ID: currentProfileID, Inputs: contractInputs, PendingSeconds: 20},
 	} {
 		t.Run(profile.ID, func(t *testing.T) {

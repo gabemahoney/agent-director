@@ -379,7 +379,7 @@ store schema are distinct from the kit's base commit, snapshot tree, archive
 hash, diff hash and dirty flag. `qualification/source.json` identifies product
 build inputs separately from harness changes; `readiness/` pins the tested
 send contract. Changing those pins requires contract review. New readiness
-setup uses profile `codex-0166-fallback-20s-v7`; v6 and v5 remain available for
+setup uses profile `codex-0166-fallback-20s-v8`; v7, v6 and v5 remain available for
 evidence loading. Retained cr-e37r, cr-e37q,
 cr-e37i and cr-e37d evidence validates under its recorded v4, v3, v2 and v1
 profiles, respectively, with original hashes and kit identities. Retained campaigns
@@ -1203,6 +1203,7 @@ and a nonpass `verdict.json`, and run the shared cleanup finalizer.
 | contingency | 0 | 1, separately authorized | no implicit repair allowance |
 | **Ceiling** | **32 = 6+5+6+3+8+4** | **48 (47 planned + 1 contingency)** | planning grants no run or retry |
 | `delivery-switch` (separate authority) | excluded; isolated share **6** | excluded | `typed-claude-delivery`, `switch-to-typed`, `switch-to-busy-send`, `resume-allow-memory-read`; [one invocation](#delivery-switch-run-once) |
+| `static-wake` (separate authority) | excluded; isolated share **2** | excluded | `static-session-start`, `static-send-100ms`; [one invocation](#static-wake-run-once) |
 
 E8's cumulative ceiling is 64 under MI decision z9 a5=A. Historical captures
 used 14, ci actual 6 is charged once (allowance at most 7), and a5 plus nested
@@ -1361,6 +1362,50 @@ interval, alongside the ordinary backlog custody/disposal/Lookup proof.
 A leftover receipt alone proves no live hold. Cleanup stops all provider owners
 before releasing/reaping only exact registered driver identities; uncertain
 ownership/exit retains resources for inspection.
+
+## Static-wake run once
+
+b.uc7 option C adds an isolated `static-wake` phase with exactly two reserved
+physical starts. It is outside historical E8/full/shakedown authority. Prepare
+and verify the candidate kit, VM test HOME, login, maintenance window and fresh
+standalone install using the same preflight and restoration procedure as
+[Delivery-switch run once](#delivery-switch-run-once). Use a fresh run/attempt,
+retain install evidence, and stop on any preflight or authentication refusal.
+Never execute the live binary on the development host.
+
+Inside the VM's `ad-shell`, initialize and invoke only this phase (replace the
+same KEY/CANDIDATE/PRODUCT/PROVIDER/KIT_SHA256 identity placeholders as above):
+
+```sh
+/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live qualification-init --ledger /home/horde/ad-test/q-KEY-static-ledger.json --qualification-id KEY --attempt a1 --candidate CANDIDATE --product PRODUCT --provider "PROVIDER" --kit-id KIT_SHA256 --kind static-wake --phase static-wake --ci-turns 0
+/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live qualification-phase --kit /home/horde/ad-test/ci-kit-KEY/kit --evidence /home/horde/ad-test/q-KEY-a1-static --ledger /home/horde/ad-test/q-KEY-static-ledger.json --phase static-wake
+```
+
+Supply no ci capture, prior ledger, import, Dialog selection, scheduler evidence
+or extra allowance. The ledger claims one invocation before preflight; there
+is no automatic rerun or replacement. Each case reserves its start before
+launching Claude without an initial prompt:
+
+| Case | Action and required evidence |
+|---|---|
+| SW1 | The run-owned SessionStart behavior fixture admits one confirmed Message using the real Go API, then exits without output or watchPaths. Its indexed receipt must show Held admission completed inside the hook. |
+| SW2 | A marker-only SessionStart fixture exits. A finite 5 ms gate confirms its exact PID/start identity has exited within 25 ms of its final marker. The runner targets 100 ms after that observation for one ordinary confirmed send; an actual command start outside 100–200 ms fails without retry. |
+
+The passive recorder and AD hook run unchanged. Both cases require the exact
+whole covered prompt in the owned model-input transcript, frozen custody,
+one charged parent start, and an owned FileChanged between admission and
+intake. Stop/PostToolBatch/Notification before intake fails the case; no
+force, second send, extra turn or manual event may rescue it. This tests native
+watch registration and delivery, beyond the stand-in driver's claims.
+
+Retain indexed `raw/static-wake/SW1.json`, `SW2.json`, `SW2-delay.json`,
+the normal raw hooks/observations/transcripts, manifest, before/after ledgers,
+cleanup and sealed analysis. Analyze and summarize with the existing
+`qualification-analyze` and `qualification-summary` commands, using only
+this capture and its ledger. A pass reports selected scope only; full/B3 remain
+not_completed. Copy evidence back before restoring the VM HOME using the
+linked procedure. A timing miss, delivery failure or uncertain cleanup stops
+for the Managing Intelligence; it never grants another attempt.
 
 ## Delivery-switch run once
 
@@ -1654,14 +1699,14 @@ generic instruction to leave the candidate installed.
 
 ## Invoke qualification phases once
 
-These are E8 invocations. The isolated phase uses only
+These are E8 invocations. The isolated delivery-switch phase uses only
 [Delivery-switch run once](#delivery-switch-run-once).
 
 ### Full-run first phase
 
 For the MI's separate full run, complete the released-install preparation above,
 then initialize a fresh ledger with `--kind full` in place of `--kind shakedown`.
-It selects every E8 phase, excluding `delivery-switch`. Before any measurement
+It selects every E8 phase, excluding `delivery-switch` and `static-wake`. Before any measurement
 phase, run this development-host command with a fresh backup/evidence destination:
 
 ```sh
