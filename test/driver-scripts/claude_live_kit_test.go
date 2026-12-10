@@ -21,6 +21,8 @@ import (
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
+const liveKitCommandLimit = 2 * time.Minute
+
 // liveKitFixture freezes small inputs and stubs go build; native mode uses
 // real executables for the kit and installed-pair verification.
 // Its synthetic provenance/build outputs never qualify a live provider.
@@ -67,7 +69,7 @@ func newLiveKitFixture(t *testing.T, native bool) *liveKitFixture {
 			// clibuild.Build cannot stamp a pair or build the live runner. Keep
 			// these builds on the existing bounded driver-script command runner.
 			flags := "-s -w -X github.com/gabemahoney/agent-director/internal/version.Version=" + p.version + " -X github.com/gabemahoney/agent-director/internal/version.Commit=" + p.commit
-			r := startInLimit(t, repoRoot(t), append(p.env, "CGO_ENABLED=0"), "", 2*time.Minute, realGo, "build", "-ldflags="+flags, "-o", filepath.Join(p.binaries, component), pkg).wait()
+			r := startInLimit(t, repoRoot(t), append(p.env, "CGO_ENABLED=0"), "", liveKitCommandLimit, realGo, "build", "-ldflags="+flags, "-o", filepath.Join(p.binaries, component), pkg).wait()
 			if r.code != 0 {
 				t.Fatalf("build %s: %s", component, r)
 			}
@@ -152,7 +154,9 @@ func (p *liveKitFixture) commitOrHead(t *testing.T) string {
 
 func (p *liveKitFixture) prepare(t *testing.T, out string, extra ...string) result {
 	t.Helper()
-	return runIn(t, p.source, append(append([]string{}, p.env...), extra...), "", "bash", filepath.Join(p.source, "test/claude-live/prepare.sh"), p.source, p.identity, p.archive, out, runtime.GOOS+"/"+runtime.GOARCH, p.version)
+	// b.dsh: prepare.sh streams the archive with jq/base64/sha256sum per 32 KiB
+	// chunk (~480 for the native kit), so its runtime scales with host load.
+	return startInLimit(t, p.source, append(append([]string{}, p.env...), extra...), "", liveKitCommandLimit, "bash", filepath.Join(p.source, "test/claude-live/prepare.sh"), p.source, p.identity, p.archive, out, runtime.GOOS+"/"+runtime.GOARCH, p.version).wait()
 }
 
 func liveKitRead(t *testing.T, path string) []byte {
