@@ -72,7 +72,7 @@ func newFD9Store(t *testing.T) *fd9Store {
 		t.Fatal(err)
 	}
 	for i, id := range f.live {
-		opts := []apitest.SpawnOption{apitest.WithPID(900 + i), apitest.WithProcStarttime(apitest.LinuxProcStarttime),
+		opts := []apitest.SpawnOption{apitest.WithNoPane(), apitest.WithPID(900 + i), apitest.WithProcStarttime(apitest.LinuxProcStarttime),
 			apitest.WithRawLabels(`{"campaign":"fd9","kind":"live"}`)}
 		if i == 2 {
 			opts = append(opts, apitest.WithAgent(store.AgentCodex))
@@ -538,9 +538,11 @@ func TestClaudeTurnSamplesAbandonFD9(t *testing.T) {
 // b.fd9: removing the execution cap must preserve real contention refusal,
 // with no partial rows, and allow a long useful read after the holder releases.
 func TestCollectionReadContentionFD9(t *testing.T) {
-	f := newFD9Store(t)
 	for _, lock := range []string{"admission", "SQLite exclusive"} {
 		t.Run(lock, func(t *testing.T) {
+			// Observer cleanup closes its installed pool at subtest exit.
+			// Each holder must start with its own live store handle.
+			f := newFD9Store(t)
 			var release func()
 			if lock == "admission" {
 				release = holdFD9Admission(t, f)
@@ -558,6 +560,18 @@ func TestCollectionReadContentionFD9(t *testing.T) {
 				}
 			}
 			release()
+			if lock == "SQLite exclusive" {
+				// This case guards real contention on both source revisions.
+				// The admission case below owns slow useful work after release.
+				got, err := f.s.ListSpawns(store.ListFilters{IDs: f.live})
+				if err != nil {
+					t.Fatal(err)
+				}
+				expected := *f
+				expected.ids = f.live
+				expected.checkRows(t, got, true, nil)
+				return
+			}
 			got, err := slowFD9(t, f, fd9SpawnSelect, nil, func() ([]store.Spawn, error) { return f.s.ListSpawns(store.ListFilters{}) })
 			if err != nil {
 				t.Fatal(err)

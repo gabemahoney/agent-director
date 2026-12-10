@@ -32,7 +32,8 @@ func SeedHistoricalSpawns(dbPath, prefix string, count int, opts ...SpawnOption)
 		"started_at":   time.Unix(1700000000, 0).UTC().Format(storeTimestampLayout),
 		"last_seen_at": time.Unix(1700000000, 0).UTC().Format(storeTimestampLayout),
 		"ended_at":     time.Unix(1700000100, 0).UTC().Format(storeTimestampLayout),
-		"launch_token": "", "tmux_socket": TestSocket,
+		// Legacy terminal history has no current launch or native input journal.
+		"launch_token": nil, "tmux_socket": TestSocket,
 	}
 	for col, value := range o.cols {
 		cols[col] = value
@@ -73,11 +74,6 @@ func SeedHistoricalSpawns(dbPath, prefix string, count int, opts ...SpawnOption)
 			state = store.StateMissing
 		}
 		cols["state"], cols["settled_state"] = state, state
-		token, err := newLaunchToken()
-		if err != nil {
-			return nil, err
-		}
-		cols["launch_token"] = token
 		for j, name := range names {
 			args[j] = cols[name]
 		}
