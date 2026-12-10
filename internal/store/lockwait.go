@@ -197,9 +197,9 @@ var errConnGrabElapsed = errors.New("store: connection grab elapsed")
 //
 // If database/sql stopped looking at Done before taking a free connection,
 // a queued call's wait would be its first look and would last the
-// operation's effective immediate work budget instead of connGrab. If it
-// looked at Done again, outside db.mu, before taking a free connection, a
-// stall of connGrab after that look could again refuse a free connection.
+// operation's context lifetime instead of connGrab. If it looked at Done
+// again, outside db.mu, before taking a free connection, a stall of connGrab
+// after that look could again refuse a free connection.
 type connGrabContext struct {
 	context.Context // a cancelable child of the call's acquisition context
 	cancel          context.CancelCauseFunc
@@ -330,7 +330,29 @@ func (s *Store) withConnOperation(ctx context.Context, maxWait time.Duration, op
 // errPrefix, or returned as it is when errPrefix is "" (fn names its own). fn
 // must use conn alone (see withConn).
 func (s *Store) readWithin(maxWait time.Duration, errPrefix string, fn func(ctx context.Context, conn *sql.Conn) error) error {
-	err := s.withConn(maxWait, func(ctx context.Context, conn *sql.Conn, busyMs int, _ *connectionCleanup) error {
+	ctx, cancel := s.operationContext(maxWait)
+	defer cancel()
+	return s.readWithinContext(ctx, maxWait, errPrefix, fn)
+}
+
+// readCollectionWithin is the entry for scalable read-only collections. Zero
+// wait keeps nonwaiting admission and SQLite busy timeout 0, without a fixed
+// execution deadline. The cancelable child retains the admitted worker and its
+// cleanup ownership even when the caller has no deadline or cancellation.
+// Other waits and read error classification are the same as readWithin.
+func (s *Store) readCollectionWithin(maxWait time.Duration, errPrefix string, fn func(ctx context.Context, conn *sql.Conn) error) error {
+	if maxWait != 0 {
+		return s.readWithin(maxWait, errPrefix, fn)
+	}
+	ctx, cancel := context.WithCancel(s.readContext())
+	defer cancel()
+	return s.readWithinContext(ctx, 0, errPrefix, fn)
+}
+
+// readWithinContext shares connection handling and error classification for
+// bounded reads and collection reads while retaining their chosen context.
+func (s *Store) readWithinContext(ctx context.Context, maxWait time.Duration, errPrefix string, fn func(ctx context.Context, conn *sql.Conn) error) error {
+	err := s.withConnContext(ctx, maxWait, func(ctx context.Context, conn *sql.Conn, busyMs int, _ *connectionCleanup) error {
 		return retryBusy(ctx, busyMs, func() error { return fn(ctx, conn) })
 	})
 	switch {

@@ -228,7 +228,7 @@ fail the enclosing read. A `pause` or `send-keys` waits briefly for a proof
 read already in progress; see [input admission](#manual-input-ownership)
 for the bounds and refusal details.
 
-Work is bounded per call (per ID for [`get-many`](#reading-many-agents)),
+Check work is bounded per call (per ID for [`get-many`](#reading-many-agents)),
 and writes recheck the sampled identity. A stale sample, unavailable provider or unconfirmed commit is not
 successful recovery; a successful read does not prove every check ran or
 committed. Checks never deliver input or permission answers, replay a submission
@@ -239,10 +239,13 @@ preconditions. Nothing runs between calls
 unless an operator [schedules the sweeps](maintenance.md#scheduling-the-sweeps).
 
 `status`, `get`, `get-many`, `list`, `sweep` and `find-missing` can fail with
-`ErrStoreBusy` and an empty result when one of the call's bounded store reads
-does not finish in time: other work held the store or a lock the read needed,
-or the read's time ran out. A failure while selecting rows means that selection
-checked nothing. A later failure of `status`, `get`, `get-many` or `list` leaves
+`ErrStoreBusy` and an empty result when the store or a lock the read needs is
+unavailable. Single-row reads also fail if their bounded execution allowance
+expires. Whole-store selection and refresh (`list`, `sweep`, `find-missing`)
+scale with the store and have no fixed execution allowance. A caller's
+cancellation or deadline can still return `ErrStoreBusy`. A failure while
+selecting rows means that selection checked nothing. A later failure of
+`status`, `get`, `get-many` or `list` leaves
 committed observations recorded.
 
 ## Delivery Setting

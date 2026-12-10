@@ -346,7 +346,8 @@ func readBusySendForceSummary(ctx context.Context, conn *sql.Conn, storeID, conv
 // ReadBusySendDefaults returns the published Agent Defaults of every listed
 // instance whose current Launch is covered, keyed by instance id; an
 // uncovered or unknown instance has no entry. One read serves a whole list;
-// its waits are bounded by maxWait, as ReadBusySendObservation's are.
+// its waits are bounded by maxWait. Zero wait permits no contention wait and
+// imposes no fixed execution deadline on the collection.
 func (s *Store) ReadBusySendDefaults(instanceIDs []string, maxWait time.Duration) (map[string]BusySendAgentDefaults, error) {
 	wanted := make(map[string]bool, len(instanceIDs))
 	for _, id := range instanceIDs {
@@ -356,7 +357,7 @@ func (s *Store) ReadBusySendDefaults(instanceIDs []string, maxWait time.Duration
 	if len(wanted) == 0 {
 		return out, nil
 	}
-	err := s.readWithin(maxWait, "store: read busy-send defaults", func(ctx context.Context, conn *sql.Conn) error {
+	err := s.readCollectionWithin(maxWait, "store: read busy-send defaults", func(ctx context.Context, conn *sql.Conn) error {
 		rows, err := conn.QueryContext(ctx, `SELECT s.instance_id, c.default_send_mode, c.default_confirmed, c.confirm_from_transcripts
 		    FROM spawns s JOIN busy_conversations c ON c.conversation_id = s.busy_conversation_id
 		        AND c.instance_id = s.instance_id AND c.publication = 'published'
