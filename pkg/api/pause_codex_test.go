@@ -260,6 +260,8 @@ func pcxAssertNoCallEvent(t *testing.T, mark int, id string) {
 // mark (mark itself when there is none).
 func pcxAfterLastDisagree(t *testing.T, mark int, id string) int {
 	t.Helper()
+	// b.ijd: pause bounds records at 50 ms; accepted records can reach disk later.
+	drainTrail(t)
 	after := mark
 	for i, l := range readAPITrailLines(t)[mark:] {
 		if l["instance_id"] == id && l["event"] == "ad.provenance.disagree" {

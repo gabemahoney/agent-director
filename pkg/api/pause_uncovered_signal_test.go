@@ -230,6 +230,8 @@ func TestPauseUncoveredCodexConcurrentMissing(t *testing.T) {
 			t.Fatalf("sweep before pause completion: state=%s, err=%v; want missing", row.State, err)
 		}
 		marked = true
+		// b.ijd: recovery bounds records at 50 ms; accepted records can reach disk later.
+		drainTrail(t)
 		mark = trailMark(t)
 	}
 
