@@ -594,18 +594,51 @@ func TestCursorGuidanceFreshMissingNotificationExpiresOriginalProtocolBound(t *t
 	if testing.Short() {
 		t.Skip("retains actual 45-second startup bound")
 	}
+	// b.ymx: keep failure cleanup outside the controller's original protocol bound.
+	// As in b.kyr, allow termination's 3s + 5s watchdogs for cleanup; this is not
+	// a proven bound for every cleanup step.
+	const cleanupWatchdog = 8 * time.Second
 	scenario := guidanceScenario(t)
 	scenario.MCPOmitNotification = true
 	executable := guidanceCLI(t)
 	setupStarted := time.Now()
-	var until, ended time.Time
+	returned := make(chan time.Time, 1)
+	stop := make(chan struct{})
+	defer close(stop)
+	var until, returnedAt, ended time.Time
 	t.Cleanup(func() {
+		if returnedAt.IsZero() {
+			select {
+			case returnedAt = <-returned:
+			default:
+			}
+		}
+		offset := func(at time.Time) string {
+			if until.IsZero() {
+				return "unobserved (deadline unknown)"
+			}
+			if at.IsZero() {
+				return "unobserved"
+			}
+			return at.Sub(until).String()
+		}
+		t.Logf("controller returned %s after deadline; Run returned %s after deadline", offset(returnedAt), offset(ended))
 		if t.Failed() {
 			anchor := until.Add(-protocolWait)
-			t.Logf("fresh initialize timing: anchor=%v setup_start=%v setup_duration=%v Until=%v actual_end=%v observed_at=%v (zero actual_end means no return observed)", anchor, setupStarted, anchor.Sub(setupStarted), until, ended, time.Now())
+			t.Logf("fresh initialize timing: anchor=%v setup_start=%v setup_duration=%v Until=%v controller_return=%v actual_end=%v observed_at=%v (zero return times mean no return observed)", anchor, setupStarted, anchor.Sub(setupStarted), until, returnedAt, ended, time.Now())
 		}
 	})
-	c := beginConfiguredCursorSession(t, Options{InitialPrompt: "never dispatch", mcpExecutable: executable}, scenario, openTranscript, terminalLoop, func(e *requestEnv) { enableGuidance(t, e) })
+	options := Options{
+		InitialPrompt: "never dispatch",
+		mcpExecutable: executable,
+		beforeControllerCleanup: func(error) {
+			select {
+			case returned <- time.Now():
+			case <-stop:
+			}
+		},
+	}
+	c := beginConfiguredCursorSession(t, options, scenario, openTranscript, terminalLoop, func(e *requestEnv) { enableGuidance(t, e) })
 	c.wait(t, "actual unacknowledged fresh initialize", func() bool { return guidanceEvent(t, c, "response", 1) })
 	for _, event := range mcpEvents(t, c) {
 		if string(event["event"]) != `"registration"` || string(event["attempt"]) != "1" {
@@ -631,9 +664,17 @@ func TestCursorGuidanceFreshMissingNotificationExpiresOriginalProtocolBound(t *t
 		t.Fatal("missing fresh initialize protocol deadline")
 	}
 	// b.gfx: registration carries the gateway's initialize deadline, after fixture setup.
-	c.awaitFailure(t, time.Until(until.Add(time.Second)))
+	c.awaitFailure(t, time.Until(until.Add(time.Second+cleanupWatchdog)))
 	ended = time.Now()
-	if ended.Before(until.Add(-time.Second)) {
+	select {
+	case returnedAt = <-returned:
+	default:
+		t.Fatal("controller return was not observed")
+	}
+	if returnedAt.Sub(until) > time.Second {
+		t.Fatal("gateway exceeded original finite bound")
+	}
+	if returnedAt.Before(until.Add(-time.Second)) {
 		t.Fatal("fresh initialization abandoned original bound early")
 	}
 	if len(rotationPrompts(c, t)) != 0 || rotationRecordCount(c, t, "guidance_initialized") != 0 {
