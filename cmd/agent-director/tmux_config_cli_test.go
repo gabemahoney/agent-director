@@ -297,8 +297,10 @@ func TestTmuxConfigKillCLIHungLookup(t *testing.T) {
 	const timeout = 300 * time.Millisecond
 	home, id, _ := hungKillRow(t, timeout)
 
+	// b.1jw: the first fake user pays its once-per-test-binary build; keep it outside the timer.
+	fakeDir := buildFakeTmux(t)
 	began := time.Now()
-	stdout, stderr, code := runSpawnCLI(t, home, buildFakeTmux(t), "kill", "--instance-id", id)
+	stdout, stderr, code := runSpawnCLI(t, home, fakeDir, "kill", "--instance-id", id)
 	elapsed := time.Since(began)
 
 	env := assertOnlyEnvelope(t, stdout, stderr, code, "ErrTmuxUnresponsive")
