@@ -575,7 +575,11 @@ export interface SpawnParams extends AgentDefaultParams {
   instance_id?: string;
   /** KEY=VALUE label pairs. */
   label?: string[];
-  /** Optional caller-supplied text for the row. */
+  /**
+   * Optional caller-supplied text for the row.
+   * Plain text any caller and the agent can read: never store secrets.
+   * See [Notes](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes).
+   */
   notes?: string;
   /** permissions.allow entries. */
   allow?: string[];
@@ -931,6 +935,9 @@ export interface GetResult {
   /**
    * Current Notes text, empty when none is stored.
    * Null means unread this time (store busy or no Notes reader); read again.
+   * Any other Notes read failure fails the call.
+   * Plain text any caller and the agent can read: never store secrets.
+   * See [Notes](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes).
    */
   notes: string | null;
   /** Row insert time (RFC3339). */

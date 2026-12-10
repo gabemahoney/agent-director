@@ -1101,6 +1101,82 @@ accepted while the reuse was pending included, ends `not_started` with reason
 `sent_unconfirmed`. Confirmed Results stay readable through `get-delivery`
 afterwards; an unconfirmed Message has no lookup.
 
+## Notes
+
+Notes are caller-owned free text; agent-director assigns them no meaning.
+Set them only at `spawn`, fresh or reuse, through the CLI, MCP, Go or TypeScript.
+Omitted or empty input means no Notes. Templates do not supply them.
+Both CLI spellings accept the same text:
+
+```sh
+agent-director spawn --agent claude --delivery busy_send --cwd /tmp --notes 'Review the parser'
+agent-director spawn --agent claude --delivery busy_send --cwd /tmp --notes='Review the parser'
+```
+
+Plain text any caller and the agent can read: never store secrets.
+Notes provide no secrecy or access control. They never enter the launched
+agent's environment, tmux environment, argv, settings, hooks or pane, or
+agent-director trails, logs or errors. The agent can read them by calling
+agent-director, just as any other caller can.
+
+**Notes Rules:** valid UTF-8, no NUL byte, at most 1,024 bytes including
+newlines. Accepted text is returned byte for byte, without trimming,
+replacement or truncation. `ErrInvalidNotes` has exactly
+`err_details: {rule, limit_bytes}`, with `limit_bytes: 1024`. The first
+failing rule wins, in order: `invalid_utf8`, `nul_byte`, `too_long`.
+A refused spawn writes and launches nothing. MCP rejects malformed UTF-8
+and unpaired surrogate escapes before decoding can replace them;
+TypeScript rejects unpaired surrogates and NUL before starting a subprocess.
+The binary checks the UTF-8 byte limit.
+
+`get` and each found `get-many` entry always include `notes`: a string,
+with `""` meaning no Notes, or `null` meaning not read this time. A busy
+Notes read leaves `notes: null` and the call succeeds; read again.
+The exported Go `api.Get` also returns null through a store without the
+optional Notes read capability. Normal Client, CLI, MCP and TypeScript reads
+return a string when the Notes read succeeds. Any other Notes read failure
+fails the call; it never means known-empty text. Notes reflect their own
+read after the row read, so they may describe a later observation.
+`list` and `status` have no `notes` key.
+
+A resume keeps the Notes of the conversation it continues. If it replaces
+a reuse whose launch outcome stayed uncertain, that reuse's Notes are
+discarded and the earlier conversation's Notes show again. A resume that
+switches delivery copies the continued conversation's Notes; they show
+while the switch is pending and after publication. A failed switch restores
+that earlier conversation's Notes, which may differ from the text shown
+immediately before the switch. Reuse replaces Notes, clearing them when
+omitted or empty, including reuse by a process without Notes support.
+Pending reuse shows the reuse's Notes; failed reuse restores the earlier
+conversation's Notes. Ended and missing rows retain Notes until `expire`
+removes the row.
+
+A lead finds its children's IDs, then reads their Notes beside state:
+
+```sh
+agent-director list --parent <its-id>
+agent-director get-many child-a child-b
+```
+
+A fresh lead needs the previous parent's ID to find that parent's children;
+Notes do not change parentage. Use `get` for session details. Ordering,
+batching, the Id Cap and read guarantees are in
+[Reading many agents](#reading-many-agents).
+
+Check for agent-director **0.20.0** or later using the
+version checks above (`agent-director version`, MCP `version`, TypeScript
+`binaryVersion`). An older binary refuses `--notes` with
+`ErrInvalidFlags`. MCP `serve` versions at least 0.11.0 and below 0.20.0
+refuse spawn's `notes` as an unknown parameter with `ErrInvalidFlags`;
+0.10.x or earlier and 0.11.0-rc.1 (which reports 0.11.0) silently ignore it.
+A version that can switch a resume's delivery but lacks Notes support
+copies nothing: the row shows no Notes after its switch, and the earlier
+conversation's Notes if the switch fails. This includes a retained version
+to which resume delegates. A version without delivery switching keeps the
+continued conversation's Notes.
+A running `serve` keeps its version until restarted; check that process's
+version before relying on Notes.
+
 ## Reading many agents
 
 `list` returns Light Rows: `instance_id`, `state`, `displayed_state`,
@@ -1121,8 +1197,10 @@ commas, a leading `-`, global-flag spellings and `--`. Put global flags
 before the verb.
 
 Each `spawns` element is exactly that ID's `get` result, with every field and
-guarantee described for `get` in this contract. IDs with no record go to
-`not_found`; an `ended` or `missing` row with a record is found. Both fields
+guarantee described for `get` in this contract. An ID unknown at selection
+goes to `not_found`; an `ended` or `missing` row with a record is found.
+A row that disappears after selection, including between its row and Notes
+reads, fails the call with `ErrSpawnNotFound`. Both fields
 are always arrays, empty rather than null, each in the order the IDs were given.
 Any other read failure stops the call with both lists empty and no later ID
 read; earlier reads' committed observations stay recorded.

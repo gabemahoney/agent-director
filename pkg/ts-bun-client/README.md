@@ -128,6 +128,10 @@ field is not sent; any value, `false` included, is. They apply only to Covered
 Agents; a new launch busy send does not cover rejects with `ErrCantSend`. See
 [Busy-send options](../../docs/caller-contract.md#busy-send-options).
 
+`SpawnParams.notes?: string` supplies optional caller text.
+Plain text any caller and the agent can read: never store secrets.
+See [Notes](../../docs/caller-contract.md#notes).
+
 `reuse_finished: true` starts a fresh conversation on a finished id.
 For Claude, `resume({ instance_id: id, delivery: "busy_send" })` continues
 the latest recorded session. Other agents use `resume({ instance_id: id })`.
@@ -189,6 +193,13 @@ display keys are absent, never null (`result.displayed_state !== undefined`).
 See [Displayed states](../../docs/caller-contract.md#needs-intelligence-and-idle-screen-rows).
 `GetResult` and `ListRow`, but not `StatusResult`, carry
 `state_changed_at: string`; see [State change time](../../docs/caller-contract.md#state-change-time).
+
+`GetResult` (including each found `getMany` row) carries required
+`notes: string | null`. Empty text means no Notes; null means unread this
+time (store busy or no Notes reader): read again. Any other Notes read
+failure fails the call. `StatusResult` and `ListRow` omit it.
+Plain text any caller and the agent can read: never store secrets.
+See [Notes](../../docs/caller-contract.md#notes).
 
 `GetResult` (including each found `getMany` row) also carries
 `last_turn_errored: boolean | null`, always present; `StatusResult` and
@@ -898,6 +909,7 @@ Each error's class is in the
 
 | Error | When it fires |
 |---|---|
+| `ErrInvalidNotes` | Notes fail validation; see [Notes](../../docs/caller-contract.md#notes). |
 | `ErrInvalidFlags` | A parameter, key or parameter combination is invalid; no change or input occurred. |
 | `ErrTooManyIds` | `getMany` exceeds the configured Id Cap; carries `TooManyIdsDetails.id_cap`. |
 

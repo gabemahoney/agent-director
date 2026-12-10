@@ -150,6 +150,7 @@ func (s *Store) copyNotesForSwitchingResume(ctx context.Context, conn *sql.Conn,
 // independently of any earlier Row read. A valid binding with no table or
 // record returns ""; every other failure is an error. It never writes or
 // creates anything, and bounds its waits by maxWait (zero for API readers).
+// All future Notes readers MUST reuse it.
 func (s *Store) ReadNotes(instanceID string, maxWait time.Duration) (string, error) {
 	var text string
 	err := s.readWithin(maxWait, "", func(ctx context.Context, conn *sql.Conn) error {

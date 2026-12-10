@@ -53,6 +53,8 @@ type SpawnParams struct {
 	AgentDirectorLabels map[string]string
 
 	// Notes is optional caller-supplied text for the row.
+	// Plain text any caller and the agent can read: never store secrets.
+	// See https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes.
 	Notes string
 
 	// Agent is the agent the spawn is for, compared

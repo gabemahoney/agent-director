@@ -532,7 +532,7 @@ var Verbs = []VerbDef{
 			{
 				Name:          "notes",
 				Type:          "string",
-				Description:   "Optional caller-supplied text for the row.",
+				Description:   "Optional caller-supplied text for the row. Plain text any caller and the agent can read: never store secrets. See [Notes](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes).",
 				Required:      false,
 				Nullable:      false,
 				AllowEmpty:    true,
@@ -782,7 +782,7 @@ var Verbs = []VerbDef{
 			{Name: "jsonl_path", Type: "string", Description: "Current session's recorded transcript path; empty until a present path is recorded. An applied Claude or Codex main-agent hook can fill a missing path for the same session without replacing a recorded path. Claude state reads and sweeps also try conventional-path recovery. Resume tries this path, then for claude recomputes the current session's path from cwd + session_id (under a usable absolute CLAUDE_CONFIG_DIR from extra_env, otherwise ~/.claude). A codex row uses only its recorded path; resume never builds one for it. Older sessions are never candidates.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 			{Name: "session_id", Type: "string", Description: "Agent session id, recorded from the agent's hooks: Claude's is its transcript file's name, Codex's the session_id its hooks report. Empty until the first SessionStart.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 			{Name: "labels", Type: "map[string]string", Description: "Caller-supplied labels.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
-			{Name: "notes", Type: "string", Description: "Current Notes text, empty when none is stored. Null means unread this time (store busy or no Notes reader); read again.", Nullable: true, AllowEmpty: true, AllowedValues: nil},
+			{Name: "notes", Type: "string", Description: "Current Notes text, empty when none is stored. Null means unread this time (store busy or no Notes reader); read again. Any other Notes read failure fails the call. Plain text any caller and the agent can read: never store secrets. See [Notes](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes).", Nullable: true, AllowEmpty: true, AllowedValues: nil},
 			{Name: "started_at", Type: "timestamp", Description: "Row insert time.", Nullable: false, AllowEmpty: false, AllowedValues: nil},
 			{Name: "last_seen_at", Type: "timestamp", Description: "Last hook UPSERT time.", Nullable: false, AllowEmpty: false, AllowedValues: nil},
 			{Name: "state_changed_at", Type: "timestamp", Description: stateChangedAtText, Nullable: false, AllowEmpty: false, AllowedValues: nil},
@@ -821,7 +821,7 @@ var Verbs = []VerbDef{
 			},
 		},
 		ResultFields: []FieldDef{
-			{Name: "spawns", Type: "[]object", Description: "For each id with a record, in input order, exactly the row get returns, including outstanding_prompts and family_outstanding_prompts, plus notes. Null notes means unread this time (store busy or no Notes reader); read again. A busy Family read leaves that entry's Family field null and also its own outstanding_prompts null exactly for stored-relay-off Claude Code/Codex rows (unknown, never an all-clear); read again. Earlier row/request fields and other entries stand. The family summary is read after the row's own requests and may differ if facts change. See get's fields for element shapes, kinds, ordering and nullability, and docs/caller-contract.md \"Permission relay\" for recovery and tokenless answers. Never null; [] when none are found. Each row carries optional readiness_unavailable (string). " + readinessUnavailableText, Nullable: false, AllowEmpty: true, AllowedValues: nil},
+			{Name: "spawns", Type: "[]object", Description: "For each id with a record, in input order, exactly the row get returns, including outstanding_prompts and family_outstanding_prompts, plus notes (empty when none is stored). Null notes means unread this time (store busy or no Notes reader); read again. Any other Notes read failure fails the call. Plain text any caller and the agent can read: never store secrets. See [Notes](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes). A busy Family read leaves that entry's Family field null and also its own outstanding_prompts null exactly for stored-relay-off Claude Code/Codex rows (unknown, never an all-clear); read again. Earlier row/request fields and other entries stand. The family summary is read after the row's own requests and may differ if facts change. See get's fields for element shapes, kinds, ordering and nullability, and docs/caller-contract.md \"Permission relay\" for recovery and tokenless answers. Never null; [] when none are found. Each row carries optional readiness_unavailable (string). " + readinessUnavailableText, Nullable: false, AllowEmpty: true, AllowedValues: nil},
 			{Name: "not_found", Type: "[]string", Description: "Ids unknown at selection, in the order given. A row disappearing after selection fails the call with ErrSpawnNotFound. Never null; [] when every id is found.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 		},
 		ErrorNames: []string{

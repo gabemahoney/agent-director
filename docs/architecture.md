@@ -2929,8 +2929,10 @@ The [Codex resume goal check](#codex-resume-goal-check) has a separate,
 confined read-only path in `internal/spawn/codexgoalstore.go` for Codex's
 provider store. This exception permits no other direct database access.
 
-The separately owned `relay_off_prompts` table is outside this schema and
-the permanent core; see [Relay-off prompt storage](#relay-off-prompt-storage).
+The feature-owned `notes` table and the separately owned
+`relay_off_prompts` table are outside this schema and the permanent core;
+see [Caller Notes](#caller-notes) and
+[Relay-off prompt storage](#relay-off-prompt-storage).
 
 **Schema v21** lives in `internal/store/schema.go`, with the tables below and
 the busy-send core (see "v21: the permanent busy-send core" below). The v9 hop
@@ -3279,6 +3281,78 @@ columns to this same list. None has a CHECK constraint or an index.
 | `closed_at` | INTEGER (epoch ms) | a close of the Spawn's requests (`closeOrphanedRequests`): shared recovery's mark, waiting-keys pause, the terminal SessionEnd's move to `ended`, and resume's move to `pending` | When the close closed the request, which still awaited an answer when its Spawn was marked `missing` or ended, or when its finished Spawn was resumed (b.146 rule 12): an undecided one is also denied (`find_missing` for the mark, `ended` for the other closes); a decided one whose hook had not acked keeps its verdict. A closed request no longer awaits an answer (`PermissionRow.Closed`). NULL on every request no close closed; a decided pre-v7 request without an ack or completed pane answer is closed too, preserving its verdict. |
 | `proven_gone_at`, `proven_gone_how` | INTEGER (epoch ms), TEXT | a hook's proof (`ProveRequestsGone`, `internal/store/request_proof.go`), validated Cursor invocation proof (`CommitCursorProof`), a Cursor turn's end (`ProveCursorTurnEnded`), the PostToolUse close, a close of the Spawn's requests (`closeOrphanedRequests`), and `migrateV6toV7`'s phase 3 (`v7ProveFinishedSQL`) | When the agent proved the request's permission dialog gone (b.146 step 2c; see "Proofs by agent" under [The dialog hold](#the-dialog-hold-step-2c)), and how: `tool_ran` (a `PostToolUse`/`PostToolUseFailure` with its `tool_use_id`, which no Claude or Codex request records, b.wbs, or authenticated exact-request Cursor invocation proof under [Cursor authorization dataflow and authority](#cursor-authorization-dataflow-and-authority), where a failed MCP invocation proves only dialog closure; Codex has no tool-run proof), `turn_end` (the turn of the agent that asked ended after it was written; Claude's main-agent `Stop`, `StopFailure` or idle-prompt Notification, or Codex's main-agent `Stop` or `Interrupt`, proves a durably eligible request with no `agent_id` whose `created_at` is before the second the hook started, b.omt, and a Claude subagent's `SubagentStop` proves that subagent's requests (its `agent_id`) created before that second, b.wbs; on Cursor, the gateway proves every request of the completing prompt turn not already proven or closed, answered or not; pending tool proofs retain their flush path), `agent_gone` (on a non-Cursor row only: a close of its Spawn's requests, including the Codex move to `ended` after its verified process is gone and its end report is recorded, or the v6 → v7 hop on a row already `ended` or `missing`). The values are the `ProvenGone*` constants of `internal/store/permission.go`; `PermissionRow.ProvenGone` reports a proven request. Each is written once: a write never replaces an earlier proof. NULL until proven, every request recorded before v7 on a live row included; while NULL on a live relay-on Spawn, the request holds plain `send-keys` without a pane hash and `pause` (`ErrDialogMaybeOpen`), unless it is a Cursor request of an earlier launch (`PermissionRow.HoldsDialog`), and is never evicted at the cap (see "Cap-based GC"), and, while it also awaits an answer, holds the row (the writes and reads the `holdsRowSQL` Must use entry under [v11 proof eligibility](#v11-columns-durable-main-turn-proof-eligibility) lists; b.omt). Once set, the request holds the row no longer, even while it still awaits an answer. |
 | `spawns.idle_since` | TEXT (`CURRENT_TIMESTAMP`) | the idle-prompt Notification | When the main agent's idle-prompt Notification last landed; later hooks clear it except subagent lifecycle hooks and a state-preserving SessionStart (see [Event → state mapping](#event--state-mapping-srd-52)). |
+
+### Caller Notes
+
+`internal/store/notes_schema.go` declares the feature-owned `notes` table
+once: `(instance_id, conversation_id)` is its key, `text` is nonempty, and
+the Row foreign key cascades deletion. Empty Notes mean no record.
+Only nonempty spawn/reuse Notes create the table, inside their write
+transaction. Store open, migrations, core-schema checks and installers do
+nothing for Notes. Notes writes change neither core tables nor `row_version`.
+
+The Current Conversation is the candidate when present, otherwise the
+published conversation. `readNotesConversation` validates its binding,
+owner, store identity, publication, provider and coverage on the leased
+connection. **Must reuse:** `Store.ReadNotes` resolves that binding and
+reads text in one read transaction, independently of any earlier Row read.
+A valid binding with no table or record gives empty text; a malformed binding,
+wrong-kind object or invalid record is an error. It never creates or writes.
+
+**Must reuse:** `Store.writeNotes` is the one transaction-local Notes writer,
+including for future Notes operations. Its caller owns the write transaction
+and rolls it back on any error, including DDL and pruning. After writing or
+clearing the Current Conversation, cleanup retains only its published and
+candidate records, at most two per Row. Three core transactions call it:
+
+- `InsertPending` writes nonempty fresh spawn input after creating its
+  published conversation.
+- `ResetForReuse` writes nonempty reuse input after staging its candidate;
+  omitted or empty input leaves that new conversation without a Notes record.
+- `MoveToPendingWithLaunch` in `internal/store/resume_writes.go` calls
+  `copyNotesForSwitchingResume` immediately after `stageBusySendLaunch`.
+  Every `MoveToPending` variant reaches this path. Only a Switching Resume
+  has a candidate here: the copy reads the published source, never an
+  uncertain candidate replaced by staging, then uses `writeNotes` and its
+  cleanup. It checks for the table first; no source record means no write
+  or pruning. The copy never creates the table, emits no trail event and
+  fails the entire move if it fails.
+
+Fresh Notes are readable once `InsertPending` commits. Reuse publication
+selects its candidate. Pending reuse shows its new Notes; failed reuse
+restores the published binding and its Notes. Resume staging discards any
+retained uncertain candidate. A switch copies the published source and
+exposes the copy both pending and published; failed-switch restore exposes
+that source, not the abandoned candidate. Publication, restore, terminal
+writes and resumes that keep delivery add no Notes write. Expire/delete
+rely on the Row cascade. Ended/missing reads retain Notes.
+
+`pkg/api` projects Notes only on `get` and each `get-many` entry, after the
+Row read, with a zero-wait `ReadNotes`. The optional `notesReader` stays
+outside `GetStore`; `notesOf` unwraps `activeReadStore` to its source, so
+wrapping cannot hide the capability. Missing capability or `ErrStoreBusy`
+yields nil/JSON null without retry: unavailable this time, read again.
+Empty text means no Notes. Every other Notes read error fails the call;
+post-selection disappearance fails `get-many` with `ErrSpawnNotFound`.
+Neither `list` nor `status` projects or reads Notes.
+
+**Must reuse:** all Notes entry points use `validateNotes` in
+`pkg/api/notes.go` before side effects, with `ErrInvalidNotes` and
+`InvalidNotesDetails` from the shared error catalog/details. The checker
+preserves original bytes and orders encoding, NUL and byte-limit checks.
+MCP entry points use `validateRawNotes` and the existing `jsonStringValid`
+before decoding can replace malformed Unicode. TypeScript entry points use
+`notesFlag` in `src/internal/argv.ts`: reject unpaired surrogates/NUL before
+starting a subprocess and encode the value as one `--notes=<text>` token;
+the binary checks byte length. CLI Notes are an ordinary value-taking
+string flag under `ParseVerbGlobalFlags`, with no Notes pre-scan or change
+to `ParseGlobalFlags` or the other setup stages.
+
+Notes input goes only to store writes, never the launched agent's argv,
+environment, settings, hooks or pane. Trails, logs and errors omit its text;
+`notesSQLError` hides driver diagnostics while preserving the cause for
+classification. Public reads remain available to any caller, the agent
+included. [Notes](caller-contract.md#notes) owns the public contract.
 
 ### v11 columns: durable main-turn proof eligibility
 
@@ -5800,6 +5874,9 @@ envelope and rethrows them as the matching `Err*` subclass.
 
 Every arrow from a caller surface terminates at `pkg/api.Client`; no surface short-circuits to a lower layer.
 
+Notes reads and optional-capability handling are defined in
+[Caller Notes](#caller-notes).
+
 ### Shared active checks
 
 **Must reuse:** state reads and recovery sweeps use `checkActiveRows` and its
@@ -6200,6 +6277,9 @@ hidden or CLI-only flag, and none of them can run these operator actions.
 `pkg/ts-bun-client/` is the TypeScript client library for agent-director.
 It ships as a Bun-native ESM package (`type: "module"`, `target: "bun"`)
 and spawns the host's installed CLI binary as a subprocess per verb call.
+
+The [Notes transport](#caller-notes) preserves original text before any
+subprocess starts.
 
 ### Subprocess Client
 
@@ -9074,9 +9154,9 @@ pane eligibility may be added.
 ## Spawn Parameter Resolution
 
 `spawn` is implemented as a four-stage pipeline, preceded by two
-checks in the shared verb layer (the explicit id, then the
-`idle_screen` timeout override) and, for a caller-supplied id with no
-row, followed by the label scan before the launch. The boundaries exist
+checks after the [Notes validation](#caller-notes) in the shared verb
+layer (the explicit id, then the `idle_screen` timeout override) and, for a
+caller-supplied id with no row, followed by the label scan before the launch. The boundaries exist
 so each stage can be tested in isolation against synthesized input.
 
 `Resolve` takes a stated call `delivery` over the Template's value. After
@@ -26096,6 +26176,11 @@ fails the target instance's force INSERT, including route-unavailable refused
 attempts, while allowing Message admission and existing-force updates. CLI,
 MCP and TypeScript accepted-error tests reuse this cut; install after seeding.
 
+Notes fault tests MUST use `WriteFailNotesInsert` / `WriteFailNotesDelete`
+(`writefailfix.NotesInsert` / `NotesDelete`). They fail the target Row's
+Notes INSERT/UPSERT or DELETE, including clear/cascade/pruning, only after
+the table exists; installation never creates it. Other Rows remain writable.
+
 Native input additionally uses `WriteFailInputAttempt` (attempt INSERT,
 including UPSERT), `WriteFailInputTextIntent` (positive-byte attempt INSERT),
 `WriteFailInputCurrent` (launch/current UPDATE), and `WriteFailInputAuthority`
@@ -28482,6 +28567,42 @@ time, and check them with one:
 - Concrete-store write failures come only from `storefix.InjectWriteFailure`
   (see "storefix seeders" above). Writes behind a store interface fail
   through a failing wrapper of that interface.
+
+### Notes lifecycle and surface helpers (reusable test fixtures)
+
+Future Notes tests MUST reuse these helpers rather than add seeders, fault
+SQL, wire checkers or subprocess protocols:
+
+- `internal/store/notes_test.go`: `NotesSnapshotForTest` bridges the complete
+  `dbDump`; `NotesFinishForTest` bridges `busyLaunchFinish`'s synthetic
+  terminal evidence for external canonical-fault consumers.
+  `TestMixedVersionStoreDriver` in `busy_send_mixed_version_test.go` supports
+  `lifecycle-stage`, `lifecycle-publish` and `lifecycle-restore`, retaining
+  the matching staged operation and checking the exact historical commit.
+- `pkg/api/apitest`: `WithNotes` supplies `SeedSpawn`'s production
+  `InsertPending` input, never raw Notes SQL. `NotesReadSeed` and
+  `SeedNotesReadSurface` share paired empty/nonempty rows in every state.
+  `NotesListCase` / `NotesListCases` share exact filter selections;
+  `CheckNotesLightList` reuses the independent Light Row key checker and
+  requires selected IDs; `CheckNotesRead` checks exact full-row text and
+  presence. `ts-helper seed-spawn --notes` bridges the same canonical writer;
+  its labels input permits existing label filters.
+- `pkg/api/spawn_notes_privacy_test.go`: `notesBoundaryText` supplies the
+  exact 1,024-byte multilingual/whitespace boundary; `assertSpawnNotes`
+  checks the public read on an idle store; `assertNotesPrivate` requires a
+  real create observation and scans launch resources, diagnostics and every
+  new trail event. `invalidSpawnNotes` / `assertInvalidSpawnNotes` in
+  `spawn_test.go` share ordered-rule cases and typed error/details checks.
+  `reuseRequest.Notes` in `spawn_reuse_fixture_test.go` passes through
+  `reuseParams`, preserving the existing omitted-input behavior.
+- `cmd/agent-director/spawn_cli_test.go`: `checkCLISpawnNotes` uses the
+  existing CLI runner and public read checker, including `get-many`
+  agreement and optional genuine global flags.
+- `internal/mcp/helpers_test.go`: `runRawRequest` preserves raw malformed
+  Unicode and captures server diagnostics; `runOne` delegates to it.
+- `pkg/ts-bun-client/test/fixtures/epic-a/argv-recorder.sh` provides
+  `ARGV_NUL_FILE` for lossless arguments and `ARGV_FORWARD_CLI` for
+  forwarding to the real binary; ordinary recorder behavior is unchanged.
 
 ### apitest template factory (reusable test fixture)
 

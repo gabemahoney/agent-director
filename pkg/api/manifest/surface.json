@@ -90,7 +90,7 @@
         {
           "name": "notes",
           "type": "string",
-          "description": "Optional caller-supplied text for the row.",
+          "description": "Optional caller-supplied text for the row. Plain text any caller and the agent can read: never store secrets. See [Notes](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes).",
           "required": false,
           "nullable": false,
           "allow_empty": true,
@@ -764,7 +764,7 @@
         {
           "name": "notes",
           "type": "string",
-          "description": "Current Notes text, empty when none is stored. Null means unread this time (store busy or no Notes reader); read again.",
+          "description": "Current Notes text, empty when none is stored. Null means unread this time (store busy or no Notes reader); read again. Any other Notes read failure fails the call. Plain text any caller and the agent can read: never store secrets. See [Notes](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes).",
           "nullable": true,
           "allow_empty": true,
           "allowed_values": null
@@ -913,7 +913,7 @@
         {
           "name": "spawns",
           "type": "[]object",
-          "description": "For each id with a record, in input order, exactly the row get returns, including outstanding_prompts and family_outstanding_prompts, plus notes. Null notes means unread this time (store busy or no Notes reader); read again. A busy Family read leaves that entry's Family field null and also its own outstanding_prompts null exactly for stored-relay-off Claude Code/Codex rows (unknown, never an all-clear); read again. Earlier row/request fields and other entries stand. The family summary is read after the row's own requests and may differ if facts change. See get's fields for element shapes, kinds, ordering and nullability, and docs/caller-contract.md \"Permission relay\" for recovery and tokenless answers. Never null; [] when none are found. Each row carries optional readiness_unavailable (string). A current raw-pending Codex Start cannot be watched. version_unqualified includes an unsuccessful version probe. resume_goal: a qualified resume has a paused, blocked or usage_limited goal, or cannot rule one out: unknown location (including a custom SQLite home), missing/unopenable/busy store, another schema or undecodable row. An unreadable launch-socket server environment, including no running server on the first resume after a host restart, also gives resume_goal. Open string. Omitted without a current Start record reason, including watched/no-record Starts, other agents and rows that have left raw pending even during settling. A caller unable to read panes stops waiting for waiting and hands the row to a person or an LLM. The field authorizes nothing. See docs/caller-contract.md#pending-rows-and-startup-screens.",
+          "description": "For each id with a record, in input order, exactly the row get returns, including outstanding_prompts and family_outstanding_prompts, plus notes (empty when none is stored). Null notes means unread this time (store busy or no Notes reader); read again. Any other Notes read failure fails the call. Plain text any caller and the agent can read: never store secrets. See [Notes](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes). A busy Family read leaves that entry's Family field null and also its own outstanding_prompts null exactly for stored-relay-off Claude Code/Codex rows (unknown, never an all-clear); read again. Earlier row/request fields and other entries stand. The family summary is read after the row's own requests and may differ if facts change. See get's fields for element shapes, kinds, ordering and nullability, and docs/caller-contract.md \"Permission relay\" for recovery and tokenless answers. Never null; [] when none are found. Each row carries optional readiness_unavailable (string). A current raw-pending Codex Start cannot be watched. version_unqualified includes an unsuccessful version probe. resume_goal: a qualified resume has a paused, blocked or usage_limited goal, or cannot rule one out: unknown location (including a custom SQLite home), missing/unopenable/busy store, another schema or undecodable row. An unreadable launch-socket server environment, including no running server on the first resume after a host restart, also gives resume_goal. Open string. Omitted without a current Start record reason, including watched/no-record Starts, other agents and rows that have left raw pending even during settling. A caller unable to read panes stops waiting for waiting and hands the row to a person or an LLM. The field authorizes nothing. See docs/caller-contract.md#pending-rows-and-startup-screens.",
           "nullable": false,
           "allow_empty": true,
           "allowed_values": null

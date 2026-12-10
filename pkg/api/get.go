@@ -180,7 +180,9 @@ type SpawnRow struct {
 	Labels map[string]string `json:"labels"`
 	// Notes is the Current Conversation's text, empty when none is stored.
 	// Nil means Notes were not read this time (store busy or no Notes reader);
-	// read again.
+	// read again. Any other Notes read failure fails the call.
+	// Plain text any caller and the agent can read: never store secrets.
+	// See https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes.
 	Notes *string `json:"notes"`
 	// StartedAt is the time the row was inserted (spawn time).
 	StartedAt time.Time `json:"started_at"`

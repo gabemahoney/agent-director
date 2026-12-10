@@ -127,6 +127,10 @@ Go applications launching or resuming Cursor require an installed
 regular executable. See [Installation](../../docs/install.md). Cursor uses
 `Options.StorePath` too; no separate gateway or store parameter is needed.
 
+`SpawnParams.Notes string` supplies optional caller text.
+Plain text any caller and the agent can read: never store secrets.
+See [Notes](../../docs/caller-contract.md#notes).
+
 `SpawnParams.ReuseFinished` starts a fresh conversation on a finished id.
 For Claude, `Resume(api.ResumeParams{InstanceID: id, Delivery: &delivery})`
 continues the latest recorded session using the value above. Other agents use
@@ -252,6 +256,13 @@ Stores without evidence report unknown records. On error, the zero result's
 `SpawnRow` and `ListRow`, but not `StatusResult`, expose
 `StateChangedAt time.Time` (JSON `state_changed_at`); see
 [State change time](../../docs/caller-contract.md#state-change-time).
+
+`SpawnRow` (`Get` and each `GetMany` row) carries `Notes *string` (JSON
+`notes`, always present). Empty text means no Notes; nil/JSON null means
+unread this time (store busy or no Notes reader): read again. Any other
+Notes read failure fails the call. `StatusResult` and `ListRow` omit it.
+Plain text any caller and the agent can read: never store secrets.
+See [Notes](../../docs/caller-contract.md#notes).
 
 `SpawnRow` (`Get` and each `GetMany` row) also exposes
 `LastTurnErrored *bool` (JSON `last_turn_errored`, always present; nil encodes
@@ -792,6 +803,9 @@ returns an `api.PauseTimeoutDetails` value after exit keys were sent but
 `ended` was not observed. Its fields are `InspectionRequired`, `ExitKeysSent`,
 `ExitConfirmed` and `RowState`, with the shared meanings and recovery in
 [When pause cannot confirm exit](../../docs/caller-contract.md#when-pause-cannot-confirm-exit).
+
+For `ErrInvalidNotes`, `api.ErrDetails(err)` returns `InvalidNotesDetails`;
+see [Notes](../../docs/caller-contract.md#notes).
 
 For local `ErrCantSend`, `errors.Is` matches and `api.ErrDetails(err)` returns an
 `api.CantSendDetails` with `Class`, `Reason`, `ResendSafe` and `RetryWith`.
