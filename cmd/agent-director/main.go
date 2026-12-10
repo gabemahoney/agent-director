@@ -779,7 +779,7 @@ func setupClient(o clisetup.Overrides) (*pkgapi.Client, config.Config, error) {
 		if errors.As(err, &oe) {
 			name = oe.Name
 		}
-		if werr := writeError(os.Stderr, name, err.Error()); werr != nil {
+		if werr := writeEnvelope(os.Stderr, errorEnvelope{ErrName: name, ErrDescription: err.Error(), ErrDetails: pkgapi.ErrDetails(err)}); werr != nil {
 			return nil, config.Config{}, werr
 		}
 		return nil, config.Config{}, errDispatch

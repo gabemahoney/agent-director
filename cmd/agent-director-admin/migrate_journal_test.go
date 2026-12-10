@@ -505,10 +505,9 @@ func TestMigrateJournalCommitState(t *testing.T) {
 			args: func(_ *testing.T, c *commitCase) []string {
 				return append([]string{"--home", "~/elsewhere"}, c.args()...)
 			}},
-		// With HOME unset, the config is read from the literal relative path
-		// ~/.config/agent-director/config.toml under the working directory, and
-		// an empty db_path makes the store path's resolution need HOME.
-		{name: "ErrStoreOpen with no --store-path", want: before("ErrStoreOpen", "unknown"), home: func(*testing.T) string { return "" },
+		// b.n81: unavailable HOME refuses before reading cwd config bait.
+		// No valid store identity means the migration lock cannot be checked.
+		{name: "HOME unavailable with no --store-path", want: refused("invoking_home_unavailable", "unknown", ""), home: func(*testing.T) string { return "" },
 			setup: func(t *testing.T, c *commitCase) {
 				config := filepath.Join(c.dir, "~", ".config", "agent-director", "config.toml")
 				if err := os.MkdirAll(filepath.Dir(config), 0o700); err != nil {

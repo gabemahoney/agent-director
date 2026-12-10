@@ -16,7 +16,9 @@ tmux's global environment sets it. This applies to spawn, reuse and resume.
 Use an absolute directory. Pre-trust uses
 `<CLAUDE_CONFIG_DIR>/.claude.json`, and transcript lookup uses
 `<CLAUDE_CONFIG_DIR>/projects/`. With an empty or absent selection, pre-trust
-uses `~/.claude.json` and transcript lookup uses `~/.claude/projects/`.
+uses `~/.claude.json` and transcript lookup uses `~/.claude/projects/`,
+resolved against nonempty absolute HOME. A selected absolute config directory
+keeps these paths independent of HOME.
 An absent selection leaves the pane using tmux's environment, except a fresh
 launch with [ordinary delivery settings](settings.md#ordinary-delivery-launch-settings)
 unsets the variable and pins `HOME` to agent-director's home.

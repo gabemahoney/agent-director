@@ -15,6 +15,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/inputdelivery"
+	"github.com/gabemahoney/agent-director/internal/layout"
 )
 
 // DroidGuardCheckDeadline bounds both synthetic calls and their process-group
@@ -119,7 +120,7 @@ func resolveDroidGuard(r Resolved, cfg config.Config, deadline time.Duration) (R
 	if err != nil {
 		return r, droidGuardRefusal(0, guardListUnreadable)
 	}
-	home, _ := os.UserHomeDir()
+	home, _ := layout.HomeDir()
 	entries, err := parseDroidSecretPaths(data, home)
 	if err != nil {
 		return r, err

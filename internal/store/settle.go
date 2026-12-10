@@ -20,8 +20,7 @@ package store
 // function of one sqlite3_step the same 'now', so two uses in one statement
 // agree. unixepoch('subsec') is the clock's whole milliseconds as a float of
 // seconds; ROUND before the CAST keeps the float's error from truncating a
-// millisecond away. 'subsec' needs SQLite 3.42 or later; modernc.org/sqlite
-// v1.34.0 bundles 3.46.0.
+// millisecond away. 'subsec' needs SQLite 3.42 or later.
 const nowMsSQL = `CAST(ROUND(unixepoch('subsec') * 1000) AS INTEGER)`
 
 // committedDisplayStateSQL is the Displayed State the row shows as committed

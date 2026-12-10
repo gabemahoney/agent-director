@@ -1,10 +1,10 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -199,7 +199,7 @@ func (c *Client) settleRead() store.SettleRead {
 //
 // # Construction errors
 //
-// The two most common typed construction errors are:
+// Common typed construction errors are:
 //
 //   - [ErrStoreNotInitialized]: returned when opts.CreateIfMissing is false
 //     (the library default) and the database file does not exist. Either set
@@ -224,7 +224,12 @@ func (c *Client) settleRead() store.SettleRead {
 //     upgrade must be performed by an administrator via the agent-director
 //     install process.
 //
-// All are detectable via errors.Is:
+// Required HOME-relative paths refuse unset, empty or relative HOME. These
+// failures classify as ErrStoreOpen with ErrDetails returning {reason: no_home};
+// a [launch] tilde-value refusal retains ErrConfigMalformed. Absolute ConfigPath
+// and StorePath work without usable HOME when no loaded field needs it.
+//
+// The sentinels above are detectable via errors.Is:
 //
 //	client, err := api.New(api.Options{})
 //	if errors.Is(err, api.ErrStoreNotInitialized)     { /* ... */ }
@@ -238,13 +243,19 @@ func (c *Client) settleRead() store.SettleRead {
 // the store connection and any tmux-client resources. The idempotent close
 // contract means a deferred Close is always safe even if the caller also calls
 // Close explicitly on an early return path.
-func New(opts Options) (*Client, error) {
+func New(opts Options) (_ *Client, err error) {
+	defer func() {
+		var malformed *config.ConfigError
+		if errors.Is(err, layout.ErrNoHome) && !errors.As(err, &malformed) {
+			err = fmt.Errorf("%w: %w", store.ErrStoreOpen, err)
+		}
+	}()
 	// Step 1 — resolve ConfigPath default.
 	cfgPath := opts.ConfigPath
 	if cfgPath == "" {
 		cfgPath = defaultConfigPath
 	}
-	cfgPath, err := expandTilde(cfgPath)
+	cfgPath, err = expandTilde(cfgPath)
 	if err != nil {
 		return nil, fmt.Errorf("api: expand config path: %w", err)
 	}
@@ -254,10 +265,7 @@ func New(opts Options) (*Client, error) {
 	}
 	// Explicit config/store paths work without HOME. Retain any failure for
 	// delegation, the only path that needs this additional home reference.
-	home, homeErr := os.UserHomeDir()
-	if homeErr == nil {
-		home, homeErr = filepath.Abs(home)
-	}
+	home, homeErr := layout.HomeDir()
 
 	// Step 1b — resolve Logger default.
 	logger := opts.Logger
@@ -266,7 +274,7 @@ func New(opts Options) (*Client, error) {
 	}
 
 	// Step 2 — load config.
-	cfg, err := config.Load(cfgPath)
+	cfg, err := config.LoadForClient(cfgPath, opts.StorePath != "")
 	if err != nil {
 		return nil, fmt.Errorf("api: load config: %w", err)
 	}

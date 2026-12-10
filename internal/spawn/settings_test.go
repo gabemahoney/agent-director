@@ -15,6 +15,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/installversion"
 	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/cwdfix"
 )
 
 // withStubExe redirects executablePath for the duration of a test so JSON
@@ -80,6 +81,35 @@ func TestHelpHookBinPathUnderConfigDir(t *testing.T) {
 		t.Fatalf("synthesizeSettings: %v", err)
 	}
 	assertExecFormSettings(t, settings, "/opt/ad/bin/agent-director", want+" help", cfg, false)
+}
+
+// b.n81: help hooks must never embed a cwd-relative executable when HOME
+// cannot resolve the stable installed binary. The absolute control is above.
+func TestHelpHookUnusableHome(t *testing.T) {
+	for _, home := range []string{"unset", "", "rel"} {
+		t.Run(home, func(t *testing.T) {
+			cwd := cwdfix.Temp(t)
+			t.Setenv("HOME", home)
+			if home == "unset" {
+				if err := os.Unsetenv("HOME"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := runtimeHomeTree(t, cwd)
+			if path, err := helpHookBinPath(); err == nil || path != "" {
+				t.Errorf("helpHookBinPath = %q, %v; want empty path and refusal", path, err)
+			}
+			withStubExe(t, "/opt/ad/bin/agent-director")
+			cfg := config.Default()
+			cfg.Defaults.InjectHelpHook = true
+			if settings, err := synthesizeSettings(Resolved{SpawnParams: SpawnParams{InstanceID: "id-home"}}, cfg); err == nil || settings != "" {
+				t.Errorf("synthesizeSettings accepted unusable HOME: %d output bytes, error=%v", len(settings), err)
+			}
+			if after := runtimeHomeTree(t, cwd); !reflect.DeepEqual(after, before) {
+				t.Errorf("help hook resolution changed cwd: before=%v after=%v", before, after)
+			}
+		})
+	}
 }
 
 // settingsShape is the part of the synthesized settings the permission tests read.

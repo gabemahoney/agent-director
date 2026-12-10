@@ -5,11 +5,44 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/testsupport/cwdfix"
 )
+
+// b.n81 baseline green: optional context composition skips an unusable HOME
+// rather than reading cwd-based Claude settings or adding a diagnostic.
+func TestClaudeContextUnusableHomeSkipsComposition(t *testing.T) {
+	for _, home := range []string{"unset", "", "rel"} {
+		t.Run(home, func(t *testing.T) {
+			cwd := cwdfix.Temp(t)
+			bait := filepath.Join(cwd, "rel", ".claude", "settings.json")
+			if err := os.MkdirAll(filepath.Dir(bait), 0700); err != nil {
+				t.Fatal(err)
+			}
+			seedFile(t, bait, `{"statusLine":{"command":"cwd bait"}}`)
+			t.Setenv("HOME", home)
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			if home == "unset" {
+				if err := os.Unsetenv("HOME"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := runtimeHomeTree(t, cwd)
+			top := map[string]any{"existing": "preserved"}
+			composeContextStatuslines(Resolved{SpawnParams: SpawnParams{CWD: cwd}}, "/opt/ad", top)
+			if !reflect.DeepEqual(top, map[string]any{"existing": "preserved"}) {
+				t.Errorf("unsafe HOME composed context settings: %v", top)
+			}
+			if after := runtimeHomeTree(t, cwd); !reflect.DeepEqual(after, before) {
+				t.Errorf("context composition changed bait: before=%v after=%v", before, after)
+			}
+		})
+	}
+}
 
 func TestClaudeContextStatuslineComposition(t *testing.T) {
 	for _, name := range []string{"none", "user", "project overrides user", "local overrides project", "selected sources", "jsonc", "unresolved", "ancestor local", "inherited config", "explicit empty config", "explicit config override"} {

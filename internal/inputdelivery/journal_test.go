@@ -2,11 +2,83 @@ package inputdelivery
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"syscall"
 	"testing"
+
+	"github.com/gabemahoney/agent-director/internal/testsupport/cwdfix"
 )
+
+// b.n81: relative HOME must be refused before native input creates any
+// journal directories or lock files, including when Open later finds no launch.
+func TestNativeInputUnusableHome(t *testing.T) {
+	// Serial: native paths resolve process HOME and cwd.
+	for _, home := range []string{"unset", "", "rel"} {
+		t.Run(home, func(t *testing.T) {
+			cwd := cwdfix.Temp(t)
+			if err := os.Mkdir(filepath.Join(cwd, "rel"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			writeEvidence(t, filepath.Join(cwd, "rel", "keep"), []byte("bait"))
+			t.Setenv("HOME", home)
+			if home == "unset" {
+				if err := os.Unsetenv("HOME"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := nativeHomeTree(t, cwd)
+			id := Identity{StoreID: "0123456789abcdef", Token: "fedcba9876543210", Agent: "claude", CWD: cwd}
+			if path, err := launchDir(id.StoreID, id.Token); err == nil || path != "" {
+				t.Errorf("launchDir = %q, %v; want empty path and refusal", path, err)
+			}
+			persist := &evidencePersistence{}
+			session, err := (Native{Store: persist}).Open(id)
+			if session != nil {
+				_ = session.Close()
+			}
+			if err == nil {
+				t.Error("Native.Open accepted unusable HOME")
+			}
+			observed := &ProgramVersion{Program: "/synthetic/claude", Output: "2.1.280 (Claude Code)"}
+			if _, _, err := PrepareWithVersion(id, []string{observed.Program}, nil, true, observed, persist); err == nil {
+				t.Error("PrepareWithVersion accepted unusable HOME")
+			}
+			if persist.launch != nil {
+				t.Error("unusable HOME persisted a native launch")
+			}
+			if after := nativeHomeTree(t, cwd); !reflect.DeepEqual(after, before) {
+				t.Errorf("native input changed cwd bait tree: before=%v after=%v", before, after)
+			}
+		})
+	}
+}
+
+func nativeHomeTree(t *testing.T, root string) map[string]string {
+	t.Helper()
+	state := map[string]string{}
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		data := []byte(nil)
+		if info.Mode().IsRegular() {
+			data, err = os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+		}
+		state[path] = fmt.Sprintf("%v:%x", info.Mode(), sha256.Sum256(data))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
 
 func TestJournalRejectsCorruptIntent(t *testing.T) {
 	t.Parallel()

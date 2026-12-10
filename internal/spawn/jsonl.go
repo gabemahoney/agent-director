@@ -2,8 +2,9 @@ package spawn
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
+
+	"github.com/gabemahoney/agent-director/internal/layout"
 )
 
 // JsonlPath returns the absolute on-disk path of the JSONL transcript
@@ -30,13 +31,12 @@ import (
 // callers must use JsonlPathIn with the config dir from the row's
 // ExtraEnv (see resumeImpl's fallback in pkg/api/resume.go).
 func JsonlPath(cwd, sessionID string) (string, error) {
-	// Validate before the os.UserHomeDir() syscall so an empty sessionID
-	// reports against JsonlPath (not JsonlPathIn) and pays no needless
-	// syscall.
+	// Validate before resolving HOME so an empty sessionID reports against
+	// JsonlPath (not JsonlPathIn) and needs no home lookup.
 	if sessionID == "" {
 		return "", fmt.Errorf("JsonlPath: sessionID is empty")
 	}
-	home, err := os.UserHomeDir()
+	home, err := layout.HomeDir()
 	if err != nil {
 		return "", fmt.Errorf("JsonlPath: home dir: %w", err)
 	}

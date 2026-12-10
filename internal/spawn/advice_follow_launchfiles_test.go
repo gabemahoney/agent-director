@@ -24,8 +24,10 @@ func TestAdviceFollow_A31_LaunchDirectoryRefusal(t *testing.T) {
 		{"group writable", ".config", "2775", "g-w", os.ModeSetgid | 0775},
 		{"other writable", ".config", "2777", "go-w", os.ModeSetgid | 0777},
 		{"private launch", ".config/agent-director/launch", "0755", "00700", 0755},
-		{"setgid private launch", ".config/agent-director/launch", "2700", "00700", os.ModeSetgid | 0700},
 		{"setuid private launch", ".config/agent-director/launch", "4700", "00700", os.ModeSetuid | 0700},
+		{"sticky private launch", ".config/agent-director/launch", "1700", "00700", os.ModeSticky | 0700},
+		{"setgid group access", ".config/agent-director/launch", "2710", "00700", os.ModeSetgid | 0710},
+		{"other access", ".config/agent-director/launch", "0701", "00700", 0701},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()

@@ -139,6 +139,10 @@ func TestCursorRecoveryCompletionCannotRestartCancellationDeadline(t *testing.T)
 
 func TestCursorControlDeadlineSupervisesBlockedTranscriptSync(t *testing.T) {
 	// Serial: Run and the verified runtime fixture own process-wide environment.
+	// A finite watchdog for failure cleanup after the controller returns, sized from
+	// process_linux.go termination's 3s request + 5s confirmation watchdogs;
+	// it is not a proven bound for every cleanup step.
+	const cleanupWatchdog = 8 * time.Second
 	for _, mode := range []string{"idle interrupt", "idle exit", "busy", "start gate", "busy timer"} {
 		t.Run(mode, func(t *testing.T) {
 			kind, initial := "input_control", ""
@@ -149,8 +153,35 @@ func TestCursorControlDeadlineSupervisesBlockedTranscriptSync(t *testing.T) {
 				kind = "submission_started"
 			}
 			barrier, opener := newRecordBarrier(t, kind)
-			c := beginCursorSession(t, initial, opener)
+			deadlines := make(chan time.Time, 1)
+			repeats := make(chan time.Time, 1)
+			returned := make(chan time.Time, 1)
+			stop := make(chan struct{})
+			options := Options{
+				InitialPrompt: initial,
+				afterCancellationDeadline: func(_ int, _, until time.Time) {
+					select {
+					case deadlines <- until:
+					case <-stop:
+					}
+				},
+				afterRepeatedCancellationControl: func(_, _, until time.Time) {
+					select {
+					case repeats <- until:
+					case <-stop:
+					}
+				},
+				beforeControllerCleanup: func(error) {
+					select {
+					case returned <- time.Now():
+					case <-stop:
+					}
+				},
+			}
+			c := beginCursorSessionWithOptions(t, options, cursorfix.Scenario{SessionID: "synthetic-session-1", Requests: []json.RawMessage{}}, opener, terminalLoop)
 			defer barrier.unblock()
+			// Release observer sends before unblocking Sync and fixture cleanup sends /exit.
+			defer close(stop)
 			c.wait(t, "ready", func() bool { return bytes.Contains(c.pane.bytes(), []byte("Cursor ready")) })
 			if mode == "busy" || mode == "busy timer" {
 				c.wait(t, "active peer receipt", func() bool { return len(c.prompts(t)) == 1 })
@@ -171,12 +202,41 @@ func TestCursorControlDeadlineSupervisesBlockedTranscriptSync(t *testing.T) {
 			if mode == "start gate" {
 				c.keys(t, "\x03")
 			}
+			var until time.Time
+			select {
+			case until = <-deadlines:
+			case <-time.After(testWaitBudget(time.Second)):
+				t.Fatal("first control did not select a cancellation deadline")
+			}
 			// Repetition is finite and must not replace the first cancellation deadline.
 			if mode != "busy timer" {
-				c.keys(t, "\x03\x03")
+				for n := 0; n < 2; n++ {
+					c.keys(t, "\x03")
+					select {
+					case repeatedUntil := <-repeats:
+						if !repeatedUntil.Equal(until) {
+							t.Fatalf("repeated control changed deadline: got %s, want %s", repeatedUntil, until)
+						}
+					case <-time.After(testWaitBudget(time.Second)):
+						t.Fatal("repeated control was not handled during blocked Sync")
+					}
+				}
 			}
-			err := c.awaitFailure(t, cancelWait+time.Second)
-			failedAt := time.Now()
+			// b.kyr: the controller must return within 1s of the selected deadline in every mode (asserted below).
+			// Run must still finish within the cleanup watchdog. Post-loop protected writes
+			// retain the captured deadline in session.go's final dispositions and records;
+			// product code enforces their deadline, not this test's cleanup timing.
+			err := c.awaitFailure(t, time.Until(until.Add(time.Second+cleanupWatchdog)))
+			runReturnedAt := time.Now()
+			var returnedAt time.Time
+			select {
+			case returnedAt = <-returned:
+			default:
+				t.Fatal("controller return was not observed")
+			}
+			if returnedAt.Sub(until) > time.Second {
+				t.Fatal("gateway exceeded original finite bound")
+			}
 			if mode == "busy timer" {
 				if err.Error() != "Cursor ACP operation timed out" {
 					t.Fatalf("parked control Sync did not expire through the operation timer: %v", err)
@@ -188,14 +248,11 @@ func TestCursorControlDeadlineSupervisesBlockedTranscriptSync(t *testing.T) {
 						break
 					}
 				}
-				if consumed.IsZero() || failedAt.Sub(consumed) < cancelWait {
+				if consumed.IsZero() || returnedAt.Sub(consumed) < cancelWait {
 					t.Fatal("parked control expired before its original consumption deadline")
 				}
 			}
-			if time.Since(started) > cancelWait+time.Second {
-				t.Fatal("repeated control extended deadline")
-			}
-			t.Logf("blocked %s: %v after %s", kind, err, time.Since(started))
+			t.Logf("blocked %s: %v after %s; controller returned %s after deadline; Run returned %s after deadline", kind, err, time.Since(started), returnedAt.Sub(until), runReturnedAt.Sub(until))
 			var pid int
 			rawPID, err := os.ReadFile(c.e.runtime.PID)
 			if err != nil {

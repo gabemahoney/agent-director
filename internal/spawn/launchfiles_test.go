@@ -25,6 +25,61 @@ func laneFiles(t *testing.T, token string) ComposedLaunch {
 	return ComposedLaunch{Files: []LaunchFile{{Path: filepath.Join(dir, "droid-settings.json"), Content: []byte(`{"model":"model"}`)}}}
 }
 
+// b.19k: restored owner-only directories may carry setgid at any private level.
+func TestLaunchDirectoriesSetgid(t *testing.T) {
+	for _, component := range []string{"launch", "launch/store", "launch/store/token"} {
+		for _, operation := range []string{"prepare", "wake", "reclaim"} {
+			// Preparation deliberately refuses an existing token directory.
+			if component == "launch/store/token" && operation == "prepare" {
+				continue
+			}
+			t.Run(component+"/"+operation, func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				c := laneFiles(t, "token")
+				dir := filepath.Dir(c.Files[0].Path)
+				path := filepath.Join(home, ".config/agent-director", component)
+				if operation == "reclaim" {
+					if err := PrepareLaunchFiles(c, "store", "token", nil); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.MkdirAll(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(path, os.ModeSetgid|0700); err != nil {
+					t.Fatal(err)
+				}
+				switch operation {
+				case "prepare":
+					if err := PrepareLaunchFiles(c, "store", "token", nil); err != nil {
+						t.Fatalf("prepare through 2700 %s: %v", component, err)
+					}
+					if got, err := os.ReadFile(c.Files[0].Path); err != nil || !bytes.Equal(got, c.Files[0].Content) {
+						t.Fatalf("settings = %q, %v; want %q", got, err, c.Files[0].Content)
+					}
+				case "wake":
+					got, err := PrepareBusySendWake("store", "token")
+					if want := filepath.Join(dir, store.BusySendWakeFile); err != nil || got != want {
+						t.Fatalf("wake through 2700 %s = %q, %v; want %q", component, got, err, want)
+					}
+					if info, err := os.Lstat(got); err != nil || info.Mode() != 0600 || info.Size() != 0 {
+						t.Fatalf("wake file = %v, %v; want empty regular 0600 file", info, err)
+					}
+				case "reclaim":
+					var logs bytes.Buffer
+					ReclaimLaunchFiles("store", "token", log.New(&logs, "", 0))
+					if logs.Len() != 0 {
+						t.Errorf("reclaim through 2700 %s: %s", component, &logs)
+					}
+					if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+						t.Fatalf("token directory after reclaim: %v; want removed", err)
+					}
+				}
+			})
+		}
+	}
+}
+
 // readinessFiles describes the two on-disk alternatives without probing an agent.
 func readinessFiles(t *testing.T, token string, watched bool) ComposedLaunch {
 	t.Helper()
@@ -36,6 +91,92 @@ func readinessFiles(t *testing.T, token string, watched bool) ComposedLaunch {
 		c.Directories = []string{filepath.Join(dir, "codex-log")}
 	}
 	return c
+}
+
+// b.19k: the readiness reader and selective reclaim share the launch traversal.
+func TestCodexReadinessSetgidLaunch(t *testing.T) {
+	for _, operation := range []string{"read", "reclaim"} {
+		t.Run(operation, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			c := readinessFiles(t, "token", true)
+			c.Files = append(c.Files, laneFiles(t, "token").Files...)
+			if err := PrepareLaunchFiles(c, "store", "token", nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(filepath.Join(home, ".config/agent-director/launch"), os.ModeSetgid|0700); err != nil {
+				t.Fatal(err)
+			}
+			if operation == "read" {
+				got, found, err := ReadCodexReadinessRecord("store", "token")
+				if err != nil || !found || got != (CodexReadinessRecord{Watched: true}) {
+					t.Fatalf("read through 2700 launch: %+v, %v, %v", got, found, err)
+				}
+			} else {
+				var logs bytes.Buffer
+				ReclaimCodexReadinessFiles("store", "token", log.New(&logs, "", 0))
+				if logs.Len() != 0 {
+					t.Errorf("readiness reclaim through 2700 launch: %s", &logs)
+				}
+				for _, path := range []string{c.Files[0].Path, c.Directories[0]} {
+					if _, err := os.Lstat(path); !os.IsNotExist(err) {
+						t.Errorf("readiness resource retained: %s: %v", path, err)
+					}
+				}
+			}
+			if got, err := os.ReadFile(c.Files[1].Path); err != nil || !bytes.Equal(got, c.Files[1].Content) {
+				t.Fatalf("settings changed: %q, %v", got, err)
+			}
+		})
+	}
+}
+
+// b.19k: only setgid is safe on a restored Codex log directory.
+func TestCodexLogDirectoryModes(t *testing.T) {
+	for _, tc := range []struct {
+		mode os.FileMode
+		text string
+	}{
+		{os.ModeSetgid | 0700, "2700"},
+		{os.ModeSetuid | 0700, "4700"},
+		{os.ModeSticky | 0700, "1700"},
+		{os.ModeSetgid | 0710, "2710"},
+		{0701, "0701"},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			c := readinessFiles(t, "token", true)
+			if err := PrepareLaunchFiles(c, "store", "token", nil); err != nil {
+				t.Fatal(err)
+			}
+			path := c.Directories[0]
+			file := filepath.Join(path, "codex-tui.log")
+			if err := os.WriteFile(file, []byte("owned log"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(path, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			var logs bytes.Buffer
+			ReclaimLaunchFiles("store", "token", log.New(&logs, "", 0))
+			if tc.text == "2700" {
+				if logs.Len() != 0 {
+					t.Errorf("reclaim 2700 codex-log: %s", &logs)
+				}
+				if _, err := os.Lstat(filepath.Dir(path)); !os.IsNotExist(err) {
+					t.Fatalf("token directory after log reclaim: %v; want removed", err)
+				}
+				return
+			}
+			detail := fmt.Sprintf("launch directory %q has mode %s; run chmod 00700 '%s'", path, tc.text, path)
+			if !strings.Contains(logs.String(), detail) {
+				t.Errorf("reclaim warning = %s; want %q", &logs, detail)
+			}
+			if got, err := os.ReadFile(file); err != nil || string(got) != "owned log" {
+				t.Fatalf("refused log changed: %q, %v", got, err)
+			}
+		})
+	}
 }
 
 func TestCodexReadinessPreparation(t *testing.T) {

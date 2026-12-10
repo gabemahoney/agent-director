@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/testsupport/faketmuxfix"
 	"github.com/gabemahoney/agent-director/internal/trail"
 	"golang.org/x/sys/unix"
 )
@@ -24,6 +25,8 @@ func TestCursorSignalsRemainCapturedThroughTerminalRestore(t *testing.T) {
 		t.Skip("isolated signal teardown regression")
 	}
 	if os.Getenv("AD_TEST_CURSOR_SIGNAL_TEARDOWN") != "1" {
+		// b.1jw: warm Go's build cache before the deadline; the child's own build then needs only cache hits and a link.
+		faketmuxfix.Binary(t)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCursorSignalsRemainCapturedThroughTerminalRestore$", "-test.v")

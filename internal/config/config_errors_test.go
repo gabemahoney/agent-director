@@ -584,16 +584,17 @@ func TestLoadRefusesLaunchTildeWithoutHome(t *testing.T) {
 
 			var ce *config.ConfigError
 			want := `refused [launch] values: claude_path = "~/bin/claude", which must be an absolute path or start with "~/", ` +
-				`but HOME is unset or empty so "~/" cannot be resolved; use an absolute path; ` +
+				`but HOME is unset, empty or not absolute so "~/" cannot be resolved; use an absolute path; ` +
 				`droid_rules_path = "~/rules.json", which must be an absolute path or start with "~/", ` +
-				`but HOME is unset or empty so "~/" cannot be resolved; use an absolute path; ` +
+				`but HOME is unset, empty or not absolute so "~/" cannot be resolved; use an absolute path; ` +
 				`droid_secret_paths_file = "~/paths.txt", which must be an absolute path or start with "~/", ` +
-				`but HOME is unset or empty so "~/" cannot be resolved; use an absolute path` + ". An empty value counts as unset."
+				`but HOME is unset, empty or not absolute so "~/" cannot be resolved; use an absolute path` + ". An empty value counts as unset."
 			if !errors.As(err, &ce) || ce.Err.Error() != want {
 				t.Fatalf("Load error = %v; want a ConfigError describing %q", err, want)
 			}
 			for _, value := range []string{"", "/lists/paths.txt"} {
-				cfg, err := config.Load(makeConfigFile(t, "[launch]\nclaude_path = \"\"\ncodex_path = \"/b/codex\"\ndroid_secret_paths_file = "+quoted(value)+"\n"))
+				base := "[store]\ndb_path = " + quoted(filepath.Join(t.TempDir(), "state.db")) + "\n[log]\nerror_log_path = " + quoted(filepath.Join(t.TempDir(), "errors.log")) + "\n"
+				cfg, err := config.Load(makeConfigFile(t, base+"[launch]\nclaude_path = \"\"\ncodex_path = \"/b/codex\"\ndroid_secret_paths_file = "+quoted(value)+"\n"))
 				if err != nil || cfg.Launch != (config.Launch{CodexPath: "/b/codex", DroidSecretPathsFile: value}) {
 					t.Errorf("absolute and empty values without HOME: Load = %+v, %v; want them to load", cfg.Launch, err)
 				}

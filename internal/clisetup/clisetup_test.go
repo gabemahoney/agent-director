@@ -1,6 +1,7 @@
 package clisetup_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,8 +12,59 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/clisetup"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/cwdfix"
 	pkgapi "github.com/gabemahoney/agent-director/pkg/api"
 )
+
+// b.n81: HOME setup failures are StoreOpen/no_home, never malformed TOML.
+func TestN81OpenHomeClassification(t *testing.T) {
+	for _, home := range []string{"unset", "", "rel", "malformed-control"} {
+		t.Run(home, func(t *testing.T) {
+			cwd := cwdfix.Temp(t)
+			malformed := home == "malformed-control"
+			if malformed {
+				home = t.TempDir()
+			}
+			setHome(t, home, home == "unset")
+			if malformed {
+				dir := filepath.Join(home, ".config", "agent-director")
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[malformed"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := homeTree(t, cwd)
+			client, _, err := clisetup.Open(clisetup.Overrides{})
+			if client != nil {
+				_ = client.Close()
+				t.Error("Open returned a client")
+			}
+			want := "ErrStoreOpen"
+			if malformed {
+				want = "ErrConfigMalformed"
+			}
+			var oe *clisetup.OpenError
+			if !errors.As(err, &oe) || oe.Name != want {
+				t.Errorf("Open = %v; want OpenError %s", err, want)
+			}
+			for _, wrapped := range []error{err, fmt.Errorf("outer: %w", err)} {
+				b, marshalErr := json.Marshal(pkgapi.ErrDetails(wrapped))
+				want := `{"reason":"no_home"}`
+				if malformed {
+					want = "null"
+				}
+				if marshalErr != nil || string(b) != want {
+					t.Errorf("details=%s, %v; want %s", b, marshalErr, want)
+				}
+			}
+			if after := homeTree(t, cwd); fmt.Sprint(after) != fmt.Sprint(before) {
+				t.Errorf("Open changed cwd: %v -> %v", before, after)
+			}
+		})
+	}
+}
 
 // TestAPIOptions: the overrides' store path and tmux command pass through, and
 // a missing store is created unless --create-if-missing false set it off (Pin 1, b.78b).

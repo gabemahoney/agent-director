@@ -64,9 +64,9 @@ func ListVersions(root string) (InstalledVersions, error) {
 // VersionInstallRoot uses only the invocation's effective home. Unlike a
 // Client, it neither parses config.toml nor resolves a configured store path.
 func VersionInstallRoot() (string, error) {
-	home, err := os.UserHomeDir()
+	home, err := layout.HomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Abs(layout.Dir(home))
+	return layout.Dir(home), nil
 }

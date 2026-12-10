@@ -103,6 +103,8 @@ func seconds(d time.Duration) string {
 func TestTmuxTimeoutsApplied(t *testing.T) {
 	// Serial: it sets HOME with t.Setenv.
 	withTempHome(t)
+	// b.k37: publish the shared fake's environment before parallel cases.
+	faketmuxfix.Binary(t)
 	cases := []struct {
 		name string
 		ms   map[config.TmuxKey]int64 // nil: no [tmux] settings

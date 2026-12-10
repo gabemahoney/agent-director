@@ -332,6 +332,14 @@ func sweepFrom(t *testing.T, s api.FindMissingStore, pc api.ProcChecker, o fmSwe
 	return mustSweep(t, s, pc, o), lg, before
 }
 
+// dumpSweepOnFailure is deferred by real-store assertions to retain write errors and per-row outcomes.
+func dumpSweepOnFailure(t *testing.T, res api.FindMissingResult, lg *recordingLogger) {
+	t.Helper()
+	if t.Failed() {
+		t.Logf("sweep log = %q; checks = %s", lg.lines, jsonOf(t, res.Checks))
+	}
+}
+
 // ticksSince drains accepted bounded records, then returns id's ad.find_missing.tick lines written after the
 // first before trail lines. Callers holding the writer must release it before reading ticks.
 func ticksSince(t *testing.T, before int, id string) []map[string]any {

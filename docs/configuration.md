@@ -4,7 +4,10 @@
 unless `--no-hooks`; all fields optional). `HOME` decides the directory;
 `XDG_CONFIG_HOME` is not read. The templates directory
 (`~/.config/agent-director/templates/`) lives in the same directory, and a
-relative `db_path` or `error_log_path` is joined onto it:
+relative `db_path` or `error_log_path` is joined onto it. Resolving these paths,
+the default config path or a `~/` value requires nonempty absolute HOME;
+absolute paths do not. No path falls back to the working directory or the
+passwd home. See [HOME refusals](caller-contract.md#caller-contract).
 
 ```toml
 [defaults]
@@ -98,9 +101,9 @@ defaulted (the `[relay] poll_*` keys and `permission_request_cap` aside); a
 misspelt key is ignored. The old name of `[defaults] disable_ask_user` is
 refused with `ErrConfigMalformed`, which names `disable_ask_user`, not ignored.
 A `[launch]` value that is not an absolute path or a `~/` path (a blank, a
-relative path, `~` alone or `~user/...`), or a `~/` path while `HOME` is unset
-or empty, is refused with `ErrConfigMalformed`, which names the key; an empty
-value is unset. After editing, check the file with `agent-director list`.
+relative path, `~` alone or `~user/...`), or a `~/` path while `HOME` is unset,
+empty or not absolute, is refused with `ErrConfigMalformed`, which names the
+key; an empty value is unset. After editing, check the file with `agent-director list`.
 What a refusal stops: [`ErrConfigMalformed`](caller-contract.md).
 
 ## When a change takes effect

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/gabemahoney/agent-director/internal/layout"
 )
 
 // composeContextStatuslines preserves each selected user command and its display
@@ -13,7 +15,7 @@ import (
 // direct parent for the capacity-only hook. No settings file is written.
 // If settings cannot be resolved safely, leave the native settings untouched.
 func composeContextStatuslines(r Resolved, exe string, top map[string]any) {
-	home, err := os.UserHomeDir()
+	home, err := layout.HomeDir()
 	if err != nil {
 		return
 	}

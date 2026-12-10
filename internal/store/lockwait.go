@@ -48,9 +48,33 @@ const DefaultLockWait time.Duration = -1
 const connGrab = time.Millisecond
 
 // A zero lock wait permits an uncontended write, including its commit. It
-// cannot mean zero execution time. This fixed budget fits the existing one
-// second return allowance and is always cut by an enclosing call deadline.
+// cannot mean zero execution time. This production default fits the existing
+// one second return allowance and is always cut by an enclosing call deadline.
 const immediateWorkBudget = time.Second
+
+// WithImmediateWorkBudgetForTest returns a view sharing s's pool whose
+// every zero-wait operation uses d as its execution budget. Use when the
+// wall-clock execution time of zero-wait work is incidental to the test, so
+// race instrumentation or scheduling and I/O stalls do not exhaust the
+// production one-second allowance (b.j4k). Never use it to test that production
+// allowance itself.
+//
+// This changes neither connGrab admission for the connection or operation
+// slot, nor the zero SQLite lock allowance, positive or DefaultLockWait waits,
+// or enclosing deadlines. Test-only; production never sets it. Never Close
+// the view. A non-positive d restores the production default.
+func (s *Store) WithImmediateWorkBudgetForTest(d time.Duration) *Store {
+	scoped := *s
+	scoped.immediateWorkBudgetForTest = d
+	return &scoped
+}
+
+func (s *Store) effectiveImmediateWorkBudget() time.Duration {
+	if s.immediateWorkBudgetForTest > 0 {
+		return s.immediateWorkBudgetForTest
+	}
+	return immediateWorkBudget
+}
 
 // WithContext returns a per-call view of the same pool. It does not own the
 // pool and must not be closed independently of the original Store. Existing
@@ -70,7 +94,7 @@ func (s *Store) operationContext(maxWait time.Duration) (context.Context, contex
 		return ctx, func() {}
 	}
 	if maxWait == 0 {
-		return context.WithTimeout(ctx, immediateWorkBudget)
+		return context.WithTimeout(ctx, s.effectiveImmediateWorkBudget())
 	}
 	return context.WithTimeout(ctx, maxWait)
 }
@@ -173,9 +197,9 @@ var errConnGrabElapsed = errors.New("store: connection grab elapsed")
 //
 // If database/sql stopped looking at Done before taking a free connection,
 // a queued call's wait would be its first look and would last the
-// operation's immediateWorkBudget instead of connGrab. If it looked at Done
-// again, outside db.mu, before taking a free connection, a stall of connGrab
-// after that look could again refuse a free connection.
+// operation's effective immediate work budget instead of connGrab. If it
+// looked at Done again, outside db.mu, before taking a free connection, a
+// stall of connGrab after that look could again refuse a free connection.
 type connGrabContext struct {
 	context.Context // a cancelable child of the call's acquisition context
 	cancel          context.CancelCauseFunc

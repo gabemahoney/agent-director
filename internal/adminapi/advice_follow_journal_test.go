@@ -360,7 +360,23 @@ func TestAdviceFollow_G13_StoreCauseReasons(t *testing.T) {
 		{name: "store_busy", reason: "store_busy", version: 15, cutover: store.CutoverNotCommitted,
 			action: "stop every process that holds the store open, keep the maintenance window, " + retry,
 			arm: func(t *testing.T, c *g13Case) func() {
-				restore := journalFaults(t, store.InputMigrationFaults{BusyTimeoutMs: 1})
+				// b.aiy: force the snapshot copy past the old 1 ms budget.
+				// Free pages keep the copy large without bloating journalStoreDump.
+				c.exec(t,
+					`CREATE TABLE snapshot_padding (payload BLOB)`,
+					`INSERT INTO snapshot_padding VALUES (zeroblob(64 * 1024 * 1024))`,
+					`DROP TABLE snapshot_padding`,
+					`PRAGMA wal_checkpoint(TRUNCATE)`,
+				)
+				info, err := os.Stat(c.db)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.Size() < 64*1024*1024 {
+					t.Fatalf("snapshot source = %d bytes; want at least 64 MiB", info.Size())
+				}
+				// This also bounds ReadSnapshot's whole copy before the busy open.
+				restore := journalFaults(t, store.InputMigrationFaults{BusyTimeoutMs: 2000})
 				release := apitest.HoldWriteLock(t, c.db, time.Minute)
 				return func() { release(); restore() }
 			}},

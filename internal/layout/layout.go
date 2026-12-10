@@ -5,8 +5,8 @@
 // internal/config, internal/trail, internal/store and the rest can all import
 // it without a cycle.
 //
-// The home directory is always the one os.UserHomeDir gives ($HOME on Unix):
-// never the passwd entry, and XDG_CONFIG_HOME is never read.
+// HomeDir resolves the home directory from nonempty absolute HOME, never
+// the passwd entry. XDG_CONFIG_HOME is never read.
 package layout
 
 import "path/filepath"

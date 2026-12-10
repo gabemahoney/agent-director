@@ -441,6 +441,27 @@ func TestCodexGoalSelectedHome(t *testing.T) {
 	}
 }
 
+// b.n81 baseline green: launch-environment HOME never falls back to the
+// ambient process, even when that ambient home holds a valid active goal.
+func TestCodexGoalUnusableComposedHome(t *testing.T) {
+	for _, home := range []string{"absent", "", "rel"} {
+		t.Run(home, func(t *testing.T) {
+			f := newGoalCheckFixture(t, "active")
+			t.Setenv("HOME", filepath.Dir(f.home))
+			if home == "absent" {
+				delete(f.in.ExtraEnv, "HOME")
+			} else {
+				f.in.ExtraEnv["HOME"] = home
+			}
+			before := runtimeHomeTree(t, f.root)
+			unchangedGoal(t, f, "resume_goal", "home_unknown")
+			if after := runtimeHomeTree(t, f.root); !reflect.DeepEqual(after, before) {
+				t.Errorf("goal refusal changed files: before=%v after=%v", before, after)
+			}
+		})
+	}
+}
+
 func TestCodexGoalEnvironmentUnavailable(t *testing.T) {
 	t.Parallel()
 	for _, failure := range []tmux.Failure{tmux.FailNoServer, tmux.FailTimeout, tmux.FailUnavailable, tmux.FailUnrecognized} {

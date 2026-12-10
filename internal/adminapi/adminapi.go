@@ -83,8 +83,8 @@ type Flag struct {
 
 // Common texts of the verb list.
 const (
-	// errorsText describes errors without migration's structured details.
-	errorsText = "An error prints one JSON envelope ({err_name, err_description}) on stderr and exits 1."
+	// errorsText describes the shared administrator error envelope.
+	errorsText = "An error prints one JSON envelope ({err_name, err_description, optional details}) on stderr and exits 1."
 	// noStoreText says which verbs open no store.
 	noStoreText = "It opens no store and loads no config."
 	// sameUserText is the rule every store-backed verb follows.
@@ -102,7 +102,7 @@ const GlobalFlagsText = "For kill-finished and delete, use agent-director's stor
 // them for both binaries), in the order help lists them.
 var GlobalFlags = []Flag{
 	{Name: "--store-path <path>", Description: "Use <path> instead of the configured store ([store] db_path in ~/.config/agent-director/config.toml, by default ~/.config/agent-director/state.db). Expansion and user-syntax validation follow docs/caller-contract.md CLI arguments; snapshot-store and migrate-journal retain their source-check error contracts. Required for snapshot-store, which reads the existing source without opening it through SQLite. With migrate-journal --check-only, enables the read-only holder inventory after argument checks; without it that mode checks arguments only."},
-	{Name: "--home <dir>", Description: "Use <dir> as HOME for this run, so the config, the store and every other ~/ path resolve under it."},
+	{Name: "--home <dir>", Description: "Use <dir> as HOME for this run; it must resolve to a nonempty absolute path. Bare ~ and leading ~/ expand against inherited nonempty absolute HOME. Relative values are ErrInvalidFlags before HOME changes. Client setup with unusable inherited HOME is ErrStoreOpen with details.reason=no_home, even with an absolute --store-path. See docs/caller-contract.md CLI arguments."},
 	{Name: "--tmux-command <path>", Description: "Run <path> as tmux instead of the tmux on PATH."},
 	{Name: "--create-if-missing <true|false>", Description: "For kill-finished and delete: false refuses a missing store (ErrStoreOpen); true or omitted creates its parent directories, file and schema. migrate-journal and snapshot-store require an existing source and never create it."},
 }

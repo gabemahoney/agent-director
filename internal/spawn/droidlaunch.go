@@ -3,7 +3,6 @@ package spawn
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -36,16 +35,23 @@ type LaunchFile struct {
 
 // LaunchDirectory derives the private token directory and refuses path traversal.
 func LaunchDirectory(storeID, token string) (string, error) {
-	for _, component := range []string{storeID, token} {
-		if component == "" || component == "." || component == ".." || strings.ContainsAny(component, "/\\\x00") || filepath.Base(component) != component {
-			return "", fmt.Errorf("invalid launch file identity")
-		}
+	if err := validateLaunchIdentity(storeID, token); err != nil {
+		return "", err
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || !filepath.IsAbs(home) {
-		return "", fmt.Errorf("launch files require an absolute home directory")
+	home, err := layout.HomeDir()
+	if err != nil {
+		return "", err
 	}
 	return layout.Join(home, "launch", storeID, token), nil
+}
+
+func validateLaunchIdentity(storeID, token string) error {
+	for _, component := range []string{storeID, token} {
+		if component == "" || component == "." || component == ".." || strings.ContainsAny(component, "/\\\x00") || filepath.Base(component) != component {
+			return fmt.Errorf("invalid launch file identity")
+		}
+	}
+	return nil
 }
 
 // DroidModel accepts only the lane's split --model ID directive. No values or

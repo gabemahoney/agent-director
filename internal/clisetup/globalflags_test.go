@@ -11,8 +11,44 @@ import (
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/clisetup"
+	"github.com/gabemahoney/agent-director/internal/testsupport/cwdfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/sandboxguard"
 )
+
+// b.n81 D2: a relative explicit --home is refused before mutating HOME.
+// The binaries map Apply's error to ErrInvalidFlags (covered at their boundary).
+func TestN81GlobalFlagsHome(t *testing.T) {
+	for _, original := range []string{"unset", "", "rel", "/original"} {
+		for _, requested := range []string{"rel", ".", "~user", "~user/x", "absolute"} {
+			t.Run(original+"/"+requested, func(t *testing.T) {
+				cwd := cwdfix.Temp(t)
+				setHome(t, original, original == "unset")
+				before, wasSet := os.LookupEnv("HOME")
+				valid := requested == "absolute"
+				if valid {
+					requested = t.TempDir()
+				}
+				o, err := (clisetup.GlobalFlags{Home: requested, HomeSet: true}).Apply()
+				after, isSet := os.LookupEnv("HOME")
+				if valid {
+					if err != nil || after != requested || !isSet {
+						t.Errorf("absolute --home: HOME=%q set=%t err=%v", after, isSet, err)
+					}
+				} else {
+					if err == nil || o != (clisetup.Overrides{}) {
+						t.Errorf("Apply(%q) = %+v, %v; want refusal and no overrides", requested, o, err)
+					}
+					if after != before || isSet != wasSet {
+						t.Errorf("refused Apply changed HOME from %q/%t to %q/%t", before, wasSet, after, isSet)
+					}
+				}
+				if entries, err := os.ReadDir(cwd); err != nil || len(entries) != 0 {
+					t.Errorf("Apply wrote cwd: %v, %v", entries, err)
+				}
+			})
+		}
+	}
+}
 
 func TestMain(m *testing.M) {
 	sandboxguard.Require()
@@ -232,7 +268,7 @@ func setHome(t *testing.T, home string, unset bool) {
 // --tmux-command "~/" passed on unexpanded.
 func TestGlobalFlagsApplyWithoutHOME(t *testing.T) {
 	refusal := func(home string) string {
-		return `--home "` + home + `": HOME is unset or empty, so there is no home directory to expand "~" against`
+		return `--home "` + home + `": no home directory: HOME is unset or empty`
 	}
 	cases := []struct {
 		name     string

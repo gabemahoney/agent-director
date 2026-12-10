@@ -118,12 +118,11 @@ func Emit(ctx context.Context, event string, fields map[string]any) error {
 }
 
 // resolvePath computes the full trail file path,
-// <home>/.config/agent-director/ad-trail.jsonl, where home is os.UserHomeDir()
+// <home>/.config/agent-director/ad-trail.jsonl, where home is layout.HomeDir()
 // ($HOME on Unix); resolve also gives the home.
 //
-// When no home directory can be determined — os.UserHomeDir fails (on Unix,
-// HOME unset or empty) or returns a path that is not absolute — it returns ""
-// and an error wrapping errNoHome, and the trail fails soft with no file
+// When layout.HomeDir refuses an unset, empty or relative HOME, it returns
+// "" and an error wrapping errNoHome, and the trail fails soft with no file
 // written. It deliberately does not fall back to another home source such as
 // the passwd entry: an empty HOME is often deliberate isolation, and the
 // passwd home holds the real AD directory (the b.8dr incident class). It
@@ -137,7 +136,7 @@ func resolvePath() (string, error) {
 // resolve is resolvePath with the home the path is under, "" when there is
 // no path.
 func resolve() (path, home string, err error) {
-	home, err = os.UserHomeDir()
+	home, err = layout.HomeDir()
 	if err != nil {
 		return "", "", fmt.Errorf("%w: %w", errNoHome, err)
 	}

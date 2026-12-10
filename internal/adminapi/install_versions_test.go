@@ -15,7 +15,79 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/installversion"
 	"github.com/gabemahoney/agent-director/internal/layout"
+	"github.com/gabemahoney/agent-director/internal/testsupport/cwdfix"
 )
+
+// b.n81: resolving the read-only version root must not turn a relative HOME
+// into an absolute directory beneath cwd. No version publication is needed.
+func TestVersionInstallRootUnusableHome(t *testing.T) {
+	for _, home := range []string{"unset", "", "rel", "absolute"} {
+		t.Run(home, func(t *testing.T) {
+			cwd := cwdfix.Temp(t)
+			if err := os.Mkdir(filepath.Join(cwd, "rel"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(cwd, "rel", "keep"), []byte("bait"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			value := home
+			if home == "absolute" {
+				value = t.TempDir()
+			}
+			t.Setenv("HOME", value)
+			if home == "unset" {
+				if err := os.Unsetenv("HOME"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := versionRootTreeState(t, cwd)
+			root, err := VersionInstallRoot()
+			if home == "absolute" {
+				if err != nil || root != layout.Dir(value) {
+					t.Errorf("VersionInstallRoot = %q, %v; want %q", root, err, layout.Dir(value))
+				}
+			} else if err == nil || root != "" {
+				t.Errorf("VersionInstallRoot = %q, %v; want empty path and refusal", root, err)
+			}
+			if after := versionRootTreeState(t, cwd); !reflect.DeepEqual(after, before) {
+				t.Errorf("version root resolution changed cwd bait: before=%v after=%v", before, after)
+			}
+		})
+	}
+}
+
+// Keep this snapshot with the portable version-root tests: the journal
+// migration suite's treeState helper is compiled only on Linux.
+func versionRootTreeState(t *testing.T, root string) map[string]string {
+	t.Helper()
+	state := map[string]string{}
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		value := info.Mode().String()
+		switch {
+		case info.Mode().IsRegular():
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			value += " " + string(data)
+		case info.Mode()&os.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			value += " -> " + target
+		}
+		state[path] = value
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
 
 // versionAdapterPair substitutes only the external executable handshake.
 // Real packaged-pair tests live in cmd/agent-director-admin, built there once.

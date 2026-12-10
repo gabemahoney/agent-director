@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/store"
 )
 
@@ -267,7 +268,7 @@ func journalArguments(options JournalMigrationOptions) ([]string, error) {
 	if !options.RootsComplete {
 		return nil, journalRefusal("legacy_roots_not_established")
 	}
-	home, err := os.UserHomeDir()
+	home, err := layout.HomeDir()
 	if err != nil || !filepath.IsAbs(home) {
 		return nil, journalRefusal("invoking_home_unavailable")
 	}

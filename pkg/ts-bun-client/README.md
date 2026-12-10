@@ -54,7 +54,8 @@ use the binary's configuration and defaults. The `using` form calls
 `"lib": ["ESNext.Disposable"]`.
 
 - `storePath`: store path.
-- `home`: home used for configuration and path expansion.
+- `home`: home used for configuration and path expansion; must resolve to a
+  nonempty absolute path under the [HOME rules](../../docs/caller-contract.md#cli-arguments).
 - `tmuxCommand`: tmux executable.
 - `createIfMissing`: defaults to true; create the store on its first use.
   False leaves an absent store uncreated and returns `ErrStoreOpen`.

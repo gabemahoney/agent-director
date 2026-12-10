@@ -8,7 +8,8 @@ import (
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
-const currentProfileID = "codex-0166-fallback-20s-v8"
+const currentProfileID = "codex-0166-fallback-20s-v9"
+const retainedV8ProfileID = "codex-0166-fallback-20s-v8"
 const retainedV7ProfileID = "codex-0166-fallback-20s-v7"
 const retainedV6ProfileID = "codex-0166-fallback-20s-v6"
 const retainedV5ProfileID = "codex-0166-fallback-20s-v5"
@@ -19,17 +20,28 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 
 // Setup uses only this reviewed profile. A changed input stops setup;
 // updating a hash requires re-reading its contract.
-// Re-read for b.oxn: Notes rules preserve SR-4.1,
+// Re-read for b.oxn: Notes rules and b.n81's HOME rules preserve SR-4.1,
 // SR-4.2 and D7's Codex waiting/pending and manual send results.
 var contractInputs = map[string]string{
-	"docs/caller-contract.md":               "cddacdf37216f5ba18321896313422b500cc2ebaa4ca4ffc940ff910955b7710",
+	"docs/caller-contract.md":               "5d73622a4f6045a0ac4123496e7336c879e3da9b1c1afe86482b772aecea65a2",
 	"pkg/api/sendkeys.go":                   "65aea33f988ecda9398dc50fffb50a126e1c39835aade1489ddd8cbc0e9b317d",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
 	"pkg/api/sendkeys_legacy_submission.go": "429f8bb650037490a822e49e57b61e0df2a647a8b4f580ff4ffd87e5534404e6",
 	"pkg/api/input_admission.go":            "c50c7f5affa4582ec35cc6b5eb95e7962263e545319e9ec7c1d86ee241736ff3",
 }
 
-// Notes change only the caller-contract input; all four
+// Notes change only the caller-contract input; all four send/admission files
+// and ResultMatches stay unchanged. Keep main's v8 exact hashes for evidence
+// loading, never for new setup. The branch-only v8 recorded no evidence.
+var retainedV8ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "4a078e9db6a23a359783bd2f7354ec1d7312d5d3e04e8ef155e5a03fc7c77ce8",
+	"pkg/api/sendkeys.go":                   "65aea33f988ecda9398dc50fffb50a126e1c39835aade1489ddd8cbc0e9b317d",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "429f8bb650037490a822e49e57b61e0df2a647a8b4f580ff4ffd87e5534404e6",
+	"pkg/api/input_admission.go":            "c50c7f5affa4582ec35cc6b5eb95e7962263e545319e9ec7c1d86ee241736ff3",
+}
+
+// HOME handling changes only the caller-contract input; all four
 // send/admission files and ResultMatches stay unchanged. Keep v7's exact
 // hashes for evidence loading, never for new setup.
 var retainedV7ContractInputs = map[string]string{
@@ -133,6 +145,8 @@ func (p Profile) Validate() error {
 	switch p.ID {
 	case currentProfileID:
 		inputs = contractInputs
+	case retainedV8ProfileID:
+		inputs = retainedV8ContractInputs
 	case retainedV7ProfileID:
 		inputs = retainedV7ContractInputs
 	case retainedV6ProfileID:

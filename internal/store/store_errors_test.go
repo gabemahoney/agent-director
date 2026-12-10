@@ -6,15 +6,78 @@ package store_test
 // Reuse's failures are in reuse_refused_test.go and reuse_restore_test.go.
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/cwdfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// b.n81: neither strict nor creating opens may use a relative HOME, even
+// when a valid store is planted there; no DB, directories or initlock change.
+func TestN81StoreRefusesRelativeHome(t *testing.T) {
+	for _, create := range []bool{false, true} {
+		for _, bait := range []bool{false, true} {
+			t.Run(fmt.Sprintf("create=%t/bait=%t", create, bait), func(t *testing.T) {
+				cwd := cwdfix.Temp(t)
+				t.Setenv("HOME", "rel")
+				if bait {
+					apitest.SeedStore(t, filepath.Join(cwd, "rel", "db", "state.db"))
+				}
+				snapshot := func() map[string]string {
+					out := map[string]string{}
+					err := filepath.WalkDir(cwd, func(path string, d fs.DirEntry, err error) error {
+						if err != nil {
+							return err
+						}
+						info, err := d.Info()
+						if err != nil {
+							return err
+						}
+						out[path] = info.Mode().String()
+						if !d.IsDir() {
+							b, err := os.ReadFile(path)
+							if err != nil {
+								return err
+							}
+							out[path] += fmt.Sprintf(" %x", sha256.Sum256(b))
+						}
+						return nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return out
+				}
+				before := snapshot()
+				open := store.Open
+				if create {
+					open = store.OpenOrInit
+				}
+				s, err := open("~/db/state.db")
+				if s != nil {
+					_ = s.Close()
+					t.Error("open returned a store for relative HOME")
+				}
+				if err == nil {
+					t.Error("open succeeded; want HOME refusal")
+				}
+				if after := snapshot(); !reflect.DeepEqual(after, before) {
+					t.Errorf("open changed cwd: %v -> %v", before, after)
+				}
+			})
+		}
+	}
+}
 
 // TestWritesFailClosed checks each write's store-failure path: an error, a
 // zero result (no CondResult, prior state, snapshot or version) and the row

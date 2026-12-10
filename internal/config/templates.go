@@ -54,23 +54,24 @@ var ErrTemplateAgentMissing = errors.New("ErrTemplateAgentMissing")
 // and re-runs if they really mean to.
 var ErrTemplateExists = errors.New("ErrTemplateExists")
 
-// TemplatesDir returns the absolute path of the templates directory.
-// Tilde expansion uses the current user's HOME; an empty HOME (test
-// environments that strip it) is left literal so the caller can
-// detect / override it.
-func TemplatesDir() string {
-	home, _ := os.UserHomeDir()
-	if home == "" {
-		return layout.DisplayTemplatesDir
+// TemplatesDir returns the absolute templates directory or an error when
+// HOME is unusable. Display paths are never operational fallbacks.
+func TemplatesDir() (string, error) {
+	home, err := layout.HomeDir()
+	if err != nil {
+		return "", err
 	}
-	return layout.Join(home, layout.TemplatesDir)
+	return layout.Join(home, layout.TemplatesDir), nil
 }
 
 // EnsureTemplatesDir creates the templates directory (mode 0700) and
 // any missing parents. Idempotent: a pre-existing dir is left alone
 // (MkdirAll's contract). Returns the resolved absolute path.
 func EnsureTemplatesDir() (string, error) {
-	dir := TemplatesDir()
+	dir, err := TemplatesDir()
+	if err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("config: ensure templates dir: %w", err)
 	}
@@ -116,7 +117,10 @@ func TemplatePath(name string) (string, error) {
 	if err := ValidateTemplateName(name); err != nil {
 		return "", err
 	}
-	dir := TemplatesDir()
+	dir, err := TemplatesDir()
+	if err != nil {
+		return "", err
+	}
 	joined := filepath.Join(dir, name+".toml")
 
 	// EvalSymlinks would fail on a not-yet-existent file (the common

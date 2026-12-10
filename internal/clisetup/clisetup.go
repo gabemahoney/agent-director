@@ -44,7 +44,7 @@ const (
 // error wraps them.
 var (
 	ErrConfigMalformed         = errors.New(errConfigMalformed)
-	ErrStoreOpen               = errors.New(errStoreOpen)
+	ErrStoreOpen               = store.ErrStoreOpen
 	ErrSchemaMismatch          = store.ErrSchemaMismatch
 	ErrSchemaMigrationRequired = store.ErrSchemaMigrationRequired
 	ErrOldLayout               = store.ErrOldLayout
@@ -149,11 +149,11 @@ func NewOpenError(err error) *OpenError {
 
 // Open constructs the pkg/api.Client every store-backed CLI verb uses, from
 // APIOptions(o) with the recovery logger, and returns the loaded config with
-// it. On failure the error is an *OpenError: ErrConfigMalformed when the
-// config cannot be loaded, and otherwise NewOpenError's name for the
-// pkg/api.New failure (ErrSchemaMismatch or ErrSchemaMigrationRequired when
-// the store's schema refuses the open, ErrOldLayout when only the old
-// directory is present, ErrStoreOpen otherwise).
+// it. On failure the error is an *OpenError: ErrStoreOpen for a config-load
+// HOME path failure, ErrConfigMalformed for malformed config, and otherwise
+// NewOpenError's name for the pkg/api.New failure: ErrSchemaMismatch or
+// ErrSchemaMigrationRequired when the store's schema refuses the open,
+// ErrOldLayout when only the old directory is present, ErrStoreOpen otherwise.
 //
 // Design pins:
 //   - Pin 1 (CreateIfMissing=true by default): the CLI is the one place that
@@ -186,6 +186,10 @@ func NewOpenError(err error) *OpenError {
 func Open(o Overrides) (*pkgapi.Client, config.Config, error) {
 	cfg, err := config.Load(ConfigPath)
 	if err != nil {
+		var malformed *config.ConfigError
+		if errors.Is(err, layout.ErrNoHome) && !errors.As(err, &malformed) {
+			return nil, config.Config{}, NewOpenError(err)
+		}
 		return nil, config.Config{}, &OpenError{Name: errConfigMalformed, Err: err}
 	}
 	if o.StorePath == "" && !cfg.Store.DbPathSet {

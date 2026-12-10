@@ -251,16 +251,16 @@ func parseGlobalFlags(fs *flag.FlagSet, g GlobalFlags, argv []string, verbFlags 
 // --home replaces the HOME environment variable (its value tilde-expanded
 // against the current HOME by ExpandTilde) BEFORE anything loads the config:
 // internal/config, pkg/api.expandTilde and internal/store.expandTilde all
-// expand "~/" with os.UserHomeDir(), which reads HOME on POSIX, so the
-// override covers every downstream "~/" store/config path expansion. (A spawn
+// resolve HOME through layout.HomeDir, so the override covers every
+// downstream "~/" store/config path expansion. (A spawn
 // cwd's "~" is not one of them: SRD §7.2 resolves it with
 // user.Current().HomeDir, which ignores HOME.) Safe because the binaries are
 // short-lived and not multi-threaded at startup. b.32k, b.hvf.
 //
-// A --home of "~" or "~/…" while HOME is unset or empty is refused: there is
-// no home to expand it against, and HOME is never set to an unexpanded "~"
-// value nor resolved against the passwd home (b.38a, the rule b.4uz gave the
-// store).
+// A --home of "~" or "~/…" needs a nonempty absolute current HOME to expand
+// against. Every relative explicit --home is refused before Setenv, so HOME
+// is never set to an unexpanded tilde or relative value. No passwd-home
+// fallback is used (b.38a, the rule b.4uz gave the store).
 //
 // --store-path refuses ~user syntax and expands bare ~ or leading ~/ against
 // the effective HOME, including on admin paths that bypass pkg/api.New.
@@ -279,9 +279,12 @@ func (g GlobalFlags) Apply() (Overrides, error) {
 		}
 	}
 	if g.HomeSet {
-		home, ok := ExpandTilde(g.Home)
-		if !ok {
-			return Overrides{}, fmt.Errorf("--home %q: HOME is unset or empty, so there is no home directory to expand \"~\" against", g.Home)
+		home, err := layout.ExpandTilde(g.Home)
+		if err != nil {
+			return Overrides{}, fmt.Errorf("--home %q: %w", g.Home, err)
+		}
+		if err := layout.ValidateHome(home); err != nil {
+			return Overrides{}, fmt.Errorf("--home %q: %w", g.Home, err)
 		}
 		if err := os.Setenv("HOME", home); err != nil {
 			return Overrides{}, fmt.Errorf("set HOME: %w", err)
@@ -295,7 +298,7 @@ func (g GlobalFlags) Apply() (Overrides, error) {
 		}
 	}
 	if g.TmuxCommandSet {
-		// Not ok means no HOME: the value goes on unexpanded, as it always has.
+		// Not ok means unusable HOME: the value goes on unexpanded.
 		o.TmuxCommand, _ = ExpandTilde(g.TmuxCommand)
 	}
 	if g.CreateIfMissingSet {
@@ -305,11 +308,11 @@ func (g GlobalFlags) Apply() (Overrides, error) {
 }
 
 // ExpandTilde expands a bare "~" or a leading "~/" against the current HOME,
-// read with os.UserHomeDir (on Unix, HOME and nothing else): "~" gives HOME
+// resolved through layout.HomeDir (HOME only): "~" gives HOME
 // and "~/x" gives HOME + "/x". Any other p, "~user/x" included, is returned
 // unchanged with ok true.
 //
-// When p is "~" or "~/…" and HOME is unset or empty, ok is false and p is
+// When p is "~" or "~/…" and HOME is unset, empty or relative, ok is false and p is
 // returned unchanged. It deliberately does not fall back to another home
 // source such as the passwd entry, which holds the real AD directory (b.4uz,
 // b.38a); internal/store and pkg/api refuse the same case.

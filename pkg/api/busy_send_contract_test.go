@@ -94,10 +94,10 @@ func TestDeliveryMakeTemplateRefusals(t *testing.T) {
 			for _, overwrite := range []bool{false, true} {
 				p.Overwrite = overwrite
 				if overwrite {
-					if _, err := apitest.SeedTemplate(config.TemplatesDir(), p.Name, body); err != nil {
+					if _, err := apitest.SeedTemplate(mustTemplatesDir(t), p.Name, body); err != nil {
 						t.Fatal(err)
 					}
-					if _, err := apitest.SeedTemplate(config.TemplatesDir(), "sibling", apitest.TemplateBody(apitest.TemplateFields{})); err != nil {
+					if _, err := apitest.SeedTemplate(mustTemplatesDir(t), "sibling", apitest.TemplateBody(apitest.TemplateFields{})); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -120,7 +120,7 @@ func TestDeliveryMakeTemplateRefusals(t *testing.T) {
 					t.Errorf("refusal changed files: got %v; want %v", got, before)
 				}
 				assertNoTmuxCalls(t, e.rec)
-				entries, statErr := os.ReadDir(config.TemplatesDir())
+				entries, statErr := os.ReadDir(mustTemplatesDir(t))
 				if !overwrite {
 					if !os.IsNotExist(statErr) {
 						t.Errorf("first save created templates directory: %v", statErr)
@@ -206,11 +206,11 @@ func TestDeliverySpawnRefusalOrder(t *testing.T) {
 		"inherit":      {Delivery: ptr("busy_send")},
 		"foreign-args": {Agent: "claude", AgentArgs: []string{"--model", "x"}, Delivery: ptr("busy_send")},
 	} {
-		if _, err := apitest.SeedTemplate(config.TemplatesDir(), name, apitest.TemplateBody(f)); err != nil {
+		if _, err := apitest.SeedTemplate(mustTemplatesDir(t), name, apitest.TemplateBody(f)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Mkdir(filepath.Join(config.TemplatesDir(), "unreadable.toml"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(mustTemplatesDir(t), "unreadable.toml"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	for _, reuse := range []bool{false, true} {
@@ -496,11 +496,11 @@ func TestBusySendUncoveredRefusalMatrix(t *testing.T) {
 				p := api.MakeTemplateParams{Name: "busy", Agent: agent, AgentArgs: args, ConfirmedDelivery: ptr(false)}
 				_, err := c.MakeTemplate(p)
 				assertCantSend(t, err, "confirmed_delivery")
-				if _, err := os.Stat(config.TemplatesDir()); !os.IsNotExist(err) {
+				if _, err := os.Stat(mustTemplatesDir(t)); !os.IsNotExist(err) {
 					t.Errorf("templates directory after a refused first save: %v; want none", err)
 				}
 				body := apitest.TemplateBody(apitest.TemplateFields{Agent: agent, AgentArgs: args})
-				path, err := apitest.SeedTemplate(config.TemplatesDir(), p.Name, body)
+				path, err := apitest.SeedTemplate(mustTemplatesDir(t), p.Name, body)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -635,7 +635,7 @@ func TestBusySendTemplateDeferredDecision(t *testing.T) {
 		ConfirmFromTranscripts: &off}); err != nil {
 		t.Fatal(err)
 	}
-	if raw, err := os.ReadFile(filepath.Join(config.TemplatesDir(), "agentless.toml")); err != nil || string(raw) != apitest.TemplateBody(fields) {
+	if raw, err := os.ReadFile(filepath.Join(mustTemplatesDir(t), "agentless.toml")); err != nil || string(raw) != apitest.TemplateBody(fields) {
 		t.Errorf("saved template = %q, %v; want %q", raw, err, apitest.TemplateBody(fields))
 	}
 	loaded, err := config.LoadTemplate("agentless")
@@ -646,7 +646,7 @@ func TestBusySendTemplateDeferredDecision(t *testing.T) {
 		"named":      {Agent: "cursor", ConfirmedDelivery: ptr(true)},
 		"empty-mode": {SendMode: &empty},
 	} {
-		if _, err := apitest.SeedTemplate(config.TemplatesDir(), name, apitest.TemplateBody(f)); err != nil {
+		if _, err := apitest.SeedTemplate(mustTemplatesDir(t), name, apitest.TemplateBody(f)); err != nil {
 			t.Fatal(err)
 		}
 	}

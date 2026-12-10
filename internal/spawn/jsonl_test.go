@@ -6,7 +6,36 @@ import (
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/spawn"
+	"github.com/gabemahoney/agent-director/internal/testsupport/cwdfix"
 )
+
+// b.n81: a default transcript path needs absolute HOME. Explicit selected
+// directories remain usable without it (a baseline green control).
+func TestJsonlPathUnusableHome(t *testing.T) {
+	for _, home := range []string{"unset", "", "rel"} {
+		t.Run(home, func(t *testing.T) {
+			cwd := cwdfix.Temp(t)
+			t.Setenv("HOME", home)
+			if home == "unset" {
+				if err := os.Unsetenv("HOME"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if path, err := spawn.JsonlPath(cwd, "session"); err == nil || path != "" {
+				t.Errorf("JsonlPath = %q, %v; want empty path and refusal", path, err)
+			}
+			selected := t.TempDir()
+			if path, err := spawn.JsonlPathIn(selected, "/project", "session"); err != nil || path != filepath.Join(selected, "projects", "-project", "session.jsonl") {
+				t.Errorf("selected transcript = %q, %v", path, err)
+			}
+			for _, dir := range []string{cwd, selected} {
+				if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+					t.Errorf("transcript resolver changed empty tree %q: entries=%v error=%v", dir, entries, err)
+				}
+			}
+		})
+	}
+}
 
 // TestJsonlPathSlugParity pins the slug rule byte for byte: it must match
 // Claude Code's on-disk layout or resume's Stat pre-flight misses the JSONL.

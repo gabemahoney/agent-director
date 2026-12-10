@@ -2,6 +2,7 @@ package spawn
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,86 @@ func withStubClaudeJSON(t *testing.T) string {
 	claudeJSONPath = func() (string, error) { return path, nil }
 	t.Cleanup(func() { claudeJSONPath = saved })
 	return path
+}
+
+// b.n81: the real default resolver must refuse unusable HOME before touching
+// a cwd bait file; an absolute CLAUDE_CONFIG_DIR remains independent of HOME.
+func TestPreTrustUnusableHome(t *testing.T) {
+	// TestMain replaces this hook for launch tests. Restore the actual resolver
+	// captured before TestMain, so this regression exercises production logic.
+	saved := claudeJSONPath
+	claudeJSONPath = runtimeClaudeJSONPath
+	t.Cleanup(func() { claudeJSONPath = saved })
+	for _, home := range []string{"unset", "", "rel"} {
+		t.Run(home, func(t *testing.T) {
+			cwd := cwdfix.Temp(t)
+			bait := filepath.Join(cwd, "rel", ".claude.json")
+			if err := os.Mkdir(filepath.Dir(bait), 0700); err != nil {
+				t.Fatal(err)
+			}
+			seedFile(t, bait, lockTestSeed)
+			t.Setenv("HOME", home)
+			if home == "unset" {
+				if err := os.Unsetenv("HOME"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := runtimeHomeTree(t, cwd)
+			warn := capturePreTrustWarn(t)
+			t.Run("default", func(t *testing.T) {
+				if got := PreTrust(cwd, nil, false, config.PreTrust{}); got != PreTrustFailed {
+					t.Errorf("PreTrust with unusable HOME = %q; want failed", got)
+				}
+				assertOneFailedLine(t, warn.String())
+				if after := runtimeHomeTree(t, cwd); !reflect.DeepEqual(after, before) {
+					t.Errorf("pre-trust changed cwd bait tree: before=%v after=%v", before, after)
+				}
+			})
+
+			// Baseline green control: selected absolute config ignores bad HOME.
+			t.Run("selected", func(t *testing.T) {
+				env, target := seedConfigDir(t)
+				selectedBefore := runtimeHomeTree(t, cwd)
+				warn.Reset()
+				if got := PreTrust(cwd, env, false, config.PreTrust{}); got != PreTrustOK || warn.Len() != 0 {
+					t.Fatalf("selected absolute config: outcome=%q warning=%q", got, warn.String())
+				}
+				if !trusts(readClaudeJSON(t, target), cwd) {
+					t.Error("selected config did not receive trust entry")
+				}
+				if after := runtimeHomeTree(t, cwd); !reflect.DeepEqual(after, selectedBefore) {
+					t.Errorf("selected config changed cwd bait tree: before=%v after=%v", selectedBefore, after)
+				}
+			})
+		})
+	}
+}
+
+var runtimeClaudeJSONPath = claudeJSONPath
+
+// runtimeHomeTree records entries, modes and bytes, including existing bait.
+// These runtime path tests are serial because they change HOME and cwd.
+func runtimeHomeTree(t *testing.T, root string) map[string]string {
+	t.Helper()
+	state := map[string]string{}
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		data := []byte(nil)
+		if info.Mode().IsRegular() {
+			data, err = os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+		}
+		state[path] = fmt.Sprintf("%v:%x", info.Mode(), sha256.Sum256(data))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
 }
 
 // TestPreTrustCwdWritesEntry pins AC #3, b.f75 and b.18k: pre-trust sets

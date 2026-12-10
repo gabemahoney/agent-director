@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/gabemahoney/agent-director/internal/layout"
 )
 
 // Verify checks an existing protected transcript without creating it.
@@ -41,10 +43,11 @@ func Open(path string, flags int) (*os.File, error) {
 	if flags != unix.O_RDONLY && flags != unix.O_RDWR|unix.O_APPEND {
 		return nil, fmt.Errorf("invalid Cursor transcript open mode")
 	}
-	if !filepath.IsAbs(os.Getenv("HOME")) {
-		return nil, fmt.Errorf("Cursor transcript home unavailable")
+	home, err := layout.HomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("Cursor transcript home unavailable: %w", err)
 	}
-	base := filepath.Join(os.Getenv("HOME"), ".config", "agent-director", "cursor-transcripts")
+	base := filepath.Join(home, ".config", "agent-director", "cursor-transcripts")
 	name := filepath.Base(path)
 	if filepath.Dir(path) != base || len(name) != 38 || name[32:] != ".jsonl" {
 		return nil, fmt.Errorf("invalid Cursor transcript reference")

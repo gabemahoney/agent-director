@@ -20,6 +20,9 @@ type Options struct {
 	// ConfigPath is the path to the TOML configuration file.
 	// Defaults to "~/.config/agent-director/config.toml" when empty.
 	// A leading "~/" is tilde-expanded by New before the file is loaded.
+	// HOME must be nonempty and absolute for HOME-dependent paths. Absolute
+	// ConfigPath and StorePath work without usable HOME when no explicit
+	// config field needs it; unused store/log defaults are skipped.
 	ConfigPath string
 
 	// TmuxCommand overrides the tmux binary used for session management,

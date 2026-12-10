@@ -1,8 +1,9 @@
 // Package config implements TOML-backed configuration loading for
 // agent-director, per SRD §11.
 //
-// Load() returns Default() when the file is absent, and a typed
-// *ConfigError wrapping the parse error when the file is malformed.
+// Load returns resolved defaults for an absent file when required paths
+// can be resolved, and a typed *ConfigError for a malformed file. A Config
+// returned with an error is non-operational and may be zero if HOME is unusable.
 // Path fields support leading "~/" expansion and relative-path resolution
 // against "~/.config/agent-director/". Shell variables like $HOME are preserved
 // literally.
@@ -507,13 +508,13 @@ const DefaultDbPath = layout.DisplayStorePath
 // handler, so the two always open the same store (b.8up). It is DbPath when
 // non-empty, otherwise DefaultDbPath with "~/" joined onto $HOME. It never
 // returns "", which the SQLite driver would take as a file name in the cwd.
-// When os.UserHomeDir fails (on Unix, HOME unset or empty) the default is
+// The default requires layout.HomeDir: unset, empty or relative HOME is
 // refused with an error, never resolved against another home.
 func (s Store) EffectiveDbPath() (string, error) {
 	if s.DbPath != "" {
 		return s.DbPath, nil
 	}
-	home, err := os.UserHomeDir()
+	home, err := layout.HomeDir()
 	if err != nil {
 		return "", fmt.Errorf("expand tilde: %w", err)
 	}
@@ -538,7 +539,7 @@ type Experimental struct {
 // onto HOME (as [store] db_path's "~/" is). DroidPath and OpenCodePath also accept a bare
 // executable name, resolved on the pane's PATH. Load refuses other relative
 // paths, whitespace-only values, "~" alone, "~user/...", and a "~/" value
-// while HOME is unset or empty, with ErrConfigMalformed's description naming
+// while HOME is unset, empty or relative, with ErrConfigMalformed's description naming
 // the key (launchRefusals). It does not check whether the executable exists;
 // a missing program fails when launched. Nothing is stored on the row; each
 // launch reads the config in force. Unknown keys under [launch] are ignored,
@@ -570,8 +571,8 @@ type Launch struct {
 // launchRefusals returns the description of each refused [launch] value, in
 // key order (claude_path, codex_path, cursor_path, droid_path, opencode_path,
 // droid_rules_path, droid_secret_paths_file), or nil when every value loads. home is
-// the user's home directory as Load read it ("" when unset), which a "~/"
-// value needs.
+// the absolute HOME resolved through layout.HomeDir, or "" when unresolved.
+// A "~/" value requires a resolved home.
 func (l Launch) launchRefusals(home string) []string {
 	var out []string
 	for _, k := range []struct{ name, value string }{
@@ -595,7 +596,7 @@ func (l Launch) launchRefusals(home string) []string {
 			// Pane-only agents also accept a bare executable name, resolved by the pane PATH.
 		case strings.HasPrefix(k.value, "~/"):
 			if home == "" {
-				out = append(out, fmt.Sprintf("%s = %q, which must be %s, but HOME is unset or empty so \"~/\" cannot be resolved; use %s",
+				out = append(out, fmt.Sprintf("%s = %q, which must be %s, but HOME is unset, empty or not absolute so \"~/\" cannot be resolved; use %s",
 					k.name, k.value, allowed, withoutHome))
 			}
 		default:
@@ -694,9 +695,12 @@ func (e *ConfigError) Unwrap() error {
 }
 
 // Load reads a TOML config file from path and returns a Config with any
-// values from the file applied over Default(). A missing file returns
-// Default() with a nil error. Any other read or parse failure returns
-// Default() wrapped in *ConfigError.
+// values from the file applied over Default(). A missing file succeeds with
+// resolved defaults only when required paths can be resolved. Other read or
+// parse failures return *ConfigError. The accompanying Config is non-operational:
+// it contains resolved defaults when HOME is usable and may otherwise be zero.
+// HOME-dependent paths refuse unset, empty or relative HOME through layout.HomeDir;
+// absolute paths do not require HOME.
 //
 // After a successful parse, Load refuses a file that sets an old key
 // ([defaults] disable_askuserquestion, in any letter case and form: oldKeyRefusal,
@@ -709,7 +713,7 @@ func (e *ConfigError) Unwrap() error {
 // first, alone, so its text never depends on which value the decoder kept.
 //
 // Load also refuses a [launch] claude_path, codex_path or cursor_path that is neither
-// empty, an absolute path nor "~/..." with HOME set (launchRefusal, SR-5.0),
+// empty, an absolute path nor "~/..." with absolute HOME (launchRefusal, SR-5.0),
 // and joins a "~/" value onto HOME (resolvePaths). The same rules apply to
 // droid_path and opencode_path, which additionally accept bare executable names,
 // and to droid_rules_path and droid_secret_paths_file, which Load resolves
@@ -746,44 +750,112 @@ func (e *ConfigError) Unwrap() error {
 //     Claude's CWD rather than the director's own directory.
 //   - "$VAR" patterns are left literal — no shell expansion.
 func Load(path string) (Config, error) {
-	home, _ := os.UserHomeDir()
-	path = expandTilde(path, home)
+	return load(path, false, false)
+}
+
+// LoadForClient skips default paths this consumer does not use.
+// A Client opens an explicit StorePath in preference to the default, and its
+// caller supplies its logger. Explicit config fields are still validated.
+func LoadForClient(path string, storeOverride bool) (Config, error) {
+	return load(path, storeOverride, true)
+}
+
+func load(path string, skipStoreDefault, skipLogDefault bool) (Config, error) {
+	var home string
+	var homeErr error
+	homeRead := false
+	resolveHome := func() (string, error) {
+		if !homeRead {
+			home, homeErr = layout.HomeDir()
+			homeRead = true
+		}
+		return home, homeErr
+	}
+	if strings.HasPrefix(path, "~/") {
+		if _, err := resolveHome(); err != nil {
+			return Config{}, fmt.Errorf("config path: %w", err)
+		}
+		path = expandTilde(path, home)
+	}
 	cfg := Default()
+	var meta toml.MetaData
+	failure := func(cause error) (Config, error) {
+		fallback := Config{}
+		if _, err := resolveHome(); err == nil {
+			fallback = resolvePaths(Default(), home)
+		}
+		return fallback, &ConfigError{Path: path, Err: cause}
+	}
 
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
-		meta, err := toml.Decode(string(data), &cfg)
+		meta, err = toml.Decode(string(data), &cfg)
 		if err != nil {
-			return resolvePaths(Default(), home), &ConfigError{Path: path, Err: err}
+			return failure(err)
 		}
-		// An old key is refused before anything else is checked, naming the
-		// key that replaced it (SR-4.3); it is never read as the new one.
 		if err := oldKeyRefusal(meta); err != nil {
-			return resolvePaths(Default(), home), &ConfigError{Path: path, Err: err}
+			return failure(err)
 		}
-		// Before validate, which would check whichever value of a key set
-		// twice the decoder happened to keep (b.p8n).
 		if err := caseVariantRefusal(meta); err != nil {
-			return resolvePaths(Default(), home), &ConfigError{Path: path, Err: err}
+			return failure(err)
 		}
 		if err := validate(cfg, meta); err != nil {
-			return resolvePaths(Default(), home), &ConfigError{Path: path, Err: err}
+			return failure(err)
+		}
+		// Absolute and bare executable selectors never consult HOME. A
+		// tilde selector retains the config refusal and its exact advice;
+		// its HOME cause remains available through Unwrap, not added text.
+		for _, value := range []string{cfg.Launch.ClaudePath, cfg.Launch.CodexPath, cfg.Launch.CursorPath, cfg.Launch.DroidPath, cfg.Launch.OpenCodePath, cfg.Launch.DroidRulesPath, cfg.Launch.DroidSecretPathsFile} {
+			if strings.HasPrefix(value, "~/") {
+				_, homeErr = resolveHome()
+				break
+			}
 		}
 		if err := launchRefusal(cfg, home); err != nil {
-			return resolvePaths(Default(), home), &ConfigError{Path: path, Err: err}
+			if homeErr != nil {
+				return failure(&homeRefusal{description: err.Error(), cause: homeErr})
+			}
+			return failure(err)
 		}
 		cfg.Tmux = resolveUnsetTmux(cfg.Tmux, meta)
 		cfg.Store.DbPathSet = isDefined(meta, "store", "db_path")
 	case errors.Is(err, os.ErrNotExist):
-		// fall through with cfg = Default(); path resolution still applies so
-		// callers always get fully-resolved paths regardless of file presence.
+		// Defaults are resolved below only when this consumer uses them.
 	default:
-		return resolvePaths(Default(), home), &ConfigError{Path: path, Err: err}
+		return failure(err)
 	}
 
+	// A library Client supplies its logger and can override the store. Do
+	// not resolve unused defaults, but always check explicit config fields.
+	if skipStoreDefault && !isDefined(meta, "store", "db_path") {
+		cfg.Store.DbPath = ""
+	}
+	if skipLogDefault && !isDefined(meta, "log", "error_log_path") {
+		cfg.Log.ErrorLogPath = ""
+	}
+	for _, field := range []struct{ name, value string }{
+		{"[store] db_path", cfg.Store.DbPath},
+		{"[log] error_log_path", cfg.Log.ErrorLogPath},
+	} {
+		if field.value != "" && !filepath.IsAbs(field.value) {
+			if _, err := resolveHome(); err != nil {
+				return Config{}, fmt.Errorf("resolve %s: %w", field.name, err)
+			}
+		}
+	}
 	return resolvePaths(cfg, home), nil
 }
+
+// homeRefusal preserves config advice while retaining its shared HOME cause.
+// It is not a new error category or wire field.
+type homeRefusal struct {
+	description string
+	cause       error
+}
+
+func (e *homeRefusal) Error() string { return e.description }
+func (e *homeRefusal) Unwrap() error { return e.cause }
 
 // oldKeyRefusal refuses a file, whose metadata is meta, that sets a key
 // internal/oldnames lists as an old [defaults] key (disable_askuserquestion),
@@ -1000,12 +1072,11 @@ func nameList(names []string) string {
 }
 
 // resolvePaths applies the SRD §11 path rules to every filesystem-bearing
-// field in cfg. Called unconditionally so Default()'s "~/" placeholders are
-// always expanded before reaching callers.
+// field in cfg after HOME-dependent values have been checked. Unused Client
+// defaults are omitted before this step; operational paths are fully resolved.
 func resolvePaths(cfg Config, home string) Config {
-	base := layout.Dir(home)
-	cfg.Store.DbPath = resolvePathField(cfg.Store.DbPath, home, base)
-	cfg.Log.ErrorLogPath = resolvePathField(cfg.Log.ErrorLogPath, home, base)
+	cfg.Store.DbPath = resolvePathField(cfg.Store.DbPath, home)
+	cfg.Log.ErrorLogPath = resolvePathField(cfg.Log.ErrorLogPath, home)
 	// A [launch] value is already checked (launchRefusal): an absolute path
 	// stays as written and a "~/" value is joined onto HOME. Unlike a path
 	// field, a launch path is never joined onto the agent-director directory.
@@ -1019,9 +1090,8 @@ func resolvePaths(cfg Config, home string) Config {
 	return cfg
 }
 
-// expandTilde replaces a leading "~/" with the given home directory. If
-// home is empty (UserHomeDir failed) or the path does not start with "~/",
-// it is returned unchanged.
+// expandTilde replaces a leading "~/" with a validated home. Callers reject
+// HOME-dependent fields before using an unavailable home.
 func expandTilde(p, home string) string {
 	if home == "" || !strings.HasPrefix(p, "~/") {
 		return p
@@ -1031,8 +1101,8 @@ func expandTilde(p, home string) string {
 
 // resolvePathField applies the SRD §11 path rules to a single config field:
 // tilde-expand, leave absolute paths alone, and join relative paths against
-// base. "$VAR" sequences are preserved as literal text.
-func resolvePathField(p, home, base string) string {
+// the validated home's config directory. "$VAR" sequences stay literal.
+func resolvePathField(p, home string) string {
 	if p == "" {
 		return p
 	}
@@ -1042,5 +1112,5 @@ func resolvePathField(p, home, base string) string {
 	if filepath.IsAbs(p) {
 		return p
 	}
-	return filepath.Join(base, p)
+	return filepath.Join(layout.Dir(home), p)
 }

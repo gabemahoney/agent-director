@@ -2,11 +2,11 @@ package layout
 
 import (
 	"fmt"
-	"os"
 	"strings"
 )
 
-// ExpandTilde resolves bare "~" and leading "~/" using only HOME on Unix.
+// ExpandTilde resolves bare "~" and leading "~/" through HomeDir, requiring
+// nonempty absolute HOME.
 // Other paths, including "~user", pass through unchanged. Callers must use
 // this rule for CLI home/tmux overrides and explicit store paths; config
 // fields retain their own relative-path rules.
@@ -14,7 +14,7 @@ func ExpandTilde(path string) (string, error) {
 	if path != "~" && !strings.HasPrefix(path, "~/") {
 		return path, nil
 	}
-	home, err := os.UserHomeDir()
+	home, err := HomeDir()
 	if err != nil {
 		return "", err
 	}

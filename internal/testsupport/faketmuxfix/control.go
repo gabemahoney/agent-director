@@ -14,6 +14,11 @@ import (
 // The fake's control variables, read from its environment. None starts with
 // AGENT_DIRECTOR_, which the production client strips (SR-3.12).
 const (
+	// EnvBinary is the shared build's path, published by Binary for test
+	// subprocesses. Reuse requires an absolute path to a regular executable
+	// named tmux, with a sibling built-by record equal to os.Executable().
+	// Otherwise Binary lazily builds under the startup temp root.
+	EnvBinary = "FAKE_TMUX_BINARY"
 	// EnvLog names a file every invocation appends its argv to: one argv
 	// element per line, then a "---" line.
 	EnvLog = "FAKE_TMUX_LOG"
