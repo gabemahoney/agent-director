@@ -1,11 +1,17 @@
 package api_test
 
 import (
+	"context"
+	"database/sql/driver"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/sqliteobserve"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
@@ -60,10 +66,48 @@ func TestFindMissingAdoptRealStore(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateFindMissingTrail(t)
 			s, dbPath := openSeeded(t, seedLostReplyAt)
+			// b.j4k: five minutes leaves scheduling, race instrumentation and I/O
+			// ample headroom, well below the package's 40-minute test timeout.
+			// This test judges adoption and its snapshot, not wall-clock speed.
+			const workBudget = 5 * time.Minute
+			var mu sync.Mutex
+			var deadlines []time.Time
+			stop, err := store.ObserveSQLiteForTest(s, func(d driver.Driver) driver.Driver {
+				return sqliteobserve.Wrap(d, sqliteobserve.Hooks{Before: func(ctx context.Context, q string) error {
+					if strings.HasPrefix(strings.TrimSpace(q), "UPDATE spawns") && strings.Contains(q, "tmux_server_pid       = ?") {
+						deadline, _ := ctx.Deadline()
+						mu.Lock()
+						deadlines = append(deadlines, deadline)
+						mu.Unlock()
+					}
+					return nil
+				}})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if err := stop(ctx); err != nil {
+					t.Error(err)
+				}
+			})
 			rec := lostReplyStoreRec(t, dbPath, tc.tokenPane)
 			was := readRow(t, dbPath)
 
-			res, _, before := sweepFrom(t, s, adoptChecker(procfix.Unreadable()), fmSweep{tmux: rec})
+			started := time.Now()
+			res, lg, before := sweepFrom(t, s.WithImmediateWorkBudgetForTest(workBudget), adoptChecker(procfix.Unreadable()), fmSweep{tmux: rec})
+			finished := time.Now()
+			defer dumpSweepOnFailure(t, res, lg)
+			mu.Lock()
+			observed := append([]time.Time(nil), deadlines...)
+			mu.Unlock()
+			if len(observed) != 1 {
+				t.Errorf("adoption UPDATE deadlines = %v; want exactly one", observed)
+			} else if d := observed[0]; d.Before(started.Add(workBudget)) || d.After(finished.Add(workBudget)) {
+				t.Errorf("adoption UPDATE deadline = %v; want sweep start/end + %v (%v to %v)", d, workBudget, started.Add(workBudget), finished.Add(workBudget))
+			}
 			now := readRow(t, dbPath)
 			got := []any{now.State, now.LivenessNote, now.TmuxServerPID, now.TmuxServerStarted, now.TmuxServerStarttime,
 				now.PaneID, now.PanePID, now.PaneStarttime}
