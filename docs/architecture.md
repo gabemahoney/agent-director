@@ -26578,7 +26578,8 @@ form: `-l` is the text send, a final `Enter` the Enter send, any other key
 **Control variables.** Tests use the names through the `faketmuxfix`
 constants and never spell them: `EnvLog` (`FAKE_TMUX_LOG`), `EnvPaneOutput`
 (`FAKE_TMUX_PANE_OUTPUT`), `EnvFailNewSessionName`
-(`FAKE_TMUX_FAIL_NEWSESSION_NAME`) and `EnvTables` (`FAKE_TMUX_TABLES`). None
+(`FAKE_TMUX_FAIL_NEWSESSION_NAME`), `EnvTables` (`FAKE_TMUX_TABLES`) and
+`EnvBinary` (`FAKE_TMUX_BINARY`, the shared build path described below). None
 starts with `AGENT_DIRECTOR_`, which the production client strips.
 `FAKE_TMUX_FAIL_NEWSESSION_NAME` applies to the socket-form create only,
 which then prints the catalogue's `duplicate session: <stored name>`
@@ -26603,9 +26604,16 @@ default socket. A client call that names no socket therefore fails in
 tests instead of passing with exit 0 (SRD SR-2.1). No table is read or
 written.
 
-**Build helper.** `faketmuxfix.Binary(t)` builds the fake once per test
-binary and returns the path of a file named `tmux`; `faketmuxfix.Dir(t)`
-returns its directory for a `PATH` prepend. **Must use:** new Go tests get
+**Build helper.** `faketmuxfix.Binary(t)` lazily builds the fake once per test
+binary under the temp root captured at package initialization, so a test's
+`TMPDIR` override cannot delete the shared build. It publishes the path in
+`EnvBinary`; reuse requires an absolute path to a regular executable named
+`tmux` with a sibling `built-by` record exactly matching the current
+`os.Executable()` path. Only successful builds write that record, so another
+test executable builds its own fake. The first call must run in serial test
+setup because it publishes the path with `os.Setenv`; later calls may run in
+parallel. `faketmuxfix.Dir(t)` returns its
+directory for a `PATH` prepend. **Must use:** new Go tests get
 the fake only through `faketmuxfix.Binary` / `Dir`.
 `cmd/agent-director/testhelpers_test.go`'s `buildFakeTmux` is a one-line
 wrapper over `faketmuxfix.Dir`; the older builder `buildFakeTmux` in
