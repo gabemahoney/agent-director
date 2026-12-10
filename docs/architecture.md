@@ -3428,7 +3428,7 @@ guard reads. The writes and the derivation live in
 | Column | Type | Written by | Meaning |
 | --- | --- | --- | --- |
 | `settled_state` | TEXT NOT NULL DEFAULT `''` | every write of `state`, in the same statement | The last settled state as of the row's last raw change: what a read with a settle time reports while that change has not held long enough. `''` only on a row no write has given one (a hand-inserted row), which every reader takes as its raw state. |
-| `state_changed_ms` | INTEGER NOT NULL DEFAULT 0 (epoch ms) | every write that changes `state`'s value, in the same statement | When the raw state last changed, from SQLite's own clock inside the writing statement, under its write lock (`nowMsSQL`: `unixepoch('subsec')` in whole milliseconds; SQLite 3.42 or later, the bundled one is 3.46.0). 0 is older than any settle time. A write of the same value keeps it. |
+| `state_changed_ms` | INTEGER NOT NULL DEFAULT 0 (epoch ms) | every write that changes `state`'s value, in the same statement | When the raw state last changed, from SQLite's own clock inside the writing statement, under its write lock (`nowMsSQL`: `unixepoch('subsec')` in whole milliseconds; SQLite 3.42 or later). 0 is older than any settle time. A write of the same value keeps it. |
 
 - **Settling writes** of a non-terminal value V (`ApplyHookTransitionResult`'s
   transitions, both statements of `ApplyHookWaitingIfWorking`,
