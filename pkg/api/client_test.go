@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -17,7 +18,100 @@ import (
 	"github.com/gabemahoney/agent-director/internal/testsupport/cwdfix"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
+	"github.com/gabemahoney/agent-director/pkg/api/errnames"
 )
+
+// b.n81 D1: explicit absolute ConfigPath/StorePath work without usable HOME.
+func TestN81NewAbsolutePathsControl(t *testing.T) {
+	// Serial: it changes process HOME and cwd.
+	for _, home := range []string{"unset", "", "rel"} {
+		t.Run(home, func(t *testing.T) {
+			cwd := cwdfix.Temp(t)
+			t.Setenv("HOME", home)
+			if home == "unset" {
+				unsetenvIfSet(t, "HOME")
+			}
+			dir := t.TempDir()
+			db := filepath.Join(dir, "state.db")
+			apitest.SeedStore(t, db)
+			cfg := filepath.Join(dir, "config.toml")
+			writeConfig(t, cfg, "")
+			before := snapTree(t, cwd)
+			c, err := api.New(api.Options{ConfigPath: cfg, StorePath: db})
+			if err != nil || c == nil {
+				t.Errorf("New with absolute paths = %v; want success", err)
+			}
+			if c != nil {
+				_ = c.Close()
+			}
+			if after := snapTree(t, cwd); !reflect.DeepEqual(after, before) {
+				t.Errorf("absolute-path New changed cwd (%d entries -> %d)", len(before), len(after))
+			}
+		})
+	}
+}
+
+// b.n81: all HOME-dependent constructor failures carry StoreOpen/no_home,
+// including config fields in absolute files and errors wrapped by callers.
+func TestN81NewHomeFailureContract(t *testing.T) {
+	// Serial: it changes process HOME and cwd.
+	for _, home := range []string{"unset", "", "rel"} {
+		for _, source := range []string{"default-config", "store-tilde", "db-relative", "log-relative"} {
+			t.Run(home+"/"+source, func(t *testing.T) {
+				cwd := cwdfix.Temp(t)
+				t.Setenv("HOME", home)
+				if home == "unset" {
+					unsetenvIfSet(t, "HOME")
+				}
+				dir := t.TempDir()
+				cfg, db := filepath.Join(dir, "config.toml"), filepath.Join(dir, "state.db")
+				body := fmt.Sprintf("[store]\ndb_path = %q\n[log]\nerror_log_path = %q\n", db, filepath.Join(dir, "errors.log"))
+				switch source {
+				case "db-relative":
+					body = fmt.Sprintf("[store]\ndb_path = 'relative.db'\n[log]\nerror_log_path = %q\n", filepath.Join(dir, "errors.log"))
+				case "log-relative":
+					body = fmt.Sprintf("[store]\ndb_path = %q\n[log]\nerror_log_path = 'relative.log'\n", db)
+				}
+				writeConfig(t, cfg, body)
+				opts := api.Options{ConfigPath: cfg, StorePath: db, CreateIfMissing: true}
+				if source == "default-config" {
+					opts.ConfigPath = ""
+				}
+				if source == "store-tilde" {
+					opts.StorePath = "~/state.db"
+				}
+				before, outside := snapTree(t, cwd), snapTree(t, dir)
+				c, err := api.New(opts)
+				if c != nil {
+					_ = c.Close()
+					t.Error("New returned a client with unusable HOME")
+				}
+				for _, wrapped := range []error{err, fmt.Errorf("caller: %w", err)} {
+					if name, _ := errnames.Classify(wrapped); name != "ErrStoreOpen" {
+						t.Errorf("error name = %s (%v); want ErrStoreOpen", name, wrapped)
+					}
+					if got := jsonOf(t, api.ErrDetails(wrapped)); got != `{"reason":"no_home"}` {
+						t.Errorf("ErrDetails = %s; want no_home reason only", got)
+					}
+				}
+				// An existing detailed error retains its own shape rather than
+				// being replaced by the shared no_home fallback.
+				if err != nil {
+					detailed := &api.DetailedError{Err: err, Details: api.TooManyIdsDetails{IdCap: 7}}
+					if got := jsonOf(t, api.ErrDetails(fmt.Errorf("caller: %w", detailed))); got != `{"id_cap":7}` {
+						t.Errorf("existing detailed error = %s; want id_cap preserved", got)
+					}
+				}
+				if after := snapTree(t, cwd); !reflect.DeepEqual(after, before) {
+					t.Errorf("refused New changed cwd (%d entries -> %d)", len(before), len(after))
+				}
+				if after := snapTree(t, dir); !reflect.DeepEqual(after, outside) {
+					t.Errorf("refused New changed absolute bait tree (%d entries -> %d)", len(outside), len(after))
+				}
+			})
+		}
+	}
+}
 
 // writeConfig writes TOML content to path, creating parent dirs as needed.
 func writeConfig(t *testing.T, path, content string) {

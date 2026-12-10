@@ -23,13 +23,18 @@ export interface Logger {
  * does no tilde expansion of its own. The CLI subprocess, which inherits this
  * process's environment, expands `~`: a bare `~` or a leading `~/` in `home`
  * against the inherited `HOME`, then bare `~` or leading `~/` in `storePath`
- * and `tmuxCommand` against the resulting
- * `HOME`, which is `home` when set. The CLI never resolves `~` against the
- * passwd home: with `HOME` unset or empty, a `~` or `~/` `home` rejects every
- * call with `ErrInvalidFlags`, and with no `home` either, every call that
- * opens the store is refused. Other values, relative paths included, are
- * forwarded unchanged and the CLI resolves them. In `storePath`, `~user`
- * and `~user/…` reject with `ErrInvalidFlags` before the verb runs.
+ * and `tmuxCommand` against the resulting `HOME`, which is `home` when set.
+ * The CLI never resolves `~` against the passwd home. Inherited `HOME` must
+ * be nonempty and absolute when no `home` option is set: unset, empty or
+ * relative `HOME` refuses store-opening calls with `ErrStoreOpen` and
+ * `errDetails.reason` equal to `"no_home"`. The `home` option must be nonempty
+ * and absolute after tilde expansion; a relative option refuses every call
+ * with `ErrInvalidFlags` before HOME changes. A `~` or `~/` `home` also needs
+ * nonempty absolute inherited `HOME` to expand against, or rejects with
+ * `ErrInvalidFlags`. An absolute `home` repairs unusable inherited `HOME`.
+ * Other `storePath` and `tmuxCommand` values retain the CLI's path rules.
+ * In `storePath`, `~user` and `~user/…` reject with `ErrInvalidFlags` before
+ * the verb runs.
  *
  * An empty `storePath`, `home` or `tmuxCommand` is forwarded as given (e.g.
  * `--store-path ""`); the CLI rejects it on every verb call, which then
@@ -59,13 +64,15 @@ export interface ClientOptions {
   /**
    * Override HOME for the duration of every subprocess call this Client
    * issues. Forwarded verbatim as `--home` to the CLI subprocess, which
-   * expands a bare `~` or a leading `~/` against the inherited `HOME`.
+   * expands a bare `~` or a leading `~/` against nonempty absolute inherited
+   * `HOME`. This option must be nonempty and absolute after expansion;
+   * a relative option rejects every call with `ErrInvalidFlags` before HOME
+   * changes. An absolute option repairs unusable inherited `HOME`.
    *
-   * When omitted, the CLI subprocess inherits HOME from the calling process
-   * environment (which is the correct default — set HOME at the
-   * test-process level via withTempHome or similar). Set this only when you
-   * need the CLI to resolve `~/...` paths against a specific directory that
-   * differs from the calling process's HOME.
+   * When omitted, inherited `HOME` must be nonempty and absolute for calls
+   * that open the store. Unset, empty or relative `HOME` rejects those calls
+   * with `ErrStoreOpen` and `errDetails.reason` equal to `"no_home"`. Set this
+   * option to resolve `~/...` paths against a different home directory.
    */
   home?: string;
   /**

@@ -138,7 +138,7 @@ or control characters. Blank lines and lines starting with `#` are skipped:
 ~/example-private
 ```
 
-Agent-director requires a usable absolute HOME, expands `~/` against it and
+Agent-director requires nonempty absolute HOME, expands `~/` against it and
 cleans `.` and `..` lexically. Launch checks read the list, not the paths it
 names. Consider including agent-director's install folder: the worker account
 can rewrite its executable.
@@ -181,8 +181,10 @@ settings are written. A plain Droid started without that overlay has no Guard.
 
 File paths may be absolute or relative to the call's working folder. `~` and
 `~/` are checked both literally relative to that folder and expanded against
-HOME. Checks cover both lexical cleaning and link traversal with `..`, follow
-the existing prefix of a nonexistent target, and resolve listed links anew on
+nonempty absolute HOME. Unset, empty or relative HOME blocks a tilde-dependent
+File Tool call and every Execute call. Absolute File Tool paths remain
+independent of HOME. Checks cover both lexical cleaning and link traversal
+with `..`, follow the existing prefix of a nonexistent target, and resolve listed links anew on
 each call. Comparisons ignore case on macOS. Text merely carried by Create,
 Edit or a patch, Grep's search/filter text and Glob's exclusion patterns is
 not scanned for paths.

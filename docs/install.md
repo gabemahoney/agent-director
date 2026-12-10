@@ -57,7 +57,7 @@
   writes anything. A tmux server started from a systemd system unit with no
   `User=` has no `HOME`; run the script with `HOME` set to the user's home
   directory. (A `~/` path in `config.toml` is refused at load while `HOME` is
-  unset or empty: see [configuration](configuration.md).)
+  unset, empty or relative: see [configuration](configuration.md).)
 - Bash to run `install.sh`, and these commands on PATH in every install mode:
   `jq`, `sqlite3`, `file`, `uname`, `basename`, `cat`, `chmod`, `cmp`, `cp`,
   `date`, `dirname`, `find`, `grep`, `head`, `id`, `ln`, `mkdir`, `mktemp`,

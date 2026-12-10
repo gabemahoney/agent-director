@@ -9,6 +9,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/google/uuid"
 
+	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 )
 
@@ -110,10 +111,11 @@ func checkCodexResumeGoal(client CodexGoalEnvironment, in CodexGoalInput, readFi
 	}
 	home := env["CODEX_HOME"]
 	if home == "" {
-		if !filepath.IsAbs(env["HOME"]) {
+		launchHome, err := layout.HomeDirFrom(env, false)
+		if err != nil {
 			return codexGoalExcluded("home_unknown")
 		}
-		home = filepath.Join(env["HOME"], ".codex")
+		home = filepath.Join(launchHome, ".codex")
 	} else if !filepath.IsAbs(home) {
 		// CODEX_HOME is canonicalized against the process's initial cwd, not
 		// a config layer or the resolved --cd directory.

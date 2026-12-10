@@ -91,7 +91,7 @@ func TestAdminHomeTildeWithoutHOMERefused(t *testing.T) {
 	stdout, stderr, code := runBinIn(t, adminPath, cwd, fakeTmuxEnv(t, t.TempDir()), "--home", "~", "delete", "--instance-id", "x")
 
 	env := assertOnlyEnvelope(t, stdout, stderr, code, "ErrInvalidFlags")
-	if want := `--home "~": HOME is unset or empty, so there is no home directory to expand "~" against`; env.ErrDescription != want {
+	if want := `--home "~": no home directory: HOME is unset or empty`; env.ErrDescription != want {
 		t.Errorf("err_description = %q; want %q", env.ErrDescription, want)
 	}
 	if entries, err := os.ReadDir(cwd); err != nil || len(entries) != 0 {

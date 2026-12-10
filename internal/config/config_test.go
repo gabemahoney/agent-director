@@ -185,6 +185,9 @@ func TestLoadResolvesPathFields(t *testing.T) {
 	cases := []struct{ db, log, wantDB, wantLog string }{
 		{"~/foo.db", "~/bar.log", filepath.Join(home, "foo.db"), filepath.Join(home, "bar.log")},
 		{"foo.db", "logs/errors.log", filepath.Join(home, ".config", "agent-director", "foo.db"), filepath.Join(home, ".config", "agent-director", "logs", "errors.log")},
+		// b.n81: config fields retain their config-relative bare-tilde rules.
+		{"~", "~", filepath.Join(home, ".config", "agent-director", "~"), filepath.Join(home, ".config", "agent-director", "~")},
+		{"~user/x", "~user/errors.log", filepath.Join(home, ".config", "agent-director", "~user", "x"), filepath.Join(home, ".config", "agent-director", "~user", "errors.log")},
 		{abs, abs + ".log", abs, abs + ".log"},
 	}
 	for _, tc := range cases {
@@ -262,7 +265,7 @@ func TestDefaultsIgnoreXDGConfigHome(t *testing.T) {
 				{"relative db_path", relative.Store.DbPath, filepath.Join(dir, "foo.db")},
 				{"relative error_log_path", relative.Log.ErrorLogPath, filepath.Join(dir, "logs", "e.log")},
 				{"EffectiveDbPath of empty", effective, filepath.Join(dir, "state.db")},
-				{"TemplatesDir", config.TemplatesDir(), filepath.Join(dir, "templates")},
+				{"TemplatesDir", mustTemplatesDir(t), filepath.Join(dir, "templates")},
 			} {
 				if tc.got != tc.want {
 					t.Errorf("%s = %q, want %q", tc.name, tc.got, tc.want)
@@ -391,4 +394,14 @@ func TestAgentChoices(t *testing.T) {
 			t.Errorf("AgentChoices(%+v)=%q; want %q", tc.flags, got, tc.want)
 		}
 	}
+}
+
+// mustTemplatesDir adapts the error-returning path API for valid-HOME fixtures.
+func mustTemplatesDir(t *testing.T) string {
+	t.Helper()
+	dir, err := config.TemplatesDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

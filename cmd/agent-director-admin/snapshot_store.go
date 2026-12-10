@@ -6,7 +6,9 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/adminapi"
 	"github.com/gabemahoney/agent-director/internal/clisetup"
+	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/store"
+	pkgapi "github.com/gabemahoney/agent-director/pkg/api"
 )
 
 // snapshotStoreHandler deliberately creates no Client and loads no config.
@@ -22,7 +24,11 @@ func snapshotStoreHandler(o clisetup.Overrides, args []string) error {
 	if o.StorePath == "" || directory == "" {
 		return writeError(errInvalidFlags, "snapshot-store requires explicit --store-path and --directory")
 	}
-	path, err := adminapi.SnapshotStore(context.Background(), o.StorePath, directory, busyTimeoutMs)
+	source, err := layout.ExpandTilde(o.StorePath)
+	if err != nil {
+		return writeErrorDetails("ErrStoreOpen", err.Error(), pkgapi.ErrDetails(err))
+	}
+	path, err := adminapi.SnapshotStore(context.Background(), source, directory, busyTimeoutMs)
 	if err != nil {
 		return writeError("ErrStoreOpen", err.Error())
 	}

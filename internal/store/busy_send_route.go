@@ -33,7 +33,7 @@ func BusySendWakePath(storeID, token string) (string, error) {
 			return "", fmt.Errorf("store: invalid launch file identity")
 		}
 	}
-	home, err := os.UserHomeDir()
+	home, err := layout.HomeDir()
 	if err != nil || !filepath.IsAbs(home) {
 		return "", fmt.Errorf("store: launch files require an absolute home directory")
 	}

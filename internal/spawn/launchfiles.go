@@ -12,6 +12,8 @@ import (
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"golang.org/x/sys/unix"
+
+	"github.com/gabemahoney/agent-director/internal/layout"
 )
 
 // LaunchFileLogger is the existing verb logger's narrow warning surface.
@@ -113,10 +115,10 @@ func privateLaunchDirMode(mode uint32) bool {
 
 func openLaunchDirectories(storeID, token string, create bool) (*launchDirectories, error) {
 	d := &launchDirectories{}
-	if _, err := LaunchDirectory(storeID, token); err != nil {
+	if err := validateLaunchIdentity(storeID, token); err != nil {
 		return d, err
 	}
-	home, err := os.UserHomeDir()
+	home, err := layout.HomeDir()
 	if err != nil {
 		return d, err
 	}

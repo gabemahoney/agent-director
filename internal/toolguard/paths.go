@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+
+	"github.com/gabemahoney/agent-director/internal/layout"
 )
 
 // pathResolver owns the Guard's two resolution orders and component comparison.
@@ -70,8 +72,8 @@ func (r pathResolver) toolForms(path string, bases []string) (pathForms, error) 
 			result.absolute = append(result.absolute, rawJoin(base, path))
 		}
 		if path == "~" || strings.HasPrefix(path, "~/") {
-			home := os.Getenv("HOME")
-			if !filepath.IsAbs(home) || strings.IndexByte(home, 0) >= 0 {
+			home, homeErr := layout.HomeDir()
+			if homeErr != nil || strings.IndexByte(home, 0) >= 0 {
 				return result, fs.ErrInvalid
 			}
 			result.absolute = append(result.absolute, home+path[1:])
