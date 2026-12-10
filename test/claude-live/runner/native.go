@@ -26,6 +26,16 @@ func (r *Run) RuntimePath(name string) (string, error) {
 // AwaitEvidence bounds native provider/file observations with the shared
 // clock/cancellation seams. It schedules no product work.
 func (r *Run) AwaitEvidence(ctx context.Context, limit time.Duration, predicate func(context.Context) (bool, error)) error {
+	return r.AwaitEvidenceEvery(ctx, limit, 200*time.Millisecond, predicate)
+}
+
+// AwaitEvidenceEvery uses the same bounded observation gate for a measured
+// sub-200 ms qualification window; it never schedules product work.
+// Future qualification observation waits MUST reuse this gate.
+func (r *Run) AwaitEvidenceEvery(ctx context.Context, limit, interval time.Duration, predicate func(context.Context) (bool, error)) error {
+	if interval <= 0 {
+		return errors.New("evidence interval must be positive")
+	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	for {
@@ -36,7 +46,7 @@ func (r *Run) AwaitEvidence(ctx context.Context, limit time.Duration, predicate 
 		if err == nil && ok {
 			return nil
 		}
-		if err = r.Sleep(ctx, 200*time.Millisecond); err != nil {
+		if err = r.Sleep(ctx, interval); err != nil {
 			return err
 		}
 	}

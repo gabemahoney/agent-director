@@ -2,6 +2,7 @@ package spawn
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sort"
@@ -33,8 +34,8 @@ var execFormEvents = map[string]bool{
 // exec-form agent-director hook for exe; SessionStart also carries the
 // shell-form help entry wantHelp (exactly {type, command}, no timeout) when
 // it is non-empty. A covered Claude Launch (covered; SR-3.4) also has exactly
-// busy send's owned wake, one FileChanged entry, exec form with asyncRewake,
-// no matcher and no timeout, and its owned steer, one PostToolBatch entry,
+// busy send's owned wake, one delivering FileChanged entry in exec form with
+// asyncRewake, no matcher or timeout, then its watch-only entry, and one PostToolBatch entry,
 // exec form with no asyncRewake, matcher or timeout; an uncovered one has
 // neither.
 func assertExecFormSettings(t *testing.T, settingsJSON, exe, wantHelp string, cfg config.Config, covered bool) {
@@ -60,7 +61,24 @@ func assertExecFormSettings(t *testing.T, settingsJSON, exe, wantHelp string, cf
 	if covered {
 		wantEvents = append(wantEvents, "FileChanged")
 		want := []map[string]any{{"hooks": []any{map[string]any{"type": "command", "command": exe, "args": []any{"hook"}, "asyncRewake": true}}}}
-		if got := top.Hooks["FileChanged"]; !reflect.DeepEqual(got, want) {
+		got := top.Hooks["FileChanged"]
+		// Covered fixtures now carry a valid identity. G5 fallback is tested
+		// separately; every normal fixture requires its watch-only second entry.
+		if len(got) != 2 {
+			t.Errorf("FileChanged entries = %d; want issuer and watch-only entry", len(got))
+		}
+		if len(got) == 2 {
+			watch, ok := got[1]["hooks"].([]any)
+			matcher, valid := got[1]["matcher"].(string)
+			if !valid || !filepath.IsAbs(matcher) {
+				t.Errorf("watch-only matcher = %#v; want absolute path", got[1]["matcher"])
+			}
+			if !ok || len(watch) != 0 || len(got[1]) != 2 {
+				t.Errorf("watch-only FileChanged entry = %#v", got[1])
+			}
+			got = got[:1]
+		}
+		if !reflect.DeepEqual(got, want) {
 			t.Errorf("FileChanged = %v; want only the owned wake %v", got, want)
 		}
 		wantEvents = append(wantEvents, "PostToolBatch")
@@ -159,7 +177,7 @@ func TestHookExecFormSettings(t *testing.T) {
 			withStubHelpBin(t, tc.helpBin)
 			cfg := config.Default()
 			cfg.Defaults.InjectHelpHook = tc.injectHelp
-			got, err := synthesizeSettings(Resolved{SpawnParams: SpawnParams{InstanceID: "id-exec"}, BusySendCovered: tc.covered}, cfg)
+			got, err := synthesizeSettings(Resolved{SpawnParams: SpawnParams{InstanceID: "id-exec"}, BusySendCovered: tc.covered, LaunchStoreID: "store", LaunchToken: "token"}, cfg)
 			if err != nil {
 				t.Fatalf("synthesizeSettings: %v", err)
 			}

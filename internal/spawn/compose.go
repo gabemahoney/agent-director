@@ -137,6 +137,10 @@ func ComposeLaunch(r Resolved, cfg config.Config) (ComposedLaunch, error) {
 		if err != nil {
 			return ComposedLaunch{}, err
 		}
+		files, err = claudeWakeFiles(r)
+		if err != nil {
+			return ComposedLaunch{}, err
+		}
 		command = []string{claudeProgram(cfg), "--settings", settings}
 		command = append(command, r.AgentArgs...)
 	}

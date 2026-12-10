@@ -292,13 +292,6 @@ func TestSessionStartGateApplied(t *testing.T) {
 			before := len(readTrailLines(t, trailFile()))
 
 			want := ""
-			if tc.name == "resumed pending row, kept session id and new pane" {
-				wake, err := store.BusySendWakePath(st.StoreID(), prior.Identity.Token)
-				if err != nil {
-					t.Fatal(err)
-				}
-				want = `{"hookSpecificOutput":{"hookEventName":"SessionStart","watchPaths":["` + wake + `"]}}` + "\n"
-			}
 			if out := ssgHandle(t, st, id, agent, payload, nil); out != want {
 				t.Errorf("stdout = %q; want %q", out, want)
 			}

@@ -67,29 +67,13 @@ func Analyze(root string) runner.Verdict {
 		}
 	}
 	sessionPayload := c.payload("SessionStart", func(p runner.Row) bool { return runner.Text(p, "source") == "startup" })
-	watch := false
-	for _, r := range c.t.Rows {
-		if r.Attachment.Event != "SessionStart" {
-			continue
-		}
-		var out struct {
-			Specific struct {
-				Event string   `json:"hookEventName"`
-				Paths []string `json:"watchPaths"`
-			} `json:"hookSpecificOutput"`
-		}
-		if json.Unmarshal([]byte(r.Attachment.Stdout), &out) == nil && out.Specific.Event == "SessionStart" {
-			for _, p := range out.Specific.Paths {
-				if p == wakePath && p != "" {
-					watch = true
-				}
-			}
-		}
-	}
-	add("session-watch", "idle-wake", sessionPayload && watch && c.fired("SessionStart"), "parent SessionStart, AD watchPaths for this Launch", map[string]any{"payload": sessionPayload, "watch_paths": watch, "wake_path": wakePath, "ad_callback": c.fired("SessionStart")})
 	fileChanged := c.payload("FileChanged", func(p runner.Row) bool {
 		return c.during(p, "idle-wake") && runner.Text(p, "file_path") == wakePath && runner.Text(p, "event") == "change"
 	})
+	// b.uc7: option C seeds the watch in settings and SessionStart emits no
+	// watchPaths. A native callback for this Launch's recorded endpoint proves
+	// the watch for both C and retained legacy captures.
+	add("session-watch", "idle-wake", sessionPayload && fileChanged && c.fired("SessionStart"), "parent SessionStart and native FileChanged for this Launch's recorded wake path", map[string]any{"payload": sessionPayload, "endpoint_callback": fileChanged, "wake_path": wakePath, "ad_callback": c.fired("SessionStart")})
 	add("file-changed", "idle-wake", fileChanged && c.fired("FileChanged"), "parent FileChanged with file_path equal to watched wake_path, event=change, AD callback", map[string]bool{"payload": fileChanged, "ad_callback": c.fired("FileChanged")})
 	plain, _, plainErr := c.prompt(Plain)
 	plainPrompt := c.payload("UserPromptSubmit", func(p runner.Row) bool {

@@ -420,7 +420,7 @@ func TestRelaunchAllowMatchesSpawnSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal([]byte(synthSettings(t, Resolved{SpawnParams: SpawnParams{
-		Permissions: &Permissions{Allow: before}}, BusySendCovered: true}, e.cfg)), &spawned); err != nil {
+		Permissions: &Permissions{Allow: before}}, BusySendCovered: true, LaunchStoreID: relaunchStoreID, LaunchToken: relaunchToken}, e.cfg)), &spawned); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]any{"allow": []any{before[0], before[1], before[2], before[3]}, "deny": []any{"AskUserQuestion"}}

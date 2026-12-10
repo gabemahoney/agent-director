@@ -600,6 +600,12 @@ func TestSpawnReuseRestoreNotAppliedAfterAnotherWrite(t *testing.T) {
 				}
 				lines := strings.Split(strings.TrimSpace(run.logs), "\n")
 				switch {
+				case wr.write != nil && agent == "claude":
+					state := "changed"
+					if wr.outcome == apitest.RestoreRowRemoved {
+						state = "absent"
+					}
+					assertRetainedLaunchWarning(t, run.logs, e.storeID, run.token, state)
 				case wr.write != nil && run.logs != "":
 					t.Errorf("client log = %q; want nothing", run.logs)
 				case wr.write == nil && (len(lines) != 1 || !strings.HasPrefix(lines[0], "WARN: spawn: ") ||

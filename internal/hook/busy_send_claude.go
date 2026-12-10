@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -94,8 +93,8 @@ type claudeRouteStore interface {
 	ReadBusySendRouteFacts(ctx context.Context, instanceID string, gate store.HookGate) (store.BusySendRouteFacts, error)
 }
 
-// routeFactsReader is the route facts read alone, for the Stop, StopFailure and idle
-// re-signal and SessionStart's watch path.
+// routeFactsReader is the route facts read alone, for eligible wake hints
+// and legacy SessionStart watch output.
 type routeFactsReader interface {
 	ReadBusySendRouteFacts(ctx context.Context, instanceID string, gate store.HookGate) (store.BusySendRouteFacts, error)
 }
@@ -116,9 +115,10 @@ func claudeRouteFacts(ctx context.Context, st HookStore, instanceID string, gate
 	return f, ok
 }
 
-// readClaudeRouteFacts keeps read failure distinct from ineligibility. Use
-// this shared authority check for callbacks and startup observations; the
-// caller owns diagnostics, so startup can return one error to its executable.
+// readClaudeRouteFacts checks callback authority for claudeRouteFacts,
+// keeping read failures distinct from ineligibility. claudeRouteFacts silently
+// declines ordinary refusals and missing rows, logs other read failures to
+// the hook diagnostic sink, and authorizes no delivery on a failed read.
 func readClaudeRouteFacts(ctx context.Context, st HookStore, instanceID string, gate store.HookGate, res ClassifyResult) (store.BusySendRouteFacts, bool, error) {
 	r, ok := st.(routeFactsReader)
 	if !ok || res.Agent != store.AgentClaude || res.AgentID != "" {
@@ -143,26 +143,24 @@ func claudeCallbackSession(res ClassifyResult, session string) bool {
 	return res.SessionID != "" && res.SessionID == session && (res.PayloadSessionID == "" || res.PayloadSessionID == res.SessionID)
 }
 
-// writeClaudeWatchPath is a covered Claude Launch's SessionStart output
-// (SR-3.4): it creates the Launch's recorded wake endpoint when missing
-// (prepare, HandleConfig.PrepareBusySendWake, in the Launch's private launch
-// directory) and returns it in watchPaths, so Claude Code runs the owned
-// FileChanged hook when it changes. Any other SessionStart, a nil prepare, or
-// an endpoint that cannot be created where the Launch's record names it,
-// writes nothing. A send's touch before the watch is registered is recovered
-// by bounded detached startup touches after this hook exits.
-// With a startup prompt its first Stop or StopFailure supplies the touch. As
-// the Launch's startup or readiness event (SR-3.1) it first finishes a force
-// abandoned by its call (recoverClaudeAbandonedForce), such as one left
-// running across a compaction's SessionStart. It carries no permission
-// decision.
+// writeClaudeWatchPath runs after a covered Claude SessionStart's own write.
+// Settings normally register the wake before SessionStart; that route emits
+// nothing and hints exactly once iff fresh facts after force recovery show
+// Held > 0, regardless of Awaiting. Paths unsafe for the settings matcher keep
+// the legacy prepare and watchPaths output. It first finishes a force abandoned
+// by its call, without granting force authority.
 func writeClaudeWatchPath(ctx context.Context, stdout io.Writer, st HookStore, hc HandleConfig,
 	instanceID string, gate store.HookGate, res ClassifyResult, logger *log.Logger) {
 	f, ok := claudeRouteFacts(ctx, st, instanceID, gate, res, logger)
 	if !ok {
 		return
 	}
-	recoverClaudeAbandonedForce(ctx, st, hc, instanceID, f, logger)
+	recoverClaudeAbandonedForce(ctx, st, hc, instanceID, f, !store.ClaudeStaticWakePathSafe(f.WakePath), logger)
+	if store.ClaudeStaticWakePathSafe(f.WakePath) {
+		// Re-read after force recovery and this SessionStart's durable write.
+		resignalClaudeWake(ctx, st, hc, instanceID, gate, res, logger)
+		return
+	}
 	id, ok := st.(interface{ StoreID() string })
 	if !ok || hc.PrepareBusySendWake == nil {
 		return
@@ -180,15 +178,6 @@ func writeClaudeWatchPath(ctx context.Context, stdout io.Writer, st HookStore, h
 	if err != nil {
 		logf(logger, "hook: busy-send watch path (instance=%s): %v", instanceID, err)
 		return
-	}
-	if hc.ScheduleClaudeStartupWake == nil || hc.ClaudeStartupPrompt == nil ||
-		(f.Kind != store.BusySendLaunchResume && f.Kind != store.BusySendLaunchMigrated && hc.ClaudeStartupPrompt(f.AgentArgs)) {
-		return
-	}
-	job := ClaudeStartupWake{InstanceID: instanceID, LaunchToken: f.Destination.LaunchToken, SessionID: res.SessionID,
-		ParentPID: gate.ParentPID, ParentStart: gate.ParentStart, Deadline: hc.clock()().Add(claudeStartupWakeBudget)}
-	if err := hc.ScheduleClaudeStartupWake(job); err != nil {
-		logf(logger, "hook: schedule busy-send startup wake (instance=%s): %v", instanceID, err)
 	}
 }
 
@@ -259,10 +248,12 @@ func recordClaudeTurnEnd(ctx context.Context, st HookStore, te *store.BusySendTu
 	}
 }
 
-// resignalClaudeWake is the main agent's turn end for busy send (decision 10):
-// after a Stop's, StopFailure's, or idle-prompt Notification's own write
-// applied, a covered Claude Launch with Messages Held and no earlier input still
-// awaiting evidence it was taken gets its wake endpoint touched. So does one
+// resignalClaudeWake is the main agent's eligible wake hint (decision 10).
+// After its own applied write and force recovery, a static-route SessionStart
+// hints exactly once iff fresh facts show Held > 0, regardless of Awaiting.
+// After a Stop's, StopFailure's or idle Notification's own applied write, a
+// covered Claude Launch with Messages Held and no earlier input still awaiting
+// evidence it was taken gets its wake endpoint touched. So does one
 // whose force was abandoned by its call (claudeForceAbandoned), even with no
 // Message Held because the force still claims them all: this turn end is the
 // agent's eligible event, and the wake's ordinary invocation finishes that
@@ -272,11 +263,30 @@ func recordClaudeTurnEnd(ctx context.Context, st HookStore, te *store.BusySendTu
 // force's call runs. A lost touch leaves the Messages Held, and the abandoned
 // force open, for the next eligible event.
 func resignalClaudeWake(ctx context.Context, st HookStore, hc HandleConfig, instanceID string, gate store.HookGate, res ClassifyResult, logger *log.Logger) {
-	if res.EventName != EventNameStop && res.EventName != EventNameStopFailure && !res.WaitingIfWorking {
+	startup := res.EventName == "SessionStart"
+	if !startup && res.EventName != EventNameStop && res.EventName != EventNameStopFailure && !res.WaitingIfWorking {
 		return
 	}
 	f, ok := claudeRouteFacts(ctx, st, instanceID, gate, res, logger)
-	if !ok || !claudeForceAbandoned(f, hc.clock()()) && (f.Held == 0 || f.Awaiting > 0) {
+	if !ok {
+		return
+	}
+	// SessionStart hints iff fresh Held > 0, even when input is Awaiting;
+	// an abandoned force alone with no Held Messages supplies no hint.
+	if startup {
+		if f.Held <= 0 {
+			return
+		}
+		touch := hc.TouchBusySendWake
+		if touch == nil {
+			touch = store.TouchBusySendWake
+		}
+		if err := touch(f.WakePath); err != nil {
+			logf(logger, "hook: busy-send SessionStart wake (instance=%s): %v", instanceID, err)
+		}
+		return
+	}
+	if !claudeForceAbandoned(f, hc.clock()()) && (f.Held == 0 || f.Awaiting > 0) {
 		return
 	}
 	if gate.ClaudeEnd != nil {
@@ -305,10 +315,12 @@ type abandonedForceReleaser interface {
 // transaction: it fences the force by owner revision, returns its
 // never-issued Messages to Held in accepted order and finishes it by the
 // call-end rules; a call end recorded meanwhile wins and the release changes
-// nothing. When it returned Messages it notifies the route, as every
-// releasing command does. It issues nothing and grants no force authority. A
+// nothing. When touchReturned is true it hints for returned Messages.
+// Static-route SessionStart leaves it false, then hints exactly once iff fresh
+// facts show Held > 0, regardless of Awaiting. No Held means no hint, even for
+// an abandoned force. It issues nothing and grants no force authority. A
 // failure is logged and leaves the force for the next eligible event.
-func recoverClaudeAbandonedForce(ctx context.Context, st HookStore, hc HandleConfig, instanceID string, f store.BusySendRouteFacts, logger *log.Logger) {
+func recoverClaudeAbandonedForce(ctx context.Context, st HookStore, hc HandleConfig, instanceID string, f store.BusySendRouteFacts, touchReturned bool, logger *log.Logger) {
 	r, ok := st.(abandonedForceReleaser)
 	now := hc.clock()()
 	if !ok || !claudeForceAbandoned(f, now) {
@@ -319,7 +331,7 @@ func recoverClaudeAbandonedForce(ctx context.Context, st HookStore, hc HandleCon
 		logf(logger, "hook: busy-send abandoned force (instance=%s): %v", instanceID, err)
 		return
 	}
-	if rel.Returned > 0 {
+	if touchReturned && rel.Returned > 0 {
 		store.TouchBusySendWake(rel.WakePath)
 	}
 }
@@ -338,7 +350,7 @@ func recoverClaudeInputForce(ctx context.Context, st HookStore, hc HandleConfig,
 		return
 	}
 	if f, ok := claudeRouteFacts(ctx, st, instanceID, gate, res, logger); ok {
-		recoverClaudeAbandonedForce(ctx, st, hc, instanceID, f, logger)
+		recoverClaudeAbandonedForce(ctx, st, hc, instanceID, f, true, logger)
 	}
 }
 
@@ -372,8 +384,8 @@ func claudeForceAbandoned(f store.BusySendRouteFacts, now time.Time) bool {
 }
 
 // handleClaudeWake is the owned FileChanged hook (SR-3.4; decision 10): a
-// change of the Launch's own wake endpoint, from the agent process the gate
-// names, makes one finite coordinator invocation through claudeRoute, which
+// file change reported by the agent process the gate names makes one finite
+// coordinator invocation through claudeRoute, which
 // re-reads SQLite and emits at most one whole prompt on stderr. While a force's
 // call runs (claudeForceCallRunning) the wake is that force's forced wake
 // (busysend.Coordinator.DeliverForcePrompt): it issues only the force's frozen
@@ -384,17 +396,16 @@ func claudeForceAbandoned(f store.BusySendRouteFacts, now time.Time) bool {
 // and writes nothing. Otherwise it is the ordinary invocation at the turn-end
 // boundary, which first finishes an abandoned force and emits only when
 // eligible Held work and the agent's state authorize it. It reports whether
-// that prompt was written whole (the hook then exits 2). A change of any
-// other path, a subagent's callback, a stale gate or an uncovered Launch
-// delivers nothing, and the hook writes no state: FileChanged is not a state
-// report.
+// that prompt was written whole (the hook then exits 2). The changed path
+// supplies no authority: a subagent's callback, a stale gate or an uncovered
+// Launch delivers nothing. FileChanged writes no lifecycle state.
 func handleClaudeWake(ctx context.Context, stderr io.Writer, st HookStore, hc HandleConfig, instanceID string, gate store.HookGate, res ClassifyResult, logger *log.Logger) bool {
 	rs, ok := st.(claudeRouteStore)
-	if !ok || stderr == nil || res.FilePath == "" {
+	if !ok || stderr == nil {
 		return false
 	}
 	f, ok := claudeRouteFacts(ctx, st, instanceID, gate, res, logger)
-	if !ok || filepath.Clean(res.FilePath) != f.WakePath {
+	if !ok {
 		return false
 	}
 	limits, offered := f.Capabilities.Mode(store.BusySendWaitTurn)

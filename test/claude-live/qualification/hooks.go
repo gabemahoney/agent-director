@@ -46,6 +46,9 @@ func UserHook(root, run string, input io.Reader, out io.Writer) error {
 	if err = json.Unmarshal(data, &p); err != nil {
 		return err
 	}
+	if runner.Text(p, "hook_event_name") == "SessionStart" && (strings.HasSuffix(iid, "-SW1") || strings.HasSuffix(iid, "-SW2")) {
+		return staticWakeSessionStart(root, run, iid, p)
+	}
 	if runner.Text(p, "hook_event_name") != "UserPromptSubmit" || runner.Text(p, "agent_id") != "" {
 		return nil
 	}

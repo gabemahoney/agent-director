@@ -32,7 +32,8 @@ func putOwnedForceCommand(f *qualificationfix.Fixture, c *q.Capture, name string
 
 // Two small physical-output units with complete custody, callback, journal and
 // start joins. Synthetic metadata prevents this being a passing live capture.
-func unitPhysicalCapture(t *testing.T, phase, mode string, ordinary bool) (*qualificationfix.Fixture, q.Capture) {
+// ordinary selects an unforced handover; override replaces only its corpus.
+func unitPhysicalCapture(t *testing.T, phase, mode string, ordinary bool, override ...q.GroupPlan) (*qualificationfix.Fixture, q.Capture) {
 	t.Helper()
 	f := qualificationfix.New(t, phase)
 	c := f.Capture()
@@ -44,6 +45,9 @@ func unitPhysicalCapture(t *testing.T, phase, mode string, ordinary bool) (*qual
 			t.Fatal(err)
 		}
 	}
+	if len(override) != 0 {
+		plan = override[0]
+	}
 	iid := "live-" + c.Manifest.RunID + "-unit-" + phase
 	o := runner.Owned{InstanceID: iid, SessionID: "unit-" + phase, LaunchID: "unit-launch", LaunchToken: "unit-token", Transcript: "/unit/journal", CWD: "/unit/phase", Started: evidenceTime(0), StoppedAt: evidenceTime(100), Exited: true, PID: 1, ProcessStart: "unit-process"}
 	s := runner.Snapshot{InstanceID: iid, Observed: evidenceTime(90), ReadCompleted: evidenceTime(91), Tables: map[string][]runner.Row{
@@ -54,6 +58,8 @@ func unitPhysicalCapture(t *testing.T, phase, mode string, ordinary bool) (*qual
 	}}
 	if ordinary {
 		s.Tables["handovers"][0]["boundary"] = "turn_end"
+		delete(s.Tables["handovers"][0], "force_id")
+		s.Tables["forces"] = nil
 	}
 	if mode == "steer_turn" {
 		s.Tables["handovers"][0]["boundary"] = "tool_boundary"

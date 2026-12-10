@@ -178,6 +178,8 @@ func TestRelayClassifierFailureDeniesKnownPermission(t *testing.T) {
 // JSON decodes, changing precedence, or losing struct duplicate/null semantics.
 func TestPeekEventNameForAgentEventIdentity(t *testing.T) {
 	cases := []struct{ name, raw, want string }{
+		// b.uc7: file_path is unknown after removal from the shared payload.
+		{"non-string-file-path", `{"hook_event_name":"PermissionRequest","file_path":12345}`, "PermissionRequest"},
 		{"primary", `{"hook_event_name":"PermissionRequest"}`, "PermissionRequest"},
 		{"primary-wins", `{"hook_event_name":"PreToolUse","event_name":"PermissionRequest"}`, "PreToolUse"},
 		{"wrong-unused-alias", `{"hook_event_name":"PermissionRequest","event_name":12345}`, "PermissionRequest"},

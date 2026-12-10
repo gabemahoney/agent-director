@@ -168,14 +168,11 @@ type HandleConfig struct {
 	// wake endpoint in its private launch directory and returns its path
 	// (SR-3.4): the seam to the launch-file code internal/hook does not
 	// import. cmd/agent-director wires spawn.PrepareBusySendWake. A nil one
-	// returns no watch path, so the Launch is never woken.
+	// returns no legacy watch path. Settings-declared watches need no prepare.
 	PrepareBusySendWake func(storeID, token string) (string, error)
-	// ScheduleClaudeStartupWake leaves one finite detached touch after this
-	// SessionStart exits, so Claude has consumed watchPaths before the touch.
-	// It must return promptly without inheriting the hook's output streams.
-	// A nil seam schedules nothing; tests can capture and run the job with a
-	// virtual clock and an explicit hook-exit barrier.
-	ScheduleClaudeStartupWake func(ClaudeStartupWake) error
+	// TouchBusySendWake hints once after SessionStart's write when Messages
+	// are Held. Nil uses store.TouchBusySendWake on the wall clock.
+	TouchBusySendWake func(string) error
 	// ClaudeStartupPrompt reports whether Claude agent arguments carry a
 	// startup prompt, which goes first in a fresh or reused Launch's order
 	// (SR-6.1): the seam to Claude's argument reader, which internal/hook
@@ -348,8 +345,8 @@ func (hc HandleConfig) self() store.ProcessIdentity {
 //
 // Stdout is reserved for the decision envelope; state-tracking events
 // (everything except an on-relay PermissionRequest) leave it empty, except
-// that a covered Claude Launch's main SessionStart returns its busy-send wake
-// endpoint in watchPaths (writeClaudeWatchPath), and its parent PostToolBatch
+// that a covered Claude Launch's main SessionStart may return legacy
+// watchPaths (writeClaudeWatchPath), and its parent PostToolBatch
 // may return one Steer Turn prompt as additionalContext (handleClaudeSteer).
 //
 // Busy send's Claude route A (SR-3.4; decision 10): a covered Claude Launch's
@@ -675,7 +672,7 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 			return nil
 		}
 		if applied.Applied {
-			// SR-3.4: a covered Claude Launch's wake endpoint to watch.
+			// SR-3.4: hint Held work, or return the legacy wake watch path.
 			writeClaudeWatchPath(ctx, stdout, st, hc, instanceID, gate, res, logger)
 		}
 	case relayActive && res.EventName == EventNamePermissionRequest:

@@ -530,7 +530,7 @@ This applies to Droid; OpenCode launches write no launch files.
 private `droid-settings.json` overlay: the requested model ID, optional
 checked Rule Set, Guard and expanded Path List, with no credentials.
 The warning `retained launch files may
-be unreachable after failed reuse` means a failed attempt's files were kept because its launch may
+be unreachable after failed launch` means a failed attempt's files were kept because its launch may
 still run; its `store_id`, `launch_token`, `row_state` and `owning_path`
 identify it, and ordinary cleanup may never reach it.
 

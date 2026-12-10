@@ -1,7 +1,8 @@
 package main_test
 
 // b.3mx, b.n62: runHook identifies Claude/Codex busy-send events independently
-// of unrelated field types; Cursor keeps its strict peek. Reuses the owned-wake pipe fixture.
+// of unrelated field types; Cursor keeps tool_name strict. The removed file_path
+// field is ignored for every agent (b.uc7). Reuses the owned-wake pipe fixture.
 
 import (
 	"context"
@@ -90,7 +91,7 @@ func TestHookCLIBusySendTypePolicySelectsOutput(t *testing.T) {
 					if runErr != nil || other.Len() != 0 || readErr != nil || len(output) != 0 {
 						t.Errorf("hook = %v, %s %q, other stream %q (%v); want exit 0 and empty streams", runErr, event.stream, output, other.String(), readErr)
 					}
-					wantNonblock := variant.field == "" || rowAgent != "cursor"
+					wantNonblock := variant.field != "tool_name" || rowAgent != "cursor"
 					if flagsErr != nil || (flags&unix.O_NONBLOCK != 0) != wantNonblock {
 						t.Errorf("%s flags = %#x (%v); want O_NONBLOCK=%v", event.stream, flags, flagsErr, wantNonblock)
 					}
