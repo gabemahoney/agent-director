@@ -261,7 +261,7 @@ func TestCapturedHookSettings(t *testing.T) {
 					t.Fatal(err)
 				}
 				if provider == "claude" {
-					r := Resolved{SpawnParams: SpawnParams{InstanceID: "capture-claude", CWD: t.TempDir(), ExtraEnv: claudeConfigWithStatusLine(t)}, BusySendCovered: true}
+					r := Resolved{SpawnParams: SpawnParams{InstanceID: "capture-claude", CWD: t.TempDir(), ExtraEnv: claudeConfigWithStatusLine(t)}, BusySendCovered: true, LaunchStoreID: "store", LaunchToken: "token"}
 					settings, err := synthesizeSettings(r, cfg)
 					if refuse {
 						if !errors.Is(err, captureErr) || settings != "" {

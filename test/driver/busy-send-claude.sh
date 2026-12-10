@@ -265,26 +265,27 @@ join_call() {
         || fail "the force call returned [$(cat "$work/call.out")]; want a force_result"
 }
 
-# launched KIND SOURCE [AFTER_START]: the newest Launch spawn, reuse or resume recorded,
+# launched KIND SOURCE: the newest Launch spawn, reuse or resume recorded,
 # from this binary's covered set (no coverage is seeded), is a covered Launch
-# of KIND with route A at its own wake endpoint, which does not exist yet. Its
-# SessionStart (source SOURCE) publishes it, returns that endpoint to watch and
-# creates it, an empty file of mode 600 owned by the case's user, and the row
-# then waits. It sets wake and changed. Optional AFTER_START is a case-local
-# function called after SessionStart returns, before any post-hook store read.
+# of KIND with route A and an endpoint prepared before agent creation. Its
+# SessionStart (source SOURCE) publishes the Launch without output, and the
+# row then waits. It sets wake and changed.
 launched() {
     local facts want
     facts="$(/opt/driver/sql.sh -readonly -separator '|' "$db" \
         "SELECT busy_send, kind, IFNULL(route_kind, ''), IFNULL(wake_path, '') FROM busy_send_launches
          WHERE instance_id = '$id' AND phase IN ('current', 'candidate') ORDER BY phase = 'candidate' DESC LIMIT 1;")"
     wake="${facts##*|}"
-    [ "${facts%|*}" = "covered|$1|claude_hooks" ] && [ -n "$wake" ] && [ ! -e "$wake" ] \
-        || fail "the newest Launch records [$facts]; want a covered $1 Launch with route claude_hooks at a wake endpoint not yet created"
+    [ "${facts%|*}" = "covered|$1|claude_hooks" ] && [ -n "$wake" ] && [ -f "$wake" ] \
+        || fail "the newest Launch records [$facts]; want a covered $1 Launch with a prepared wake endpoint"
+    # b.uc7: before SessionStart, require the private file and exactly one
+    # watch-only settings entry, deriving its path from the Launch identity.
+    [ "$(python3 /opt/driver/assert-claude-wake.py "$id")" = "$wake" ] \
+        || fail "the prepared wake/settings do not match the newest Launch"
     changed="$(jq -cn --arg p "$wake" '{file_path: $p, event: "change"}')"
     hook SessionStart "$(jq -cn --arg s "$2" '{source: $s, model: "claude-stand-in"}')"
-    [ "$#" -lt 3 ] || "$3"
-    want="$(jq -cn --arg p "$wake" '{hookSpecificOutput: {hookEventName: "SessionStart", watchPaths: [$p]}}')"
-    [ "$rc" -eq 0 ] && [ "$(cat "$work/out")" = "$want" ] && [ ! -s "$work/err" ] \
+    want=""
+    [ "$rc" -eq 0 ] && [ ! -s "$work/out" ] && [ ! -s "$work/err" ] \
         || fail "SessionStart exited $rc, stdout [$(cat "$work/out")], stderr [$(cat "$work/err")]; want 0 and [$want]"
     [ "$(stat -c '%F %a %U' "$wake")" = "regular empty file 600 $(whoami)" ] || fail "wake endpoint is [$(stat -c '%F %a %U' "$wake")]"
     facts="$(/opt/driver/sql.sh -readonly "$db" \

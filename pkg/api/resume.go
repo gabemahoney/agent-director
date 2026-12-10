@@ -892,6 +892,10 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 		return ResumeResult{}, fmt.Errorf("%w: %w", tmux.ErrTmuxSessionCreate, err)
 	}
 
+	if err := spawn.PrepareLaunchFiles(spawn.ComposedLaunch{Files: composed.Files}, d.storeID, token, d.lg); err != nil {
+		return ResumeResult{}, err
+	}
+
 	// A failure never fails the launch; the outcome goes into the result.
 	preTrust := spawn.RunPreTrust(row.Agent, composed.PreTrust, row.CWD, row.ExtraEnv, row.NoPreTrust, d.cfg.PreTrust)
 
@@ -917,6 +921,9 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 	}
 	res, movedVersion, err := move(id, row.Snapshot, d.now().UnixMilli(), token, socket, parent, owner)
 	if err := resumeMoveError(id, res, err); err != nil {
+		if len(composed.Files) > 0 {
+			spawn.ReclaimLaunchFiles(d.storeID, token, d.lg)
+		}
 		return ResumeResult{}, err
 	}
 
@@ -928,7 +935,32 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 		"session_id":  row.SessionID,
 		"source":      nameHeldSourceResume,
 	})
-	if err := d.launchOnto(row, pre.Reasons, movedVersion, owner).outcome(out, req); err != nil {
+	launch := d.launchOnto(row, pre.Reasons, movedVersion, owner)
+	restore := launch.restoreWrite
+	retainedState := ""
+	launch.restoreWrite = func() (CondResult, error) {
+		res, err := restore()
+		if err == nil {
+			switch res {
+			case CondApplied:
+				retainedState = row.State
+			case CondAbsent:
+				retainedState = "absent"
+			case CondChanged:
+				retainedState = "changed"
+			}
+		}
+		return res, err
+	}
+	err = launch.outcome(out, req)
+	if err != nil {
+		if len(composed.Files) > 0 {
+			if out.DefinitelyNotStarted() {
+				spawn.ReclaimLaunchFiles(d.storeID, token, d.lg)
+			} else if retainedState != "" {
+				spawn.ReportRetainedLaunchFiles(d.storeID, token, retainedState, d.lg)
+			}
+		}
 		return ResumeResult{}, err
 	}
 	return ResumeResult{InstanceID: id, PreTrust: string(preTrust)}, nil

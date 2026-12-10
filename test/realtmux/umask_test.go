@@ -65,6 +65,14 @@ func TestCLIRestrictiveUmask(t *testing.T) {
 			run(bin, "make-template", "--name", "t1", "--agent", "claude", "--delivery", "busy_send", "--overwrite")
 			run(bin, "spawn", "--agent", "claude", "--delivery", "busy_send", "--cwd", stub, "--instance-id", newInstanceID("umask"), "--no-pre-trust")
 			rt.must(t, "wait-for", channel)
+			// b.uc7: covered Claude prepares this private empty endpoint before launch.
+			wakes, err := filepath.Glob(filepath.Join(home, ".config/agent-director/launch/*/*/busy-send-wake"))
+			if err != nil || len(wakes) != 1 {
+				t.Fatalf("pre-launch wake files = %v, %v; want one", wakes, err)
+			}
+			if info, err := os.Lstat(wakes[0]); err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || info.Size() != 0 {
+				t.Fatalf("pre-launch wake = %v, %v; want empty regular file mode 0600", info, err)
+			}
 			run(bin, "list")
 			// Admin must initialize a separate fresh store under the same mask.
 			adminHome := t.TempDir()
@@ -82,6 +90,16 @@ func TestCLIRestrictiveUmask(t *testing.T) {
 					rel, err := filepath.Rel(root, path)
 					if err != nil {
 						return err
+					}
+					// Each spawn mints a store/token pair; compare their modes
+					// under stable keys rather than dropping the new private tree.
+					parts := strings.Split(rel, string(filepath.Separator))
+					if len(parts) >= 3 && parts[0] == "agent-director" && parts[1] == "launch" {
+						parts[2] = "<store>"
+						if len(parts) >= 4 {
+							parts[3] = "<launch>"
+						}
+						rel = filepath.Join(parts...)
 					}
 					key := fmt.Sprintf("%d/%s", i, rel)
 					mode := info.Mode().Perm()

@@ -14,6 +14,7 @@ package api_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
@@ -303,6 +305,25 @@ func (e *resumeEnv) resume(id string, params ...api.ResumeParams) (api.ResumeRes
 	p.InstanceID = id
 	return api.Resume(e.store, e.rec, e.pc, e.cfg, e.storeID, e.clock.Now, e.lg,
 		p)
+}
+
+func assertResumeRetainedWarning(t *testing.T, e *resumeEnv, token, state string) {
+	t.Helper()
+	assertRetainedLaunchWarning(t, e.logs.String(), e.storeID, token, state)
+}
+
+// assertRetainedLaunchWarning checks the complete handoff for an ambiguous
+// failed launch, shared by resume and reuse regardless of provider.
+func assertRetainedLaunchWarning(t *testing.T, logs, storeID, token, state string) {
+	t.Helper()
+	dir, err := spawn.LaunchDirectory(storeID, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("WARN: retained launch files may be unreachable after failed launch: store_id=%q launch_token=%q row_state=%q owning_path=%q\n", storeID, token, state, dir)
+	if logs != want {
+		t.Errorf("retained-file handoff = %q; want %q", logs, want)
+	}
 }
 
 // moveStart is the launch start a resume called now records: now plus the lookup's Q.

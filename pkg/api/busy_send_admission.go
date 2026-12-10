@@ -24,6 +24,9 @@ type busySendAdmitter interface {
 
 var _ busySendAdmitter = (*store.Store)(nil)
 
+// busySendTouchWake is the send call's single content-free hint.
+var busySendTouchWake = store.TouchBusySendWake
+
 // sendKeysRawKeys are send-keys' raw-key parameters, which a Covered Agent's
 // send takes none of (SR-1.5), in manifest order.
 var sendKeysRawKeys = []string{"no_enter", "key", "expect_pane_sha256", "n_lines", "request_token", "as"}
@@ -167,7 +170,7 @@ func (r *sendKeysRun) sendCovered(row *Spawn, params SendKeysParams, callerUUID 
 		}
 	}
 	if wake != "" {
-		store.TouchBusySendWake(wake)
+		busySendTouchWake(wake)
 	}
 	return nil
 }
@@ -212,7 +215,7 @@ func (r *sendKeysRun) forceAfterSend(row *Spawn, req store.BusySendAdmissionRequ
 	if adm.Outcome == store.BusySendAdmitted {
 		defer func() {
 			if force.HandoverID == "" {
-				store.TouchBusySendWake(adm.WakePath)
+				busySendTouchWake(adm.WakePath)
 			}
 		}()
 	}
