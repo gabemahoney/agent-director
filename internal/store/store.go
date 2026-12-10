@@ -125,6 +125,10 @@ type Store struct {
 	// Nil keeps real time at each AckCursorDecision policy comparison.
 	cursorAckPolicyClockForTest func() time.Time
 
+	// immediateWorkBudgetForTest is immutable on a test-only scoped view.
+	// Non-positive values keep the production immediateWorkBudget.
+	immediateWorkBudgetForTest time.Duration
+
 	// recoveryTickSource is invocation-only audit attribution, never stored.
 	recoveryTickSource string
 

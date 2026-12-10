@@ -494,6 +494,57 @@ func (c *boundaryDeadline) end(err error) {
 	})
 }
 
+func TestImmediateWorkBudgetView(t *testing.T) {
+	// b.j4k: inspect deadlines without waiting for real execution budgets to expire.
+	s := &Store{}
+	const budget = 5 * time.Minute
+	view := s.WithImmediateWorkBudgetForTest(budget)
+	outerDeadline := time.Now().Add(30 * time.Second)
+	outer, cancel := context.WithDeadline(context.Background(), outerDeadline)
+	defer cancel()
+	cases := []struct {
+		name     string
+		store    *Store
+		wait     time.Duration
+		budget   time.Duration
+		deadline time.Time
+	}{
+		{name: "positive override", store: view, budget: budget},
+		{name: "zero restores default", store: view.WithImmediateWorkBudgetForTest(0), budget: immediateWorkBudget},
+		{name: "negative restores default", store: view.WithImmediateWorkBudgetForTest(-time.Second), budget: immediateWorkBudget},
+		{name: "owner unchanged", store: s, budget: immediateWorkBudget},
+		{name: "original view unchanged", store: view, budget: budget},
+		{name: "context view retains override", store: view.WithContext(context.Background()), budget: budget},
+		{name: "earlier enclosing deadline", store: view.WithContext(outer), deadline: outerDeadline},
+		{name: "positive wait unchanged", store: view, wait: 2 * time.Minute, budget: 2 * time.Minute},
+		{name: "default wait unbounded", store: view, wait: DefaultLockWait},
+		{name: "default wait retains enclosing deadline", store: view.WithContext(outer), wait: DefaultLockWait, deadline: outerDeadline},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := time.Now()
+			ctx, cancel := tc.store.operationContext(tc.wait)
+			defer cancel()
+			after := time.Now()
+			got, bounded := ctx.Deadline()
+			switch {
+			case !tc.deadline.IsZero():
+				if !bounded || !got.Equal(tc.deadline) {
+					t.Errorf("deadline = %v (bounded=%v); want enclosing %v", got, bounded, tc.deadline)
+				}
+			case tc.budget > 0:
+				if !bounded || got.Before(before.Add(tc.budget)) || got.After(after.Add(tc.budget)) {
+					t.Errorf("deadline = %v (bounded=%v); want between %v and %v", got, bounded, before.Add(tc.budget), after.Add(tc.budget))
+				}
+			default:
+				if bounded {
+					t.Errorf("deadline = %v; want no deadline", got)
+				}
+			}
+		})
+	}
+}
+
 func TestDecisionZeroWaitAllowsSQLBeyondAcquisitionAllowance(t *testing.T) {
 	// b.ozw: zero-wait transaction regression. Check context construction
 	// separately, then give real UPDATE/COMMIT a controlled execution context.
