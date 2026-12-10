@@ -224,7 +224,11 @@ func (s *Store) CodexTurnSamples(instanceID string) ([]CodexTurnSample, error) {
 		q, args = q+` AND instance_id = ?`, []any{instanceID}
 	}
 	out := []CodexTurnSample{}
-	err := s.readWithin(0, "store: recovery sample", func(ctx context.Context, conn *sql.Conn) error {
+	read := s.readWithin
+	if instanceID == "" {
+		read = s.readCollectionWithin
+	}
+	err := read(0, "store: recovery sample", func(ctx context.Context, conn *sql.Conn) error {
 		rows, err := conn.QueryContext(ctx, q, args...)
 		if err != nil {
 			return fmt.Errorf("store: codex open turns: %w", err)

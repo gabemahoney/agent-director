@@ -151,7 +151,7 @@ func (s *Store) listSpawns(f ListFilters, proofs []CursorMissingProof) ([]Spawn,
 
 	var out []Spawn
 	stale := &CursorMissingReadError{}
-	err = s.readWithin(0, "store: list spawns", func(ctx context.Context, conn *sql.Conn) error {
+	err = s.readCollectionWithin(0, "store: list spawns", func(ctx context.Context, conn *sql.Conn) error {
 		end, err := f.Delivery.beginRead(ctx, conn)
 		if err != nil {
 			return fmt.Errorf("store: list spawns: %w", err)

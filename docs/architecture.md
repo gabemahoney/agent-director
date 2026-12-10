@@ -4021,12 +4021,22 @@ still the one it read, so it knows the row has not changed since. As built:
     (`connection_cleanup.go`); never pre-arm a `connGrab` timeout. Accepted
     residue: a connection holder releasing just as `connGrab` runs out can
     still yield `ErrStoreBusy` (database/sql's random select). Zero wait has
-    zero SQLite lock allowance and no retries. Immediately available
-    execution and cleanup get one fixed `immediateWorkBudget` (1 s),
+    zero SQLite lock allowance and no retries. Writes and single-row reads
+    get one fixed `immediateWorkBudget` (1 s) for execution and cleanup,
     intersected with any enclosing original deadline. An expired positive
     call cannot start SQL through a renewed zero-wait allowance.
     `DefaultLockWait` (negative) retains the store's configured waits unless
     an enclosing context cuts them shorter.
+
+    **Must use:** scalable read-only collections use `readCollectionWithin`
+    (`lockwait.go`), including whole-store selection and selected-ID refresh
+    for `list`, `sweep` and `find-missing`. At zero wait it derives a cancelable
+    child of the caller's context without adding an execution deadline;
+    work scales with the store. It retains nonwaiting admission, zero SQLite
+    lock allowance, no retries and worker/cleanup ownership. Explicit positive
+    and default waits retain `readWithin`'s behavior. Caller cancellation
+    retains the same error classification as other reads.
+
     Setup context cancellation before BEGIN and precommit exhaustion wrap
     `ErrStoreBusy`; no COMMIT is attempted after precommit expiry. A caller
     context that ends an operation before its first statement (a
@@ -20979,8 +20989,8 @@ never null, on a failure too: the selection read's error, and
 `ErrClientClosed` from `Client.Sweep` or its alias on a closed Client, come with
 an empty `SweepResult` (counts 0, `Checks`, `IDs`, `UnverifiedIDs` and
 `UnownedSessions` non-nil and empty). These errors are not successful empty sweeps. The verb's
-manifest error list declares `ErrStoreBusy`, for a selection read that did
-not finish within its bound (nothing was checked), and keeps
+manifest error list declares `ErrStoreBusy`, for unavailable store or lock
+admission or caller cancellation during selection (nothing was checked), and keeps
 `ErrProbeUnsupported` (SR-1.7), which is never returned.
 
 **Go API (Appendix F.4).**
@@ -27165,6 +27175,12 @@ same. For writing `[tmux]` settings, see the config writer subsection above.
 
 `SeedSpawn` in `pkg/api/apitest/seeds.go` takes trailing variadic
 `SpawnOption` values, so positional call sites compile unchanged. When two options set the same column, the later one wins.
+
+**Must use: bulk historical-store fixture.** Capacity tests use
+`apitest.SeedHistoricalSpawns` (`pkg/api/apitest/bulk_seeds.go`) to batch terminal,
+uncovered rows into an existing store in one prepared transaction, reusing
+`SpawnOption` encoders. Live or covered rows use `SeedSpawn` to create their own
+launch authority and delivery records.
 
 **Must use: busy-send coverage fixtures.** `SeedSpawn`'s option transaction
 seeds matching core provider, life, token and complete capability facts without

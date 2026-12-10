@@ -163,7 +163,7 @@ func (s *Store) recoveryRows(ids []string, settle SettleRead, proofs []CursorMis
 	}
 	out := []Spawn{}
 	stale := &CursorMissingReadError{}
-	err = s.readWithin(0, "store: recovery selection", func(ctx context.Context, conn *sql.Conn) error {
+	err = s.readCollectionWithin(0, "store: recovery selection", func(ctx context.Context, conn *sql.Conn) error {
 		end, err := delivery.beginRead(ctx, conn)
 		if err != nil {
 			return err

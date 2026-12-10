@@ -77,7 +77,11 @@ func (s *Store) ClaudeTurnSamples(id string) ([]ClaudeTurnSample, error) {
 		args = append(args, id)
 	}
 	out := []ClaudeTurnSample{}
-	err := s.readWithin(0, "store: Claude turn sample", func(ctx context.Context, conn *sql.Conn) error {
+	read := s.readWithin
+	if id == "" {
+		read = s.readCollectionWithin
+	}
+	err := read(0, "store: Claude turn sample", func(ctx context.Context, conn *sql.Conn) error {
 		rows, err := conn.QueryContext(ctx, q, args...)
 		if err != nil {
 			return err
@@ -107,7 +111,10 @@ func (s *Store) ClaudeTurnSamples(id string) ([]ClaudeTurnSample, error) {
 		}
 		return rows.Err()
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // EndClaudeTurnSample records a qualified terminal transcript observation with

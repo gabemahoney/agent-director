@@ -271,7 +271,11 @@ func (s *Store) ProvisionalTranscriptsFor(instanceID string) ([]ProvisionalTrans
 		args = append(args, instanceID)
 	}
 	out := []ProvisionalTranscript{}
-	err := s.readWithin(0, "store: recovery sample", func(ctx context.Context, conn *sql.Conn) error {
+	read := s.readWithin
+	if instanceID == "" {
+		read = s.readCollectionWithin
+	}
+	err := read(0, "store: recovery sample", func(ctx context.Context, conn *sql.Conn) error {
 		rows, err := conn.QueryContext(ctx, q, args...)
 		if err != nil {
 			return fmt.Errorf("store: list provisional transcripts: %w", err)
