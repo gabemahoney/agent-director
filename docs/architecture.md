@@ -9189,14 +9189,15 @@ reports. Capability membership lives in `internal/config` so hook
 guards need no spawn/tmux dependencies; launch adapters live in `internal/spawn`.
 
 **Must use:** prepare generated files through `PrepareLaunchFiles`, after
-composition and before pending insert/reuse reset. The token directory is
-0700 and each regular file is created exclusively at 0600 through
-directory-relative, no-follow operations. There is no launch-file I/O between
+composition and before pending insert/reuse reset. Private launch directories
+require owner-only 0700 permissions; setgid is allowed, while setuid, sticky,
+group and other access bits are refused. Each regular file is created
+exclusively at 0600 through directory-relative, no-follow operations. There is no launch-file I/O between
 that row write and tmux create. Preparation failure rolls back only this
 attempt's files and empty directories. Ownership/mode refusals identify the
 unsafe component's absolute path, observed UID or mode, and repair so operators
-can fix it; reclaim warnings use the same diagnostic. Other failures retain
-their causes without printing their paths or values, and incomplete cleanup
+can fix it (`chmod 00700` for refused private-directory modes); reclaim warnings
+use the same diagnostic. Other failures retain their causes without printing their paths or values, and incomplete cleanup
 emits a safe warning.
 
 **Must use:** reclaim through `ReclaimLaunchFiles` only after definite no-start

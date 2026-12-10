@@ -25,6 +25,61 @@ func laneFiles(t *testing.T, token string) ComposedLaunch {
 	return ComposedLaunch{Files: []LaunchFile{{Path: filepath.Join(dir, "droid-settings.json"), Content: []byte(`{"model":"model"}`)}}}
 }
 
+// b.19k: restored owner-only directories may carry setgid at any private level.
+func TestLaunchDirectoriesSetgid(t *testing.T) {
+	for _, component := range []string{"launch", "launch/store", "launch/store/token"} {
+		for _, operation := range []string{"prepare", "wake", "reclaim"} {
+			// Preparation deliberately refuses an existing token directory.
+			if component == "launch/store/token" && operation == "prepare" {
+				continue
+			}
+			t.Run(component+"/"+operation, func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				c := laneFiles(t, "token")
+				dir := filepath.Dir(c.Files[0].Path)
+				path := filepath.Join(home, ".config/agent-director", component)
+				if operation == "reclaim" {
+					if err := PrepareLaunchFiles(c, "store", "token", nil); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.MkdirAll(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(path, os.ModeSetgid|0700); err != nil {
+					t.Fatal(err)
+				}
+				switch operation {
+				case "prepare":
+					if err := PrepareLaunchFiles(c, "store", "token", nil); err != nil {
+						t.Fatalf("prepare through 2700 %s: %v", component, err)
+					}
+					if got, err := os.ReadFile(c.Files[0].Path); err != nil || !bytes.Equal(got, c.Files[0].Content) {
+						t.Fatalf("settings = %q, %v; want %q", got, err, c.Files[0].Content)
+					}
+				case "wake":
+					got, err := PrepareBusySendWake("store", "token")
+					if want := filepath.Join(dir, store.BusySendWakeFile); err != nil || got != want {
+						t.Fatalf("wake through 2700 %s = %q, %v; want %q", component, got, err, want)
+					}
+					if info, err := os.Lstat(got); err != nil || info.Mode() != 0600 || info.Size() != 0 {
+						t.Fatalf("wake file = %v, %v; want empty regular 0600 file", info, err)
+					}
+				case "reclaim":
+					var logs bytes.Buffer
+					ReclaimLaunchFiles("store", "token", log.New(&logs, "", 0))
+					if logs.Len() != 0 {
+						t.Errorf("reclaim through 2700 %s: %s", component, &logs)
+					}
+					if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+						t.Fatalf("token directory after reclaim: %v; want removed", err)
+					}
+				}
+			})
+		}
+	}
+}
+
 // b.ma7: ownership advice identifies the observed and required owners.
 func TestLaunchDirectoryOwnerDiagnostic(t *testing.T) {
 	owner := uint32(os.Geteuid()) + 1
