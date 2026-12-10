@@ -45,6 +45,9 @@ func Coverage() []CoverageRow {
 	for _, id := range []string{"typed-claude-delivery", "switch-to-typed", "switch-to-busy-send", "resume-allow-memory-read"} {
 		add("sr10.6/"+id, "SR-10.6; E4 kept live cases", []string{DeliverySwitchPhase}, []string{id})
 	}
+	for _, id := range []string{"static-session-start", "static-send-100ms"} {
+		add("b.uc7/"+id, "b.uc7 option C", []string{StaticWakePhase}, []string{id})
+	}
 	return rows
 }
 

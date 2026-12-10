@@ -171,6 +171,19 @@ func openLaunchDirectories(storeID, token string, create bool) (*launchDirectori
 	return d, nil
 }
 
+// claudeWakeFiles includes the covered Launch's endpoint in ordinary file
+// preparation, so it exists before Claude installs its settings-declared watch.
+func claudeWakeFiles(r Resolved) ([]LaunchFile, error) {
+	if !r.BusySendCovered {
+		return nil, nil
+	}
+	path, err := store.BusySendWakePath(r.LaunchStoreID, r.LaunchToken)
+	if err != nil {
+		return nil, err
+	}
+	return []LaunchFile{{Path: path}}, nil
+}
+
 // PrepareLaunchFiles creates only the adapter's nonsecret files, exclusively and
 // privately. Call it after composition and before insert/reset, never after the
 // row write. A failure rolls back this invocation's files and empty directories.
@@ -307,9 +320,9 @@ func generatedLaunchFileNames() []string {
 // storeID (SR-3.4, SR-7.2): an empty file at store.BusySendWakePath, in that
 // Launch's private launch directory, reached through the same owner and mode
 // checks as every generated launch file and never through a symbolic link.
-// The Launch's own SessionStart hook calls it before it returns the path in
-// watchPaths, so no API call writes it. An existing endpoint that is a regular
-// file of the current user is kept as it is. ReclaimLaunchFiles removes it.
+// Launch preparation creates the endpoint before process creation. A legacy
+// watchPaths SessionStart uses this idempotent fallback; an existing endpoint
+// is kept as it is. ReclaimLaunchFiles removes it.
 func PrepareBusySendWake(storeID, token string) (string, error) {
 	path, err := store.BusySendWakePath(storeID, token)
 	if err != nil {

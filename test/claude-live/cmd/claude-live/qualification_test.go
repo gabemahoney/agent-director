@@ -93,45 +93,52 @@ func TestQualificationOfflineCommand(t *testing.T) {
 	}
 }
 
-func TestDeliverySwitchInitCommand(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		extra []string
-	}{
-		{"isolated", nil}, {"selection", []string{"--phase", "groups"}},
-		{"ci", []string{"--ci-turns", "1"}}, {"ci-capture", []string{"--ci-capture", "/synthetic/ci"}},
-		{"prior", []string{"--prior-ledger", "/synthetic/prior"}},
-		{"rerun", []string{"--allowance", "1"}}, {"dialogs", []string{"--dialog-cases", "D1"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "ledger.json")
-			args := []string{"qualification-init", "--kind", "delivery-switch", "--phase", "delivery-switch", "--ci-turns", "0", "--ledger", path, "--qualification-id", "synthetic", "--attempt", "once", "--candidate", "candidate", "--product", "product", "--provider", "provider", "--kit-id", "kit"}
-			args = append(args, tc.extra...)
-			var out, errout bytes.Buffer
-			code := run(args, &out, &errout)
-			if tc.extra == nil {
-				if code != 0 || out.Len() != 0 || errout.Len() != 0 {
-					t.Fatalf("init: %d %s %s", code, &out, &errout)
-				}
-				l, err := q.LoadLedger(path)
-				if err != nil || l.Kind != "delivery-switch" || !reflect.DeepEqual(l.Selected, []string{"delivery-switch"}) || l.Allowances["once"] != 6 || l.Signals != (q.SignalCharge{}) || l.Prior != nil {
-					t.Fatalf("persisted authority: %+v %v", l, err)
-				}
-				before, _ := os.ReadFile(path)
-				if run(args, &out, &errout) == 0 {
-					t.Fatal("existing ledger overwritten")
-				}
-				after, _ := os.ReadFile(path)
-				if !bytes.Equal(before, after) {
-					t.Fatal("second init changed ledger")
-				}
-			} else {
-				if code != 2 || out.Len() != 0 || errout.Len() == 0 {
-					t.Fatalf("bad flags: %d %s %s", code, &out, &errout)
-				}
-				if _, err := os.Stat(path); !os.IsNotExist(err) {
-					t.Fatalf("bad flags wrote ledger: %v", err)
-				}
+func TestIsolatedQualificationInitCommand(t *testing.T) {
+	for _, authority := range []struct {
+		kind  string
+		turns int
+	}{{q.DeliverySwitchPhase, 6}, {q.StaticWakePhase, 2}} {
+		t.Run(authority.kind, func(t *testing.T) {
+			for _, tc := range []struct {
+				name  string
+				extra []string
+			}{
+				{"isolated", nil}, {"selection", []string{"--phase", "groups"}},
+				{"ci", []string{"--ci-turns", "1"}}, {"ci-capture", []string{"--ci-capture", "/synthetic/ci"}},
+				{"prior", []string{"--prior-ledger", "/synthetic/prior"}},
+				{"rerun", []string{"--allowance", "1"}}, {"dialogs", []string{"--dialog-cases", "D1"}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					path := filepath.Join(t.TempDir(), "ledger.json")
+					args := []string{"qualification-init", "--kind", authority.kind, "--phase", authority.kind, "--ci-turns", "0", "--ledger", path, "--qualification-id", "synthetic", "--attempt", "once", "--candidate", "candidate", "--product", "product", "--provider", "provider", "--kit-id", "kit"}
+					args = append(args, tc.extra...)
+					var out, errout bytes.Buffer
+					code := run(args, &out, &errout)
+					if tc.extra == nil {
+						if code != 0 || out.Len() != 0 || errout.Len() != 0 {
+							t.Fatalf("init: %d %s %s", code, &out, &errout)
+						}
+						l, err := q.LoadLedger(path)
+						if err != nil || l.Kind != authority.kind || !reflect.DeepEqual(l.Selected, []string{authority.kind}) || l.Allowances["once"] != authority.turns || l.Signals != (q.SignalCharge{}) || l.Prior != nil {
+							t.Fatalf("persisted authority: %+v %v", l, err)
+						}
+						before, _ := os.ReadFile(path)
+						if run(args, &out, &errout) == 0 {
+							t.Fatal("existing ledger overwritten")
+						}
+						after, _ := os.ReadFile(path)
+						if !bytes.Equal(before, after) {
+							t.Fatal("second init changed ledger")
+						}
+					} else {
+						if code != 2 || out.Len() != 0 || errout.Len() == 0 {
+							t.Fatalf("bad flags: %d %s %s", code, &out, &errout)
+						}
+						if _, err := os.Stat(path); !os.IsNotExist(err) {
+							t.Fatalf("bad flags wrote ledger: %v", err)
+						}
+					}
+				})
 			}
 		})
 	}

@@ -91,14 +91,12 @@ func TestClaudeLiveSignalMutations(t *testing.T) {
 		{"owner-alive", "owned-cleanup", func(f *signalsfix.Fixture) { f.Manifest.Owned[1].Exited = false }},
 		{"session-source", "session-watch", hook("SessionStart", func(r runner.Row) { r["source"] = "resume" })},
 		{"watch-path", "session-watch", func(f *signalsfix.Fixture) {
-			rows := f.Rows(f.Transcript(0))
-			for _, r := range rows {
-				a, ok := r["attachment"].(map[string]any)
-				if ok && a["hookEvent"] == "SessionStart" {
-					a["stdout"] = strings.ReplaceAll(runner.Text(a, "stdout"), "watchPaths", "otherPaths")
-				}
+			var snapshot runner.Snapshot
+			f.Decode(f.Store(0), &snapshot)
+			for _, launch := range snapshot.Tables["launches"] {
+				launch["wake_path"] = "/different/wake"
 			}
-			f.WriteRows(f.Transcript(0), rows)
+			f.JSON(f.Store(0), snapshot)
 		}},
 		{"file-path", "file-changed", hook("FileChanged", func(r runner.Row) { r["file_path"] = "/different/wake" })},
 		{"file-event", "file-changed", hook("FileChanged", func(r runner.Row) { r["event"] = "rename" })},
@@ -538,5 +536,29 @@ func TestClaudeLiveWakeFactOrders(t *testing.T) {
 				t.Fatalf("order=%d err=%v want-valid=%v", order, err, want)
 			}
 		})
+	}
+}
+
+// b.uc7: mutate a private copy only; historical capture bytes stay frozen.
+// SessionStart output is absent on C; the owned endpoint event proves its watch.
+func TestClaudeLiveStaticSessionStartOutput(t *testing.T) {
+	f := signalsfix.Copy(t)
+	rows := f.Rows(f.Transcript(0))
+	changed := false
+	for _, row := range rows {
+		if attachment, ok := row["attachment"].(map[string]any); ok && attachment["hookEvent"] == "SessionStart" {
+			attachment["stdout"] = ""
+			changed = true
+		}
+	}
+	if !changed {
+		t.Fatal("unit adaptation lacks a SessionStart attachment")
+	}
+	f.WriteRows(f.Transcript(0), rows)
+	f.Reindex()
+	v := Analyze(f.Root)
+	clause(t, v, "session-watch", "pass")
+	if v.Status != "pass" {
+		t.Fatal(Format(v))
 	}
 }

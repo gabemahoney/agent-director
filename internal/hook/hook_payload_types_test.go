@@ -29,7 +29,7 @@ func TestClaudeNonClassifierFieldsTreatNonStringsAsAbsent(t *testing.T) {
 	values := append(append([]payloadTypeCase{}, nonStringPayloadValues...), payloadTypeCase{"null", json.RawMessage("null")})
 	for _, fixture := range []string{
 		fxStart, fxRequest, "permission-request.json", "user-prompt-submit.json", "stop.json",
-		// Exercise source's compact branch and file_path's owned-wake value too.
+		// Exercise source's compact branch and the owned FileChanged event too.
 		"session-start-compact.json", "file-changed.json",
 	} {
 		for _, key := range hook.ClaudeLenientPayloadFieldsForTest {

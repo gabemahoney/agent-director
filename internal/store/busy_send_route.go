@@ -55,6 +55,14 @@ func TouchBusySendWake(path string) error {
 	return os.Chtimes(path, now, now)
 }
 
+// ClaudeStaticWakePathSafe reports whether Claude's FileChanged matcher can
+// name this literal path without splitting or trimming it. Settings synthesis
+// and SessionStart use the same predicate; no separate route state is stored.
+func ClaudeStaticWakePathSafe(path string) bool {
+	return filepath.IsAbs(path) && strings.TrimSpace(path) == path &&
+		!strings.ContainsAny(path, "|\r\n\v\f\u0085\u2028\u2029")
+}
+
 // BusySendRouteFacts is what an owned callback of an agent reads, in one
 // read transaction, before it may drive delivery (SR-3.3, SR-3.4): whether
 // its hook's gate holds, the published current Launch's coverage, route,
