@@ -135,6 +135,10 @@
 //     prints the catalogue's "duplicate session: <stored name>" on standard
 //     error and exits 1, creating nothing.
 //   - FAKE_TMUX_TABLES: the directory holding the tables (see Tables).
+//   - FAKE_TMUX_BINARY: the shared executable path published and reused by
+//     faketmuxfix.Binary in test processes. Reuse requires an absolute path
+//     to a regular executable named tmux and a sibling built-by record exactly
+//     matching os.Executable(). The fake itself does not use this variable.
 //
 // # Socket-less argv
 //
