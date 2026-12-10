@@ -74,6 +74,9 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 		return d.client.Version()
 
 	case "spawn":
+		if err := validateRawNotes(v, args); err != nil {
+			return nil, err
+		}
 		// Field names match what the manifest publishes via tools/list
 		// (and what docs/mcp-reference.md advertises). Labels arrive as
 		// a []string of "k=v" entries; permissions arrive as three
@@ -89,6 +92,7 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 			Agent                    string            `json:"agent"`
 			InstanceID               string            `json:"instance_id"`
 			Label                    []string          `json:"label"`
+			Notes                    string            `json:"notes"`
 			Allow                    []string          `json:"allow"`
 			Deny                     []string          `json:"deny"`
 			Ask                      []string          `json:"ask"`
@@ -118,6 +122,7 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 			InstanceID:          raw.InstanceID,
 			ExtraEnv:            raw.ExtraEnv,
 			AgentDirectorLabels: labels,
+			Notes:               raw.Notes,
 			AgentArgs:           raw.AgentArgs,
 			RelayMode:           raw.RelayMode,
 			NoPreTrust:          raw.NoPreTrust,
@@ -495,6 +500,23 @@ func refuseNullBusySendOptions(v manifest.VerbDef, args json.RawMessage) error {
 		if raw, ok := keys[p.Name]; ok && strings.TrimSpace(string(raw)) == "null" {
 			return fmt.Errorf("%w: %s: parameter %q must be %s, not null; %s",
 				api.ErrInvalidFlags, v.Name, p.Name, expectedValue(p.Type), added)
+		}
+	}
+	return nil
+}
+
+// validateRawNotes refuses encoding loss before Notes is decoded to a Go
+// string. All Notes entry points, including set-notes, must reuse this guard;
+// wrong types stay with decodeParams and the API checks the remaining rules.
+func validateRawNotes(v manifest.VerbDef, args json.RawMessage) error {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(args, &keys); err != nil {
+		return paramDecodeError(v, err)
+	}
+	if !jsonStringValid(keys["notes"]) {
+		return &api.DetailedError{
+			Err:     fmt.Errorf("%w: rule invalid_utf8 (limit 1024 bytes)", api.ErrInvalidNotes),
+			Details: api.InvalidNotesDetails{Rule: "invalid_utf8", LimitBytes: 1024},
 		}
 	}
 	return nil

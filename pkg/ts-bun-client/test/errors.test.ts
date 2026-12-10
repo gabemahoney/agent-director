@@ -35,12 +35,14 @@ import {
   ErrSpawnNotPausable,
   ErrPermissionRulesRefused,
   ErrLaunchGuardRefused,
+  ErrInvalidNotes,
   ErrSubmissionUnconfirmed,
   ErrTemplateAgentMissing,
   type CantSendDetails,
   type SendAcceptedForceFailedDetails,
   type NotPausableDetails,
   type SubmissionUnconfirmedDetails,
+  type InvalidNotesDetails,
 } from "../src/index.js";
 import { errorMap, throwFromEnvelope } from "../src/internal/errorMap.js";
 import { thrownBy } from "./internal/helper.js";
@@ -120,6 +122,7 @@ test("ErrSubmissionUnconfirmed preserves accepted-keys and unknown-submission de
 // SR-9.4, SR-6.5: busy-send refusal details reach errDetails unchanged through both factories:
 // agent_not_covered as the API sends it, and the limit and owner's Result later reasons carry.
 test.each([
+  ["ErrInvalidNotes", "Notes rule", ErrInvalidNotes, "spawn", { rule: "too_long", limit_bytes: 1024 } satisfies InvalidNotesDetails],
   ["ErrCantSend", "agent_not_covered", ErrCantSend, "send-keys",
     { class: "cant_send", reason: "agent_not_covered", resend_safe: true, retry_with: "new_send" } satisfies CantSendDetails],
   ["ErrCantSend", "with a limit", ErrCantSend, "send-keys",

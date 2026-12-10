@@ -288,6 +288,46 @@ func TestBusySendResumeDefaults(t *testing.T) {
 	})
 }
 
+// A successful delivery switch keeps the caller's Notes out of its new launch.
+func TestBusySendResumeSwitchNotes(t *testing.T) {
+	// Serial: it owns HOME and checks every newly appended trail record.
+	home := withTempHome(t)
+	e := newKillEnv(t)
+	r := e.seedResumable(t, time.Hour, agentGone, apitest.WithBusySendCapabilities(nil), apitest.WithNotes(notesPrivacyMarker+"\n雪"))
+	c, logs := e.client(t)
+	assertSpawnNotes(t, c, r.ID, notesPrivacyMarker+"\n雪")
+	prior := busyFacts(t, e.dbPath, r.ID)
+	if prior.Coverage != store.BusySendNotCovered {
+		t.Fatalf("resume fixture was not typed: %+v", prior)
+	}
+	mark := trailMark(t)
+	if _, err := c.Resume(api.ResumeParams{InstanceID: r.ID, Delivery: ptr("busy_send")}); err != nil {
+		t.Fatal(err)
+	}
+	facts := busyFacts(t, e.dbPath, r.ID)
+	if facts.Binding == prior.Binding || facts.Coverage != store.BusySendCovered {
+		t.Fatal("resume did not switch delivery and publish a new conversation")
+	}
+	creates := e.rec.SocketCallsOf(tmux.CallCreate)
+	if len(creates) != 1 {
+		t.Fatalf("resume made %d create calls", len(creates))
+	}
+	assertOwnedHooks(t, creates[0], true)
+	assertSpawnNotes(t, c, r.ID, notesPrivacyMarker+"\n雪")
+	if len(ptRecords(t, mark, "ad.resume.moved_to_pending", r.ID)) != 1 {
+		t.Fatal("resume did not emit its move event")
+	}
+	stderr := &wakeBuffer{}
+	if err := fireClaudeHook(t, e, r.ID, r.Spawn.SessionID, "PostToolUse", map[string]any{"tool_name": "Read", "tool_input": map[string]any{}}, stderr); err != nil {
+		t.Fatal(err)
+	}
+	if len(ptRecords(t, mark, "ad.hook.fired", r.ID)) != 1 {
+		t.Fatal("resumed launch did not execute the observed hook")
+	}
+	assertSpawnNotes(t, c, r.ID, notesPrivacyMarker+"\n雪")
+	assertNotesPrivate(t, e.rec, []string{adConfigDir(home), r.Trust.dir}, mark, logs.String(), stderr.String())
+}
+
 // TestBusySendResumeSwitchDefaults (b.7ff SR-5.3, SR-3.5, SR-4.2): a typed
 // Claude row's resume with delivery busy_send on the call switches it to a
 // covered record, its Launch given busy send's owned hooks, whose Agent

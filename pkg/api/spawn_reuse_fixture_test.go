@@ -415,6 +415,7 @@ type reuseRequest struct {
 	Args       []string          // Claude args
 	Env        map[string]string // extra env added to CLAUDE_CONFIG_DIR, the row's trust directory
 	Labels     map[string]string // agent-director labels
+	Notes      string            // caller-owned text, never part of the agent launch
 	NoPreTrust bool              // the call's pre-trust opt-out
 	Parent     string            // the caller's AGENT_DIRECTOR_INSTANCE_ID ("" = none)
 	Timeout    int               // the call's idle_screen timeout override (0 = none)
@@ -427,7 +428,7 @@ func reuseParams(t *testing.T, r reuseRow, q reuseRequest) api.SpawnParams {
 	setenvIfChanged(t, "AGENT_DIRECTOR_INSTANCE_ID", q.Parent)
 	p := api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", InstanceID: r.ID, ReuseFinished: true, TmuxSessionName: q.Name, CWD: q.CWD,
 		AgentArgs: q.Args, AgentDirectorLabels: q.Labels, NoPreTrust: q.NoPreTrust, ExtraEnv: r.Trust.extraEnv(),
-		IdleScreenTimeoutSeconds: q.Timeout}
+		IdleScreenTimeoutSeconds: q.Timeout, Notes: q.Notes}
 	if p.TmuxSessionName == "" {
 		p.TmuxSessionName = r.Name
 	}

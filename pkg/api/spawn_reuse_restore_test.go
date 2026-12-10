@@ -310,6 +310,37 @@ func rrAssertRestored(t *testing.T, e *killEnv, r reuseRow, want apitest.SpawnCo
 	rutAssertOrder(t, 0, r.ID, rutReused, rutRestored)
 }
 
+// A failed reuse makes the previously published Notes visible again.
+func TestSpawnReuseNotesRestore(t *testing.T) {
+	// Serial: it owns HOME and checks every newly appended trail record.
+	home := withTempHome(t)
+	e := newReuseEnv(t)
+	r := e.seedReusable(t, agentGone, reuseRowSpec{Age: time.Hour, Opts: []apitest.SpawnOption{apitest.WithNotes(notesPrivacyMarker + " prior")}})
+	c, _ := e.client(t)
+	assertSpawnNotes(t, c, r.ID, notesPrivacyMarker+" prior")
+	w := &hookedReuseStore{st: e.st}
+	var resetNotes *string
+	w.afterReset(func() {
+		row, err := c.Get(r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resetNotes = row.Notes
+	})
+	e.rec.Script(r.Socket, tmuxfix.Script{Failure: tmux.FailNoServer, ExitStatus: 1, Times: 1}, tmux.CallCreate)
+	mark := trailMark(t)
+	_, logs, err := e.reuseWith(t, w, reuseParams(t, r, reuseRequest{Notes: notesPrivacyMarker + " replacement"}))
+	assertLaunchSentinel(t, err, tmux.ErrTmuxSessionCreate)
+	if resetNotes == nil || *resetNotes != notesPrivacyMarker+" replacement" {
+		t.Errorf("reset never exposed replacement Notes: %v", resetNotes)
+	}
+	row := assertSpawnNotes(t, c, r.ID, notesPrivacyMarker+" prior")
+	if row.State != store.StateEnded || len(ptRecords(t, mark, rutRestored, r.ID)) != 1 {
+		t.Fatal("failed reuse did not restore the previous row with an event")
+	}
+	assertNotesPrivate(t, e.rec, []string{adConfigDir(home), r.Trust.dir}, mark, logs, err.Error())
+}
+
 // TestSpawnReuseRestoreAfterEachLaunchFailure (AC-REUSE-07, AC-REUSE-23): each non-timeout launch failure,
 // on an ended and a missing row, returns its error with the restore's sentence and restores the row byte for
 // byte, so get and resume see the pre-reuse life as before; a second reuse launches.

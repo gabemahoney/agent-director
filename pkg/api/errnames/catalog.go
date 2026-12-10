@@ -112,6 +112,7 @@ var Catalog = []Entry{
 	{Name: "ErrCodexTurnErrored", Err: api.ErrCodexTurnErrored},
 	{Name: "ErrInvalidDecision", Err: api.ErrInvalidDecision},
 	{Name: "ErrInvalidFlags", Err: api.ErrInvalidFlags},
+	{Name: "ErrInvalidNotes", Err: api.ErrInvalidNotes},
 	{Name: "ErrTooManyIds", Err: api.ErrTooManyIds},
 	{Name: "ErrMissingRequestToken", Err: api.ErrMissingRequestToken},
 	{Name: "ErrNoOpenPermissionRequest", Err: store.ErrNoOpenPermissionRequest},

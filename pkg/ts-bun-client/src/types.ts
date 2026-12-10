@@ -575,6 +575,8 @@ export interface SpawnParams extends AgentDefaultParams {
   instance_id?: string;
   /** KEY=VALUE label pairs. */
   label?: string[];
+  /** Optional caller-supplied text for the row. */
+  notes?: string;
   /** permissions.allow entries. */
   allow?: string[];
   /** permissions.deny entries. */
@@ -1302,6 +1304,13 @@ export interface RecordPaneAnswerResult {
 export interface TooManyIdsDetails {
   /** Maximum number of ids accepted in one call. */
   id_cap: number;
+}
+
+/** ErrInvalidNotes's errDetails: the failed rule and byte limit. */
+export interface InvalidNotesDetails {
+  /** Rules are checked in this order. */
+  rule: "invalid_utf8" | "nul_byte" | "too_long";
+  limit_bytes: 1024;
 }
 
 /**

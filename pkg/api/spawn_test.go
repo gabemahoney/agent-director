@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +41,50 @@ type spawnEnv struct {
 	dbPath string
 	home   string
 	socket string // the socket a launch resolves with TMUX unset
+}
+
+// Notes refusals share byte inputs across fresh and reusable rows. The overlap
+// cases pin the rule order without introducing unrelated invalid spawn fields.
+func invalidSpawnNotes() []struct{ name, text, rule string } {
+	return []struct{ name, text, rule string }{
+		{"invalid UTF-8", notesPrivacyMarker + "\xff", "invalid_utf8"},
+		{"NUL", notesPrivacyMarker + "\x00", "nul_byte"},
+		{"1025 bytes", notesPrivacyMarker + strings.Repeat("x", 1025-len(notesPrivacyMarker)), "too_long"},
+		{"UTF-8 before NUL and length", notesPrivacyMarker + "\xff\x00" + strings.Repeat("x", 1024), "invalid_utf8"},
+		{"NUL before length", notesPrivacyMarker + "\x00" + strings.Repeat("x", 1024), "nul_byte"},
+	}
+}
+
+func assertInvalidSpawnNotes(t *testing.T, err error, rule string) {
+	t.Helper()
+	assertLaunchSentinel(t, err, api.ErrInvalidNotes)
+	assertOneName(t, err, "ErrInvalidNotes")
+	want := api.InvalidNotesDetails{Rule: rule, LimitBytes: 1024}
+	var detailed *api.DetailedError
+	if !errors.As(err, &detailed) || !reflect.DeepEqual(api.ErrDetails(err), want) || !reflect.DeepEqual(detailed.Details, want) {
+		t.Fatalf("Notes details = %#v; want %#v through DetailedError and ErrDetails", api.ErrDetails(err), want)
+	}
+	if got := jsonOf(t, api.ErrDetails(err)); got != fmt.Sprintf(`{"rule":%q,"limit_bytes":1024}`, rule) {
+		t.Errorf("Notes wire details = %s", got)
+	}
+	if strings.Contains(err.Error(), notesPrivacyMarker) {
+		t.Error("Notes appeared in the refusal")
+	}
+}
+
+func TestSpawnNotesRefusedBeforeWrites(t *testing.T) {
+	// Serial: newSpawnEnv sets HOME and checkCreationWrites observes the shared trail.
+	for _, tc := range invalidSpawnNotes() {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSpawnEnv(t)
+			p := api.SpawnParams{Agent: "claude", Delivery: ptr("busy_send"), CWD: t.TempDir(), Notes: tc.text}
+			err := e.checkCreationWrites(t, func() error { _, err := e.c.Spawn(p); return err })
+			assertInvalidSpawnNotes(t, err, tc.rule)
+			if strings.Contains(e.logs.String(), notesPrivacyMarker) {
+				t.Error("Notes appeared in the API log")
+			}
+		})
+	}
 }
 
 // newSpawnEnv builds a spawnEnv over a fresh store and empty config under a

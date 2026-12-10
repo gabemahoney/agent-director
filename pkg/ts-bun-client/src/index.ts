@@ -99,6 +99,7 @@ export {
   ErrStoreBusy,
   ErrMissingRequestToken,
   ErrInvalidFlags,
+  ErrInvalidNotes,
   ErrTooManyIds,
   ErrConfigMalformed,
   ErrStoreOpen,
@@ -141,6 +142,7 @@ export type {
 // err_details shapes (b.146 rule 15), the values of AgentDirectorError.errDetails.
 export type {
   TooManyIdsDetails,
+  InvalidNotesDetails,
   PauseTimeoutDetails,
   RelayFallenBackDetails,
   OpenRequestFacts,

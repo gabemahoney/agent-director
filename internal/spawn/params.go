@@ -52,6 +52,9 @@ type SpawnParams struct {
 	// labels also persist into the spawns.labels JSON column.
 	AgentDirectorLabels map[string]string
 
+	// Notes is optional caller-supplied text for the row.
+	Notes string
+
 	// Agent is the agent the spawn is for, compared
 	// case-sensitively; empty means not given. As the caller sets it, it is
 	// the per-call agent; Resolve fills an empty one from the template's

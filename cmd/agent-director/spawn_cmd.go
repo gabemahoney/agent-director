@@ -70,10 +70,10 @@ func parseSpawnFlags(args []string) (pkgapi.SpawnParams, error) {
 			i++ // skip the required value even when it is --
 		}
 	}
-	if !separated {
-		if err := rejectUnexpectedArgs(fs.Args()); err != nil {
-			return p, err
-		}
+	if !separated && fs.NArg() > 0 {
+		// The unparsed tail may contain Notes in either flag spelling.
+		// Refuse it without echoing any caller-supplied values.
+		return p, errors.New("unexpected arguments")
 	}
 	// Distinguish "--tmux-session-name omitted" from
 	// "--tmux-session-name=" (explicit empty). Omitted falls through to
@@ -612,6 +612,10 @@ func spawnFlagSet(p *pkgapi.SpawnParams, labelKVs *map[string]string, extraEnvKV
 	fs.StringVar(&p.Template, "template", "", "named template stored under ~/.config/agent-director/templates/<name>.toml")
 	fs.StringVar(&p.Agent, "agent", "", "claude, codex or cursor (case-sensitive; default: the template's agent; neither gives ErrAgentMissing)")
 	fs.StringVar(&p.InstanceID, "instance-id", "", "explicit instance id (default: minted UUID4)")
+	// A value-taking flag lets the shared verb-global scanner preserve either
+	// spelling, including global-looking values. set-notes must register its
+	// Notes flag the same way and reuse that scanner.
+	fs.StringVar(&p.Notes, "notes", "", "optional caller-supplied text for the row")
 	fs.StringVar(&p.TmuxSessionName, "tmux-session-name", "", "explicit tmux session name (default: <basename(cwd)>-<id[:8]>); rejects ':' '.' '#' '$' '\\' (backslash), control chars, and >64 bytes; no DB uniqueness check, name reuse across ended spawns supported")
 	fs.StringVar(&p.RelayMode, "relay-mode", "", "on / off (after template resolution, default: off for pane-only agents, config defaults.relay_mode for others; pane-only agents refuse on)")
 	fs.BoolVar(&p.NoPreTrust, "no-pre-trust", false, "skip the folder pre-trust: for claude, pre-writing the cwd's folder-trust key into .claude.json (<CLAUDE_CONFIG_DIR>/.claude.json, CLAUDE_CONFIG_DIR from extra-env, otherwise from agent-director's own environment; ~/.claude.json if neither sets it); for codex, putting the cwd's trust and the hook-trust bypass on the launch's command line (no file is written); Cursor grants no trust: failed by default, skipped with this option; default off (best-effort pre-trust for Claude/Codex); pane-only agents always report skipped with no trust grant or trust-file write, regardless of this option; the choice is recorded on the row until the next spawn or reuse and agents that support resume follow it")

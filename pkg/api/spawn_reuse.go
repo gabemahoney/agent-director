@@ -361,6 +361,7 @@ func reuseChangeAndLaunch(d reuseDeps, r spawn.Resolved, ex reuseExamined) (Spaw
 
 	now := d.now()
 	fresh := c.Row
+	fresh.Notes = r.Notes
 	fresh.StartedAt = now
 	fresh.LaunchStartedAtMillis = now.UnixMilli()
 	fresh.Identity = LaunchIdentity{Token: token, Socket: socket}

@@ -20,12 +20,101 @@ import { withTempHome } from "../internal/tempHome.js";
 import {
   runHelper, privateTmuxSocket, fakeTmuxCalls, withProcessEnv, CLAUDE_JSON, trustEntry, seedOuterParent,
   homeStore, openClient, rejection, spawnClaude, expectAgentNotCovered,
+  FAKE_TMUX_BIN,
 } from "../internal/helper.js";
 import {
   ErrSpawnDeniedFlag, ErrCwdMissing, ErrInvalidFlags, ErrInstanceIdCollision, ErrAgentMissing, ErrAgentInvalid, AgentDirectorError,
   ErrLaunchGuardRefused, ErrPermissionRulesRefused, ErrPermissionsUnsupported, ErrTemplateMalformed, ErrReservedEnvKey,
+  ErrInvalidNotes, ErrStoreOpen,
   type SpawnParams,
 } from "../../src/index.js";
+import { GLOBAL_FLAGS } from "../../src/internal/argv.js";
+
+// b.oxn: the real Client/CLI preserves Notes while genuine global options
+// determine the store, trust/launch home, selected tmux and creation policy.
+test("Notes real spawn round trips and global-looking values keep intended routing", async () => {
+  await withTempHome(async (inherited) => {
+    const home = path.join(inherited, "intended-home"), decoy = path.join(inherited, "decoy");
+    fs.mkdirSync(home); fs.mkdirSync(decoy);
+    const configDir = path.dirname(homeStore(home));
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(path.join(configDir, "config.toml"), "[defaults]\ninject_help_hook = true\n");
+    const store = path.join(inherited, "intended.db");
+    runHelper("seed-empty-store", { store });
+    seedOuterParent(store);
+    const trust = path.join(home, ".claude.json");
+    fs.writeFileSync(trust, JSON.stringify({ projects: {} }));
+    const tmuxCommand = path.join(inherited, "selected-tmux");
+    fs.symlinkSync(FAKE_TMUX_BIN, tmuxCommand);
+    const log = path.join(inherited, "fake-tmux.log");
+    const prefix = "PRIVATE-NOTES-smoke-oxn\n雪�😀";
+    const remaining = 1024 - Buffer.byteLength(prefix);
+    const boundary = prefix + "é".repeat(Math.floor(remaining / 2)) + " ".repeat(remaining % 2);
+    const values = [undefined, "", prefix, boundary, ...GLOBAL_FLAGS.flatMap((flag) =>
+      [flag, `${flag}=${flag === "--create-if-missing" ? "true" : path.join(decoy, "unused")}`])];
+    using client = await openClient(store, { home, tmuxCommand, createIfMissing: false });
+    await withProcessEnv({ FAKE_TMUX_LOG: log, TMUX_TMPDIR: inherited, TMUX: undefined }, async () => {
+      for (const notes of values) {
+        const result = await spawnClaude(client, { cwd: home, ...(notes === undefined ? {} : { notes }) });
+        const get = await client.get({ instance_id: result.instance_id });
+        expect(get.notes).toBe(notes ?? "");
+        const many = await client.getMany({ instance_ids: [result.instance_id] });
+        expect(many.not_found).toEqual([]);
+        expect(many.spawns.map((row) => [row.instance_id, row.notes, row.state]))
+          .toEqual([[result.instance_id, notes ?? "", get.state]]);
+      }
+      const calls = fakeTmuxCalls(log);
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls.every((argv) => argv[0] === tmuxCommand)).toBe(true);
+      expect(trustEntry(trust, home)).toBe(true);
+      // Claude uses inline settings; its help hook carries the selected home's path.
+      const creates = calls.filter((argv) => argv.includes("new-session"));
+      expect(creates).toHaveLength(values.length);
+      for (const argv of creates) {
+        const index = argv.indexOf("--settings");
+        expect(index).toBeGreaterThan(-1);
+        const settings = JSON.parse(argv[index + 1]);
+        const commands = settings.hooks.SessionStart.flatMap((entry: { hooks: { command: string }[] }) =>
+          entry.hooks.map((hook) => hook.command));
+        expect(commands).toContain(path.join(configDir, "bin", "agent-director") + " help");
+      }
+      expect(fs.readdirSync(decoy)).toEqual([]);
+      expect(fs.existsSync(homeStore(inherited))).toBe(false);
+      expect(fs.existsSync(homeStore(home))).toBe(false);
+
+      using missing = await openClient(path.join(decoy, "missing.db"), { home, tmuxCommand, createIfMissing: false });
+      const before = fakeTmuxCalls(log);
+      expect(await rejection(spawnClaude(missing, { cwd: home, notes: "--create-if-missing=true" }))).toBeInstanceOf(ErrStoreOpen);
+      expect(fakeTmuxCalls(log)).toEqual(before);
+      expect(fs.readdirSync(decoy)).toEqual([]);
+    });
+  });
+}, 30_000);
+
+// The existing argv recorder forwards this one call to the real CLI; its
+// lossless observation distinguishes binary size validation from local guards.
+test("Notes oversized text reaches the binary and returns the safe typed size error", async () => {
+  await withTempHome(async (home) => {
+    const cli = process.env.CLI_PATH;
+    expect(cli).toBeTruthy();
+    const argvFile = path.join(home, "notes-argv");
+    const marker = "PRIVATE-NOTES-size-oxn";
+    const notes = marker + "x".repeat(1025 - marker.length);
+    const recorder = path.resolve(import.meta.dir, "../fixtures/epic-a/argv-recorder.sh");
+    await withProcessEnv({ ARGV_NUL_FILE: argvFile, ARGV_FORWARD_CLI: cli }, async () => {
+      using client = await openClient(homeStore(home), { _cliPath: recorder });
+      const error = await rejection(spawnClaude(client, { cwd: home, notes }));
+      expect(error).toBeInstanceOf(ErrInvalidNotes);
+      const err = error as ErrInvalidNotes;
+      expect([err.verb, err.errName, err.errDetails]).toEqual(["spawn", "ErrInvalidNotes", { rule: "too_long", limit_bytes: 1024 }]);
+      expect(err.errDescription).toBe("rule too_long (limit 1024 bytes)");
+      expect(err.message).not.toContain(marker);
+      const argv = fs.readFileSync(argvFile, "utf8").split("\0").slice(0, -1);
+      expect(argv).toContain("spawn");
+      expect(argv.filter((arg) => arg.startsWith("--notes="))).toEqual([`--notes=${notes}`]);
+    });
+  });
+}, 10_000);
 
 const operatorRules = {
   version: 1,

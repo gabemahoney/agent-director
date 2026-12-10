@@ -530,6 +530,15 @@ var Verbs = []VerbDef{
 				AllowedValues: nil,
 			},
 			{
+				Name:          "notes",
+				Type:          "string",
+				Description:   "Optional caller-supplied text for the row.",
+				Required:      false,
+				Nullable:      false,
+				AllowEmpty:    true,
+				AllowedValues: nil,
+			},
+			{
 				Name:          "allow",
 				Type:          "[]string",
 				Description:   "permissions.allow entries, one per array element (on the CLI, a repeatable flag), concatenated with the user / project tiers.",
@@ -660,6 +669,7 @@ var Verbs = []VerbDef{
 			"ErrPermissionsUnsupported",
 			"ErrReservedEnvKey",
 			"ErrInvalidFlags",
+			"ErrInvalidNotes",
 			"ErrInstanceIdCollision",
 			"ErrTmuxSessionNameEmpty",
 			"ErrTmuxSessionNameInvalid",

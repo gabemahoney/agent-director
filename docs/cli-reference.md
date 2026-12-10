@@ -30,6 +30,7 @@ Launch tmux; Claude needs delivery busy_send/typed via call/Template. Returns in
 - `agent` (string, optional): The agent to launch: claude (Claude Code), codex (Codex) or cursor (Cursor fresh Linux ACP), case-sensitive; empty or absent means not given. A per-call agent overrides the template's; with neither, ErrAgentMissing; an unrecognized value, ErrAgentInvalid. Experimental agents require an install opt-in. A template's non-empty agent_args are inherited only when the template's agent is this agent, else ErrAgentArgsMismatch (this call's supplied agent_args replace them, including an explicit empty Go/MCP array; CLI/TypeScript empty arrays are omitted). A codex, cursor or pane-only spawn with any allow, deny or ask entry, from the call or the template, is refused with ErrPermissionsUnsupported. The row records the agent for life; get, get-many and list show it.
 - `instance_id` (string, optional): Optional explicit id; an empty or absent id mints a fresh UUID4. An explicit id containing an ASCII control character (0x00-0x1f or 0x7f) is rejected with ErrInvalidFlags. An explicit id that already has a row returns ErrInstanceIdCollision: without the reuse opt-in any existing row collides, in any state; with it, only a live row (pending included) or a row that changed or was removed after this spawn examined it.
 - `label` ([]string, optional): Label k=v entries, one per array element (on the CLI, a repeatable flag). Each becomes AGENT_DIRECTOR_LABEL_<UPPER_KEY> on the session env and persists in labels; the resulting environment entry counts toward launch-size checks.
+- `notes` (string, optional): Optional caller-supplied text for the row.
 - `allow` ([]string, optional): permissions.allow entries, one per array element (on the CLI, a repeatable flag), concatenated with the user / project tiers.
 - `deny` ([]string, optional): permissions.deny entries, one per array element (on the CLI, a repeatable flag), concatenated with the user / project tiers.
 - `ask` ([]string, optional): permissions.ask entries, one per array element (on the CLI, a repeatable flag), concatenated with the user / project tiers.
@@ -72,6 +73,7 @@ Launch tmux; Claude needs delivery busy_send/typed via call/Template. Returns in
 - `ErrPermissionsUnsupported`
 - `ErrReservedEnvKey`
 - `ErrInvalidFlags`
+- `ErrInvalidNotes`
 - `ErrInstanceIdCollision`
 - `ErrTmuxSessionNameEmpty`
 - `ErrTmuxSessionNameInvalid`

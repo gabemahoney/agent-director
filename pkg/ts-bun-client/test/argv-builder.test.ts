@@ -16,6 +16,13 @@ import { thrownBy } from "./internal/helper.js";
 const CLI = "/usr/local/bin/agent-director";
 const ID = ["--instance-id", "id-1"];
 
+// b.oxn: a present Notes value is one token; undefined alone is omitted.
+test.each([undefined, "", " \t\n雪�😀=value ", ...GLOBAL_FLAGS.flatMap((flag) => [flag, `${flag}=private-value`])])(
+  "Notes argv preserves one token: %p", (notes) => {
+    expect(buildArgv(CLI, "spawn", { cwd: "/ws", notes }))
+      .toEqual([CLI, "spawn", ...(notes === undefined ? [] : [`--notes=${notes}`]), "--cwd", "/ws"]);
+  });
+
 test.each([
   ["version", "version", {}, ["version"]],
   ["list: no params", "list", {}, ["list"]],

@@ -228,8 +228,8 @@ func flagErr(fs *flag.FlagSet, err error) error {
 
 // rejectUnexpectedArgs refuses leftover words, including any later flags.
 // Flag-only handlers must call it with fs.Args() immediately after successful
-// Parse, before validation or dispatch. Spawn must also use it for words not
-// after a real -- separator.
+// Parse, before validation or dispatch. Spawn handles its undelimited tail
+// separately because that tail may contain Notes.
 func rejectUnexpectedArgs(args []string) error {
 	if len(args) > 0 {
 		return fmt.Errorf("unexpected arguments: %q", args)

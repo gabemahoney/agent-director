@@ -88,6 +88,15 @@
           "allowed_values": null
         },
         {
+          "name": "notes",
+          "type": "string",
+          "description": "Optional caller-supplied text for the row.",
+          "required": false,
+          "nullable": false,
+          "allow_empty": true,
+          "allowed_values": null
+        },
+        {
           "name": "allow",
           "type": "[]string",
           "description": "permissions.allow entries, one per array element (on the CLI, a repeatable flag), concatenated with the user / project tiers.",
@@ -263,6 +272,7 @@
         "ErrPermissionsUnsupported",
         "ErrReservedEnvKey",
         "ErrInvalidFlags",
+        "ErrInvalidNotes",
         "ErrInstanceIdCollision",
         "ErrTmuxSessionNameEmpty",
         "ErrTmuxSessionNameInvalid",

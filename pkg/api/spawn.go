@@ -60,10 +60,11 @@ type spawnTmux interface {
 // It takes internal types directly and is not part of the public API surface;
 // external consumers use the Client method instead.
 //
-// The explicit-instance-id check runs first, before template resolution,
-// validation, defaults (including the collision pre-check) and launch, so a
-// rejected id leaves no row, no tmux session, no pre-trust write and no
-// trail side effect. It lives here rather than in internal/spawn because
+// Notes validation runs first, then the explicit-instance-id check, both
+// before template resolution, other validation, defaults (including the
+// collision pre-check) and launch. A rejected id leaves no row, no tmux
+// session, no pre-trust write and no trail side effect. The id check lives
+// here rather than in internal/spawn because
 // ErrInvalidFlags is declared in pkg/api and internal/spawn cannot import
 // it. CLI, MCP, the Go client and the TypeScript client all reach spawn
 // through this handler, so every surface returns the same error (SR-9.1).
@@ -121,6 +122,9 @@ func runSpawn(s *store.Store, collisions spawn.CollisionChecker, t spawnTmux, pc
 // the label scan, then Launch, whose insert collision in a race is
 // ErrInstanceIdCollision (SR-9.3). A finished row goes to spawnReuse.
 func runSpawnWithReuseStore(s *store.Store, collisions spawn.CollisionChecker, rs reuseStore, t spawnTmux, pc ProcChecker, cfg config.Config, now func() time.Time, lg *log.Logger, params spawn.SpawnParams) (SpawnResult, error) {
+	if err := validateNotes(params.Notes); err != nil {
+		return SpawnResult{}, err
+	}
 	if err := validateExplicitInstanceID(params.InstanceID); err != nil {
 		return SpawnResult{}, err
 	}
@@ -411,6 +415,8 @@ func hasControlChar(id string) bool {
 //     from a template. The name before the first '=' is checked, so malformed
 //     variants cannot bypass the refusal. Pane-only agents keep the invoking HOME. Pane-only diagnostics omit values and
 //     raw malformed key text. Nothing is written or launched.
+//   - ErrInvalidNotes: Notes fails a rule in InvalidNotesDetails; refused
+//     before template resolution, writes, launch resources or pre-trust.
 //   - ErrInvalidFlags: InstanceID contains an ASCII control character,
 //     IdleScreenTimeoutSeconds is negative or above 9223372036, or SendMode
 //     is neither wait_turn nor steer_turn, or Delivery is neither busy_send

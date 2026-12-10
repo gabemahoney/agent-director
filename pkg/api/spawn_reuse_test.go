@@ -10,9 +10,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +28,69 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+func TestSpawnReuseNotesRefusedBeforeWrites(t *testing.T) {
+	// Serial: it owns HOME and checks every newly appended trail record.
+	for _, tc := range invalidSpawnNotes() {
+		t.Run(tc.name, func(t *testing.T) {
+			home := withTempHome(t)
+			e := newReuseEnv(t)
+			r := e.seedReusable(t, agentGone, reuseRowSpec{Age: time.Hour, Opts: []apitest.SpawnOption{apitest.WithNotes(notesPrivacyMarker + " prior")}})
+			seedLaneOverlay(t, e.storeID, r.Token)
+			c, _ := e.client(t)
+			assertSpawnNotes(t, c, r.ID, notesPrivacyMarker+" prior")
+			p := reuseParams(t, r, reuseRequest{Notes: tc.text})
+			roots := []string{adConfigDir(home), r.Trust.dir, filepath.Dir(r.Socket)}
+			files, before := snapshotTrees(t, roots), e.snapshotReuse(t, r)
+			_, logs, err := e.reuse(t, p)
+			assertInvalidSpawnNotes(t, err, tc.rule)
+			e.assertWroteNothing(t, before)
+			assertNoTmuxCalls(t, e.rec)
+			if diff := files.diff(snapshotTrees(t, roots)); len(diff) != 0 {
+				t.Errorf("Notes refusal changed launch/trust files: %v", diff)
+			}
+			if len(readAPITrailLines(t)) != before.mark || strings.Contains(logs, notesPrivacyMarker) {
+				t.Error("Notes refusal wrote trail or disclosed Notes in diagnostics")
+			}
+			assertSpawnNotes(t, c, r.ID, notesPrivacyMarker+" prior")
+		})
+	}
+}
+
+func TestSpawnReuseNotesReplaceAndClear(t *testing.T) {
+	// Serial: it owns HOME and checks every newly appended trail record.
+	withTempHome(t)
+	for _, tc := range []struct {
+		name string
+		q    reuseRequest
+	}{
+		{"supplied", reuseRequest{Notes: notesBoundaryText()}},
+		{"omitted", reuseRequest{}},
+		{"empty", reuseRequest{Notes: ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newReuseEnv(t)
+			r := e.seedReusable(t, agentGone, reuseRowSpec{Age: time.Hour, Opts: []apitest.SpawnOption{apitest.WithNotes(notesPrivacyMarker + " prior")}})
+			c, _ := e.client(t)
+			assertSpawnNotes(t, c, r.ID, notesPrivacyMarker+" prior")
+			mark := trailMark(t)
+			res, logs, err := e.reuse(t, reuseParams(t, r, tc.q))
+			if err != nil || res.InstanceID != r.ID {
+				t.Fatalf("reuse = %+v, %v", res, err)
+			}
+			row := assertSpawnNotes(t, c, r.ID, tc.q.Notes)
+			many, err := c.GetMany([]string{r.ID})
+			if err != nil || len(many.Spawns) != 1 || len(many.NotFound) != 0 || many.Spawns[0].Notes == nil ||
+				*many.Spawns[0].Notes != tc.q.Notes || many.Spawns[0].State != row.State {
+				t.Fatalf("reuse GetMany = %+v, %v", many, err)
+			}
+			if len(ptRecords(t, mark, rutReused, r.ID)) != 1 {
+				t.Fatal("reuse did not emit its success event")
+			}
+			assertNotesPrivate(t, e.rec, []string{adConfigDir(os.Getenv("HOME")), r.Trust.dir}, mark, logs)
+		})
+	}
+}
 
 // TestSpawnReuseInsertRace: a row inserted after the pre-check read found
 // none makes the insert collide: ErrInstanceIdCollision, no create, and the

@@ -611,6 +611,8 @@ export class ErrStoreBusy extends AgentDirectorError {}
 export class ErrMissingRequestToken extends AgentDirectorError {}
 /** Mirrors ErrInvalidFlags (package: api) */
 export class ErrInvalidFlags extends AgentDirectorError {}
+/** Mirrors ErrInvalidNotes (package: api); errDetails is InvalidNotesDetails. */
+export class ErrInvalidNotes extends AgentDirectorError {}
 /**
  * Mirrors ErrTooManyIds (package: api). `errDetails` is a `TooManyIdsDetails`
  * whose `id_cap` is the Id Cap in force; split the ids into calls of at most that many.
@@ -722,6 +724,7 @@ const ERROR_TABLE = {
   ErrInvalidDecision,
   ErrMissingRequestToken,
   ErrInvalidFlags,
+  ErrInvalidNotes,
   ErrTooManyIds,
   // config package
   ErrTemplateNameUnsafe,

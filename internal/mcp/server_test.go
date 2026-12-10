@@ -27,6 +27,12 @@ func TestServeParseErrorLogOmitsInput(t *testing.T) {
 		message   string
 	}{
 		{
+			name:      "truncated spawn with Notes (b.oxn)",
+			line:      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spawn","arguments":{"notes":"` + mcpNotesMarker + `"}}`,
+			errorType: "*json.SyntaxError",
+			message:   "unexpected end of JSON input",
+		},
+		{
 			name:      "truncated spawn with credential",
 			line:      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spawn","arguments":{"cwd":"/tmp/é","extra_env":{"ANTHROPIC_API_KEY":"DECOY_TOKEN_e2a"}}}`,
 			errorType: "*json.SyntaxError",
@@ -47,11 +53,15 @@ func TestServeParseErrorLogOmitsInput(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var diagnostics, out bytes.Buffer
-			srv := mcp.New(&fakeDispatcher{}, log.New(&diagnostics, "", 0))
+			dispatcher := &fakeDispatcher{}
+			srv := mcp.New(dispatcher, log.New(&diagnostics, "", 0))
 			if err := srv.Serve(context.Background(), strings.NewReader(tc.line+"\n"), &out); err != nil {
 				t.Fatalf("Serve: %v", err)
 			}
-			if strings.Contains(diagnostics.String(), "DECOY_TOKEN_e2a") {
+			if len(dispatcher.calls) != 0 {
+				t.Fatal("unparsable request reached the dispatcher")
+			}
+			if strings.Contains(diagnostics.String(), "DECOY_TOKEN_e2a") || strings.Contains(diagnostics.String(), mcpNotesMarker) {
 				t.Error("parse-error log leaked the decoy credential")
 			}
 			// Only the error type and byte count may depend on the request.

@@ -389,6 +389,10 @@ var ErrClaimTooSoon = errors.New("ErrClaimTooSoon")
 // exception changes nothing.
 var ErrInvalidFlags = errors.New("ErrInvalidFlags")
 
+// ErrInvalidNotes is returned when Notes is invalid UTF-8, contains NUL or
+// exceeds 1024 bytes. InvalidNotesDetails identifies the failed rule.
+var ErrInvalidNotes = errors.New("ErrInvalidNotes")
+
 // ErrTooManyIds is returned by get-many when the number of ids exceeds the
 // configured Id Cap. TooManyIdsDetails carries that cap in err_details.
 var ErrTooManyIds = errors.New("ErrTooManyIds")
