@@ -49,6 +49,8 @@ func psSecChecks(delivered bool, action, reason string) func(*testing.T, *securi
 		} else {
 			skSecSends(false)(t, s, res)
 		}
+		// b.ijd: pause bounds records at 50 ms; accepted records can reach disk later.
+		drainTrail(t)
 		recs := pauseDisagrees(t, s.subject)
 		reasons := 0
 		for _, r := range recs {
