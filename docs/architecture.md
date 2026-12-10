@@ -4023,7 +4023,9 @@ still the one it read, so it knows the row has not changed since. As built:
     still yield `ErrStoreBusy` (database/sql's random select). Zero wait has
     zero SQLite lock allowance and no retries. Immediately available
     execution and cleanup get one fixed `immediateWorkBudget` (1 s),
-    intersected with any enclosing original deadline. An expired positive
+    intersected with any enclosing original deadline. A [test-only borrowed
+    view](#store-zero-wait-test-budget) can replace that budget while keeping
+    the enclosing-deadline intersection. An expired positive
     call cannot start SQL through a renewed zero-wait allowance.
     `DefaultLockWait` (negative) retains the store's configured waits unless
     an enclosing context cuts them shorter.
@@ -25150,6 +25152,18 @@ To pin post-evidence cutoff sampling, hold the real evidence callback and advanc
 only this view's policy clock after entry, with live settlement and a live Store
 context; never substitute context cancellation or deadline expiry for the cutoff.
 
+<a id="store-zero-wait-test-budget"></a>
+
+Real-store tests whose zero-wait execution time is incidental MUST reuse
+`Store.WithImmediateWorkBudgetForTest(d)` rather than depend on wall-clock
+speed. A positive `d` replaces the execution budget for every zero-wait operation
+on this borrowed view; a non-positive value restores the one-second default.
+The view shares its owner's pool: never `Close` it. Derived views, including
+`WithContext`, retain the override; production never sets it. It changes neither
+`connGrab` admission, the zero SQLite lock allowance, positive or
+`DefaultLockWait` waits, nor enclosing deadlines. Never use it to test the
+production one-second allowance itself.
+
 Observe progress with the shared finite watchdog and a final predicate check
 (`waitRequestTerminal`); await guard results without non-blocking samples or
 short real limits.
@@ -28721,6 +28735,9 @@ carry the detail.
   lookup gets the "not called" note). `mustSweep` adds the sweep-error
   check and, on the fake store, `assertGuards`; `mustFindMissing` is
   `mustSweep` with every default.
+- `sweepFrom` returns the sweep result, recording logger and trail checkpoint.
+  Real-store sweep assertions MUST defer `dumpSweepOnFailure(t, res, lg)`
+  to print the sweep log and per-row `Checks` on failure.
 - `fakeFindMissingStore` is the `api.FindMissingStore` fake: a fixed
   live-row read, every write logged in order with the snapshot it carried,
   and each guarded write answered per row from `answers` (op `adopt`,
