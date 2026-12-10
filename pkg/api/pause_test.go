@@ -560,6 +560,10 @@ func ptrFailOpenRuns(t *testing.T, prefix string, working bool) []string {
 		spec.ID = prefix + "-" + tc.name
 		r := sktRow(spec, tc.setups...)(t, e)
 		err := ptrEntry{client: !tc.apiOnly}.pause(context.Background(), t, e, r.ID)
+		if working {
+			// b.ijd: pause bounds records at 50 ms; accepted records can reach disk later.
+			drainTrail(t)
+		}
 		if n := len(pauseDisagrees(t, r.ID)); working && n != tc.disagree {
 			t.Fatalf("working trail: %s wrote %d disagree records; want %d", r.ID, n, tc.disagree)
 		}

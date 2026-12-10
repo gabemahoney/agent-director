@@ -316,6 +316,8 @@ func TestPauseKeylessEndsRowAfterSweepMissing(t *testing.T) {
 		if err != nil || row.State != store.StateMissing {
 			t.Fatalf("sweep before pause completion: state=%s, err=%v; want missing", row.State, err)
 		}
+		// b.ijd: recovery bounds records at 50 ms; accepted records can reach disk later.
+		drainTrail(t)
 		mark = trailMark(t)
 	}}
 	if err := e.pause(context.Background(), st, kpBudget); err != nil {
