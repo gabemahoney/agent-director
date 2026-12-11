@@ -264,12 +264,12 @@ const reuseFinishedDescription = "Opt in to reusing an explicit instance_id whos
 // SR-18.7, SR-18.9; decision-0930b Q4), ending with the live-row sequence.
 const killDescription = "End current live launch's agent (pending included): " +
 	"pane and labelled session by tmux id on row's recorded socket; succeeds only once the agent process and every other process found in the session's panes are gone; otherwise it returns ErrTmuxKillFailed. kill_sent says whether a kill was sent. " +
-	"No launch session: agent process gone/unrecorded succeeds, nothing sent; if in another session's pane, end it and recheck. " +
+	"No launch session: agent gone/unrecorded succeeds, nothing sent; in another session's pane, end it and recheck. " +
 	"On a finished row (ended or missing) kill is a no-op success with kill_sent false and no tmux call. " + missingNotProofShort + " " +
 	"kill never changes the row's state: a state read or sweep marks it once its agent process is gone. kill directly signals no process; a process the agent started may outlive success. " +
 	"Before pending session creation: kill_sent false, launch not stopped. Never end an earlier launch's session. " +
 	"Success is judged per call: after ErrTmuxKillFailed names a non-agent process outliving the kill, a retried kill checks only the agent process and its success means only that the agent is gone; the named process needs a human (see docs/operator-actions.md). If the row finishes while kill waits and the agent outlives the wait, kill returns ErrTmuxKillFailed; a retried kill is a finished-row no-op. " +
-	"Errors (for kill, GONE is success): ErrTmuxKillFailed (UNAVAILABLE): an agent or other session pane process outlived the kill exit wait, or the process cannot be checked and its labelled session remains, or no launch session/pane was found while the agent runs; retry later. ErrTmuxUnresponsive (UNAVAILABLE): tmux did not answer usably, before or after a kill was sent; retry later with backoff. ErrTmuxSessionConflict (CONFLICT, permanent until a human looks): found session is not this launch's, or tmux has conflicting labels; no kill was sent (see docs/operator-actions.md). ErrTmuxNotAvailable (ENVIRONMENT): tmux cannot run, its socket is not accessible to this user, or this is not the agent's tmux server; an operator must fix it. A repeated kill right after the last session on its tmux server ends can get ErrTmuxUnresponsive or ErrTmuxNotAvailable while the server exits; wait and check again. None of these errors means that the agent is dead. " +
+	"Errors (for kill, GONE is success): ErrTmuxKillFailed (UNAVAILABLE): an agent or other session pane process outlived the kill exit wait, or the process cannot be checked and its labelled session remains, or no launch session/pane was found while the agent runs; retry later. ErrTmuxUnresponsive (UNAVAILABLE): no usable tmux reply before/after a kill was sent; retry later with backoff. ErrTmuxSessionConflict (CONFLICT, permanent until a human looks): found session is not this launch's, or tmux has conflicting labels; no kill was sent (see docs/operator-actions.md). ErrTmuxNotAvailable (ENVIRONMENT): tmux cannot run, its socket is inaccessible to this user, or this is the wrong tmux server; an operator must fix it. A repeated kill right after the last session on its tmux server ends can get ErrTmuxUnresponsive or ErrTmuxNotAvailable while the server exits; wait and check again. None of these errors means that the agent is dead. " +
 	"Run kill as the agents' user in their tmux environment. " + sameEnvConsequences + " " + expireCleanupPointer + " " +
 	"A live row whose recorded tmux session name cannot be used (empty, or containing a control character or a character tmux stores differently) gets ErrInternal with no tmux call; removing the row is a human's decision (see docs/operator-actions.md). " +
 	liveRowSequence
@@ -958,7 +958,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "force-delivery",
-		Description: "Force Held Messages. Agents not covered: success, force_result refused, agent_not_covered.",
+		Description: "Force Held Messages. Uncovered: success, force_result refused, agent_not_covered.",
 		Callable:    true,
 		HandleFree:  false,
 		Params: []ParamDef{
@@ -1000,7 +1000,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "read-pane",
-		Description: "Capture this agent's last N pane lines (default 25, uncapped). Strip ANSI; keep unicode glyphs; `ansi=true`: raw bytes. tmux errors: ErrTmuxCaptureFailed (GONE: only it means the row's session is not there), ErrTmuxUnresponsive (UNAVAILABLE), ErrTmuxSessionConflict (CONFLICT), ErrTmuxNotAvailable (ENVIRONMENT). " + unusableNamePointer,
+		Description: "Read agent's last N pane lines (default 25, uncapped). Strip ANSI, keep Unicode; `ansi=true`: raw bytes. tmux: ErrTmuxCaptureFailed (GONE: only it means the row's session is not there), ErrTmuxUnresponsive (UNAVAILABLE), ErrTmuxSessionConflict (CONFLICT), ErrTmuxNotAvailable (ENVIRONMENT). " + unusableNamePointer,
 		Callable:    true,
 		HandleFree:  false,
 		Params: []ParamDef{
@@ -1263,6 +1263,25 @@ var Verbs = []VerbDef{
 			"ErrTmuxCaptureFailed",
 			"ErrTmuxUnresponsive",
 			"ErrTmuxSessionConflict",
+		},
+	},
+	{
+		Name:        "set-notes",
+		Description: "Replace/clear Notes.",
+		Callable:    true,
+		HandleFree:  false,
+		Params: []ParamDef{
+			{Name: "instance_id", Type: "string", Description: "Id of the row whose Notes will change.", Required: true, Nullable: false, AllowEmpty: false, AllowedValues: nil},
+			{Name: "notes", Type: "string", Description: "Replacement text; empty clears. Plain text any caller and the agent can read: never store secrets. See [Notes](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes).", Required: true, Nullable: false, AllowEmpty: true, AllowedValues: nil},
+		},
+		ResultFields: []FieldDef{
+			{Name: "instance_id", Type: "string", Description: "Id of the row whose Notes write committed.", Nullable: false, AllowEmpty: false, AllowedValues: nil},
+		},
+		ErrorNames: []string{
+			"ErrInvalidFlags",
+			"ErrInvalidNotes",
+			"ErrSpawnNotFound",
+			"ErrStoreBusy",
 		},
 	},
 	{

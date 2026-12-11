@@ -39,6 +39,7 @@ func TestCLIFlagVerbsRejectStrayArguments(t *testing.T) {
 		"decide":             {"--instance-id", token, "--request-token", token, "--decision", "allow"},
 		"get-permission":     {"--request-token", token},
 		"record-pane-answer": {"--request-token", token, "--as", "allow", "--expect-pane-sha256", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		"set-notes":          {"--instance-id", token, "--notes", "text"},
 		"resume":             {"--instance-id", token},
 		"sweep":              {},
 		"find-missing":       {},
@@ -75,10 +76,10 @@ func TestCLIFlagVerbsRejectStrayArguments(t *testing.T) {
 					if timedOut {
 						t.Fatalf("%q started long-lived work instead of refusing leftovers; stderr=%q", args, stderr)
 					}
-					if verb.Name == "spawn" {
+					if verb.Name == "spawn" || verb.Name == "set-notes" {
 						env := assertOnlyEnvelope(t, stdout, stderr, code, "ErrInvalidFlags")
 						if env.ErrDescription != "unexpected arguments" {
-							t.Errorf("spawn err_description = %q; want value-free unexpected-arguments refusal", env.ErrDescription)
+							t.Errorf("%s err_description = %q; want value-free unexpected-arguments refusal", verb.Name, env.ErrDescription)
 						}
 					} else {
 						assertStrayArguments(t, stdout, stderr, code, "STRAY")

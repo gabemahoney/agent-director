@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -26,6 +27,12 @@ func TestServeParseErrorLogOmitsInput(t *testing.T) {
 		errorType string
 		message   string
 	}{
+		{
+			name:      "truncated set_notes with Notes (b.oxn)",
+			line:      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_notes","arguments":{"instance_id":"target","notes":"` + mcpNotesMarker + `"}}`,
+			errorType: "*json.SyntaxError",
+			message:   "unexpected end of JSON input",
+		},
 		{
 			name:      "truncated spawn with Notes (b.oxn)",
 			line:      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spawn","arguments":{"notes":"` + mcpNotesMarker + `"}}`,
@@ -121,10 +128,19 @@ func TestToolsListMatchesManifest(t *testing.T) {
 	tools, body := toolsList(t)
 	var got, want []string
 	listed := map[string]bool{}
+	setNotesCount := 0
 	for _, tool := range tools {
 		got, listed[tool.Name] = append(got, tool.Name), true
 		if tool.Description == "" {
 			t.Errorf("tool %s has an empty description", tool.Name)
+		}
+		if tool.Name == "set_notes" {
+			setNotesCount++
+			if !reflect.DeepEqual(tool.InputSchema.Required, []string{"instance_id", "notes"}) ||
+				!reflect.DeepEqual(tool.InputSchema.Properties, map[string]propSchema{"instance_id": {Type: "string"}, "notes": {Type: "string"}}) ||
+				tool.InputSchema.AdditionalProperties != false {
+				t.Errorf("set_notes schema = %+v; want both required strings and no extra params", tool.InputSchema)
+			}
 		}
 		if tool.Name == mcp.ToolName("list") {
 			v, ok := manifest.Lookup("list")
@@ -144,6 +160,9 @@ func TestToolsListMatchesManifest(t *testing.T) {
 	}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("tools = %v; want the manifest's exposed verbs %v", got, want)
+	}
+	if setNotesCount != 1 {
+		t.Errorf("tools/list set_notes count = %d; want one", setNotesCount)
 	}
 	for _, name := range []string{"cursor-host", "tool-guard", "hook", "serve", "trail-emit", "delete"} {
 		if listed[mcp.ToolName(name)] {

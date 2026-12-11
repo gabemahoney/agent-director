@@ -1312,6 +1312,23 @@ export interface RecordPaneAnswerResult {
   decision_reason: "pane_outside";
 }
 
+/** Replace or clear an existing row's Notes. */
+export interface SetNotesParams {
+  /** Id of the row whose Notes will change. */
+  instance_id: string;
+  /**
+   * Replacement text; empty clears.
+   * Plain text any caller and the agent can read: never store secrets.
+   * See https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes.
+   */
+  notes: string;
+}
+
+/** The row whose Notes write committed. */
+export interface SetNotesResult {
+  instance_id: string;
+}
+
 // ---------------------------------------------------------------------------
 // err_details shapes
 //

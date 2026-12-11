@@ -6,9 +6,9 @@
  * pkg/api/manifest/manifest.go. It includes exactly the verbs where
  * `Callable: true`.
  *
- * Currently 22 callable verbs: spawn, status, get, get-many, send-keys,
+ * Currently 23 callable verbs: spawn, status, get, get-many, send-keys,
  * force-delivery, get-force, get-delivery, read-pane, kill, decide,
- * get-permission, record-pane-answer, resume, sweep, find-missing, expire,
+ * get-permission, record-pane-answer, set-notes, resume, sweep, find-missing, expire,
  * make-template, list, list-subagents, pause, version.
  *
  * NOTE: `help` has `Callable: false` in manifest.go (source of truth); it is
@@ -30,6 +30,7 @@ export const VERBS = [
   "decide",
   "get-permission",
   "record-pane-answer",
+  "set-notes",
   "resume",
   "sweep",
   "find-missing",

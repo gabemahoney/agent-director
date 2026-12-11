@@ -122,6 +122,7 @@ func handlers(client *pkgapi.Client, cfg config.Config, o clisetup.Overrides) ma
 		"decide":             func(args []string) error { return decideHandlerWith(client, args) },
 		"get-permission":     func(args []string) error { return getPermissionHandlerWith(client, args) },
 		"record-pane-answer": func(args []string) error { return recordPaneAnswerHandlerWith(client, args) },
+		"set-notes":          func(args []string) error { return setNotesHandlerWith(client, args) },
 		"resume":             func(args []string) error { return resumeHandlerWith(client, args) },
 		"sweep":              func(args []string) error { return sweepHandlerWith(client, args) },
 		"find-missing":       func(args []string) error { return findMissingHandlerWith(client, args) },

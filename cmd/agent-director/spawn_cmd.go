@@ -209,6 +209,47 @@ func recordPaneAnswerHandlerWith(client *pkgapi.Client, args []string) error {
 	return writeJSON(os.Stdout, result)
 }
 
+// setNotesHandlerWith translates flags only; Client.SetNotes owns validation
+// and mutation without interacting with the agent or emitting a trail event.
+func setNotesHandlerWith(client *pkgapi.Client, args []string) error {
+	params, err := parseSetNotesFlags(args)
+	if err != nil {
+		return writeApiErrorAndDispatch("ErrInvalidFlags", err.Error())
+	}
+	result, err := client.SetNotes(params)
+	if err != nil {
+		return writeVerbError(err)
+	}
+	return writeJSON(os.Stdout, result)
+}
+
+func parseSetNotesFlags(args []string) (pkgapi.SetNotesParams, error) {
+	var p pkgapi.SetNotesParams
+	var notes string
+	fs := setNotesFlagSet(&p, &notes)
+	parseErr := fs.Parse(args)
+	var repeats clisetup.SingleFlagCheck
+	fs.VisitAll(repeats.Visit)
+	if err := flagErr(fs, repeats.ParseError(parseErr)); err != nil {
+		return p, err
+	}
+	if fs.NArg() > 0 {
+		// The tail may contain Notes; never echo caller-supplied values.
+		return p, errors.New("unexpected arguments")
+	}
+	if p.InstanceID == "" {
+		return p, errors.New("--instance-id is required")
+	}
+	// Only a supplied flag creates a pointer: the default empty string must
+	// never turn an omitted Notes value into a clear.
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "notes" {
+			p.Notes = &notes
+		}
+	})
+	return p, nil
+}
+
 // readPaneHandlerWith implements `agent-director read-pane`. The handler
 // trusts the api layer for ANSI handling and default-lines fallback;
 // argv parsing here is purely flag-to-params translation.
@@ -630,6 +671,17 @@ func spawnFlagSet(p *pkgapi.SpawnParams, labelKVs *map[string]string, extraEnvKV
 	fs.Var(optionalStringValue{&p.SendMode}, "send-mode", sendModeUsage)
 	fs.Var(optionalBoolValue{&p.ConfirmedDelivery}, "confirmed-delivery", confirmedDeliveryUsage)
 	fs.Var(optionalBoolValue{&p.ConfirmFromTranscripts}, "confirm-from-transcripts", confirmFromTranscriptsUsage)
+	fs.VisitAll(clisetup.TrackSingleFlag)
+	return fs
+}
+
+// setNotesFlagSet defines ordinary value-taking flags for both global scanning
+// and the handler; the shared scanner keeps global-looking Notes as data.
+func setNotesFlagSet(p *pkgapi.SetNotesParams, notes *string) *flag.FlagSet {
+	fs := flag.NewFlagSet("set-notes", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&p.InstanceID, "instance-id", "", "id of the row whose Notes will change")
+	fs.StringVar(notes, "notes", "", "replacement Notes text; empty clears")
 	fs.VisitAll(clisetup.TrackSingleFlag)
 	return fs
 }

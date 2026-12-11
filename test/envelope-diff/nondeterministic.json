@@ -44,6 +44,7 @@
   "pause": [],
   "read-pane": [],
   "record-pane-answer": [],
+  "set-notes": [],
   "resume": [],
   "send-keys": [
     ".wait.since"

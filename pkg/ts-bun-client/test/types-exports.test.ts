@@ -17,6 +17,31 @@ import { loadErrNameCatalog } from "./internal/loadCatalog.js";
 
 const mod = ad as Record<string, unknown>;
 
+// b.oxn: both entry points expose required string Notes and the exact result.
+function _assertSetNotesTypes(client: ad.Client, params: import("../src/types.js").SetNotesParams): void {
+  const root: ad.SetNotesParams = params;
+  const result: Promise<ad.SetNotesResult> = client.setNotes(root);
+  const exact: Equal<keyof ad.SetNotesResult, "instance_id"> = true;
+  const clear: ad.SetNotesParams = { instance_id: "id", notes: "" };
+  // @ts-expect-error — Notes is required, omission never clears
+  const missing: ad.SetNotesParams = { instance_id: "id" };
+  // @ts-expect-error — null never clears
+  const nil: ad.SetNotesParams = { instance_id: "id", notes: null };
+  // @ts-expect-error — undefined never clears
+  const undef: ad.SetNotesParams = { instance_id: "id", notes: undefined };
+  // @ts-expect-error — Notes is never stringified
+  const numeric: ad.SetNotesParams = { instance_id: "id", notes: 1 };
+  // @ts-expect-error — the target id is required
+  const noID: ad.SetNotesParams = { notes: "text" };
+  const fromTypes: Promise<import("../src/types.js").SetNotesResult> = result;
+  void [exact, clear, missing, nil, undef, numeric, noID, fromTypes];
+}
+void _assertSetNotesTypes;
+
+test("setNotes is inherited by public Client", () => {
+  expect(typeof ad.Client.prototype.setNotes).toBe("function");
+});
+
 test("every catalog and TS-only error class, the factory, Client and resolveSystemBinary are exported", () => {
   const names = [
     ...loadErrNameCatalog(), ...TS_ONLY_ERROR_NAMES,

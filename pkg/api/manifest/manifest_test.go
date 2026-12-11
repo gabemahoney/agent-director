@@ -223,7 +223,7 @@ func TestNoMigrationTriggerInSurfaceJSON(t *testing.T) {
 // it on the reference-doc side). Order matters: the generator walks Verbs
 // in slice order, so a reorder produces a diff in docs/cli-reference.md.
 func TestVerbsContainsExpectedSurface(t *testing.T) {
-	want := []string{"help", "spawn", "status", "get", "get-many", "send-keys", "force-delivery", "get-force", "get-delivery", "read-pane", "kill", "decide", "get-permission", "record-pane-answer", "resume", "sweep", "find-missing", "expire", "make-template", "list", "list-subagents", "pause", "serve", "version", "trail-emit", "cursor-host", "tool-guard", "hook"}
+	want := []string{"help", "spawn", "status", "get", "get-many", "send-keys", "force-delivery", "get-force", "get-delivery", "read-pane", "kill", "decide", "get-permission", "record-pane-answer", "set-notes", "resume", "sweep", "find-missing", "expire", "make-template", "list", "list-subagents", "pause", "serve", "version", "trail-emit", "cursor-host", "tool-guard", "hook"}
 	if got := len(manifest.Verbs); got != len(want) {
 		t.Fatalf("len(manifest.Verbs) = %d, want %d (names %v)", got, len(want), want)
 	}
@@ -270,7 +270,7 @@ func TestCallableVerbsExcludesNonCallable(t *testing.T) {
 func TestCallableVerbsOrder(t *testing.T) {
 	want := []string{
 		"spawn", "status", "get", "get-many", "send-keys", "force-delivery", "get-force", "get-delivery", "read-pane", "kill",
-		"decide", "get-permission", "record-pane-answer", "resume", "sweep", "find-missing", "expire",
+		"decide", "get-permission", "record-pane-answer", "set-notes", "resume", "sweep", "find-missing", "expire",
 		"make-template", "list", "list-subagents", "pause", "version",
 	}
 	got := manifest.CallableVerbs()
@@ -780,6 +780,41 @@ func TestRecordPaneAnswerHasErrorNames(t *testing.T) {
 		"ErrSpawnNotFound", "ErrNoOpenPermissionRequest", "ErrAlreadyDecided", "ErrClaimTooSoon", "ErrPaneAnswerInProgress",
 		"ErrPaneChanged", "ErrStoreBusy", "ErrTmuxNotAvailable", "ErrTmuxCaptureFailed", "ErrTmuxUnresponsive",
 		"ErrTmuxSessionConflict")
+}
+
+// b.oxn: set-notes keeps its required/present/clear shape and existing errors.
+func TestSetNotesSurface(t *testing.T) {
+	v := verbOf(t, "set-notes")
+	if !v.Callable || v.HandleFree {
+		t.Errorf("set-notes callable=%t handle-free=%t; want a store-backed callable", v.Callable, v.HandleFree)
+	}
+	params := append([]manifest.ParamDef(nil), v.Params...)
+	for i := range params {
+		params[i].Description = ""
+	}
+	wantParams := []manifest.ParamDef{
+		{Name: "instance_id", Type: "string", Required: true},
+		{Name: "notes", Type: "string", Required: true, AllowEmpty: true},
+	}
+	if !reflect.DeepEqual(params, wantParams) {
+		t.Errorf("set-notes params = %+v; want %+v", params, wantParams)
+	}
+	fields := append([]manifest.FieldDef(nil), v.ResultFields...)
+	for i := range fields {
+		fields[i].Description = ""
+	}
+	if want := []manifest.FieldDef{{Name: "instance_id", Type: "string"}}; !reflect.DeepEqual(fields, want) {
+		t.Errorf("set-notes result = %+v; want %+v", fields, want)
+	}
+	for _, phrase := range []string{
+		"Plain text any caller and the agent can read: never store secrets.",
+		"[Notes](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes)",
+	} {
+		if text := siteText(t, "set-notes", "notes", ""); !strings.Contains(text, phrase) {
+			t.Errorf("set-notes notes description %q lacks %q", text, phrase)
+		}
+	}
+	assertErrorNames(t, "set-notes", "SetNotes", true, "ErrInvalidFlags", "ErrInvalidNotes", "ErrSpawnNotFound", "ErrStoreBusy")
 }
 
 // TestNoVerbListsErrInternal pins SR-1.7 / AC-CAT-03 for every verb, callable

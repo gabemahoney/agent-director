@@ -134,6 +134,79 @@ func TestSpawnCLINotesGlobalValues(t *testing.T) {
 	}
 }
 
+// b.oxn: Notes are opaque to global routing, even after value-taking options.
+func TestSetNotesCLIGlobalValues(t *testing.T) {
+	fakeDir := buildFakeTmux(t)
+	for _, name := range clisetup.GlobalFlagNames() {
+		for _, equals := range []bool{false, true} {
+			for _, inline := range []bool{false, true} {
+				for _, suffix := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s/equals=%t/inline=%t/suffix=%t", name, equals, inline, suffix), func(t *testing.T) {
+						inherited, home, decoy := t.TempDir(), t.TempDir(), t.TempDir()
+						path := filepath.Join(home, "routed.db")
+						id, err := apitest.SeedSpawn(path, "", "ended", "", "", "", true, apitest.WithNotes("previous"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						notes := name
+						if equals {
+							value := filepath.Join(decoy, "unused")
+							if name == "--create-if-missing" {
+								value = "true"
+							}
+							notes += "=" + value
+						}
+						// The tilde store makes --home observable even with an
+						// explicit store override; inherited HOME has no such DB.
+						globals := []string{"--home", home, "--store-path", "~/routed.db", "--create-if-missing=false", "--tmux-command", filepath.Join(decoy, "no-tmux")}
+						args := []string{"set-notes", "--instance-id", id}
+						if inline {
+							args = append(args, "--notes="+notes)
+						} else {
+							args = append(args, "--notes", notes)
+						}
+						if suffix {
+							args = append(args, globals...)
+						} else {
+							args = append(slices.Clone(globals), args...)
+						}
+						out, stderr, code := runSpawnCLI(t, inherited, fakeDir, args...)
+						if want := fmt.Sprintf("{\"instance_id\":%q}\n", id); code != 0 || out != want || stderr != "" {
+							t.Fatalf("routed set-notes: exit=%d stdout=%q stderr=%q; want %q", code, out, stderr, want)
+						}
+						checkCLISpawnNotes(t, inherited, fakeDir, id, notes, globals...)
+						assertHomeTree(t, decoy)
+						for _, absent := range []string{directorDir(inherited), filepath.Join(inherited, "routed.db"), stateDB(home)} {
+							if _, err := os.Stat(absent); !errors.Is(err, fs.ErrNotExist) {
+								t.Errorf("unexpected routing artifact %s: %v", absent, err)
+							}
+						}
+						assertInvocationKinds(t, inherited)
+					})
+				}
+			}
+		}
+	}
+	// A false suffix policy must refuse an absent store, despite Notes
+	// spelling a conflicting true policy, without creating even its parent.
+	for _, inline := range []bool{false, true} {
+		t.Run(fmt.Sprintf("missing store/inline=%t", inline), func(t *testing.T) {
+			home, dir := t.TempDir(), t.TempDir()
+			args := []string{"set-notes", "--instance-id", "unknown"}
+			if inline {
+				args = append(args, "--notes=--create-if-missing=true")
+			} else {
+				args = append(args, "--notes", "--create-if-missing=true")
+			}
+			args = append(args, "--store-path", filepath.Join(dir, "absent", "state.db"), "--create-if-missing=false")
+			out, stderr, code := runSpawnCLI(t, home, fakeDir, args...)
+			assertOnlyEnvelope(t, out, stderr, code, "ErrStoreOpen")
+			assertHomeTree(t, dir)
+			assertInvocationKinds(t, home)
+		})
+	}
+}
+
 // TestGlobalFlagsOpenTheirStore: --store-path and --home (b.32k), in either
 // form, reach the store a store-opening verb opens, and "~" values expand
 // against HOME, never a literal "~" under the cwd (b.38a); nothing lands in

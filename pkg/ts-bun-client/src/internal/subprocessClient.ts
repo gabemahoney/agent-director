@@ -49,6 +49,7 @@ import type {
   DecideParams, DecideResult,
   GetPermissionParams, GetPermissionResult,
   RecordPaneAnswerParams, RecordPaneAnswerResult,
+  SetNotesParams, SetNotesResult,
   ResumeParams, ResumeResult,
   FindMissingParams, FindMissingResult,
   SweepParams, SweepResult,
@@ -495,6 +496,16 @@ export class SubprocessClient {
   async recordPaneAnswer(params: RecordPaneAnswerParams): Promise<RecordPaneAnswerResult> {
     this.#assertOpen();
     return this.#enqueue<RecordPaneAnswerResult>("record-pane-answer", params);
+  }
+
+  /**
+   * setNotes — replace a row's Notes; empty text clears.
+   * Plain text any caller and the agent can read: never store secrets.
+   * See https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes.
+   */
+  async setNotes(params: SetNotesParams): Promise<SetNotesResult> {
+    this.#assertOpen();
+    return this.#enqueue<SetNotesResult>("set-notes", params);
   }
 
   /** resume — relaunch the latest session of a finished row interactively,

@@ -90,6 +90,38 @@ test("Notes invalid Unicode and NUL refuse before subprocess; queue stays usable
   });
 });
 
+// b.oxn: observe the actual method's subprocess boundary after version discovery.
+test("set-notes local refusals start no subprocess and leave the queue usable", async () => {
+  const argvFile = path.join(tmp, `${crypto.randomUUID()}-set-notes-argv`);
+  const marker = "PRIVATE-NOTES-set-oxn";
+  await withProcessEnv({ ARGV_NUL_FILE: argvFile }, async () => {
+    using client = await makeClient("argv-recorder.sh");
+    await client.version({});
+    const before = fs.readFileSync(argvFile);
+    for (const [suffix, rule] of [["\ud800", "invalid_utf8"], ["\udfff", "invalid_utf8"], ["\0", "nul_byte"]]) {
+      const error = await client.setNotes({ instance_id: "id-1", notes: marker + suffix }).catch(e => e);
+      expect(error).toBeInstanceOf(ErrInvalidNotes);
+      expect([error.verb, error.errName, error.errDetails]).toEqual(["set-notes", "ErrInvalidNotes", { rule, limit_bytes: 1024 }]);
+      expect(error.errDescription).toBe(`rule ${rule} (limit 1024 bytes)`);
+      expect(error.message).toBe(`ErrInvalidNotes: rule ${rule} (limit 1024 bytes)`);
+      expect(error.message).not.toContain(marker);
+      expect(fs.readFileSync(argvFile)).toEqual(before);
+    }
+    for (const params of [{}, { notes: undefined }, { notes: null }, { notes: 0 }, { notes: false }, { notes: { marker } }]) {
+      const error = await client.setNotes({ instance_id: "id-1", ...params } as any).catch(e => e);
+      expect(error).toBeInstanceOf(ErrInvalidFlags);
+      expect([error.verb, error.errName, error.errDescription, error.message]).toEqual([
+        "set-notes", "ErrInvalidFlags", "set-notes: notes must be a string", "ErrInvalidFlags: set-notes: notes must be a string",
+      ]);
+      expect(fs.readFileSync(argvFile)).toEqual(before);
+    }
+    const notes = marker + "\n雪�😀=unchanged";
+    await client.setNotes({ instance_id: "id-1", notes });
+    const argv = fs.readFileSync(argvFile, "utf8").split("\0").slice(0, -1);
+    expect(argv.slice(argv.indexOf("set-notes"))).toEqual(["set-notes", "--instance-id", "id-1", `--notes=${notes}`]);
+  });
+});
+
 test("getMany refuses unsafe ids before starting a subprocess", async () => {
   const argvFile = path.join(tmp, `${crypto.randomUUID()}-get-many-argv`);
   await withProcessEnv({ ARGV_FILE: argvFile }, async () => {

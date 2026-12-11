@@ -81,6 +81,7 @@ var dispatch = map[string]clientDispatchFn{
 	"decide":             dispatchDecide,
 	"get-permission":     dispatchGetPermission,
 	"record-pane-answer": dispatchRecordPaneAnswer,
+	"set-notes":          dispatchSetNotes,
 	"resume":             dispatchResume,
 	"sweep":              dispatchSweep,
 	"find-missing":       dispatchFindMissing,
@@ -518,6 +519,18 @@ func dispatchRecordPaneAnswer(c *api.Client, params map[string]any) ([]byte, boo
 		return marshalErrEnvelope(err), true
 	}
 	res, err := c.RecordPaneAnswer(p)
+	if err != nil {
+		return marshalErrEnvelope(err), true
+	}
+	return successEnvelope(res)
+}
+
+func dispatchSetNotes(c *api.Client, params map[string]any) ([]byte, bool) {
+	var p api.SetNotesParams
+	if err := remarshal(params, &p); err != nil {
+		return marshalErrEnvelope(err), true
+	}
+	res, err := c.SetNotes(p)
 	if err != nil {
 		return marshalErrEnvelope(err), true
 	}

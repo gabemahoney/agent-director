@@ -52,6 +52,7 @@ import type {
   DecideParams,
   GetPermissionParams,
   RecordPaneAnswerParams,
+  SetNotesParams,
   ResumeParams,
   ExpireParams,
   MakeTemplateParams,
@@ -206,6 +207,8 @@ function buildVerbFlags(verb: VerbName, params: unknown): string[] {
       return buildGetPermission(params as GetPermissionParams);
     case "record-pane-answer":
       return buildRecordPaneAnswer(params as RecordPaneAnswerParams);
+    case "set-notes":
+      return buildSetNotes(params as SetNotesParams);
     case "resume":
       return buildResume(params as ResumeParams);
     case "sweep":
@@ -506,6 +509,13 @@ function buildRecordPaneAnswer(p: RecordPaneAnswerParams): string[] {
   ];
   if (p.n_lines !== undefined && p.n_lines !== 0) f.push("--n-lines", String(p.n_lines));
   return f;
+}
+
+function buildSetNotes(p: SetNotesParams): string[] {
+  if (typeof p?.notes !== "string") {
+    throw new ErrInvalidFlags("set-notes", "ErrInvalidFlags", "set-notes: notes must be a string");
+  }
+  return ["set-notes", "--instance-id", p.instance_id, notesFlag("set-notes", p.notes)];
 }
 
 function buildResume(p: ResumeParams): string[] {

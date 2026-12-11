@@ -172,6 +172,7 @@ export type {
   DecideParams, DecideResult,
   GetPermissionParams, GetPermissionResult,
   RecordPaneAnswerParams, RecordPaneAnswerResult,
+  SetNotesParams, SetNotesResult,
   ResumeParams, ResumeResult,
   FindMissingParams, FindMissingResult,
   SweepParams, SweepResult, SweepCheck, UnownedSession,

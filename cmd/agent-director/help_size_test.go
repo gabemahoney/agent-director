@@ -93,7 +93,9 @@ import "testing"
 // On 2026-12-06 merging main 8589ec35 retains Claude delivery and Codex
 // readiness with lossless wording trims: 14613 bytes by source serialization.
 // The scheduler quick check verifies the binary measurement.
-const helpStdoutBytes = 14613
+// On 2026-12-11 b.oxn's set-notes entry and lossless description trims
+// lowered it to 14611, measured by the scheduler binary (free downward step).
+const helpStdoutBytes = 14611
 
 // helpHardCap is the user's hard cap on `agent-director help` stdout, in
 // bytes. Help stdout must stay at or under it, with no slack.

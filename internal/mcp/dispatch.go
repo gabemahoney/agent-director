@@ -385,6 +385,18 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 		}
 		return d.client.RecordPaneAnswer(p)
 
+	case "set-notes":
+		if err := validateRawNotes(v, args); err != nil {
+			return nil, err
+		}
+		// A pointer preserves missing/null versus an explicitly empty clear.
+		// The shared Client owns all mutation and remaining Notes validation.
+		var p api.SetNotesParams
+		if err := decodeParams(v, args, &p); err != nil {
+			return nil, err
+		}
+		return d.client.SetNotes(p)
+
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnknownTool, toolName)
 	}

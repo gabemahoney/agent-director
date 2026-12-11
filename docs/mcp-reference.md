@@ -264,7 +264,7 @@ Covered: Held. Else text+Enter (empty text: Enter only). ErrCodexTurnErrored: re
 
 ## Tool: force-delivery
 
-Force Held Messages. Agents not covered: success, force_result refused, agent_not_covered.
+Force Held Messages. Uncovered: success, force_result refused, agent_not_covered.
 
 ### Input schema
 
@@ -319,7 +319,7 @@ Get confirmed Message Result. Durable facts only; starts no work.
 
 ## Tool: read-pane
 
-Capture this agent's last N pane lines (default 25, uncapped). Strip ANSI; keep unicode glyphs; `ansi=true`: raw bytes. tmux errors: ErrTmuxCaptureFailed (GONE: only it means the row's session is not there), ErrTmuxUnresponsive (UNAVAILABLE), ErrTmuxSessionConflict (CONFLICT), ErrTmuxNotAvailable (ENVIRONMENT). Unusable recorded name: ErrInternal (see kill).
+Read agent's last N pane lines (default 25, uncapped). Strip ANSI, keep Unicode; `ansi=true`: raw bytes. tmux: ErrTmuxCaptureFailed (GONE: only it means the row's session is not there), ErrTmuxUnresponsive (UNAVAILABLE), ErrTmuxSessionConflict (CONFLICT), ErrTmuxNotAvailable (ENVIRONMENT). Unusable recorded name: ErrInternal (see kill).
 
 ### Input schema
 
@@ -344,7 +344,7 @@ Capture this agent's last N pane lines (default 25, uncapped). Strip ANSI; keep 
 
 ## Tool: kill
 
-End current live launch's agent (pending included): pane and labelled session by tmux id on row's recorded socket; succeeds only once the agent process and every other process found in the session's panes are gone; otherwise it returns ErrTmuxKillFailed. kill_sent says whether a kill was sent. No launch session: agent process gone/unrecorded succeeds, nothing sent; if in another session's pane, end it and recheck. On a finished row (ended or missing) kill is a no-op success with kill_sent false and no tmux call. `missing` is not proof of exit (see sweep). kill never changes the row's state: a state read or sweep marks it once its agent process is gone. kill directly signals no process; a process the agent started may outlive success. Before pending session creation: kill_sent false, launch not stopped. Never end an earlier launch's session. Success is judged per call: after ErrTmuxKillFailed names a non-agent process outliving the kill, a retried kill checks only the agent process and its success means only that the agent is gone; the named process needs a human (see docs/operator-actions.md). If the row finishes while kill waits and the agent outlives the wait, kill returns ErrTmuxKillFailed; a retried kill is a finished-row no-op. Errors (for kill, GONE is success): ErrTmuxKillFailed (UNAVAILABLE): an agent or other session pane process outlived the kill exit wait, or the process cannot be checked and its labelled session remains, or no launch session/pane was found while the agent runs; retry later. ErrTmuxUnresponsive (UNAVAILABLE): tmux did not answer usably, before or after a kill was sent; retry later with backoff. ErrTmuxSessionConflict (CONFLICT, permanent until a human looks): found session is not this launch's, or tmux has conflicting labels; no kill was sent (see docs/operator-actions.md). ErrTmuxNotAvailable (ENVIRONMENT): tmux cannot run, its socket is not accessible to this user, or this is not the agent's tmux server; an operator must fix it. A repeated kill right after the last session on its tmux server ends can get ErrTmuxUnresponsive or ErrTmuxNotAvailable while the server exits; wait and check again. None of these errors means that the agent is dead. Run kill as the agents' user in their tmux environment. So kill's success on a finished row is not verification of exit; on the wrong tmux server, a row wrongly marked missing, kill's no-op success and a reuse together start a second agent for the same id. Agents never run expire (operator-scheduled finished-row cleanup). A live row whose recorded tmux session name cannot be used (empty, or containing a control character or a character tmux stores differently) gets ErrInternal with no tmux call; removing the row is a human's decision (see docs/operator-actions.md). Live-row sequence (a pending row included): 1. kill and check the result; on an error follow its class. 2. If pending, wait until its launch start (status) plus the pending grace period (60 s unless configured); inside it, wait and check again, never escalate. 3. Run sweep, then check status; repeat about 5 s apart until ended or missing, at most three runs. 4. Still live: kill once more, wait about 5 s, run sweep once more and check. 5. Still live: escalate to a human. 6. Then resume the row if it has a session id and the caller wants the conversation back; otherwise spawn with reuse_finished (--reuse-finished on the CLI) and the row's agent, which get shows; callers whose ids agent-director mints spawn fresh. For Claude, state delivery busy_send or typed in the Template or on the call.
+End current live launch's agent (pending included): pane and labelled session by tmux id on row's recorded socket; succeeds only once the agent process and every other process found in the session's panes are gone; otherwise it returns ErrTmuxKillFailed. kill_sent says whether a kill was sent. No launch session: agent gone/unrecorded succeeds, nothing sent; in another session's pane, end it and recheck. On a finished row (ended or missing) kill is a no-op success with kill_sent false and no tmux call. `missing` is not proof of exit (see sweep). kill never changes the row's state: a state read or sweep marks it once its agent process is gone. kill directly signals no process; a process the agent started may outlive success. Before pending session creation: kill_sent false, launch not stopped. Never end an earlier launch's session. Success is judged per call: after ErrTmuxKillFailed names a non-agent process outliving the kill, a retried kill checks only the agent process and its success means only that the agent is gone; the named process needs a human (see docs/operator-actions.md). If the row finishes while kill waits and the agent outlives the wait, kill returns ErrTmuxKillFailed; a retried kill is a finished-row no-op. Errors (for kill, GONE is success): ErrTmuxKillFailed (UNAVAILABLE): an agent or other session pane process outlived the kill exit wait, or the process cannot be checked and its labelled session remains, or no launch session/pane was found while the agent runs; retry later. ErrTmuxUnresponsive (UNAVAILABLE): no usable tmux reply before/after a kill was sent; retry later with backoff. ErrTmuxSessionConflict (CONFLICT, permanent until a human looks): found session is not this launch's, or tmux has conflicting labels; no kill was sent (see docs/operator-actions.md). ErrTmuxNotAvailable (ENVIRONMENT): tmux cannot run, its socket is inaccessible to this user, or this is the wrong tmux server; an operator must fix it. A repeated kill right after the last session on its tmux server ends can get ErrTmuxUnresponsive or ErrTmuxNotAvailable while the server exits; wait and check again. None of these errors means that the agent is dead. Run kill as the agents' user in their tmux environment. So kill's success on a finished row is not verification of exit; on the wrong tmux server, a row wrongly marked missing, kill's no-op success and a reuse together start a second agent for the same id. Agents never run expire (operator-scheduled finished-row cleanup). A live row whose recorded tmux session name cannot be used (empty, or containing a control character or a character tmux stores differently) gets ErrInternal with no tmux call; removing the row is a human's decision (see docs/operator-actions.md). Live-row sequence (a pending row included): 1. kill and check the result; on an error follow its class. 2. If pending, wait until its launch start (status) plus the pending grace period (60 s unless configured); inside it, wait and check again, never escalate. 3. Run sweep, then check status; repeat about 5 s apart until ended or missing, at most three runs. 4. Still live: kill once more, wait about 5 s, run sweep once more and check. 5. Still live: escalate to a human. 6. Then resume the row if it has a session id and the caller wants the conversation back; otherwise spawn with reuse_finished (--reuse-finished on the CLI) and the row's agent, which get shows; callers whose ids agent-director mints spawn fresh. For Claude, state delivery busy_send or typed in the Template or on the call.
 
 ### Input schema
 
@@ -477,6 +477,26 @@ Record outside answer to fallen-back request; no typing, response authority or p
 - `ErrTmuxCaptureFailed`
 - `ErrTmuxUnresponsive`
 - `ErrTmuxSessionConflict`
+
+## Tool: set-notes
+
+Replace/clear Notes.
+
+### Input schema
+
+- `instance_id`: type=string, required=true — Id of the row whose Notes will change.
+- `notes`: type=string, required=true — Replacement text; empty clears. Plain text any caller and the agent can read: never store secrets. See [Notes](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes).
+
+### Output schema
+
+- `instance_id`: type=string — Id of the row whose Notes write committed.
+
+### Errors
+
+- `ErrInvalidFlags`
+- `ErrInvalidNotes`
+- `ErrSpawnNotFound`
+- `ErrStoreBusy`
 
 ## Tool: resume
 

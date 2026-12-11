@@ -91,6 +91,25 @@ var zeroPaneHash = strings.Repeat("0", 64)
 // TestErrorTableCoverage (error_cases_test.go) enforces completeness.
 var errorCases = append(append(append(append(append(append([]errorCase{
 	{
+		verb:    "set-notes",
+		errName: "ErrInvalidNotes",
+		seed: func(t *testing.T) (string, map[string]any) {
+			path := apitest.SeedEmptyStore(t)
+			id, err := apitest.SeedSpawn(path, "notes-envelope-id", "ended", "", "", "", false, apitest.WithNotes("previous"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return filepath.Dir(path), map[string]any{"id": id}
+		},
+		params: func(ctx map[string]any) map[string]any {
+			return map[string]any{"instance_id": ctx["id"], "notes": strings.Repeat("x", 1025)}
+		},
+		cliArgv: func(ctx map[string]any) []string {
+			return []string{"set-notes", "--instance-id", ctx["id"].(string), "--notes=" + strings.Repeat("x", 1025)}
+		},
+		details: map[string]any{"rule": "too_long", "limit_bytes": float64(1024)},
+	},
+	{
 		verb:    "spawn",
 		errName: "ErrLaunchGuardRefused",
 		seed: func(t *testing.T) (string, map[string]any) {
