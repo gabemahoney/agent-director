@@ -53,8 +53,9 @@ const connGrab = time.Millisecond
 const immediateWorkBudget = time.Second
 
 // WithImmediateWorkBudgetForTest returns a view sharing s's pool whose
-// every zero-wait operation uses d as its execution budget. Use when the
-// wall-clock execution time of zero-wait work is incidental to the test, so
+// every bounded zero-wait operation uses d as its execution budget. Collection
+// reads through readCollectionWithin have no fixed execution budget. Use when
+// the wall-clock execution time of bounded zero-wait work is incidental, so
 // race instrumentation or scheduling and I/O stalls do not exhaust the
 // production one-second allowance (b.j4k). Never use it to test that production
 // allowance itself.
@@ -196,8 +197,8 @@ var errConnGrabElapsed = errors.New("store: connection grab elapsed")
 // zero-wait call makes none.
 //
 // If database/sql stopped looking at Done before taking a free connection,
-// a queued call's wait would be its first look and would last the
-// operation's effective immediate work budget instead of connGrab. If it
+// a queued call's wait would be its first look and would last until the
+// operation's context ends instead of connGrab. If it
 // looked at Done again, outside db.mu, before taking a free connection, a
 // stall of connGrab after that look could again refuse a free connection.
 type connGrabContext struct {
@@ -333,6 +334,32 @@ func (s *Store) readWithin(maxWait time.Duration, errPrefix string, fn func(ctx 
 	err := s.withConn(maxWait, func(ctx context.Context, conn *sql.Conn, busyMs int, _ *connectionCleanup) error {
 		return retryBusy(ctx, busyMs, func() error { return fn(ctx, conn) })
 	})
+	return readError(errPrefix, err)
+}
+
+// readCollectionWithin is the shared read boundary for collections whose work
+// scales with stored data. Zero wait keeps nonwaiting connection/slot admission
+// and zero SQLite lock allowance, without a fixed execution deadline. The
+// caller's context still bounds SQL and cleanup; cancellation remains
+// ErrStoreBusy, as in readWithin. Explicit positive and default waits retain
+// readWithin's behavior. Collection readers must use this boundary rather than
+// fit their scans into the immediate-work budget.
+func (s *Store) readCollectionWithin(maxWait time.Duration, errPrefix string, fn func(ctx context.Context, conn *sql.Conn) error) error {
+	if maxWait != 0 {
+		return s.readWithin(maxWait, errPrefix, fn)
+	}
+	// Even a contextless caller needs a cancelable child to retain the admitted
+	// worker and its connection quarantine through withConnContext.
+	ctx, cancel := context.WithCancel(s.readContext())
+	defer cancel()
+	err := s.withConnContext(ctx, 0, func(ctx context.Context, conn *sql.Conn, busyMs int, _ *connectionCleanup) error {
+		return retryBusy(ctx, busyMs, func() error { return fn(ctx, conn) })
+	})
+	return readError(errPrefix, err)
+}
+
+// readError preserves the same classification for bounded and collection reads.
+func readError(errPrefix string, err error) error {
 	switch {
 	case err == nil, errors.Is(err, sql.ErrNoRows), errors.Is(err, ErrStoreBusy):
 		return err

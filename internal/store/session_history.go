@@ -252,6 +252,9 @@ func (s *Store) ListProvisionalTranscripts() ([]ProvisionalTranscript, error) {
 }
 
 // ProvisionalTranscriptsFor limits external path sampling to one selected ID.
+// An empty ID selects all candidates without a fixed execution deadline;
+// named-row reads retain the immediate-work budget. Both retain nonwaiting
+// admission and caller context.
 func (s *Store) ProvisionalTranscriptsFor(instanceID string) ([]ProvisionalTranscript, error) {
 	placeholders := make([]string, len(liveStates))
 	args := make([]any, len(liveStates))
@@ -270,8 +273,12 @@ func (s *Store) ProvisionalTranscriptsFor(instanceID string) ([]ProvisionalTrans
 		q += " AND instance_id=?"
 		args = append(args, instanceID)
 	}
+	read := s.readWithin
+	if instanceID == "" {
+		read = s.readCollectionWithin
+	}
 	out := []ProvisionalTranscript{}
-	err := s.readWithin(0, "store: recovery sample", func(ctx context.Context, conn *sql.Conn) error {
+	err := read(0, "store: recovery sample", func(ctx context.Context, conn *sql.Conn) error {
 		rows, err := conn.QueryContext(ctx, q, args...)
 		if err != nil {
 			return fmt.Errorf("store: list provisional transcripts: %w", err)
