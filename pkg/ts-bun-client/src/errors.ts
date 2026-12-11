@@ -468,6 +468,9 @@ export class ErrTmuxSessionConflict extends AgentDirectorError {}
 export class ErrTmuxKillFailed extends AgentDirectorError {}
 /** Mirrors ErrSpawnNotInteractive (package: api) */
 export class ErrSpawnNotInteractive extends AgentDirectorError {}
+
+/** Mirrors ErrRowChanged (package: api): a stale if_row_version was refused; nothing was sent or killed. errDetails is RowChangedDetails, with the current row_version and raw state. */
+export class ErrRowChanged extends AgentDirectorError {}
 /**
  * tmux accepted the pending Codex row's keys and Enter, but submission could not be confirmed.
  * The keys were sent; do not repeat text or Enter automatically. Check hook-derived get
@@ -699,6 +702,7 @@ const ERROR_TABLE = {
   ErrTmuxKillFailed,
   // api package
   ErrSpawnNotInteractive,
+  ErrRowChanged,
   ErrSubmissionUnconfirmed,
   ErrDeliveryUnsupported,
   ErrDeliveryMissing,

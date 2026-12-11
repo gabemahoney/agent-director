@@ -249,3 +249,24 @@ test.each([...GLOBAL_FLAGS.flatMap((flag) => [flag, `${flag}=private-value`]), "
       : "get-many: id at position 2 would be consumed as a CLI global flag");
     expect(e.errDescription).not.toContain(id);
   });
+
+// b.rho: omission stays unguarded; zero is a real guard, and JS can safely
+// carry only the non-negative safe-integer subset of the CLI's int64 range.
+test.each(["kill", "send-keys"] as const)("%s: row version argv and runtime validation (b.rho)", (verb) => {
+  for (const value of [undefined, 0, 37, Number.MAX_SAFE_INTEGER]) {
+    const argv = buildArgv(CLI, verb, { instance_id: "id-1", if_row_version: value });
+    const at = argv.indexOf("--if-row-version");
+    if (value === undefined) expect(at).toBe(-1);
+    else {
+      expect(at).toBeGreaterThan(0);
+      expect(argv.slice(at, at + 2)).toEqual(["--if-row-version", String(value)]);
+      expect(argv.filter((word) => word === "--if-row-version")).toHaveLength(1);
+    }
+  }
+});
+
+test.each(["kill", "send-keys"] as const)("%s: malformed row versions refuse before stringification (b.rho)", (verb) => {
+  for (const value of [-1, 1.5, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1, "1", true, null, [], {}, 1n]) {
+    expect(() => buildArgv(CLI, verb, { instance_id: "id-1", if_row_version: value })).toThrow(ErrInvalidFlags);
+  }
+});

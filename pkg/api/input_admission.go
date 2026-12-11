@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"time"
 
@@ -22,6 +23,9 @@ func (r *keysRun) admitInput(ctx context.Context, session InputDeliverySession, 
 		Admit(inputdelivery.Guard, inputdelivery.Identity) error
 	})
 	if !ok {
+		if err := r.rowGuard.check(s, r.row.InstanceID); err != nil {
+			return err
+		}
 		if err := bindInput(session, id, r.adoption.Applied); err != nil {
 			return deliveryNotStarted(r.row, "input launch binding is stale or unavailable")
 		}
@@ -48,6 +52,9 @@ func (r *keysRun) admitInput(ctx context.Context, session InputDeliverySession, 
 	if err != nil {
 		return err
 	}
+	if err := r.rowGuard.compare(current); err != nil {
+		return err
+	}
 	if !r.sameInputPreparation(current) {
 		return deliveryNotStarted(r.row, "input preparation changed launch or authority")
 	}
@@ -60,8 +67,21 @@ func (r *keysRun) admitInput(ctx context.Context, session InputDeliverySession, 
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if err := admitter.Admit(deliveryGuard(current, r.storeID, false), id); err != nil {
+	g := deliveryGuard(current, r.storeID, false)
+	if r.rowGuard != nil {
+		g.IfRowVersion = r.rowGuard.expected
+	}
+	if err := admitter.Admit(g, id); err != nil {
+		if mapped := rowGuardError(err); errors.Is(mapped, ErrRowChanged) {
+			return mapped
+		}
+		if errors.Is(err, store.ErrSpawnNotFound) {
+			return err
+		}
 		return deliveryNotStarted(r.row, "input launch binding is stale or unavailable")
+	}
+	if checked, ok := session.(interface{ RowVersionAdmitted() bool }); !ok || checked.RowVersionAdmitted() {
+		r.rowGuard.consume()
 	}
 	r.row = current
 	return nil

@@ -546,9 +546,20 @@ func (s *Store) execBusySendEstablished(instanceID, query string, args ...any) (
 // after runs only when the guarded write applies, on the same connection; its
 // failure rolls back lifecycle, prompt, history and publication changes together.
 func (s *Store) execGatedHookEstablished(instanceID string, gate HookGate, effect, query string, after func(context.Context, *sql.Conn) error, args ...any) (sql.Result, error) {
+	return s.execGatedHookEstablishedGuarded(instanceID, gate, effect, query, after, nil, args...)
+}
+
+// The optional precondition shares the lifecycle write's existing transaction.
+func (s *Store) execGatedHookEstablishedGuarded(instanceID string, gate HookGate, effect, query string, after func(context.Context, *sql.Conn) error, expected *int64, args ...any) (sql.Result, error) {
 	s.beforeClaudeEndEffect(gate, effect)
 	var result sql.Result = driver.RowsAffected(0)
 	err := s.inImmediateTx(instanceID, func(ctx context.Context, conn *sql.Conn) error {
+		if expected != nil {
+			if err := checkRowVersion(ctx, conn, instanceID, *expected); err != nil {
+				return err
+			}
+		}
+
 		current, err := claudeEndCurrent(ctx, conn, instanceID, gate)
 		if err != nil {
 			return err

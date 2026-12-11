@@ -3,13 +3,14 @@ package manifest_test
 // manifest_optin_absent_test.go pins SR-6.8 and b.vqr on the agent-facing
 // manifest and its committed surface.json: no delete verb, and no string naming
 // kill's former finished-row opt-in, the off-PATH admin binary
-// agent-director-admin or its kill-finished verb, while kill keeps only its
-// instance_id parameter and its kill_sent result. The manifest also names none
-// of the Displayed State naming b.ob8 removed (SR-1.3).
+// agent-director-admin or its kill-finished verb, while kill keeps instance_id,
+// its optional row-version guard and its kill_sent result. The manifest also
+// names none of the Displayed State naming b.ob8 removed (SR-1.3).
 
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
@@ -53,7 +54,7 @@ func manifestStrings() map[string]string {
 // TestManifestHasNoOperatorActions: the manifest has no delete verb and no
 // string (verb, parameter or result-field name, description, allowed value)
 // naming an operator action or the Displayed State naming b.ob8 removed
-// (SR-1.3), while kill has only instance_id and still returns kill_sent.
+// (SR-1.3), while kill has instance_id and its guard and still returns kill_sent.
 func TestManifestHasNoOperatorActions(t *testing.T) {
 	strs := manifestStrings()
 	if len(strs) == 0 {
@@ -79,8 +80,10 @@ func TestManifestHasNoOperatorActions(t *testing.T) {
 	for _, p := range kill.Params {
 		params = append(params, p.Name)
 	}
-	if !reflect.DeepEqual(params, []string{"instance_id"}) {
-		t.Errorf("SR-6.8: kill params = %v; want only instance_id (the opt-in is not a manifest parameter)", params)
+	// b.rho: the approved guard is agent-facing; the operator opt-in remains absent.
+	slices.Sort(params)
+	if !reflect.DeepEqual(params, []string{"if_row_version", "instance_id"}) {
+		t.Errorf("SR-6.8: kill params = %v; want exactly instance_id and if_row_version (the operator opt-in is not a manifest parameter)", params)
 	}
 	if !hasField(kill.ResultFields, "kill_sent") {
 		t.Errorf("kill result fields lack kill_sent; the SR-6.8 absence check above would pass vacuously")

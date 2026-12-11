@@ -634,18 +634,42 @@ func confirmedDelivery(a *inputdelivery.Attempt) SendKeysResult {
 func (r *sendKeysRun) recordManualInput() error {
 	owned := r.row
 	owned.Identity = r.adoption.Identity
-	if err := recordManualDelivery(r.input, deliveryIdentity(owned, r.s.StoreID())); err != nil {
+	var expected *int64
+	if r.rowGuard != nil {
+		expected = r.rowGuard.expected
+	}
+	if err := recordManualDelivery(r.input, deliveryIdentity(owned, r.s.StoreID()), expected); err != nil {
+		if mapped := rowGuardError(err); errors.Is(mapped, ErrRowChanged) {
+			return mapped
+		}
+		if errors.Is(err, store.ErrSpawnNotFound) {
+			return err
+		}
 		return deliveryNotStarted(r.observedRow(), err.Error())
 	}
 	return nil
 }
 
-func recordManualDelivery(session inputdelivery.Session, id inputdelivery.Identity) error {
+func recordManualDelivery(session inputdelivery.Session, id inputdelivery.Identity, expected *int64) error {
 	if b, ok := session.(interface{ Manual() }); ok {
 		b.Manual()
 	}
-	old, err := session.Load()
+	var old *inputdelivery.Attempt
+	var err error
+	if guarded, ok := session.(interface {
+		LoadGuarded(*int64) (*inputdelivery.Attempt, error)
+	}); ok && expected != nil {
+		old, err = guarded.LoadGuarded(expected)
+	} else {
+		old, err = session.Load()
+	}
 	if err != nil {
+		if mapped := rowGuardError(err); errors.Is(mapped, ErrRowChanged) {
+			return mapped
+		}
+		if expected != nil && errors.Is(err, store.ErrSpawnNotFound) {
+			return err
+		}
 		return fmt.Errorf("delivery journal cannot be read")
 	}
 	// Operator recovery never erases an unresolved automatic request.

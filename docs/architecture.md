@@ -2326,8 +2326,9 @@ never Gone. It makes no tmux call.
 
 **Must use** `tmux.PaneByToken` to find a pane by its `@ad_pane` token;
 never match `AdPane` by hand. Its users are `pkg/api`'s adoption rules
-(`findAdoption`, which `kill`, `send-keys` and `pause` reach through
-`adoptIdentity`, the shared active checks through `adoptInSweep`, and
+(`findAdoption`, which `kill`, `send-keys` and the always-unguarded `pause`
+reach through [`rowGuard.adopt`](#caller-row-guards-reusable-component),
+the shared active checks through `adoptInSweep`, and
 `read-pane` directly, for the call only, with no write) and `kill`'s finished-row
 opt-in on this id's own abandoned launch (`killRun.endAbandoned`), which
 takes each session's agent pane by its label's token.
@@ -2497,8 +2498,8 @@ the detail.
 | --- | --- | --- |
 | `lookup_outcome.go` | `cantTellError(res, cantTellRefusal{InstanceID, Context, Socket, Call, Consequence, Retry})`: the one mapping from a Can't tell lookup or pane-listing `Result` to its verb error (different server and tmux unavailable → `ErrTmuxNotAvailable`, conflicting labels → `ErrTmuxSessionConflict` naming the sessions or the scope, unreadable → `ErrTmuxUnresponsive` ending with the retry sentence); nil for any other verdict. `Consequence` `""` means "nothing was done"; a verb that already acted passes its own sentence. `Retry` `""` means the default `retryLater` ("retry later"); only a caller whose retry of the same call cannot work passes its own (plain spawn's held-name path; `resume`'s and reuse's re-lookup after "duplicate session", which pass their restore's retry sentence, "retry later" only when the restore applied; and `send-keys` after a keys failure that may have left its text typed, set by `keysReached` from `sendKeysNext`). It is verb-agnostic: kill, the label scan and resume's pre-launch lookup keep the default. `rowSocket(recorded)`: the socket every call for a row uses, the recorded one as is, else `spawn.ResolveQuerySocket("nothing was done")`. `rowLaunch(instanceID, id, storeID, socket) tmux.Launch`: the lookup's view of a row (instance id, the token and server identity of `id`, this store's id, the socket); `kill`, `read-pane`, `send-keys`, `pause`, `resume`, `find-missing` and `expire` build every lookup's `Launch` with it. The constants `nothingWasDone`, `operatorActionsPointer` and `listSessionNameHint` ("list tmux_session_name (--tmux-session-name on the CLI) shows whether a row uses a session name", built on `manifest.TmuxSessionNameSpelling`). | Every single-row verb maps a Can't tell lookup or pane listing through `cantTellError`, takes a row's socket from `rowSocket` and builds its `tmux.Launch` with `rowLaunch`; never write another Can't tell description, socket rule or launch builder. Plain spawn's label scan uses `cantTellError` too. |
 | `unusable_name.go` | `unusableNameError(name)`: nil for a usable recorded name, else the verb-agnostic `ErrInternal` refusal (empty, control character, or which rewritten character via `tmux.RewrittenIn`), pointing to "Operator actions" and saying no tmux call was made. The verb prefixes the instance id. | Every verb that would look a row up refuses an unusable recorded name through it, before the socket and any tmux call: `kill` of a live row and, with the finished-row opt-in, of a finished row (`killRun.withOptIn`); `read-pane` (any state); `send-keys` after its state and relay guards; `pause` on a `waiting` row; `resume` first in `resumeAfterJsonl`, wrapped `resume: ` in place of the instance id; reuse in `reuseExamine`. Never write another unusable-name description. `find-missing` and `expire` refuse nothing and do not use it: they note or keep such a row through `tmux.Unusable` (`unusableNameNote`, `unusableKeptReason`). |
-| `agent_pane.go` | `agentPane(panes, paneID, panePID)`: the agent's pane in one listing, by recorded pane id and pid, wherever it now is (SR-3.7). `findAdoption(recorded, res, panes, pc) adoption`: the one home of the adoption rules (SR-3.6), with no write: due when the lookup is Ours and the row records no server identity or no pane; the server identity from the answering server, the pane by `@ad_pane` token (`tmux.PaneByToken`), start times through `tmux.KnownStartTime`. `adoptIdentity(s, row, res, panes, pc) adoption`: the single-row verbs' step, `findAdoption` over the verb's own listing plus one `AdoptIdentityIfUnchanged` write; the found identity (`adoption.Identity`) is used for this call whatever the write's outcome, and `Applied` is set only when the write applied. `identityAdopter` is the store capability it needs. `adoptInSweep(s, sw, pl, it, launch, res, pc, lg) sweepAdoption`: `find-missing`'s step, `findAdoption` over the Sweep's pane listing (`sw.ListPanes`, at most one per socket per run) plus one `AdoptIdentityIfSameLife` write guarded on the snapshot the sweep read; `sweepAdoption` reports `Unlisted` (the listing did not answer: nothing adopted, no write) with the listing's `Listing` result, `Guard` (the snapshot the row's verdict write is guarded on: the adoption write's new one when it applied), `Write` and `Left` (the write found the row changed or absent, or failed: the row gets no verdict write). `sameLifeAdopter` is its store capability. | `findAdoption` holds the adoption rules; never decide or build an adopted identity elsewhere. `kill`, `send-keys` and `pause` find the agent's pane with `agentPane` and adopt with `adoptIdentity`, using the verb's own one pane listing; `read-pane` calls `findAdoption` directly and uses what it found for that call only, with no write (SR-7.5), as `resume`, reuse and `expire` must when they need an identity without writing it; a sweep adopts only with `adoptInSweep`. Never match panes or write an adoption by hand. |
-| `pane_run.go` | `paneRun`: one pane-verb call's run, with `paneTmux` (`TmuxLookup` + `ListPanes`). It holds the row, the socket, the store id, the verb's gone sentinel (`ErrTmuxCaptureFailed` or `ErrTmuxSendKeys`), what its refusals say was not done (`paneNothing`) and an optional `adopter`. Methods: `launchFor` (through `rowLaunch`), `ours` (the one pane listing, adoption — `adoptIdentity` with an adopter, else `findAdoption` for the call only — then `agentPane`, or `paneNotFoundError`), `listPanes` (a failed listing classified by `tmux.ListingFailure`: Gone → the gone error, otherwise `cantTellError`), `goneError`, `refusal` and `cantTellRefusal`. `readPaneRun` embeds it. | Every pane verb runs its lookup's Ours step, pane listing, gone error and Can't tell mapping through `paneRun`; a new pane verb embeds it and keeps only its own Leftover handling and action. |
+| `agent_pane.go` | `agentPane(panes, paneID, panePID)`: the agent's pane in one listing, by recorded pane id and pid, wherever it now is (SR-3.7). `findAdoption(recorded, res, panes, pc) adoption`: the one home of the adoption rules (SR-3.6), with no write: due when the lookup is Ours and the row records no server identity or no pane; the server identity from the answering server, the pane by `@ad_pane` token (`tmux.PaneByToken`), start times through `tmux.KnownStartTime`. `adoptIdentity(s, row, res, panes, pc) adoption`: the unguarded single-row adoption step, used by `rowGuard.adopt`: `findAdoption` over the verb's own listing plus one `AdoptIdentityIfUnchanged` write; the found identity (`adoption.Identity`) is used for an unguarded call whatever the write's outcome, and `Applied` is set only when the write applied. `identityAdopter` is the store capability it needs. `adoptInSweep(s, sw, pl, it, launch, res, pc, lg) sweepAdoption`: `find-missing`'s step, `findAdoption` over the Sweep's pane listing (`sw.ListPanes`, at most one per socket per run) plus one `AdoptIdentityIfSameLife` write guarded on the snapshot the sweep read; `sweepAdoption` reports `Unlisted` (the listing did not answer: nothing adopted, no write) with the listing's `Listing` result, `Guard` (the snapshot the row's verdict write is guarded on: the adoption write's new one when it applied), `Write` and `Left` (the write found the row changed or absent, or failed: the row gets no verdict write). `sameLifeAdopter` is its store capability. | `findAdoption` holds the adoption rules; never decide or build an adopted identity elsewhere. `kill`, `send-keys` and the always-unguarded `pause` find the agent's pane with `agentPane` and adopt with [`rowGuard.adopt`](#caller-row-guards-reusable-component), using the verb's own one pane listing; `read-pane` calls `findAdoption` directly and uses what it found for that call only, with no write (SR-7.5), as `resume`, reuse and `expire` must when they need an identity without writing it; a sweep adopts only with `adoptInSweep`. Never match panes or write an adoption by hand. |
+| `pane_run.go` | `paneRun`: one pane-verb call's run, with `paneTmux` (`TmuxLookup` + `ListPanes`). It holds the row, the socket, the store id, the verb's gone sentinel (`ErrTmuxCaptureFailed` or `ErrTmuxSendKeys`), what its refusals say was not done (`paneNothing`) and an optional `adopter`. Methods: `launchFor` (through `rowLaunch`), `ours` (the one pane listing, adoption — [`rowGuard.adopt`](#caller-row-guards-reusable-component) with an adopter (unguarded for `pause`), else `findAdoption` for the call only — then `agentPane`, or `paneNotFoundError`), `listPanes` (a failed listing classified by `tmux.ListingFailure`: Gone → the gone error, otherwise `cantTellError`), `goneError`, `refusal` and `cantTellRefusal`. `readPaneRun` embeds it. | Every pane verb runs its lookup's Ours step, pane listing, gone error and Can't tell mapping through `paneRun`; a new pane verb embeds it and keeps only its own Leftover handling and action. |
 | `pane_keys.go` | `keysRun` (embeds `paneRun`), `newKeysRun(verb, t, pc, row, storeID, socket, adopter)` and `keysFacts`: the tmux phase shared by the verbs that type keys (`send-keys`' text, `pause`'s `/exit`). `targetPane` starts with a lookup (`target`, holder name the recorded name), an Ours pane listing and adoption when due. `keysRun` retains `verb` for delivery errors. `typeText` invokes an installed `beforeWrite` callback before clear, text and Enter; `checkInputTarget` retains captured session authority and repeats physical-target lookup/listing. When `keysRun.clear` is set, delivery includes the line clear (`SendKeyPane` of `lineClearKey`, or one `SendKeyPaneRepeat` call when `keysRun.clearPresses` is above 1), then `SendKeysPane` by pane id; a failure of either is mapped by `sendFailed` through `paneActionFailureError` in Keys mode with the verb's next step; nothing sent before Ours and the agent's pane, and nothing after a failed line clear. `keysRun.leftover` is the verb's Leftover refusal (nil gives `paneLeftoverError`; `send-keys` sets `pendingLeftoverError` on a `pending` row). `keysRun.next` (a `keysNext`) is the verb's next step after a keys failure that may have left its text typed: `send-keys` sets `sendKeysNext` (`pane_action_failure.go`); the zero value, `pause`'s, keeps "retry later". `keysRun.clear` (a `lineClearTmux`; `pause` sets it to its `PauseTmux`, `send-keys` leaves it nil) sends `lineClearKey`, `C-u`, before the text, `keysRun.clearPresses` times in one call on a Codex row (`pause` sets 127; why, and what it does not clear: "Why `C-u` first" under [`pause`](#pause)). `keysFacts` keeps the socket, the first lookup, a failed listing, `Adopted`, the Ours session, `Sent` / `SendErr` (both unset after a failed line clear, which types no text) and the follow-up. `emitDisagree(emit, verb, instanceID, who)`: the keys verbs' one `ad.provenance.disagree` emit through `writeProvenanceDisagree` with the caller's emitter (`pause` passes its bounded recovery emitter, `send-keys` the legacy one; see [Reusable writer](#reusable-writer)), source `ad_send_keys`, reasons collected as `kill` collects them, action from `sendKeysAction` (`sendkeys_trail.go`: `keys_sent`, `text_sent`, `nothing_sent`). | A verb that types keys into the agent's pane reuses `keysRun.targetPane` and its journal admission, then `typeText` (or their `deliver` wrapper) for literal input or `sendKeysRun.pasteText` for ordinary Codex fallback and writes its disagree records with `keysRun.emitDisagree`; never a second keys phase, action mapping or disagree collection. A verb that must send the line clear first sets `keysRun.clear` rather than sending its own key call, and a verb whose literal retry would type its text twice sets `keysRun.next` rather than its own retry sentence. |
 | `pane_refusals.go` | The pane verbs' refusal descriptions, verb-neutral through `paneRefusal{InstanceID, Name, Nothing}` and `paneNothing` (`nothingRead`, `nothingSent`, `textNotSubmitted`): `paneNotFoundError(r, notAdopted)` ("the agent's pane was not found", plus "the agent's pane was not adopted (no pane carries this launch's pane label)" for a lost create reply), `paneLeftoverError(r, leftovers, moreThanOne)` ("not this launch's session"; "more than one leftover session exists" for `read-pane`), `paneGoneError(gone, r, detail)` ("the row's session is not there", matching only the verb's gone sentinel). `leftoverSessions(leftovers)`: the one sentence naming leftover sessions, shared with `kill`'s `leftoverError`; `namedSessions(sessions, limit)`: quoted names and `$N`, then a count. `send-keys`' two `pending`-row `ErrSpawnNotInteractive` builders: `pendingNoLaunchError(instanceID)` (no launch start or token; no tmux call made) and `pendingLeftoverError(instanceID, leftovers)`. | No verb builds its own pane-verb refusal text: pane not found, Leftover and the gone error go through these builders, a Leftover sentence through `leftoverSessions`. Tests check them with `apitest`'s `DescPane*` and `DescSendKeysPending*` cases. |
 | `pane_action_failure.go` | `paneActionFailureError(err, paneActionFailure{Call, Gone, Pane, Refusal, Keys, Next}, t, pc, launch)`: the SR-7.3 mapping of a failed action call (capture, line clear, text, Enter): a timeout → `ErrTmuxUnresponsive` with no follow-up; any other failure → exactly one follow-up lookup (Gone or Leftover → the verb's gone error; a different server or tmux unavailable → `ErrTmuxNotAvailable`; otherwise `ErrTmuxUnresponsive`); returns the follow-up (`paneFollowUp`) for the trail. `Keys` selects the "keys may have reached the pane" mode (`keysReached`): "the keys may have been delivered" after a timeout and "the text may be typed but not submitted" once the text went through (`enterFailedAfterText`). In that mode `Next` (a `keysNext{TextTimeout, NotSubmitted}`) is the verb's next step, which `keysReached` sets as `Refusal.Retry`, so an `ErrTmuxUnresponsive` that may have left the text in the pane ends with it in place of "retry later": `TextTimeout` after a timed-out text call, `NotSubmitted` after a failed or timed-out Enter; a field left `""` keeps "retry later". `sendKeysNext` holds `send-keys`' two: "read-pane; if the text is typed, send-keys with empty text, otherwise the same send-keys" and "send-keys with empty text submits it" (b.9o4). A failed line clear (`tmux.CallSendKey`, `pause`'s `C-u`) types no text: a timeout says "the keys may have been delivered", any other failure is described as a text call's that typed nothing, and both end "retry later". The reply text never classifies. | Shared capture and manual/literal action paths must use it; their keys failures put the next step in `Next`. Native and Codex paste failures follow [Ordinary input delivery](#ordinary-input-delivery). |
@@ -3182,11 +3183,13 @@ migration. Beyond that, the v5 writes follow
 [Versioned writes](#versioned-writes-bfmk-sr-52) below and the rotation
 and reuse archives, which write
 `session_history.life_number` through `upsertSessionHistoryEntry`. Verbs
-report two of the columns, and only for display: `status`, `get` and `get-many`
+report three of the columns: `get` and each `get-many` entry expose
+`row_version` for the [caller row guard](#caller-row-guards-reusable-component);
+`status`, `get` and `get-many`
 report the launch start as `launch_started_at`, and `get` alone reports the
 recorded socket as `tmux_socket` (see "Where callers see the launch start"
 and "Where the socket is shown" under [Launch identity](#launch-identity)).
-No verb reports any other v5 column.
+The latter two are display facts. No verb reports any other v5 column.
 
 - **Row version** — `spawns.row_version INTEGER NOT NULL DEFAULT 0`. A
   per-row change counter, so a conditional write can tell that the row changed
@@ -4199,8 +4202,9 @@ still the one it read, so it knows the row has not changed since. As built:
   `CondResult`. **Must use:** only `kill`, `send-keys`, `pause` and the
   [shared active checks](#shared-active-checks) (a state read or
   `find-missing`) write an adoption (SR-3.6): the single-row verbs through
-  `pkg/api`'s `adoptIdentity` and the checks through `adoptInSweep`
-  (with `AdoptIdentityIfSameLife`), both on the rules of `findAdoption` (see
+  `pkg/api`'s [`rowGuard.adopt`](#caller-row-guards-reusable-component)
+  (`pause` remains unguarded), and the checks through `adoptInSweep`
+  (with `AdoptIdentityIfSameLife`), all on the rules of `findAdoption` (see
   [Single-row verb helpers](#single-row-verb-helpers-pkgapi)); never write
   the identity columns another way.
 - `find-missing`'s guarded writes (SR-11.3, SR-11.4, SR-11.6, SR-3.6,
@@ -7735,7 +7739,8 @@ this window; no authenticated live-harness probe establishes the ordering.
 A row whose
 create reply was lost takes no hook, and stays `pending`, until a verb
 adopts its pane by `@ad_pane` (SR-3.6: `kill`, and `send-keys` with
-`allow_pending`, through `adoptIdentity`, and a shared active check,
+`allow_pending`, through [`rowGuard.adopt`](#caller-row-guards-reusable-component),
+and a shared active check,
 once the row is past its pending grace period, through `adoptInSweep`;
 `read-pane` uses the pane for its call only and writes nothing). Its SessionStart waits to the bound and, unless the
 pane is adopted meanwhile, is ignored as `no_pane_recorded`, so after a
@@ -11385,7 +11390,7 @@ A store error gives one `WARN:` line on the Client's logger and does not
 change the spawn's result. A reply lost with exit 0 (`CreateLostReply`) is
 a success with no identity written; that row takes no hook until its
 pane is adopted by `@ad_pane` (SR-3.6: `kill`, and `send-keys` with
-`allow_pending`, adopt through `adoptIdentity`, and a shared active
+`allow_pending`, adopt through [`rowGuard.adopt`](#caller-row-guards-reusable-component), and a shared active
 check, once the row is past its pending grace period, through
 `adoptInSweep`). A SessionStart that arrives before the identity write
 waits for it until the launch start plus the pending grace period or
@@ -12693,10 +12698,66 @@ name-based send or capture. Cross-reference SRD SR-7 (pane verbs), SRD
 `reference/send-keys-research.md` (empirical LF/CR behavior),
 `reference/pane-output-research.md` (capture-pane sanitization).
 
+### Caller row guards (reusable component)
+
+`SpawnRow.RowVersion` projects the version already loaded for `get` and
+each `get-many` entry. `ListRow` and `StatusResult` omit it. Every applied
+`spawns` write advances the version, including soft refreshes and recovery
+notes; read recovery may invalidate a projected version immediately.
+The caller contract owns [usage and recovery](caller-contract.md#guarding-an-action-with-a-row-version).
+
+`SendKeysParams.IfRowVersion` and `KillParams.IfRowVersion` are optional
+`*int64` values; nil is unguarded, while zero is supplied. Malformed guards
+refuse with `ErrInvalidFlags` before a row read. This leading refusal means
+malformed guards only; existing validations retain their positions. After
+the existing pre-read validations pass, a well-formed guard on a missing
+row gives `ErrSpawnNotFound`, followed by the
+reserved launch-comparison slot (`ErrLaunchChanged`) and `ErrRowChanged`
+on a stale version. Existing errors follow unchanged: send-form refusals
+for keys, hashes, NLines and pane-answer combinations remain after the row
+read and guard comparison, once the row is known not covered. A stale guard
+therefore wins over a malformed send form. Kill's finished-row no-op also
+follows the comparison. No state predicate is inferred from the version.
+
+**Must use:** action paths reuse `pkg/api/row_guard.go`'s call-owned
+`rowGuard`, never refresh the caller's expected value, and consume it only
+at the accepted final boundary. `internal/store/row_guard.go` owns the scalar
+connection-level comparison, `checkRowVersion`, and its bounded standalone
+`CheckRowVersionWithin` wrapper. Existing write transactions use the former;
+standalone checks use the latter's mutation-free `BEGIN IMMEDIATE`. Do not
+open a nested transaction. Narrow external store adapters without the locked
+capability use a fresh row read immediately before acting.
+
+Action adoption uses `rowGuard.adopt`, which shares `findAdoption`'s rules.
+A supplied guard selects `AdoptIdentityIfUnchangedGuarded`; its refusals
+propagate before input or kill. An unguarded call delegates to
+`adoptIdentity` / `AdoptIdentityIfUnchanged`, uses the found identity for
+that call regardless of the write's outcome, and records whether it applied.
+`pause` always takes this unguarded route; it accepts no row-version guard.
+
+The initial comparison precedes coverage selection, state/relay/dialog
+checks and finished-row success. The late comparison runs inside guarded
+identity adoption, input admission or first intent, pane-answer intent, or
+busy-send admission, before that transaction's own writes. Otherwise it
+runs immediately before the first input or pane/session kill. Adoption
+compares before its own row-version advance and consumes the accepted guard,
+so that write cannot self-refuse. A guarded adoption refusal propagates. The guard never rearms
+between chunks or after a side effect; existing input ownership checks
+continue independently. Guarded covered sends also compare before pair
+replay; a missing row refuses instead of replaying a stored result.
+
+The API maps a store mismatch to `ErrRowChanged` with `RowChangedDetails`,
+selecting only current version and raw state. It exposes no launch token.
+No bytes, keys or kills have gone out on this refusal. A guarded kill can
+also return the existing `ErrStoreBusy` on lock exhaustion. Transactions
+commit before tmux: a later hook can still precede dispatch, and accepted
+busy-send admission does not freeze asynchronous handover. The optional
+guard leaves unguarded paths unchanged.
+
 ### `send-keys`
 
 `pkg/api/sendkeys.go` holds the flow (`SendKeys`, unexported `sendKeysRun`
-and `sendKeysStateGuard`). Right after the row read, a send whose current
+and `sendKeysStateGuard`). After the initial optional row guard, a send whose current
 Launch is recorded `covered` leaves it for
 [admission](#busy-send-admission-and-results); the rest of this section
 describes sends to launches busy send does not cover. Its tmux phase is the
@@ -12863,8 +12924,10 @@ full table is SRD SR-7.2; the failure rules SR-7.3):
 - **Ours:** one pane listing; the agent's pane is the entry with the row's
   recorded pane id and pid, wherever it now is. A row that records no
   server identity or no pane (a lost create reply) adopts the pane whose
-  `@ad_pane` names its launch token, written once through `adoptIdentity`
-  (SR-3.6); the write's outcome never changes the result. No agent's pane
+  `@ad_pane` names its launch token, written once through
+  [`rowGuard.adopt`](#caller-row-guards-reusable-component) (SR-3.6).
+  The write's outcome never changes an unguarded result; a guarded
+  adoption propagates its refusal before input. No agent's pane
   → `ErrTmuxSessionConflict` ("the agent's pane was not found"), nothing
   sent.
 - **Leftover** on a live row → `ErrTmuxSessionConflict` ("not this
@@ -22934,8 +22997,11 @@ final state and need to be reached for in different situations.
 [Caller contract: tmux refusal classes](#caller-contract-tmux-refusal-classes);
 this is how the code gets there.
 
-1. **Row read.** Unknown id → `ErrSpawnNotFound`. No tmux call.
-2. **Finished row** (`ended` / `missing`) → success, `kill_sent` false, no
+1. **Row read and optional guard.** A malformed `IfRowVersion` refuses
+   before the read. Unknown id → `ErrSpawnNotFound`; a stale version →
+   `ErrRowChanged`, including on finished rows. No tmux call. See
+   [Caller row guards](#caller-row-guards-reusable-component) for the late check.
+2. **Finished row** (`ended` / `missing`), after a matching or omitted guard → success, `kill_sent` false, no
    tmux call. That is not verification that the agent exited. With the
    operator-only finished-row opt-in, `killRun.withOptIn`
    (`pkg/api/kill_optin.go`) runs instead. Only `agent-director-admin
@@ -22996,11 +23062,13 @@ this is how the code gets there.
      1. One pane listing of the socket. If the listing finds no server any
         more (the recorded server gone), the Gone rules below apply, with
         no second listing; if it cannot decide, its error, nothing sent.
-     2. Adoption when due (SR-3.6): the row records no server identity or
+     2. Adoption through [`rowGuard.adopt`](#caller-row-guards-reusable-component)
+        when due (SR-3.6): the row records no server identity or
         no pane. The pane adopted is the one whose `@ad_pane` carries the
         row's launch token (`tmux.PaneByToken`), never a pane index. On a
         live row one conditional write records it; the identity found is
-        used for this call whatever the write's outcome. A finished row's
+        used for this call whatever an unguarded write's outcome. A guarded
+        adoption propagates its refusal before any kill. A finished row's
         identity is used for the call only, with no write.
      3. The agent process is chosen as SR-3.8 says (`tmux.SelectAgentProcess`).
         The listed processes are the other pane processes of the labelled
@@ -23097,7 +23165,9 @@ docs/operator-actions.md procedure.
   the agent process exited on a live-row call, not every process it started.
   Finished-row success is a no-op without checking the process.
 - `kill` never changes the row's state. Its only row write is the adoption
-  on a live row (`AdoptIdentityIfUnchanged`, which advances `row_version`). A `pending`
+  on a live row through `rowGuard.adopt` (`AdoptIdentityIfUnchangedGuarded`
+  with a caller guard, `AdoptIdentityIfUnchanged` without one), which advances
+  `row_version`. A `pending`
   row takes the same path and stays `pending`.
 - Once it verified the agent process gone, `recordExit` records the
   busy-send Launch End of the Launch it acted on and, when the shared
@@ -23119,10 +23189,11 @@ docs/operator-actions.md procedure.
   `missing`, `kill`'s no-op success and a reuse together start a second
   agent for the same id.
 
-**Worst case** (SRD SR-13.2, the one source for this bound). With Q the
+**Worst case for the tmux/process phase** (SRD SR-13.2, the one source for
+this phase's bound). With Q the
 query timeout (`query_timeout_ms`), A the action timeout
 (`action_timeout_ms`), E the kill exit wait (`kill_exit_wait_ms`) and W the
-pipe-close wait (`pipe_close_wait_ms`), `kill` takes at most
+pipe-close wait (`pipe_close_wait_ms`), this phase of `kill` takes at most
 max(2Q + 2A + E + 4W, 3Q + 2A + 5W): **12.4 s** at the defaults on path
 (i) (lookup, pane listing, pane kill, session kill, then the exit wait),
 and 9 s on path (ii) (the same four calls, then the follow-up lookup).
@@ -23131,11 +23202,23 @@ full. That bound is for the row's own session, where the check is the
 wait or the follow-up, never both. The operator tool's `kill-finished` on
 this id's own abandoned launch (step 2) is the one path that can make
 both: with the youngest session's agent not checkable, the follow-up
-lookup and then the exit wait, so for one session it takes at most
+lookup and then the exit wait, so for one session its tmux/process phase takes at most
 3Q + 2A + E + 5W (**14 s** at the defaults). It also sends a pane kill
 and a session kill for each of its N sessions, so that bound grows by
 2A + 2W (4.2 s at the defaults) for each session beyond the first;
 agent-facing `kill` never takes that path.
+
+These formulas exclude store and connection waits. A guarded kill's final
+standalone check, `CheckRowVersionWithin`, adds a locked transaction before
+the first kill with `store.DefaultLockWait`: the same-process connection
+wait has no separate finite cap, while SQLite's writer-lock wait uses
+`[store] busy_timeout_ms` (10,000 ms by default). An enclosing store context
+can end this check's waits; lock exhaustion returns `ErrStoreBusy` before
+any kill. Guarded identity adoption instead compares inside its existing
+write transaction, with that transaction's connection and writer-lock waits.
+The guard itself adds no whole-call deadline.
+The 12.4-second phase bound is therefore not a maximum for the complete
+guarded call, nor does a client's timeout prove that the call cannot later kill.
 
 ### `pause`
 
@@ -23215,7 +23298,8 @@ for process exit and `decide` for relay delivery or legacy settlement:
    Enter (`SendKeysPane`), all to the agent's pane by pane id. A row that records no
    server identity or no pane (a lost create reply) adopts the pane whose
    `@ad_pane` names its launch token, written once through
-   `adoptIdentity` (SR-3.6); the write's outcome never changes the
+   `rowGuard.adopt`'s unguarded `adoptIdentity` route (SR-3.6); `pause`
+   accepts no row-version guard, and the write's outcome never changes its
    result. After the pane is resolved, `recordManualDelivery` durably marks
    manual interference immediately before the first `C-u`. Refusals before
    that point do not disable automatic delivery. A journal read/save failure
@@ -30324,7 +30408,7 @@ arithmetic. A kill-fixture test that runs `kill` with the opt-in calls it
 through `killOptIn`, `killOptInWith` or `killOptInClient`, never on its
 own; only the security table (whose scene builds its own client) calls
 `adminapi.KillFinished` itself. `KillParams` has no field for the opt-in
-(`TestKillParamsHasOnlyInstanceID`, b.vqr).
+(`TestKillParamsHasNoFinishedRowOptIn`, b.vqr).
 
 **Uncovered transport lanes.** Reuse `paneOnlyRows`, `paneOnlySendCalls`,
 `paneOnlyTextCalls` and `codexPasteCalls` in `pane_verb_fixture_test.go` for

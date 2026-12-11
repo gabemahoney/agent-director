@@ -7,8 +7,13 @@ package store_test
 // not, so the seeded version depends on the seed path: assert deltas only.
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +21,330 @@ import (
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// b.rho: a comparison is exact (including zero and int64 values beyond JS's
+// safe range), reports raw state, and never changes a row or its requests.
+func TestRowGuardStandaloneComparison(t *testing.T) {
+	cases := []struct {
+		name, state       string
+		current, expected int64
+		absent            bool
+	}{
+		{"zero matches", store.StatePending, 0, 0, false},
+		{"working matches without a state predicate", store.StateWorking, 17, 17, false},
+		{"stale zero", store.StateWaiting, 17, 0, false},
+		{"future version", store.StateEnded, 17, 18, false},
+		{"negative is not clamped", store.StateWaiting, 0, -1, false},
+		{"int64 precision", store.StateWorking, 1<<53 + 1, 1 << 53, false},
+		{"int64 upper bound", store.StateMissing, math.MaxInt64, math.MaxInt64 - 1, false},
+		{"absent is not a version mismatch", store.StateWaiting, 17, 17, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newV5Store(t)
+			id := f.seed(tc.state, "row-guard-session", append(rowVersionSeed(), apitest.WithRowVersion(tc.current))...)
+			token := seedRequest(t, f, id)
+			before := f.rawColumns(id)
+			request, err := f.s.GetPermissionRequest(id, token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := id
+			if tc.absent {
+				target = "absent-row-guard"
+			}
+			err = f.s.CheckRowVersionWithin(target, tc.expected, store.DefaultLockWait)
+			switch {
+			case tc.absent:
+				if !errors.Is(err, store.ErrSpawnNotFound) {
+					t.Errorf("absent comparison must wrap ErrSpawnNotFound; got %T", err)
+				}
+			case tc.current == tc.expected:
+				if err != nil {
+					t.Errorf("matching comparison must succeed; got %T", err)
+				}
+			default:
+				assertRowGuardMismatch(t, err, tc.current, tc.state)
+			}
+			if !reflect.DeepEqual(f.rawColumns(id), before) {
+				t.Error("comparison changed the spawns row")
+			}
+			if after, err := f.s.GetPermissionRequest(id, token); err != nil || !reflect.DeepEqual(after, request) {
+				t.Error("comparison changed a permission request")
+			}
+			assertStoreIDKept(t, f)
+		})
+	}
+}
+
+func assertRowGuardMismatch(t *testing.T, err error, version int64, state string) {
+	t.Helper()
+	var mismatch *store.RowVersionMismatch
+	if !errors.As(err, &mismatch) || mismatch == nil {
+		t.Errorf("comparison must return *store.RowVersionMismatch; got %T", err)
+		return
+	}
+	if mismatch.RowVersion != version || mismatch.State != state {
+		t.Errorf("mismatch version/state = %d/%q; want %d/%q", mismatch.RowVersion, mismatch.State, version, state)
+	}
+	if err.Error() != "store: row version changed" {
+		t.Error("mismatch error must contain only the constant store refusal text")
+	}
+	got, marshalErr := json.Marshal(mismatch)
+	want, _ := json.Marshal(struct {
+		RowVersion int64  `json:"row_version"`
+		State      string `json:"state"`
+	}{version, state})
+	if marshalErr != nil || string(got) != string(want) {
+		t.Error("mismatch must encode only the current row_version and raw state")
+	}
+}
+
+// b.rho: a WAL read alone could succeed while a hook owns the write lock.
+// The final check must instead respect both its lock budget and cancellation.
+func TestRowGuardStandaloneLockBounds(t *testing.T) {
+	for _, mode := range []string{"busy", "cancelled caller", "cancel at begin"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newV5Store(t)
+			id := f.seed(store.StateWaiting, "", rowVersionSeed()...)
+			before := f.rawColumns(id)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if mode == "cancelled caller" {
+				cancel()
+			}
+			if mode == "cancel at begin" {
+				store.ObserveDecisionBoundaryForTest(t, f.s, f.path, func(_ context.Context, q string) error {
+					if q == "BEGIN IMMEDIATE" {
+						cancel()
+					}
+					return nil
+				}, nil)
+			}
+			release := apitest.HoldWriteLock(t, f.path, 10*time.Second)
+			err := f.s.WithContext(ctx).CheckRowVersionWithin(id, before.RowVersion.(int64), 25*time.Millisecond)
+			release()
+			if !errors.Is(err, store.ErrStoreBusy) {
+				t.Errorf("write-lock bound/cancellation must wrap ErrStoreBusy; got %T", err)
+			}
+			if !reflect.DeepEqual(f.rawColumns(id), before) {
+				t.Error("failed locked comparison changed the row")
+			}
+		})
+	}
+}
+
+// b.rho: read the version after BEGIN IMMEDIATE, never before waiting for it.
+// A real soft hook before BEGIN changes the version while keeping raw state.
+func TestRowGuardStandaloneHookBeforeBegin(t *testing.T) {
+	f := newV5Store(t)
+	id := f.seed(store.StateWaiting, "", rowVersionSeed()...)
+	expected := rvExamine(t, f, id).RowVersion
+	writer, err := store.Open(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	store.ObserveDecisionBoundaryForTest(t, f.s, f.path, func(_ context.Context, q string) error {
+		if q == "BEGIN IMMEDIATE" {
+			close(entered)
+			<-release
+		}
+		return nil
+	}, nil)
+	done := make(chan error, 1)
+	go func() { done <- f.s.CheckRowVersionWithin(id, expected, 5*time.Second) }()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("comparison returned before acquiring the write lock; got %T", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("comparison never attempted BEGIN IMMEDIATE")
+	}
+	rvSoftRefresh(t, &v5Store{t: t, path: f.path, s: writer}, id)
+	before := f.rawColumns(id)
+	if before.RowVersion != expected+1 || before.State != store.StateWaiting {
+		t.Fatal("soft hook did not advance exactly once while preserving raw state")
+	}
+	unblock()
+	select {
+	case err := <-done:
+		assertRowGuardMismatch(t, err, expected+1, store.StateWaiting)
+	case <-time.After(10 * time.Second):
+		t.Fatal("comparison did not finish after the earlier writer committed")
+	}
+	if !reflect.DeepEqual(f.rawColumns(id), before) {
+		t.Error("stale comparison changed the hook's row")
+	}
+}
+
+// b.rho: the caller comparison precedes adoption's own single version advance,
+// and a matching caller version does not replace the full snapshot predicate.
+func TestRowGuardAdoption(t *testing.T) {
+	for _, mode := range []string{"match", "zero matches", "stale guard", "stale snapshot", "absent"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newV5Store(t)
+			opts := rowVersionSeed()
+			if mode == "zero matches" {
+				opts = append(opts, apitest.WithRowVersion(0))
+			}
+			id := f.seed(store.StateWaiting, "", opts...)
+			token := seedRequest(t, f, id)
+			examined := rvExamine(t, f, id).Snapshot
+			expected := examined.RowVersion
+			if mode == "stale guard" || mode == "stale snapshot" {
+				rvSoftRefresh(t, f, id)
+				current := rvExamine(t, f, id)
+				if mode == "stale guard" {
+					examined = current.Snapshot // a reread must not refresh the caller's guard
+				} else {
+					expected = current.RowVersion // the full older snapshot must still refuse
+				}
+			}
+			before := f.rawColumns(id)
+			request, err := f.s.GetPermissionRequest(id, token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := id
+			if mode == "absent" {
+				target = "absent-row-guard"
+			}
+			identity := createdIdentity()
+			got, err := f.s.AdoptIdentityIfUnchangedGuarded(target, examined, identity, expected)
+			want := before
+			switch mode {
+			case "stale guard":
+				assertRowGuardMismatch(t, err, before.RowVersion.(int64), store.StateWaiting)
+			case "stale snapshot":
+				if err != nil || got != store.CondChanged {
+					t.Errorf("matching guard must retain snapshot refusal; got %v, %T", got, err)
+				}
+			case "absent":
+				if !errors.Is(err, store.ErrSpawnNotFound) {
+					t.Errorf("guarded absent adoption must wrap ErrSpawnNotFound; got %T", err)
+				}
+			default:
+				if err != nil || got != store.CondApplied {
+					t.Errorf("matching guarded adoption must apply; got %v, %T", got, err)
+				}
+				want = withIdentity(before, identity)
+				want.RowVersion = before.RowVersion.(int64) + 1
+			}
+			if !reflect.DeepEqual(f.rawColumns(id), want) {
+				t.Error("adoption must change only identity and exactly one row version on success, and nothing on refusal")
+			}
+			if after, err := f.s.GetPermissionRequest(id, token); err != nil || !reflect.DeepEqual(after, request) {
+				t.Error("guarded adoption changed a permission request")
+			}
+		})
+	}
+}
+
+// b.rho: a real hook before the writer's BEGIN must be seen inside that
+// transaction. Also inject at a second BEGIN if one occurs: a separate locked
+// precheck must not leave a gap before adoption, replay or input admission.
+func TestRowGuardWritesRecheckAtTransaction(t *testing.T) {
+	for _, operation := range []string{"adoption", "busy replay", "input bind", "input native", "input manual"} {
+		for _, boundary := range []int{1, 2} {
+			t.Run(operation+"/"+[]string{"first BEGIN", "second BEGIN if present"}[boundary-1], func(t *testing.T) {
+				var s *store.Store
+				var path, id string
+				var input *inputStoreFixture
+				var busy store.BusySendAdmissionRequest
+				if strings.HasPrefix(operation, "input ") {
+					input = newInputStore(t, operation == "input bind")
+					s, path, id = input.s, input.path, input.g.Identity.InstanceID
+				} else {
+					s, path = storefix.OpenTempStore(t)
+					id = admissionAgent(t, path, "")
+					if operation == "busy replay" {
+						confirmed := true
+						busy = store.BusySendAdmissionRequest{InstanceID: id, Text: []byte("owned replay"),
+							CallerUUID: "f10df51e-b881-47ef-9cf4-47057a670e44", DeliveryRequestID: "guarded-race", Confirmed: &confirmed}
+						if _, err := s.AdmitBusySend(busy); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				f := &v5Store{t: t, path: path, s: s}
+				row := rvExamine(t, f, id)
+				expected := row.RowVersion
+				counts := storefix.ReadBusySendCounts(t, path)
+				gate := rvAgentGate(t, f, id)
+				writer, err := store.Open(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer writer.Close()
+				begins, hooked := 0, false
+				var afterHook apitest.SpawnColumns
+				store.ObserveDecisionBoundaryForTest(t, s, path, func(_ context.Context, q string) error {
+					if q != "BEGIN IMMEDIATE" {
+						return nil
+					}
+					begins++
+					if begins != boundary {
+						return nil
+					}
+					applied, err := writer.ApplyHookTransition(id, gate, "", true, "row_guard_test", "", false)
+					if err != nil {
+						return err
+					}
+					if !applied.Applied {
+						return errors.New("test soft hook was not applied")
+					}
+					afterHook, err = apitest.ReadSpawnColumns(path, id)
+					hooked = err == nil
+					return err
+				}, nil)
+				switch operation {
+				case "adoption":
+					_, err = s.AdoptIdentityIfUnchangedGuarded(id, row.Snapshot, createdIdentity(), expected)
+				case "busy replay":
+					busy.IfRowVersion = &expected
+					_, err = s.AdmitBusySend(busy)
+				default:
+					g := input.g
+					g.IfRowVersion = &expected
+					if operation == "input bind" {
+						_, err = s.BindInputLaunch(context.Background(), *input.l, g)
+					} else {
+						if operation == "input manual" {
+							g.Manual = true
+							input.a.Phase, input.a.ManualInterference = "manual_input", true
+						}
+						_, _, err = s.SaveInputAttempt(context.Background(), *input.l, g, input.a)
+					}
+				}
+				if !hooked {
+					if boundary == 1 || err != nil {
+						t.Errorf("writer must acquire a transaction and honor its precondition; got %T", err)
+					}
+					return // a single transaction has no second-BEGIN gap to inject into
+				}
+				assertRowGuardMismatch(t, err, row.RowVersion+1, row.State)
+				if !reflect.DeepEqual(f.rawColumns(id), afterHook) || storefix.ReadBusySendCounts(t, path) != counts {
+					t.Error("writer changed the hook's row or busy-send records after a stale precondition")
+				}
+				if input != nil {
+					l, readErr := s.ReadInputLaunch(context.Background(), input.l.Identity.Token)
+					if readErr != nil || l == nil || !reflect.DeepEqual(l, input.l) {
+						t.Fatal("late public mismatch changed input launch ownership")
+					}
+					a, readErr := s.ReadInputAttempt(context.Background(), *l, input.a.RequestID)
+					if readErr != nil || a != nil {
+						t.Error("late public mismatch inserted an input intent")
+					}
+				}
+			})
+		}
+	}
+}
 
 // rowVersionCase is one spawns write run against a freshly seeded row.
 type rowVersionCase struct {

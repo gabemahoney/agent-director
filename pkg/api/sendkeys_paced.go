@@ -104,6 +104,9 @@ func (r *sendKeysRun) typePaced(paneID string, launch tmux.Launch, text string, 
 	if r.env.Context != nil && r.env.Context.Err() != nil {
 		return deliveryNotStarted(r.observedRow(), "paced Claude typing did not begin because "+pacedCancelledReason+"; nothing was typed")
 	}
+	if err := r.checkRowGuard(); err != nil {
+		return err
+	}
 	if r.beforeWrite != nil {
 		if err := r.beforeWrite(); err != nil {
 			return err

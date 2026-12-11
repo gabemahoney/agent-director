@@ -112,6 +112,15 @@ type nativeSubmissionStore struct {
 	get  func(api.Spawn) api.Spawn
 	// reread injects a change at pre-input revalidation, leaving post-Enter reads separate.
 	reread func(api.Spawn) (api.Spawn, error)
+	// beforeInputGuard interleaves a hook immediately before the real authority read.
+	beforeInputGuard func()
+}
+
+func (s *nativeSubmissionStore) CheckInputGuard(ctx context.Context, launch *inputdelivery.Launch, g inputdelivery.Guard) error {
+	if s.beforeInputGuard != nil {
+		s.beforeInputGuard()
+	}
+	return s.Persistence.CheckInputGuard(ctx, launch, g)
 }
 
 func (s *nativeSubmissionStore) GetSpawn(id string) (api.Spawn, error) {
@@ -144,7 +153,13 @@ type nativeSubmissionEnv struct {
 
 func newNativeSubmissionEnv(t *testing.T) *nativeSubmissionEnv {
 	t.Helper()
-	e := &nativeSubmissionEnv{killEnv: newKillEnv(t), b: &deliveryBackend{}}
+	return newNativeSubmissionEnvOn(t, newKillEnv(t))
+}
+
+// newNativeSubmissionEnvOn shares the existing pane-answer world's store and target.
+func newNativeSubmissionEnvOn(t *testing.T, world *killEnv) *nativeSubmissionEnv {
+	t.Helper()
+	e := &nativeSubmissionEnv{killEnv: world, b: &deliveryBackend{}}
 	e.rec.WithVirtualTime(e.clock, tmux.Timeouts{Query: time.Nanosecond, Action: time.Nanosecond})
 	e.s = &nativeSubmissionStore{SendKeysStore: e.store, Persistence: e.store}
 	// Codex fallback's guarded paste uses the transport Enter call; other input a separate Enter key.
@@ -286,6 +301,8 @@ type sqliteDeliveryBackend struct {
 	limit               func(time.Time) time.Time
 	beforeCheck         func()
 	beforeCheckIdentity func()
+	beforeAdmit         func()
+	beforeLoad          func()
 }
 
 func (b *sqliteDeliveryBackend) Open(id api.InputDeliveryIdentity) (api.InputDeliverySession, error) {
@@ -294,12 +311,12 @@ func (b *sqliteDeliveryBackend) Open(id api.InputDeliveryIdentity) (api.InputDel
 		return nil, err
 	}
 	g := inputdelivery.Guard{Identity: id, RowVersion: row.RowVersion, PermissionEpoch: row.PermissionEpoch, SessionID: row.SessionID, State: row.State}
-	s, err := (inputdelivery.Native{Store: b.e.store, Context: b.ctx, Guard: g, Locks: b.locks}).Open(id)
+	s, err := (inputdelivery.Native{Store: b.e.s, Context: b.ctx, Guard: g, Locks: b.locks}).Open(id)
 	if err != nil {
 		return nil, err
 	}
 	return &sqliteDeliverySession{InputDeliverySession: s, afterSave: b.afterSave, afterClose: b.afterClose, limit: b.limit, beforeCheck: b.beforeCheck,
-		beforeCheckIdentity: b.beforeCheckIdentity}, nil
+		beforeCheckIdentity: b.beforeCheckIdentity, beforeAdmit: b.beforeAdmit, beforeLoad: b.beforeLoad}, nil
 }
 
 type sqliteDeliverySession struct {
@@ -309,6 +326,28 @@ type sqliteDeliverySession struct {
 	limit               func(time.Time) time.Time
 	beforeCheck         func()
 	beforeCheckIdentity func()
+	beforeAdmit         func()
+	beforeLoad          func()
+}
+
+func (s *sqliteDeliverySession) Load() (*api.InputDeliveryAttempt, error) {
+	if s.beforeLoad != nil {
+		s.beforeLoad()
+	}
+	return s.InputDeliverySession.Load()
+}
+
+func (s *sqliteDeliverySession) LoadGuarded(expected *int64) (*api.InputDeliveryAttempt, error) {
+	if s.beforeLoad != nil {
+		s.beforeLoad()
+	}
+	if guarded, ok := s.InputDeliverySession.(interface {
+		LoadGuarded(*int64) (*api.InputDeliveryAttempt, error)
+	}); ok {
+		return guarded.LoadGuarded(expected)
+	}
+	// Older revisions have only Load; keep the same interleaving for red runs.
+	return s.InputDeliverySession.Load()
 }
 
 // Close preserves production cleanup, then optionally loses its acknowledgement.
@@ -367,9 +406,15 @@ func (s *sqliteDeliverySession) BindIdentity(id api.InputDeliveryIdentity, adopt
 	}).BindIdentity(id, adopted)
 }
 func (s *sqliteDeliverySession) Admit(g inputdelivery.Guard, target api.InputDeliveryIdentity) error {
+	if s.beforeAdmit != nil {
+		s.beforeAdmit()
+	}
 	return s.InputDeliverySession.(interface {
 		Admit(inputdelivery.Guard, api.InputDeliveryIdentity) error
 	}).Admit(g, target)
+}
+func (s *sqliteDeliverySession) RowVersionAdmitted() bool {
+	return s.InputDeliverySession.(interface{ RowVersionAdmitted() bool }).RowVersionAdmitted()
 }
 func (s *sqliteDeliverySession) Manual() { s.InputDeliverySession.(interface{ Manual() }).Manual() }
 func (s *sqliteDeliverySession) Supports(id api.InputDeliveryIdentity) bool {

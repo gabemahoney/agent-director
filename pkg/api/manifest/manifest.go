@@ -749,6 +749,7 @@ var Verbs = []VerbDef{
 			},
 		},
 		ResultFields: []FieldDef{
+			{Name: "row_version", Type: "int", Description: "Opaque row version, advanced by every write to the row, including soft refreshes and recovery notes. Pass it back as if_row_version to send-keys or kill; it implies no state check.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 			lastTurnErroredField,
 			{Name: "busy_send", Type: "string", Description: "The published current Launch's recorded busy-send coverage. Pending or uncertain resume/reuse retains the published coverage until successful creation publishes its candidate.", Nullable: false, AllowEmpty: false, AllowedValues: []string{"covered", "not_covered"}},
 			agentDefaultsField, deliveryField, deliveryCapabilitiesField,
@@ -825,6 +826,7 @@ var Verbs = []VerbDef{
 		Callable:    true,
 		HandleFree:  false,
 		Params: []ParamDef{
+			{Name: "if_row_version", Type: "int", Description: "Optional row_version from get or get-many. A different current version is ErrRowChanged, with nothing sent or killed; err_details carries the current row_version and raw state. Negative or non-integer values are ErrInvalidFlags. Omitted: unguarded.", Required: false, Nullable: false, AllowEmpty: false, AllowedValues: nil},
 			{
 				Name:          "instance_id",
 				Type:          "string",
@@ -922,6 +924,7 @@ var Verbs = []VerbDef{
 			"ErrAgentCapabilityUnsupported",
 			"ErrInvalidFlags",
 			"ErrSpawnNotFound",
+			"ErrRowChanged",
 			"ErrCantSend",
 			"ErrSendAcceptedForceFailed",
 			"ErrSpawnNotInteractive",
@@ -1059,6 +1062,7 @@ var Verbs = []VerbDef{
 		Callable:    true,
 		HandleFree:  false,
 		Params: []ParamDef{
+			{Name: "if_row_version", Type: "int", Description: "Optional row_version from get or get-many. A different current version is ErrRowChanged, including on a finished row, with nothing sent or killed; err_details carries the current row_version and raw state. Negative or non-integer values are ErrInvalidFlags. Omitted: unguarded.", Required: false, Nullable: false, AllowEmpty: false, AllowedValues: nil},
 			{
 				Name:          "instance_id",
 				Type:          "string",
@@ -1082,6 +1086,8 @@ var Verbs = []VerbDef{
 		ErrorNames: []string{
 			"ErrInvalidFlags",
 			"ErrSpawnNotFound",
+			"ErrRowChanged",
+			"ErrStoreBusy",
 			"ErrTmuxNotAvailable",
 			"ErrTmuxKillFailed",
 			"ErrTmuxUnresponsive",

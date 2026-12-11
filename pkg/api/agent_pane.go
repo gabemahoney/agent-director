@@ -8,8 +8,9 @@ import (
 // This file holds the pane helpers the single-row verbs that act on a pane
 // share (kill, read-pane, send-keys and pause): the agent's pane in a
 // pane listing (SR-3.7) and the adoption of a lost create reply's identity
-// (SR-3.6). The adoption rules live once, in findAdoption; the single-row
-// verbs write through adoptIdentity with their own listing, and find-missing
+// (SR-3.6). The adoption rules live once, in findAdoption; action paths write
+// through rowGuard.adopt with their own listing, using adoptIdentity as its
+// unguarded helper (pause always stays unguarded), and find-missing
 // through adoptInSweep with the Sweep's listing (SR-3.6, SR-3.15, SR-11.6;
 // LFR H2). The single-row helpers make no tmux call of their own (they take
 // the verb's listing), read no environment and write no log line (SR-6.3);
@@ -45,11 +46,12 @@ type identityAdopter interface {
 }
 
 // adoption is what findAdoption found for one row, and whether its write
-// applied (adoptIdentity, adoptInSweep).
+// applied (rowGuard.adopt, its unguarded adoptIdentity helper, or adoptInSweep).
 type adoption struct {
-	// Identity is the launch identity to use for this call: the row's
-	// recorded one, with what adoption found filled in whatever the write's
-	// outcome. Its pane identity (PaneID, PanePID, PaneStarttime) counts as
+	// Identity is the candidate launch identity: the row's recorded one, with
+	// what adoption found filled in. Unguarded calls use it whatever the write's
+	// outcome; guarded callers must propagate adoption refusals before using it.
+	// Its pane identity (PaneID, PanePID, PaneStarttime) counts as
 	// the row's recorded pane identity for agent-process selection in this
 	// call (SR-3.8).
 	Identity LaunchIdentity
@@ -85,9 +87,10 @@ func adoptionNeedsListing(recorded LaunchIdentity) bool {
 // findAdoption is SR-3.6's identity decision and construction, without the
 // write, over the row's recorded launch identity, the lookup's Result, a pane
 // listing of the same socket and the start-time reader. It is the one place
-// the adoption rules live; adoptIdentity (kill, send-keys, pause) and
-// adoptInSweep (find-missing) add their own listing source and write, and
-// they are the only writers of an adoption (SR-3.6; LFR H2). read-pane calls
+// the adoption rules live; rowGuard.adopt (kill, send-keys, pause) routes
+// action-path writes, with adoptIdentity as its unguarded helper; pause
+// always stays unguarded. adoptInSweep is the separate find-missing writer
+// with the Sweep's listing (SR-3.6; LFR H2). read-pane calls
 // findAdoption directly with its own listing and uses what it found for that
 // call only, with no write (SR-3.6, SR-3.7, SR-7.5); it takes no store
 // capability, so it cannot write:
@@ -131,8 +134,8 @@ func findAdoption(recorded LaunchIdentity, res tmux.Result, panes []tmux.Pane, p
 	return a
 }
 
-// adoptIdentity is the adoption step of SR-3.6 for kill, send-keys and
-// pause, over the row as the verb read it, the lookup's Result, the verb's
+// adoptIdentity is rowGuard.adopt's unguarded helper for kill, send-keys and
+// pause (SR-3.6), over the row as the verb read it, the lookup's Result, the verb's
 // own pane listing of the same socket and the start-time reader. The identity
 // is decided and built by findAdoption. When it adds nothing the row lacks
 // (adoption not due, or nothing found), no write is made. Otherwise one

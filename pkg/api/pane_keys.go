@@ -207,6 +207,9 @@ func (r *keysRun) targetPane() (string, tmux.Launch, error) {
 // only if the text call succeeded. A failed call is mapped in the "keys may
 // have reached the pane" mode (sendFailed) with the verb's next step.
 func (r *keysRun) typeText(paneID string, launch tmux.Launch, text string, enter bool) error {
+	if err := r.checkRowGuard(); err != nil {
+		return err
+	}
 	if r.beforeWrite != nil {
 		if err := r.beforeWrite(); err != nil {
 			return err

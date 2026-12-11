@@ -693,9 +693,10 @@ func TestListSubagentsHasSRDErrorNames(t *testing.T) {
 }
 
 // TestKillHasSRDErrorNames pins kill's ErrorNames, and Client.Kill's "Errors:"
-// list, to SR-1.7's five names and empty-ID ErrInvalidFlags (b.2ix).
+// list, to SR-1.7's names, empty-ID ErrInvalidFlags (b.2ix) and the
+// conditional row refusal ErrRowChanged (b.rho).
 func TestKillHasSRDErrorNames(t *testing.T) {
-	assertErrorNames(t, "kill", "Kill", true, "ErrInvalidFlags", "ErrSpawnNotFound", "ErrTmuxKillFailed", "ErrTmuxNotAvailable",
+	assertErrorNames(t, "kill", "Kill", true, "ErrInvalidFlags", "ErrSpawnNotFound", "ErrRowChanged", "ErrStoreBusy", "ErrTmuxKillFailed", "ErrTmuxNotAvailable",
 		"ErrTmuxSessionConflict", "ErrTmuxUnresponsive")
 }
 
@@ -752,12 +753,13 @@ func TestMakeTemplateHasErrorNames(t *testing.T) {
 // pane answer's request not open or still being answered, the pane's hash and
 // a pane answer's write lock; step 2c's hold of a plain call while a request
 // is not proven gone; and ErrCantSend, a busy-send option for an agent busy
-// send does not cover (SR-9.2).
+// send does not cover (SR-9.2), and the conditional row refusal ErrRowChanged
+// (b.rho).
 func TestSendKeysHasInteractErrorNames(t *testing.T) {
 	assertErrorNames(t, "send-keys", "SendKeys", true, "ErrAgentCapabilityUnsupported", "ErrSendKeysWhileRelayed", "ErrSpawnNotFound",
 		"ErrSpawnNotInteractive", "ErrSubmissionUnconfirmed", "ErrTmuxNotAvailable", "ErrTmuxSendKeys", "ErrTmuxSessionConflict", "ErrTmuxUnresponsive",
 		"ErrInvalidFlags", "ErrRelayFallenBack", "ErrDialogMaybeOpen", "ErrCodexTurnErrored", "ErrNoOpenPermissionRequest", "ErrAlreadyDecided",
-		"ErrPaneAnswerInProgress", "ErrPaneChanged", "ErrStoreBusy", "ErrCantSend", "ErrSendAcceptedForceFailed")
+		"ErrPaneAnswerInProgress", "ErrPaneChanged", "ErrStoreBusy", "ErrCantSend", "ErrSendAcceptedForceFailed", "ErrRowChanged")
 }
 
 // TestForceAndLookupVerbsHaveErrorNames pins force-delivery's, get-force's and

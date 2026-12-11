@@ -906,7 +906,8 @@ func (e *killEnv) assertNoCalls(t *testing.T, kinds ...tmux.Call) {
 func (e *killEnv) assertRowUnchanged(t *testing.T, id string, before apitest.SpawnColumns) {
 	t.Helper()
 	if after := e.columns(t, id); !reflect.DeepEqual(after, before) {
-		t.Errorf("row %s changed:\n got %+v\nwant %+v", id, after, before)
+		// Columns contain the launch token: never render them on a regression.
+		t.Errorf("row %s changed; want every column unchanged", id)
 	}
 }
 

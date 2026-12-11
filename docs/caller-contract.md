@@ -146,6 +146,59 @@ To end a live row (`pending` included) and relaunch its id:
    For every Claude route above, state [delivery](#delivery-setting) on the
    new call unless its Template supplies it.
 
+## Guarding an action with a row version
+
+`get` and each `get-many` entry return `row_version`, an opaque integer.
+`list` and `status` do not return it. Read the row, decide whether the action
+is appropriate, then pass that exact version as `if_row_version` to
+`send-keys` or `kill` (CLI `--if-row-version`, Go `IfRowVersion`, TypeScript
+`if_row_version`). Zero is a supplied version; omission leaves the call
+unguarded and preserves its ordinary behavior. No other verb accepts this guard.
+
+Every write to the row advances its version, including soft refreshes and
+recovery notes from reads or `sweep`/`find-missing`. Even a read can make a
+returned version stale immediately. Treat the number only as a value to
+pass back: it is neither a state-change count nor a launch identifier.
+For raw state-change time, use [`state_changed_at`](#state-change-time).
+The guard implies no state check; the caller decides which observed state
+permits its action.
+
+The guard applies to every `send-keys` form: text, named or literal keys,
+pane answers and covered sends. A negative or non-integer guard returns
+`ErrInvalidFlags` before any row read or action. MCP also refuses explicit
+`null`; omit the key for an unguarded call. TypeScript requires a non-negative
+safe integer. An unknown ID returns `ErrSpawnNotFound`, even when an
+unguarded covered-send repeat could replay a stored result. A differing version
+then returns `ErrRowChanged` before the existing state, coverage, relay,
+dialog and pane checks. A stale `kill` on an `ended` or `missing` row is also
+refused, before its ordinary no-op success.
+
+The leading `ErrInvalidFlags` rule concerns malformed guards only. Existing
+validations keep their positions. Send-form validation of keys, hashes,
+`n_lines` and pane-answer combinations remains after the row read and guard
+comparison, once the row is known not covered. After existing pre-read
+validations pass, a well-formed guard on an absent row returns
+`ErrSpawnNotFound` and a stale version returns
+`ErrRowChanged`, even if the send form is also malformed. With a matching
+guard, the malformed form returns `ErrInvalidFlags` after the read; nothing
+is sent. Covered sends retain their own form validation.
+
+`ErrRowChanged` means nothing was sent or killed. Its `err_details` contains
+only the current `row_version` and raw lifecycle `state`; TypeScript exposes
+`ErrRowChanged` and `RowChangedDetails`. Read the row and decide again.
+Do not automatically retry with the version from the error. A guarded `kill`
+can also return `ErrStoreBusy` when its final check cannot acquire the store
+lock in time; nothing was killed. Retry only within the original call's
+allowances, retaining the original guard.
+
+The version is checked on the initial row read and again at the last
+accepted preparation or admission boundary before the first send or kill.
+The call excludes its own row writes and checks this precondition only once
+at that boundary, not between input chunks. A hook can still write after
+that check commits and before tmux receives the action. Covered sends guard
+admission, not the later asynchronous handover. The guard does not make a
+store check and a tmux action atomic.
+
 ## CLI arguments
 
 The global flags `--store-path`, `--home`, `--tmux-command` and

@@ -108,10 +108,13 @@ func readStoredMessages(t *testing.T, path, id string) []storedMessage {
 	var out []storedMessage
 	for rows.Next() {
 		var m storedMessage
+		var wait sql.NullString
+		var since sql.NullInt64
 		if err := rows.Scan(&m.id, &m.seq, &m.at, &m.mode, &m.confirmed, &m.text, &m.size, &m.sha,
-			&m.place, &m.reserved, &m.class, &m.wait, &m.since); err != nil {
+			&m.place, &m.reserved, &m.class, &wait, &since); err != nil {
 			t.Fatal(err)
 		}
+		m.wait, m.since = wait.String, since.Int64
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -376,6 +379,109 @@ func TestBusySendAdmissionArbitratesPairFirst(t *testing.T) {
 			}
 			if after := readAdmissionInbox(t, path, id); after != before {
 				t.Errorf("inbox %+v after the call; want it unchanged at %+v", after, before)
+			}
+		})
+	}
+}
+
+// b.rho: the optional caller precondition precedes pair replay/conflict and
+// admission, while omission retains deleted-target replay. It is never stored
+// as Message custody or written back through the caller's pointer.
+func TestRowGuardBusySendAdmission(t *testing.T) {
+	cases := []struct {
+		name                                             string
+		replay, hook, deleted, unguarded, zero, conflict bool
+	}{
+		{name: "matching admission"},
+		{name: "matching replay", replay: true},
+		{name: "stale admission", hook: true},
+		{name: "stale replay", replay: true, hook: true},
+		{name: "stale guard before pair conflict", replay: true, hook: true, conflict: true},
+		{name: "zero is a guard", zero: true},
+		{name: "guarded deleted replay", replay: true, deleted: true},
+		{name: "unguarded deleted replay", replay: true, deleted: true, unguarded: true},
+		{name: "unguarded refreshed replay", replay: true, hook: true, unguarded: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, path := storefix.OpenTempStore(t)
+			id := admissionAgent(t, path, "")
+			f := &v5Store{t: t, path: path, s: s}
+			confirmed := true
+			req := store.BusySendAdmissionRequest{InstanceID: id, Text: []byte("guarded message"),
+				CallerUUID: uuid.NewString(), DeliveryRequestID: "guarded-request", Confirmed: &confirmed}
+			var owner store.BusySendAdmission
+			var err error
+			if tc.replay {
+				owner, err = s.AdmitBusySend(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			expected := rvExamine(t, f, id).RowVersion
+			if tc.zero {
+				expected = 0
+				if rvExamine(t, f, id).RowVersion == 0 {
+					t.Fatal("zero guard case needs a nonzero stored version")
+				}
+			}
+			originalExpected := expected
+			if !tc.unguarded {
+				req.IfRowVersion = &expected
+			}
+			if tc.hook {
+				rvSoftRefresh(t, f, id)
+			}
+			rowBefore := f.rawColumns(id)
+			if tc.deleted {
+				deleteCoveredForTest(t, s, id)
+				current, err := s.ReadBusySendResult(req.CallerUUID, req.DeliveryRequestID)
+				if err != nil || current.Result == nil {
+					t.Fatalf("read owned pair after deletion: result present %t, error %T", current.Result != nil, err)
+				}
+				owner.Result = *current.Result
+			}
+			if tc.conflict {
+				req.Text = []byte("different message")
+			}
+			before, messages := readAdmissionInbox(t, path, id), readStoredMessages(t, path, id)
+			got, err := s.AdmitBusySend(req)
+			refused := !tc.unguarded && (tc.deleted || tc.hook || tc.zero)
+			switch {
+			case !tc.unguarded && tc.deleted:
+				if !errors.Is(err, store.ErrSpawnNotFound) {
+					t.Errorf("absent guarded admission must refuse before replay; got %T", err)
+				}
+			case refused:
+				assertRowGuardMismatch(t, err, rowBefore.RowVersion.(int64), store.StateWaiting)
+			case tc.replay:
+				if err != nil || got.Outcome != store.BusySendReplayed || got.WakePath != "" || !reflect.DeepEqual(got.Result, owner.Result) {
+					t.Errorf("matching/unguarded pair must replay the unchanged owner; got outcome %q, error %T", got.Outcome, err)
+				}
+			default:
+				if err != nil || got.Outcome != store.BusySendAdmitted {
+					t.Errorf("matching guard must admit; got outcome %q, error %T", got.Outcome, err)
+				}
+			}
+			if refused && got.Outcome != "" {
+				t.Error("refused caller guard exposed an accepted or replayed result")
+			}
+			if refused || tc.replay {
+				if readAdmissionInbox(t, path, id) != before || !reflect.DeepEqual(readStoredMessages(t, path, id), messages) {
+					t.Error("refused/replayed admission changed custody, Results, reservations or sequence")
+				}
+			}
+			if tc.replay {
+				lookup, err := s.ReadBusySendResult(req.CallerUUID, req.DeliveryRequestID)
+				if err != nil || lookup.Result == nil || !reflect.DeepEqual(*lookup.Result, owner.Result) {
+					t.Error("guard processing changed the owned pair's Result")
+				}
+			}
+			if !tc.deleted && !reflect.DeepEqual(f.rawColumns(id), rowBefore) {
+				t.Error("admission guard changed the spawns row")
+			}
+			if expected != originalExpected {
+				t.Error("admission refreshed the caller's expected version through its pointer")
 			}
 		})
 	}

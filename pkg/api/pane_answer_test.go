@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -44,6 +45,133 @@ func paKinds(calls []tmuxfix.SocketCall) []tmux.Call {
 const linesPane = "one\n\x1b[1mtwo\x1b[0m\nthree\n\nfive\nsix\n\n  \n\n"
 
 var linesPaneLast = map[int]string{2: "five\nsix\n", 5: "two\nthree\n\nfive\nsix\n"}
+
+// b.rho: stale versions win over relay/dialog/hash refusals, including a hook
+// after target lookup. The transaction boundary itself is covered below.
+func TestPaneAnswerRowVersion(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"relay", "dialog", "hash", "late intent", "match"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newCodexPAEnv(t)
+			tok := storefix.TestRequestTokenA
+			params := p.answer(tok, "allow", "Escape")
+			if mode == "relay" {
+				params = p.plain("go")
+			}
+			if mode == "dialog" {
+				if err := p.sendKeys(p.answer(tok, "allow", "Escape")); err != nil {
+					t.Fatal(err)
+				}
+				params = p.plain("go")
+			}
+			if mode == "hash" {
+				params.ExpectPaneSHA256 = api.PaneSHA256("other pane\n")
+			}
+			row, err := p.st.GetSpawn(p.r.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			params.IfRowVersion = ptr(row.RowVersion)
+			if mode != "match" && mode != "late intent" {
+				params.IfRowVersion = ptr(row.RowVersion - 1)
+			}
+			before := p.request(t, tok)
+			injected := false
+			if mode == "late intent" {
+				p.rec.AfterCall(tmux.CallLookup, func(tmuxfix.SocketCall, error) {
+					if injected {
+						return
+					}
+					injected = true
+					row = p.softRowHook(t, p.r.ID)
+					before = p.request(t, tok)
+				})
+			}
+			run := p.sendKeysRun(params)
+			if mode == "match" {
+				if run.err != nil {
+					t.Fatal(run.err)
+				}
+				assertOneKey(t, run.calls, p.r.Spawn.Identity.PaneID, "Escape", paneAnswerBeforeKey...)
+				return
+			}
+			if mode == "late intent" && !injected {
+				t.Fatal("late hook never ran")
+			}
+			for _, c := range run.calls {
+				if c.Call == tmux.CallSendKey || c.Call == tmux.CallSendText || c.Call == tmux.CallSendEnter {
+					t.Error("stale pane answer sent input")
+				}
+			}
+			if after := p.request(t, tok); !reflect.DeepEqual(after, before) {
+				t.Error("stale guard changed permission request or pane intent")
+			}
+			assertRowChanged(t, run.err, row)
+		})
+	}
+}
+
+type rowGuardPaneStore struct {
+	api.SendKeysStore
+	beforeIntent func()
+}
+
+func (s rowGuardPaneStore) RecordPaneIntent(id, token, as string, sender api.ProcessIdentity, now func() time.Time, wait time.Duration, check api.PaneCheck) (api.PaneIntent, bool, error) {
+	s.beforeIntent()
+	return s.SendKeysStore.RecordPaneIntent(id, token, as, sender, now, wait, check)
+}
+
+// b.rho TR1: no input journal can consume the guard before RecordPaneIntent's
+// real transaction. Its callback must refuse a hook just before BEGIN.
+func TestPaneAnswerRowVersionIntentBoundary(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"omitted", "match", "changed"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newCodexPAEnv(t)
+			tok := storefix.TestRequestTokenA
+			params := p.answer(tok, "allow", "Escape")
+			row, err := p.st.GetSpawn(p.r.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode != "omitted" {
+				params.IfRowVersion = ptr(row.RowVersion)
+			}
+			before := p.request(t, tok)
+			columns := p.columns(t, p.r.ID)
+			intents := 0
+			s := rowGuardPaneStore{SendKeysStore: p.store, beforeIntent: func() {
+				intents++
+				if mode != "match" {
+					row = p.softRowHook(t, p.r.ID)
+					columns = p.columns(t, p.r.ID)
+				}
+			}}
+			_, err = api.SendKeys(s, p.rec, api.SendKeysEnv{Input: noJournalDeliveryBackend{}, Relay: p.view(),
+				Self: func() api.ProcessIdentity { return p.self }, IntentHold: p.hold}, params)
+			if intents != 1 {
+				t.Fatalf("intent transactions = %d; want one", intents)
+			}
+			p.assertRowUnchanged(t, p.r.ID, columns)
+			if mode == "changed" {
+				p.assertNothingSent(t)
+				if !reflect.DeepEqual(p.request(t, tok), before) {
+					t.Error("refused callback changed request or intent fields")
+				}
+				assertRowChanged(t, err, row)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertOneKey(t, p.rec.SocketCallsOf(tmux.CallSendKey), p.r.Spawn.Identity.PaneID, "Escape")
+			p.assertNoCalls(t, tmux.CallSendText, tmux.CallSendEnter)
+			if p.request(t, tok).PaneAnswer != store.PaneAnswerSent {
+				t.Error("accepted answer did not record sent")
+			}
+		})
+	}
+}
 
 // TestReadPaneSHA256AndSendKeysHashCheck (b.146 rule 7): read-pane's
 // pane_sha256 is the SHA-256 of exactly the bytes it returns, ANSI read or

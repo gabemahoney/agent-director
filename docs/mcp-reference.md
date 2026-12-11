@@ -131,6 +131,7 @@ Identity/state/session/tmux socket.
 
 ### Output schema
 
+- `row_version`: type=int — Opaque row version, advanced by every write to the row, including soft refreshes and recovery notes. Pass it back as if_row_version to send-keys or kill; it implies no state check.
 - `last_turn_errored`: type=bool? — Live observation of the current Codex session's latest rollout task boundary: true for task_complete with payload.error present (its value is never read), false for a clean completion or the next task_started. Always present on get and get-many rows; null for other agents or unavailable bounded rollout evidence. Independent of state settling; input or a menu answer alone does not clear it. Not menu detection, composer readiness or permission to replay input.
 - `busy_send`: type=string — The published current Launch's recorded busy-send coverage. Pending or uncertain resume/reuse retains the published coverage until successful creation publishes its candidate.
 - `agent_defaults`: type=object? — Covered Agents only (omitted otherwise): the published Agent Defaults a Message takes when its send names none, send_mode and confirmed_delivery, and the experimental confirm_from_transcripts.
@@ -206,6 +207,7 @@ Covered: Held. Else text+Enter (empty text: Enter only). ErrCodexTurnErrored: re
 
 ### Input schema
 
+- `if_row_version`: type=int, required=false — Optional row_version from get or get-many. A different current version is ErrRowChanged, with nothing sent or killed; err_details carries the current row_version and raw state. Negative or non-integer values are ErrInvalidFlags. Omitted: unguarded.
 - `instance_id`: type=string, required=true — Id of the live Spawn to drive.
 - `text`: type=string, required=false — Text to type into the Spawn's input. `\r` stripped pre-send; `\n` preserved as newline-in-input. Empty/omitted: nothing typed (Enter only, unless no_enter or key). Exclusive with key; must be empty on a pane answer. A Covered Agent's Message is this text byte for byte, never typed: empty or invalid UTF-8 is ErrInvalidFlags; C0 control characters other than TAB and LF (NUL and CR included) are ErrCantSend, reason text_kind; a first non-whitespace / or ! is reason agent_command; over its limits, text_bytes or prompt_size (get's delivery_capabilities).
 - `delivery_request_id`: type=string, required=false — Owns one native ordinary text attempt on this launch (1-128 letters, digits, underscore or hyphen). Retry the same id and normalized text to observe without replay, after state, relay, dialog and ordinary-Codex error guards pass; those guards precede the unusable-name check. An errored Codex row returns ErrCodexTurnErrored instead of reconciling. A fresh id permits an intentional identical native turn. Omitted ids conservatively reuse the last confirmed identical native payload. Unresolved or unreadable/corrupt native evidence blocks fallback resends too; discovering old proof never dispatches a different request. Fallback pane input has no native request deduplication guarantee. Exclusive with manual key, no_enter, pane hash and permission answers. For a Covered Agent instead: a confirmed send's Message ID, any nonempty UTF-8, only with caller_uuid; omitted, AD makes a UUID; given empty, null or not valid UTF-8, ErrInvalidFlags.
@@ -237,6 +239,7 @@ Covered: Held. Else text+Enter (empty text: Enter only). ErrCodexTurnErrored: re
 - `ErrAgentCapabilityUnsupported`
 - `ErrInvalidFlags`
 - `ErrSpawnNotFound`
+- `ErrRowChanged`
 - `ErrCantSend`
 - `ErrSendAcceptedForceFailed`
 - `ErrSpawnNotInteractive`
@@ -341,6 +344,7 @@ End current live launch's agent (pending included): pane and labelled session by
 
 ### Input schema
 
+- `if_row_version`: type=int, required=false — Optional row_version from get or get-many. A different current version is ErrRowChanged, including on a finished row, with nothing sent or killed; err_details carries the current row_version and raw state. Negative or non-integer values are ErrInvalidFlags. Omitted: unguarded.
 - `instance_id`: type=string, required=true — Id of the Spawn to kill.
 
 ### Output schema
@@ -351,6 +355,8 @@ End current live launch's agent (pending included): pane and labelled session by
 
 - `ErrInvalidFlags`
 - `ErrSpawnNotFound`
+- `ErrRowChanged`
+- `ErrStoreBusy`
 - `ErrTmuxNotAvailable`
 - `ErrTmuxKillFailed`
 - `ErrTmuxUnresponsive`

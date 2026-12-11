@@ -521,3 +521,17 @@ test.each(["StatusResult", "GetResult", "ListRow"])(
     else expect(body).toMatch(/\breadiness_unavailable\?\s*:\s*string\s*;/);
   }
 );
+
+// b.rho: the public declarations keep versions on full rows only and the
+// guard optional on exactly the two approved actions.
+test("public-surface: row version fields and refusal details (b.rho)", () => {
+  const golden = typesGolden();
+  expect(interfaceBody(golden, "GetResult")).toMatch(/\brow_version\s*:\s*number\s*;/);
+  expect(interfaceBody(golden, "GetManyResult")).toMatch(/\bspawns\s*:\s*GetResult\[\]\s*;/);
+  for (const name of ["StatusResult", "ListRow"]) expect(interfaceBody(golden, name)).not.toMatch(/\brow_version\b/);
+  for (const name of ["SendKeysParams", "KillParams"]) expect(interfaceBody(golden, name)).toMatch(/\bif_row_version\?\s*:\s*number\s*;/);
+  for (const name of ["PauseParams", "ResumeParams", "DecideParams"]) expect(interfaceBody(golden, name)).not.toMatch(/\bif_row_version\b/);
+  const errors = fs.readFileSync(path.join(fixtureDir, "errors.d.ts.golden"), "utf-8");
+  expect(interfaceBody(golden, "RowChangedDetails").trim().split(/\n\s*/)).toEqual(["row_version: number;", "state: string;"]);
+  expect(errors).toContain("class ErrRowChanged extends AgentDirectorError");
+});

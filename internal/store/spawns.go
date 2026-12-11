@@ -1287,8 +1287,12 @@ var adoptIdentitySQL = `UPDATE spawns
 // assignment (adoptIdentitySet). read-pane, resume's pre-launch check, reuse
 // and expire never write an adoption.
 func (s *Store) AdoptIdentityIfUnchanged(instanceID string, examined RowSnapshot, id LaunchIdentity) (CondResult, error) {
+	return s.adoptIdentityIfUnchanged(instanceID, examined, id, nil)
+}
+
+func (s *Store) adoptIdentityIfUnchanged(instanceID string, examined RowSnapshot, id LaunchIdentity, expected *int64) (CondResult, error) {
 	args := append(adoptIdentityArgs(id), instanceID)
-	res, err := s.execBusySendEstablished(instanceID, adoptIdentitySQL, append(args, snapshotMatchArgs(examined)...)...)
+	res, err := s.execGatedHookEstablishedGuarded(instanceID, HookGate{}, "", adoptIdentitySQL, nil, expected, append(args, snapshotMatchArgs(examined)...)...)
 	if err != nil {
 		return 0, fmt.Errorf("store: adopt identity: %w", err)
 	}

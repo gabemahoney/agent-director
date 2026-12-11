@@ -1,4 +1,5 @@
 import { test, expect } from "bun:test";
+import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ErrInvalidFlags, ErrTooManyIds, type GetManyResult } from "../../src/index.js";
@@ -66,3 +67,27 @@ test("get-many: no, empty and repeated ids, and over the cap with a repeat, are 
     }
   });
 }, 15_000);
+
+// b.rho: read the stored versions independently of the CLI result, so a
+// default zero on either full-row transport cannot satisfy this assertion.
+test("get/get-many: stored row versions, absent on list/status (b.rho)", async () => {
+  await withTempHome(async (home) => {
+    const store = homeStore(home);
+    const ids = ["version-a", "version-b"];
+    for (const id of ids) runHelper("seed-spawn", { store, id, state: "ended", "create-store": true });
+    const db = new Database(store, { readonly: true });
+    let expected: number[];
+    try {
+      expected = ids.map((id) => (db.query("SELECT row_version FROM spawns WHERE instance_id = ?").get(id) as { row_version: number }).row_version);
+    } finally { db.close(); }
+    expect(expected.every((version) => version > 0)).toBe(true);
+    using client = await openClient(store);
+    const many = await client.getMany({ instance_ids: ids });
+    expect(many.spawns.map((row) => row.row_version)).toEqual(expected);
+    for (const [i, id] of ids.entries()) {
+      expect((await client.get({ instance_id: id })).row_version).toBe(expected[i]!);
+      expect(Object.keys(await client.status({ instance_id: id }))).not.toContain("row_version");
+    }
+    for (const row of (await client.list({})).spawns) expect(Object.keys(row)).not.toContain("row_version");
+  });
+}, 10_000);

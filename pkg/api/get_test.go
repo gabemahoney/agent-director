@@ -27,6 +27,39 @@ func seedWaiting(t *testing.T, dbPath, id string, opts ...apitest.SpawnOption) {
 	}
 }
 
+// b.rho: project the stored integer exactly, including zero, without adding
+// it to status or the Light Row. Finished rows avoid Active Check writes.
+func TestGetRowVersion(t *testing.T) {
+	t.Parallel()
+	for _, version := range []int64{0, 37, 9223372036854775807} {
+		t.Run(strconv.FormatInt(version, 10), func(t *testing.T) {
+			e := newKillEnv(t)
+			e.seedRow(t, killRowSpec{ID: "versioned", State: store.StateEnded, Opts: []apitest.SpawnOption{apitest.WithRowVersion(version)}})
+			c, _ := e.client(t)
+			row, err := c.Get("versioned")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw, ok := jsonField(t, row, "row_version"); !ok || string(raw) != strconv.FormatInt(version, 10) {
+				t.Errorf("row_version = %s (present %v); want stored integer %d", raw, ok, version)
+			}
+			status, err := c.Status("versioned")
+			if err != nil {
+				t.Fatal(err)
+			}
+			listed, err := c.List(api.ListParams{})
+			if err != nil || len(listed.Spawns) != 1 {
+				t.Fatalf("list: %v, rows %d", err, len(listed.Spawns))
+			}
+			for _, out := range []any{status, listed.Spawns[0]} {
+				if _, ok := jsonField(t, out, "row_version"); ok {
+					t.Errorf("row_version leaked onto status/list")
+				}
+			}
+		})
+	}
+}
+
 // openDB opens the store at dbPath, closing it when the test ends.
 func openDB(t *testing.T, dbPath string) *store.Store {
 	t.Helper()
@@ -44,7 +77,7 @@ func openDB(t *testing.T, dbPath string) *store.Store {
 // every other field zero (b.4nt); confirmations keeps its three records, each
 // with all five keys.
 const emptyConfirmationJSON = `{"status":"","confirmed_at":null,"source":null,"checked_at":null,"reason":null}`
-const emptyGetJSON = `{"last_turn_errored":null,"context":` + contextfix.UnknownJSON + `,"instance_id":"","parent_id":"","state":"","failure_reason":null,"family_state":"",` +
+const emptyGetJSON = `{"row_version":0,"last_turn_errored":null,"context":` + contextfix.UnknownJSON + `,"instance_id":"","parent_id":"","state":"","failure_reason":null,"family_state":"",` +
 	`"process_liveness":"","confirmations":{"state":` + emptyConfirmationJSON + `,"process_liveness":` + emptyConfirmationJSON +
 	`,"displayed_state":` + emptyConfirmationJSON + `},"cwd":"","agent":"","tmux_session_name":"",` +
 	`"agent_args":[],"relay_mode":"","jsonl_path":"","session_id":"","labels":{},` +
