@@ -59,6 +59,120 @@ func notesRecords(t *testing.T, s *Store, id string) []string {
 	return queryStrings(t, s.db, `SELECT conversation_id || ':' || text FROM notes WHERE instance_id = '`+id+`' ORDER BY conversation_id`)
 }
 
+// notesCoreSnapshot keeps all durable facts except the optional Notes table.
+func notesCoreSnapshot(t *testing.T, path string) map[string]any {
+	t.Helper()
+	dump := dbDump(t, path)
+	for key := range dump {
+		if key == "table notes" || key == "rows notes" || key == "fk notes" || strings.Contains(key, "sqlite_autoindex_notes_") {
+			delete(dump, key)
+		}
+	}
+	return dump
+}
+
+// TestSetNotesStorageContract (b.oxn SR-1.3/SR-4.2) exercises the standalone
+// entry point's absent-table refusals, first write, replacement and clear.
+func TestSetNotesStorageContract(t *testing.T) {
+	s, path := openTempStore(t)
+	id := busyLaunchInsert(t, s, AgentClaude)
+	before := dbDump(t, path)
+	digest, _ := busySendCoreDigest(t, s.db)
+	version := userVersion(t, s.db)
+	for _, tc := range []struct {
+		name, id, text string
+		want           error
+	}{
+		{"unknown replace", "absent", notesText, ErrSpawnNotFound},
+		{"unknown clear", "absent", "", ErrSpawnNotFound},
+		{"known clear", id, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := s.SetNotes(tc.id, tc.text); !errors.Is(err, tc.want) {
+				t.Fatalf("SetNotes = %v; want %v", err, tc.want)
+			}
+			if !reflect.DeepEqual(before, dbDump(t, path)) {
+				t.Fatal("refused or empty write created a row, Notes table or record")
+			}
+		})
+	}
+	for _, text := range []string{notesText, "replacement\n🙂", ""} {
+		if err := s.SetNotes(id, text); err != nil {
+			t.Fatal(err)
+		}
+		wantNotes(t, s, id, text)
+		want := 1
+		if text == "" {
+			want = 0
+		}
+		busyLaunchWantCount(t, s, want, `SELECT count(*) FROM notes WHERE instance_id=?`, id)
+		gotDigest, _ := busySendCoreDigest(t, s.db)
+		if !reflect.DeepEqual(before, notesCoreSnapshot(t, path)) || gotDigest != digest || userVersion(t, s.db) != version {
+			t.Fatal("SetNotes changed core schema, data, identity or row_version")
+		}
+	}
+}
+
+// TestSetNotesBindingFailures (b.oxn SR-2.1/SR-4.2) reuses two representative
+// damaged bindings from TestNotesReadBindingFailures, before and after DDL.
+func TestSetNotesBindingFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name, query string
+		candidate   bool
+	}{
+		{"missing binding without table", `UPDATE spawns SET busy_conversation_id=NULL`, false},
+		{"invalid candidate with table", `UPDATE busy_conversations SET store_id='0000000000000000' WHERE publication='candidate'`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, path := openTempStore(t)
+			id := busyLaunchInsert(t, s, AgentClaude)
+			if tc.candidate {
+				busyLaunchFinish(t, s, id)
+				busyLaunchStageWith(t, s, id, "reuse", AgentClaude, "1122334455667788", func(sp *Spawn) { sp.Notes = notesText })
+			}
+			// Deliberately corrupt an existing production-created binding.
+			mustExec(t, s.db, tc.query)
+			before := dbDump(t, path)
+			for _, text := range []string{"replacement", ""} {
+				if err := s.SetNotes(id, text); err == nil || errors.Is(err, ErrSpawnNotFound) {
+					t.Fatalf("SetNotes = %v; want binding error", err)
+				}
+				if !reflect.DeepEqual(before, dbDump(t, path)) {
+					t.Fatal("invalid binding write changed core, Notes or schema")
+				}
+			}
+		})
+	}
+}
+
+// TestSetNotesPreservesPublished (b.oxn SR-2.2/SR-4.2) changes only the
+// candidate's Notes; its published record must still be available to restore.
+func TestSetNotesPreservesPublished(t *testing.T) {
+	s, path := openTempStore(t)
+	id := busyLaunchInsertWith(t, s, AgentClaude, func(sp *Spawn) { sp.Notes = notesText })
+	old := busyLaunchFinish(t, s, id)
+	prior, _, err := s.ReadForReuse(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := busyLaunchStageWith(t, s, id, "reuse", AgentClaude, "1122334455667788", func(sp *Spawn) { sp.Notes = "candidate" })
+	before := notesCoreSnapshot(t, path)
+	for _, text := range []string{"changed candidate", ""} {
+		if err := s.SetNotes(id, text); err != nil {
+			t.Fatal(err)
+		}
+		wantNotes(t, s, id, text)
+		busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM notes WHERE instance_id=? AND conversation_id=? AND text=?`, id, old.BusyConversationID, notesText)
+		if !reflect.DeepEqual(before, notesCoreSnapshot(t, path)) {
+			t.Fatal("candidate Notes write changed core facts or row_version")
+		}
+	}
+	if res, err := s.RestoreAfterFailedReuse(id, v, prior.Life, time.Unix(4, 0)); err != nil || res != CondApplied {
+		t.Fatalf("restore = %v, %v; want CondApplied", res, err)
+	}
+	wantNotes(t, s, id, notesText)
+}
+
 // TestNotesStorageContract (b.oxn SR-1): Notes alone cannot change the core,
 // and their first DDL must roll back with their caller's transaction.
 func TestNotesStorageContract(t *testing.T) {
@@ -96,12 +210,7 @@ func TestNotesStorageContract(t *testing.T) {
 		}
 		busyLaunchWantCount(t, s, want, `SELECT count(*) FROM notes WHERE instance_id=?`, id)
 	}
-	after := dbDump(t, path)
-	for key := range after {
-		if key == "table notes" || key == "rows notes" || key == "fk notes" || strings.Contains(key, "sqlite_autoindex_notes_") {
-			delete(after, key)
-		}
-	}
+	after := notesCoreSnapshot(t, path)
 	gotDigest, _ := busySendCoreDigest(t, s.db)
 	if !reflect.DeepEqual(before, after) || gotDigest != digest || !reflect.DeepEqual(version, queryStrings(t, s.db, "PRAGMA user_version")) {
 		t.Fatal("Notes changed core schema, data, identity or row_version")

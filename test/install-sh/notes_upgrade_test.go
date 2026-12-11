@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
@@ -122,6 +123,28 @@ if err!=nil{panic(err)}
 	slices.Sort(ids)
 	if !slices.Equal(selected, ids) {
 		t.Fatalf("migrated label selection=%v; want %v", selected, ids)
+	}
+	// E2 changes the actual released rows, not new rows in a migrated schema.
+	c, err := api.New(api.Options{StorePath: db, ConfigPath: filepath.Join(h.New, "config.toml")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, id := range ids {
+		for _, text := range []string{"changed migrated Notes\n雪", ""} {
+			got, err := c.SetNotes(api.SetNotesParams{InstanceID: id, Notes: &text})
+			if err != nil || got != (api.SetNotesResult{InstanceID: id}) {
+				t.Fatalf("migrated SetNotes(%s) = %+v, %v", id, got, err)
+			}
+			one, err := c.Get(id)
+			if err != nil || one.Notes == nil || *one.Notes != text {
+				t.Fatalf("migrated Get(%s) did not show changed Notes: %v", id, err)
+			}
+			batch, err := c.GetMany([]string{id})
+			if err != nil || len(batch.Spawns) != 1 || len(batch.NotFound) != 0 || batch.Spawns[0].Notes == nil || *batch.Spawns[0].Notes != text {
+				t.Fatalf("migrated GetMany(%s) did not show changed Notes: %v", id, err)
+			}
+		}
 	}
 	// The migrated store accepts production Notes input on every retained kind;
 	// no public spawn Notes parameter or raw Notes seeding is involved.

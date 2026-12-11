@@ -79,9 +79,9 @@ func notesAbsent(ctx context.Context, conn *sql.Conn) (bool, error) {
 	return false, nil
 }
 
-// writeNotes is the only Notes writer, shared by spawn, reuse and the
-// Switching Resume's copy. All future Notes writers, including set-notes,
-// MUST reuse it. It owns no transaction: the caller holds a write
+// writeNotes is the only Notes writer, shared by spawn, reuse, set-notes and
+// the Switching Resume's copy. All future Notes writers MUST reuse it.
+// It owns no transaction: the caller holds a write
 // transaction on conn and must roll it back on any error, including DDL or
 // pruning failure. It changes only Notes, never a core row or row_version.
 func (s *Store) writeNotes(ctx context.Context, conn *sql.Conn, instanceID, text string) error {
@@ -189,6 +189,16 @@ func (s *Store) ReadNotes(instanceID string, maxWait time.Duration) (string, err
 		return "", fmt.Errorf("store: read Notes: %w", err)
 	}
 	return text, nil
+}
+
+// SetNotes replaces the Current Conversation's Notes, or clears them for
+// empty text. The shared writer checks the row and binding before any Notes
+// DDL or write, on the same connection and under the same write lock.
+// No core row or row_version changes, and no trail event is emitted.
+func (s *Store) SetNotes(instanceID, notes string) error {
+	return s.inWriteTx(DefaultLockWait, func(ctx context.Context, conn *sql.Conn) error {
+		return s.writeNotes(ctx, conn, instanceID, notes)
+	})
 }
 
 // Keep driver diagnostics (including trigger messages) out of errors that

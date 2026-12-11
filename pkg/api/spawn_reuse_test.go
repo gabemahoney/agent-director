@@ -57,6 +57,74 @@ func TestSpawnReuseNotesRefusedBeforeWrites(t *testing.T) {
 	}
 }
 
+// b.oxn: changed Notes follow the reset/publication boundary, not row state.
+func TestSetNotesReuseOrdering(t *testing.T) {
+	// Serial: it owns HOME and checks the entire trail around Notes calls.
+	home := withTempHome(t)
+	for _, tc := range []struct {
+		name, changed string
+		before, fail  bool
+	}{
+		{"before reset", "changed before reset", true, false},
+		{"pending replace publishes", notesPrivacyMarker + " changed", false, false},
+		{"pending clear publishes", "", false, false},
+		{"pending replace restores", notesPrivacyMarker + " changed", false, true},
+		{"pending clear restores", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newReuseEnv(t)
+			r := e.seedReusable(t, agentGone, reuseRowSpec{Age: time.Hour, Opts: []apitest.SpawnOption{apitest.WithNotes("old published")}})
+			c, logs := e.client(t)
+			w := &hookedReuseStore{st: e.st}
+			prior := busyFacts(t, e.dbPath, r.ID)
+			changed := false
+			change := func() {
+				changed = true
+				if _, err := setNotesQuiet(t, c, e.rec, logs, api.SetNotesParams{InstanceID: r.ID, Notes: &tc.changed}); err != nil {
+					t.Fatal(err)
+				}
+				assertChangedNotes(t, c, r.ID, tc.changed)
+			}
+			if tc.before {
+				w.afterRead(change)
+			}
+			w.afterReset(func() {
+				if e.columns(t, r.ID).State != store.StatePending {
+					t.Fatal("reuse did not commit its reset")
+				}
+				assertChangedNotes(t, c, r.ID, "reuse spawn")
+				if !tc.before {
+					change()
+				}
+			})
+			if tc.fail {
+				e.rec.Script(r.Socket, tmuxfix.Script{Failure: tmux.FailNoServer, ExitStatus: 1, Times: 1}, tmux.CallCreate)
+			}
+			mark := trailMark(t)
+			_, reuseLogs, err := e.reuseWith(t, w, reuseParams(t, r, reuseRequest{Notes: "reuse spawn"}))
+			if !changed {
+				t.Fatal("Notes change did not run at the reuse boundary")
+			}
+			facts := busyFacts(t, e.dbPath, r.ID)
+			want := tc.changed
+			if tc.before {
+				want = "reuse spawn"
+			}
+			if tc.fail {
+				assertLaunchSentinel(t, err, tmux.ErrTmuxSessionCreate)
+				want = "old published"
+				if facts.Binding != prior.Binding || e.columns(t, r.ID).State != store.StateEnded || len(ptRecords(t, mark, rutRestored, r.ID)) != 1 {
+					t.Fatal("failed reuse did not restore the published conversation")
+				}
+			} else if err != nil || facts.Binding == prior.Binding || len(ptRecords(t, mark, rutReused, r.ID)) != 1 {
+				t.Fatalf("reuse did not publish a new conversation: %v", err)
+			}
+			assertChangedNotes(t, c, r.ID, want)
+			assertNotesPrivate(t, e.rec, []string{adConfigDir(home), r.Trust.dir}, mark, logs.String(), reuseLogs, fmt.Sprint(err))
+		})
+	}
+}
+
 func TestSpawnReuseNotesReplaceAndClear(t *testing.T) {
 	// Serial: it owns HOME and checks every newly appended trail record.
 	withTempHome(t)

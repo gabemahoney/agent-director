@@ -669,6 +669,46 @@ func TestResumeMoveNotApplied(t *testing.T) {
 	}
 }
 
+// b.oxn: a failed ordinary resume restores the row while keeping a Notes
+// commit made after the move's snapshot, before the guarded restore.
+func TestSetNotesFailedResumeRestore(t *testing.T) {
+	// Serial: it owns HOME and checks the entire trail around the Notes call.
+	home := withTempHome(t)
+	e := newResumeEnv(t)
+	r := e.seedResumable(t, store.StateEnded, apitest.WithNotes("published before resume"))
+	prior := seedBusyCoveredConversation(t, e.dbPath, r.ID)
+	changed := false
+	text := notesPrivacyMarker + " during failed resume"
+	e.store.afterMove(func() {
+		before, err := e.st.GetSpawn(r.ID)
+		if err != nil || before.State != store.StatePending {
+			t.Fatalf("resume did not move: %v", err)
+		}
+		if _, err := setNotesQuiet(t, e.c, e.rec, e.logs, api.SetNotesParams{InstanceID: r.ID, Notes: &text}); err != nil {
+			t.Fatal(err)
+		}
+		after, err := e.st.GetSpawn(r.ID)
+		if err != nil || after.RowVersion != before.RowVersion {
+			t.Fatal("Notes advanced the restore's guarded row_version")
+		}
+		changed = true
+	})
+	e.rec.Script(tmuxfix.AnySocket, tmuxfix.Script{Failure: tmux.FailUnavailable, ExitStatus: 1, Times: 1}, tmux.CallCreate)
+	mark := trailMark(t)
+	_, err := e.resume(r.ID)
+	assertOneSentinel(t, err, api.ErrTmuxNotAvailable)
+	if !changed || e.store.restores != 1 {
+		t.Fatal("resume did not attempt its restore after the Notes commit")
+	}
+	row := assertSpawnNotes(t, e.c, r.ID, text)
+	if row.State != store.StateEnded || busyFacts(t, e.dbPath, r.ID).Binding != prior.Binding {
+		t.Fatal("ordinary resume did not restore the same published conversation")
+	}
+	assertChangedNotes(t, e.c, r.ID, text)
+	assertResumeEvents(t, mark, r.ID, "ad.resume.moved_to_pending", "ad.resume.restored")
+	assertNotesPrivate(t, e.rec, []string{adConfigDir(home)}, mark, e.logs.String(), err.Error())
+}
+
 // TestResumeRestore (SR-8.5, SR-5.8, SR-13.2 path (i), SR-14; AC-RES-06,
 // AC-RES-07, AC-RES-12): an unresponsive create leaves the row pending; any
 // other failure gets one restore, which applied puts the row back but for the

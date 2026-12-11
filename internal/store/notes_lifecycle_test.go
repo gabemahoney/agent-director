@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,7 +11,57 @@ import (
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 	"github.com/google/uuid"
+	"modernc.org/sqlite"
 )
+
+// TestSetNotesRollbackAndPrune (b.oxn SR-4.2) fails cleanup after replacement:
+// both the old text and obsolete record survive until a successful retry.
+func TestSetNotesRollbackAndPrune(t *testing.T) {
+	f := newV5Store(t)
+	r := seedReuseRow(t, f, reuseSpec{opts: []apitest.SpawnOption{
+		apitest.WithAgent(store.AgentClaude), apitest.WithNotes("published Notes"),
+	}})
+	fresh := reuseFresh("", false)
+	fresh.Notes = "obsolete Notes"
+	reset := rrDoReset(t, f, r.id, fresh)
+	if res, err := f.rrRestore(reset, reset.version); err != nil || res != store.CondApplied {
+		t.Fatalf("prepare obsolete Notes = %v, %v; want CondApplied", res, err)
+	}
+	if rows := store.NotesSnapshotForTest(t, f.path)["rows notes"].([]string); len(rows) != 2 {
+		t.Fatalf("published and obsolete Notes records = %d; want 2", len(rows))
+	}
+	remove := storefix.InjectWriteFailure(t, f.path, storefix.WriteFailNotesDelete, r.id)
+	before := store.NotesSnapshotForTest(t, f.path)
+	const replacement = "replacement Notes\n雪"
+	err := f.s.SetNotes(r.id, replacement)
+	var cause *sqlite.Error
+	if err == nil || !errors.As(err, &cause) || !strings.Contains(cause.Error(), "injected write failure: Notes delete") {
+		t.Fatalf("SetNotes = %v; want the canonical Notes cleanup failure", err)
+	}
+	if strings.Contains(err.Error(), replacement) {
+		t.Fatal("SetNotes error exposed Notes")
+	}
+	if !reflect.DeepEqual(before, store.NotesSnapshotForTest(t, f.path)) {
+		t.Fatal("failed SetNotes committed replacement, cleanup or core changes")
+	}
+	remove()
+	before = store.NotesSnapshotForTest(t, f.path)
+	if err := f.s.SetNotes(r.id, replacement); err != nil {
+		t.Fatalf("retry after removing fault: %v", err)
+	}
+	if text, err := f.s.ReadNotes(r.id, 0); err != nil || text != replacement {
+		t.Fatalf("retry Notes = %q, %v; want replacement", text, err)
+	}
+	after := store.NotesSnapshotForTest(t, f.path)
+	if rows := after["rows notes"].([]string); len(rows) != 1 {
+		t.Fatalf("retry retained %d Notes records; want only the current record", len(rows))
+	}
+	delete(before, "rows notes")
+	delete(after, "rows notes")
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("successful retry changed core facts, row_version or schema")
+	}
+}
 
 // TestNotesLifecycleRollback (b.oxn SR-2.4/SR-3) fails at the canonical Notes
 // writer, after core writes. Pruning failure is after the copy INSERT too.
