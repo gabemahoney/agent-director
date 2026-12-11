@@ -24,6 +24,9 @@ type busySendAdmitter interface {
 
 var _ busySendAdmitter = (*store.Store)(nil)
 
+// busySendTouchWake is the send call's single content-free hint.
+var busySendTouchWake = store.TouchBusySendWake
+
 // sendKeysRawKeys are send-keys' raw-key parameters, which a Covered Agent's
 // send takes none of (SR-1.5), in manifest order.
 var sendKeysRawKeys = []string{"no_enter", "key", "expect_pane_sha256", "n_lines", "request_token", "as"}
@@ -66,7 +69,7 @@ func coveredSendMalformed(format string, args ...any) error {
 // uncertain commit can still name its pair. allow_pending is accepted and
 // does nothing.
 func coveredAdmissionRequest(p SendKeysParams, callerUUID *string) (store.BusySendAdmissionRequest, error) {
-	req := store.BusySendAdmissionRequest{InstanceID: p.InstanceID, Text: []byte(p.Text), DeliveryRequestID: p.DeliveryRequestID, Confirmed: p.ConfirmedDelivery}
+	req := store.BusySendAdmissionRequest{InstanceID: p.InstanceID, Text: []byte(p.Text), DeliveryRequestID: p.DeliveryRequestID, Confirmed: p.ConfirmedDelivery, IfRowVersion: p.IfRowVersion}
 	if named := p.rawKeysNamed(); len(named) > 0 {
 		return req, coveredSendMalformed("a Covered Agent's send takes no %s; send the text alone, and use tmux with record-pane-answer for keys on the pane", strings.Join(named, ", "))
 	}
@@ -125,6 +128,7 @@ func (r *sendKeysRun) sendCovered(row *Spawn, params SendKeysParams, callerUUID 
 		return fmt.Errorf("send-keys %s: the store cannot admit busy-send Messages; nothing was stored, sent or typed", params.InstanceID)
 	}
 	adm, err := admitter.AdmitBusySend(req)
+	err = rowGuardError(err)
 	var refusal *store.BusySendRefusal
 	switch {
 	case errors.As(err, &refusal):
@@ -167,7 +171,7 @@ func (r *sendKeysRun) sendCovered(row *Spawn, params SendKeysParams, callerUUID 
 		}
 	}
 	if wake != "" {
-		store.TouchBusySendWake(wake)
+		busySendTouchWake(wake)
 	}
 	return nil
 }
@@ -212,7 +216,7 @@ func (r *sendKeysRun) forceAfterSend(row *Spawn, req store.BusySendAdmissionRequ
 	if adm.Outcome == store.BusySendAdmitted {
 		defer func() {
 			if force.HandoverID == "" {
-				store.TouchBusySendWake(adm.WakePath)
+				busySendTouchWake(adm.WakePath)
 			}
 		}()
 	}

@@ -38,7 +38,7 @@ moves to `working`; see [PermissionRequest relay path](#permissionrequest-relay-
 Subagent session events do not change the main session.
 
 For Claude, a non-string value of `session_id`, `source`, `origin`,
-`turn_id`, `prompt` or `file_path` counts as missing; state and subagent
+`turn_id`, `prompt` or `prompt_id` counts as missing; state and subagent
 tracking continue. This includes `null`.
 
 State reads apply the configured [settle time](configuration.md#settle-time-state).
@@ -51,7 +51,7 @@ For Claude and Codex, a `SessionStart` from the current launch keeps `working`,
 row's recorded id, whatever its source. `source: "compact"` also keeps these
 states across a session-id change. A preserved state starts no new settle
 time and keeps the idle evidence used by permission recovery. Session identity
-and transcript updates, and Claude's watch path and startup wake, still apply.
+and transcript updates, and Claude's busy-send startup handling, still apply.
 
 Other cases report `waiting`, including a new launch or a different session
 such as a real `/clear`. Activity under a new session id while the row still
@@ -123,21 +123,25 @@ on each effect, hookless turn ends and remaining delayed-event limits, see
 
 ### Busy-send delivery to a covered Claude launch
 
-A Claude launch that busy send covers also registers one `FileChanged` entry
-with `asyncRewake` and one synchronous `PostToolBatch` entry. Neither is a
-state-tracking hook or reports state. The launch's main `SessionStart`
-creates the launch's private wake file and returns it in `watchPaths`.
+A Claude launch that busy send covers registers a delivering `FileChanged`
+entry with no matcher and `asyncRewake`, followed by a watch-only entry whose
+matcher is the absolute wake path and whose `hooks` list is empty. It also
+registers one synchronous `PostToolBatch` entry. These report no state.
+The private wake file exists before Claude starts; Claude watches it during
+process setup, before SessionStart. The launch's main `SessionStart` normally
+returns no `watchPaths` and touches once for eligible Held Messages after its
+own update is recorded. Paths the matcher cannot name use SessionStart's
+`watchPaths` instead; see the [wake-delivery gaps](caller-contract.md#wake-delivery-gaps).
 
 The wake file carries no content. agent-director touches it when it accepts a
 Message, and again at a current main-agent `Stop`, `StopFailure` or idle-prompt
 `Notification` while Messages are Held, or claimed by a
 [force call that never ended](caller-contract.md#stored-force-attempts).
-[Startup repeats wake hints within a finite budget](caller-contract.md#launch-end-resume-and-reuse)
-to cover a delayed watch on an eligible launch.
 A confirmed [transcript turn recovery](caller-contract.md#lost-end-of-turn-reports)
 can also touch it once under the conditions in that contract. This is a
 best-effort wake hint; only the owned `FileChanged` callback delivers.
-On each touch the `FileChanged` hook checks the agent again. It either writes
+On any FileChanged callback of its launch, whatever `file_path` names, the
+delivering hook checks the agent again. It either writes
 one whole prompt to stderr and exits 2, so Claude Code hands that prompt to
 the agent as [Stop-hook feedback](caller-contract.md#wait-turn-delivery-and-waits),
 or writes nothing and exits 0:

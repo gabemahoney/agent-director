@@ -292,31 +292,20 @@ func TestResumeTrailFailOpen(t *testing.T) {
 	}
 }
 
-// TestResumeTrailFailOpenChild runs the resumes with a 0500 .config/agent-director and prints their lines.
+// TestResumeTrailFailOpenChild runs with only the trail file read-only and prints the resumes' lines.
 func TestResumeTrailFailOpenChild(t *testing.T) {
 	t.Parallel()
 	prefix := os.Getenv(rpvChildEnv)
 	if prefix == "" {
 		t.Skip("run only as TestResumeTrailFailOpen's child")
 	}
-	adDir := adConfigDir(apiTrailDir)
-	if err := os.MkdirAll(adDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.Chmod(adDir, 0o500); err != nil {
-		t.Fatalf("chmod: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(adDir, 0o700) })
+	readOnlyAPITrail(t)
 	if err := trail.Emit(context.Background(), "ad.test.resume_probe", map[string]any{}); err == nil {
 		t.Fatal("trail write succeeded; want it to fail")
 	}
 
 	for _, l := range rpvFailOpenRuns(t, prefix) {
 		fmt.Println(rpvLinePrefix + l)
-	}
-
-	if _, err := os.Stat(apiTrailFilePath()); !os.IsNotExist(err) {
-		t.Errorf("trail file stat err = %v; want it never created", err)
 	}
 }
 

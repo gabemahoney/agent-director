@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +16,177 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// rowGuardAdmissionStore retains real admission and injects a hook just before
+// its transaction, so API tests cannot pass by checking only the initial read.
+type rowGuardAdmissionStore struct {
+	*store.Store
+	beforeAdmit func()
+	afterAdmit  func()
+
+	initialRow *api.Spawn
+
+	afterRefusal func(error)
+}
+
+func (s *rowGuardAdmissionStore) GetSpawn(id string) (api.Spawn, error) {
+	if s.initialRow != nil {
+		row := *s.initialRow
+		s.initialRow = nil
+		return row, nil
+	}
+	return s.Store.GetSpawn(id)
+}
+
+func (s *rowGuardAdmissionStore) AdmitBusySend(req store.BusySendAdmissionRequest) (store.BusySendAdmission, error) {
+	if s.beforeAdmit != nil {
+		hook := s.beforeAdmit
+		s.beforeAdmit = nil
+		hook()
+	}
+	result, err := s.Store.AdmitBusySend(req)
+	if err != nil && s.afterRefusal != nil {
+		s.afterRefusal(err)
+	}
+	if err == nil && s.afterAdmit != nil {
+		hook := s.afterAdmit
+		s.afterAdmit = nil
+		hook()
+	}
+	return result, err
+}
+
+// b.rho/TR2: coverage-loss re-entry keeps the original caller guard. Replay
+// the earlier covered snapshot, then use real uncovered admission and a hook
+// after its refusal, so only the re-entry can detect that later row write.
+func TestBusySendRowVersionCoverageLoss(t *testing.T) {
+	t.Parallel()
+	for _, guard := range []string{"stale", "match", "absent"} {
+		t.Run(guard, func(t *testing.T) {
+			e := newKillEnv(t)
+			e.rowAgent = store.AgentDroid
+			r := e.seedRow(t, killRowSpec{})
+			seedBusyCovered(t, e, r.ID)
+			observed, err := e.st.GetSpawn(r.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Arrange both sides of the coverage transition during setup;
+			// the wrapper returns the earlier real snapshot once.
+			if err := apitest.SeedBusySendCoverage(e.dbPath, r.ID, store.BusySendNotCovered, store.BusySendNotCovered); err != nil {
+				t.Fatal(err)
+			}
+			s := &rowGuardAdmissionStore{Store: e.st, initialRow: &observed}
+			current := observed
+			before := e.columns(t, r.ID)
+			refusals := 0
+			s.afterRefusal = func(err error) {
+				var refusal *store.BusySendRefusal
+				if !errors.As(err, &refusal) || refusal.Reason != store.BusySendRefuseAgentNotCovered {
+					t.Fatalf("admission error = %v; want agent_not_covered", err)
+				}
+				refusals++
+				if guard != "match" {
+					current = e.softRowHook(t, r.ID)
+					before = e.columns(t, r.ID)
+				}
+			}
+			p := api.SendKeysParams{InstanceID: r.ID, Text: "coverage lost"}
+			if guard != "absent" {
+				p.IfRowVersion = ptr(observed.RowVersion)
+			}
+			counts := storefix.ReadBusySendCounts(t, e.dbPath)
+			res, err := api.SendKeys(s, e.rec, api.SendKeysEnv{Relay: api.RelayView{Procs: e.pc, Now: e.clock.Now}, Sleep: e.sleep}, p)
+			if refusals != 1 {
+				t.Fatalf("coverage refusals = %d; want exactly one before re-entry", refusals)
+			}
+			if got := storefix.ReadBusySendCounts(t, e.dbPath); got != counts {
+				t.Error("coverage-loss call stored admission, pair, input or force records")
+			}
+			e.assertRowUnchanged(t, r.ID, before)
+			if guard == "stale" {
+				assertRowChanged(t, err, current)
+				e.assertNoTmuxCall(t)
+				if !reflect.DeepEqual(res, api.SendKeysResult{}) {
+					t.Error("stale re-entry returned a send result")
+				}
+			} else {
+				if err != nil || res.Delivery != nil {
+					t.Fatalf("coverage-loss fallback: delivery=%v err=%v", res.Delivery != nil, err)
+				}
+				e.assertDelivered(t, r.Socket, r.Spawn.Identity.PaneID, p.Text)
+			}
+		})
+	}
+}
+
+// b.rho: admission and pair replay keep the caller's guard, including force
+// sends. An absent target refuses before deleted-record replay when guarded.
+func TestBusySendRowVersion(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"match", "stale", "late admission", "replay", "deleted replay", "after admission"} {
+		t.Run(mode, func(t *testing.T) {
+			ne := newNativeSubmissionEnv(t)
+			e := ne.killEnv
+			r := e.seedRow(t, killRowSpec{})
+			seedBusyCovered(t, e, r.ID)
+			s := &rowGuardAdmissionStore{Store: e.st}
+			p := api.SendKeysParams{InstanceID: r.ID, Text: "guarded", CallerUUID: ptr(busyCaller), ConfirmedDelivery: ptr(true), DeliveryRequestID: "row-guard"}
+			if mode == "replay" || mode == "deleted replay" {
+				if _, err := api.SendKeys(s, e.rec, ne.env, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			row, err := e.st.GetSpawn(r.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.IfRowVersion = ptr(row.RowVersion)
+			if mode == "stale" || mode == "replay" {
+				row = e.softRowHook(t, r.ID)
+			}
+			if mode == "deleted replay" {
+				deleteCoveredRow(t, e.st, r.ID)
+			}
+			if mode != "match" {
+				p.Force = ptr(true)
+			}
+			injected := false
+			if mode == "late admission" {
+				s.beforeAdmit = func() { injected = true; row = e.softRowHook(t, r.ID) }
+			}
+			if mode == "after admission" {
+				s.afterAdmit = func() { injected = true; e.softRowHook(t, r.ID) }
+			}
+			counts := storefix.ReadBusySendCounts(t, e.dbPath)
+			res, err := api.SendKeys(s, e.rec, ne.env, p)
+			e.assertNoTmuxCall(t)
+			if mode == "match" || mode == "after admission" {
+				if err != nil || res.Delivery == nil {
+					t.Fatalf("matching covered guard: delivery=%v err=%v", res.Delivery != nil, err)
+				}
+				if got := storefix.ReadBusySendCounts(t, e.dbPath); got.Messages != counts.Messages+1 {
+					t.Error("matching guard did not admit one Message")
+				}
+				if mode == "after admission" && (!injected || res.Force == nil) {
+					t.Error("accepted send must continue to its force after a later row write")
+				}
+				return
+			}
+			if mode == "late admission" && !injected {
+				t.Fatal("admission hook never ran")
+			}
+			if after := storefix.ReadBusySendCounts(t, e.dbPath); after != counts {
+				t.Error("refused guard created message, pair, input, or force records")
+			}
+			if mode == "deleted replay" {
+				assertOneName(t, err, "ErrSpawnNotFound")
+			} else {
+				assertRowChanged(t, err, row)
+			}
+		})
+	}
+}
 
 // assertCantSendDetails fails unless err is ErrCantSend alone with exactly want.
 func assertCantSendDetails(t *testing.T, err error, want api.CantSendDetails) {

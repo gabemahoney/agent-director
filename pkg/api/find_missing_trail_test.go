@@ -24,6 +24,30 @@ func apiTrailFilePath() string {
 	return filepath.Join(adConfigDir(apiTrailDir), "ad-trail.jsonl")
 }
 
+// readOnlyAPITrail isolates a child's trail failure from launch preparation.
+// It leaves the config directory writable and checks that no event was appended.
+func readOnlyAPITrail(t *testing.T) {
+	t.Helper()
+	path := apiTrailFilePath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if data, err := os.ReadFile(path); err != nil || len(data) != 0 {
+			t.Errorf("read-only trail = %q, %v; want no appended events", data, err)
+		}
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
 // apiTrail is the api trail file parsed so far: the file only ever grows in
 // this process (the singleton appends one whole line per Emit; no test in
 // this process truncates, replaces or removes it), so each read parses only

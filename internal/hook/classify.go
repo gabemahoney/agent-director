@@ -87,9 +87,6 @@ type payload struct {
 	// it, for the main agent's take evidence (recordClaudeSighting).
 	Prompt   string `json:"prompt"`
 	PromptID string `json:"-"` // Decoded only by Claude's tolerant wire type.
-	// FilePath is a FileChanged hook's changed path. Only Claude's table
-	// reads it, for busy send's owned wake (handleClaudeWake).
-	FilePath string `json:"file_path"`
 }
 
 // decodePayload applies the agent's classification type policy. Cursor and
@@ -127,7 +124,6 @@ func decodeClaudePayload(raw []byte, dst *payload) error {
 		TurnID           json.RawMessage `json:"turn_id"`
 		Prompt           json.RawMessage `json:"prompt"`
 		PromptID         json.RawMessage `json:"prompt_id"`
-		FilePath         json.RawMessage `json:"file_path"`
 	}
 	var p payload
 	if err := json.Unmarshal(raw, &p); err != nil {
@@ -149,7 +145,6 @@ func decodeClaudePayload(raw []byte, dst *payload) error {
 	dst.TurnID = rawString(p.TurnID)
 	dst.Prompt = rawString(p.Prompt)
 	dst.PromptID = rawString(p.PromptID)
-	dst.FilePath = rawString(p.FilePath)
 	return nil
 }
 
@@ -314,11 +309,6 @@ type ClassifyResult struct {
 	// (no agent_id), for AD's own sighting of a wake it issued (SR-3.5); empty
 	// for every other hook. It is never logged or written to the row.
 	Prompt string
-
-	// FilePath is a Claude FileChanged hook's changed path verbatim, which
-	// busy send's owned wake compares with its Launch's wake endpoint
-	// (handleClaudeWake); empty for every other hook.
-	FilePath string
 
 	// PayloadSessionID is a Claude payload's own session_id verbatim, which
 	// busy send's delivery authority requires to agree with SessionID when
@@ -552,7 +542,6 @@ func classifyClaude(p payload) ClassifyResult {
 		// Busy send's owned wake (SR-3.4): not a state report. Handle routes
 		// it to handleClaudeWake, which writes no state.
 		res.SoftRefresh = true
-		res.FilePath = p.FilePath
 	case EventNamePostToolBatch:
 		// Busy send's owned steer (SR-3.4): a tool boundary, not a state
 		// report, turn start or end, permission resolution or proof a tool

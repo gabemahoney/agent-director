@@ -65,6 +65,7 @@ export {
   ErrTmuxSessionConflict,
   ErrTmuxKillFailed,
   ErrSpawnNotInteractive,
+  ErrRowChanged,
   ErrSubmissionUnconfirmed,
   ErrDeliveryUnsupported,
   ErrDeliveryMissing,
@@ -143,6 +144,7 @@ export type {
 export type {
   TooManyIdsDetails,
   InvalidNotesDetails,
+  RowChangedDetails,
   PauseTimeoutDetails,
   RelayFallenBackDetails,
   OpenRequestFacts,

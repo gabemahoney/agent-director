@@ -28,8 +28,8 @@ func runResumeDelegation(args []string) int {
 		fmt.Fprintln(os.Stderr, "resume delegation: expired request")
 		return 1
 	}
-	// Setup and filesystem calls have no context API. Like the startup wake,
-	// this private process cannot survive its inherited absolute deadline.
+	// Setup and filesystem calls have no context API. This private process
+	// cannot survive its inherited absolute deadline.
 	stop := time.AfterFunc(time.Until(request.Deadline), func() { os.Exit(1) })
 	defer stop.Stop()
 	if err := os.Setenv("HOME", request.Home); err != nil {

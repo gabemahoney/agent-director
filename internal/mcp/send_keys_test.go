@@ -15,12 +15,13 @@ import (
 // empty text is refused).
 func TestSendKeysMCPEmptyText(t *testing.T) {
 	for _, tc := range []struct{ name, state, args string }{
+		{"matching zero guard (b.rho)", store.StateWaiting, `{"instance_id":"` + killMCPID + `","text":"","if_row_version":0}`},
 		{"live row", store.StateWaiting, `{"instance_id":"` + killMCPID + `","text":""}`},
 		{"pending row with allow_pending", store.StatePending, `{"instance_id":"` + killMCPID + `","text":"","allow_pending":true}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
-			e.seed(t, killMCPID, tc.state, apitest.WithAgent("droid"))
+			e.seed(t, killMCPID, tc.state, apitest.WithAgent("droid"), apitest.WithRowVersion(0))
 			seedOurs(t, e.rec, e.storePath)
 
 			toolResult(t, callTool(t, e.d, "send_keys", tc.args))

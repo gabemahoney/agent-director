@@ -289,7 +289,7 @@ func TestQualificationRerunNeedsCurrentCapture(t *testing.T) {
 	ledger.Identity.Previous = "unit-seal"
 	var oldSelection []string
 	for _, phase := range q.Registry() {
-		if phase.ID == q.DeliverySwitchPhase {
+		if phase.ID == q.DeliverySwitchPhase || phase.ID == q.StaticWakePhase {
 			continue
 		}
 		oldSelection = append(oldSelection, phase.ID)
@@ -299,7 +299,7 @@ func TestQualificationRerunNeedsCurrentCapture(t *testing.T) {
 	prior := q.QualificationSummary{Schema: q.Schema, Identity: old}
 	// Synthetic aggregate inputs, not recordings or assertions of live success.
 	for _, phase := range q.Registry() {
-		if phase.ID == q.DeliverySwitchPhase {
+		if phase.ID == q.DeliverySwitchPhase || phase.ID == q.StaticWakePhase {
 			continue
 		}
 		var checks []runner.Result
@@ -508,7 +508,7 @@ func TestDeliverySwitchPreservesFullScope(t *testing.T) {
 	phases := map[string][]runner.Result{}
 	selected := []string{}
 	for _, p := range q.Registry() {
-		if p.ID == q.DeliverySwitchPhase {
+		if p.ID == q.DeliverySwitchPhase || p.ID == q.StaticWakePhase {
 			continue
 		}
 		selected = append(selected, p.ID)

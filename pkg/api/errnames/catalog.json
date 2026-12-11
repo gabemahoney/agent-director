@@ -150,6 +150,11 @@
     "description": ""
   },
   {
+    "name": "ErrRowChanged",
+    "package": "api",
+    "description": "if_row_version differs from the current row version; nothing was sent or killed. err_details carries the current row_version and raw state, including for a finished row."
+  },
+  {
     "name": "ErrSendKeysWhileRelayed",
     "package": "api",
     "description": ""

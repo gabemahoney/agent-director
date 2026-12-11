@@ -17,7 +17,8 @@
 #   PATH=/opt/driver/delay-create-tmux:/opt/driver/early-hook-claude:$PATH \
 #       agent-director spawn --agent claude --delivery busy_send --cwd /tmp
 #
-# Every argument is ignored. The hook's files go in
+# The --settings JSON is checked before the hook runs (b.uc7); other arguments
+# are ignored. The hook's files go in
 # ${EARLY_HOOK_DIR:-/tmp/early-hook-claude}/<AGENT_DIRECTOR_INSTANCE_ID>/:
 #
 #   pid           this process's pid (the pane process)
@@ -28,6 +29,8 @@
 #   out, err      the hook's stdout and stderr
 #   ended         `date +%s%N` just after the hook exits
 #   rc            the hook's exit status, written last
+#   wake          derived wake path, checked before SessionStart
+#   wake-check.rc, wake-check.err  static-watch/file check status and diagnostics
 #
 # If AGENT_DIRECTOR_INSTANCE_ID is unset or not [A-Za-z0-9._-]+, no hook runs.
 
@@ -35,6 +38,17 @@ id="${AGENT_DIRECTOR_INSTANCE_ID:-}"
 if [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]]; then
     dir="${EARLY_HOOK_DIR:-/tmp/early-hook-claude}/$id"
     mkdir -p "$dir"
+    settings=""
+    while [ "$#" -gt 0 ]; do
+        if [ "$1" = --settings ] && [ "$#" -gt 1 ]; then
+            settings="$2"
+            break
+        fi
+        shift
+    done
+    python3 /opt/driver/assert-claude-wake.py "$id" --settings "$settings" \
+        >"$dir/wake" 2>"$dir/wake-check.err"
+    printf '%s\n' "$?" >"$dir/wake-check.rc"
     printf '%s\n' "$$" >"$dir/pid"
     sid="$(cat /proc/sys/kernel/random/uuid)"
     printf '%s\n' "$sid" >"$dir/session_id"

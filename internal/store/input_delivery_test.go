@@ -36,7 +36,7 @@ type inputStoreFixture struct {
 	meta    []byte
 }
 
-func newInputStore(t *testing.T) *inputStoreFixture {
+func newInputStore(t *testing.T, leaveUnbound ...bool) *inputStoreFixture {
 	t.Helper()
 	s, path := storefix.OpenTempStore(t)
 	li := store.LaunchIdentity{Token: "fedcba9876543210", Socket: apitest.TestSocket, PaneID: apitest.TestPaneID, PanePID: apitest.TestPanePID, PaneStarttime: apitest.LinuxProcStarttime}
@@ -65,9 +65,11 @@ func newInputStore(t *testing.T) *inputStoreFixture {
 	}
 	i.PaneID, i.PID, i.Starttime = li.PaneID, li.PanePID, li.PaneStarttime
 	g := inputdelivery.Guard{Identity: i, RowVersion: row.RowVersion, PermissionEpoch: row.PermissionEpoch, State: row.State, SessionID: session}
-	committed, err = s.BindInputLaunch(context.Background(), *committed, g)
-	if err != nil {
-		t.Fatal(err)
+	if len(leaveUnbound) == 0 || !leaveUnbound[0] {
+		committed, err = s.BindInputLaunch(context.Background(), *committed, g)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	f.l, f.g = committed, g
 	f.a, err = inputdelivery.NewAttempt(i, "hello <>& café 🌍", map[string]inputdelivery.Watermark{f.rollout: f.mark(f.meta)})
@@ -109,6 +111,119 @@ func (f *inputStoreFixture) proof() []byte {
 	f.a.Phase = "submitted"
 	f.a.Proof = &inputdelivery.Proof{Path: f.rollout, SessionID: f.g.SessionID, RecordID: "turn-1", Offset: int64(len(f.meta)), Raw: raw, RawSHA256: inputdelivery.Hash(raw)}
 	return raw
+}
+
+// b.rho: public mismatches/absence precede native ownership checks, including
+// the already-bound shortcut, and a matching public guard retains ErrStale.
+func TestRowGuardInputPreconditions(t *testing.T) {
+	for _, operation := range []string{"bind", "already bound", "native intent", "manual intent"} {
+		for _, mode := range []string{"match", "public stale", "both stale", "launch stale", "captured stale", "absent"} {
+			t.Run(operation+"/"+mode, func(t *testing.T) {
+				f := newInputStore(t, operation == "bind")
+				id := f.g.Identity.InstanceID
+				vf := &v5Store{t: t, path: f.path, s: f.s}
+				expected := f.g.RowVersion // also exercises pointer-to-zero
+				g, launch := f.g, *f.l
+				if mode == "public stale" || mode == "both stale" || mode == "launch stale" {
+					rvSoftRefresh(t, vf, id)
+				}
+				current := rvExamine(t, vf, id)
+				if mode == "public stale" || mode == "launch stale" {
+					g.RowVersion = current.RowVersion
+				}
+				if mode == "launch stale" {
+					launch.Revision++
+				}
+				if mode == "captured stale" {
+					g.RowVersion++
+				}
+				if mode == "absent" {
+					g.Identity.InstanceID = "absent-row-guard"
+				}
+				g.IfRowVersion = &expected
+				originalExpected := expected
+				if operation == "manual intent" {
+					g.Manual = true
+					f.a.Phase, f.a.ManualInterference = "manual_input", true
+				}
+				rowBefore := vf.rawColumns(id)
+				var got *inputdelivery.Launch
+				var attempt *inputdelivery.Attempt
+				var err error
+				if operation == "bind" || operation == "already bound" {
+					got, err = f.s.BindInputLaunch(context.Background(), launch, g)
+				} else {
+					got, attempt, err = f.s.SaveInputAttempt(context.Background(), launch, g, f.a)
+				}
+				switch mode {
+				case "match":
+					if err != nil || got == nil || (operation == "native intent" || operation == "manual intent") && attempt == nil {
+						t.Errorf("matching public and native guards must succeed; got %T", err)
+					}
+				case "captured stale":
+					if !errors.Is(err, inputdelivery.ErrStale) {
+						t.Errorf("matching public guard must retain captured ErrStale; got %T", err)
+					}
+				case "absent":
+					if !errors.Is(err, store.ErrSpawnNotFound) {
+						t.Errorf("public missing row must precede native ErrStale; got %T", err)
+					}
+				default:
+					assertRowGuardMismatch(t, err, current.RowVersion, current.State)
+				}
+				stored, readErr := f.s.ReadInputLaunch(context.Background(), f.l.Identity.Token)
+				if readErr != nil || stored == nil {
+					t.Fatal("could not read durable input launch")
+				}
+				storedAttempt, readErr := f.s.ReadInputAttempt(context.Background(), *stored, f.a.RequestID)
+				if readErr != nil {
+					t.Fatal("could not read durable input attempt")
+				}
+				if mode != "match" {
+					if got != nil || attempt != nil || !reflect.DeepEqual(stored, f.l) || storedAttempt != nil {
+						t.Error("refused public/native guard exposed success or changed a journal record")
+					}
+				} else if !reflect.DeepEqual(stored, got) || !reflect.DeepEqual(storedAttempt, attempt) {
+					t.Error("matching guard result differs from durable launch/attempt")
+				}
+				if !reflect.DeepEqual(vf.rawColumns(id), rowBefore) || expected != originalExpected {
+					t.Error("input precondition changed the spawns row or caller's expected version")
+				}
+			})
+		}
+	}
+}
+
+// b.rho: optional public preconditions belong to individual calls, never to
+// persisted journal ownership. Re-supplying one compares again; nil clears it.
+func TestRowGuardInputPreconditionIsCallOwned(t *testing.T) {
+	f := newInputStore(t)
+	id := f.g.Identity.InstanceID
+	vf := &v5Store{t: t, path: f.path, s: f.s}
+	expected := f.g.RowVersion
+	originalExpected := expected
+	f.g.IfRowVersion = &expected
+	f.save(t)
+	beforeLaunch, beforeAttempt := *f.l, *f.a
+	rvSoftRefresh(t, vf, id)
+	current := rvExamine(t, vf, id)
+	f.g.RowVersion = current.RowVersion // independent, newly captured native authority
+	f.a.Phase, f.a.BytesAttempted = "text_attempted", len(f.a.Payload)
+	l, a, err := f.s.SaveInputAttempt(context.Background(), *f.l, f.g, f.a)
+	assertRowGuardMismatch(t, err, current.RowVersion, current.State)
+	stored, readErr := f.s.ReadInputLaunch(context.Background(), f.l.Identity.Token)
+	if readErr != nil || !reflect.DeepEqual(stored, &beforeLaunch) || l != nil || a != nil {
+		t.Fatal("re-supplied stale precondition changed launch ownership")
+	}
+	storedAttempt, readErr := f.s.ReadInputAttempt(context.Background(), beforeLaunch, f.a.RequestID)
+	if readErr != nil || !reflect.DeepEqual(storedAttempt, &beforeAttempt) {
+		t.Fatal("re-supplied stale precondition changed the attempt")
+	}
+	f.g.IfRowVersion = nil
+	f.save(t)
+	if expected != originalExpected {
+		t.Error("store changed the caller's original expected version")
+	}
 }
 
 func TestInputDeliveryRecordsRetainPhasesBytesAndHistory(t *testing.T) {

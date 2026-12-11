@@ -103,7 +103,7 @@ func AccountTurns(l Ledger) (Accounting, error) {
 
 func accountTurns(l Ledger, depth int) (Accounting, error) {
 	a := Accounting{Historical: HistoricalTurns, CI: l.Signals.Actual}
-	if l.Kind == DeliverySwitchPhase {
+	if l.Kind == DeliverySwitchPhase || l.Kind == StaticWakePhase {
 		a.Historical = 0
 	}
 	if depth > 8 {
@@ -115,11 +115,14 @@ func accountTurns(l Ledger, depth int) (Accounting, error) {
 	if err := l.Identity.Validate(); err != nil {
 		return a, err
 	}
-	if l.Kind != "shakedown" && l.Kind != "full" && l.Kind != DeliverySwitchPhase {
+	if l.Kind != "shakedown" && l.Kind != "full" && l.Kind != DeliverySwitchPhase && l.Kind != StaticWakePhase {
 		return a, errors.New("explicit shakedown, full or delivery-switch authority required")
 	}
 	if l.Kind == DeliverySwitchPhase && (l.Signals != (SignalCharge{}) || l.Prior != nil || len(l.History) != 0 || l.Identity.Previous != "" || len(l.DialogCases) != 0 || len(l.Allowances) != 1 || l.Allowances[l.Identity.Attempt] != DeliverySwitchTurns) {
 		return a, errors.New("delivery-switch requires exactly six starts, no ci/prior/history or Dialog authority")
+	}
+	if l.Kind == StaticWakePhase && (l.Signals != (SignalCharge{}) || l.Prior != nil || len(l.History) != 0 || l.Identity.Previous != "" || len(l.DialogCases) != 0 || len(l.Allowances) != 1 || l.Allowances[l.Identity.Attempt] != StaticWakeTurns) {
+		return a, errors.New("static-wake requires exactly two starts, no ci/prior/history or Dialog authority")
 	}
 	if err := validateSelection(l.Selected, l.Kind); err != nil {
 		return a, err
@@ -255,6 +258,12 @@ func accountTurns(l Ledger, depth int) (Accounting, error) {
 	for _, c := range l.Charges {
 		used += max(c.Reserved, c.Actual)
 	}
+	if l.Kind == StaticWakePhase {
+		if used > StaticWakeTurns {
+			return a, errors.New("static-wake two-start allowance exceeded")
+		}
+		return a, nil
+	}
 	if l.Kind == DeliverySwitchPhase {
 		a.DeliverySwitchRemaining = DeliverySwitchTurns - used
 		return a, nil
@@ -290,6 +299,9 @@ func AttachPriorLedger(l *Ledger, raw []byte) error {
 }
 
 func CaseOwner(id string) (string, bool) {
+	if id == "SW1" || id == "SW2" {
+		return StaticWakePhase, true
+	}
 	if slices.Contains([]string{"DS1", "DS2", "DS3", "DS4", "DS5", "DS6", "DS-held"}, id) {
 		return DeliverySwitchPhase, true
 	}
@@ -395,6 +407,9 @@ func Reserve(l *Ledger, c Charge) error {
 	if c.Reconciled || c.Actual != 0 || c.Reserved != 1 {
 		return errors.New("reserve exactly one physical start before input")
 	}
+	if l.Kind == StaticWakePhase && c.ID != "SW1" && c.ID != "SW2" {
+		return errors.New("static-wake has only SW1 and SW2")
+	}
 	if l.Kind == DeliverySwitchPhase && !slices.Contains([]string{"DS1", "DS2", "DS3", "DS4", "DS5", "DS6"}, c.ID) {
 		return errors.New("delivery-switch has only slots DS1 through DS6; no Held or seventh start allowance")
 	}
@@ -438,9 +453,15 @@ func NewLedger(i Identity, kind string, signals SignalCharge) (Ledger, error) {
 		signals.Actual = 0
 	}
 	l := Ledger{Schema: Schema, Identity: i, Kind: kind, Signals: signals, Allowances: map[string]int{}}
+	if kind == StaticWakePhase {
+		l.Selected = []string{StaticWakePhase}
+		l.Allowances[i.Attempt] = StaticWakeTurns
+		_, err := AccountTurns(l)
+		return l, err
+	}
 	allowance := 0
 	for _, p := range Registry() {
-		if (kind == DeliverySwitchPhase && p.ID == DeliverySwitchPhase) || (kind != DeliverySwitchPhase && p.ID != DeliverySwitchPhase && (kind == "full" || p.Shakedown)) {
+		if (kind == DeliverySwitchPhase && p.ID == DeliverySwitchPhase) || (kind != DeliverySwitchPhase && p.ID != DeliverySwitchPhase && p.ID != StaticWakePhase && (kind == "full" || p.Shakedown)) {
 			l.Selected = append(l.Selected, p.ID)
 			allowance += p.Turns
 		}
@@ -454,6 +475,17 @@ func NewLedger(i Identity, kind string, signals SignalCharge) (Ledger, error) {
 }
 
 func validateSelection(selected []string, kind string) error {
+	if kind == StaticWakePhase {
+		if len(selected) == 1 && selected[0] == StaticWakePhase {
+			return nil
+		}
+		return errors.New("static-wake selects only its isolated phase")
+	}
+	for _, id := range selected {
+		if id == StaticWakePhase {
+			return errors.New("static-wake requires its own authority")
+		}
+	}
 	seen := map[string]bool{}
 	for _, id := range selected {
 		p, err := FindPhase(id)
@@ -475,6 +507,9 @@ func validateSelection(selected []string, kind string) error {
 // previous sealed summary link must be explicitly supplied; no retry is free.
 // Future rerun callers must reuse this gate (docs/architecture.md).
 func NewAttempt(l *Ledger, id string, allowance int, selected, dialogs []string, previous string) error {
+	if l.Kind == StaticWakePhase {
+		return errors.New("static-wake has no automatic rerun authority")
+	}
 	if l.Kind == DeliverySwitchPhase {
 		return errors.New("delivery-switch has no automatic rerun authority")
 	}

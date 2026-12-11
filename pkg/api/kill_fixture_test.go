@@ -57,6 +57,7 @@ type killStore struct {
 	adoptRes   api.CondResult
 	adoptTries int
 	stateReads int
+	rowReads   int
 	permErr    error
 	stateErr   error
 	endedTries int   // moves to ended attempted (MarkEndedIfSameLife)
@@ -76,10 +77,14 @@ func (w *killStore) failAdopt(err error) { w.adoptErr = orInjected(err) }
 func (w *killStore) refuseAdopt(res api.CondResult) { w.adoptRes = res }
 
 // GetSpawn delegates.
-func (w *killStore) GetSpawn(id string) (api.Spawn, error) { return w.st.GetSpawn(id) }
+func (w *killStore) GetSpawn(id string) (api.Spawn, error) {
+	w.rowReads++
+	return w.st.GetSpawn(id)
+}
 
 // GetSpawnWithin delegates with the caller's remaining wait.
 func (w *killStore) GetSpawnWithin(id string, maxWait time.Duration) (api.Spawn, error) {
+	w.rowReads++
 	return w.st.GetSpawnWithin(id, maxWait)
 }
 
@@ -215,8 +220,44 @@ func (e *killEnv) ownSocketDir(t *testing.T) {
 // kill runs the exported api.Kill on id with e.store, e.rec, e.pc, e.cfg's
 // effective durations, e.clock.Now and e.sleep.
 func (e *killEnv) kill(id string) (api.KillResult, error) {
+	return e.killParams(api.KillParams{InstanceID: id})
+}
+
+// killParams retains the pure Go entry point for caller precondition tests.
+func (e *killEnv) killParams(p api.KillParams) (api.KillResult, error) {
 	return api.Kill(e.store, e.rec, e.pc, e.cfg.EffectiveStartingSession(), e.cfg.EffectiveStoppingWindow(),
-		e.cfg.EffectiveKillExitWait(), e.clock.Now, e.sleep, api.KillParams{InstanceID: id})
+		e.cfg.EffectiveKillExitWait(), e.clock.Now, e.sleep, p)
+}
+
+// softRowHook is a real gated hook write, keeping raw state unchanged (b.rho).
+func (e *killEnv) softRowHook(t *testing.T, id string) api.Spawn {
+	t.Helper()
+	pid, start, err := storefix.AgentHookParent(e.st, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := e.st.GetSpawn(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := e.st.ApplyHookTransition(id, store.HookGate{Event: "row_guard_test", ParentPID: pid, ParentStart: start}, "", true, "row_guard_test", "", false)
+	if err != nil || !a.Applied {
+		t.Fatalf("soft hook: applied=%v err=%v", a.Applied, err)
+	}
+	after, err := e.st.GetSpawn(id)
+	if err != nil || after.State != before.State || after.RowVersion != before.RowVersion+1 {
+		t.Fatalf("soft hook: version=%d state=%s err=%v; want version=%d state=%s", after.RowVersion, after.State, err, before.RowVersion+1, before.State)
+	}
+	return after
+}
+
+// assertRowChanged checks the public refusal without ever rendering a Spawn.
+func assertRowChanged(t *testing.T, err error, row api.Spawn) {
+	t.Helper()
+	assertOneName(t, err, "ErrRowChanged")
+	if got, want := api.ErrDetails(err), (api.RowChangedDetails{RowVersion: row.RowVersion, State: row.State}); got != want {
+		t.Errorf("row guard details differ; want exactly row_version=%d state=%s", want.RowVersion, want.State)
+	}
 }
 
 // client builds a Client on e's store file with a config file holding

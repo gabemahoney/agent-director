@@ -19,11 +19,133 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
+	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
+	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
 // errSentinel is a stand-in error for injected failures (find_missing_core_test.go uses it).
 var errSentinel = errors.New("test sentinel")
+
+// b.rho: stale guards precede state and coverage checks; matching working
+// rows remain sendable. A nil guard retains the existing behavior.
+func TestSendKeysRowVersion(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"text", "key", "covered", "ended"} {
+		for _, guard := range []string{"absent", "match", "match zero", "stale", "zero"} {
+			t.Run(mode+"/"+guard, func(t *testing.T) {
+				e := newKillEnv(t)
+				e.rowAgent = store.AgentDroid
+				spec := killRowSpec{State: store.StateWorking, Opts: []apitest.SpawnOption{apitest.WithRowVersion(9)}}
+				if guard == "match zero" {
+					spec.Opts = []apitest.SpawnOption{apitest.WithRowVersion(0)}
+				}
+				if mode == "covered" {
+					e.rowAgent = store.AgentClaude
+				}
+				if mode == "ended" {
+					spec.State = store.StateEnded
+				}
+				r := e.seedRow(t, spec)
+				if mode == "covered" {
+					seedBusyCovered(t, e, r.ID)
+				}
+				p := api.SendKeysParams{InstanceID: r.ID, Text: "go"}
+				if mode == "key" {
+					p.Text, p.Key = "", "Escape"
+				}
+				switch guard {
+				case "match", "match zero":
+					p.IfRowVersion = ptr(r.Spawn.RowVersion)
+				case "stale":
+					p.IfRowVersion = ptr(r.Spawn.RowVersion - 1)
+				case "zero":
+					p.IfRowVersion = ptr(int64(0))
+				}
+				before := e.columns(t, r.ID)
+				var res api.SendKeysResult
+				var err error
+				if mode == "covered" {
+					res, err = api.SendKeys(e.st, e.rec, api.SendKeysEnv{}, p)
+				} else {
+					res, err = e.sendKeys(p)
+				}
+				if guard == "stale" || guard == "zero" {
+					e.assertNoTmuxCall(t)
+					e.assertRowUnchanged(t, r.ID, before)
+					assertRowChanged(t, err, r.Spawn)
+				} else if mode == "ended" {
+					assertOneName(t, err, "ErrSpawnNotInteractive")
+				} else if mode == "covered" {
+					e.assertNoTmuxCall(t)
+					if err != nil || res.Delivery == nil {
+						t.Fatalf("matching/unguarded covered send: delivery=%v err=%v", res.Delivery != nil, err)
+					}
+				} else if err != nil {
+					t.Fatalf("matching/unguarded send: %v", err)
+				} else if mode == "text" {
+					e.assertDelivered(t, r.Socket, r.Spawn.Identity.PaneID, "go")
+				} else if len(e.rec.SocketCallsOf(tmux.CallSendKey)) != 1 {
+					t.Error("matching key guard did not send exactly one key")
+				}
+			})
+		}
+	}
+}
+
+// b.rho: invalid guards fail before any row read, even for unknown ids.
+func TestSendKeysRowVersionValidation(t *testing.T) {
+	t.Parallel()
+	for _, v := range []int64{-1, 0} {
+		t.Run(fmt.Sprint(v), func(t *testing.T) {
+			e := newKillEnv(t)
+			_, err := e.sendKeys(api.SendKeysParams{InstanceID: "absent-row-guard", Key: "Escape", IfRowVersion: ptr(v)})
+			e.assertNoTmuxCall(t)
+			want := "ErrSpawnNotFound"
+			if v < 0 {
+				want = "ErrInvalidFlags"
+				if e.store.rowReads != 0 {
+					t.Errorf("row reads=%d; want zero for malformed guard", e.store.rowReads)
+				}
+			}
+			assertOneName(t, err, want)
+		})
+	}
+}
+
+// b.rho/TR2: stale caller observations beat the uncovered busy-send refusal;
+// matching and omitted guards retain its exact existing ErrCantSend details.
+func TestSendKeysRowVersionBeforeCantSend(t *testing.T) {
+	t.Parallel()
+	for _, guard := range []string{"stale", "match", "absent"} {
+		t.Run(guard, func(t *testing.T) {
+			e := newKillEnv(t)
+			e.rowAgent = store.AgentDroid
+			r := e.seedRow(t, killRowSpec{})
+			p := api.SendKeysParams{InstanceID: r.ID, Text: "go", SendMode: ptr("wait_turn")}
+			current := r.Spawn
+			if guard != "absent" {
+				p.IfRowVersion = ptr(current.RowVersion)
+			}
+			if guard == "stale" {
+				current = e.softRowHook(t, r.ID)
+			}
+			before := e.columns(t, r.ID)
+			counts := storefix.ReadBusySendCounts(t, e.dbPath)
+			_, err := e.sendKeys(p)
+			if guard == "stale" {
+				assertRowChanged(t, err, current)
+			} else {
+				assertCantSendDetails(t, err, api.CantSendDetails{Class: "cant_send", Reason: "agent_not_covered", ResendSafe: true, RetryWith: "new_send"})
+			}
+			e.assertNoTmuxCall(t)
+			e.assertRowUnchanged(t, r.ID, before)
+			if got := storefix.ReadBusySendCounts(t, e.dbPath); got != counts {
+				t.Error("uncovered refusal changed admission, pair, input or force records")
+			}
+		})
+	}
+}
 
 // TestSendKeysText: CR bytes are stripped, LF is kept, and one Enter
 // submits. Empty text (Enter only) is TestSendKeysEmptyTextPressesEnterOnly's.

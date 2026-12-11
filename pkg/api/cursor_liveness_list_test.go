@@ -172,6 +172,8 @@ func TestCursorListFixedSelectionBeforeGatewayRecovery(t *testing.T) {
 					if tc.name == "unknown unchanged" {
 						note := "probe_eacces"
 						expected.LivenessNote = &note
+						// List's saved liveness note advances the row version (b.rho).
+						expected.RowVersion = stored.RowVersion
 						// The note uses the store's clock; read its saved instant before Get.
 						stamp, err := time.Parse(time.DateTime, stored.LivenessUnverifiedSince)
 						if err != nil {
@@ -182,7 +184,9 @@ func TestCursorListFixedSelectionBeforeGatewayRecovery(t *testing.T) {
 						}
 					}
 					if !reflect.DeepEqual(full, expected) {
-						t.Errorf("list %d: get did not retain Cursor facts after deferred/unselected/alive/unknown List: got %+v, want %+v", i+1, full, expected)
+						t.Errorf("list %d: get did not retain Cursor facts after deferred/unselected/alive/unknown List: state=%q (want %q), row_version=%d (want %d), liveness_note matches=%t, liveness_unverified_since matches=%t",
+							i+1, full.State, expected.State, full.RowVersion, expected.RowVersion,
+							reflect.DeepEqual(full.LivenessNote, expected.LivenessNote), reflect.DeepEqual(full.LivenessUnverifiedSince, expected.LivenessUnverifiedSince))
 					}
 				}
 				if full.ProcessLiveness != store.ProcessUnknown || conf(full.Confirmations.ProcessLiveness) != unknownRecord(store.ReasonUnsupported) || conf(full.Confirmations.DisplayedState) != unknownRecord(store.ReasonUnsupported) {

@@ -146,6 +146,59 @@ To end a live row (`pending` included) and relaunch its id:
    For every Claude route above, state [delivery](#delivery-setting) on the
    new call unless its Template supplies it.
 
+## Guarding an action with a row version
+
+`get` and each `get-many` entry return `row_version`, an opaque integer.
+`list` and `status` do not return it. Read the row, decide whether the action
+is appropriate, then pass that exact version as `if_row_version` to
+`send-keys` or `kill` (CLI `--if-row-version`, Go `IfRowVersion`, TypeScript
+`if_row_version`). Zero is a supplied version; omission leaves the call
+unguarded and preserves its ordinary behavior. No other verb accepts this guard.
+
+Every write to the row advances its version, including soft refreshes and
+recovery notes from reads or `sweep`/`find-missing`. Even a read can make a
+returned version stale immediately. Treat the number only as a value to
+pass back: it is neither a state-change count nor a launch identifier.
+For raw state-change time, use [`state_changed_at`](#state-change-time).
+The guard implies no state check; the caller decides which observed state
+permits its action.
+
+The guard applies to every `send-keys` form: text, named or literal keys,
+pane answers and covered sends. A negative or non-integer guard returns
+`ErrInvalidFlags` before any row read or action. MCP also refuses explicit
+`null`; omit the key for an unguarded call. TypeScript requires a non-negative
+safe integer. An unknown ID returns `ErrSpawnNotFound`, even when an
+unguarded covered-send repeat could replay a stored result. A differing version
+then returns `ErrRowChanged` before the existing state, coverage, relay,
+dialog and pane checks. A stale `kill` on an `ended` or `missing` row is also
+refused, before its ordinary no-op success.
+
+The leading `ErrInvalidFlags` rule concerns malformed guards only. Existing
+validations keep their positions. Send-form validation of keys, hashes,
+`n_lines` and pane-answer combinations remains after the row read and guard
+comparison, once the row is known not covered. After existing pre-read
+validations pass, a well-formed guard on an absent row returns
+`ErrSpawnNotFound` and a stale version returns
+`ErrRowChanged`, even if the send form is also malformed. With a matching
+guard, the malformed form returns `ErrInvalidFlags` after the read; nothing
+is sent. Covered sends retain their own form validation.
+
+`ErrRowChanged` means nothing was sent or killed. Its `err_details` contains
+only the current `row_version` and raw lifecycle `state`; TypeScript exposes
+`ErrRowChanged` and `RowChangedDetails`. Read the row and decide again.
+Do not automatically retry with the version from the error. A guarded `kill`
+can also return `ErrStoreBusy` when its final check cannot acquire the store
+lock in time; nothing was killed. Retry only within the original call's
+allowances, retaining the original guard.
+
+The version is checked on the initial row read and again at the last
+accepted preparation or admission boundary before the first send or kill.
+The call excludes its own row writes and checks this precondition only once
+at that boundary, not between input chunks. A hook can still write after
+that check commits and before tmux receives the action. Covered sends guard
+admission, not the later asynchronous handover. The guard does not make a
+store check and a tmux action atomic.
+
 ## CLI arguments
 
 The global flags `--store-path`, `--home`, `--tmux-command` and
@@ -666,10 +719,12 @@ An accepted Message has no age timeout. Read its Result's `wait`, or
 
 A send's wake, [launch startup](#launch-end-resume-and-reuse), an idle-prompt
 Notification, a turn end or, for [Steer Turn](#steer-turn-delivery), a tool
-boundary can enable delivery. A lost or coalesced wake leaves Messages Held,
-with no time limit, until a later eligible event or a
-[force](#stored-force-attempts): reads, `sweep` and elapsed time never
-deliver, and nothing retries while the agent is idle. Claude's wake hand-over
+boundary can enable delivery. An idle agent can receive either Send Mode
+without another send or turn, subject to the
+[two wake-delivery gaps](#wake-delivery-gaps). A burst of sends can coalesce
+into one wake after the last touch. A lost wake leaves Messages Held until a
+later eligible event or a [force](#stored-force-attempts). Reads, `sweep` and
+elapsed time alone never deliver. Claude's wake hand-over
 is race-exposed, a Steer Turn Message it carries included: its Result ends
 `sent_unconfirmed`, reason `wait_turn_raced`, even if a later exact sighting
 clears `awaiting_turn_start`. The sticky reason records
@@ -1089,16 +1144,14 @@ switch completed or repeat the resume automatically.
 
 A resume without a delivery switch keeps saved defaults with the call's
 overrides, and carries Held Messages in accepted order with their options. They
-wait `agent_starting` while the row is `pending`. After Claude's SessionStart
-reports the wake path, startup repeats wake hints with backoff within a
-five-second budget so a delayed watch can still receive a hint. An idle resumed
-agent can receive Held Messages without another send or turn. A spawn
-without a startup prompt gets the same wake; with a startup prompt, its first
-turn's end enables delivery. Startup stops when the Messages are claimed, the
-launch changes or ends, or a force call takes over. Before reporting Held exhaustion,
-startup rechecks eligibility and custody. Confirmed Held Messages and an
-unreadable final check produce different diagnostics. Startup changes no
-Message custody; Messages still Held await the next eligible event. `sweep` and reads can
+wait `agent_starting` while the row is `pending`. Claude normally starts
+watching the Launch's wake file before SessionStart. After recording its own
+update, SessionStart touches once for eligible Held Messages; a send also
+touches once after accepting a new Message. This covers Messages Held at
+resume or sent during startup, subject to the [two gaps below](#wake-delivery-gaps).
+A spawn or reuse with a startup prompt runs that prompt first; its first
+turn's end enables delivery. No background wake job or timed retry runs.
+These hints change no Message custody or send Result. `sweep` and reads can
 [notify the wake after confirmed Claude turn recovery](#lost-end-of-turn-reports);
 only the owned callback delivers.
 A failed launch leaves them Held, waiting `launch_ended`.
@@ -1113,6 +1166,34 @@ accepted while the reuse was pending included, ends `not_started` with reason
 `record_deleted`. Messages the agent may have received keep
 `sent_unconfirmed`. Confirmed Results stay readable through `get-delivery`
 afterwards; an unconfirmed Message has no lookup.
+
+#### Wake-delivery gaps
+
+- **G3, another hook restarts Claude's file watcher.** A hook returning
+  `watchPaths` restarts Claude Code's watcher. Closing the old watcher drops
+  a touch it has not yet reported, normally one made in roughly the preceding
+  0.5 s. A touch during the restart can also be missed; a touch after the new
+  watcher is live is reported normally.
+  If another SessionStart hook (not agent-director's) returns `watchPaths`
+  and Claude applies them within about 0.5 s after agent-director's startup
+  touch, that wake is dropped. The Held Message goes at the next touch
+  (a later send) or turn event.
+  If another hook's FileChanged callback returns `watchPaths`, a Message
+  committed before that file event is delivered by agent-director's
+  no-matcher hook on the same callback, whatever `file_path` names.
+  If that file event came before the Message's commit, that callback cannot
+  claim it. Its later wake touch can still be lost if it is pending when the
+  old watcher closes, or occurs during the restart.
+- **G5, a wake path Claude's matcher cannot name.** The Launch's absolute
+  wake path (`~/.config/agent-director/launch/<store>/<token>/busy-send-wake`,
+  in practice the value of HOME) contains a pipe (`|`), a line break, or
+  leading or trailing whitespace. That Launch registers its watch through
+  SessionStart's `watchPaths` instead. A Message Held at start or resume, or
+  sent before Claude registers the watch, is delayed until the next send or
+  turn event, and is never lost.
+
+Neither condition adds a refusal or changes a send Result. Keep observing the
+original Message; a delayed wake never permits resending it.
 
 ## Notes
 

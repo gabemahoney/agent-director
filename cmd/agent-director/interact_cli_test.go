@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -168,5 +169,76 @@ func TestSendKeysCLIPaneAnswer(t *testing.T) {
 				t.Errorf("err_details = %v (%s); want %v", got.Details, env.ErrDescription, want)
 			}
 		})
+	}
+}
+
+// b.rho: the CLI forwards a supplied zero or positive version to plain/key
+// sends, and serializes a stale refusal's two public details without input.
+func TestSendKeysCLIRowVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		version     int64
+		stale       bool
+	}{
+		{"zero matches", "0", 0, false}, {"positive matches", "37", 37, false}, {"zero stale", "0", 37, true},
+		{"positive stale", "37", 38, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, id, socket := seedRowOnSocket(t, store.StateWaiting, apitest.WithAgent("droid"), apitest.WithRowVersion(tc.version))
+			faketmuxfix.Tables{}.Write(t, socket, fakeTable(ownSession(t, home, id, "")))
+			stdout, stderr, code := runSpawnCLI(t, home, buildFakeTmux(t), "send-keys", "--instance-id", id, "--key", "Escape", "--if-row-version", tc.value)
+			if tc.stale {
+				assertOnlyEnvelope(t, stdout, stderr, code, "ErrRowChanged")
+				var envelope struct {
+					Details map[string]any `json:"err_details"`
+				}
+				if err := json.Unmarshal([]byte(stderr), &envelope); err != nil || len(envelope.Details) != 2 || envelope.Details["row_version"] != float64(tc.version) || envelope.Details["state"] != store.StateWaiting {
+					t.Errorf("row refusal details = %v, decode %v", envelope.Details, err)
+				}
+				assertInvocationKinds(t, home)
+			} else {
+				if code != 0 || stdout != "{}\n" || stderr != "" {
+					t.Fatalf("send: exit %d stdout %q stderr %q", code, stdout, stderr)
+				}
+				assertInvocationKinds(t, home, "list-sessions", "list-panes", "send-keys")
+			}
+		})
+	}
+}
+
+// b.rho: get and each get-many entry expose the actual stored integer;
+// the narrower status and list shapes retain no version field.
+func TestReadCLIRowVersion(t *testing.T) {
+	home, id, _ := seedRowOnSocket(t, store.StateEnded, apitest.WithRowVersion(37))
+	for _, verb := range []string{"get", "get-many", "status", "list"} {
+		args := []string{verb, "--instance-id", id}
+		if verb == "get-many" {
+			args = []string{verb, id}
+		}
+		if verb == "list" {
+			args = []string{verb}
+		}
+		stdout, stderr, code := runCLIWithHome(t, home, args...)
+		if code != 0 || stderr != "" {
+			t.Fatalf("%s: exit %d stderr %q", verb, code, stderr)
+		}
+		var row map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(stdout), &row); err != nil {
+			t.Fatal(err)
+		}
+		if verb == "get-many" || verb == "list" {
+			var rows []map[string]json.RawMessage
+			if err := json.Unmarshal(row["spawns"], &rows); err != nil || len(rows) != 1 {
+				t.Fatalf("%s rows %d decode %v", verb, len(rows), err)
+			}
+			row = rows[0]
+		}
+		want := ""
+		if verb == "get" || verb == "get-many" {
+			want = strconv.FormatInt(37, 10)
+		}
+		if got := string(row["row_version"]); got != want {
+			t.Errorf("%s row_version = %q; want %q", verb, got, want)
+		}
 	}
 }

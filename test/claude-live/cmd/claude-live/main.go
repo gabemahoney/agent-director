@@ -68,7 +68,7 @@ func run(args []string, out, errout io.Writer) int {
 	productID := f.String("product", "", "product-code digest")
 	providerID := f.String("provider", "", "exact Claude version")
 	kitID := f.String("kit-id", "", "qualification kit digest")
-	kind := f.String("kind", "shakedown", "shakedown, full or isolated delivery-switch authority")
+	kind := f.String("kind", "shakedown", "shakedown, full, delivery-switch or static-wake authority")
 	ciCapture := f.String("ci-capture", "", "compatible ci capture identity")
 	ciTurns := f.Int("ci-turns", -1, "actual ci turns charged once to E8")
 	priorLedger := f.String("prior-ledger", "", "settled prior qualification ledger whose actual starts remain charged to E8")
@@ -221,15 +221,15 @@ func run(args []string, out, errout io.Writer) int {
 	}
 	if verb == "qualification-init" {
 		signalCharge := qualification.SignalCharge{Capture: *ciCapture, Product: *productID, Provider: *providerID, Actual: *ciTurns}
-		if *kind == qualification.DeliverySwitchPhase {
-			incompatible := *ciTurns != 0 || *ciCapture != "" || *priorLedger != "" || *allowance != 0 || *previous != "" || *phaseID != qualification.DeliverySwitchPhase
+		if *kind == qualification.DeliverySwitchPhase || *kind == qualification.StaticWakePhase {
+			incompatible := *ciTurns != 0 || *ciCapture != "" || *priorLedger != "" || *allowance != 0 || *previous != "" || *phaseID != *kind
 			f.Visit(func(v *flag.Flag) {
-				if v.Name == "dialog-cases" || v.Name == "imports" {
+				if v.Name == "dialog-cases" || v.Name == "imports" || v.Name == "scheduler-evidence" {
 					incompatible = true
 				}
 			})
 			if incompatible {
-				fmt.Fprintln(errout, "delivery-switch requires --phase delivery-switch --ci-turns 0 and no ci/prior/rerun/Dialog/import authority")
+				fmt.Fprintf(errout, "%s requires --phase %s --ci-turns 0 and no ci/prior/rerun/Dialog/import authority\n", *kind, *kind)
 				return 2
 			}
 			signalCharge = qualification.SignalCharge{}
@@ -239,7 +239,7 @@ func run(args []string, out, errout io.Writer) int {
 			fmt.Fprintln(errout, err)
 			return 2
 		}
-		if *kind != qualification.DeliverySwitchPhase {
+		if *kind != qualification.DeliverySwitchPhase && *kind != qualification.StaticWakePhase {
 			l.DialogCases = strings.Split(*dialogCases, ",")
 		}
 		if *phaseID != "" {

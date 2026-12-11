@@ -141,3 +141,49 @@ func TestMCPSpawnDeclaredShapesReachLaunch(t *testing.T) {
 		t.Errorf("row relay_mode = %v; want on (the default is off)", cols.RelayMode)
 	}
 }
+
+// b.rho: use raw JSON, never float64 intermediates, to exercise the actual
+// typed decoder, explicit-null refusal, and API validation before row lookup.
+func TestMCPRowVersionParamTypes(t *testing.T) {
+	tools, _ := toolsList(t)
+	for _, verb := range []string{"send_keys", "kill"} {
+		found := false
+		for _, tool := range tools {
+			if tool.Name != mcp.ToolName(verb) {
+				continue
+			}
+			found = true
+			if got := tool.InputSchema.Properties["if_row_version"]; !reflect.DeepEqual(got, propSchema{Type: "integer"}) || slices.Contains(tool.InputSchema.Required, "if_row_version") {
+				t.Errorf("%s if_row_version schema = %v, required %v; want optional integer", verb, got, tool.InputSchema.Required)
+			}
+		}
+		if !found {
+			t.Fatalf("%s tool absent", verb)
+		}
+		for _, tc := range []struct{ name, literal, want string }{
+			{"omitted", "", "ErrSpawnNotFound"}, {"zero", "0", "ErrSpawnNotFound"},
+			{"positive", "37", "ErrSpawnNotFound"}, {"max int64", "9223372036854775807", "ErrSpawnNotFound"},
+			{"negative", "-1", "ErrInvalidFlags"}, {"fraction", "1.5", "ErrInvalidFlags"},
+			{"decimal", "1.0", "ErrInvalidFlags"}, {"exponent", "1e3", "ErrInvalidFlags"},
+			{"overflow", "9223372036854775808", "ErrInvalidFlags"}, {"huge exponent", "1e100", "ErrInvalidFlags"},
+			{"string", `"1"`, "ErrInvalidFlags"}, {"boolean", "true", "ErrInvalidFlags"},
+			{"array", "[]", "ErrInvalidFlags"}, {"object", "{}", "ErrInvalidFlags"}, {"null", "null", "ErrInvalidFlags"},
+		} {
+			t.Run(verb+"/"+tc.name, func(t *testing.T) {
+				e := newEnv(t)
+				args := `{"instance_id":"absent"`
+				if tc.literal != "" {
+					args += `,"if_row_version":` + tc.literal
+				}
+				args += "}"
+				data := toolErrorData(t, callTool(t, e.d, verb, args))
+				if data.ErrName != tc.want {
+					t.Errorf("err_name = %q; want %s", data.ErrName, tc.want)
+				}
+				if len(e.rec.Calls()) != 0 || len(e.rec.SocketCalls()) != 0 {
+					t.Error("invalid/missing-row call reached tmux")
+				}
+			})
+		}
+	}
+}

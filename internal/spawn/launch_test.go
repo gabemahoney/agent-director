@@ -62,6 +62,7 @@ func newLaunchEnv(t *testing.T) *launchEnv {
 		AgentArgs:           []string{"--model", "opus"},
 		AgentDirectorLabels: map[string]string{"role": "worker"},
 	}}
+	e.r.LaunchStoreID, e.r.LaunchToken = e.s.StoreID(), "token"
 	return e
 }
 

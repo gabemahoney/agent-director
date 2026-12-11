@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -248,11 +249,16 @@ func TestValidateCanonicalizesCwd(t *testing.T) {
 		t.Fatalf("EvalSymlinks(tmp): %v", err)
 	}
 	forms := map[string]string{tmp: canonical, tmp + "/": canonical, tmp + "/./": canonical}
-	if home, err := os.UserHomeDir(); err == nil {
-		if h, err := filepath.EvalSymlinks(home); err == nil {
-			forms["~/"] = h
-		}
+	// b.uc7: cwd tilde expansion uses the passwd home; TestMain isolates HOME.
+	account, err := user.Current()
+	if err != nil {
+		t.Fatalf("user.Current: %v", err)
 	}
+	canonicalHome, err := filepath.EvalSymlinks(account.HomeDir)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(passwd home): %v", err)
+	}
+	forms["~/"] = canonicalHome
 	for in, want := range forms {
 		r := Resolved{SpawnParams: SpawnParams{Agent: "claude", CWD: in}}
 		if err := Validate(&r); err != nil || (r.CWD != want && (in != "~/" || !strings.EqualFold(r.CWD, want))) {

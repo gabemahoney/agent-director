@@ -8,7 +8,9 @@ import (
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
-const currentProfileID = "codex-0166-fallback-20s-v9"
+const currentProfileID = "codex-0166-fallback-20s-v11"
+const retainedV10ProfileID = "codex-0166-fallback-20s-v10"
+const retainedV9ProfileID = "codex-0166-fallback-20s-v9"
 const retainedV8ProfileID = "codex-0166-fallback-20s-v8"
 const retainedV7ProfileID = "codex-0166-fallback-20s-v7"
 const retainedV6ProfileID = "codex-0166-fallback-20s-v6"
@@ -20,19 +22,43 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 
 // Setup uses only this reviewed profile. A changed input stops setup;
 // updating a hash requires re-reading its contract.
-// Re-read for b.oxn: Notes rules and b.n81's HOME rules preserve SR-4.1,
-// SR-4.2 and D7's Codex waiting/pending and manual send results.
+// Re-read for the b.oxn merge: Notes affect only the caller contract,
+// not send/admission inputs. Main's opt-in row guard and Claude wake gaps
+// preserve SR-4.1, SR-4.2 and D7's unguarded Codex waiting/pending and manual
+// send results. ResultMatches stays unchanged.
 var contractInputs = map[string]string{
-	"docs/caller-contract.md":               "5d73622a4f6045a0ac4123496e7336c879e3da9b1c1afe86482b772aecea65a2",
+	"docs/caller-contract.md":               "b3b19b39646f03a50cebf724172de3449eb7573ca507cde61679b35d4ebcfc38",
+	"pkg/api/sendkeys.go":                   "e2556dafbb9fbfbc6bf775c02fdb9dc119ae0def82e767eacc55de04d3258c80",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "429f8bb650037490a822e49e57b61e0df2a647a8b4f580ff4ffd87e5534404e6",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+}
+
+// Notes change only the caller-contract input. Keep main's v10 exact
+// hashes for evidence loading, never for new setup. The branch-only v9
+// recorded no evidence and is not retained.
+var retainedV10ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "93181aad16e2d135d4a21b1a760e6ca18fb03191c822792dd38e7664f6d53965",
+	"pkg/api/sendkeys.go":                   "e2556dafbb9fbfbc6bf775c02fdb9dc119ae0def82e767eacc55de04d3258c80",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "429f8bb650037490a822e49e57b61e0df2a647a8b4f580ff4ffd87e5534404e6",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+}
+
+// b.rho adds the opt-in row guard on top of b.uc7's Claude wake changes.
+// Unguarded Codex send/readiness behavior and ResultMatches stay unchanged.
+// Keep v9's exact hashes (b.uc7) for evidence loading, never for new setup.
+var retainedV9ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "8cfc631b7b8c42dcabd0bd176624a034705c8ca44ac56350c49e37ea48e700f3",
 	"pkg/api/sendkeys.go":                   "65aea33f988ecda9398dc50fffb50a126e1c39835aade1489ddd8cbc0e9b317d",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
 	"pkg/api/sendkeys_legacy_submission.go": "429f8bb650037490a822e49e57b61e0df2a647a8b4f580ff4ffd87e5534404e6",
 	"pkg/api/input_admission.go":            "c50c7f5affa4582ec35cc6b5eb95e7962263e545319e9ec7c1d86ee241736ff3",
 }
 
-// Notes change only the caller-contract input; all four send/admission files
-// and ResultMatches stay unchanged. Keep main's v8 exact hashes for evidence
-// loading, never for new setup. The branch-only v8 recorded no evidence.
+// The b.uc7 merge changes only the caller-contract input; all four
+// send/admission files and ResultMatches stay unchanged. Keep v8's exact
+// hashes (b.n81) for evidence loading, never for new setup.
 var retainedV8ContractInputs = map[string]string{
 	"docs/caller-contract.md":               "4a078e9db6a23a359783bd2f7354ec1d7312d5d3e04e8ef155e5a03fc7c77ce8",
 	"pkg/api/sendkeys.go":                   "65aea33f988ecda9398dc50fffb50a126e1c39835aade1489ddd8cbc0e9b317d",
@@ -145,6 +171,10 @@ func (p Profile) Validate() error {
 	switch p.ID {
 	case currentProfileID:
 		inputs = contractInputs
+	case retainedV10ProfileID:
+		inputs = retainedV10ContractInputs
+	case retainedV9ProfileID:
+		inputs = retainedV9ContractInputs
 	case retainedV8ProfileID:
 		inputs = retainedV8ContractInputs
 	case retainedV7ProfileID:

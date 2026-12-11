@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/gabemahoney/agent-director/internal/store"
 )
 
 // PasteKeysTmux retains the unguarded paste capability for source compatibility.
@@ -67,6 +69,10 @@ func (r *sendKeysRun) pasteText(paneID, text string) error {
 		if enter {
 			r.found.TextSent = true
 		}
+		if err := r.checkRowGuard(); err != nil {
+			refused = true
+			return err
+		}
 		if r.beforeWrite != nil {
 			if err := r.beforeWrite(); err != nil {
 				refused = true
@@ -82,7 +88,7 @@ func (r *sendKeysRun) pasteText(paneID, text string) error {
 		return nil
 	})
 	if err != nil {
-		if refused && !r.found.Sent && errors.Is(err, ErrCodexTurnErrored) {
+		if refused && !r.found.Sent && (errors.Is(err, ErrCodexTurnErrored) || errors.Is(err, ErrRowChanged) || errors.Is(err, store.ErrSpawnNotFound)) {
 			return err
 		}
 		if !refused && !r.found.Sent {

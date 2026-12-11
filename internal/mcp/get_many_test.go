@@ -11,6 +11,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/mcp"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/pkg/api"
+	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
 func TestMCPGetManyRefusalsAndLoadedCap(t *testing.T) {
@@ -63,6 +64,51 @@ func TestMCPGetManyRefusalsAndLoadedCap(t *testing.T) {
 			var got api.GetManyResult
 			if err := json.Unmarshal([]byte(text), &got); err != nil || len(got.Spawns) != tc.found || got.Spawns == nil || got.NotFound == nil || len(got.NotFound) != len(tc.ids)-tc.found {
 				t.Fatalf("result=%s err=%v", text, err)
+			}
+		}
+	}
+}
+
+// b.rho: the full-row tools expose exact stored integers on each entry;
+// narrower read tools retain their existing shape.
+func TestMCPReadRowVersions(t *testing.T) {
+	e := newEnv(t)
+	seedFinished(t, e, "version-zero", store.StateEnded, apitest.WithRowVersion(0))
+	seedFinished(t, e, "version-positive", store.StateEnded, apitest.WithRowVersion(37))
+	for _, verb := range []string{"get", "get_many", "status", "list"} {
+		args := `{"instance_id":"version-positive"}`
+		if verb == "get_many" {
+			args = `{"instance_ids":["version-positive","version-zero"]}`
+		}
+		if verb == "list" {
+			args = `{}`
+		}
+		obj := toolResult(t, callTool(t, e.d, verb, args))
+		rows := []map[string]json.RawMessage{obj}
+		if verb == "get_many" || verb == "list" {
+			if err := json.Unmarshal(obj["spawns"], &rows); err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 2 {
+				t.Fatalf("%s rows = %d; want 2", verb, len(rows))
+			}
+		}
+		for _, row := range rows {
+			id := "version-positive"
+			if verb != "status" {
+				if err := json.Unmarshal(row["instance_id"], &id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := ""
+			if verb == "get" || verb == "get_many" {
+				want = "37"
+				if id == "version-zero" {
+					want = "0"
+				}
+			}
+			if got := string(row["row_version"]); got != want {
+				t.Errorf("%s/%s row_version = %q; want %q", verb, id, got, want)
 			}
 		}
 	}

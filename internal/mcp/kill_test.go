@@ -1,6 +1,7 @@
 package mcp_test
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/store"
@@ -73,6 +74,31 @@ func TestKillMCP(t *testing.T) {
 			}
 			if n, s := len(e.rec.Calls()), len(e.rec.SocketCalls()); tc.seed == nil && (n != 0 || s != 0) {
 				t.Errorf("tmux calls = %d name-based, %d socket (%+v); want none", n, s, e.rec.SocketCalls())
+			}
+		})
+	}
+}
+
+// b.rho: both MCP actions preserve ErrRowChanged and exactly its public
+// details. Stale finished-row kill must refuse before its old no-op path.
+func TestMCPRowVersionRefusalDetails(t *testing.T) {
+	for _, verb := range []string{"kill", "send_keys"} {
+		t.Run(verb, func(t *testing.T) {
+			e := newEnv(t)
+			before := seedFinished(t, e, killMCPID, store.StateEnded, apitest.WithRowVersion(37), apitest.WithAgent("droid"))
+			args := `{"instance_id":"` + killMCPID + `","if_row_version":0}`
+			if verb == "send_keys" {
+				args = `{"instance_id":"` + killMCPID + `","if_row_version":0,"key":"Escape"}`
+			}
+			data := toolErrorData(t, callTool(t, e.d, verb, args))
+			if data.ErrName != "ErrRowChanged" || !reflect.DeepEqual(data.ErrDetails, map[string]any{"row_version": float64(37), "state": store.StateEnded}) {
+				t.Errorf("err_name %q details %v; want ErrRowChanged with {row_version:37,state:ended}", data.ErrName, data.ErrDetails)
+			}
+			if len(e.rec.Calls()) != 0 || len(e.rec.SocketCalls()) != 0 {
+				t.Error("stale action reached tmux")
+			}
+			if after := readColumns(t, e.storePath, killMCPID); !reflect.DeepEqual(after, before) {
+				t.Error("stale action changed row")
 			}
 		})
 	}

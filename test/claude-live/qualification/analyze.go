@@ -58,6 +58,8 @@ func AnalyzePhase(root string) runner.Verdict {
 		}
 	}
 	switch c.Manifest.Phase {
+	case StaticWakePhase:
+		checks = append(checks, CheckStaticWake(c)...)
 	case DeliverySwitchPhase:
 		checks = append(checks, analyzeDeliverySwitch(c)...)
 	case "typed-controls":
@@ -88,6 +90,7 @@ func AnalyzePhase(root string) runner.Verdict {
 
 func checkScheduledStarts(c Capture) runner.Result {
 	plans := map[string][]string{
+		StaticWakePhase:     {"SW1", "SW2"},
 		DeliverySwitchPhase: {"DS1", "DS2", "DS3", "DS5", "DS6"},
 		"setup-launches":    {"setup-released", "setup-held", "setup-fresh", "setup-fresh-held"},
 		"typed-controls":    {"typed-ad-start", "typed-control-start", "typed-long-tool-typed-input", "typed-between-tools-typed-input", "typed-idle-ad-input", "typed-idle-typed-input"},
@@ -204,6 +207,9 @@ func checkAccounting(c Capture) runner.Result {
 		}
 	}
 	ceiling := "64 E8 / 32 a6 shakedown / 48 full authority"
+	if c.After.Kind == StaticWakePhase {
+		ceiling = "2 Claude starts; no ci, prior or historical charges"
+	}
 	if c.After.Kind == DeliverySwitchPhase {
 		ceiling = "6 Claude starts; no ci, prior or historical charges"
 	}

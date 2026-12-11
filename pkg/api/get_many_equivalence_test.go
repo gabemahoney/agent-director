@@ -24,6 +24,8 @@ import (
 
 // Compare independent copies of the same committed seed: reads write, and
 // separately seeded rows would have different identities and timestamps.
+// b.rho: row_version remains in this full-row equality, alongside the state;
+// never normalize it away when adding read fields.
 func TestGetManyEqualsSequentialGet(t *testing.T) {
 	t.Parallel()
 	e := newPaneEnv(t, paneSpec{agent: store.AgentClaude})

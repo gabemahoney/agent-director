@@ -32,7 +32,7 @@ import (
 // place of KillParams.
 func killFinished(s KillStore, t KillTmux, pc ProcChecker, startingSession, stoppingWindow, exitWait time.Duration,
 	now func() time.Time, sleep func(time.Duration), instanceID string) (KillResult, error) {
-	return runKill(s, t, pc, startingSession, stoppingWindow, exitWait, now, sleep, instanceID, true)
+	return runKill(s, t, pc, startingSession, stoppingWindow, exitWait, now, sleep, instanceID, true, nil)
 }
 
 // killFinished runs killFinished on c's store, tmux client, start-time
@@ -311,17 +311,21 @@ func neverReportedInLeftoverError(instanceID string, leftovers []tmux.Session) e
 // adopt is the kill sequence's adoption step on Ours (SR-3.6, SR-6.1 step 1).
 // On a finished row (SR-6.5) the identity findAdoption finds is used for this
 // call only: no write, and no adopted reason, since the row's every field
-// stays unchanged there. On a live row adoptIdentity also writes it, and
-// adopted is collected when that write applied. The kill sequence on this
+// stays unchanged there. On a live row rowGuard.adopt writes it, propagating
+// guarded refusals and using adoptIdentity as its unguarded helper. The
+// adopted reason is collected when that write applied. The kill sequence on this
 // id's own abandoned launch (abandonedLaunch) never adopts: its sessions are
 // not the row's current launch, so their identity is never the row's.
-func (k *killRun) adopt(res tmux.Result, panes []tmux.Pane) adoption {
+func (k *killRun) adopt(res tmux.Result, panes []tmux.Pane) (adoption, error) {
 	if k.rowFinished() {
-		return findAdoption(k.row.Identity, res, panes, k.pc)
+		return findAdoption(k.row.Identity, res, panes, k.pc), nil
 	}
-	a := adoptIdentity(k.s, k.row, res, panes, k.pc)
+	a, err := k.guard.adopt(k.s, k.row, res, panes, k.pc)
+	if err != nil {
+		return a, err
+	}
 	if a.Applied {
 		k.reasons = append(k.reasons, tmux.ReasonAdopted)
 	}
-	return a
+	return a, nil
 }

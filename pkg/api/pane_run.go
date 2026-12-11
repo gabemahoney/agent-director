@@ -37,10 +37,12 @@ type paneRun struct {
 	gone error
 	// nothing is what the verb's pane refusals say was not done.
 	nothing paneNothing
-	// adopter, when set, writes a due adoption through adoptIdentity
-	// (send-keys, pause); nil takes what findAdoption found for this call only, with
-	// no write (read-pane, SR-7.5).
-	adopter identityAdopter
+	// adopter, when set, writes a due adoption through rowGuard.adopt
+	// (send-keys, pause), which uses adoptIdentity only as its unguarded helper.
+	// Pause always stays unguarded. Nil takes what findAdoption found for this
+	// call only, with no write (read-pane, SR-7.5).
+	adopter  identityAdopter
+	rowGuard *rowGuard
 
 	// listing is a failed pane listing's Result (tmux.ListingFailure); the
 	// zero Result when no listing failed.
@@ -60,8 +62,10 @@ func (r *paneRun) launchFor(id LaunchIdentity) tmux.Launch {
 // res of launch, and returns its pane id with the launch view a failed
 // action's follow-up lookup uses, or the verb error with nothing done. A row
 // that records no pane takes the pane findAdoption finds; with an adopter it
-// is written once by adoptIdentity (SR-3.6), otherwise it is used for this
-// call only. The follow-up's launch view carries what adoption found, so its
+// is written once through rowGuard.adopt (SR-3.6), whose unguarded helper is
+// adoptIdentity; guarded refusals propagate before action, and pause remains
+// unguarded. Without an adopter the identity is used for this call only.
+// The follow-up's launch view carries what adoption found, so its
 // server check uses the answering server. No agent's pane in the listing:
 // paneNotFoundError, saying the pane was not adopted when a lost create
 // reply's pane could not be taken.
@@ -71,7 +75,10 @@ func (r *paneRun) ours(res tmux.Result, launch tmux.Launch) (string, tmux.Launch
 		return "", launch, err
 	}
 	if r.adopter != nil {
-		r.adoption = adoptIdentity(r.adopter, r.row, res, panes, r.pc)
+		r.adoption, err = r.rowGuard.adopt(r.adopter, r.row, res, panes, r.pc)
+		if err != nil {
+			return "", launch, err
+		}
 	} else {
 		r.adoption = findAdoption(r.row.Identity, res, panes, r.pc)
 	}

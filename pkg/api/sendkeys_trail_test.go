@@ -9,6 +9,7 @@ package api_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +23,44 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 	"github.com/gabemahoney/agent-director/pkg/api/errnames"
 )
+
+// b.rho / SR-15: refusal audit is named and reveals only safe scalar details.
+func TestActionsRowVersionTrailAndSecrets(t *testing.T) {
+	t.Parallel()
+	for _, verb := range []string{"send", "kill"} {
+		t.Run(verb, func(t *testing.T) {
+			e := newKillEnv(t)
+			e.rowAgent = store.AgentCodex
+			r := e.seedRow(t, killRowSpec{Opts: []apitest.SpawnOption{apitest.WithRowVersion(5)}})
+			c, logs := e.client(t)
+			var err error
+			var result any
+			if verb == "send" {
+				result, err = c.SendKeys(api.SendKeysParams{InstanceID: r.ID, Key: "Escape", IfRowVersion: ptr(int64(4))})
+			} else {
+				result, err = c.Kill(api.KillParams{InstanceID: r.ID, IfRowVersion: ptr(int64(4))})
+			}
+			e.assertNothingSent(t)
+			e.assertNoCalls(t, tmux.CallKillPane, tmux.CallKillSession)
+			records := sktCalled(t, r.ID)
+			if verb == "kill" {
+				records = killCalled(t, r.ID)
+			}
+			if len(records) != 1 || records[0]["outcome"] != "ErrRowChanged" {
+				t.Error("refusal audit must contain exactly one ErrRowChanged")
+			}
+			if verb == "kill" && len(records) == 1 && records[0]["kill_sent"] != false {
+				t.Error("stale kill audit must say kill_sent false")
+			}
+			for _, output := range []string{errText(err), jsonOf(t, api.ErrDetails(err)), jsonOf(t, result), logs.String(), jsonOf(t, records)} {
+				if strings.Contains(output, r.Token) {
+					t.Error("row guard exposed a forbidden launch token")
+				}
+			}
+			assertRowChanged(t, err, r.Spawn)
+		})
+	}
+}
 
 // sktCalled returns id's ad.send_keys.called records, in write order.
 func sktCalled(t *testing.T, id string) []map[string]any {

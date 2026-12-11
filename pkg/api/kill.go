@@ -57,6 +57,9 @@ var (
 type KillParams struct {
 	// InstanceID identifies the Spawn whose agent kill ends.
 	InstanceID string `json:"instance_id"`
+	// IfRowVersion refuses the call unless the row still has this version.
+	// Nil leaves the call unguarded; zero is a supplied version.
+	IfRowVersion *int64 `json:"if_row_version,omitempty"`
 }
 
 // KillResult is the typed return shape of the kill verb (SR-6.6).
@@ -84,7 +87,9 @@ const (
 // Kill ends the current launch's agent of a live row (SRD SR-6.1 to SR-6.4,
 // SR-3.6, SR-3.7, SR-3.8, SR-3.11):
 //
-//   - Unknown id: ErrSpawnNotFound. A finished row (ended, missing): success,
+//   - A malformed IfRowVersion: ErrInvalidFlags before reading the row.
+//     Unknown id: ErrSpawnNotFound. A stale IfRowVersion: ErrRowChanged,
+//     including on a finished row. Otherwise a finished row (ended, missing): success,
 //     kill_sent false, no tmux call. A live row (pending included) whose
 //     recorded session name is unusable (SR-3.2): an ErrInternal-class
 //     error, no tmux call.
@@ -123,7 +128,7 @@ const (
 // exitWait has passed, so a sleep that does not advance now loops forever.
 func Kill(s KillStore, t KillTmux, pc ProcChecker, startingSession, stoppingWindow, exitWait time.Duration,
 	now func() time.Time, sleep func(time.Duration), params KillParams) (KillResult, error) {
-	return runKill(s, t, pc, startingSession, stoppingWindow, exitWait, now, sleep, params.InstanceID, false)
+	return runKill(s, t, pc, startingSession, stoppingWindow, exitWait, now, sleep, params.InstanceID, false, params.IfRowVersion)
 }
 
 // runKill is one kill call on the row id, as Kill describes, with the
@@ -131,11 +136,12 @@ func Kill(s KillStore, t KillTmux, pc ProcChecker, startingSession, stoppingWind
 // with optIn false, agent-director-admin's kill-finished (killFinished) with
 // optIn true. It writes the call's trail events on every return path.
 func runKill(s KillStore, t KillTmux, pc ProcChecker, startingSession, stoppingWindow, exitWait time.Duration,
-	now func() time.Time, sleep func(time.Duration), id string, optIn bool) (result KillResult, err error) {
+	now func() time.Time, sleep func(time.Duration), id string, optIn bool, expected *int64) (result KillResult, err error) {
 	k := &killRun{
 		s: s, t: t, pc: pc, exitWait: exitWait, now: now, sleep: sleep,
 		startingSession: startingSession, stoppingWindow: stoppingWindow,
 		id:           id,
+		guard:        newRowGuard(expected),
 		optIn:        optIn,
 		lookup:       tmux.TokenNotRun,
 		followup:     tmux.TokenNotRun,
@@ -143,6 +149,9 @@ func runKill(s KillStore, t KillTmux, pc ProcChecker, startingSession, stoppingW
 	}
 	who := callerIdentity()
 	defer func() { k.emit(who, err) }()
+	if err = validateRowVersion(expected); err != nil {
+		return KillResult{}, err
+	}
 	if err = k.run(); err != nil {
 		return KillResult{}, err
 	}
@@ -200,6 +209,7 @@ type killRun struct {
 	now      func() time.Time
 	sleep    func(time.Duration)
 	id       string
+	guard    *rowGuard
 	optIn    bool // the operator-only finished-row opt-in (SR-6.5)
 
 	startingSession, stoppingWindow time.Duration // as passed (SR-4.2)
@@ -229,6 +239,10 @@ func (k *killRun) run() error {
 		return err
 	}
 	k.row = row
+	// Reserved for b.66h's launch comparison, before the row comparison.
+	if err := k.guard.compare(row); err != nil {
+		return err
+	}
 	if k.optIn { // the live-row refusal, or the finished-row path (SR-6.5)
 		if err := k.withOptIn(); err != nil {
 			return err
@@ -277,9 +291,15 @@ func (k *killRun) ours(res tmux.Result, launch tmux.Launch) error {
 	if err != nil {
 		return k.listingFailed(err, launch)
 	}
-	a := k.adopt(res, panes)
+	a, err := k.adopt(res, panes)
+	if err != nil {
+		return err
+	}
 	agent := agentProcess(k.row, a.Identity)
 	listed := sessionProcesses(k.pc, panes, agent.Identity.PID, res.Session.ID)
+	if err := k.guard.check(k.s, k.id); err != nil {
+		return err
+	}
 	if pane, ok := agentPane(panes, a.Identity.PaneID, a.Identity.PanePID); ok {
 		k.killPane(pane.ID)
 	}
@@ -327,6 +347,9 @@ func (k *killRun) gone(launch tmux.Launch, listPanes bool) error {
 	pane, ok := agentPane(panes, k.row.Identity.PaneID, k.row.Identity.PanePID)
 	if !ok {
 		return k.noPaneError()
+	}
+	if err := k.guard.check(k.s, k.id); err != nil {
+		return err
 	}
 	k.killPane(pane.ID)
 	return k.check(agent, nil, launch, nil)
@@ -596,8 +619,13 @@ func sessionProcesses(pc ProcChecker, panes []tmux.Pane, agentPID int, sessionID
 // CLI: agent-director kill
 //
 // Errors:
-//   - [ErrInvalidFlags]: instance_id is empty; no row is read or kill sent.
+//   - [ErrInvalidFlags]: instance_id is empty or IfRowVersion is negative;
+//     no row is read or kill sent.
 //   - [ErrSpawnNotFound]: no row exists for the instance id.
+//   - [ErrRowChanged]: IfRowVersion differs from the current row version,
+//     including on a finished row; nothing was sent or killed. err_details
+//     ([RowChangedDetails]) carries the current row_version and raw state.
+//   - [ErrStoreBusy]: a guarded check could not take the store lock in time; nothing was killed.
 //   - [ErrTmuxNotAvailable]: the tmux binary could not be run, the socket is
 //     not accessible to this user, or this is not the tmux server the agent
 //     was launched on. When the lookup or the pane listing hit it, no kill

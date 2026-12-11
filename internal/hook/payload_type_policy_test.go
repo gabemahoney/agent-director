@@ -16,7 +16,7 @@ var StrictPayloadFieldsForTest = []string{
 }
 
 var ClaudeLenientPayloadFieldsForTest = []string{
-	"session_id", "source", "origin", "turn_id", "prompt", "file_path",
+	"session_id", "source", "origin", "turn_id", "prompt",
 }
 
 // ClaudeOnlyPayloadFieldsForTest maps Go names ignored by the shared wire type

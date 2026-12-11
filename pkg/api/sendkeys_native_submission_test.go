@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -10,11 +11,149 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// b.rho RHO-CR-1: launch-less native authority reads must retain the pending
+// caller guard's named refusal, both at Admit and at the later manual Load.
+func TestSendKeysFallbackRowVersionPendingAuthority(t *testing.T) {
+	t.Parallel()
+	for _, agent := range []string{store.AgentClaude, store.AgentCodex} {
+		for _, interval := range []string{"admission", "manual load"} {
+			modes := []string{"key", "text"}
+			if interval == "admission" {
+				modes = append(modes, "pane answer")
+			}
+			for _, mode := range modes {
+				t.Run(agent+"/"+interval+"/"+mode, func(t *testing.T) {
+					var e *nativeSubmissionEnv
+					var r killRow
+					var params api.SendKeysParams
+					if mode == "pane answer" {
+						p := newPAEnvAgentOptions(t, agent, "", []apitest.SpawnOption{apitest.WithBusySendCapabilities(nil)})
+						e, r = newNativeSubmissionEnvOn(t, p.killEnv), p.r
+						e.env.Relay, e.env.Self, e.env.IntentHold = p.view(), func() api.ProcessIdentity { return p.self }, p.hold
+						params = p.answer(storefix.TestRequestTokenA, "allow", "Escape")
+					} else {
+						e = newNativeSubmissionEnv(t)
+						e.rowAgent = agent
+						r = e.seedRow(t, codexSpec(store.StateWaiting, agentAlive, false,
+							apitest.WithAgent(agent), apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1)))
+						params = api.SendKeysParams{InstanceID: r.ID, Key: "Escape"}
+						if mode == "text" {
+							params.Key, params.Text = "", "go"
+						}
+					}
+					var readErr error
+					r.Spawn, readErr = e.st.GetSpawn(r.ID)
+					if readErr != nil {
+						t.Fatal(readErr)
+					}
+					params.IfRowVersion = ptr(r.Spawn.RowVersion)
+					admitting, armed, injected := false, false, false
+					e.env.Input = &sqliteDeliveryBackend{e: e, ctx: context.Background(),
+						beforeAdmit: func() {
+							admitting = true
+							armed = interval == "admission"
+						},
+						beforeLoad: func() {
+							if admitting && interval == "manual load" {
+								armed = true
+							}
+						}}
+					current := r.Spawn
+					before := e.columns(t, r.ID)
+					e.s.beforeInputGuard = func() {
+						if armed && !injected {
+							injected = true
+							current = e.softRowHook(t, r.ID)
+							before = e.columns(t, r.ID)
+						}
+					}
+					_, err := e.send(params)
+					if !injected {
+						t.Fatal("hook did not reach the selected native authority read")
+					}
+					e.assertNothingSent(t)
+					e.assertRowUnchanged(t, r.ID, before)
+					assertRowChanged(t, err, current)
+					launch, readErr := e.st.ReadInputLaunch(context.Background(), r.Token)
+					if readErr != nil || launch != nil {
+						t.Fatalf("fallback unexpectedly acquired an input launch: present=%t err=%v", launch != nil, readErr)
+					}
+				})
+			}
+		}
+	}
+}
+
+// b.rho: a hook after lookup or the initial hash capture must still refuse
+// before native/manual admission allocates or advances any input attempt.
+func TestSendKeysNativeRowVersionAdmission(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"native", "hashed key"} {
+		t.Run(mode, func(t *testing.T) {
+			e, r, _ := sqliteSubmission(t, sqliteCodexSpec(store.StateWaiting, false))
+			p := api.SendKeysParams{InstanceID: r.ID, Text: "go", IfRowVersion: ptr(r.Spawn.RowVersion)}
+			at := tmux.CallLookup
+			if mode == "hashed key" {
+				p.Text, p.Key, p.ExpectPaneSHA256 = "", "Escape", api.PaneSHA256("same pane\n")
+				e.rec.SetCapture(r.Socket, r.Spawn.Identity.PaneID, "same pane\n")
+				at = tmux.CallCapture
+			}
+			injected := false
+			current := r.Spawn
+			before := e.columns(t, r.ID)
+			counts := storefix.ReadBusySendCounts(t, e.dbPath)
+			e.rec.AfterCall(at, func(tmuxfix.SocketCall, error) {
+				if injected {
+					return
+				}
+				injected = true
+				current = e.softRowHook(t, r.ID)
+				before = e.columns(t, r.ID)
+			})
+			_, err := e.send(p)
+			if !injected {
+				t.Fatal("late hook never ran")
+			}
+			e.assertNothingSent(t)
+			e.assertRowUnchanged(t, r.ID, before)
+			if after := storefix.ReadBusySendCounts(t, e.dbPath); after != counts {
+				t.Error("stale guard persisted input/message/force records")
+			}
+			assertRowChanged(t, err, current)
+		})
+	}
+}
+
+// b.rho: the row guard is one-shot. A soft hook after the first byte cannot
+// turn a partly sent request into ErrRowChanged or prevent remaining chunks.
+func TestSendKeysNativeRowVersionOneShot(t *testing.T) {
+	t.Parallel()
+	e := newNativeSubmissionEnv(t)
+	r := e.seedRow(t, codexSpec(store.StateWaiting, agentAlive, false))
+	text := strings.Repeat("x", 1300)
+	injected := false
+	e.rec.AfterCall(tmux.CallSendText, func(tmuxfix.SocketCall, error) {
+		if !injected {
+			injected = true
+			e.softRowHook(t, r.ID)
+		}
+	})
+	res, err := e.send(api.SendKeysParams{InstanceID: r.ID, Text: text, IfRowVersion: ptr(r.Spawn.RowVersion)})
+	if !injected {
+		t.Fatal("post-write hook never ran")
+	}
+	if err != nil || res.Outcome != "submitted" {
+		t.Fatalf("one-shot result: outcome=%s err=%v", res.Outcome, err)
+	}
+	assertOrdinaryWrites(t, e.killEnv, r, text)
+}
 
 // b.cqr: native readiness and committed input intents must not hide a rollout
 // error, and a refusal after text must retain conservative delivery facts.

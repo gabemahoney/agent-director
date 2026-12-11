@@ -56,6 +56,10 @@ type Guard struct {
 	State           string
 	Manual          bool
 	ProofOnly       bool
+	// IfRowVersion is the call's optional one-shot precondition, separate from
+	// the captured native RowVersion. Its owner clears it after the accepted
+	// admission or first-intent transaction, before any later input phase.
+	IfRowVersion *int64
 }
 
 var (

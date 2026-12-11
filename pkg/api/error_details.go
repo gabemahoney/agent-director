@@ -16,7 +16,8 @@ import (
 // and its text is the description. Details is the err_details object, one of
 // RelayFallenBackDetails, PaneAnswerInProgressDetails, ClaimTooSoonDetails,
 // PaneChangedDetails, PaneKeySentDetails, DialogMaybeOpenDetails,
-// PauseTimeoutDetails, TooManyIdsDetails, InvalidNotesDetails, CantSendDetails,
+// PauseTimeoutDetails, TooManyIdsDetails, InvalidNotesDetails, RowChangedDetails,
+// CantSendDetails,
 // SendAcceptedForceFailedDetails, NotPausableDetails or NotResumableDetails.
 // A delegated resume retains the recipient's raw details, including unknown
 // fields and explicit null.
@@ -77,6 +78,13 @@ type InvalidNotesDetails struct {
 	Rule string `json:"rule"`
 	// LimitBytes is always 1024, including for encoding and NUL refusals.
 	LimitBytes int `json:"limit_bytes"`
+}
+
+// RowChangedDetails is ErrRowChanged's err_details: the row's current version
+// and raw lifecycle state. A stale guard sent no input and killed nothing.
+type RowChangedDetails struct {
+	RowVersion int64  `json:"row_version"`
+	State      string `json:"state"`
 }
 
 // CantSendDetails is ErrCantSend's err_details (SR-9.4): the refusal's class

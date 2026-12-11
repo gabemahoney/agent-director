@@ -217,3 +217,58 @@ func TestSendKeysPacedTypingLeavesOtherSendsAlone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) { sendPaced(t, tc) })
 	}
 }
+
+// b.rho TR1: the paced transport checks the caller version before its first
+// piece only. A same-state hook after that piece permits the remaining text.
+func TestSendKeysPacedTypingRowVersion(t *testing.T) {
+	// Serial: the paced-typing selection is process-wide.
+	t.Cleanup(api.SetClaudePacedTypingForTest(true))
+	text := strings.Repeat("s", 1023)
+	for _, mode := range []string{"omitted", "match", "before input", "after first piece"} {
+		t.Run(mode, func(t *testing.T) {
+			e := newNativeSubmissionEnv(t)
+			e.rowAgent = store.AgentClaude
+			r := e.seedRow(t, killRowSpec{State: store.StateWaiting, Opts: agentRowOpts(store.AgentClaude,
+				apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1))})
+			e.env.Input = noJournalDeliveryBackend{}
+			params := api.SendKeysParams{InstanceID: r.ID, Text: text}
+			if mode != "omitted" {
+				params.IfRowVersion = ptr(r.Spawn.RowVersion)
+			}
+			in := recordInput(t, e)
+			at := tmux.CallListPanes
+			if mode == "after first piece" {
+				at = tmux.CallSendText
+			}
+			injected := false
+			current := r.Spawn
+			columns := e.columns(t, r.ID)
+			e.rec.AfterCall(at, func(tmuxfix.SocketCall, error) {
+				if !injected && mode != "match" {
+					injected = true
+					current = e.softRowHook(t, r.ID)
+					columns = e.columns(t, r.ID)
+				}
+			})
+			_, err := e.send(params)
+			if mode != "match" && !injected {
+				t.Fatal("selected hook boundary was not reached")
+			}
+			e.assertRowUnchanged(t, r.ID, columns)
+			if mode == "before input" {
+				e.assertNothingSent(t)
+				assertRowChanged(t, err, current)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			in.add("")
+			want := []string{"type 512", "pause 100ms", "type 511", "pause 600ms", "Enter"}
+			if !slices.Equal(in.steps, want) {
+				t.Errorf("input steps = %q; want %q", in.steps, want)
+			}
+			assertInputWrites(t, e.killEnv, r, text)
+		})
+	}
+}

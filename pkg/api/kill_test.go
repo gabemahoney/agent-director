@@ -9,6 +9,7 @@ package api_test
 // trail have their own kill_*_test.go files. The fixture is kill_fixture_test.go.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -20,6 +21,66 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// b.rho: a stale observation refuses even a finished-row no-op; zero is a value.
+func TestKillRowVersion(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{store.StateWaiting, store.StateEnded, store.StateMissing} {
+		for _, guard := range []string{"absent", "match", "match zero", "stale", "zero"} {
+			t.Run(state+"/"+guard, func(t *testing.T) {
+				e := newKillEnv(t)
+				version := int64(7)
+				if guard == "match zero" {
+					version = 0
+				}
+				r := e.seedRow(t, killRowSpec{State: state, Opts: []apitest.SpawnOption{apitest.WithRowVersion(version)}})
+				p := api.KillParams{InstanceID: r.ID}
+				switch guard {
+				case "match", "match zero":
+					p.IfRowVersion = ptr(r.Spawn.RowVersion)
+				case "stale":
+					p.IfRowVersion = ptr(r.Spawn.RowVersion - 1)
+				case "zero":
+					p.IfRowVersion = ptr(int64(0))
+				}
+				e.setAfterCall(tmux.CallKillPane, procfix.Gone(), r.AgentPID)
+				before := e.columns(t, r.ID)
+				res, err := e.killParams(p)
+				stale := guard == "stale" || guard == "zero"
+				if stale {
+					e.assertNoTmuxCall(t)
+					if res.KillSent {
+						t.Error("stale guard sent a kill")
+					}
+					e.assertRowUnchanged(t, r.ID, before)
+					assertRowChanged(t, err, r.Spawn)
+				} else if err != nil || res.KillSent != (state == store.StateWaiting) {
+					t.Fatalf("Kill: kill_sent=%v err=%v", res.KillSent, err)
+				}
+			})
+		}
+	}
+}
+
+// b.rho: parameter shape precedes row lookup; absent rows precede the comparator.
+func TestKillRowVersionValidation(t *testing.T) {
+	t.Parallel()
+	for _, invalid := range []bool{false, true} {
+		t.Run(fmt.Sprint(invalid), func(t *testing.T) {
+			e := newKillEnv(t)
+			v, want := int64(0), "ErrSpawnNotFound"
+			if invalid {
+				v, want = -1, "ErrInvalidFlags"
+			}
+			_, err := e.killParams(api.KillParams{InstanceID: "absent-row-guard", IfRowVersion: &v})
+			e.assertNoTmuxCall(t)
+			if invalid && e.store.rowReads != 0 {
+				t.Errorf("row reads=%d; want zero for malformed guard", e.store.rowReads)
+			}
+			assertOneName(t, err, want)
+		})
+	}
+}
 
 // killOursCalls is the Ours kill sequence whose agent can be checked.
 var killOursCalls = []tmux.Call{tmux.CallLookup, tmux.CallListPanes, tmux.CallKillPane, tmux.CallKillSession}

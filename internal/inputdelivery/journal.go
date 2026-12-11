@@ -209,8 +209,16 @@ func (s *nativeSession) Admit(g Guard, target Identity) error {
 	if err := s.BindIdentity(target, false); err != nil {
 		return err
 	}
-	return s.Check()
+	// A launch-less fallback has no binding transaction. The API retains
+	// its pending guard for the first physical write instead.
+	err := s.Check()
+	s.guard.IfRowVersion = nil
+	return err
 }
+
+// RowVersionAdmitted reports whether Admit compared the caller guard in a
+// journal binding transaction. Without a journal the API checks before input.
+func (s *nativeSession) RowVersionAdmitted() bool { return s.admitted && s.launch != nil }
 
 // BindIdentity may incorporate exactly this caller's successful adoption.
 // Without a native launch, optional pane caching is independent of the stored
@@ -269,6 +277,7 @@ func (s *nativeSession) BindIdentity(id Identity, adopted bool) error {
 				return err
 			}
 			s.launch = l
+			s.guard.IfRowVersion = nil
 		} else if s.launch.Identity != id {
 			return ErrStale
 		}
@@ -313,6 +322,15 @@ func (s *nativeSession) CheckIdentity() error {
 	guard := s.guard
 	guard.Manual, guard.ProofOnly = true, true
 	return s.store.CheckInputGuard(s.ctx, s.launch, guard)
+}
+
+// LoadGuarded compares a still-pending caller guard in the same read as native
+// authority. It does not consume that guard or carry it into later dispatch.
+func (s *nativeSession) LoadGuarded(expected *int64) (*Attempt, error) {
+	previous := s.guard.IfRowVersion
+	s.guard.IfRowVersion = expected
+	defer func() { s.guard.IfRowVersion = previous }()
+	return s.Load()
 }
 
 func (s *nativeSession) Load() (*Attempt, error) {
@@ -382,6 +400,7 @@ func (s *nativeSession) save(a *Attempt, proofOnly bool) error {
 		return err
 	}
 	s.launch = l
+	s.guard.IfRowVersion = nil
 	*a = *stored
 	return nil
 }

@@ -54,3 +54,23 @@ func TestCLIIntFlagRefusals(t *testing.T) {
 		}
 	}
 }
+
+// b.rho: malformed guards win over missing-row errors. Repeating a guard
+// is malformed even when both values are zero; no action reaches tmux.
+func TestCLIRowVersionRefusals(t *testing.T) {
+	for _, verb := range []string{"send-keys", "kill"} {
+		for _, args := range [][]string{
+			{"--if-row-version", "-1"}, {"--if-row-version", "1.5"}, {"--if-row-version", "1e3"},
+			{"--if-row-version", "9223372036854775808"}, {"--if-row-version", "+1"},
+			{"--if-row-version", "0", "--if-row-version", "0"},
+		} {
+			t.Run(verb+strings.Join(args, " "), func(t *testing.T) {
+				home := t.TempDir()
+				argv := append([]string{verb, "--instance-id", "absent"}, args...)
+				stdout, stderr, code := runSpawnCLI(t, home, buildFakeTmux(t), argv...)
+				assertOnlyEnvelope(t, stdout, stderr, code, "ErrInvalidFlags")
+				assertInvocationKinds(t, home)
+			})
+		}
+	}
+}

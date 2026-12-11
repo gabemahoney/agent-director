@@ -34,6 +34,9 @@ type BusySendAdmissionRequest struct {
 	// published conversation's Agent Default.
 	SendMode  *BusySendMode
 	Confirmed *bool
+	// IfRowVersion is an optional caller precondition, compared in admission's
+	// write transaction before pair arbitration or insertion. Nil is unguarded.
+	IfRowVersion *int64
 }
 
 // pair is the request's confirmed pair, and false when it names none.
@@ -130,7 +133,8 @@ func (*busySendReplay) Error() string { return "store: busy-send replay" }
 // a free pair or delivery authority; a retry with the same pair learns the
 // outcome. The store does no provider, process or file work in the
 // transaction; the caller touches WakePath only after a BusySendAdmitted
-// return.
+// return. A supplied IfRowVersion is compared on that same connection
+// before pair arbitration; mismatch or absence writes nothing.
 func (s *Store) AdmitBusySend(req BusySendAdmissionRequest) (BusySendAdmission, error) {
 	if len(req.Text) == 0 || !utf8.Valid(req.Text) {
 		return BusySendAdmission{}, fmt.Errorf("%w: text must be nonempty UTF-8", ErrBusySendMalformed)
@@ -154,6 +158,11 @@ func (s *Store) AdmitBusySend(req BusySendAdmissionRequest) (BusySendAdmission, 
 }
 
 func admitBusySend(ctx context.Context, conn *sql.Conn, storeID string, req BusySendAdmissionRequest, now int64) (BusySendAdmission, error) {
+	if req.IfRowVersion != nil {
+		if err := checkRowVersion(ctx, conn, req.InstanceID, *req.IfRowVersion); err != nil {
+			return BusySendAdmission{}, err
+		}
+	}
 	if pair, ok := req.pair(); ok {
 		owner, found, err := readBusySendPairOwner(ctx, conn, storeID, pair)
 		switch {

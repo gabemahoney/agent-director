@@ -349,13 +349,20 @@ func assertResumeReadinessResources(t *testing.T, path string, present bool) {
 
 func assertResumeRetainedWarning(t *testing.T, e *resumeEnv, token, state string) {
 	t.Helper()
-	dir, err := spawn.LaunchDirectory(e.storeID, token)
+	assertRetainedLaunchWarning(t, e.logs.String(), e.storeID, token, state)
+}
+
+// assertRetainedLaunchWarning checks the complete handoff for an ambiguous
+// failed launch, shared by resume and reuse regardless of provider.
+func assertRetainedLaunchWarning(t *testing.T, logs, storeID, token, state string) {
+	t.Helper()
+	dir, err := spawn.LaunchDirectory(storeID, token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := fmt.Sprintf("WARN: retained launch files may be unreachable after failed launch: store_id=%q launch_token=%q row_state=%q owning_path=%q\n", e.storeID, token, state, dir)
-	if got := e.logs.String(); got != want {
-		t.Errorf("retained-file handoff = %q; want %q", got, want)
+	want := fmt.Sprintf("WARN: retained launch files may be unreachable after failed launch: store_id=%q launch_token=%q row_state=%q owning_path=%q\n", storeID, token, state, dir)
+	if logs != want {
+		t.Errorf("retained-file handoff = %q; want %q", logs, want)
 	}
 }
 

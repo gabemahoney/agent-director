@@ -721,7 +721,7 @@ func TestResumeRestore(t *testing.T) {
 			scripts: map[tmux.Call]tmuxfix.Script{create: {Failure: tmux.FailUnrecognized, ExitStatus: 1, HadStdout: true}}, desc: timedOut(true)},
 		{name: "create failed", prior: store.StateEnded, scripts: map[tmux.Call]tmuxfix.Script{create: once(fails)},
 			want: "ErrTmuxSessionCreate", desc: createFailed, outcome: apitest.RestoreApplied, again: true},
-		{name: "tmux not available", prior: store.StateMissing,
+		{name: "tmux not available", prior: store.StateMissing, noStart: true,
 			scripts: map[tmux.Call]tmuxfix.Script{create: once(tmuxfix.Script{Failure: tmux.FailUnavailable})},
 			want:    "ErrTmuxNotAvailable", outcome: apitest.RestoreApplied, again: true,
 			desc: func(_ resumableRow, _ tmuxfix.SeedSession, rs apitest.ResumeRestore) apitest.DescCase {
@@ -919,7 +919,7 @@ func TestResumeRestore(t *testing.T) {
 				assertResumeEvents(t, mark, r.ID, "ad.resume.moved_to_pending", "ad.resume.restored")
 				rstAssertRestoredTrail(t, r.ID, tc.outcome == apitest.RestoreApplied, tc.want, restoreErr)
 			}
-			retainedWarning := tc.codex && !tc.noStart && !tc.noRestore && !tc.failRestore
+			retainedWarning := !tc.noStart && !tc.noRestore && !tc.failRestore
 			if tc.codex {
 				assertResumeReadinessResources(t, old, false)
 				want := "watched"
@@ -927,16 +927,22 @@ func TestResumeRestore(t *testing.T) {
 					want = "absent"
 				}
 				assertReadiness(t, e.storeID, c.Token, want)
-				if retainedWarning {
-					state := tc.prior
-					if tc.outcome == apitest.RestoreRowRemoved {
-						state = "absent"
-					}
-					if tc.outcome == apitest.RestoreRowChanged {
-						state = "changed"
-					}
-					assertResumeRetainedWarning(t, e, c.Token, state)
+			} else {
+				wake, err := store.BusySendWakePath(e.storeID, c.Token)
+				if err != nil {
+					t.Fatal(err)
 				}
+				assertLaneOverlay(t, wake, !tc.noStart)
+			}
+			if retainedWarning {
+				state := tc.prior
+				if tc.outcome == apitest.RestoreRowRemoved {
+					state = "absent"
+				}
+				if tc.outcome == apitest.RestoreRowChanged {
+					state = "changed"
+				}
+				assertResumeRetainedWarning(t, e, c.Token, state)
 			}
 			logs := strings.TrimSpace(e.logs.String())
 			if l := strings.Split(logs, "\n"); tc.failRestore && (len(l) != 1 || !strings.Contains(l[0], "WARN") ||

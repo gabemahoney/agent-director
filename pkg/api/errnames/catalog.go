@@ -84,6 +84,7 @@ var Catalog = []Entry{
 	{Name: "ErrTmuxSessionConflict", Err: tmux.ErrTmuxSessionConflict},
 	{Name: "ErrTmuxKillFailed", Err: tmux.ErrTmuxKillFailed},
 	{Name: "ErrSpawnNotInteractive", Err: api.ErrSpawnNotInteractive},
+	{Name: "ErrRowChanged", Err: api.ErrRowChanged, Description: "if_row_version differs from the current row version; nothing was sent or killed. err_details carries the current row_version and raw state, including for a finished row."},
 	{Name: "ErrSendKeysWhileRelayed", Err: api.ErrSendKeysWhileRelayed},
 	{Name: "ErrSpawnNotPausable", Err: api.ErrSpawnNotPausable},
 	{Name: "ErrPauseTimeout", Err: api.ErrPauseTimeout},

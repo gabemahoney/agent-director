@@ -69,6 +69,84 @@ func (noJournalDeliveryBackend) Open(api.InputDeliveryIdentity) (api.InputDelive
 	return nil, nil
 }
 
+type rowGuardPasteTmux struct {
+	*tmuxfix.Recorder
+	beforePaste func()
+}
+
+func (t rowGuardPasteTmux) PasteKeysPaneGuarded(socket, pane, text string, check func(bool) error) error {
+	t.beforePaste()
+	return t.Recorder.PasteKeysPaneGuarded(socket, pane, text, check)
+}
+
+// b.rho TR1: paste preparation must preserve ErrRowChanged before the first
+// write; a hook after paste must retain the existing partial-input facts.
+func TestSendKeysCodexPasteRowVersion(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"omitted", "match", "before input", "after paste"} {
+		t.Run(mode, func(t *testing.T) {
+			e := newNativeSubmissionEnv(t)
+			r := e.seedRow(t, codexSpec(store.StateWaiting, agentAlive, false))
+			// Keep native authority for the post-paste loss case. The other
+			// cases reach paste's own boundary without earlier admission.
+			e.env.Input = noJournalDeliveryBackend{}
+			if mode == "after paste" {
+				e.env.Input = &sqliteDeliveryBackend{e: e, ctx: context.Background()}
+			}
+			const text = "first\n\t界"
+			params := api.SendKeysParams{InstanceID: r.ID, Text: text}
+			if mode != "omitted" {
+				params.IfRowVersion = ptr(r.Spawn.RowVersion)
+			}
+			injected, prepared := false, false
+			current := r.Spawn
+			columns := e.columns(t, r.ID)
+			inject := func() {
+				if !injected {
+					injected = true
+					current = e.softRowHook(t, r.ID)
+					columns = e.columns(t, r.ID)
+				}
+			}
+			transport := rowGuardPasteTmux{Recorder: e.rec, beforePaste: func() {
+				prepared = true
+				if mode == "before input" {
+					inject()
+				}
+			}}
+			if mode == "after paste" {
+				e.rec.AfterCall(tmux.CallSendText, func(tmuxfix.SocketCall, error) { inject() })
+			}
+			_, err := api.SendKeys(e.s, transport, e.env, params)
+			if !prepared || (mode == "before input" || mode == "after paste") && !injected {
+				t.Fatal("selected paste boundary was not reached")
+			}
+			e.assertRowUnchanged(t, r.ID, columns)
+			if mode == "before input" {
+				e.assertNothingSent(t)
+				assertRowChanged(t, err, current)
+				return
+			}
+			calls := e.rec.SocketCallsOf(tmux.CallSendText)
+			if len(calls) != 1 || !calls[0].Paste || calls[0].Text != text {
+				t.Fatal("expected one literal bracketed paste")
+			}
+			if mode == "after paste" {
+				d := assertDeliveryError(t, err, "partial_input_unconfirmed", len(text), false)
+				if d.Phase != "text_attempted" || !d.KeysSent || errors.Is(err, api.ErrRowChanged) {
+					t.Fatal("post-paste refusal lost attempted-input facts")
+				}
+				e.assertNoCalls(t, tmux.CallSendEnter, tmux.CallSendKey)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertInputWrites(t, e.killEnv, r, text)
+		})
+	}
+}
+
 // b.cqr: tokenless rows cannot own a target session, but an observed error
 // still refuses ordinary text before lookup or any input-adapter call.
 func TestSendKeysCodexTurnErroredTokenlessRow(t *testing.T) {

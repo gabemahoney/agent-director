@@ -8,7 +8,7 @@ package hook_test
 // only re-signal the wake endpoint; AD's own UserPromptSubmit sighting of the
 // exact wake text is a wake's only take evidence, and the parent Stop ending
 // the turn a steer went into is the steer's (E4 Main Agent decisions 1 and
-// 2); SessionStart returns the endpoint to watch. The store's predicates (Turn
+// 2); SessionStart publishes the route and re-signals Held work. The store's predicates (Turn
 // Start counter, awaiting obligation, sighting and turn-end outcomes) are
 // internal/store's (t3.xis.oo.u8.gr, t3.xis.wm.o7.cm), the coordinator's
 // generic order and custody internal/busysend's (Task .xe); Steer Turn's
@@ -74,9 +74,10 @@ type wakeEnv struct {
 	parent          hookParent
 	// now is every callback's clock (HandleConfig.Now; nil: the wall clock)
 	// and seam the store it runs on (nil: st).
-	now  func() time.Time
-	seam hook.HookStore
-	self func() store.ProcessIdentity // nil: wakeHelper; distinct hook invocations may replace it
+	now                func() time.Time
+	seam               hook.HookStore
+	self               func() store.ProcessIdentity // nil: wakeHelper; distinct hook invocations may replace it
+	sessionStartOutput string                       // stdout from the resumed Launch's first SessionStart
 }
 
 // newWakeEnv seeds the row in state with opts.
@@ -109,7 +110,7 @@ func newResumedWakeEnv(t *testing.T) *wakeEnv {
 }
 
 // newResumedWakeEnvWithHeld carries texts from the ended Launch and configures
-// its new Launch before the first SessionStart (including a captured wake job).
+// its new Launch before the first SessionStart (including hook observers).
 func newResumedWakeEnvWithHeld(t *testing.T, texts []string, configure func(*wakeEnv, *hook.HandleConfig)) *wakeEnv {
 	t.Helper()
 	id := "wake-" + strings.ReplaceAll(t.Name(), "/", "-")
@@ -154,6 +155,7 @@ func (e *wakeEnv) resume(t *testing.T, pane store.LaunchIdentity, configure func
 	if err := hook.Handle(context.Background(), bytes.NewReader(start), &stdout, e.st, hc, newSilentLogger()); err != nil {
 		t.Fatalf("SessionStart: %v", err)
 	}
+	e.sessionStartOutput = stdout.String()
 	f, err := e.st.ReadBusySendRouteFacts(context.Background(), e.id, store.HookGate{})
 	if err != nil || f.Kind != store.BusySendLaunchResume || !f.Covered || f.WakePath != e.endpoint || f.State != store.StateWaiting ||
 		f.TurnStarts != 0 {
@@ -343,13 +345,17 @@ func (e *wakeEnv) observe(t *testing.T) store.BusySendObservation {
 // a second into that call (inCall).
 func (e *wakeEnv) force(t *testing.T) store.BusySendForceClaim {
 	t.Helper()
+	at := time.Now()
+	if e.now != nil {
+		at = e.now()
+	}
 	l, err := e.st.GetBusySendPublishedLaunch(e.id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c, err := e.st.ClaimBusySendForce(context.Background(), store.BusySendForceClaimRequest{InstanceID: e.id, Launch: l,
 		ForceID: uuid.NewString(), OwnerCallID: uuid.NewString(), ActiveBudget: 12 * time.Second, CleanupBudget: 3 * time.Second,
-		At: time.Now()})
+		At: at})
 	if err != nil || c.Handover == nil || c.Force.Outcome != store.BusySendForceRunning {
 		t.Fatalf("force claim %+v, %v; want a running force", c, err)
 	}
@@ -696,7 +702,6 @@ func TestClaudeWakeRefusals(t *testing.T) {
 		{name: "a subagent's callback", fields: map[string]any{"agent_id": "a5b92f0e7d3c6184", "agent_type": "Explore"}, force: true},
 		{name: "a foreground child's callback", steer: "post-tool-batch-subagent.json", noWake: true},
 		{name: "a background child's callback", steer: "post-tool-batch-background.json", noWake: true},
-		{name: "another watched path", fields: map[string]any{"file_path": "/work/demo/.envrc"}, force: true},
 		{name: "uncovered Launch", prep: func(t *testing.T, e *wakeEnv) {
 			if err := apitest.SeedBusySendCoverage(e.db, e.id, store.BusySendNotCovered, store.BusySendCovered); err != nil {
 				t.Fatal(err)
@@ -1499,7 +1504,7 @@ func TestClaudeForcedWakeBoundaries(t *testing.T) {
 				var stderr bytes.Buffer
 				want := ""
 				if tc.event == "SessionStart" {
-					want = `{"hookSpecificOutput":{"hookEventName":"SessionStart","watchPaths":["` + e.endpoint + `"]}}` + "\n"
+					want = ""
 				}
 				if out, err := e.handle(context.Background(), e.parent, payload, &stderr); err != nil || stderr.Len() != 0 || out != want {
 					t.Errorf("%s = stdout %q, stderr %q, %v; want %q and no stderr", tc.event, out, stderr.String(), err, want)
@@ -1890,85 +1895,7 @@ func TestClaudeTurnEndResignals(t *testing.T) {
 	}
 }
 
-// TestClaudeSessionStartWatchPath (SR-3.4; repair round 1 F2): a covered
-// Launch's own main SessionStart creates its wake endpoint, an empty private
-// file, and returns it in watchPaths as its only stdout. An uncovered
-// Launch's, one with no session, or a hook with no endpoint preparer
-// (HandleConfig.PrepareBusySendWake; R2-7) writes and creates nothing.
-func TestClaudeSessionStartWatchPath(t *testing.T) {
-	for _, tc := range []struct {
-		name                       string
-		covered, session, preparer bool
-		prompt                     bool
-	}{
-		{"covered", true, true, true, false},
-		{"startup prompt goes first (Q5)", true, true, true, true},
-		{"uncovered", false, true, true, false},
-		{"no session (F2)", true, false, true, false},
-		{"no endpoint preparer (R2-7)", true, true, false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			id := "wake-" + strings.ReplaceAll(t.Name(), "/", "-")
-			args := `["--model","opus"]`
-			if tc.prompt {
-				args = `["--model","opus","first turn"]`
-			}
-			st, db := ssgSeed(t, id, store.StatePending, "", apitest.WithLaunchIdentity(ssgFreshPane), apitest.WithRawAgentArgs(args))
-			wake, err := store.BusySendWakePath(st.StoreID(), ssgFreshPane.Token)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.covered {
-				if err := apitest.SeedBusySendCoverage(db, id, store.BusySendCovered, store.BusySendCovered); err != nil {
-					t.Fatal(err)
-				}
-				if err := apitest.SeedBusySendRoute(db, id, string(store.BusySendRouteClaudeHooks), wake); err != nil {
-					t.Fatal(err)
-				}
-			}
-			payload, _, _ := ssgPayload(t, "startup")
-			if !tc.session {
-				payload = `{"hook_event_name":"SessionStart","source":"startup"}`
-			}
-			want := ""
-			if tc.covered && tc.session && tc.preparer {
-				want = `{"hookSpecificOutput":{"hookEventName":"SessionStart","watchPaths":["` + wake + `"]}}` + "\n"
-			}
-			hc := hookConfig(envHook(id, ""), agentParent(t, st, id))
-			scheduled := 0
-			hc.ScheduleClaudeStartupWake = func(hook.ClaudeStartupWake) error {
-				scheduled++
-				return nil
-			}
-			if !tc.preparer {
-				hc.PrepareBusySendWake = nil
-			}
-			if got := ssgHandleWith(t, st, hc, payload, newSilentLogger()); got != want {
-				t.Errorf("SessionStart stdout = %q; want %q", got, want)
-			}
-			wantScheduled := 0
-			if want != "" && !tc.prompt {
-				wantScheduled = 1
-			}
-			if scheduled != wantScheduled {
-				t.Errorf("startup jobs = %d; want %d", scheduled, wantScheduled)
-			}
-			info, err := os.Lstat(wake)
-			switch {
-			case want == "" && !os.IsNotExist(err):
-				t.Errorf("wake endpoint = %v, %v; want none created", info, err)
-			case want != "" && (err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || info.Size() != 0):
-				t.Errorf("wake endpoint = %v, %v; want an empty regular file, mode 0600", info, err)
-			case want != "":
-				if dir, err := os.Stat(filepath.Dir(wake)); err != nil || dir.Mode().Perm() != 0o700 {
-					t.Errorf("launch directory = %v, %v; want mode 0700", dir, err)
-				}
-			}
-		})
-	}
-}
-
-// b.n9q: compact retains watchPaths and the finite startup hint, without
+// b.n9q / b.uc7: compact retains the static watch and one hint, without
 // allowing an owned FileChanged to deliver Held Messages into a turn/Dialog.
 func TestClaudeCompactSessionStartKeepsHeld(t *testing.T) {
 	for _, state := range []string{store.StateWorking, store.StateCheckPermission, store.StateAskUser} {
@@ -1983,29 +1910,13 @@ func TestClaudeCompactSessionStartKeepsHeld(t *testing.T) {
 			clock := &advancingClock{now: &now}
 			hc := hookConfig(envHook(e.id, ""), e.parent)
 			hc.Now, hc.Self = clock.Now, wakeHelper
-			var jobs []hook.ClaudeStartupWake
-			hc.ScheduleClaudeStartupWake = func(job hook.ClaudeStartupWake) error {
-				jobs = append(jobs, job)
-				return nil
-			}
 			payload := e.payload(t, "session-start-compact.json", map[string]any{"transcript_path": writeTranscript(t, wakeSession)})
-			want := `{"hookSpecificOutput":{"hookEventName":"SessionStart","watchPaths":["` + e.endpoint + `"]}}` + "\n"
+			want := ""
 			if got := ssgHandleWith(t, e.st, hc, string(payload), newSilentLogger()); got != want {
 				t.Errorf("compact stdout = %q; want %q", got, want)
 			}
 			if got := mustGetSpawn(t, e.st, e.id).State; got != state {
 				t.Errorf("compact state = %q; want %q", got, state)
-			}
-			if len(jobs) != 1 {
-				t.Fatalf("compact scheduled %d startup hints; want one", len(jobs))
-			}
-			touched := e.wakeMtime(t)
-			if err := hook.RunClaudeStartupWake(context.Background(), e.st, jobs[0], func() bool { return true }, clock, clock.Now, newSilentLogger()); err == nil ||
-				err.Error() != "startup wake budget exhausted with Held Messages" {
-				t.Fatalf("compact startup wake = %v; want budget exhaustion with custody Held", err)
-			}
-			if !touched() {
-				t.Error("compact's finite startup hint did not touch its endpoint")
 			}
 			if after := e.result(t, "held"); !reflect.DeepEqual(after, before) {
 				t.Errorf("startup hint changed Held result: %+v; want %+v", after, before)
@@ -2029,330 +1940,6 @@ func TestClaudeCompactSessionStartKeepsHeld(t *testing.T) {
 	}
 }
 
-// startupWatcherClock samples real wake-file changes around virtual sleeps.
-// Registration takes a fresh baseline, so a pre-watch touch is genuinely lost.
-type startupWatcherClock struct {
-	*advancingClock
-	sample func()
-}
-
-func (c *startupWatcherClock) Sleep(ctx context.Context, d time.Duration) {
-	c.sample()
-	c.advancingClock.Sleep(ctx, d)
-	c.sample()
-}
-
-// Regression b.z6v: Claude may install FileChanged after the first startup
-// touch. Only a later mtime change may invoke its owned callback.
-func TestClaudeStartupWakeDelayedWatch(t *testing.T) {
-	for _, resumed := range []bool{true, false} {
-		for _, delay := range []time.Duration{0, 240, 260, 320, 500, 1000, 4500, 6000} {
-			t.Run(fmt.Sprintf("resume=%v/watch_%dms", resumed, delay), func(t *testing.T) {
-				now := time.Now()
-				clock := &startupWatcherClock{advancingClock: &advancingClock{now: &now}}
-				var job hook.ClaudeStartupWake
-				configure := func(e *wakeEnv, hc *hook.HandleConfig) {
-					hc.Now = clock.Now
-					hc.ScheduleClaudeStartupWake = func(j hook.ClaudeStartupWake) error { job = j; return nil }
-				}
-				var e *wakeEnv
-				if resumed {
-					e = newResumedWakeEnvWithHeld(t, []string{"first", "second"}, configure)
-				} else {
-					e = newWakeEnv(t, store.StatePending, apitest.WithTurnStarts(0), apitest.WithRawAgentArgs(`["--model","opus"]`))
-					hc := hookConfig(envHook(e.id, ""), e.parent)
-					configure(e, &hc)
-					e.admit(t, "0", "first")
-					e.admit(t, "1", "second")
-					want := `{"hookSpecificOutput":{"hookEventName":"SessionStart","watchPaths":["` + e.endpoint + `"]}}` + "\n"
-					if got := ssgHandleWith(t, e.st, hc, string(e.payload(t, "session-start-startup.json", map[string]any{
-						"transcript_path": writeTranscript(t, wakeSession)})), newSilentLogger()); got != want {
-						t.Fatalf("SessionStart = %q; want %q", got, want)
-					}
-				}
-				e.now = clock.Now
-				if job.LaunchToken != e.token {
-					t.Fatal("SessionStart did not schedule this Launch")
-				}
-				exitedAt := clock.Now()
-				registered := false
-				var mtime time.Time
-				var prompts []string
-				clock.sample = func() {
-					info, err := os.Stat(e.endpoint)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if !registered {
-						if !clock.Now().Before(exitedAt.Add(delay * time.Millisecond)) {
-							registered, mtime = true, info.ModTime()
-						}
-						return
-					}
-					if !mtime.Equal(info.ModTime()) {
-						mtime = info.ModTime()
-						if got := e.wake(t); got != "" {
-							prompts = append(prompts, got)
-						}
-					}
-				}
-				clock.sample()
-				var logs bytes.Buffer
-				err := hook.RunClaudeStartupWake(context.Background(), e.st, job, func() bool { return true }, clock, clock.Now, log.New(&logs, "", 0))
-				clock.sample()
-				if delay == 6000 {
-					if err == nil || err.Error() != "startup wake budget exhausted with Held Messages" || logs.Len() != 0 {
-						t.Errorf("unreachable watcher: error=%v, log=%q; want exhaustion returned for executable logging", err, logs.String())
-					}
-					if o := e.observe(t); o.HeldCount != 2 || len(prompts) != 0 {
-						t.Fatalf("unreachable watcher: Held=%d prompts=%q; want two Held, no output", o.HeldCount, prompts)
-					}
-				} else {
-					want := "[agent-director: message 1 of 2]\nfirst\n\n[agent-director: message 2 of 2]\nsecond"
-					if err != nil || !reflect.DeepEqual(prompts, []string{want}) {
-						t.Fatalf("watch delay %v: prompts=%q error=%v; want exactly one ordered take-in", delay*time.Millisecond, prompts, err)
-					}
-					e.assertRaced(t, "0", "1")
-					if o := e.observe(t); o.HeldCount != 0 || o.HandoverCount != 0 || o.AwaitingTurnStart != 1 {
-						t.Fatalf("after output: %+v; want no Held and one awaiting take evidence", o)
-					}
-					// Coalesced/repeated changes cannot issue the same Message again,
-					// either while awaiting take evidence or after its exact sighting.
-					for _, taken := range []bool{false, true} {
-						if taken {
-							e.fire(t, e.payload(t, "user-prompt-submit.json", map[string]any{"prompt": claudeWake(want)}))
-						}
-						if err := store.TouchBusySendWake(e.endpoint); err != nil {
-							t.Fatal(err)
-						}
-						clock.sample()
-						if len(prompts) != 1 {
-							t.Fatalf("duplicate take-in (taken=%v): %q", taken, prompts)
-						}
-					}
-					if o := e.observe(t); o.AwaitingTurnStart != 0 {
-						t.Fatalf("after take evidence: %+v; want awaiting cleared", o)
-					}
-					if !clock.Now().Before(job.Deadline) {
-						t.Error("startup job continued after Messages were claimed")
-					}
-				}
-				if clock.Now().After(job.Deadline) {
-					t.Error("startup job exceeded its finite budget")
-				}
-				if n := storefix.ReadBusySendCounts(t, e.db).Forces; n != 0 {
-					t.Errorf("startup wake created %d forces", n)
-				}
-			})
-		}
-	}
-}
-
-// Regression b.z6v: every retry revalidates current authority and custody;
-// the first touch is never permission to continue after an intervening change.
-func TestClaudeStartupWakeStopsDuringRetry(t *testing.T) {
-	for _, change := range []string{"ended", "uncovered", "forced", "claimed"} {
-		t.Run(change, func(t *testing.T) {
-			e := newWakeEnv(t, store.StateWaiting)
-			e.admit(t, "held", "hello")
-			now := time.Now()
-			clock := &advancingClock{now: &now}
-			job := hook.ClaudeStartupWake{InstanceID: e.id, LaunchToken: e.token, SessionID: wakeSession,
-				ParentPID: e.parent.PID, ParentStart: e.parent.Start, Deadline: now.Add(5 * time.Second)}
-			touched := e.wakeMtime(t)
-			transitioned := false
-			clock.runAt, clock.run = 2, func() {
-				if !touched() {
-					t.Fatal("no first touch before retry")
-				}
-				switch change {
-				case "ended":
-					e.fire(t, e.payload(t, "session-end-prompt-input-exit.json", nil))
-				case "uncovered":
-					if err := apitest.SeedBusySendCoverage(e.db, e.id, store.BusySendNotCovered, store.BusySendCovered); err != nil {
-						t.Fatal(err)
-					}
-				case "forced":
-					e.force(t)
-					// This later Message remains Held beyond the force cutoff.
-					e.admit(t, "later", "after force cutoff")
-				case "claimed":
-					if got := e.wake(t); got != "[agent-director: message 1 of 1]\nhello" {
-						t.Fatalf("claim output = %q", got)
-					}
-				}
-				touched = e.wakeMtime(t)
-				transitioned = true
-			}
-			if err := hook.RunClaudeStartupWake(context.Background(), e.st, job, func() bool { return true }, clock, clock.Now, newSilentLogger()); err != nil {
-				t.Fatal(err)
-			}
-			if !transitioned || touched() || !clock.Now().Before(job.Deadline) {
-				t.Fatalf("retry did not stop: transitioned=%v touched=%v at=%v", transitioned, touched(), clock.Now())
-			}
-		})
-	}
-}
-
-// Regression b.z6v, F1: a terminal observation must use facts after the
-// final callback wait, and an unreadable observation cannot confirm Held.
-func TestClaudeStartupWakeTerminalObservation(t *testing.T) {
-	for _, change := range []string{"claimed", "ended", "uncovered", "forced", "unreadable"} {
-		t.Run(change, func(t *testing.T) {
-			e := newWakeEnv(t, store.StateWaiting)
-			e.admit(t, "held", "hello")
-			start := time.Now()
-			now := start
-			clock := &startupWatcherClock{advancingClock: &advancingClock{now: &now}}
-			e.now = clock.Now
-			st := &failRouteFacts{Store: e.st}
-			job := hook.ClaudeStartupWake{InstanceID: e.id, LaunchToken: e.token, SessionID: wakeSession,
-				ParentPID: e.parent.PID, ParentStart: e.parent.Start, Deadline: start.Add(5 * time.Second)}
-			transitioned := false
-			touched := e.wakeMtime(t)
-			clock.sample = func() {
-				if transitioned || clock.Now().Before(start.Add(4550*time.Millisecond)) {
-					return
-				}
-				switch change {
-				case "claimed":
-					if got := e.wake(t); got != "[agent-director: message 1 of 1]\nhello" {
-						t.Fatalf("terminal claim output = %q", got)
-					}
-				case "ended":
-					e.fire(t, e.payload(t, "session-end-prompt-input-exit.json", nil))
-				case "uncovered":
-					if err := apitest.SeedBusySendCoverage(e.db, e.id, store.BusySendNotCovered, store.BusySendCovered); err != nil {
-						t.Fatal(err)
-					}
-				case "forced":
-					e.force(t)
-					e.admit(t, "later", "after force cutoff")
-				case "unreadable":
-					st.n = 1
-				}
-				touched = e.wakeMtime(t)
-				transitioned = true
-			}
-			var logs bytes.Buffer
-			err := hook.RunClaudeStartupWake(context.Background(), st, job, func() bool { return true }, clock, clock.Now, log.New(&logs, "", 0))
-			if change == "unreadable" {
-				if err == nil || !strings.Contains(err.Error(), "injected route-facts read failure") || strings.Contains(err.Error(), "with Held Messages") {
-					t.Fatalf("terminal unreadable facts = %v; want a read error, no Held assertion", err)
-				}
-			} else if err != nil {
-				t.Fatalf("terminal %s = %v; want no exhaustion error", change, err)
-			}
-			if !transitioned || touched() || logs.Len() != 0 || !clock.Now().Before(job.Deadline.Add(-250*time.Millisecond)) {
-				t.Fatalf("terminal transition=%v touched=%v log=%q at=%v; want fresh observation before watchdog notice", transitioned, touched(), logs.String(), clock.Now().Sub(start))
-			}
-		})
-	}
-}
-
-// Startup recovery revalidates its Launch, gate, coverage and session after
-// waiting; failure leaves custody untouched and does not recreate endpoints.
-func TestClaudeStartupWakeRevalidatesAndExpires(t *testing.T) {
-	for _, name := range []string{"stale token", "wrong parent", "wrong session", "uncovered during settle", "ended during settle", "missing endpoint", "hook never exits", "watch budget exhausted", "cancelled", "unreadable facts"} {
-		t.Run(name, func(t *testing.T) {
-			e := newWakeEnv(t, store.StateWaiting)
-			e.admit(t, "held", "hello")
-			touched := e.wakeMtime(t)
-			now := time.Now()
-			clock := &advancingClock{now: &now}
-			job := hook.ClaudeStartupWake{InstanceID: e.id, LaunchToken: e.token, SessionID: wakeSession,
-				ParentPID: e.parent.PID, ParentStart: e.parent.Start, Deadline: now.Add(5 * time.Second)}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			var st hook.HookStore = e.st
-			wantErr := false
-			row := mustGetSpawn(t, e.st, e.id)
-			duringWait := name == "uncovered during settle" || name == "ended during settle"
-			transitioned := false
-			switch name {
-			case "stale token":
-				job.LaunchToken = "superseded"
-			case "wrong parent":
-				job.ParentPID++
-			case "wrong session":
-				job.SessionID = "another-session"
-			case "uncovered during settle", "ended during settle":
-				// TR2: begin eligible and mutate the real store from inside the
-				// settle sleep. A route read moved before that wait would retain
-				// authority and incorrectly touch the endpoint after this change.
-				f, err := e.st.ReadBusySendRouteFacts(ctx, e.id, store.HookGate{ParentPID: job.ParentPID, ParentStart: job.ParentStart})
-				if err != nil || !f.GateHolds || !f.Covered || f.Ended || f.State != store.StateWaiting ||
-					f.Destination.LaunchToken != job.LaunchToken || f.Destination.SessionID != job.SessionID {
-					t.Fatalf("initial startup authority = %+v, %v; want eligible", f, err)
-				}
-				clock.runAt, clock.run = 1, func() {
-					if touched() {
-						t.Error("startup job touched before its settle completed")
-					}
-					if name == "uncovered during settle" {
-						if err := apitest.SeedBusySendCoverage(e.db, e.id, store.BusySendNotCovered, store.BusySendCovered); err != nil {
-							t.Fatal(err)
-						}
-					} else {
-						e.fire(t, e.payload(t, "session-end-prompt-input-exit.json", nil))
-					}
-					transitioned = true
-					row = mustGetSpawn(t, e.st, e.id)
-				}
-			case "missing endpoint":
-				if err := os.Remove(e.endpoint); err != nil {
-					t.Fatal(err)
-				}
-				wantErr = true
-			case "hook never exits":
-				wantErr = true
-			case "watch budget exhausted":
-				job.Deadline = now.Add(200 * time.Millisecond)
-				wantErr = true
-			case "cancelled":
-				cancel()
-				wantErr = true
-			case "unreadable facts":
-				st = &failRouteFacts{Store: e.st, n: 1}
-				wantErr = true
-			}
-			var logs bytes.Buffer
-			err := hook.RunClaudeStartupWake(ctx, st, job, func() bool { return name != "hook never exits" }, clock, clock.Now, log.New(&logs, "", 0))
-			if (err != nil) != wantErr {
-				t.Errorf("startup wake = %v; want error=%v", err, wantErr)
-			}
-			if duringWait && !transitioned {
-				t.Fatal("authority transition did not run during the settle wait")
-			}
-			if name == "missing endpoint" {
-				if _, err := os.Stat(e.endpoint); !os.IsNotExist(err) {
-					t.Errorf("startup job recreated endpoint: %v", err)
-				}
-			} else if touched() {
-				t.Error("refused startup job touched the endpoint")
-			}
-			if name == "hook never exits" && !now.Before(job.Deadline.Add(-250*time.Millisecond)) {
-				t.Errorf("never-exiting hook stopped at %v; want time for diagnostics before %v", now, job.Deadline)
-			}
-			if now.After(job.Deadline) {
-				t.Error("startup job exceeded its budget")
-			}
-			assertRowUnchanged(t, e.st, e.id, row)
-			if r := e.result(t, "held"); r.Final || r.Class != store.BusySendClassHeld {
-				t.Errorf("startup job changed Held custody: %+v", r)
-			}
-			if name == "unreadable facts" && (err == nil || !strings.Contains(err.Error(), "injected route-facts read failure")) {
-				t.Errorf("read failure not returned for executable logging: %v", err)
-			}
-			if logs.Len() != 0 {
-				t.Errorf("startup function duplicated executable diagnostics: %q", logs.String())
-			}
-		})
-	}
-}
-
-// Regression t2.xis.w3.9f (b.kii, capture 4; SR-2.5/O4): complete output of
-// a busy-issued forced wake must not let a later steer pass it. Its exact
 // sighting supplies the missing order fact, even before any parent Stop.
 func TestClaudeSteerWaitsForBusyWakeSighting(t *testing.T) {
 	e := newWakeEnv(t, store.StateWaiting)
@@ -2889,7 +2476,7 @@ func TestClaudeSteerForces(t *testing.T) {
 //   - the ordinary FileChanged wake, the one handler and commit that the
 //     parent Stop (TestClaudeTurnEndResignals), the idle prompt and admission
 //     (TestClaudeWakeDeliversHeldPrompts) and the startup job
-//     (TestClaudeStartupWakeDelayedWatch) only notify, its hand-over
+//     (TestClaudeStaticSessionStart) only notify, its hand-over
 //     claimed before the claim lands at its last look;
 //   - a parent PostToolBatch steer in a turn the agent started after the
 //     claim. (A steer prepared before the claim cannot reach the fence: the

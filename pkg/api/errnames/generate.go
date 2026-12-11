@@ -104,6 +104,7 @@ var packageOf = map[string]string{
 
 	// pkg/api
 	"ErrSpawnNotInteractive":     "api",
+	"ErrRowChanged":              "api",
 	"ErrSendKeysWhileRelayed":    "api",
 	"ErrSpawnNotPausable":        "api",
 	"ErrPauseTimeout":            "api",
