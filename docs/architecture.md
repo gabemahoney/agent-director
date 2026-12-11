@@ -3301,7 +3301,7 @@ columns to this same list. None has a CHECK constraint or an index.
 `internal/store/notes_schema.go` declares the feature-owned `notes` table
 once: `(instance_id, conversation_id)` is its key, `text` is nonempty, and
 the Row foreign key cascades deletion. Empty Notes mean no record.
-Only nonempty spawn/reuse Notes create the table, inside their write
+Only nonempty spawn/reuse or `set-notes` input creates the table, inside its write
 transaction. Store open, migrations, core-schema checks and installers do
 nothing for Notes. Notes writes change neither core tables nor `row_version`.
 
@@ -3317,7 +3317,7 @@ wrong-kind object or invalid record is an error. It never creates or writes.
 including for future Notes operations. Its caller owns the write transaction
 and rolls it back on any error, including DDL and pruning. After writing or
 clearing the Current Conversation, cleanup retains only its published and
-candidate records, at most two per Row. Three core transactions call it:
+candidate records, at most two per Row. Its callers are:
 
 - `InsertPending` writes nonempty fresh spawn input after creating its
   published conversation.
@@ -3331,6 +3331,10 @@ candidate records, at most two per Row. Three core transactions call it:
   cleanup. It checks for the table first; no source record means no write
   or pruning. The copy never creates the table, emits no trail event and
   fails the entire move if it fails.
+- `Store.SetNotes` in `internal/store/notes.go` wraps replacement, clear and
+  cleanup in one `inWriteTx(DefaultLockWait)` transaction. The shared writer
+  checks existence and resolves the Current Conversation on that transaction's
+  connection before any write. Clearing an absent table creates none.
 
 Fresh Notes are readable once `InsertPending` commits. Reuse publication
 selects its candidate. Pending reuse shows its new Notes; failed reuse
@@ -3361,6 +3365,16 @@ starting a subprocess and encode the value as one `--notes=<text>` token;
 the binary checks byte length. CLI Notes are an ordinary value-taking
 string flag under `ParseVerbGlobalFlags`, with no Notes pre-scan or change
 to `ParseGlobalFlags` or the other setup stages.
+
+`Client.SetNotes` checks closure, then delegates to `api.SetNotes` through
+the narrow `SetNotesStore` capability. Required-parameter and Notes checks
+precede the store call; `SetNotesParams.Notes *string` distinguishes omission
+from clear, and success returns only `instance_id`. CLI, MCP `set_notes` and
+TypeScript `setNotes` preserve that presence contract through the shared
+Client; `setNotesFlagSet` serves both CLI parsing stages. This path emits no
+trail event, including no generic mutation event, and performs no tmux,
+pane or recovery work. Future Notes writers must reuse the writer, checker
+and adapter boundary rules above.
 
 Notes input goes only to store writes, never the launched agent's argv,
 environment, settings, hooks or pane. Trails, logs and errors omit its text;
@@ -28730,6 +28744,7 @@ SQL, wire checkers or subprocess protocols:
 - `internal/store/notes_test.go`: `NotesSnapshotForTest` bridges the complete
   `dbDump`; `NotesFinishForTest` bridges `busyLaunchFinish`'s synthetic
   terminal evidence for external canonical-fault consumers.
+  `notesCoreSnapshot` compares all durable facts except Notes schema/data.
   `TestMixedVersionStoreDriver` in `busy_send_mixed_version_test.go` supports
   `lifecycle-stage`, `lifecycle-publish` and `lifecycle-restore`, retaining
   the matching staged operation and checking the exact historical commit.
@@ -28749,11 +28764,18 @@ SQL, wire checkers or subprocess protocols:
   `spawn_test.go` share ordered-rule cases and typed error/details checks.
   `reuseRequest.Notes` in `spawn_reuse_fixture_test.go` passes through
   `reuseParams`, preserving the existing omitted-input behavior.
+- `pkg/api/set_notes_test.go`: `setNotesQuiet` checks the write's result,
+  tmux/log silence and absence of trail events before reads can run Active
+  Checks; it requires serial ownership of the shared trail and accounts for
+  the FIFO drain sentinel. `assertChangedNotes` reuses the exact `Get` check
+  and adds `GetMany` agreement.
 - `cmd/agent-director/spawn_cli_test.go`: `checkCLISpawnNotes` uses the
   existing CLI runner and public read checker, including `get-many`
   agreement and optional genuine global flags.
 - `internal/mcp/helpers_test.go`: `runRawRequest` preserves raw malformed
   Unicode and captures server diagnostics; `runOne` delegates to it.
+  `checkMCPNotes` in `spawn_input_test.go` shares exact Notes checks through
+  both MCP read surfaces for spawn and `set_notes` tests.
 - `pkg/ts-bun-client/test/fixtures/epic-a/argv-recorder.sh` provides
   `ARGV_NUL_FILE` for lossless arguments and `ARGV_FORWARD_CLI` for
   forwarding to the real binary; ordinary recorder behavior is unchanged.

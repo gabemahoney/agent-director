@@ -23,11 +23,11 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 
 // Setup uses only this reviewed profile. A changed input stops setup;
 // updating a hash requires re-reading its contract.
-// Re-read for the b.oxn merge: Notes and collection-read text change only
+// Re-read for b.oxn set-notes: the text changes only
 // the caller contract. Main's send/admission inputs, SR-4.1, SR-4.2 and D7
 // remain unchanged, as does ResultMatches.
 var contractInputs = map[string]string{
-	"docs/caller-contract.md":               "20ad04502e99dd4549a29bfa8faeb5d6f7da58aae35d41601dbcfbabad905d16",
+	"docs/caller-contract.md":               "f6a0b7adee004cc2e34cdcd054c20c31525a16599de3e5a74b045470a52b70fc",
 	"pkg/api/sendkeys.go":                   "e2556dafbb9fbfbc6bf775c02fdb9dc119ae0def82e767eacc55de04d3258c80",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
 	"pkg/api/sendkeys_legacy_submission.go": "429f8bb650037490a822e49e57b61e0df2a647a8b4f580ff4ffd87e5534404e6",

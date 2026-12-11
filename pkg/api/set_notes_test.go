@@ -33,6 +33,7 @@ func (s *setNotesSpy) SetNotes(id, text string) error {
 
 // setNotesQuiet observes only the write, before Get can run Active Checks.
 // Serial callers own the shared trail; the FIFO drain contributes one sentinel.
+// Future Notes tests must reuse this for quiet-write checks.
 func setNotesQuiet(t *testing.T, c *api.Client, rec *tmuxfix.Recorder, logs *bytes.Buffer, p api.SetNotesParams) (api.SetNotesResult, error) {
 	t.Helper()
 	drainTrail(t)
@@ -60,6 +61,7 @@ func setNotesQuiet(t *testing.T, c *api.Client, rec *tmuxfix.Recorder, logs *byt
 }
 
 // assertChangedNotes reuses E1's Get checker and adds GetMany agreement.
+// Future Notes tests must reuse this for changed-Notes read checks.
 func assertChangedNotes(t *testing.T, c *api.Client, id, want string) {
 	t.Helper()
 	assertSpawnNotes(t, c, id, want)

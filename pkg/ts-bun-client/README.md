@@ -146,6 +146,14 @@ independent of `AgentDefaultParams`. See
 [permission meaning and lifetime](../../docs/permissions.md#the-three-arrays)
 and [input refusals](../../docs/caller-contract.md#spawn-and-template-input-refusals).
 
+### setNotes
+
+`setNotes(SetNotesParams)` takes required `instance_id: string` and
+`notes: string`, with empty text clearing Notes. It returns
+`Promise<SetNotesResult>` with `instance_id: string`.
+Plain text any caller and the agent can read: never store secrets.
+See [Notes](../../docs/caller-contract.md#notes) for shared rules and recovery.
+
 ### status
 
 Get the current lifecycle state of a Spawn.

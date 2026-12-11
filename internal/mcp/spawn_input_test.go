@@ -221,7 +221,7 @@ func TestToolsCallSetNotesPresence(t *testing.T) {
 }
 
 // checkMCPNotes checks exact Notes through both public MCP read surfaces.
-// Reused by spawn and set_notes boundary tests.
+// Spawn, set_notes and future Notes boundary tests must reuse this.
 func checkMCPNotes(t *testing.T, e *mcpEnv, id, want string) {
 	t.Helper()
 	get := toolText(t, callTool(t, e.d, "get", paramJSON(t, map[string]any{"instance_id": id})))

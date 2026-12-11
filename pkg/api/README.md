@@ -9,6 +9,7 @@ the [caller contract](../../docs/caller-contract.md).
 - [Quick start](#quick-start)
 - [Verb examples](#verb-examples)
   - [Spawn](#spawn)
+  - [SetNotes](#setnotes)
   - [Status](#status)
   - [GetMany](#getmany)
   - [List](#list)
@@ -190,6 +191,16 @@ Other common errors: `ErrCwdNotFound`, `ErrCwdNotADirectory`,
 `ErrRelayModeInvalid`, `ErrTmuxNotAvailable`, `ErrTmuxSessionCreate`,
 `ErrTmuxUnresponsive` and `ErrTmuxSessionConflict`.
 See `(*Client).Spawn` godoc for the full enumeration.
+
+---
+
+### SetNotes
+
+`Client.SetNotes(SetNotesParams)` takes required `InstanceID string` and
+`Notes *string`: nil is missing; a pointer to empty text clears.
+It returns `SetNotesResult` with `InstanceID` (JSON `instance_id`).
+Plain text any caller and the agent can read: never store secrets.
+See [Notes](../../docs/caller-contract.md#notes) for shared rules and recovery.
 
 ---
 

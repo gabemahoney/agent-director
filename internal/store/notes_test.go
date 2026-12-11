@@ -60,6 +60,7 @@ func notesRecords(t *testing.T, s *Store, id string) []string {
 }
 
 // notesCoreSnapshot keeps all durable facts except the optional Notes table.
+// Future Notes tests must reuse this for core-state comparisons.
 func notesCoreSnapshot(t *testing.T, path string) map[string]any {
 	t.Helper()
 	dump := dbDump(t, path)
