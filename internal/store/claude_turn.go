@@ -68,6 +68,8 @@ const claudeOpenTurnSQL = `agent IN ('claude', '') AND state = 'working' AND COA
 // ClaudeTurnSamples selects only the named row (empty explicitly selects all).
 // Prompt identity is bound to its confirmation's life/token/epoch and current
 // counter/session. No old transcript is assigned to a newly reported start.
+// An empty scope has no fixed execution deadline; named-row reads retain the
+// immediate-work budget. Both retain nonwaiting admission and caller context.
 func (s *Store) ClaudeTurnSamples(id string) ([]ClaudeTurnSample, error) {
 	q := `SELECT instance_id, COALESCE(session_id,''), jsonl_path, turn_starts, state_evidence, ` + lifeColumns + `,
  COALESCE(life_number,0), observation_version, permission_epoch FROM spawns WHERE ` + claudeOpenTurnSQL + ` AND ` + stateEvidenceCurrentSQL
@@ -76,8 +78,12 @@ func (s *Store) ClaudeTurnSamples(id string) ([]ClaudeTurnSample, error) {
 		q += ` AND instance_id = ?`
 		args = append(args, id)
 	}
+	read := s.readWithin
+	if id == "" {
+		read = s.readCollectionWithin
+	}
 	out := []ClaudeTurnSample{}
-	err := s.readWithin(0, "store: Claude turn sample", func(ctx context.Context, conn *sql.Conn) error {
+	err := read(0, "store: Claude turn sample", func(ctx context.Context, conn *sql.Conn) error {
 		rows, err := conn.QueryContext(ctx, q, args...)
 		if err != nil {
 			return err
@@ -107,7 +113,10 @@ func (s *Store) ClaudeTurnSamples(id string) ([]ClaudeTurnSample, error) {
 		}
 		return rows.Err()
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // EndClaudeTurnSample records a qualified terminal transcript observation with

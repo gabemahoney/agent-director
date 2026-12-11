@@ -93,9 +93,9 @@ func familyPromptReadSQL(includeOff bool) string {
 }
 
 // readFamilyPromptSnapshot keeps the absence probe and all data SELECTs on the
-// leased connection in one deferred transaction. Each readWithin retry starts
+// leased connection in one deferred transaction. Each collection-read retry starts
 // afresh. sql.Tx handles cancellation rollback; deferred rollback finishes every
-// other error before readWithin can retry or release the connection. This
+// other error before the read can retry or release the connection. This
 // read-only snapshot always ends by rollback; a failed rollback discards the
 // connection so no later reader can inherit its transaction.
 func readFamilyPromptSnapshot(ctx context.Context, conn *sql.Conn, read func(*sql.Tx, string, bool) error) (err error) {
@@ -131,12 +131,14 @@ func readFamilyPromptSnapshot(ctx context.Context, conn *sql.Conn, read func(*sq
 // independent of store size, with no writes, write lock, hook judgement or
 // display observation. Retained-request scans may exceed permission_request_cap
 // (including cap 0); no index or arbitrary truncation is added. maxWait bounds
-// connection/lock waits through readWithin; a blocked read returns ErrStoreBusy.
+// connection/lock waits through readCollectionWithin; a blocked read returns
+// ErrStoreBusy. Zero wait imposes no fixed execution deadline on the scan;
+// an enclosing caller context still bounds it.
 // A WAL writer alone does not block the read. Success returns a non-nil slice;
 // failure returns no partial result and preserves the error.
 func (s *Store) ReadFamilyPromptCounts(maxWait time.Duration) ([]FamilyPromptReach, error) {
 	var out []FamilyPromptReach
-	err := s.readWithin(maxWait, "store: read family prompt counts", func(ctx context.Context, conn *sql.Conn) error {
+	err := s.readCollectionWithin(maxWait, "store: read family prompt counts", func(ctx context.Context, conn *sql.Conn) error {
 		return readFamilyPromptSnapshot(ctx, conn, func(tx *sql.Tx, query string, _ bool) error {
 			rows, err := tx.QueryContext(ctx, query+`SELECT prompt.source, prompt.record_id, prompt.owner_id, prompt.requested_at, reach.reached_id
  FROM family_prompt_source AS prompt
@@ -181,14 +183,15 @@ func (s *Store) ReadFamilyPromptCounts(maxWait time.Duration) ([]FamilyPromptRea
 // new index or truncation. Each call has one absence probe and one SELECT per
 // present source in one explicit deferred transaction: a fixed statement count
 // independent of row count, with no owner lookups, writes,
-// write lock, hook judgement or display observation. readWithin bounds waits
-// by maxWait and returns ErrStoreBusy when blocked; a WAL writer alone does
-// not block it. Calls around an external hook judgement take independent
-// snapshots: the later read is authoritative, with no store-side judgement
-// cache or manufactured fallback or hook-gone facts.
+// write lock, hook judgement or display observation. readCollectionWithin bounds
+// waits by maxWait and returns ErrStoreBusy when blocked; zero wait imposes no
+// fixed execution deadline, retaining any enclosing caller context. A WAL
+// writer alone does not block it. Calls around an external hook judgement take
+// independent snapshots: the later read is authoritative, with no store-side
+// judgement cache or manufactured fallback or hook-gone facts.
 func (s *Store) ReadFamilyPrompts(instanceID string, maxWait time.Duration) (FamilyPromptRows, error) {
 	var out FamilyPromptRows
-	err := s.readWithin(maxWait, "", func(ctx context.Context, conn *sql.Conn) error {
+	err := s.readCollectionWithin(maxWait, "", func(ctx context.Context, conn *sql.Conn) error {
 		return readFamilyPromptSnapshot(ctx, conn, func(tx *sql.Tx, query string, includeOff bool) error {
 			requests, err := queryPermissionRows(func(q string, args ...any) (*sql.Rows, error) {
 				return tx.QueryContext(ctx, q, args...)

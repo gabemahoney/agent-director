@@ -218,13 +218,19 @@ const codexOpenTurnSQL = `agent = '` + AgentCodex + `' AND state = '` + StateWor
 // CodexTurnSamples captures the requested row for active recovery, or every
 // eligible row for an explicit empty scope. Family membership grants no
 // permission to inspect a child.
+// An empty scope has no fixed execution deadline; named-row reads retain the
+// immediate-work budget. Both retain nonwaiting admission and caller context.
 func (s *Store) CodexTurnSamples(instanceID string) ([]CodexTurnSample, error) {
 	q, args := codexOpenTurnsSQL, []any(nil)
 	if instanceID != "" {
 		q, args = q+` AND instance_id = ?`, []any{instanceID}
 	}
+	read := s.readWithin
+	if instanceID == "" {
+		read = s.readCollectionWithin
+	}
 	out := []CodexTurnSample{}
-	err := s.readWithin(0, "store: recovery sample", func(ctx context.Context, conn *sql.Conn) error {
+	err := read(0, "store: recovery sample", func(ctx context.Context, conn *sql.Conn) error {
 		rows, err := conn.QueryContext(ctx, q, args...)
 		if err != nil {
 			return fmt.Errorf("store: codex open turns: %w", err)
