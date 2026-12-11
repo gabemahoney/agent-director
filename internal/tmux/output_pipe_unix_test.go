@@ -5,6 +5,7 @@ package tmux
 import (
 	"os"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -34,8 +35,21 @@ func TestPipeWriterEvidenceRefusesInvalidAndError(t *testing.T) {
 				var revents int16
 				var pollErr error
 				if err := conn.Control(func(fd uintptr) {
-					fds := []unix.PollFd{{Fd: int32(fd)}}
-					_, pollErr = unix.Poll(fds, 0)
+					// b.fda: a concurrent fork can hold the read end until exec.
+					// Block until that inherited copy closes, bounded by 10 seconds.
+					fds := []unix.PollFd{{Fd: int32(fd), Events: 0}}
+					deadline := time.Now().Add(10 * time.Second)
+					for {
+						remaining := time.Until(deadline)
+						if remaining <= 0 {
+							break
+						}
+						timeout := int((remaining + time.Millisecond - 1) / time.Millisecond)
+						_, pollErr = unix.Poll(fds, timeout)
+						if pollErr != unix.EINTR {
+							break
+						}
+					}
 					revents = fds[0].Revents
 				}); err != nil || pollErr != nil || revents&unix.POLLERR == 0 {
 					t.Fatalf("POLLERR precondition: control=%v poll=%v revents=%x", err, pollErr, revents)

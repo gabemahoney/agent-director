@@ -13,6 +13,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -25,9 +26,13 @@ import (
 	"testing"
 	"time"
 
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
+
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/sqlitelockfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/sqliteobserve"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/pkg/api"
@@ -588,11 +593,51 @@ func TestFamilyPromptReadFailures(t *testing.T) {
 }
 
 // F15 "read again": a busy Family read preserves earlier results until the retry.
-// b.5to D4/D6: a native Family read retaining this Client's only connection
-// preserves the earlier envelope except for the documented unknown fields;
+// b.5to D4/D6: a Family query refused with SQLITE_BUSY preserves the
+// earlier envelope except for the documented unknown fields;
 // following the read-again advice restores the populated result.
 func TestAdviceFollow_F15_FamilyPromptsBusyReadAgain(t *testing.T) {
 	t.Parallel()
+	familyPromptsAvailability(t, false)
+}
+
+// b.fd9: a slow, uncontended Family query keeps the populated result, even
+// past the former one-second execution allowance, for all three public reads.
+func TestFamilyPromptsSlowReadFD9(t *testing.T) {
+	t.Parallel()
+	familyPromptsAvailability(t, true)
+}
+
+// familyPromptsSQLiteBusy obtains a real driver's SQLITE_BUSY for fault injection.
+// Its separate temporary store uses the shared exclusive-lock fixture.
+func familyPromptsSQLiteBusy(t *testing.T) error {
+	t.Helper()
+	path, err := apitest.InitStore(filepath.Join(t.TempDir(), "busy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sqlitelockfix.HoldExclusive(t, path)
+	defer release()
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var count int
+	err = db.QueryRow("SELECT count(*) FROM store_meta").Scan(&count)
+	var busy *sqlite.Error
+	if !errors.As(err, &busy) || busy.Code()&0xff != sqlite3.SQLITE_BUSY {
+		t.Fatalf("exclusive lock returned %v; want real SQLITE_BUSY", err)
+	}
+	return err
+}
+
+func familyPromptsAvailability(t *testing.T, slow bool) {
+	t.Helper()
+	var busyErr error
+	if !slow {
+		busyErr = familyPromptsSQLiteBusy(t)
+	}
 	for _, tc := range []struct {
 		name, agent string
 		relayOn     bool
@@ -637,7 +682,7 @@ func TestAdviceFollow_F15_FamilyPromptsBusyReadAgain(t *testing.T) {
 				storefix.SeedRelayRequest(t, p.st, sibling.ID, store.RelayRequest{RequestToken: storefix.TestRequestTokenB,
 					ToolName: "Read", ToolInput: `{"path":"sibling"}`, Hook: relayEnvHook, SettledAt: now.Add(time.Hour)})
 				cfg := filepath.Join(t.TempDir(), "config.toml")
-				// The next entry's settle clock is a boundary before its row read.
+				// Keep settling and every observation clock fixed across reads.
 				apitest.WriteKeysConfig(t, cfg, apitest.ConfigKeys{StateSettleMs: 1})
 				c, _, err := p.clientFor(t, cfg)
 				if err != nil {
@@ -666,8 +711,10 @@ func TestAdviceFollow_F15_FamilyPromptsBusyReadAgain(t *testing.T) {
 					if len(want["outstanding_prompts"].([]any)) != wantCount || len(want["family_outstanding_prompts"].([]any)) != wantCount {
 						t.Fatalf("expected %d own and Family prompts: %v", wantCount, want)
 					}
-					want["family_outstanding_prompts"] = nil
-					if tc.off {
+					if !slow {
+						want["family_outstanding_prompts"] = nil
+					}
+					if !slow && tc.off {
 						want["outstanding_prompts"] = nil
 					}
 				} else {
@@ -685,12 +732,14 @@ func TestAdviceFollow_F15_FamilyPromptsBusyReadAgain(t *testing.T) {
 							if row["prompt_marker"].(map[string]any)["count"] != float64(count) {
 								t.Fatalf("expected marker count %d: %v", count, row)
 							}
-							row["prompt_marker"] = nil
+							if !slow {
+								row["prompt_marker"] = nil
+							}
 						} else {
 							if len(row["outstanding_prompts"].([]any)) != count || len(row["family_outstanding_prompts"].([]any)) != count {
 								t.Fatalf("expected %d own and Family prompts: %v", count, row)
 							}
-							if i == 0 {
+							if !slow && i == 0 {
 								row["family_outstanding_prompts"] = nil
 								if tc.off {
 									row["outstanding_prompts"] = nil
@@ -699,16 +748,37 @@ func TestAdviceFollow_F15_FamilyPromptsBusyReadAgain(t *testing.T) {
 						}
 					}
 				}
-				reached, free := make(chan struct{}), make(chan struct{})
+				free := make(chan struct{})
+				elapsed := make(chan time.Duration, 1)
 				var once sync.Once
 				release := func() { once.Do(func() { close(free) }) }
 				t.Cleanup(release)
-				var parked atomic.Bool
+				var injected, zeroBusy, watchdogReleased atomic.Bool
+				var watchdog *time.Timer
+				if slow {
+					watchdog = time.AfterFunc(30*time.Second, func() { watchdogReleased.Store(true); release() })
+					defer watchdog.Stop()
+				}
 				stop, err := api.ObserveClientSQLiteForTest(c, func(d driver.Driver) driver.Driver {
 					return sqliteobserve.Wrap(d, sqliteobserve.Hooks{Before: func(_ context.Context, q string) error {
-						if strings.HasPrefix(q, "WITH RECURSIVE family_prompt_source(") && parked.CompareAndSwap(false, true) {
-							close(reached)
-							<-free
+						if strings.HasPrefix(q, "PRAGMA busy_timeout = ") {
+							zeroBusy.Store(q == "PRAGMA busy_timeout = 0")
+						}
+						if strings.HasPrefix(q, "WITH RECURSIVE family_prompt_source(") && injected.CompareAndSwap(false, true) {
+							if !zeroBusy.Load() {
+								return errors.New("Family read did not use zero SQLite busy timeout")
+							}
+							if !slow {
+								return busyErr
+							}
+							start := time.Now()
+							timer := time.NewTimer(1250 * time.Millisecond)
+							defer timer.Stop()
+							select {
+							case <-timer.C:
+							case <-free:
+							}
+							elapsed <- time.Since(start)
 						}
 						return nil
 					}})
@@ -718,26 +788,56 @@ func TestAdviceFollow_F15_FamilyPromptsBusyReadAgain(t *testing.T) {
 				}
 				defer func() {
 					release()
-					if err := stop(context.Background()); err != nil {
+					if watchdog != nil {
+						watchdog.Stop()
+					}
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					if err := stop(ctx); err != nil {
 						t.Error(err)
 					}
-				}()
-				// No clock runs inside the parked query. The next caller clock is
-				// after its bounded read returned busy; free cleanup before a sibling.
-				api.SetClockForTest(c, func() time.Time {
-					select {
-					case <-reached:
-						release()
-						if err := api.WaitClientStoreForTest(c, r.ID, 10*time.Second); err != nil {
-							t.Errorf("release Family connection: %v", err)
-						}
-					default:
+					if watchdogReleased.Load() {
+						t.Error("watchdog released slow Family query")
 					}
-					return now
-				})
+				}()
 				var got map[string]any
-				readUnderLease(t, reached, release, func() { got, err = read() })
-				if err == nil && verb != "list" {
+				if slow {
+					type result struct {
+						value map[string]any
+						err   error
+					}
+					done := make(chan result, 1)
+					go func() { value, err := read(); done <- result{value, err} }()
+					select {
+					case result := <-done:
+						got, err = result.value, result.err
+					case <-time.After(10 * time.Second):
+						t.Error("slow Family read did not finish within 10 seconds")
+						release()
+						select {
+						case result := <-done:
+							got, err = result.value, result.err
+						case <-time.After(10 * time.Second):
+							t.Fatal("slow Family read did not finish after release")
+						}
+					}
+					select {
+					case duration := <-elapsed:
+						watchdog.Stop()
+						t.Logf("Family query reached; parked %v at production budget", duration)
+						if duration < 1250*time.Millisecond {
+							t.Errorf("Family query parked only %v", duration)
+						}
+					case <-time.After(10 * time.Second):
+						t.Fatal("Family query never left its targeted park")
+					}
+				} else {
+					got, err = read()
+				}
+				if !injected.Load() {
+					t.Fatal("Family query never reached fault injection")
+				}
+				if !slow && err == nil && verb != "list" {
 					row := got
 					if verb == "get-many" {
 						rows, ok := got["spawns"].([]any)
@@ -751,7 +851,7 @@ func TestAdviceFollow_F15_FamilyPromptsBusyReadAgain(t *testing.T) {
 					}
 				}
 				if err != nil || !reflect.DeepEqual(got, want) {
-					t.Errorf("busy Family %s = %v, %v; want D4/D6 unknown fields only: %v", verb, got, err, want)
+					t.Errorf("Family %s slow=%v = %v, %v; want %v", verb, slow, got, err, want)
 				}
 				switch verb {
 				case "get":

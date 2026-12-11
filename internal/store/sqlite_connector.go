@@ -198,7 +198,7 @@ func (c sqliteConnector) Driver() driver.Driver { return c.driver }
 
 func (c sqliteConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	// Zero wait bounds pool admission to connGrab, while an uncontended
-	// connection's initialization is SQL work in the fixed operation budget.
+	// connection's initialization is SQL work under the operation context.
 	if operation, ok := ctx.Value(connectionInitializationContextKey{}).(context.Context); ok {
 		ctx = operation
 	} else if legacy, ok := ctx.Value(legacyInitializationContextKey{}).(*atomic.Bool); ok {

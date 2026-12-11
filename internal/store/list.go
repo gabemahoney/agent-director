@@ -57,7 +57,9 @@ type ListFilters struct {
 // is the first rows whose reported state matches. With no settle time the
 // state filter is the bare `state IN (...)`, and ReportedState is State.
 // FamilyState is selected from its own history, before these filters and
-// limits. It never waits for a state to settle.
+// limits. It never waits for a state to settle. Selection and ID refreshes
+// have no fixed execution deadline; connection and lock admission do not wait.
+// An enclosing caller context still bounds the read.
 func (s *Store) ListSpawns(f ListFilters) ([]Spawn, error) {
 	return s.listSpawns(f, nil)
 }
@@ -151,7 +153,7 @@ func (s *Store) listSpawns(f ListFilters, proofs []CursorMissingProof) ([]Spawn,
 
 	var out []Spawn
 	stale := &CursorMissingReadError{}
-	err = s.readWithin(0, "store: list spawns", func(ctx context.Context, conn *sql.Conn) error {
+	err = s.readCollectionWithin(0, "store: list spawns", func(ctx context.Context, conn *sql.Conn) error {
 		end, err := f.Delivery.beginRead(ctx, conn)
 		if err != nil {
 			return fmt.Errorf("store: list spawns: %w", err)

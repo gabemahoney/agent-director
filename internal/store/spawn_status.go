@@ -129,6 +129,8 @@ func scanSpawnStatusExtra(sc rowScanner, reported bool, extra []any) (Spawn, err
 // It uses the status projection so unrelated malformed metadata cannot hide
 // other agents. It also carries the exact stored CWD required by native input
 // proof identity. A nil IDs slice means all rows; an empty slice means none.
+// Selection and ID refreshes use nonwaiting admission without a fixed execution
+// deadline, retaining any enclosing caller context.
 func (s *Store) RecoveryRows(ids []string, settle SettleRead) ([]Spawn, error) {
 	return s.recoveryRows(ids, settle, nil, nil)
 }
@@ -163,7 +165,7 @@ func (s *Store) recoveryRows(ids []string, settle SettleRead, proofs []CursorMis
 	}
 	out := []Spawn{}
 	stale := &CursorMissingReadError{}
-	err = s.readWithin(0, "store: recovery selection", func(ctx context.Context, conn *sql.Conn) error {
+	err = s.readCollectionWithin(0, "store: recovery selection", func(ctx context.Context, conn *sql.Conn) error {
 		end, err := delivery.beginRead(ctx, conn)
 		if err != nil {
 			return err
