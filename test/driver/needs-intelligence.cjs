@@ -185,6 +185,8 @@ if (mode === 'public') {
  const commits = [];
  for (const {id, agent, relay, want} of rows) {
   seed(id, agent, relay);
+  const binding = spawnSync('/opt/driver/bind-conversation.sh', [db, id], {encoding: 'utf8'});
+  assert.equal(binding.status, 0, binding.stderr);
   request(id, OLD, false);
   assert.equal(clock(id), '|', `${id}: seeding must not store a fallback clock`);
   // The first committing read stores the clock, as before b.zpv.

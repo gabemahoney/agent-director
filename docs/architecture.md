@@ -24171,6 +24171,18 @@ specific refusals as single calls. `test/driver-scripts/kill_retry_test.go`
 uses a stub CLI and a recording sleep to check recovery, refusal and the cap
 without launching agents or waiting.
 
+### Published conversations for raw rows: `bind-conversation.sh` (reusable driver helper)
+
+`test/driver/bind-conversation.sh` (installed at `/opt/driver/bind-conversation.sh`)
+takes `DB INSTANCE_ID...` only in the Docker test harness. It gives raw-seeded
+rows the published conversation a real store has, so `get` and `get-many` can
+read Notes. Through `sql.sh`, it copies the store identity, row provider and
+recorded coverage into a new conversation, then binds the row in the same
+transaction. Each ID must insert exactly one conversation and update exactly
+one unbound spawn; a missing, already-bound or repeated ID fails and rolls back
+that ID's transaction. The helper creates no Notes table or record and adds no
+Launch, route or delivery evidence.
+
 ### Store access from a case: `sql.sh` (reusable driver helper)
 
 `test/driver/sql.sh` (installed at `/opt/driver/sql.sh`) is the `sqlite3`

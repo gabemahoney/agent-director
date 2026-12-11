@@ -405,6 +405,7 @@ cursor)
     writer_start="$(python3 -c 'import pathlib,sys; print(pathlib.Path("/proc/"+sys.argv[1]+"/stat").read_text().rsplit(")",1)[1].split()[19])' "$$")"
     sql "INSERT INTO spawns(instance_id,state,settled_state,state_changed_ms,cwd,agent,relay_mode,tmux_session_name,launch_token,permission_epoch,idle_screen_timeout_seconds,pane_sha256,pane_since_ms,pane_epoch,pid,proc_starttime)
          VALUES('cursor-quiet','working','working',0,'/tmp','cursor','on','ts-cursor-quiet','2222222222222222',7,1,'$(printf 'ab%.0s' {1..32})',$old,7,$$,'$writer_start')"
+    /opt/driver/bind-conversation.sh "$db" cursor-quiet
     before="$(col cursor-quiet "observation_version || '|' || IFNULL(display_observation,'') || '|' || pane_since_ms")"
     quiet="$(read_row status cursor-quiet)"
     jq -e --argjson k "$status_plain" '.state == "working" and .failure_reason == null and .idle_screen_availability == "unavailable" and keys == $k' <<<"$quiet" >/dev/null ||
@@ -417,6 +418,7 @@ cursor)
         fail "a Cursor row was observed by its pane"
     sql "INSERT INTO spawns(instance_id,state,settled_state,state_changed_ms,cwd,agent,relay_mode,tmux_session_name,launch_token,permission_epoch,pid,proc_starttime)
          VALUES('cursor-asks','check_permission','check_permission',0,'/tmp','cursor','on','ts-cursor-asks','1111111111111111',7,$$,'$writer_start')"
+    /opt/driver/bind-conversation.sh "$db" cursor-asks
     sql "INSERT INTO permission_requests(instance_id,request_token,tool_name,tool_input,created_at,settled_at,owner_launch_token,owner_permission_epoch,admitted_at,fallback_at,fallback_basis)
          VALUES('cursor-asks','aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa','Bash','{}','2019-12-31 23:59:00',$old,'1111111111111111',7,$((old - 1000)),$old,'deadline')"
     # b.zpv: reads retain this seeded check_permission row; no later hook runs.
@@ -425,6 +427,7 @@ cursor)
         fail "Cursor permission: $last"
     sql "INSERT INTO spawns(instance_id,state,settled_state,state_changed_ms,cwd,agent,relay_mode,tmux_session_name,launch_token)
          VALUES('codex-ended','ended','ended',0,'/tmp','codex','off','ts-codex-ended','3333333333333333')"
+    /opt/driver/bind-conversation.sh "$db" codex-ended
     listed="$(agent-director list)" || fail "list exited non-zero"
     jq -e '[.spawns[].instance_id] | sort == ["codex-ended", "cursor-asks", "cursor-quiet"]' <<<"$listed" >/dev/null ||
         fail "listed IDs: $listed"
