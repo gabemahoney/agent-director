@@ -73,6 +73,60 @@ func TestSendKeysPendingCodexLateHookActivity(t *testing.T) {
 	}
 }
 
+// b.ek4: the first Claude turn start can wait for the user's SessionStart hooks.
+func TestSendKeysPendingClaudeLateHookActivity(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		delay   time.Duration
+		confirm bool
+	}{
+		{500 * time.Millisecond, true},
+		{1900 * time.Millisecond, true},
+		{2500 * time.Millisecond, true},
+		{3500 * time.Millisecond, true},
+		{5 * time.Second, true},
+		{7850 * time.Millisecond, true},
+		{9900 * time.Millisecond, true},
+		{10100 * time.Millisecond, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.delay.String(), func(t *testing.T) {
+			t.Parallel()
+			e := newSubmissionEnv(t)
+			r := e.seedRow(t, killRowSpec{State: store.StatePending, Opts: []apitest.SpawnOption{
+				apitest.WithAgent(store.AgentClaude), apitest.WithBusySendCapabilities(nil),
+			}})
+			e.sessionStartsWhenPolled(t, r, nil)
+			e.env.Sleep = e.clock.Advance
+			var sentAt time.Time
+			e.s.read = func(_ int, row api.Spawn) (api.Spawn, error) {
+				if sentAt.IsZero() {
+					sentAt = e.clock.Now()
+				}
+				if e.clock.Now().Sub(sentAt) >= tc.delay {
+					row.State = store.StateWorking
+				}
+				return row, nil
+			}
+			result, err := api.SendKeys(e.s, e.rec, e.env, api.SendKeysParams{InstanceID: r.ID, Text: skpText, AllowPending: true})
+			if tc.confirm {
+				if err != nil {
+					t.Errorf("hook activity %v after Enter: %v; want success", tc.delay, err)
+				}
+				if got := jsonOf(t, result); got != "{}" {
+					t.Errorf("result = %s; want {}", got)
+				}
+			} else {
+				assertSubmissionUnconfirmed(t, err, store.StateWaiting)
+			}
+			assertPendingInput(t, e, r, skpText)
+			if writes := e.rec.SocketCallsOf(tmux.CallSendText); len(writes) != 1 {
+				t.Errorf("text writes = %+v; want exactly one", writes)
+			}
+		})
+	}
+}
+
 func TestSendKeysPendingClaudeSubmissionWindow(t *testing.T) {
 	t.Parallel()
 	e := newSubmissionEnv(t)
@@ -82,12 +136,12 @@ func TestSendKeysPendingClaudeSubmissionWindow(t *testing.T) {
 	}})
 	err := e.send(api.SendKeysParams{InstanceID: r.ID, Text: skpText, AllowPending: true})
 	assertSubmissionUnconfirmed(t, err, store.StateWaiting)
-	want := fmt.Sprintf("ErrSubmissionUnconfirmed: send-keys: %s: tmux accepted the keys and Enter, but Claude Code submission could not be confirmed (no turn activity was observed within 2 seconds); do not repeat the text or send another Enter automatically; check hook-derived get or status; if submission remains unknown, escalate to the caller or a human", r.ID)
+	want := fmt.Sprintf(`ErrSubmissionUnconfirmed: send-keys: %s: tmux accepted the keys and Enter, but Claude Code submission could not be confirmed (no turn activity was observed within 10 seconds); do not repeat the text or send another Enter automatically; check hook-derived get or status; if submission remains unknown, escalate to the caller or a human; if read-pane still shows the whole text unsubmitted in Claude Code's input box and no dialog is open, one Enter-only send-keys (--text "") submits it`, r.ID)
 	if err.Error() != want {
 		t.Errorf("message = %q; want %q", err, want)
 	}
-	if e.slept != 2*time.Second || e.waits != 20 || e.s.reads != 20 {
-		t.Errorf("Claude observation sleep/waits/reads = %v/%d/%d; want 2s/20/20", e.slept, e.waits, e.s.reads)
+	if e.slept != 10*time.Second || e.waits != 100 || e.s.reads != 100 {
+		t.Errorf("Claude observation sleep/waits/reads = %v/%d/%d; want 10s/100/100", e.slept, e.waits, e.s.reads)
 	}
 	assertInputWrites(t, e.killEnv, r, skpText)
 }

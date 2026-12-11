@@ -1978,7 +1978,8 @@ it does not establish composer readiness.
 After successful pending Codex fallback transport, the call observes the same
 launch for up to 20 s for hook-derived `working`, `ask_user` or
 `check_permission`: startup hooks can lag accepted input. Pending Claude
-fallback retains a 2 s observation after its readiness checks.
+fallback observes for up to 10 s after its readiness checks: the first turn
+can wait for the user's SessionStart hooks to finish.
 [Fresh waiting Claude input](#fresh-claude-input) requires an owned turn start instead.
 An earlier caller deadline or cancellation ends observation sooner. Success returns `{}`
 without exact transcript confirmation.
@@ -1986,6 +1987,11 @@ Without that activity it returns `ErrSubmissionUnconfirmed` with
 `keys_sent: true`, `submission_confirmed: false` and `row_state`, without
 an `outcome`. Read the pane and state instead of resending. Other fallback
 success returns `{}`; Cursor's verdict is described below.
+
+For Claude, if `read-pane` still shows the whole text unsubmitted in Claude
+Code's input box and no dialog is open, one Enter-only
+`agent-director send-keys --instance-id <id> --text ""` submits it. Do not
+repeat the text or send another Enter automatically.
 
 The path is chosen from the state the send first reads. A Codex send that
 first reads readiness `waiting` uses the waiting fallback path without
@@ -2099,12 +2105,12 @@ caller deadline or cancellation shortens the wait. A readiness refusal returns
 so retry after its stated condition clears.
 
 After successful text-plus-Enter transport in one call, success `{}` requires
-an owned turn start on the same launch and session within 2 s, even if the turn has
+an owned turn start on the same launch and session within 10 s, even if the turn has
 already stopped back to `waiting`. This means submitted, not turn completion
 or exact transcript confirmation. A caller deadline or cancellation can shorten
 observation. Without proof, the call returns the legacy `ErrSubmissionUnconfirmed`
-above (`keys_sent: true`, no `outcome`); inspect state and the pane, never
-automatically replay text or Enter.
+above (`keys_sent: true`, no `outcome`); inspect state and the pane before
+using the Claude Enter-only remedy above. Never automatically replay text or Enter.
 
 A `no_enter` text call has the same readiness checks but no submission proof;
 `{}` means text transport succeeded. Each still-fresh text call waits its own
