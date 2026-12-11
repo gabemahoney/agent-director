@@ -100,6 +100,12 @@ wait_until() {
  done
 }
 request_count_is() { [[ $(sql "SELECT count(*) FROM permission_requests WHERE instance_id='$id';") == "$1" ]]; }
+# b.jf5: the gateway commits a request's row before it registers that request's menu
+# keys, and a key typed before registration becomes draft text by design. It
+# prints `  [<key>] <name>` only after registering the key, so wait for that row
+# before typing a native choice. Each case has its own tmux server. Capture
+# first: under pipefail, `grep -q` closing a pipe early could fail a match.
+native_choice_ready() { local shown; shown=$(tmux -S "$socket" capture-pane -p -J -t "$pane" -S -) || return 1; grep -q "^  \[$1\] " <<<"$shown"; }
 request_token() { sql "SELECT request_token FROM permission_requests WHERE instance_id='$id' AND tool_use_id='$1';"; }
 raw_size() { if [[ -f $case_dir/raw ]]; then wc -c < "$case_dir/raw"; else echo 0; fi; }
 reply_count_is() { [[ $(frames | jq -sc '[.[]|select(has("method")|not)]|length') == "$1" ]]; }
