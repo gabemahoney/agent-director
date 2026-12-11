@@ -408,6 +408,12 @@ binary and store from the `v0.11.1` git tag and skip when the checkout lacks
 that tag; `git fetch --tags` brings it in. No workflow runs `test/install-sh`,
 so a checkout without the tag only skips those cases.
 
+Historical builds share `test/install-sh/release-revisions.txt`: the Go
+fixture accepts only its revisions, and the shell reads its `advice` row.
+When adding a revision, update the sandbox image's module preload list to
+cover its `go.sum`. See engineering-guide.md §10 "Unit tests" for offline
+image preparation.
+
 The tests of the install's move of AD's directory (`test/install-sh/move_*_test.go`)
 build each case's old-layout install with the fixture in
 `test/install-sh/move_fixture_test.go`, not by hand, and put stand-ins for
