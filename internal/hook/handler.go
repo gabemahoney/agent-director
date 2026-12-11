@@ -664,6 +664,11 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 		return nil
 	}
 	if res.Agent == store.AgentClaude && res.EventName == EventNamePostToolBatch {
+		// Proof precedes the steer so its Dialog guard sees this batch's
+		// resolved requests. Neither path writes state or answers a request.
+		if relayActive && len(res.BatchCalls) > 0 && res.PayloadSessionID == res.SessionID {
+			proveClaudeBatch(st, hc, instanceID, gate, res.BatchCalls, start, logger)
+		}
 		// SR-3.4: busy send's owned steer writes no state; a parent tool
 		// boundary may return one Steer Turn prompt on stdout, and the hook
 		// exits 0 whatever it wrote.
@@ -785,6 +790,25 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 		onIgnored(applied.Reason)
 	}
 	return nil
+}
+
+type claudeBatchProver interface {
+	SampleClaudeBatch(string) (*store.ClaudeBatchSample, error)
+	ProveClaudeBatch(string, store.HookGate, store.ClaudeBatchSample, []store.ClaudeBatchCall, time.Time, time.Time, func(store.PermissionRow) bool) (int64, error)
+}
+
+func proveClaudeBatch(st HookStore, hc HandleConfig, id string, gate store.HookGate, calls []store.ClaudeBatchCall, start time.Time, logger *log.Logger) {
+	p, ok := st.(claudeBatchProver)
+	if !ok {
+		return
+	}
+	sample, err := p.SampleClaudeBatch(id)
+	if err == nil && sample != nil {
+		_, err = p.ProveClaudeBatch(id, gate, *sample, calls, start, hc.clock()(), hc.RelayHookGone)
+	}
+	if err != nil {
+		logf(logger, "hook: Claude batch proof (instance=%s): %v", id, err)
+	}
 }
 
 // applyOrdinaryHook is Handle's gated write of every event but SessionStart

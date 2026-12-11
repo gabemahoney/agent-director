@@ -3454,6 +3454,12 @@ main turn does not release a child or unknown-origin request, even when its
 child id is null. See [The dialog hold](permissions.md#the-dialog-hold).
 Nothing is sent. Keep the keys and retry later, or use inspected input below.
 
+A working typed relay-on Claude row can accept plain input after an allow or
+a deny once a qualified main-agent batch proves the request gone
+(`tool_batch_end`); it need not wait for turn end. Follow the
+[proof conditions](permissions.md#the-dialog-hold). All other guards, including
+`ErrRelayFallenBack`, still apply.
+
 ### Claude pane denial without a turn end
 
 At a Claude Code permission dialog, `Escape` or "No" denies the tool and
@@ -3498,6 +3504,11 @@ Covered Claude keeps its verified direct-tmux procedure at that same link.
 On Cursor the gateway can still refuse the prompt with `gateway_refused`; follow
 [Cursor input outcomes](#cursor-input-outcomes). Never pass
 `--expect-pane-sha256` from an automatic flow.
+
+While a Claude request remains unproven, its working spinner can also make
+an inspected send fail with `ErrPaneChanged`. A qualified
+[`tool_batch_end` proof](permissions.md#the-dialog-hold) removes the dialog
+hold without a pane hash; before proof, the existing holds still apply.
 
 Known Codex limit: after a relay allow, the row usually continues working.
 A turn end can prove eligible main-agent requests gone under
