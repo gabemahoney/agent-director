@@ -210,6 +210,18 @@ replay passes. Do not restamp that old kit as a new build or a new live pass.
 
 ## Transfer, verify and install
 
+Before any live phase on `ad-test`, drain its scheduler host from the development
+host, because scheduler jobs on `gmahoney-test3` share the live capture host:
+
+```sh
+/home/horde/projects/sysadmin-project/box_admin_dev/box_admin_horde/job-scheduler/bin/jobsched drain gmahoney-test3
+/home/horde/projects/sysadmin-project/box_admin_dev/box_admin_horde/job-scheduler/bin/jobsched list
+```
+
+Wait until `jobsched list` shows no active job (`building` or `running`) with HOST `gmahoney-test3`
+before starting a live phase. Keep it drained through cleanup under the
+[stop and cleanup rules](#stop-and-cleanup-rules).
+
 Obtain the MI's go-ahead and an assigned Claude medium VM worker before a live
 capture. The precommit shakedown is one run, with affected-phase harness repairs
 only when explicitly authorized. Final-candidate qualification after b3 belongs
@@ -1932,6 +1944,13 @@ report leftovers instead of removing them by hand. No owned live session may
 cross a phase boundary. Leave the candidate installed, with backups/evidence,
 except for delivery-switch A1: after evidence collection, perform its separate
 [HOME restoration](#a1-home-restoration).
+
+After the last phase and cleanup, including on an early stop, undrain the host
+from the development host so scheduler jobs can use it again:
+
+```sh
+/home/horde/projects/sysadmin-project/box_admin_dev/box_admin_horde/job-scheduler/bin/jobsched undrain gmahoney-test3
+```
 
 ### Named provider refusal
 
