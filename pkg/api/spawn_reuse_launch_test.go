@@ -1595,7 +1595,7 @@ func TestAdviceFollow_A37_DeliveryLaunchCoverage(t *testing.T) {
 			}
 			// The exact hooks are TestHookExecFormLaunchArgv's; here the
 			// settings agree with the coverage recorded.
-			for evt, present := range map[string]bool{"FileChanged": tc.covered, "PostToolBatch": tc.covered, "SessionStart": true, "PermissionRequest": true} {
+			for evt, present := range map[string]bool{"FileChanged": tc.covered, "PostToolBatch": tc.covered || creates[0].Envs["AGENT_DIRECTOR_RELAY_MODE"] == "on", "SessionStart": true, "PermissionRequest": true} {
 				if _, ok := settings.Hooks[evt]; ok != present {
 					t.Errorf("settings hook %s present %t; want %t", evt, ok, present)
 				}

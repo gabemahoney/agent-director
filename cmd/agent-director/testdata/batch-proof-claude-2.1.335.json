@@ -1,0 +1,135 @@
+{
+  "allow": [
+    {
+      "session_id": "eca02674-41c2-4326-af75-df4dfdadedd2",
+      "transcript_path": "/home/sandbox/.claude/projects/-sandbox-tmp-hb2-project/eca02674-41c2-4326-af75-df4dfdadedd2.jsonl",
+      "cwd": "/sandbox-tmp/hb2-project",
+      "prompt_id": "385fe156-6b68-4a0b-81b2-ee2ee3db5ee3",
+      "permission_mode": "default",
+      "effort": {
+        "level": "high"
+      },
+      "hook_event_name": "PermissionRequest",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "touch /sandbox-tmp/hb2-ran-allow-0",
+        "description": "hb2 probe 0"
+      },
+      "permission_suggestions": [
+        {
+          "type": "addDirectories",
+          "directories": [
+            "/sandbox-tmp"
+          ],
+          "destination": "session"
+        },
+        {
+          "type": "setMode",
+          "mode": "acceptEdits",
+          "destination": "session"
+        }
+      ]
+    },
+    {
+      "session_id": "eca02674-41c2-4326-af75-df4dfdadedd2",
+      "transcript_path": "/home/sandbox/.claude/projects/-sandbox-tmp-hb2-project/eca02674-41c2-4326-af75-df4dfdadedd2.jsonl",
+      "cwd": "/sandbox-tmp/hb2-project",
+      "prompt_id": "385fe156-6b68-4a0b-81b2-ee2ee3db5ee3",
+      "permission_mode": "default",
+      "effort": {
+        "level": "high"
+      },
+      "hook_event_name": "PostToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "touch /sandbox-tmp/hb2-ran-allow-0",
+        "description": "hb2 probe 0"
+      },
+      "tool_response": {
+        "stdout": "",
+        "stderr": "",
+        "interrupted": false,
+        "isImage": false,
+        "noOutputExpected": true
+      },
+      "tool_use_id": "toolu_hb2_allow_0_1797008311020",
+      "duration_ms": 26
+    },
+    {
+      "session_id": "eca02674-41c2-4326-af75-df4dfdadedd2",
+      "transcript_path": "/home/sandbox/.claude/projects/-sandbox-tmp-hb2-project/eca02674-41c2-4326-af75-df4dfdadedd2.jsonl",
+      "cwd": "/sandbox-tmp/hb2-project",
+      "prompt_id": "385fe156-6b68-4a0b-81b2-ee2ee3db5ee3",
+      "permission_mode": "default",
+      "effort": {
+        "level": "high"
+      },
+      "hook_event_name": "PostToolBatch",
+      "tool_calls": [
+        {
+          "tool_name": "Bash",
+          "tool_input": {
+            "command": "touch /sandbox-tmp/hb2-ran-allow-0",
+            "description": "hb2 probe 0"
+          },
+          "tool_use_id": "toolu_hb2_allow_0_1797008311020",
+          "tool_response": "(Bash completed with no output)"
+        }
+      ]
+    }
+  ],
+  "deny": [
+    {
+      "session_id": "e965a9af-bfc9-48fd-b0f1-ce6544fb1fdf",
+      "transcript_path": "/home/sandbox/.claude/projects/-sandbox-tmp-hb2-project/e965a9af-bfc9-48fd-b0f1-ce6544fb1fdf.jsonl",
+      "cwd": "/sandbox-tmp/hb2-project",
+      "prompt_id": "d40765f9-3071-4292-b96b-9bfe490ec8b8",
+      "permission_mode": "default",
+      "effort": {
+        "level": "high"
+      },
+      "hook_event_name": "PermissionRequest",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "touch /sandbox-tmp/hb2-ran-deny-0",
+        "description": "hb2 probe 0"
+      },
+      "permission_suggestions": [
+        {
+          "type": "addDirectories",
+          "directories": [
+            "/sandbox-tmp"
+          ],
+          "destination": "session"
+        },
+        {
+          "type": "setMode",
+          "mode": "acceptEdits",
+          "destination": "session"
+        }
+      ]
+    },
+    {
+      "session_id": "e965a9af-bfc9-48fd-b0f1-ce6544fb1fdf",
+      "transcript_path": "/home/sandbox/.claude/projects/-sandbox-tmp-hb2-project/e965a9af-bfc9-48fd-b0f1-ce6544fb1fdf.jsonl",
+      "cwd": "/sandbox-tmp/hb2-project",
+      "prompt_id": "d40765f9-3071-4292-b96b-9bfe490ec8b8",
+      "permission_mode": "default",
+      "effort": {
+        "level": "high"
+      },
+      "hook_event_name": "PostToolBatch",
+      "tool_calls": [
+        {
+          "tool_name": "Bash",
+          "tool_input": {
+            "command": "touch /sandbox-tmp/hb2-ran-deny-0",
+            "description": "hb2 probe 0"
+          },
+          "tool_use_id": "toolu_hb2_deny_0_1797008323863",
+          "tool_response": "operator"
+        }
+      ]
+    }
+  ]
+}

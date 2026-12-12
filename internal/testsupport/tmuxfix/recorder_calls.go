@@ -238,6 +238,15 @@ func (r *Recorder) PasteKeysPane(socket, paneID, text string) error {
 
 // PasteKeysPaneGuarded invokes the same admission gates as the real transport.
 func (r *Recorder) PasteKeysPaneGuarded(socket, paneID, text string, beforeWrite func(bool) error) error {
+	return r.pasteKeysPaneGuarded(socket, paneID, text, true, beforeWrite)
+}
+
+// PasteKeysPaneGuardedNoEnter mirrors the production no-Enter transport.
+func (r *Recorder) PasteKeysPaneGuardedNoEnter(socket, paneID, text string, beforeWrite func(bool) error) error {
+	return r.pasteKeysPaneGuarded(socket, paneID, text, false, beforeWrite)
+}
+
+func (r *Recorder) pasteKeysPaneGuarded(socket, paneID, text string, enter bool, beforeWrite func(bool) error) error {
 	if beforeWrite != nil {
 		if err := beforeWrite(false); err != nil {
 			return err
@@ -245,6 +254,9 @@ func (r *Recorder) PasteKeysPaneGuarded(socket, paneID, text string, beforeWrite
 	}
 	if err := r.sendKeysPane(socket, paneID, text, false, true); err != nil {
 		return err
+	}
+	if !enter {
+		return nil
 	}
 	if beforeWrite != nil {
 		if err := beforeWrite(true); err != nil {

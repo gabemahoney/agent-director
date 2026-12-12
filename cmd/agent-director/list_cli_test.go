@@ -3,11 +3,25 @@ package main_test
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// b.jdg: misspelled states and mixed valid/invalid comma lists are CLI errors.
+func TestListCLIUnknownState(t *testing.T) {
+	for _, state := range []string{"bogusstate", "waiting,bogusstate"} {
+		t.Run(state, func(t *testing.T) {
+			stdout, stderr, code := runCLIWithHome(t, t.TempDir(), "list", "--state", state)
+			data := assertOnlyEnvelope(t, stdout, stderr, code, "ErrInvalidFlags")
+			if !strings.Contains(data.ErrDescription, `"bogusstate"`) {
+				t.Errorf("description %q does not name quoted unknown state", data.ErrDescription)
+			}
+		})
+	}
+}
 
 // TestListCLIFlags: each list flag reaches its ListParams field, --state's
 // comma list split and trimmed, and filters AND together; a filter matching

@@ -393,7 +393,7 @@ A request can have `decision` `allow` with `delivery` `fallen_back`.
 | `tool_use_id` | Cursor's `toolCallId`; null for Claude and Codex. |
 | `pane_answer` | `none`: no pane answer recorded through agent-director; `intent`: started, key delivery unknown; `sent`: key sent or native Cursor choice recorded; `outside`: answer recorded with `record-pane-answer`; `tool_ran`: validated Cursor execution. The last three close the request, but only execution proof establishes the matching dialog gone. |
 | `pane_as` | The pane answer's claimed verdict, `allow`, `deny` or `unknown`; null if none. |
-| `proven_gone_at`, `proven_gone_how` | When and how agent evidence proved the dialog gone: `tool_ran`, `turn_end` or `agent_gone`; null until proven. See [The dialog hold](#the-dialog-hold). |
+| `proven_gone_at`, `proven_gone_how` | When and how agent evidence proved the dialog gone: `tool_ran`, `tool_batch_end`, `turn_end` or `agent_gone`; null until proven. See [The dialog hold](#the-dialog-hold). |
 | `unproven_since` | When a request stopped awaiting an answer without proof of dialog closure. Null while it awaits an answer or after proof. |
 
 `decision_reason` values are `operator` (API deny), `timeout` (relay timeout),
@@ -512,6 +512,18 @@ Proof comes from the agent, not from the caller's answer record:
 
 - `tool_ran`: validated matching Cursor invocation evidence, as
   [defined above](#cursor-spawns). Claude and Codex requests cannot use it.
+- `tool_batch_end`: a qualified main-agent Claude `PostToolBatch` proves
+  matching main-agent requests gone after an allow or a deny. The relay hook
+  must be gone, the request's tool name and parsed input must exactly match a
+  call in the completed batch, and the request must belong to the current
+  launch, life and session. The turn generation sampled for the callback
+  must remain unchanged through the proof write. The request must have been admitted
+  strictly before the hook started, in milliseconds, and be within the
+  request-ID ceiling sampled at entry. Missing origin evidence does not
+  qualify a request. Rewritten input or a lost batch hook leaves it held
+  until a later applicable proof, such as turn end. Subagent requests are
+  unaffected; `tool_use_id` stays null. For hook registration and when it
+  takes effect, see [Hooks](hooks.md#claude-tool-batch-proof).
 - `turn_end`: eligible main-agent requests recorded before the main turn's
   end, or a Claude subagent's requests recorded before its `SubagentStop`,
   subject to the [whole-second cutoff](caller-contract.md#permission-relay).

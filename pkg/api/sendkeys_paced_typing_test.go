@@ -2,8 +2,9 @@ package api_test
 
 // sendkeys_paced_typing_test.go (b.vr5): on macOS a Claude pane lost the
 // start of typed text longer than about 1 KiB, so send-keys typed a Claude
-// typed row's fallback text in paced pieces; other agents retain one text
-// call. api.SetClaudePacedTypingForTest sets
+// typed row's fallback text in paced pieces. b.ts6 keeps other typed text in
+// one literal call up to 16000 bytes, then one guarded bracketed paste.
+// api.SetClaudePacedTypingForTest sets
 // the selection for the whole test binary, so these tests are serial.
 
 import (
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
@@ -151,7 +153,8 @@ func sendPaced(t *testing.T, tc pacedSend) {
 		e.rec.AfterCall(tmux.CallSendText, func(tmuxfix.SocketCall, error) { cancel() })
 	}
 
-	result, err := e.send(api.SendKeysParams{InstanceID: r.ID, Text: tc.text, NoEnter: tc.noEnter, AllowPending: tc.pending,
+	transport := &typedPasteTmux{Recorder: e.rec}
+	result, err := api.SendKeys(e.s, transport, e.env, api.SendKeysParams{InstanceID: r.ID, Text: tc.text, NoEnter: tc.noEnter, AllowPending: tc.pending,
 		ExpectPaneSHA256: tc.hash})
 
 	text, enters := tc.text, map[bool]int{false: 1, true: 0}[tc.noEnter]
@@ -173,6 +176,9 @@ func sendPaced(t *testing.T, tc pacedSend) {
 	}
 	var typed string
 	for _, c := range in.texts {
+		if !utf8.ValidString(c.Text) {
+			t.Errorf("text call split a UTF-8 rune")
+		}
 		if c.Socket != r.Socket || c.Target != r.Spawn.Identity.PaneID {
 			t.Errorf("text call to %s on %s; want the row's pane %s on %s", c.Target, c.Socket, r.Spawn.Identity.PaneID, r.Socket)
 		}
@@ -180,6 +186,22 @@ func sendPaced(t *testing.T, tc pacedSend) {
 	}
 	if typed != text {
 		t.Errorf("typed %d bytes; want %d: the text sent, or nothing when refused", len(typed), len(text))
+	}
+	wantPastes := 0
+	if len(in.texts) > 0 && in.texts[0].Paste {
+		wantPastes = 1
+	}
+	if len(transport.enters) != wantPastes || transport.missingCheck {
+		t.Fatalf("guarded paste calls=%d missing admission callback=%t; want %d guarded calls", len(transport.enters), transport.missingCheck, wantPastes)
+	}
+	if wantPastes == 1 {
+		wantGates := []bool{false}
+		if !tc.noEnter {
+			wantGates = append(wantGates, true)
+		}
+		if transport.enters[0] != !tc.noEnter || !slices.Equal(transport.gates, wantGates) {
+			t.Errorf("paste Enter=%v gates=%v; want Enter=%t gates=%v", transport.enters, transport.gates, !tc.noEnter, wantGates)
+		}
 	}
 	if got := len(ordinaryEnters(e.killEnv)); got != enters {
 		t.Errorf("Enter calls = %d; want %d", got, enters)
@@ -270,5 +292,32 @@ func TestSendKeysPacedTypingRowVersion(t *testing.T) {
 			}
 			assertInputWrites(t, e.killEnv, r, text)
 		})
+	}
+}
+
+// b.ts6 v3: preserve the measured single-call range; larger typed input is
+// exactly one guarded paste, including no_enter and UTF-8 payloads.
+func TestSendKeysTypedTextTransport(t *testing.T) {
+	// Serial: it sets the process-wide paced-typing selection with api.SetClaudePacedTypingForTest.
+	for _, agent := range []string{store.AgentClaude, store.AgentCursor, store.AgentDroid} {
+		for _, tc := range []struct {
+			name string
+			text string
+			kind string
+		}{
+			{"short", "small prompt", "type"},
+			{"8192", strings.Repeat("s", 8192), "type"},
+			{"16000", strings.Repeat("s", 16000), "type"},
+			{"16001", strings.Repeat("s", 16001), "paste"},
+			{"17000", strings.Repeat("s", 17000), "paste"},
+			{"65553_utf8", strings.Repeat("界", 21851), "paste"},
+		} {
+			for _, noEnter := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/no_enter_%t", agent, tc.name, noEnter), func(t *testing.T) {
+					sendPaced(t, pacedSend{agent: agent, text: tc.text, noEnter: noEnter,
+						want: oneCall(tc.kind, len(tc.text), !noEnter)})
+				})
+			}
+		}
 	}
 }

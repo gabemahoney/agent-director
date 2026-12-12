@@ -11,8 +11,8 @@ import (
 
 // PasteKeysTmux retains the unguarded paste capability for source compatibility.
 // Every ordinary Codex fallback adapter must implement GuardedPasteKeysTmux;
-// this capability alone is insufficient. Manual operations and native delivery
-// keep using SendKeysPane/SendKeyPane.
+// this capability alone is insufficient. Long manual typed input requires
+// TypedPasteKeysTmux; native delivery retains its journal transport.
 type PasteKeysTmux interface {
 	// PasteKeysPane preserves literal text and LF in one paste, followed by
 	// exactly one Enter only after the paste succeeds. It never retries text

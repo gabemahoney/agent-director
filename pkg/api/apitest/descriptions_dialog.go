@@ -11,7 +11,7 @@ package apitest
 // says the same of the field (DescProvenGoneHow).
 
 // DescDialogMaybeOpenClaude is ErrDialogMaybeOpen's description on a Claude
-// row: the end of the main agent's turn, the asking subagent's SubagentStop
+// row: a qualified matching main batch, the end of the main agent's turn, the asking subagent's SubagentStop
 // (b.wbs) and the end of the agent are the proofs, the other requests it
 // counts are those that still hold the dialog, and it says nothing was sent.
 // It never names an Interrupt or a PostToolUse. Check it with
@@ -20,7 +20,7 @@ func DescDialogMaybeOpenClaude() DescCase {
 	return DescCase{
 		Name: "ErrDialogMaybeOpen on a Claude row",
 		Require: []string{
-			"is not proven gone (no end of the main agent's turn after it for a request with no agent_id, no SubagentStop of its subagent after it for a request with one, and no end of its agent is recorded)",
+			"is not proven gone (no qualified matching PostToolBatch of the main agent after admission for a request with no agent_id, no end of the main agent's turn after it for a request with no agent_id, no SubagentStop of its subagent after it for a request with one, and no end of its agent is recorded)",
 			"so its permission dialog may still be on the pane",
 			"other request(s) of the spawn still hold the dialog (err_details)",
 			"nothing was sent",
@@ -62,6 +62,7 @@ func DescProvenGoneHow() DescCase {
 		Name: "proven_gone_how field",
 		Require: []string{
 			"tool_ran: validated correlated Cursor execution output established that exact tool ran (in practice never on a Claude or Codex row, whose requests carry no tool_use_id)",
+			"tool_batch_end: a qualified main Claude PostToolBatch proved matching main-agent requests of its launch and life gone, including denied calls; requires exact parsed tool input, a gone relay hook, the entry request-id ceiling and admission strictly before the hook start in milliseconds",
 			"turn_end: the turn of the agent that asked ended after it was written",
 			"the main agent's Stop, StopFailure or idle-prompt Notification, a Codex main agent's Interrupt (Esc), or a verified Cursor main Stop/Interrupt",
 			"proves only a durably main-turn-eligible request recorded before the hook began",

@@ -67,6 +67,25 @@ func (r *keysRun) checkPhysicalTarget() error {
 // for a draft of up to 64 lines.
 const lineClearKey = "C-u"
 
+// typedTextSingleCallBytes leaves argv and pane-id room below tmux
+// 3.2a/3.3a's 16380-byte packed-command limit. Real Claude accepts 16000
+// bytes in one literal call; larger text must arrive as one guarded paste.
+const typedTextSingleCallBytes = 16000
+
+// TypedPasteKeysTmux is required for typed text above the single-call bound.
+// Implementations check pane mode/input-off, prepare a private buffer, then
+// call beforeWrite(false) immediately before paste and beforeWrite(true)
+// immediately before Enter. The no-Enter variant never calls the latter.
+// Preparation failure calls neither gate; a failed paste never reaches Enter.
+// The base send/pause interfaces stay compatible; missing capability refuses
+// long text before input, never falling back to pieces or an oversized call.
+type TypedPasteKeysTmux interface {
+	PasteKeysPaneGuarded(socket, paneID, text string, beforeWrite func(enter bool) error) error
+	PasteKeysPaneGuardedNoEnter(socket, paneID, text string, beforeWrite func(enter bool) error) error
+}
+
+var _ TypedPasteKeysTmux = (*tmux.Client)(nil)
+
 // keysTmux is the tmux surface of the pane verbs that type keys
 // (SendKeysTmux, PauseTmux): the lookup, the pane listing and the keys sent
 // to one pane by its pane id.
@@ -176,8 +195,9 @@ func newKeysRun(verb string, t keysTmux, pc ProcChecker, row Spawn, storeID, soc
 // pane id, then Enter (SR-7.2), or returns the verb error; with r.clear set
 // it first sends lineClearKey to that pane (b.9o4). The initial lookup and
 // pane listing may be repeated by admission rechecks before clear, text or
-// Enter. A failed send other than a timeout adds one follow-up lookup;
-// every call uses the row's socket. Nothing is sent before the
+// Enter. A failed literal/key/Enter call other than a timeout, or a failed
+// tmux paste preparation, may add a follow-up lookup; a guard refusal or
+// failed paste adds none. Every call uses the row's socket. Nothing is sent before the
 // lookup returned Ours and the listing showed the agent's pane. A failed
 // send is mapped in the "keys may have reached the pane" mode (SR-7.3): once
 // the text call went through, no description says nothing was sent. A
@@ -201,14 +221,27 @@ func (r *keysRun) targetPane() (string, tmux.Launch, error) {
 	return paneID, launch, err
 }
 
-// typeText is deliver's second phase on the agent's pane paneID: with
-// r.clear set it first sends lineClearKey (b.9o4), then types text
-// literally, then Enter when enter is set (send-keys' no_enter clears it),
-// only if the text call succeeded. A failed call is mapped in the "keys may
-// have reached the pane" mode (sendFailed) with the verb's next step.
+// typeText is deliver's second phase: optionally clear the line, then type
+// up to typedTextSingleCallBytes in one literal call, retaining the separate
+// or combined Enter path. Longer text uses one guarded paste, with the same
+// admission recheck before paste and Enter. The caller's one-shot row guard
+// is checked after paste preparation. Pre-paste guard refusals retain their
+// original error and details; tmux preparation failures keep the text-call
+// mapping. Paste errors are partial_input_unconfirmed, with no following
+// Enter or lookup and no blind resend. Enter failures map as before.
 func (r *keysRun) typeText(paneID string, launch tmux.Launch, text string, enter bool) error {
-	if err := r.checkRowGuard(); err != nil {
-		return err
+	if len(text) <= typedTextSingleCallBytes {
+		if err := r.checkRowGuard(); err != nil {
+			return err
+		}
+	}
+	var paste TypedPasteKeysTmux
+	if len(text) > typedTextSingleCallBytes {
+		var ok bool
+		paste, ok = r.kt.(TypedPasteKeysTmux)
+		if !ok {
+			return deliveryNotStarted(r.row, "long typed text requires guarded paste capability; nothing was typed")
+		}
 	}
 	if r.beforeWrite != nil {
 		if err := r.beforeWrite(); err != nil {
@@ -230,6 +263,9 @@ func (r *keysRun) typeText(paneID string, launch tmux.Launch, text string, enter
 		if err := r.beforeWrite(); err != nil {
 			return err
 		}
+	}
+	if paste != nil {
+		return r.pasteLongText(paste, paneID, launch, text, enter)
 	}
 	if r.beforeWrite != nil && enter || text == "" {
 		// Keep the caller's captured authority across the waited text call.
@@ -273,6 +309,59 @@ func (r *keysRun) typeText(paneID string, launch tmux.Launch, text string, enter
 		return r.sendFailed(err, tmux.CallSendText, launch)
 	}
 	r.found.TextSent, r.found.EnterAttempted = true, enter
+	return nil
+}
+
+// pasteLongText checks any unconsumed caller row guard after preparation and
+// preserves pre-input guard errors, including joined buffer-cleanup errors.
+// Preparation, paste and Enter facts remain separate; ordinary Codex fallback
+// retains its own transport and refusals.
+func (r *keysRun) pasteLongText(paste TypedPasteKeysTmux, paneID string, launch tmux.Launch, text string, enter bool) error {
+	refused := false
+	check := func(enterGate bool) error {
+		if enterGate {
+			r.found.TextSent = true
+		}
+		if err := r.checkRowGuard(); err != nil {
+			refused = true
+			return err
+		}
+		if r.beforeWrite != nil {
+			if err := r.beforeWrite(); err != nil {
+				refused = true
+				return err
+			}
+		}
+		r.found.Sent, r.found.BytesAttempted = true, len(text)
+		r.found.EnterAttempted = enterGate
+		return nil
+	}
+	var err error
+	if enter {
+		err = paste.PasteKeysPaneGuarded(r.socket, paneID, text, check)
+	} else {
+		err = paste.PasteKeysPaneGuardedNoEnter(r.socket, paneID, text, check)
+	}
+	if err != nil {
+		r.found.SendErr = err
+		if refused && !r.found.Sent {
+			return err
+		}
+		if r.found.EnterAttempted {
+			return r.sendFailed(err, tmux.CallSendText, launch)
+		}
+		if r.found.Sent {
+			a := r.found.deliveryAttempt()
+			reason := "typed paste failed, so part or all of the text may be in the input; " + pacedReadPane + ": " + err.Error()
+			if refused && r.found.TextSent {
+				reason = "input admission changed after text; Enter was not sent"
+			}
+			r.found.SendErr = deliveryError(r.verb, r.row, a, unresolvedOutcome(a), reason)
+			return r.found.SendErr
+		}
+		return r.sendFailed(err, tmux.CallSendText, launch)
+	}
+	r.found.TextSent = true
 	return nil
 }
 

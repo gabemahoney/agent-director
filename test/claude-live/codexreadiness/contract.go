@@ -8,7 +8,11 @@ import (
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
-const currentProfileID = "codex-0166-fallback-20s-v13"
+const currentProfileID = "codex-0166-fallback-20s-v17"
+const retainedV16ProfileID = "codex-0166-fallback-20s-v16"
+const retainedV15ProfileID = "codex-0166-fallback-20s-v15"
+const retainedV14ProfileID = "codex-0166-fallback-20s-v14"
+const retainedV13ProfileID = "codex-0166-fallback-20s-v13"
 const retainedV12ProfileID = "codex-0166-fallback-20s-v12"
 const retainedV11ProfileID = "codex-0166-fallback-20s-v11"
 const retainedV10ProfileID = "codex-0166-fallback-20s-v10"
@@ -24,20 +28,68 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 
 // Setup uses only this reviewed profile. A changed input stops setup;
 // updating a hash requires re-reading its contract.
-// Re-read for the b.ek4 merge into b.oxn: Notes change only the caller
-// contract; main's Claude window/advice and send/admission inputs are retained.
-// Codex waiting/pending and manual send results, SR-4.1, SR-4.2, D7 and
-// ResultMatches remain unchanged.
+// Re-read for the 361512ed merge into b.oxn: Notes and the disappearance-
+// between-reads qualification change only the caller contract. Keep b.ts6's
+// guarded paste for manual text above 16000 bytes and its guard errors,
+// b.jdg's list --state text, b.ar9's startup/resume hand-over and b.hb2's
+// batch-end proof. Codex ordinary fallback/refusals, readiness, SR-4.1,
+// SR-4.2, D7 and ResultMatches are unchanged.
+// Retain main's reviewed v16 through v1; drop b.oxn's branch-only v13,
+// which recorded no evidence. The merged contract uses the assigned v17.
 var contractInputs = map[string]string{
-	"docs/caller-contract.md":               "21cd6ef6cdfb60c23ba532e1148ee5b6015f64aa518fd61be1e7361e84ec866b",
+	"docs/caller-contract.md":               "1661b8533c7e01b953a33e4857e8171e933fa9d113e65e76c11fd873c94c4f50",
+	"pkg/api/sendkeys.go":                   "4176a1bb09552a9c2402b63304681ca9242deba3ee19c180a124dc249d3c20cf",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "16d566fbd93defea1fe6342fa2800ad80ee70f43e4546808bb8bcb0e084cd8f7",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+}
+
+// Keep main 361512ed's exact v16 map (b.ts6) for evidence loading,
+// never for new setup. The merged Notes text changes only the contract pin.
+var retainedV16ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "707baa68afe72e72605e1f5c1b78386a90c881a8c65bb0bc95528869d8a8f373",
+	"pkg/api/sendkeys.go":                   "4176a1bb09552a9c2402b63304681ca9242deba3ee19c180a124dc249d3c20cf",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "16d566fbd93defea1fe6342fa2800ad80ee70f43e4546808bb8bcb0e084cd8f7",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+}
+
+// Keep b.jdg's exact v15 map for evidence loading, never for new setup.
+// b.jdg's list --state text changed only the caller-contract input; all four
+// send/admission files and ResultMatches stayed unchanged.
+var retainedV15ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "2004ea2b669156cb1995db87fcf42c9840240819281378877a5dfb7a968f77ee",
 	"pkg/api/sendkeys.go":                   "e2556dafbb9fbfbc6bf775c02fdb9dc119ae0def82e767eacc55de04d3258c80",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
 	"pkg/api/sendkeys_legacy_submission.go": "16d566fbd93defea1fe6342fa2800ad80ee70f43e4546808bb8bcb0e084cd8f7",
 	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
 }
 
-// Keep main 1dfe2971's exact v12 hashes for evidence loading, never for
-// new setup. The branch-only v12 recorded no evidence and is not retained.
+// Keep b.ar9's exact v14 map for evidence loading, never for new setup.
+// Re-read the merged caller contract for b.ar9 on top of b.hb2: only Claude
+// startup/resume hand-over, wrapper and wake-timing descriptions change.
+// Codex send results, SR-4.1, SR-4.2, D7 and ResultMatches remain unchanged.
+var retainedV14ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "77d5dea0f29b8c60c219e01549853b386c00e5280338a7bd58c32a611d87e054",
+	"pkg/api/sendkeys.go":                   "e2556dafbb9fbfbc6bf775c02fdb9dc119ae0def82e767eacc55de04d3258c80",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "16d566fbd93defea1fe6342fa2800ad80ee70f43e4546808bb8bcb0e084cd8f7",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+}
+
+// Keep main's b.hb2 v13 exact hashes for evidence loading, never for new setup.
+// b.ar9's unmerged v13 reused that ID but never landed on main; drop that profile.
+var retainedV13ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "8d8902226bf4c82952e8fffa392bb4df1380eed2677a194dfa21d4e720c5f232",
+	"pkg/api/sendkeys.go":                   "e2556dafbb9fbfbc6bf775c02fdb9dc119ae0def82e767eacc55de04d3258c80",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "16d566fbd93defea1fe6342fa2800ad80ee70f43e4546808bb8bcb0e084cd8f7",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+}
+
+// b.hb2 changes only the caller-contract input; the four pinned send/admission
+// files and ResultMatches stay unchanged. Keep v12's exact hashes (b.ek4)
+// for evidence loading, never for new setup.
 var retainedV12ContractInputs = map[string]string{
 	"docs/caller-contract.md":               "43e50f7af652b3c3d2e187e499d1cd35687a139a779d76235b52da85625b6c36",
 	"pkg/api/sendkeys.go":                   "e2556dafbb9fbfbc6bf775c02fdb9dc119ae0def82e767eacc55de04d3258c80",
@@ -194,6 +246,14 @@ func (p Profile) Validate() error {
 	switch p.ID {
 	case currentProfileID:
 		inputs = contractInputs
+	case retainedV16ProfileID:
+		inputs = retainedV16ContractInputs
+	case retainedV15ProfileID:
+		inputs = retainedV15ContractInputs
+	case retainedV14ProfileID:
+		inputs = retainedV14ContractInputs
+	case retainedV13ProfileID:
+		inputs = retainedV13ContractInputs
 	case retainedV12ProfileID:
 		inputs = retainedV12ContractInputs
 	case retainedV11ProfileID:

@@ -373,7 +373,7 @@ func (r spawnRequests) dialogMaybeOpenDetails(unproven []PermissionRow) DialogMa
 // pane. The description states facts only: the request, what
 // agent-director's records say of it, since when, and that nothing was sent.
 // What would prove it gone is the agent's: for Claude, whose requests carry
-// no tool_use_id, the end of the main agent's turn (Stop or idle prompt) or,
+// no tool_use_id, a matching main PostToolBatch, a main turn end, or,
 // for a subagent's request, that subagent's SubagentStop (b.wbs); for Codex,
 // whose requests carry none either, the end of the main agent's turn (a Stop
 // or an Interrupt). A Cursor row keeps the text it had before b.wbs. It
@@ -390,7 +390,7 @@ func dialogMaybeOpenError(instanceID, agent string, d DialogMaybeOpenDetails) er
 	case store.AgentCursor:
 		proofs = "no PostToolUse with its tool_use_id, no end of the main agent's turn after it for a request with no agent_id, and no end of its agent is recorded"
 	default:
-		proofs = "no end of the main agent's turn after it for a request with no agent_id, no SubagentStop of its subagent after it for a request with one, and no end of its agent is recorded"
+		proofs = "no qualified matching PostToolBatch of the main agent after admission for a request with no agent_id, no end of the main agent's turn after it for a request with no agent_id, no SubagentStop of its subagent after it for a request with one, and no end of its agent is recorded"
 	}
 	return &DetailedError{
 		Err: fmt.Errorf("%w: %s request %s is not proven gone (%s), so its permission dialog may still be on the pane; agent-director's records give delivery %s and pane_answer %s, and %s; %d other request(s) of the spawn still hold the dialog (err_details); nothing was sent",

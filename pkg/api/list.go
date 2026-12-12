@@ -41,6 +41,8 @@ type ListParams struct {
 	// State filters by lifecycle state or Displayed State: a row matches when
 	// its state or its displayed_state is one of the values. Multiple values
 	// OR together. Nil/empty means no state filter (all states returned).
+	// Values are exact and case-sensitive. An unknown value refuses the whole
+	// call with [ErrInvalidFlags], naming the value and accepted states.
 	State []string
 	// Labels filters by label key=value pairs. Each entry must be "k=v"
 	// (returns [ErrListInvalidLabel] otherwise). Multiple entries AND together.
@@ -131,9 +133,12 @@ type ListResult struct {
 // read as "no cap" (b.c4n). Every Labels entry must contain a literal `=`.
 // A label of the form `foo` (no separator) yields ErrListInvalidLabel. Empty
 // key (`=v`) is also rejected so the json_extract path never receives an
-// empty key string. On either refusal the store is never reached.
+// empty key string. Unknown State values yield ErrInvalidFlags, quoting the
+// value and listing accepted states. Matching is exact and case-sensitive;
+// one unknown value refuses the whole call before the store is read.
+// These validation refusals never reach the store.
 //
-// Every failure (a negative limit, an invalid label, the store read's error,
+// Every failure (a negative limit, an unknown state, an invalid label, the store read's error,
 // the permission-request read's error, or ErrClientClosed from (c
 // *Client).List) returns Spawns as a non-nil empty slice, as ListResult
 // documents (b.hbt).
@@ -184,6 +189,17 @@ func parseListFilters(params ListParams, settle store.SettleRead) (ListFilters, 
 	if params.Limit < 0 {
 		return ListFilters{}, fmt.Errorf("%w: limit = %d is negative; pass 0 (or omit it) for no cap, or a positive number of rows",
 			ErrInvalidFlags, params.Limit)
+	}
+	states := []string{
+		store.StatePending, store.StateWaiting, store.StateWorking,
+		store.StateAskUser, store.StateCheckPermission, store.StateEnded,
+		store.StateMissing, store.StateNeedsIntelligence, store.StateIdleScreen,
+	}
+	for _, state := range params.State {
+		if !slices.Contains(states, state) {
+			return ListFilters{}, fmt.Errorf("%w: unknown state %q; accepted states: %s",
+				ErrInvalidFlags, state, strings.Join(states, ", "))
+		}
 	}
 	labels := make(map[string]string, len(params.Labels))
 	for _, raw := range params.Labels {
@@ -429,7 +445,9 @@ func listRow(r Spawn, reported string, display store.DisplayDetail) ListRow {
 // CLI: agent-director list
 //
 // Errors:
-//   - [ErrInvalidFlags]: Limit is negative; refused before the store is read.
+//   - [ErrInvalidFlags]: Limit is negative or a State value is unknown;
+//     the whole call is refused before the store is read. An unknown state
+//     is quoted and the accepted states are listed; matching is case-sensitive.
 //   - [ErrListInvalidLabel]: a Labels entry is not in "key=value" form.
 //   - [ErrStoreBusy]: a zero-wait store read selecting the rows, or
 //     projecting their checked results, did not finish within its bound:

@@ -64,73 +64,106 @@ func TestPasteKeysPaneOrderingAndFailures(t *testing.T) {
 		{"Enter failure", []tmux.RunResult{ready, ok, ok, noServer}, []string{"display-message", "load-buffer", "paste-buffer", "send-keys"}, tmux.CallSendEnter, tmux.FailNoServer, false},
 		{"Enter timeout", []tmux.RunResult{ready, ok, ok, timedOut()}, []string{"display-message", "load-buffer", "paste-buffer", "send-keys"}, tmux.CallSendEnter, tmux.FailTimeout, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			c, runner := newScripted(t, tc.script...)
-			text := "-界é\n#{pane_id} " + strings.Repeat("literal;", 800) + ";"
-			err := c.PasteKeysPane(testSocket, "%3", text)
-			if tc.failure == 0 {
-				if err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				wantCallError(t, err, tc.call, tc.failure)
-				if tc.cleanupFailure {
-					joined, ok := err.(interface{ Unwrap() []error })
-					if !ok || len(joined.Unwrap()) != 2 {
-						t.Fatalf("cleanup failure lost: %v", err)
-					}
-					wantCallError(t, joined.Unwrap()[1], tmux.CallSendText, tmux.FailNoServer)
-				}
+		for _, noEnter := range []bool{false, true} {
+			if noEnter && tc.call == tmux.CallSendEnter {
+				continue
 			}
-			calls := runner.Calls()
-			if len(calls) != len(tc.steps) {
-				t.Fatalf("calls=%d; want %v", len(calls), tc.steps)
-			}
-			buffer := ""
-			for i, inv := range calls {
-				cmd := argvCommand(t, inv)
-				if len(cmd) == 0 || cmd[0] != tc.steps[i] {
-					t.Fatalf("call %d=%q; want %s", i, cmd, tc.steps[i])
+			t.Run(fmt.Sprintf("%s/no_enter_%t", tc.name, noEnter), func(t *testing.T) {
+				t.Parallel()
+				steps, script := tc.steps, tc.script
+				if noEnter && steps[len(steps)-1] == "send-keys" {
+					steps, script = steps[:len(steps)-1], script[:len(script)-1]
 				}
-				var want []string
-				switch cmd[0] {
-				case "display-message":
-					want = []string{"display-message", "-p", "-t", "%3", "#{pane_in_mode}\t#{pane_input_off}"}
-				case "load-buffer":
-					if len(cmd) != 4 {
-						t.Fatalf("load argv=%q", cmd)
+				c, runner := newScripted(t, script...)
+				text := "-界é\n#{pane_id} " + strings.Repeat("literal;", 800) + ";"
+				var err error
+				if noEnter {
+					// b.ts6: keep the new capability test-local so the unfixed
+					// revision fails by assertion rather than failing to compile.
+					paster, ok := any(c).(interface {
+						PasteKeysPaneGuardedNoEnter(string, string, string, func(bool) error) error
+					})
+					if !ok {
+						t.Fatal("guarded paste without Enter is unavailable")
 					}
-					buffer = cmd[2]
-					if buffer == "" {
-						t.Fatal("shared default paste buffer")
+					var gates []bool
+					err = paster.PasteKeysPaneGuardedNoEnter(testSocket, "%3", text, func(enter bool) error {
+						gates = append(gates, enter)
+						return nil
+					})
+					wantGates := []bool(nil)
+					if slices.Contains(steps, "paste-buffer") {
+						wantGates = []bool{false}
 					}
-					if _, reused := buffers.LoadOrStore(buffer, true); reused {
-						t.Fatalf("reused buffer %q", buffer)
+					if !slices.Equal(gates, wantGates) {
+						t.Errorf("no_enter admission gates=%v; want %v", gates, wantGates)
 					}
-					want = []string{"load-buffer", "-b", buffer, "-"}
-				case "paste-buffer":
-					want = []string{"paste-buffer", "-p", "-r", "-d", "-b", buffer, "-t", "%3"}
-				case "delete-buffer":
-					want = []string{"delete-buffer", "-b", buffer}
-				case "send-keys":
-					want = []string{"send-keys", "-t", "%3", "Enter"}
+				} else {
+					err = c.PasteKeysPane(testSocket, "%3", text)
 				}
-				if !slices.Equal(cmd, want) {
-					t.Errorf("call %d=%q; want %q", i, cmd, want)
-				}
-				if cmd[0] == "load-buffer" {
-					if string(inv.Stdin) != text {
-						t.Error("load did not preserve literal UTF-8/LF/dash/semicolon stdin")
+				if tc.failure == 0 {
+					if err != nil {
+						t.Fatal(err)
 					}
-				} else if inv.Stdin != nil {
-					t.Errorf("unexpected stdin on %s", cmd[0])
+				} else {
+					wantCallError(t, err, tc.call, tc.failure)
+					if tc.cleanupFailure {
+						joined, ok := err.(interface{ Unwrap() []error })
+						if !ok || len(joined.Unwrap()) != 2 {
+							t.Fatalf("cleanup failure lost: %v", err)
+						}
+						wantCallError(t, joined.Unwrap()[1], tmux.CallSendText, tmux.FailNoServer)
+					}
 				}
-				if inv.Timeout != testTimeouts.Action || inv.WaitDelay != testTimeouts.WaitDelay {
-					t.Errorf("unbounded %s: timeout=%v wait=%v", cmd[0], inv.Timeout, inv.WaitDelay)
+				calls := runner.Calls()
+				if len(calls) != len(steps) {
+					t.Fatalf("calls=%d; want %v", len(calls), steps)
 				}
-			}
-		})
+				buffer := ""
+				for i, inv := range calls {
+					cmd := argvCommand(t, inv)
+					if len(cmd) == 0 || cmd[0] != steps[i] {
+						t.Fatalf("call %d=%q; want %s", i, cmd, steps[i])
+					}
+					var want []string
+					switch cmd[0] {
+					case "display-message":
+						want = []string{"display-message", "-p", "-t", "%3", "#{pane_in_mode}\t#{pane_input_off}"}
+					case "load-buffer":
+						if len(cmd) != 4 {
+							t.Fatalf("load argv=%q", cmd)
+						}
+						buffer = cmd[2]
+						if buffer == "" {
+							t.Fatal("shared default paste buffer")
+						}
+						if _, reused := buffers.LoadOrStore(buffer, true); reused {
+							t.Fatalf("reused buffer %q", buffer)
+						}
+						want = []string{"load-buffer", "-b", buffer, "-"}
+					case "paste-buffer":
+						want = []string{"paste-buffer", "-p", "-r", "-d", "-b", buffer, "-t", "%3"}
+					case "delete-buffer":
+						want = []string{"delete-buffer", "-b", buffer}
+					case "send-keys":
+						want = []string{"send-keys", "-t", "%3", "Enter"}
+					}
+					if !slices.Equal(cmd, want) {
+						t.Errorf("call %d=%q; want %q", i, cmd, want)
+					}
+					if cmd[0] == "load-buffer" {
+						if string(inv.Stdin) != text {
+							t.Error("load did not preserve literal UTF-8/LF/dash/semicolon stdin")
+						}
+					} else if inv.Stdin != nil {
+						t.Errorf("unexpected stdin on %s", cmd[0])
+					}
+					if inv.Timeout != testTimeouts.Action || inv.WaitDelay != testTimeouts.WaitDelay {
+						t.Errorf("unbounded %s: timeout=%v wait=%v", cmd[0], inv.Timeout, inv.WaitDelay)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -138,31 +171,46 @@ func TestPasteKeysPaneOrderingAndFailures(t *testing.T) {
 func TestPasteKeysPaneGuardedStopsBeforeDispatch(t *testing.T) {
 	t.Parallel()
 	for _, stopEnter := range []bool{false, true} {
-		t.Run(map[bool]string{false: "paste", true: "Enter"}[stopEnter], func(t *testing.T) {
-			ok := exitZero("")
-			c, runner := newScripted(t, exitZero("0\t0\n"), ok, ok)
-			refused := errors.New("captured journal admission changed")
-			var gates []bool
-			err := c.PasteKeysPaneGuarded(testSocket, "%3", "literal\ttext", func(enter bool) error {
-				gates = append(gates, enter)
-				if enter == stopEnter {
-					return refused
+		for _, noEnter := range []bool{false, true} {
+			if noEnter && stopEnter {
+				continue
+			}
+			t.Run(fmt.Sprintf("stop_enter_%t/no_enter_%t", stopEnter, noEnter), func(t *testing.T) {
+				ok := exitZero("")
+				c, runner := newScripted(t, exitZero("0\t0\n"), ok, ok)
+				refused := errors.New("captured journal admission changed")
+				var gates []bool
+				paste := c.PasteKeysPaneGuarded
+				if noEnter {
+					paster, ok := any(c).(interface {
+						PasteKeysPaneGuardedNoEnter(string, string, string, func(bool) error) error
+					})
+					if !ok {
+						t.Fatal("guarded paste without Enter is unavailable")
+					}
+					paste = paster.PasteKeysPaneGuardedNoEnter
 				}
-				return nil
+				err := paste(testSocket, "%3", "literal\ttext", func(enter bool) error {
+					gates = append(gates, enter)
+					if enter == stopEnter {
+						return refused
+					}
+					return nil
+				})
+				if !errors.Is(err, refused) {
+					t.Fatalf("lost admission error: %v", err)
+				}
+				wantGates := []bool{false}
+				last := "delete-buffer"
+				if stopEnter {
+					wantGates, last = []bool{false, true}, "paste-buffer"
+				}
+				calls := runner.Calls()
+				if !slices.Equal(gates, wantGates) || len(calls) != 3 || argvCommand(t, calls[2])[0] != last {
+					t.Fatalf("gates=%v calls=%v; want %v and final %s", gates, calls, wantGates, last)
+				}
 			})
-			if !errors.Is(err, refused) {
-				t.Fatalf("lost admission error: %v", err)
-			}
-			wantGates := []bool{false}
-			last := "delete-buffer"
-			if stopEnter {
-				wantGates, last = []bool{false, true}, "paste-buffer"
-			}
-			calls := runner.Calls()
-			if !slices.Equal(gates, wantGates) || len(calls) != 3 || argvCommand(t, calls[2])[0] != last {
-				t.Fatalf("gates=%v calls=%v; want %v and final %s", gates, calls, wantGates, last)
-			}
-		})
+		}
 	}
 }
 

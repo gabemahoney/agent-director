@@ -33,6 +33,15 @@ type BusySendDestination struct {
 	TurnID                string
 }
 
+// BusySendClaimSource selects a callback's measured rendering. It is internal
+// invocation data, never a public option or a persisted mode/boundary code.
+type BusySendClaimSource string
+
+const (
+	BusySendClaimClaudeStartup BusySendClaimSource = "claude_startup"
+	BusySendClaimClaudeResume  BusySendClaimSource = "claude_resume"
+)
+
 // BusySendClaimRequest is an eligible event's claim. Destination and
 // RaceExposed come from the route's eligibility; the claim compares the
 // destination with the published current Launch and its recorded route, so an
@@ -43,6 +52,9 @@ type BusySendClaimRequest struct {
 	// Boundary is the event's boundary: turn_end claims every Held Message,
 	// tool_boundary the contiguous Steer Turn prefix. A force is E5's.
 	Boundary BusySendBoundary
+	// Source is empty for the stored mode measure; startup callbacks select
+	// their captured executable's measured wrapping without changing the mode.
+	Source BusySendClaimSource
 	// RaceExposed is SR-3.3a's boundary-race exposure the route reports.
 	RaceExposed bool
 	// IssueBudget and JobBudget are the finite job's original budgets from
@@ -204,8 +216,10 @@ func (f busySendIssueFacts) destinationMatches(d BusySendDestination) bool {
 // readBusySendAwaiting); then freezes the eligible
 // contiguous prefix of Held Messages at its last accepted sequence, partitions
 // it (PartitionBusySendPrompts) under the guarded destination Launch's stored
-// mode limits and measure, and records the hand-over, its prompts and ordered
-// membership with the captured destination, the row's Turn Start counter and
+// numerical limits and wrapping (startup/resume instead select the captured
+// hook executable's compiled wrapping via Source), and records the hand-over,
+// its prompts and ordered membership with the captured destination,
+// the row's Turn Start counter and
 // permission epoch and the original deadlines; the Messages become claimed,
 // keep their reservations and wait handover_in_progress, and the conversation
 // names the hand-over as its owner. Later admissions take later sequences and
@@ -246,6 +260,9 @@ func claimBusySendHandover(ctx context.Context, conn *sql.Conn, storeID string, 
 		return ineligible(BusySendWaitRouteUnavailable, "the current Launch has no recorded route")
 	case !f.destinationMatches(req.Destination):
 		return ineligible("", "the event's session, route or connection is not the current one")
+	}
+	if req.Source != "" && (req.Boundary != BusySendBoundaryTurnEnd || f.provider != AgentClaude || f.routeKind != string(BusySendRouteClaudeHooks)) {
+		return ineligible(BusySendWaitRouteUnavailable, "the claim source does not apply to this route or boundary")
 	}
 	// Once the event is the current running Launch's, it finishes a force
 	// whose call never reached its end (SR-3.2, SR-4.3) before its other
@@ -313,6 +330,10 @@ func claimBusySendHandover(ctx context.Context, conn *sql.Conn, storeID string, 
 	limits, offered := caps.Mode(mode)
 	if !offered {
 		return ineligible(BusySendWaitReadinessUnknown, fmt.Sprintf("send_mode %s is not offered for this agent", mode))
+	}
+	limits, offered = ClaudeRewakeMode(limits, req.Source)
+	if !offered {
+		return ineligible(BusySendWaitRouteUnavailable, "the claim source has no measured wrapping")
 	}
 	texts := make([][]byte, len(members))
 	for i, m := range members {

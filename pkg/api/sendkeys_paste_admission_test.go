@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -69,14 +70,223 @@ func (noJournalDeliveryBackend) Open(api.InputDeliveryIdentity) (api.InputDelive
 	return nil, nil
 }
 
+// b.ts6: a legacy keys surface must refuse long typed input before any
+// dispatch, rather than silently typing pieces or an oversized command.
+func TestSendKeysLongTypedPasteRequiresGuardedCapability(t *testing.T) {
+	// Serial: it sets the process-wide paced-typing selection with api.SetClaudePacedTypingForTest.
+	t.Cleanup(api.SetClaudePacedTypingForTest(false))
+	for _, agent := range []string{store.AgentClaude, store.AgentCursor, store.AgentDroid} {
+		for _, noEnter := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/no_enter_%t", agent, noEnter), func(t *testing.T) {
+				e := newNativeSubmissionEnv(t)
+				r := e.seedRow(t, killRowSpec{State: store.StateWaiting, Opts: agentRowOpts(agent,
+					apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1))})
+				e.env.Input = noJournalDeliveryBackend{}
+				legacy := struct{ api.SendKeysTmux }{e.rec}
+				_, err := api.SendKeys(e.s, legacy, e.env, api.SendKeysParams{
+					InstanceID: r.ID, Text: strings.Repeat("s", 16001), NoEnter: noEnter,
+				})
+				d := assertDeliveryError(t, err, "not_started", 0, false)
+				if d.Phase != "pre_input" || d.KeysSent {
+					t.Fatalf("missing guarded capability dispatched input: %+v", d)
+				}
+				e.assertNoCalls(t, tmux.CallSendText, tmux.CallSendEnter, tmux.CallSendKey)
+			})
+		}
+	}
+}
+
 type rowGuardPasteTmux struct {
 	*tmuxfix.Recorder
 	beforePaste func()
+	onRefusal   func(error)
+	cleanupErr  error
 }
 
 func (t rowGuardPasteTmux) PasteKeysPaneGuarded(socket, pane, text string, check func(bool) error) error {
-	t.beforePaste()
-	return t.Recorder.PasteKeysPaneGuarded(socket, pane, text, check)
+	return t.preparedPaste(t.Recorder.PasteKeysPaneGuarded, socket, pane, text, check)
+}
+
+func (t rowGuardPasteTmux) PasteKeysPaneGuardedNoEnter(socket, pane, text string, check func(bool) error) error {
+	return t.preparedPaste(t.Recorder.PasteKeysPaneGuardedNoEnter, socket, pane, text, check)
+}
+
+// Extend the same preparation hook for both dispatch modes. A cleanup failure
+// can accompany a refusal before paste, when the private buffer still exists.
+func (t rowGuardPasteTmux) preparedPaste(send func(string, string, string, func(bool) error) error, socket, pane, text string, check func(bool) error) error {
+	if t.beforePaste != nil {
+		t.beforePaste()
+	}
+	refusedBeforePaste := false
+	err := send(socket, pane, text, func(enter bool) error {
+		if check == nil {
+			return nil
+		}
+		err := check(enter)
+		if err != nil {
+			refusedBeforePaste = !enter
+			if t.onRefusal != nil {
+				t.onRefusal(err)
+			}
+		}
+		return err
+	})
+	if refusedBeforePaste && t.cleanupErr != nil {
+		return errors.Join(err, t.cleanupErr)
+	}
+	return err
+}
+
+// b.ts6 R3: the final one-shot row guard belongs after paste preparation,
+// while an update after the admitted paste must not block its Enter.
+func TestSendKeysLongTypedPasteRowVersion(t *testing.T) {
+	// Serial: it sets the process-wide paced-typing selection with api.SetClaudePacedTypingForTest.
+	t.Cleanup(api.SetClaudePacedTypingForTest(false))
+	text := strings.Repeat("s", 17000)
+	for _, agent := range []string{store.AgentClaude, store.AgentCursor, store.AgentDroid} {
+		for _, noEnter := range []bool{false, true} {
+			for _, mode := range []string{"match", "during preparation", "after paste"} {
+				t.Run(fmt.Sprintf("%s/no_enter_%t/%s", agent, noEnter, mode), func(t *testing.T) {
+					e := newNativeSubmissionEnv(t)
+					r := e.seedRow(t, killRowSpec{State: store.StateWaiting, Opts: agentRowOpts(agent,
+						apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1))})
+					e.env.Input = noJournalDeliveryBackend{}
+					params := api.SendKeysParams{InstanceID: r.ID, Text: text, NoEnter: noEnter, IfRowVersion: ptr(r.Spawn.RowVersion)}
+					prepared, injected := false, false
+					current := r.Spawn
+					columns := e.columns(t, r.ID)
+					inject := func() {
+						if !injected {
+							injected = true
+							before, err := e.st.GetSpawn(r.ID)
+							if err != nil {
+								t.Fatal(err)
+							}
+							// Cursor ignores lifecycle hooks. Use the same agent-neutral
+							// versioned store write for every agent in this matrix.
+							res, err := e.st.SetLivenessNoteIfSameLife(r.ID, before.Snapshot, "changed during guarded paste")
+							if err != nil || res != store.CondApplied {
+								t.Fatalf("versioned row write: result=%v err=%v", res, err)
+							}
+							current, err = e.st.GetSpawn(r.ID)
+							if err != nil || current.State != before.State || current.RowVersion != before.RowVersion+1 {
+								t.Fatalf("versioned row write: version=%d state=%s err=%v; want version=%d state=%s",
+									current.RowVersion, current.State, err, before.RowVersion+1, before.State)
+							}
+							columns = e.columns(t, r.ID)
+						}
+					}
+					transport := rowGuardPasteTmux{Recorder: e.rec, beforePaste: func() {
+						prepared = true
+						if mode == "during preparation" {
+							inject()
+						}
+					}}
+					if mode == "after paste" {
+						e.rec.AfterCall(tmux.CallSendText, func(_ tmuxfix.SocketCall, err error) {
+							if err == nil {
+								inject()
+							}
+						})
+					}
+					_, err := api.SendKeys(e.s, transport, e.env, params)
+					if !prepared || mode != "match" && !injected {
+						t.Fatal("selected preparation/paste boundary was not reached")
+					}
+					e.assertRowUnchanged(t, r.ID, columns)
+					if mode == "during preparation" {
+						assertRowChanged(t, err, current)
+						e.assertNoCalls(t, tmux.CallSendText, tmux.CallSendEnter, tmux.CallSendKey)
+						return
+					}
+					if err != nil {
+						t.Fatalf("admitted paste was interrupted: %v", err)
+					}
+					calls := e.rec.SocketCallsOf(tmux.CallSendText)
+					if len(calls) != 1 || !calls[0].Paste || calls[0].Text != text || calls[0].PressEnter ||
+						calls[0].Socket != r.Socket || calls[0].Target != r.Spawn.Identity.PaneID {
+						t.Fatal("expected one whole admitted paste to the owned pane")
+					}
+					wantEnters := 1
+					if noEnter {
+						wantEnters = 0
+					}
+					if len(ordinaryEnters(e.killEnv)) != wantEnters {
+						t.Fatalf("Enter attempts=%d; want %d", len(ordinaryEnters(e.killEnv)), wantEnters)
+					}
+				})
+			}
+		}
+	}
+}
+
+// b.ts6 R4: post-preparation hash/admission refusals keep their exact error
+// and no-input details, including a joined private-buffer cleanup diagnostic.
+func TestSendKeysLongTypedPastePreparationRefusals(t *testing.T) {
+	// Serial: it sets the process-wide paced-typing selection with api.SetClaudePacedTypingForTest.
+	t.Cleanup(api.SetClaudePacedTypingForTest(false))
+	text := strings.Repeat("s", 17000)
+	for _, agent := range []string{store.AgentClaude, store.AgentCursor, store.AgentDroid} {
+		for _, noEnter := range []bool{false, true} {
+			for _, mode := range []string{"pane changed", "admission expired"} {
+				for _, cleanup := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s/no_enter_%t/%s/cleanup_%t", agent, noEnter, mode, cleanup), func(t *testing.T) {
+						e := newNativeSubmissionEnv(t)
+						r := e.seedRow(t, killRowSpec{State: store.StateWaiting, Opts: agentRowOpts(agent,
+							apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1))})
+						e.env.Input = noJournalDeliveryBackend{}
+						ctx, cancel := context.WithCancel(context.Background())
+						defer cancel()
+						e.env.Context = ctx
+						const pane = "captured input before preparation"
+						e.rec.SetCapture(r.Socket, r.Spawn.Identity.PaneID, pane)
+						params := api.SendKeysParams{InstanceID: r.ID, Text: text, NoEnter: noEnter, ExpectPaneSHA256: api.PaneSHA256(pane)}
+						prepared := false
+						var original error
+						transport := rowGuardPasteTmux{Recorder: e.rec, beforePaste: func() {
+							prepared = true
+							if mode == "pane changed" {
+								e.rec.SetCapture(r.Socket, r.Spawn.Identity.PaneID, "pane changed during preparation")
+							} else {
+								cancel()
+							}
+						}, onRefusal: func(err error) { original = err }}
+						cleanupErr := errors.New("private buffer cleanup failed")
+						if cleanup {
+							transport.cleanupErr = cleanupErr
+						}
+						_, err := api.SendKeys(e.s, transport, e.env, params)
+						if !prepared || original == nil {
+							t.Fatal("post-preparation guard did not refuse")
+						}
+						if !errors.Is(err, original) {
+							t.Errorf("original guard error was replaced: got %v; original %v", err, original)
+						}
+						if !reflect.DeepEqual(api.ErrDetails(err), api.ErrDetails(original)) {
+							t.Errorf("guard details changed: got %+v; original %+v", api.ErrDetails(err), api.ErrDetails(original))
+						}
+						if mode == "pane changed" {
+							assertOneName(t, err, "ErrPaneChanged")
+							if got, want := api.ErrDetails(err), (api.PaneChangedDetails{NLines: api.DefaultReadPaneLines}); got != want {
+								t.Errorf("pane refusal details=%+v; want %+v", got, want)
+							}
+						} else {
+							d := assertDeliveryError(t, err, "not_started", 0, false)
+							want := api.SubmissionUnconfirmedDetails{Outcome: "not_started", Phase: "pre_input", RowState: store.StateWaiting,
+								Reason: "input admission expired during pane capture"}
+							if d != want {
+								t.Errorf("admission refusal details=%+v; want %+v", d, want)
+							}
+						}
+						if cleanup && (!errors.Is(err, cleanupErr) || !strings.Contains(err.Error(), cleanupErr.Error())) {
+							t.Errorf("lost joined cleanup diagnostic: %v", err)
+						}
+						e.assertNoCalls(t, tmux.CallSendText, tmux.CallSendEnter, tmux.CallSendKey)
+					})
+				}
+			}
+		}
+	}
 }
 
 // b.rho TR1: paste preparation must preserve ErrRowChanged before the first

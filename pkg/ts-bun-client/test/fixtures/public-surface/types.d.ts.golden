@@ -212,6 +212,9 @@ export interface RequestDelivery {
  * How agent evidence proved a permission request's dialog gone:
  * - `"tool_ran"`: validated correlated Cursor execution output established that exact tool ran
  *   (in practice never on a Claude or Codex row, whose requests carry no `tool_use_id`).
+ * - `"tool_batch_end"`: a qualified main Claude batch resolved matching main requests,
+ *   including denied calls. Requires exact parsed input, a gone relay hook, the entry
+ *   request-id ceiling, admission before the hook start (ms), and the same launch/life.
  * - `"turn_end"`: the turn of the agent that asked ended after it was written; the main agent's
  *   Stop, StopFailure or idle-prompt Notification, a Codex main agent's Interrupt (Esc), or a verified
  *   Cursor main Stop/Interrupt proves only a durably main-turn-eligible request recorded
@@ -221,7 +224,7 @@ export interface RequestDelivery {
  *   delivery acknowledgements and pane-answer claims do not grant eligibility.
  * - `"agent_gone"`: its non-Cursor Spawn was marked missing, ended or resumed.
  */
-export type ProvenGoneHow = "tool_ran" | "turn_end" | "agent_gone";
+export type ProvenGoneHow = "tool_ran" | "tool_batch_end" | "turn_end" | "agent_gone";
 /**
  * One permission request with its delivery facts:
  * an open one (still awaiting an answer) in the `permission_requests` of a `get` or `get-many` row in

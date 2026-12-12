@@ -80,7 +80,7 @@ func TestHelpHookBinPathUnderConfigDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("synthesizeSettings: %v", err)
 	}
-	assertExecFormSettings(t, settings, "/opt/ad/bin/agent-director", want+" help", cfg, false)
+	assertExecFormSettings(t, settings, "/opt/ad/bin/agent-director", want+" help", cfg, false, "")
 }
 
 // b.n81: help hooks must never embed a cwd-relative executable when HOME
@@ -242,12 +242,13 @@ func TestSynthesizeSettingsRelayTimeout(t *testing.T) {
 		if got := cfg.Relay.EffectiveTimeoutSeconds(); got != tc.want || float64(got)*1000 > math.MaxInt32 {
 			t.Errorf("timeout_seconds %d: effective %d; want %d, within a 32-bit millisecond timer", tc.configured, got, tc.want)
 		}
-		assertExecFormSettings(t, synthSettings(t, Resolved{}, cfg), exe, "", cfg, false)
+		assertExecFormSettings(t, synthSettings(t, Resolved{}, cfg), exe, "", cfg, false, "")
 	}
 }
 
 // TestSettingsSessionStartHookTimeoutIs600 pins the SessionStart hook timeout
 // at the SRD-mandated 600 s (SR-22.9); other tests compare against the constant.
+// The separate b.ar9 asyncRewake entry follows FileChanged's omitted timeout.
 func TestSettingsSessionStartHookTimeoutIs600(t *testing.T) {
 	if sessionStartHookTimeoutSeconds != 600 {
 		t.Fatalf("sessionStartHookTimeoutSeconds = %d; want 600 (SR-22.9)", sessionStartHookTimeoutSeconds)
@@ -301,7 +302,7 @@ func TestCapturedHookSettings(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						assertExecFormSettings(t, settings, captured, help+" help", cfg, true)
+						assertExecFormSettings(t, settings, captured, help+" help", cfg, true, r.RelayMode)
 						assertContextStatuslines(t, settings, captured, false)
 					}
 				} else {

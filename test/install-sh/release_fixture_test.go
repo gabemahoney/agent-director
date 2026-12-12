@@ -13,7 +13,7 @@ package installsh_test
 //   - genuineRelease(t, tag) builds tag once per package run and skips the
 //     test with "SKIP: git tag <tag> is not in this checkout" when the
 //     checkout lacks the tag.
-//   - releaseBuildOf(rev) builds any revision and returns an error instead,
+//   - releaseBuildOf(rev) builds a declared revision and returns an error instead,
 //     for a test that must fail, not skip, when its pinned revision is gone.
 //   - (*moveHome).InstallRelease installs a built release (one keeping AD's
 //     files in ~/.config/agent-director) as setup and checks that its list exits 0.
@@ -61,11 +61,25 @@ type releaseOnce struct {
 // lacks.
 var errReleaseAbsent = errors.New("revision is not in this checkout")
 
-// releaseBuildOf builds rev (a tag or commit) once per package run: git
-// archive from the repo root, then both binaries with CGO_ENABLED=0 and the
-// release recipe's flags (-trimpath, -s -w, Version from the revision's
-// pkg/ts-bun-client/package.json, Commit its commit).
+// releaseBuildOf builds rev (a tag or commit in release-revisions.txt) once
+// per package run: git archive from the repo root, then both binaries with
+// CGO_ENABLED=0 and the release recipe's flags (-trimpath, -s -w, Version from
+// the revision's pkg/ts-bun-client/package.json, Commit its commit).
 func releaseBuildOf(rev string) (releaseBuild, error) {
+	revisions, err := declaredReleaseRevisions()
+	if err != nil {
+		return releaseBuild{}, fmt.Errorf("genuine release declaration: %w", err)
+	}
+	declared := false
+	for _, pin := range revisions {
+		if pin == rev {
+			declared = true
+			break
+		}
+	}
+	if !declared {
+		return releaseBuild{}, fmt.Errorf("undeclared genuine release revision %q: add it to release-revisions.txt and preload its modules in test/sandbox/Dockerfile", rev)
+	}
 	releaseBuilds.mu.Lock()
 	if releaseBuilds.m == nil {
 		releaseBuilds.m = map[string]*releaseOnce{}

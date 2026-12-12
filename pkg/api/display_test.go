@@ -10,8 +10,10 @@ package api_test
 
 import (
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -181,8 +183,8 @@ func displaySurfaceClient(t *testing.T) *api.Client {
 // TestDisplayGoWire: status, get and list of the shared idle_screen surface
 // give its exact detail (list only displayed_state) and every row its agent's
 // idle_screen_availability; list --state idle_screen takes its rows before the
-// limit, and the removed state value matches nothing. TestDisplayedStateContract
-// covers every other filter.
+// limit, and the removed state value is refused as unknown (b.jdg).
+// TestDisplayedStateContract covers every other filter.
 func TestDisplayGoWire(t *testing.T) {
 	t.Parallel()
 	c := displaySurfaceClient(t)
@@ -212,7 +214,8 @@ func TestDisplayGoWire(t *testing.T) {
 	for id, agent := range apitest.DisplayWireOrdinary {
 		apitest.CheckOrdinaryWire(t, marshal(c.Status(id)), agent)
 	}
-	if removed, err := c.List(api.ListParams{State: []string{"stuck"}}); err != nil || len(removed.Spawns) != 0 {
-		t.Errorf("list --state stuck=%+v %v; want no rows", removed, err)
+	if removed, err := c.List(api.ListParams{State: []string{"stuck"}}); !errors.Is(err, api.ErrInvalidFlags) ||
+		!strings.Contains(err.Error(), `"stuck"`) || removed.Spawns == nil || len(removed.Spawns) != 0 {
+		t.Errorf("list --state stuck=%+v %v; want ErrInvalidFlags naming \"stuck\" and no rows", removed, err)
 	}
 }

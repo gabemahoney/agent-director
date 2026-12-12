@@ -28,7 +28,9 @@ import (
 // (recordClaudeSighting). Input issued into a running turn at a tool boundary
 // is seen by no such hook: the parent Stop or StopFailure ending that turn is its take
 // evidence instead (recordClaudeTurnEnd). No marker, nonce or id is ever
-// added to the text.
+// added to the text. A startup/resume SessionStart re-wake repeats the
+// identity write then makes the same ordinary claim without a file event,
+// using its captured executable's separately measured wrapping.
 // A force (SR-3.4, SR-4.2) takes the same wake: while its call runs, each
 // wake issues at most its one frozen prompt that may issue now, and the same
 // sighting is that prompt's admission. The force's call alone touches the
@@ -70,14 +72,36 @@ const EventNameFileChanged = "FileChanged"
 // only.
 const EventNamePostToolBatch = "PostToolBatch"
 
-// ErrRewake is Handle's result when an owned FileChanged hook wrote one whole
+// ErrRewake is Handle's result when an owned re-wake hook wrote one whole
 // wake prompt to its error stream: the verb exits RewakeExitCode, which is
 // what makes Claude Code take that stream as the agent's next input. Any other
-// FileChanged result exits 0, so a partial or failed write is never taken.
+// re-wake result exits 0, so a partial or failed write is never taken.
 var ErrRewake = errors.New("hook: wake prompt written")
 
 // RewakeExitCode is the exit status of a hook that wrote a wake (ErrRewake).
 const RewakeExitCode = 2
+
+// IsClaudeStartupRewake confines the internal hook flag to the two measured
+// main-agent SessionStart sources. CLI output setup uses the same check as
+// Handle, before any diagnostic or permission-response path can run.
+func IsClaudeStartupRewake(agent string, raw json.RawMessage) bool {
+	res, err := ClassifyEvent(agent, raw)
+	return err == nil && claudeStartupRewakeSource(res) != ""
+}
+
+func claudeStartupRewakeSource(res ClassifyResult) store.BusySendClaimSource {
+	if res.Agent != store.AgentClaude || res.EventName != "SessionStart" || res.AgentID != "" ||
+		!claudeCallbackSession(res, res.SessionID) {
+		return ""
+	}
+	switch res.SessionStartSource {
+	case "startup":
+		return store.BusySendClaimClaudeStartup
+	case "resume":
+		return store.BusySendClaimClaudeResume
+	}
+	return ""
+}
 
 // claudeWakeBudgets are one wake's or steer's finite phases (SR-3.2): the
 // issue phase bounds eligibility, the claim and the issue commit; the job
@@ -400,6 +424,15 @@ func claudeForceAbandoned(f store.BusySendRouteFacts, now time.Time) bool {
 // supplies no authority: a subagent's callback, a stale gate or an uncovered
 // Launch delivers nothing. FileChanged writes no lifecycle state.
 func handleClaudeWake(ctx context.Context, stderr io.Writer, st HookStore, hc HandleConfig, instanceID string, gate store.HookGate, res ClassifyResult, logger *log.Logger) bool {
+	return handleClaudeRewake(ctx, stderr, st, hc, instanceID, gate, res, "", "", logger)
+}
+
+// handleClaudeRewake shares FileChanged's claim, bounded output and take
+// evidence. A SessionStart source is ordinary only: a live force owns its
+// frozen FileChanged prompts and blocks the ordinary claim. Neither startup
+// callback touches a file or borrows that force's authority or deadlines.
+func handleClaudeRewake(ctx context.Context, stderr io.Writer, st HookStore, hc HandleConfig, instanceID string, gate store.HookGate, res ClassifyResult,
+	source store.BusySendClaimSource, startupToken string, logger *log.Logger) bool {
 	rs, ok := st.(claudeRouteStore)
 	if !ok || stderr == nil {
 		return false
@@ -408,14 +441,23 @@ func handleClaudeWake(ctx context.Context, stderr io.Writer, st HookStore, hc Ha
 	if !ok {
 		return false
 	}
+	// Pin startup to the Launch examined before its own identity write, too:
+	// a replacement can precede even the first authenticated route read.
+	if source != "" && (startupToken == "" || f.Destination.LaunchToken != startupToken) {
+		return false
+	}
 	limits, offered := f.Capabilities.Mode(store.BusySendWaitTurn)
+	if !offered {
+		return false
+	}
+	limits, offered = store.ClaudeRewakeMode(limits, source)
 	if !offered {
 		return false
 	}
 	route := newClaudeRoute(rs, hc, instanceID, gate, f, limits, stderr, logger)
 	c := busysend.Coordinator{Store: rs, Route: route, Budgets: claudeWakeBudgets, Now: hc.clock()}
-	deliver, ev := c.Deliver, busysend.Event{InstanceID: instanceID, Boundary: store.BusySendBoundaryTurnEnd}
-	if now := c.Now(); claudeForceCallRunning(f, now) {
+	deliver, ev := c.Deliver, busysend.Event{InstanceID: instanceID, Boundary: store.BusySendBoundaryTurnEnd, Source: source}
+	if now := c.Now(); source == "" && claudeForceCallRunning(f, now) {
 		b, ok := claudeForceBudgets(f, now)
 		if !ok {
 			// The force's issue phase has ended: its call alone settles it.
@@ -483,8 +525,10 @@ func handleClaudeSteer(ctx context.Context, stdout io.Writer, st HookStore, hc H
 
 // newClaudeRoute is the route of one owned callback that claudeRouteFacts
 // authenticated with f: it pins f's destination, the callback's own session
-// included, with limits from that Launch's stored mode, and records
-// this hook process's identity, when readable, as its helper issuer.
+// included, with that Launch's stored numerical limits. Wrapping is stored
+// for ordinary/force wakes and steer; startup/resume use the captured hook
+// executable's compiled wrapping for this invocation. It records this hook
+// process's identity, when readable, as its helper issuer.
 func newClaudeRoute(st claudeRouteStore, hc HandleConfig, instanceID string, gate store.HookGate, f store.BusySendRouteFacts,
 	limits store.BusySendModeLimits, out io.Writer, logger *log.Logger) *claudeRoute {
 	r := &claudeRoute{st: st, instanceID: instanceID, dest: f.Destination, gate: gate, limits: limits,
@@ -497,9 +541,10 @@ func newClaudeRoute(st claudeRouteStore, hc HandleConfig, instanceID string, gat
 }
 
 // claudeRoute is Claude's route A on the provider-neutral coordinator
-// (busysend.Route): an owned FileChanged hook's one invocation, issuing at
-// most one prompt (More false) on its own error stream, or in its steer mode
-// a parent PostToolBatch hook's, issuing at most one on its stdout.
+// (busysend.Route): an owned FileChanged or startup/resume SessionStart hook's
+// one invocation, issuing at most one prompt (More false) on its own error
+// stream, or in its steer mode a parent PostToolBatch hook's, issuing at most
+// one on its stdout.
 type claudeRoute struct {
 	// force is whether the invocation is a running force's forced wake
 	// (handleClaudeWake): its waits keep only the Launch's own (launchWait),
@@ -519,8 +564,10 @@ type claudeRoute struct {
 	// that reuses the provider session, is never adopted.
 	dest store.BusySendDestination
 	gate store.HookGate
-	// limits are this captured Launch's Wait Turn snapshot, or its Steer
-	// Turn snapshot for a steer. A later binary's table never replaces them.
+	// limits retain the captured Launch's numerical limits and its stored
+	// Wait Turn wrapping (Steer Turn for a steer). Startup/resume substitute
+	// only this captured hook executable's compiled wrapping, without changing
+	// the persisted snapshot.
 	limits store.BusySendModeLimits
 	// startupPrompt is HandleConfig.ClaudeStartupPrompt: whether agent
 	// arguments carry a startup prompt, which goes first in the Launch's
@@ -633,9 +680,10 @@ func (r *claudeRoute) launchWait(f store.BusySendRouteFacts) store.BusySendWaitR
 	return ""
 }
 
-// Measure is the complete prompt as the agent receives it: the captured
-// Launch's exact measure of the mode's wrapping and escaping (decision 12),
-// Wait Turn's for a wake, Steer Turn's for a steer.
+// Measure is the complete prompt as the agent receives it, with the selected
+// wrapping and escaping: the stored Wait Turn measure for an ordinary/force
+// wake, stored Steer Turn for a steer, or the captured hook executable's
+// compiled startup/resume wrapping for that invocation.
 func (r *claudeRoute) Measure(body []byte) int64 { return r.limits.Measure(body) }
 
 // Authorize looks once more just before the issue commit, which records this
@@ -819,8 +867,26 @@ func recordClaudeSighting(ctx context.Context, st HookStore, instanceID string, 
 	if !offered || limits.MeasureKind != store.BusySendMeasureLiteralEscapes {
 		return
 	}
-	body, ok := unwrapClaudeWake(res.Prompt, limits.Wrapping)
-	if !ok {
+	// b.ar9: the captured hook image is the measured startup/resume wrapping
+	// snapshot. Different wrappers must not offer competing decoded bodies;
+	// duplicate matches yielding the same body are one unambiguous sighting.
+	var body []byte
+	matched := false
+	for _, source := range []store.BusySendClaimSource{"", store.BusySendClaimClaudeStartup, store.BusySendClaimClaudeResume} {
+		mode, offered := store.ClaudeRewakeMode(limits, source)
+		if !offered {
+			continue
+		}
+		b, ok := unwrapClaudeWake(res.Prompt, mode.Wrapping)
+		if !ok {
+			continue
+		}
+		if matched && !bytes.Equal(body, b) {
+			return
+		}
+		body, matched = b, true
+	}
+	if !matched {
 		return
 	}
 	s, ok := st.(busySendSighter)

@@ -32,6 +32,8 @@ import (
 type Event struct {
 	InstanceID string
 	Boundary   store.BusySendBoundary
+	// Source selects a measured callback rendering for this invocation only.
+	Source store.BusySendClaimSource
 }
 
 // Eligibility is a route's authoritative reading of its own boundary at an

@@ -370,8 +370,8 @@ var lcResumeTyped = lcVerb{name: "resume with delivery typed", refusal: "ErrSpaw
 	}}
 
 // assertOwnedHooks fails unless create's Claude settings (the argument after
-// --settings) carry busy send's owned hooks exactly when covered; the exact
-// hooks are TestHookExecFormLaunchArgv's.
+// --settings) carry a covered-or-relay-on batch callback and a covered-only wake;
+// the exact hooks are TestHookExecFormLaunchArgv's.
 func assertOwnedHooks(t *testing.T, create tmuxfix.SocketCall, covered bool) {
 	t.Helper()
 	var settings struct {
@@ -382,7 +382,7 @@ func assertOwnedHooks(t *testing.T, create tmuxfix.SocketCall, covered bool) {
 	} else if err := json.Unmarshal([]byte(create.Command[i+1]), &settings); err != nil {
 		t.Fatal(err)
 	}
-	for evt, present := range map[string]bool{"FileChanged": covered, "PostToolBatch": covered, "SessionStart": true} {
+	for evt, present := range map[string]bool{"FileChanged": covered, "PostToolBatch": covered || create.Envs["AGENT_DIRECTOR_RELAY_MODE"] == "on", "SessionStart": true} {
 		if _, ok := settings.Hooks[evt]; ok != present {
 			t.Errorf("settings hook %s present %t; want %t", evt, ok, present)
 		}

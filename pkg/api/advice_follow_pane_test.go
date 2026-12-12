@@ -207,10 +207,14 @@ func advPaneEnterSubmitted(what, advice string) advPaneKeysFailure {
 
 // advPaneKeysRefused seeds a live pane-only Droid row watching its agent's
 // input box (a covered Claude row's send-keys types nothing), fails f's call
-// once (an Enter failure on the lane's Enter send) and sends skaText, which
-// must be refused with f's advice.
-func advPaneKeysRefused(t *testing.T, f advPaneKeysFailure) (*killEnv, killRow, *paneInput) {
+// once (an Enter failure on the lane's Enter send) and sends skaText, or the
+// optional text, which must be refused with f's advice.
+func advPaneKeysRefused(t *testing.T, f advPaneKeysFailure, texts ...string) (*killEnv, killRow, *paneInput) {
 	t.Helper()
+	text := skaText
+	if len(texts) > 0 {
+		text = texts[0]
+	}
 	e := newKillEnv(t)
 	e.rowAgent = store.AgentDroid
 	r := e.seedRow(t, killRowSpec{})
@@ -219,41 +223,99 @@ func advPaneKeysRefused(t *testing.T, f advPaneKeysFailure) (*killEnv, killRow, 
 		f.call = e.rowEnterCall()
 	}
 	e.rec.Script(r.Socket, f.script, f.call)
-	_, err := e.sendKeys(api.SendKeysParams{InstanceID: r.ID, Text: skaText})
+	_, err := e.sendKeys(api.SendKeysParams{InstanceID: r.ID, Text: text})
 	adviceAssertAdvice(t, err, api.ErrTmuxUnresponsive, f.advice)
 	return e, r, in
 }
 
 // TestAdviceFollow_E2_SendKeysTextTimeoutReadPaneThenEmptyText: E2 "the keys
 // may have been delivered; read-pane; if the text is typed, send-keys with
-// empty text, otherwise the same send-keys" after the text call timed out;
-// followed literally, the agent has the text submitted once.
+// empty text, otherwise the same send-keys" after a single-piece text call
+// timed out (b.ts6: short, 8192 and the 16000-byte bound); followed literally, the
+// agent has the text submitted once.
 func TestAdviceFollow_E2_SendKeysTextTimeoutReadPaneThenEmptyText(t *testing.T) {
 	t.Parallel()
 	adviceAssertManifest(t, "send-keys", "", advSendKeysEmptyTextManifest)
 	timeout := tmuxfix.Script{Failure: tmux.FailTimeout, Times: 1}
-	for _, f := range []advPaneKeysFailure{
-		{name: "the timed-out text call did not reach the pane", call: tmux.CallSendText, script: timeout,
-			advice: advSendKeysTextTimeout},
-		{name: "the timed-out text call typed the text", call: tmux.CallSendText, script: timeout, reached: true,
-			advice: advSendKeysTextTimeout},
-	} {
-		t.Run(f.name, func(t *testing.T) {
-			e, r, in := advPaneKeysRefused(t, f)
+	for _, text := range []string{skaText, strings.Repeat("s", 8192), strings.Repeat("s", 16000)} {
+		for _, f := range []advPaneKeysFailure{
+			{name: "the timed-out text call did not reach the pane", call: tmux.CallSendText, script: timeout,
+				advice: advSendKeysTextTimeout},
+			{name: "the timed-out text call typed the text", call: tmux.CallSendText, script: timeout, reached: true,
+				advice: advSendKeysTextTimeout},
+		} {
+			t.Run(fmt.Sprintf("%d/%s", len(text), f.name), func(t *testing.T) {
+				e, r, in := advPaneKeysRefused(t, f, text)
 
-			read, err := e.readPaneClient(t, api.ReadPaneParams{InstanceID: r.ID})
-			if err != nil {
-				t.Fatalf("read-pane: %v; want the agent's pane", err)
-			}
-			p := skaParams(r)
-			if strings.Contains(read.Pane, skaText) {
-				p.Text = ""
-			}
-			if _, err := e.sendKeys(p); err != nil {
-				t.Fatalf("send-keys of %q after read-pane: %v; want delivery", p.Text, err)
-			}
-			in.assertSubmittedOnce(t, skaText)
-		})
+				read, err := e.readPaneClient(t, api.ReadPaneParams{InstanceID: r.ID})
+				if err != nil {
+					t.Fatalf("read-pane: %v; want the agent's pane", err)
+				}
+				p := api.SendKeysParams{InstanceID: r.ID, Text: text}
+				if strings.Contains(read.Pane, text) {
+					p.Text = ""
+				}
+				if _, err := e.sendKeys(p); err != nil {
+					t.Fatalf("send-keys of %q after read-pane: %v; want delivery", p.Text, err)
+				}
+				in.assertSubmittedOnce(t, text)
+			})
+		}
+	}
+}
+
+// b.ts6 v3: a timed-out long paste may have reached the input. Inspect
+// without replaying text or Enter, with Enter and no_enter on each route.
+func TestAdviceFollow_SendKeysLongTypedPasteTimeout(t *testing.T) {
+	// Serial: it sets the process-wide paced-typing selection with api.SetClaudePacedTypingForTest.
+	t.Cleanup(api.SetClaudePacedTypingForTest(false))
+	text := strings.Repeat("s", 17000)
+	for _, agent := range []string{store.AgentClaude, store.AgentCursor, store.AgentDroid} {
+		for _, noEnter := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/no_enter_%t", agent, noEnter), func(t *testing.T) {
+				e := newNativeSubmissionEnv(t)
+				r := e.seedRow(t, killRowSpec{State: store.StateWaiting, Opts: agentRowOpts(agent,
+					apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1))})
+				e.env.Input = &capabilityDeliveryBackend{deliveryBackend: e.b, supported: false}
+				transport := &typedPasteTmux{Recorder: e.rec}
+				in := watchPaneInput(e.killEnv, r.Spawn.Identity.PaneID, true)
+				lookupsAtText := 0
+				e.rec.AfterCall(tmux.CallSendText, func(tmuxfix.SocketCall, error) {
+					lookupsAtText = len(e.rec.SocketCallsOf(tmux.CallLookup))
+				})
+				e.rec.Script(r.Socket, tmuxfix.Script{Failure: tmux.FailTimeout, Times: 1}, tmux.CallSendText)
+
+				_, err := api.SendKeys(e.s, transport, e.env, api.SendKeysParams{InstanceID: r.ID, Text: text, NoEnter: noEnter})
+
+				d := assertDeliveryError(t, err, "partial_input_unconfirmed", len(text), false)
+				if d.Phase != "text_attempted" || !d.KeysSent {
+					t.Errorf("paste timeout lost attempted facts: %+v", d)
+				}
+				calls := e.rec.SocketCallsOf(tmux.CallSendText)
+				if len(calls) != 1 || calls[0].Text != text || !calls[0].Paste || calls[0].PressEnter ||
+					calls[0].Socket != r.Socket || calls[0].Target != r.Spawn.Identity.PaneID {
+					t.Fatalf("paste timeout: text attempts=%d; want one whole paste to the owned pane", len(calls))
+				}
+				if len(transport.enters) != 1 || transport.missingCheck || !slices.Equal(transport.gates, []bool{false}) {
+					t.Fatalf("paste timeout bypassed its guarded boundary: calls=%v gates=%v", transport.enters, transport.gates)
+				}
+				if len(ordinaryEnters(e.killEnv)) != 0 || len(in.submitted) != 0 || in.box != text {
+					t.Fatal("timed-out paste must remain unsubmitted with no following Enter")
+				}
+				if len(e.rec.SocketCallsOf(tmux.CallLookup)) != lookupsAtText {
+					t.Fatal("uncertain paste caused a follow-up lookup")
+				}
+				adviceAssertAdvice(t, err, api.ErrSubmissionUnconfirmed, "read-pane before sending again, and do not resend the text blindly")
+				pane, readErr := e.readPaneClient(t, api.ReadPaneParams{InstanceID: r.ID})
+				if readErr != nil || pane.Pane != text {
+					t.Fatalf("inspection after paste timeout: bytes=%d err=%v; want the delivered text", len(pane.Pane), readErr)
+				}
+				if len(e.rec.SocketCallsOf(tmux.CallSendText)) != 1 || len(ordinaryEnters(e.killEnv)) != 0 ||
+					len(in.submitted) != 0 || in.box != text {
+					t.Fatal("read-pane inspection added or submitted input")
+				}
+			})
+		}
 	}
 }
 

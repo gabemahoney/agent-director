@@ -13,8 +13,8 @@
 # execution" section of docs/engineering-guide.md.
 #
 # Distinct from test/Dockerfile (the Claude-Code testplan-driver harness):
-# this image carries only the toolchain the go+bun suite needs and bakes NO
-# host paths, so it is reusable by CI (GitHub Actions) unchanged. Run it via
+# this image carries the go+bun toolchain and historical Go modules the suite
+# needs and bakes NO host paths, so it is reusable by CI unchanged. Run it via
 # the Makefile's `make test-sandbox` / `make sandbox-shell` / `make sandbox`
 # targets, which supply the pod-required flags and mounts.
 #
@@ -172,10 +172,48 @@ RUN apt-get update \
  && chgrp -R 0 /home/sandbox \
  && chmod -R g=u /home/sandbox
 
+# Offline install-sh tests build the revisions in release-revisions.txt.
+# Keep this list covering every module/version in those revisions' go.sum;
+# TestGenuineReleaseModulesInSandboxImage checks it. The list stays inline:
+# consumers also build this Dockerfile text without repository files in context.
+ARG INSTALL_SH_RELEASE_MODULES="\
+    github.com/BurntSushi/toml@v1.4.0 \
+    github.com/dustin/go-humanize@v1.0.1 \
+    github.com/google/pprof@v0.0.0-20240409012703-83162a5b38cd \
+    github.com/google/uuid@v1.6.0 \
+    github.com/hashicorp/golang-lru/v2@v2.0.7 \
+    github.com/mattn/go-isatty@v0.0.20 \
+    github.com/ncruces/go-strftime@v0.1.9 \
+    github.com/pmezard/go-difflib@v1.0.0 \
+    github.com/remyoudompheng/bigfft@v0.0.0-20230129092748-24d4a6f8daec \
+    golang.org/x/mod@v0.16.0 \
+    golang.org/x/sync@v0.6.0 \
+    golang.org/x/sys@v0.6.0 \
+    golang.org/x/sys@v0.22.0 \
+    golang.org/x/tools@v0.19.0 \
+    modernc.org/cc/v4@v4.21.4 \
+    modernc.org/ccgo/v4@v4.19.2 \
+    modernc.org/fileutil@v1.3.0 \
+    modernc.org/gc/v2@v2.4.1 \
+    modernc.org/gc/v3@v3.0.0-20240107210532-573471604cb6 \
+    modernc.org/libc@v1.55.3 \
+    modernc.org/mathutil@v1.6.0 \
+    modernc.org/memory@v1.8.0 \
+    modernc.org/opt@v0.1.3 \
+    modernc.org/sortutil@v1.2.0 \
+    modernc.org/sqlite@v1.34.0 \
+    modernc.org/strutil@v1.2.0 \
+    modernc.org/token@v1.1.0"
+RUN mkdir -p /go/pkg/mod \
+ && GOMODCACHE=/go/pkg/mod GOTOOLCHAIN=local go mod download ${INSTALL_SH_RELEASE_MODULES} \
+ && chown -R sandbox:0 /go \
+ && chmod -R a+rX /go
+
 USER sandbox
 # HOME=/home/sandbox has neither directory (see header). The Go/bun cache env
 # vars point at the mount targets the Makefile supplies so a warm host cache
-# makes the suite fast; the module cache is mounted read-write.
+# makes the suite fast. Its read-write module-cache mount hides the image's
+# historical modules; make sandbox keeps network access for cache misses.
 ENV HOME=/home/sandbox \
     PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin \
     GOPATH=/home/sandbox/go \
