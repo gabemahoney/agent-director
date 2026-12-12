@@ -294,7 +294,7 @@ func TestProcessRecordKeepsTheLastValueAcrossAnUnreadableCheck(t *testing.T) {
 					}
 					want := status + "|" + confAt(first) + "|process|" + confAt(now) + "|" + why
 					if phase == "find-missing" {
-						if _, err := api.FindMissing(context.Background(), e.st, e.rec, e.pc, time.Second, time.Minute, func() time.Time { return now }, nil); err != nil {
+						if _, err := runFindMissing(t, e.st, e.pc, fmSweep{ctx: context.Background(), tmux: e.rec, grace: time.Second, budget: time.Minute, now: func() time.Time { return now }}); err != nil {
 							t.Fatal(err)
 						}
 					} else {
@@ -381,7 +381,7 @@ func TestProcessRecordTokenOwnershipOnCheckedReads(t *testing.T) {
 						}
 						record = strings.Join([]string{want.Status, at, source, checked, why}, "|")
 						if phase == "find-missing" {
-							if _, err := api.FindMissing(context.Background(), e.st, e.rec, e.pc, time.Second, time.Minute, func() time.Time { return now }, nil); err != nil {
+							if _, err := runFindMissing(t, e.st, e.pc, fmSweep{ctx: context.Background(), tmux: e.rec, grace: time.Second, budget: time.Minute, now: func() time.Time { return now }}); err != nil {
 								t.Fatal(err)
 							}
 						} else {
@@ -615,6 +615,9 @@ func TestTerminalMovesNeverReportAlive(t *testing.T) {
 				gone := e.clock.Now()
 				var release func()
 				s := &markThenLockStore{Store: e.st, after: func() { release = apitest.HoldWriteLock(t, e.dbPath, time.Minute) }}
+				if verb == "find-missing" {
+					s.Store = fmStore(e.st)
+				}
 				view := api.RelayView{Procs: e.pc, Now: func() time.Time { return gone }}
 				if verb == "status" {
 					got, err := api.Status(s, view, r.ID)
@@ -622,7 +625,7 @@ func TestTerminalMovesNeverReportAlive(t *testing.T) {
 						t.Errorf("Status = %s %s %s, %v; want %s exited %s with no attempt after the mark", got.State, got.ProcessLiveness,
 							conf(got.Confirmations.ProcessLiveness), err, want, exited(gone))
 					}
-				} else if _, err := api.FindMissing(context.Background(), s, e.rec, e.pc, time.Second, time.Minute, func() time.Time { return gone }, nil); err != nil {
+				} else if _, err := runFindMissing(t, s, e.pc, fmSweep{ctx: context.Background(), tmux: e.rec, grace: time.Second, budget: time.Minute, now: func() time.Time { return gone }}); err != nil {
 					t.Fatalf("FindMissing: %v", err)
 				}
 				if release == nil {
@@ -799,7 +802,7 @@ func TestProcessRecordBindsToTheReadsOwnWrites(t *testing.T) {
 							before.ObservationVersion, after.ObservationVersion, before.PermissionEpoch, after.PermissionEpoch)
 					}
 				}
-				s := &interleavedWritesStore{RecoveryWrites: e.st.RecoveryWrites(seeded)}
+				s := &interleavedWritesStore{RecoveryWrites: fmStore(e.st).RecoveryWrites(seeded)}
 				switch at {
 				case "adopted":
 					s.adopted = interleave
@@ -809,8 +812,8 @@ func TestProcessRecordBindsToTheReadsOwnWrites(t *testing.T) {
 					s.verdict = interleave
 				}
 				now := e.clock.Now()
-				res, err := api.Sweep(context.Background(), s, e.rec, e.pc, e.cfg.EffectivePendingGrace(), e.cfg.EffectiveSweepBudget(),
-					func() time.Time { return now }, nil)
+				res, err := runFindMissing(t, s, e.pc, fmSweep{ctx: context.Background(), canonical: true, tmux: e.rec,
+					grace: e.cfg.EffectivePendingGrace(), budget: e.cfg.EffectiveSweepBudget(), now: func() time.Time { return now }})
 				if err != nil || len(res.Checks) != 1 {
 					t.Fatalf("Sweep = %+v, %v", res, err)
 				}

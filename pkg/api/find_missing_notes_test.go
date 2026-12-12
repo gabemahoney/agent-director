@@ -190,7 +190,7 @@ func TestFindMissingChangedBetweenReadAndWrite(t *testing.T) {
 					ch.apply(t, s, dbPath, w.seed)
 					changed, changedErr = apitest.ReadSpawnColumns(dbPath, "r")
 				}
-				var fs api.FindMissingStore = interleavedStore{Store: s, between: change}
+				var fs api.FindMissingStore = interleavedStore{Store: fmStore(s), between: change}
 				o := fmSweep{budget: fmBudgetSpent}
 				if w.rec != nil {
 					fs, o.budget, o.tmux = s, 0, w.rec(t, dbPath)

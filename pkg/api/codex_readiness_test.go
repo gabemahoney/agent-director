@@ -134,7 +134,7 @@ func TestCodexReadinessBusyAndCancelledRead(t *testing.T) {
 			var got api.SweepResult
 			var err error
 			if cancelled {
-				got, err = runFindMissing(interleavedStore{Store: e.st, between: cancel}, e.pc, fmSweep{canonical: true, ctx: ctx, clock: e.clock, tmux: e.rec})
+				got, err = runFindMissing(t, interleavedStore{Store: fmStore(e.st), between: cancel}, e.pc, fmSweep{canonical: true, ctx: ctx, clock: e.clock, tmux: e.rec})
 			} else {
 				release = apitest.HoldWriteLock(t, e.dbPath, time.Minute)
 				got, err = c.Sweep(ctx)

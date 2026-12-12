@@ -66,7 +66,7 @@ func TestFindMissingListErrorAborts(t *testing.T) {
 	t.Parallel()
 	pc := procfix.New()
 	rec := tmuxfix.NewRecorder()
-	res, err := runFindMissing(&fakeFindMissingStore{listErr: errSentinel}, pc, fmSweep{tmux: rec})
+	res, err := runFindMissing(t, &fakeFindMissingStore{listErr: errSentinel}, pc, fmSweep{tmux: rec})
 	if !errors.Is(err, errSentinel) {
 		t.Fatalf("FindMissing err = %v; want the list error %v to bubble up", err, errSentinel)
 	}
