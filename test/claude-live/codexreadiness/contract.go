@@ -8,7 +8,8 @@ import (
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
-const currentProfileID = "codex-0166-fallback-20s-v12"
+const currentProfileID = "codex-0166-fallback-20s-v13"
+const retainedV12ProfileID = "codex-0166-fallback-20s-v12"
 const retainedV11ProfileID = "codex-0166-fallback-20s-v11"
 const retainedV10ProfileID = "codex-0166-fallback-20s-v10"
 const retainedV9ProfileID = "codex-0166-fallback-20s-v9"
@@ -23,10 +24,21 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 
 // Setup uses only this reviewed profile. A changed input stops setup;
 // updating a hash requires re-reading its contract.
-// Re-read for b.ek4 on top of b.fd9: only Claude's window/advice and the
-// caller-contract change. Codex waiting/pending and manual send results,
-// SR-4.1, SR-4.2, D7 and ResultMatches remain unchanged.
+// Re-read for b.jdg on top of b.ek4: list --state validation text only;
+// b.ek4's Claude window/advice, Codex waiting/pending and manual send
+// results, SR-4.1, SR-4.2, D7 and ResultMatches remain unchanged.
 var contractInputs = map[string]string{
+	"docs/caller-contract.md":               "2339ba585ea33870a652f5e895aed34222db948f1737cb86eb242857ffb6dada",
+	"pkg/api/sendkeys.go":                   "e2556dafbb9fbfbc6bf775c02fdb9dc119ae0def82e767eacc55de04d3258c80",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "16d566fbd93defea1fe6342fa2800ad80ee70f43e4546808bb8bcb0e084cd8f7",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+}
+
+// b.jdg's list --state text changes only the caller-contract input; all four
+// send/admission files and ResultMatches stay unchanged. Keep v12's exact
+// hashes (b.ek4) for evidence loading, never for new setup.
+var retainedV12ContractInputs = map[string]string{
 	"docs/caller-contract.md":               "43e50f7af652b3c3d2e187e499d1cd35687a139a779d76235b52da85625b6c36",
 	"pkg/api/sendkeys.go":                   "e2556dafbb9fbfbc6bf775c02fdb9dc119ae0def82e767eacc55de04d3258c80",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
@@ -182,6 +194,8 @@ func (p Profile) Validate() error {
 	switch p.ID {
 	case currentProfileID:
 		inputs = contractInputs
+	case retainedV12ProfileID:
+		inputs = retainedV12ContractInputs
 	case retainedV11ProfileID:
 		inputs = retainedV11ContractInputs
 	case retainedV10ProfileID:
