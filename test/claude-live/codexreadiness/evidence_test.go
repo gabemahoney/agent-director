@@ -154,6 +154,7 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 		{ID: "codex-0166-fallback-20s-v12", Inputs: retainedV12ContractInputs, PendingSeconds: 20},
 		{ID: "codex-0166-fallback-20s-v13", Inputs: retainedV13ContractInputs, PendingSeconds: 20},
 		{ID: "codex-0166-fallback-20s-v14", Inputs: retainedV14ContractInputs, PendingSeconds: 20},
+		{ID: "codex-0166-fallback-20s-v15", Inputs: retainedV15ContractInputs, PendingSeconds: 20},
 		{ID: "codex-0166-fallback-20s-v16", Inputs: contractInputs, PendingSeconds: 20},
 	}
 	for _, original := range profiles {
@@ -1102,6 +1103,7 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 						{ID: retainedV12ProfileID, Inputs: maps.Clone(retainedV12ContractInputs), PendingSeconds: 20},
 						{ID: retainedV13ProfileID, Inputs: maps.Clone(retainedV13ContractInputs), PendingSeconds: 20},
 						{ID: retainedV14ProfileID, Inputs: maps.Clone(retainedV14ContractInputs), PendingSeconds: 20},
+						{ID: retainedV15ProfileID, Inputs: maps.Clone(retainedV15ContractInputs), PendingSeconds: 20},
 					} {
 						t.Run(profile.ID, func(t *testing.T) {
 							if err := profile.Validate(); err != nil {

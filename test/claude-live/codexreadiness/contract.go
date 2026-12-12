@@ -9,6 +9,7 @@ import (
 )
 
 const currentProfileID = "codex-0166-fallback-20s-v16"
+const retainedV15ProfileID = "codex-0166-fallback-20s-v15"
 const retainedV14ProfileID = "codex-0166-fallback-20s-v14"
 const retainedV13ProfileID = "codex-0166-fallback-20s-v13"
 const retainedV12ProfileID = "codex-0166-fallback-20s-v12"
@@ -26,14 +27,25 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 
 // Setup uses only this reviewed profile. A changed input stops setup;
 // updating a hash requires re-reading its contract.
-// Re-read for b.ts6 on the merged b.ar9 contract: manual typed text above
+// Re-read for b.ts6 on the merged b.jdg (v15) contract: manual typed text above
 // 16000 bytes uses one guarded paste, checking remaining row/input guards
 // after preparation and preserving pre-paste guard errors and details.
-// Codex ordinary fallback/refusals, readiness, SR-4.1, SR-4.2, D7 and
-// ResultMatches remain unchanged.
+// b.jdg's list --state text, Codex ordinary fallback/refusals, readiness,
+// SR-4.1, SR-4.2, D7 and ResultMatches remain unchanged.
 var contractInputs = map[string]string{
-	"docs/caller-contract.md":               "f5ca32ee01f3c27214e59361a891718e8d6841925daad43f66d5e3f4877fcec0",
+	"docs/caller-contract.md":               "707baa68afe72e72605e1f5c1b78386a90c881a8c65bb0bc95528869d8a8f373",
 	"pkg/api/sendkeys.go":                   "4176a1bb09552a9c2402b63304681ca9242deba3ee19c180a124dc249d3c20cf",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "16d566fbd93defea1fe6342fa2800ad80ee70f43e4546808bb8bcb0e084cd8f7",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+}
+
+// Keep b.jdg's exact v15 map for evidence loading, never for new setup.
+// b.jdg's list --state text changed only the caller-contract input; all four
+// send/admission files and ResultMatches stayed unchanged.
+var retainedV15ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "2004ea2b669156cb1995db87fcf42c9840240819281378877a5dfb7a968f77ee",
+	"pkg/api/sendkeys.go":                   "e2556dafbb9fbfbc6bf775c02fdb9dc119ae0def82e767eacc55de04d3258c80",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
 	"pkg/api/sendkeys_legacy_submission.go": "16d566fbd93defea1fe6342fa2800ad80ee70f43e4546808bb8bcb0e084cd8f7",
 	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
@@ -220,6 +232,8 @@ func (p Profile) Validate() error {
 	switch p.ID {
 	case currentProfileID:
 		inputs = contractInputs
+	case retainedV15ProfileID:
+		inputs = retainedV15ContractInputs
 	case retainedV14ProfileID:
 		inputs = retainedV14ContractInputs
 	case retainedV13ProfileID:
