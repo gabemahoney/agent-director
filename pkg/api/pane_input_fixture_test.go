@@ -33,6 +33,48 @@ type paneInput struct {
 	onSubmit      func(line string)
 }
 
+// typedPasteTmux extends the existing Recorder with the load/paste boundary
+// needed by b.ts6 tests. The no-Enter method is a test-local seam until the
+// production transport and shared Recorder gain that capability in phase 2.
+type typedPasteTmux struct {
+	*tmuxfix.Recorder
+	beforePasteErr error
+	enters         []bool
+	gates          []bool
+	missingCheck   bool
+}
+
+func (p *typedPasteTmux) PasteKeysPaneGuarded(socket, pane, text string, check func(bool) error) error {
+	return p.guardedPaste(socket, pane, text, true, check)
+}
+
+func (p *typedPasteTmux) PasteKeysPaneGuardedNoEnter(socket, pane, text string, check func(bool) error) error {
+	return p.guardedPaste(socket, pane, text, false, check)
+}
+
+func (p *typedPasteTmux) guardedPaste(socket, pane, text string, enter bool, check func(bool) error) error {
+	p.enters = append(p.enters, enter)
+	if p.beforePasteErr != nil {
+		return p.beforePasteErr
+	}
+	p.missingCheck = p.missingCheck || check == nil
+	skipEnter := errors.New("test transport: no Enter requested")
+	err := p.Recorder.PasteKeysPaneGuarded(socket, pane, text, func(enterGate bool) error {
+		if enterGate && !enter {
+			return skipEnter
+		}
+		p.gates = append(p.gates, enterGate)
+		if check != nil {
+			return check(enterGate)
+		}
+		return nil
+	})
+	if errors.Is(err, skipEnter) {
+		return nil
+	}
+	return err
+}
+
 // watchPaneInput models the input box of pane on e's Recorder from every
 // keys call to it, in call order, and shows the box as the pane's capture.
 func watchPaneInput(e *killEnv, pane string, timeoutsReach bool) *paneInput {

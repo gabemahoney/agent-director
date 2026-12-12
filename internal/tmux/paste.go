@@ -23,6 +23,17 @@ func (c *Client) PasteKeysPane(socket, paneID, text string) (err error) {
 // stops this call without replaying input. Buffer preparation grants no input
 // authority, so the first check follows the potentially waited buffer load.
 func (c *Client) PasteKeysPaneGuarded(socket, paneID, text string, beforeWrite func(enter bool) error) (err error) {
+	return c.pasteKeysPaneGuarded(socket, paneID, text, true, beforeWrite)
+}
+
+// PasteKeysPaneGuardedNoEnter preserves the same mode checks, private buffer
+// and paste gate as PasteKeysPaneGuarded, without calling the Enter gate or
+// sending Enter. Bracketed framing still depends on the application's mode.
+func (c *Client) PasteKeysPaneGuardedNoEnter(socket, paneID, text string, beforeWrite func(enter bool) error) error {
+	return c.pasteKeysPaneGuarded(socket, paneID, text, false, beforeWrite)
+}
+
+func (c *Client) pasteKeysPaneGuarded(socket, paneID, text string, enter bool, beforeWrite func(enter bool) error) (err error) {
 	// paste-buffer silently ignores a pane in copy mode or with input disabled.
 	// Inspect tmux facts, never the application's screen. As with other pane
 	// input, callers must exclude concurrent operators changing the pane.
@@ -62,6 +73,9 @@ func (c *Client) PasteKeysPaneGuarded(socket, paneID, text string, beforeWrite f
 		return err
 	}
 	pasted = true // -d deleted our buffer; even a failed Enter must not replay it.
+	if !enter {
+		return nil
+	}
 	if beforeWrite != nil {
 		if err = beforeWrite(true); err != nil {
 			return err

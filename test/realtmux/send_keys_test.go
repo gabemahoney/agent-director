@@ -90,11 +90,24 @@ func TestSendKeysLongTypedTextRealTmux(t *testing.T) {
 				t.Errorf("terminal input: bytes=%d sha256=%x; want bytes=%d sha256=%x",
 					len(got), sha256.Sum256(got), len(want), sha256.Sum256([]byte(want)))
 			}
-			enters := 0
+			enters, loads, pastes, literalCalls := 0, 0, 0, 0
 			for _, call := range log.calls(t) {
+				for _, arg := range call.Args {
+					switch arg {
+					case "load-buffer":
+						loads++
+					case "paste-buffer":
+						pastes++
+					case "-l":
+						literalCalls++
+					}
+				}
 				if len(call.Args) > 0 && call.Args[len(call.Args)-1] == "Enter" {
 					enters++
 				}
+			}
+			if loads != 1 || pastes != 1 || literalCalls != 0 {
+				t.Errorf("long typed transport: loads=%d pastes=%d literal calls=%d; want one load, one paste and no pieces", loads, pastes, literalCalls)
 			}
 			if enters != 1 {
 				t.Errorf("Enter calls=%d; want exactly one after the complete text", enters)

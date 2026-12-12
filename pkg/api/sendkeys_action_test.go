@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"testing"
 
@@ -113,51 +114,83 @@ func TestKeysVerbsActionTimeout(t *testing.T) {
 	}
 }
 
-// b.ts6: chunking preserves non-timeout first-text failures and final Enter
-// failure mappings, including Enter attached to the last pane-only piece.
+// b.ts6 v3: preparation failures type nothing, paste failures are uncertain,
+// and only a successful paste may reach the existing Enter failure mapping.
 func TestSendKeysTypedTextTransportFailures(t *testing.T) {
 	// Serial: it sets the process-wide paced-typing selection with api.SetClaudePacedTypingForTest.
 	t.Cleanup(api.SetClaudePacedTypingForTest(false))
 	text := strings.Repeat("s", 17000)
-	for _, agent := range []string{store.AgentClaude, store.AgentDroid} {
-		for _, failEnter := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/enter_%t", agent, failEnter), func(t *testing.T) {
-				e := newNativeSubmissionEnv(t)
-				r := e.seedRow(t, killRowSpec{State: store.StateWaiting, Opts: agentRowOpts(agent,
-					apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1))})
-				e.env.Input = &capabilityDeliveryBackend{deliveryBackend: e.b, supported: false}
-				call := tmux.CallSendText
-				failure := tmux.FailUnrecognized
-				if failEnter {
-					failure = tmux.FailTimeout
-					call = callEnterKey
-					if agent == store.AgentDroid {
-						call = tmux.CallSendEnter
+	for _, agent := range []string{store.AgentClaude, store.AgentCursor, store.AgentDroid} {
+		for _, noEnter := range []bool{false, true} {
+			for _, tc := range []struct {
+				name    string
+				stage   string
+				failure tmux.Failure
+			}{
+				{"load failure", "prepare", tmux.FailUnrecognized},
+				{"load timeout", "prepare", tmux.FailTimeout},
+				{"paste failure", "paste", tmux.FailUnrecognized},
+				{"paste timeout", "paste", tmux.FailTimeout},
+				{"Enter failure", "enter", tmux.FailUnrecognized},
+				{"Enter timeout", "enter", tmux.FailTimeout},
+			} {
+				if noEnter && tc.stage == "enter" {
+					continue
+				}
+				t.Run(fmt.Sprintf("%s/no_enter_%t/%s", agent, noEnter, tc.name), func(t *testing.T) {
+					e := newNativeSubmissionEnv(t)
+					r := e.seedRow(t, killRowSpec{State: store.StateWaiting, Opts: agentRowOpts(agent,
+						apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1))})
+					e.env.Input = &capabilityDeliveryBackend{deliveryBackend: e.b, supported: false}
+					transport := &typedPasteTmux{Recorder: e.rec}
+					in := watchPaneInput(e.killEnv, r.Spawn.Identity.PaneID, tc.failure == tmux.FailTimeout)
+					if tc.stage == "prepare" {
+						transport.beforePasteErr = &tmux.CallError{Call: tmux.CallSendText, Failure: tc.failure}
+					} else {
+						call := tmux.CallSendText
+						if tc.stage == "enter" {
+							call = tmux.CallSendEnter
+						}
+						e.rec.Script(r.Socket, tmuxfix.Script{Failure: tc.failure, Times: 1}, call)
 					}
-				}
-				e.rec.Script(r.Socket, tmuxfix.Script{Failure: failure}, call)
-
-				_, err := e.send(api.SendKeysParams{InstanceID: r.ID, Text: text})
-
-				assertOneName(t, err, "ErrTmuxUnresponsive")
-				wantPieces, wantEnters, wantText := 1, 0, text[:8192]
-				if failEnter {
-					wantPieces, wantEnters, wantText = 3, 1, text
-				}
-				calls := e.rec.SocketCallsOf(tmux.CallSendText)
-				var joined string
-				for i, c := range calls {
-					wantEnter := failEnter && agent == store.AgentDroid && i == wantPieces-1
-					if len(c.Text) > 8192 || c.PressEnter != wantEnter || c.Paste {
-						t.Errorf("piece %d: bytes=%d enter=%t paste=%t; want bounded literal text, Enter only with the last pane-only piece", i, len(c.Text), c.PressEnter, c.Paste)
+					_, err := api.SendKeys(e.s, transport, e.env, api.SendKeysParams{InstanceID: r.ID, Text: text, NoEnter: noEnter})
+					if tc.stage == "paste" {
+						d := assertDeliveryError(t, err, "partial_input_unconfirmed", len(text), false)
+						if d.Phase != "text_attempted" || !d.KeysSent {
+							t.Errorf("paste failure lost attempted facts: %+v", d)
+						}
+					} else {
+						assertOneName(t, err, "ErrTmuxUnresponsive")
 					}
-					joined += c.Text
-				}
-				if len(calls) != wantPieces || joined != wantText || len(ordinaryEnters(e.killEnv)) != wantEnters {
-					t.Errorf("transport after failure: pieces=%d bytes=%d enters=%d; want %d, %d, %d",
-						len(calls), len(joined), len(ordinaryEnters(e.killEnv)), wantPieces, len(wantText), wantEnters)
-				}
-			})
+					wantGates := []bool(nil)
+					wantCalls, wantEnters := 0, 0
+					if tc.stage != "prepare" {
+						wantGates, wantCalls = []bool{false}, 1
+					}
+					if tc.stage == "enter" {
+						wantGates, wantEnters = []bool{false, true}, 1
+						d, ok := api.ErrDetails(err).(api.SubmissionUnconfirmedDetails)
+						if !ok || d.Outcome != "submission_unconfirmed" || d.Phase != "enter_attempted" || d.BytesAttempted != len(text) || !d.EnterMayHaveBeenSent {
+							t.Errorf("Enter failure lost successful-paste facts: %+v", api.ErrDetails(err))
+						}
+					}
+					if len(transport.enters) != 1 || transport.enters[0] != !noEnter || transport.missingCheck || !slices.Equal(transport.gates, wantGates) {
+						t.Fatalf("guarded transport: Enter=%v gates=%v missing check=%t; want one call, gates %v", transport.enters, transport.gates, transport.missingCheck, wantGates)
+					}
+					calls := e.rec.SocketCallsOf(tmux.CallSendText)
+					if len(calls) != wantCalls || len(ordinaryEnters(e.killEnv)) != wantEnters {
+						t.Fatalf("input attempts: text=%d Enter=%d; want %d/%d", len(calls), len(ordinaryEnters(e.killEnv)), wantCalls, wantEnters)
+					}
+					for _, call := range calls {
+						if !call.Paste || call.PressEnter || call.Text != text || call.Socket != r.Socket || call.Target != r.Spawn.Identity.PaneID {
+							t.Fatal("text attempt was not one whole paste to the owned pane")
+						}
+					}
+					if tc.stage == "prepare" && (in.box != "" || len(in.submitted) != 0) {
+						t.Fatal("preparation failure typed or submitted input")
+					}
+				})
+			}
 		}
 	}
 }

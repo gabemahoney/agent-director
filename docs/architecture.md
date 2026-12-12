@@ -2500,7 +2500,7 @@ the detail.
 | `unusable_name.go` | `unusableNameError(name)`: nil for a usable recorded name, else the verb-agnostic `ErrInternal` refusal (empty, control character, or which rewritten character via `tmux.RewrittenIn`), pointing to "Operator actions" and saying no tmux call was made. The verb prefixes the instance id. | Every verb that would look a row up refuses an unusable recorded name through it, before the socket and any tmux call: `kill` of a live row and, with the finished-row opt-in, of a finished row (`killRun.withOptIn`); `read-pane` (any state); `send-keys` after its state and relay guards; `pause` on a `waiting` row; `resume` first in `resumeAfterJsonl`, wrapped `resume: ` in place of the instance id; reuse in `reuseExamine`. Never write another unusable-name description. `find-missing` and `expire` refuse nothing and do not use it: they note or keep such a row through `tmux.Unusable` (`unusableNameNote`, `unusableKeptReason`). |
 | `agent_pane.go` | `agentPane(panes, paneID, panePID)`: the agent's pane in one listing, by recorded pane id and pid, wherever it now is (SR-3.7). `findAdoption(recorded, res, panes, pc) adoption`: the one home of the adoption rules (SR-3.6), with no write: due when the lookup is Ours and the row records no server identity or no pane; the server identity from the answering server, the pane by `@ad_pane` token (`tmux.PaneByToken`), start times through `tmux.KnownStartTime`. `adoptIdentity(s, row, res, panes, pc) adoption`: the unguarded single-row adoption step, used by `rowGuard.adopt`: `findAdoption` over the verb's own listing plus one `AdoptIdentityIfUnchanged` write; the found identity (`adoption.Identity`) is used for an unguarded call whatever the write's outcome, and `Applied` is set only when the write applied. `identityAdopter` is the store capability it needs. `adoptInSweep(s, sw, pl, it, launch, res, pc, lg) sweepAdoption`: `find-missing`'s step, `findAdoption` over the Sweep's pane listing (`sw.ListPanes`, at most one per socket per run) plus one `AdoptIdentityIfSameLife` write guarded on the snapshot the sweep read; `sweepAdoption` reports `Unlisted` (the listing did not answer: nothing adopted, no write) with the listing's `Listing` result, `Guard` (the snapshot the row's verdict write is guarded on: the adoption write's new one when it applied), `Write` and `Left` (the write found the row changed or absent, or failed: the row gets no verdict write). `sameLifeAdopter` is its store capability. | `findAdoption` holds the adoption rules; never decide or build an adopted identity elsewhere. `kill`, `send-keys` and the always-unguarded `pause` find the agent's pane with `agentPane` and adopt with [`rowGuard.adopt`](#caller-row-guards-reusable-component), using the verb's own one pane listing; `read-pane` calls `findAdoption` directly and uses what it found for that call only, with no write (SR-7.5), as `resume`, reuse and `expire` must when they need an identity without writing it; a sweep adopts only with `adoptInSweep`. Never match panes or write an adoption by hand. |
 | `pane_run.go` | `paneRun`: one pane-verb call's run, with `paneTmux` (`TmuxLookup` + `ListPanes`). It holds the row, the socket, the store id, the verb's gone sentinel (`ErrTmuxCaptureFailed` or `ErrTmuxSendKeys`), what its refusals say was not done (`paneNothing`) and an optional `adopter`. Methods: `launchFor` (through `rowLaunch`), `ours` (the one pane listing, adoption — [`rowGuard.adopt`](#caller-row-guards-reusable-component) with an adopter (unguarded for `pause`), else `findAdoption` for the call only — then `agentPane`, or `paneNotFoundError`), `listPanes` (a failed listing classified by `tmux.ListingFailure`: Gone → the gone error, otherwise `cantTellError`), `goneError`, `refusal` and `cantTellRefusal`. `readPaneRun` embeds it. | Every pane verb runs its lookup's Ours step, pane listing, gone error and Can't tell mapping through `paneRun`; a new pane verb embeds it and keeps only its own Leftover handling and action. |
-| `pane_keys.go` | `keysRun` (embeds `paneRun`), `newKeysRun(verb, t, pc, row, storeID, socket, adopter)` and `keysFacts`: the tmux phase shared by the verbs that type keys (`send-keys`' text, `pause`'s `/exit`). `targetPane` starts with a lookup (`target`, holder name the recorded name), an Ours pane listing and adoption when due. `keysRun` retains `verb` for delivery errors. `typeText` invokes an installed `beforeWrite` callback before clear, text and Enter; `checkInputTarget` retains captured session authority and repeats physical-target lookup/listing. When `keysRun.clear` is set, delivery includes the line clear (`SendKeyPane` of `lineClearKey`, or one `SendKeyPaneRepeat` call when `keysRun.clearPresses` is above 1), then literal pieces by pane id (see the typed transport bound under [Ordinary input delivery](#ordinary-input-delivery)); failure mapping and partial-input outcomes follow that transport bound; nothing sent before Ours and the agent's pane, and nothing after a failed line clear. `keysRun.leftover` is the verb's Leftover refusal (nil gives `paneLeftoverError`; `send-keys` sets `pendingLeftoverError` on a `pending` row). `keysRun.next` (a `keysNext`) is the verb's next step after a keys failure that may have left its text typed: `send-keys` sets `sendKeysNext` (`pane_action_failure.go`); the zero value, `pause`'s, keeps "retry later". `keysRun.clear` (a `lineClearTmux`; `pause` sets it to its `PauseTmux`, `send-keys` leaves it nil) sends `lineClearKey`, `C-u`, before the text, `keysRun.clearPresses` times in one call on a Codex row (`pause` sets 127; why, and what it does not clear: "Why `C-u` first" under [`pause`](#pause)). `keysFacts` keeps the socket, the first lookup, a failed listing, `Adopted`, the Ours session, `Sent` / `SendErr` (both unset after a failed line clear, which types no text) and the follow-up. `emitDisagree(emit, verb, instanceID, who)`: the keys verbs' one `ad.provenance.disagree` emit through `writeProvenanceDisagree` with the caller's emitter (`pause` passes its bounded recovery emitter, `send-keys` the legacy one; see [Reusable writer](#reusable-writer)), source `ad_send_keys`, reasons collected as `kill` collects them, action from `sendKeysAction` (`sendkeys_trail.go`: `keys_sent`, `text_sent`, `nothing_sent`). | A verb that types keys into the agent's pane reuses `keysRun.targetPane` and its journal admission, then `typeText` (or their `deliver` wrapper) for literal input or `sendKeysRun.pasteText` for ordinary Codex fallback and writes its disagree records with `keysRun.emitDisagree`; never a second keys phase, action mapping or disagree collection. A verb that must send the line clear first sets `keysRun.clear` rather than sending its own key call, and a verb whose literal retry would type its text twice sets `keysRun.next` rather than its own retry sentence. |
+| `pane_keys.go` | `keysRun` (embeds `paneRun`), `newKeysRun(verb, t, pc, row, storeID, socket, adopter)` and `keysFacts`: the tmux phase shared by the verbs that type keys (`send-keys`' text, `pause`'s `/exit`). `targetPane` starts with a lookup (`target`, holder name the recorded name), an Ours pane listing and adoption when due. `keysRun` retains `verb` for delivery errors. `typeText` invokes an installed `beforeWrite` callback before clear, text and Enter; `checkInputTarget` retains captured session authority and repeats physical-target lookup/listing. When `keysRun.clear` is set, delivery includes the line clear (`SendKeyPane` of `lineClearKey`, or one `SendKeyPaneRepeat` call when `keysRun.clearPresses` is above 1), then one literal send or guarded paste by pane id (see the typed transport bound under [Ordinary input delivery](#ordinary-input-delivery)); failure mapping and partial-input outcomes follow that transport bound; nothing sent before Ours and the agent's pane, and nothing after a failed line clear. `keysRun.leftover` is the verb's Leftover refusal (nil gives `paneLeftoverError`; `send-keys` sets `pendingLeftoverError` on a `pending` row). `keysRun.next` (a `keysNext`) is the verb's next step after a keys failure that may have left its text typed: `send-keys` sets `sendKeysNext` (`pane_action_failure.go`); the zero value, `pause`'s, keeps "retry later". `keysRun.clear` (a `lineClearTmux`; `pause` sets it to its `PauseTmux`, `send-keys` leaves it nil) sends `lineClearKey`, `C-u`, before the text, `keysRun.clearPresses` times in one call on a Codex row (`pause` sets 127; why, and what it does not clear: "Why `C-u` first" under [`pause`](#pause)). `keysFacts` keeps the socket, the first lookup, a failed listing, `Adopted`, the Ours session, `Sent` / `SendErr` (both unset after a failed line clear, which types no text) and the follow-up. `emitDisagree(emit, verb, instanceID, who)`: the keys verbs' one `ad.provenance.disagree` emit through `writeProvenanceDisagree` with the caller's emitter (`pause` passes its bounded recovery emitter, `send-keys` the legacy one; see [Reusable writer](#reusable-writer)), source `ad_send_keys`, reasons collected as `kill` collects them, action from `sendKeysAction` (`sendkeys_trail.go`: `keys_sent`, `text_sent`, `nothing_sent`). | A verb that types keys into the agent's pane reuses `keysRun.targetPane` and its journal admission, then `typeText` (or their `deliver` wrapper) for literal input or `sendKeysRun.pasteText` for ordinary Codex fallback and writes its disagree records with `keysRun.emitDisagree`; never a second keys phase, action mapping or disagree collection. A verb that must send the line clear first sets `keysRun.clear` rather than sending its own key call, and a verb whose literal retry would type its text twice sets `keysRun.next` rather than its own retry sentence. |
 | `pane_refusals.go` | The pane verbs' refusal descriptions, verb-neutral through `paneRefusal{InstanceID, Name, Nothing}` and `paneNothing` (`nothingRead`, `nothingSent`, `textNotSubmitted`): `paneNotFoundError(r, notAdopted)` ("the agent's pane was not found", plus "the agent's pane was not adopted (no pane carries this launch's pane label)" for a lost create reply), `paneLeftoverError(r, leftovers, moreThanOne)` ("not this launch's session"; "more than one leftover session exists" for `read-pane`), `paneGoneError(gone, r, detail)` ("the row's session is not there", matching only the verb's gone sentinel). `leftoverSessions(leftovers)`: the one sentence naming leftover sessions, shared with `kill`'s `leftoverError`; `namedSessions(sessions, limit)`: quoted names and `$N`, then a count. `send-keys`' two `pending`-row `ErrSpawnNotInteractive` builders: `pendingNoLaunchError(instanceID)` (no launch start or token; no tmux call made) and `pendingLeftoverError(instanceID, leftovers)`. | No verb builds its own pane-verb refusal text: pane not found, Leftover and the gone error go through these builders, a Leftover sentence through `leftoverSessions`. Tests check them with `apitest`'s `DescPane*` and `DescSendKeysPending*` cases. |
 | `pane_action_failure.go` | `paneActionFailureError(err, paneActionFailure{Call, Gone, Pane, Refusal, Keys, Next}, t, pc, launch)`: the SR-7.3 mapping of a failed action call (capture, line clear, text, Enter): a timeout → `ErrTmuxUnresponsive` with no follow-up; any other failure → exactly one follow-up lookup (Gone or Leftover → the verb's gone error; a different server or tmux unavailable → `ErrTmuxNotAvailable`; otherwise `ErrTmuxUnresponsive`); returns the follow-up (`paneFollowUp`) for the trail. `Keys` selects the "keys may have reached the pane" mode (`keysReached`): "the keys may have been delivered" after a timeout and "the text may be typed but not submitted" once the text went through (`enterFailedAfterText`). In that mode `Next` (a `keysNext{TextTimeout, NotSubmitted}`) is the verb's next step, which `keysReached` sets as `Refusal.Retry`, so an `ErrTmuxUnresponsive` that may have left the text in the pane ends with it in place of "retry later": `TextTimeout` after a timed-out text call, `NotSubmitted` after a failed or timed-out Enter; a field left `""` keeps "retry later". `sendKeysNext` holds `send-keys`' two: "read-pane; if the text is typed, send-keys with empty text, otherwise the same send-keys" and "send-keys with empty text submits it" (b.9o4). A failed line clear (`tmux.CallSendKey`, `pause`'s `C-u`) types no text: a timeout says "the keys may have been delivered", any other failure is described as a text call's that typed nothing, and both end "retry later". The reply text never classifies. | Shared capture and manual/literal action paths must use it; their keys failures put the next step in `Next`. Native and Codex paste failures follow [Ordinary input delivery](#ordinary-input-delivery). |
 | `provenance_disagree.go` | `writeProvenanceDisagree(emit, provenanceDisagree{...}, reasons...)`, the shared builder writing through the caller-selected emitter (the keys verbs through `keysRun.emitDisagree`, and `find-missing`'s shared checks through `findMissingRun.emitDisagree`), and `emitProvenanceDisagree(provenanceDisagree{...}, reasons...)`, its legacy synchronous wrapper (callers: `kill`, `expire` (`expireRun.emitRow`), plain spawn's held-name path, `resume` and reuse through `emitFinishedRowDisagree` (`finished_launch.go`, over `emitLookupDisagree`)): writes one `ad.provenance.disagree` per distinct reason among the six (`disagreeReasons`), in a fixed order, nothing for none, dropping unknown reasons; fail-open; never a label's content. `nameChanged(res, recordedName)`: the `name_changed` condition (Ours under a name that is not a stored form of the recorded one, `tmux.StoredForms`). | A verb collects every reason of its call (lookups, a pane-listing failure, `adopted` when the adoption applied, `name_changed`) and calls the emitter once per call; a sweep calls it once per row. Never write the event directly. |
@@ -13233,24 +13233,43 @@ termios failures are OS errors, and other platforms return unsupported.
 Existing tmux interfaces remain source-compatible; injected adapters need
 `PaneTerminalTmux` for these pending and fresh waiting Claude fallback paths.
 
-**Typed transport bound:** `keysRun.typeText` sends text in rune-aligned
-pieces of at most `typedTextPieceBytes` (8 KiB), using `inputjournal.SplitAt`.
-This leaves room for argv and packed-command overhead below tmux 3.2a/3.3a's
-roughly 16 KiB command limit. Short text keeps one call. Pieces run back to
-back without new admission checks; the existing checks before the text and
-before a separate Enter stay in place. A combined text/Enter send requests
-Enter only with the last piece. Single-piece text failures, non-timeout
-first-piece failures and Enter failures map through `sendFailed`. A later
-text-piece failure, or a timed-out first piece of a multi-piece text,
-returns `ErrSubmissionUnconfirmed`,
-`partial_input_unconfirmed`, `text_attempted` and the bytes attempted,
-including the failed piece. No remaining piece, Enter or follow-up lookup is
-sent; read-pane before sending again and do not resend blindly. This applies
-with Enter and `no_enter` alike. Attempted-input facts retain successful
-text and failed-attempt progress for the trail and cleanup. This bound also
-covers Cursor, pane-only rows and manual typed input. Ordinary Codex paste
-and native delivery retain their own transports; macOS Claude's paced path
-below takes precedence.
+**Typed transport bound:** `keysRun.typeText` preserves the single literal
+call and Enter paths for text at or below `typedTextSingleCallBytes` (16000).
+tmux 3.2a/3.3a refuse packed commands above 16380 bytes; this bound leaves room
+for argv and pane ids, and real Claude submits 16000 bytes in one call.
+Longer text uses `keysRun.pasteLongText` and `TypedPasteKeysTmux`: one guarded
+paste, or its no-Enter variant. The base keys interfaces remain compatible;
+missing capability refuses long text `not_started` before any input, never
+falling back to an oversized command or pieces. The production tmux client
+and Recorder provide both guarded methods. Existing short-only adapters,
+including the Cursor pause PTY, keep their narrow surfaces.
+
+The transport checks pane mode/input-off and loads a private buffer, then
+calls its paste gate after preparation and its Enter gate after successful
+paste. The paste gate first checks any unconsumed caller row guard, retaining
+its one-shot semantics after acceptance. Each gate retains `beforeWrite`
+admission; the callback records the whole text length before paste, marks
+successful text before the Enter guard, and marks Enter attempted only after
+that guard passes. A pre-paste guard refusal returns the original error and
+details with any buffer-cleanup failure joined, no input and no follow-up
+lookup. tmux mode/query/load failures keep the text-call mapping with no text
+sent. A failed or timed-out paste returns `ErrSubmissionUnconfirmed`,
+`partial_input_unconfirmed`, `text_attempted` and the whole text's byte
+count, with no Enter or follow-up lookup; read-pane before resending and
+never resend blindly. Enter errors keep the existing mapping and text
+progress. Admission refused after paste reports that input admission
+changed after text and Enter was not sent. `no_enter` skips the Enter gate
+and dispatch. The existing callback boundaries distinguish preparation
+from possible paste delivery without changing tmux Call labels.
+
+This covers Claude fallback, Cursor, pane-only and manual typed input.
+Bracketed framing depends on the application's mode; a raw cat pane receives
+unframed bytes. Ordinary Codex paste retains its own refusal/uncertainty
+contract, native delivery retains its transport, and macOS Claude's paced
+path below takes precedence. Typed transport tests reuse Recorder and
+`watchPaneInput`; extend `typedPasteTmux` in the pane-input fixture for
+pre-paste failure injection and gate observations rather than another
+input-box or transport model.
 
 **Must use:** on macOS, a Claude row's fallback text longer than
 `inputdelivery.ChunkBytes` (512 bytes) goes through `sendKeysRun.typePaced` in
@@ -13259,7 +13278,7 @@ type it: with Enter or `no_enter`, with or without a pane hash, live or after
 the pending/fresh readiness wait. A macOS Claude pane loses the start of a longer
 burst typed in one call, which reaches it in reads of about 1 KiB, so each
 piece must arrive in one read. The pieces come from `inputjournal.Split`, the
-512-byte wrapper over the shared splitter below. Each piece is one
+shared 512-byte splitter below. Each piece is one
 `SendKeysPane` followed by 100 ms through `sleepInput` on `SendKeysEnv.Sleep`;
 with Enter, 500 ms more, then one named Enter. The seam `claudePacedTyping` is
 `runtime.GOOS == "darwin"`; `SetClaudePacedTypingForTest` sets it, and
@@ -13315,20 +13334,23 @@ buffer preparation. The existing
 manual-interference record is committed before transport; an unresolved native
 attempt still blocks fallback. Fallback does not claim native proof. The existing public tmux interfaces remain
 source-compatible; an injected adapter without the capability is refused
-before input. Native, pane-hash, key, no-Enter, empty-text and permission-answer
-operations retain their existing routes. `codexPasteRefusal` checks normalized
+before input. Native, key, empty-text and permission-answer operations retain
+their existing routes; pane-hash and no-Enter typed text use the bound above.
+`codexPasteRefusal` checks normalized
 text before any tmux call; its restrictions and file-based recovery belong in
 the [caller contract](caller-contract.md#ordinary-text-submission).
 
-`PasteKeysPane` and its guarded variant check `pane_in_mode` and `pane_input_off`, loads a unique
-`ad-input-<UUID>` buffer through `Invocation.Stdin`, then calls
-`paste-buffer -p -r -d` and one Enter only after paste succeeds. It carries TAB
-and LF literally and avoids shared buffers, clipboard access and payload argv
-parsing.
-Framing depends on the application's bracketed-paste mode and proves neither
-readiness nor acceptance. Failed or uncertain load/paste gets one bounded
-cleanup of its own buffer; cleanup errors are retained and input is never
-replayed. Outside writers must remain excluded.
+`PasteKeysPane` and `PasteKeysPaneGuarded` share the private-buffer transport
+in `internal/tmux/paste.go` with `PasteKeysPaneGuardedNoEnter`. All check
+`pane_in_mode` and `pane_input_off`, load a unique `ad-input-<UUID>` buffer
+through `Invocation.Stdin`, then call `paste-buffer -p -r -d`. The Enter
+variants send one Enter only after paste succeeds; the no-Enter variant
+returns after that paste and never calls the Enter admission gate. This
+carries TAB and LF literally and avoids shared buffers, clipboard access
+and payload argv parsing. Framing depends on the application's
+bracketed-paste mode and proves neither readiness nor acceptance. Failed
+load/paste gets one bounded cleanup of its own buffer; cleanup errors are
+retained and input is never replayed. Outside writers must remain excluded.
 
 Paste failures use `deliveryError` with conservative attempted-byte and Enter
 facts, without native request identity or proof. They bypass manual transport's
@@ -13475,12 +13497,10 @@ Multiple exact records are ambiguous and never return submitted.
 **Must use:** `internal/inputjournal` owns persisted records, validation, the
 exact provider-record parser, bounded regular-file evidence reads and the legacy
 importer/lock primitives. Store and delivery must reuse these components.
-`inputjournal.SplitAt` is the one byte-limited, rune-aligned splitter, cutting
-at the limit where text is not UTF-8; its size must be at least
-`utf8.UTFMax`. Typed tmux input uses it at 8 KiB. `inputjournal.Split` delegates
-with `ChunkBytes` (512), preserving `Chunks` (native delivery, proof matching)
-and paced typing's cuts, so never write another. `inputdelivery` keeps type
-aliases, the same error
+`inputjournal.Split` is the one splitter of ordinary text into writes of at
+most `ChunkBytes` (512) bytes, rune-aligned, cut at `ChunkBytes` where text is
+not UTF-8; `Chunks` (native delivery, proof matching) and paced typing use it,
+so never write another. `inputdelivery` keeps type aliases, the same error
 sentinels and thin delegates, including forwards of `ChunkBytes`, `Chunks` and
 `Split`; it defines no second parser or persisted format. `internal/store` depends on
 this neutral protocol, never on live transport, process discovery or terminal
@@ -27444,7 +27464,7 @@ Before any table access or injection consumption, the fake enforces tmux
 of `len(arg)+1` over the command list after global options, P > 16380
 prints the catalogue's `command too long`; 16364 < P ≤ 16380 prints
 `failed to send command`, both exit 1.
-Typed API input stays below this limit through the pieces described under
+Typed API input stays below this limit through the transport bound under
 [Ordinary input delivery](#ordinary-input-delivery).
 
 The exact `start-server ; source-file -` bootstrap reads stdin without a

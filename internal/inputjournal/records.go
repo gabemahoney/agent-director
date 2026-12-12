@@ -110,27 +110,17 @@ func Chunks(text string) ([]string, error) {
 // Split cuts text into pieces of at most ChunkBytes bytes. Each cut falls
 // before a UTF-8 rune start, searching back from ChunkBytes; with none found
 // (text that is not UTF-8) the cut is at ChunkBytes, so every piece advances
-// and the pieces join to text. It delegates to SplitAt, the one splitter of
-// text into writes: use it for every such split, and never write another.
+// and the pieces join to text. It is the one splitter of ordinary text into
+// writes: use it for every such split, and never write another.
 func Split(text string) []string {
-	return SplitAt(text, ChunkBytes)
-}
-
-// SplitAt applies Split's cutting rule with a different byte limit. Reuse it
-// for typed tmux input as well as ordinary input. size must be at least
-// utf8.UTFMax so a valid rune always fits in a piece.
-func SplitAt(text string, size int) []string {
-	if size < utf8.UTFMax {
-		panic("inputjournal.SplitAt: size must be at least utf8.UTFMax")
-	}
 	var pieces []string
 	for len(text) > 0 {
-		n := min(size, len(text))
+		n := min(ChunkBytes, len(text))
 		for n > 0 && n < len(text) && !utf8.RuneStart(text[n]) {
 			n--
 		}
 		if n == 0 {
-			n = min(size, len(text))
+			n = min(ChunkBytes, len(text))
 		}
 		pieces = append(pieces, text[:n])
 		text = text[n:]
