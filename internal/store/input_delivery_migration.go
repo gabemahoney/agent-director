@@ -665,16 +665,13 @@ func checkInputMigrationLock(lock *os.File) error {
 // refusal leaves the store and its sidecars as they were; it runs before this
 // process opens the store, as ReadSnapshot requires. MigrateInputJournal has
 // refused a store that does not exist; one that vanished since cannot be read.
-// A context ending in a snapshot lock or sidecar retry is store_busy; other
-// snapshot failures, including a copy timeout without waiting, are unreadable.
+// A context ending while waiting for a snapshot lock or changing sidecars, or
+// at a lock check after this snapshot has waited, is store_busy. A context
+// ending before any wait or during copying, and other failures, are unreadable.
 func authorizeInputMigration(ctx context.Context, resolved string, busyMs int) error {
 	version, err := snapshotUserVersion(ctx, resolved, busyMs)
 	if err != nil {
-		var busy *snapshotBusyError
-		if errors.As(err, &busy) {
-			return withInputMigrationCause(CauseStoreBusy, err)
-		}
-		return withInputMigrationCause(CauseStoreVersionUnreadable, err)
+		return withInputMigrationCause(inputMigrationSnapshotCause(err), err)
 	}
 	switch {
 	case version > schemaVersion:
@@ -685,6 +682,16 @@ func authorizeInputMigration(ctx context.Context, resolved string, busyMs int) e
 		}
 	}
 	return nil
+}
+
+// inputMigrationSnapshotCause distinguishes snapshot retry exhaustion from
+// other failures to read the store's version, including copy-phase timeouts.
+func inputMigrationSnapshotCause(err error) string {
+	var busy *snapshotBusyError
+	if errors.As(err, &busy) {
+		return CauseStoreBusy
+	}
+	return CauseStoreVersionUnreadable
 }
 
 // snapshotUserVersion reads the store's user_version from a read-only open

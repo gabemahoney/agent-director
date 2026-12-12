@@ -8,9 +8,10 @@ import (
 	"time"
 )
 
-// snapshotBusyError marks a context ending while retrying SQLite locks or
-// changing sidecars. A copy that exceeds its context without waiting is not busy.
-// Keep the marker available on every platform; only snapshotWait produces it.
+// snapshotBusyError marks a context ending while waiting for SQLite locks or
+// changing sidecars, or at a lock check after this snapshot has waited.
+// A context ending before any wait or during copying is not busy.
+// Keep the marker available on every platform.
 type snapshotBusyError struct {
 	err error
 }
