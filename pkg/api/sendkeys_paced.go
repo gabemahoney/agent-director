@@ -15,7 +15,8 @@ import (
 // fallback text longer than inputdelivery.ChunkBytes (b.vr5). On macOS a
 // Claude pane loses the start of a longer burst typed in one call, which
 // reaches it in reads of about 1 KiB; each paced piece arrives in one read.
-// Linux needs none. Tests set it with SetClaudePacedTypingForTest.
+// Other typed routes use typeText's single call or guarded paste.
+// Tests set this selection with SetClaudePacedTypingForTest.
 var claudePacedTyping = runtime.GOOS == "darwin"
 
 // pacedPiecePause follows each paced piece, and pacedEnterPause the last
@@ -34,8 +35,8 @@ const (
 // listing.
 const pacedTextMaxBytes = 32 << 10
 
-// pacedReadPane is paced typing's next step once the text may be in the
-// input, in part or unsubmitted.
+// pacedReadPane is the next step shared by paced typing and long typed paste
+// once the text may be in the input, in part or unsubmitted.
 const pacedReadPane = "read-pane before sending again, and do not resend the text blindly"
 
 // pacedCancelledReason is why paced typing stops when the call's context is

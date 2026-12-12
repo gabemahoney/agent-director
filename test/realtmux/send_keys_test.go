@@ -53,6 +53,69 @@ func TestSendKeysSemicolonTextsArriveLiterally(t *testing.T) {
 	}
 }
 
+// b.ts6: drive the production API's typed path across the real tmux command
+// limit. A raw sink avoids the tty's unrelated canonical line-size limit.
+func TestSendKeysLongTypedTextRealTmux(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real terminal regression creates a pane and waits for its input")
+	}
+	for _, text := range []string{strings.Repeat("s", 20000), strings.Repeat("界", 21851)} {
+		t.Run(fmt.Sprint(len(text)), func(t *testing.T) {
+			f := newKillFix(t)
+			received := filepath.Join(t.TempDir(), "typed-input")
+			r := f.liveRow(t, killRowSpec{
+				State: store.StateWaiting,
+				Opts:  []apitest.SpawnOption{apitest.WithAgent(store.AgentDroid)},
+				// exec is the readiness barrier: cat is visible only after
+				// raw mode is set and the output file has been opened.
+				Command: []string{"sh", "-c", `stty raw -echo; exec cat > "$1"`, "capture", received},
+			})
+			waitExeced(t, r.Reply.PanePID, "cat")
+			_, log := newRecordingClient(t)
+			c := f.open(t, 0, filepath.Join(log.dir, "tmux-recorder"))
+			t.Cleanup(func() { _ = c.Close() })
+
+			result, err := c.SendKeys(api.SendKeysParams{InstanceID: r.InstanceID, Text: text})
+			if err != nil || result != (api.SendKeysResult{}) {
+				t.Fatalf("SendKeys(%d bytes): result=%+v err=%v; want whole typed text and Enter", len(text), result, err)
+			}
+			var got []byte
+			var readErr error
+			waitFor(t, "raw sink receives the final Enter", func() bool {
+				got, readErr = os.ReadFile(received)
+				return readErr == nil && strings.HasSuffix(string(got), "\r")
+			}, func() string { return fmt.Sprintf("received %d bytes, read error %v", len(got), readErr) })
+			want := text + "\r"
+			if string(got) != want {
+				t.Errorf("terminal input: bytes=%d sha256=%x; want bytes=%d sha256=%x",
+					len(got), sha256.Sum256(got), len(want), sha256.Sum256([]byte(want)))
+			}
+			enters, loads, pastes, literalCalls := 0, 0, 0, 0
+			for _, call := range log.calls(t) {
+				for _, arg := range call.Args {
+					switch arg {
+					case "load-buffer":
+						loads++
+					case "paste-buffer":
+						pastes++
+					case "-l":
+						literalCalls++
+					}
+				}
+				if len(call.Args) > 0 && call.Args[len(call.Args)-1] == "Enter" {
+					enters++
+				}
+			}
+			if loads != 1 || pastes != 1 || literalCalls != 0 {
+				t.Errorf("long typed transport: loads=%d pastes=%d literal calls=%d; want one load, one paste and no pieces", loads, pastes, literalCalls)
+			}
+			if enters != 1 {
+				t.Errorf("Enter calls=%d; want exactly one after the complete text", enters)
+			}
+		})
+	}
+}
+
 // assertSendKeysArrives creates a session whose pane runs cat -, sends text
 // with Enter through the production SendKeysPane, and checks the text call's
 // argv ends in `-l -- <text>` (a text-final ";" escaped as `\;`), both calls

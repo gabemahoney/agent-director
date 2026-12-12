@@ -359,8 +359,10 @@ type sendKeysGuard struct {
 //   - Plain, text: `\r` (CR, 0x0D) bytes are STRIPPED (CR would submit the
 //     buffer mid-message); `\n` (LF, 0x0A) bytes are PRESERVED (Claude's
 //     input treats LF as a newline in the input box). The text is typed
-//     literally, then a single Enter is sent to the same pane as a separate
-//     call, only if the text call succeeded, unless no_enter. Empty text
+//     literally in one call up to typedTextSingleCallBytes (16000 bytes),
+//     or as one guarded bracketed paste above that bound. A single Enter
+//     follows only successful text transport, unless no_enter. Bracketed
+//     framing applies only if the application enabled it. Empty text
 //     types nothing, so the call is an Enter-only send, on a pending row too
 //     with AllowPending: it submits a line already typed, such as a text a
 //     failed send-keys left unsubmitted, and on an empty Claude Code input it
@@ -539,30 +541,44 @@ type sendKeysGuard struct {
 // after a sent key is ErrInternal, saying the key was sent, with err_details
 // PaneKeySentDetails (key_sent true).
 //
-// On a manual operation, a failed text, Enter or key call: a timeout is ErrTmuxUnresponsive saying
-// the keys may have been delivered, with no further call; any other failure
-// makes one follow-up lookup, whose Gone or Leftover gives ErrTmuxSendKeys and
-// whose other outcomes give ErrTmuxUnresponsive, or ErrTmuxNotAvailable for a
-// different server or tmux unavailable (SR-7.3). Once the text call went
-// through, every description says the text may be typed but not submitted,
-// never that nothing was sent. Where the text may be in the pane after a plain
-// text call with Enter, an ErrTmuxUnresponsive names the next step in place of
-// "retry later", since a literal retry would type the text again after the
-// unsubmitted copy (b.9o4): after a timed-out text call "read-pane; if the
-// text is typed, send-keys with empty text, otherwise the same send-keys", and
-// after a failed or timed-out Enter "send-keys with empty text submits it". A
-// text or key call that failed other than by timing out typed nothing, and its
-// refusals still end "retry later"; so do a key's and a no_enter text's.
+// Unpaced manual text up to typedTextSingleCallBytes uses the literal
+// text-call mapping below. Longer text requires TypedPasteKeysTmux; a missing
+// capability returns ErrSubmissionUnconfirmed/not_started before input.
+// Mode/query/load errors map as text-call failures, with nothing typed.
+// After preparation, any unconsumed caller row guard is checked before paste.
+// A pre-paste guard refusal retains its original error and details, including
+// any joined buffer-cleanup diagnostic, with no input or follow-up lookup.
+// A failed or timed-out paste returns
+// ErrSubmissionUnconfirmed, partial_input_unconfirmed, text_attempted and
+// bytes_attempted equal to the whole text length, with Enter unattempted.
+// There is no follow-up lookup or replay: read-pane before sending again,
+// and do not resend the text blindly. This applies with Enter and no_enter.
+// Admission refused after paste returns partial_input_unconfirmed saying
+// "input admission changed after text; Enter was not sent".
+//
+// A literal text, Enter or key timeout is ErrTmuxUnresponsive saying the
+// keys may have been delivered, with no further call; any other such failure
+// makes one follow-up lookup, whose Gone or Leftover gives ErrTmuxSendKeys
+// and whose other outcomes give ErrTmuxUnresponsive, or ErrTmuxNotAvailable
+// for a different server or tmux unavailable (SR-7.3). After successful text,
+// descriptions retain that it may be typed but not submitted. For literal
+// text with Enter, the timeout advice is "read-pane; if the text is typed,
+// send-keys with empty text, otherwise the same send-keys". After a failed
+// or timed-out Enter (including after paste), "send-keys with empty text
+// submits it". Non-timeout literal-text failures type nothing; their
+// refusals and key/no_enter literal-text refusals retain "retry later".
 //
 // Every tmux call uses the row's socket and every action targets a pane id.
 // Manual admission rechecks may repeat the lookup and pane listing before
-// text, a key or Enter (paced Claude text: one text call per piece; the first
+// text, a key or Enter, including after long text's buffer load before paste
+// and before its Enter (paced Claude text: the first
 // preceded by the admission recheck, each later one and the Enter by an
 // input-authority recheck, each with one lookup and one pane listing). When a
 // hash is supplied, the pane is recaptured after waited admission checks
 // before the first dispatch; the following Enter does not compare that hash
-// against this call's own text. An action failure other than a timeout adds
-// one follow-up lookup (SR-13.2). SendKeys never writes the row's state.
+// against this call's own text. A failed paste adds no follow-up lookup;
+// tmux preparation, literal-text, Enter and key failures retain their mapping
+// above (SR-13.2). SendKeys never writes the row's state.
 // Ordinary delivery revalidates ownership and guards before every write and
 // queue sample, within bounded readiness, drain and confirmation loops.
 //
