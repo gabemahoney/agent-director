@@ -893,6 +893,7 @@ Each error's class is in the
 |---|---|
 | `ErrTemplateNameUnsafe` | The template name fails path/name safety checks. |
 | `ErrTemplateNotFound` | The named template does not exist. |
+| `ErrTemplateUnreadable` | The template exists but cannot be read; nothing was written or launched. See [recovery and retry](../../docs/caller-contract.md#validation-and-recovery). |
 | `ErrTemplateMalformed` | The template has invalid, unknown, duplicate case-insensitive or wrong-typed keys/values. |
 | `ErrTemplateExists` | The template exists and `overwrite` is not true. |
 

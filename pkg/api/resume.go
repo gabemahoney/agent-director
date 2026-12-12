@@ -1244,6 +1244,10 @@ func launchInProgressError(row Spawn) error {
 //     it; nothing was written or launched. Fix the Template, or state
 //     delivery on the call; a switch to busy_send still reads the Template
 //     for its Agent Defaults.
+//   - ErrTemplateUnreadable: likewise, the Template on record exists but
+//     cannot be read (for example, because of its permissions); nothing was
+//     written or launched. Fix the file and retry, or state delivery on the
+//     call; a switch to busy_send still reads the Template for its Agent Defaults.
 //   - ErrTemplateAgentMissing: likewise, the Template on record sets
 //     agent_args but names no agent.
 //   - ErrTemplateNameUnsafe: likewise, the recorded Template name contains

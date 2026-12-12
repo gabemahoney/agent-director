@@ -8,7 +8,8 @@ import (
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
-const currentProfileID = "codex-0166-fallback-20s-v17"
+const currentProfileID = "codex-0166-fallback-20s-v18"
+const retainedV17ProfileID = "codex-0166-fallback-20s-v17"
 const retainedV16ProfileID = "codex-0166-fallback-20s-v16"
 const retainedV15ProfileID = "codex-0166-fallback-20s-v15"
 const retainedV14ProfileID = "codex-0166-fallback-20s-v14"
@@ -28,12 +29,23 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 
 // Setup uses only this reviewed profile. A changed input stops setup;
 // updating a hash requires re-reading its contract.
-// Re-read for b.fm1: lifecycle reports accept up to 32 MiB, while
-// PermissionRequest retains 1 MiB; both rejections remain fail-open.
-// The four send/admission inputs, Codex readiness, fallback/refusals
-// and ResultMatches are unchanged.
+// Re-read for b.fm1 on the b.tnw (v17) contract: lifecycle hook reports accept
+// up to 32 MiB, while PermissionRequest retains 1 MiB; both rejections remain
+// fail-open. The four send/admission inputs, Codex readiness, ordinary
+// fallback/refusals, SR-4.1, SR-4.2, D7 and ResultMatches remain unchanged.
 var contractInputs = map[string]string{
-	"docs/caller-contract.md":               "a1e81a0c70042168d884b2b924e89586e8613f683e720131eedd0ddb6f813be2",
+	"docs/caller-contract.md":               "15350ffb6f27bb315c26364d91b2ce1e8ca95f50dc343da0c7d87e86cac0974a",
+	"pkg/api/sendkeys.go":                   "4176a1bb09552a9c2402b63304681ca9242deba3ee19c180a124dc249d3c20cf",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "16d566fbd93defea1fe6342fa2800ad80ee70f43e4546808bb8bcb0e084cd8f7",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+}
+
+// Keep b.tnw's exact v17 map for evidence loading, never for new setup.
+// b.fm1's hook payload bounds changed only the caller-contract input; all four
+// send/admission files and ResultMatches stayed unchanged.
+var retainedV17ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "1c1507db01e0c4bf3b9e75344176ac0f4dec141add06c67bbdab14157d0e0f93",
 	"pkg/api/sendkeys.go":                   "4176a1bb09552a9c2402b63304681ca9242deba3ee19c180a124dc249d3c20cf",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
 	"pkg/api/sendkeys_legacy_submission.go": "16d566fbd93defea1fe6342fa2800ad80ee70f43e4546808bb8bcb0e084cd8f7",
@@ -41,6 +53,8 @@ var contractInputs = map[string]string{
 }
 
 // Keep b.ts6's exact v16 map for evidence loading, never for new setup.
+// b.tnw's Template-read error text changed only the caller-contract input; all
+// four send/admission files and ResultMatches stayed unchanged.
 var retainedV16ContractInputs = map[string]string{
 	"docs/caller-contract.md":               "707baa68afe72e72605e1f5c1b78386a90c881a8c65bb0bc95528869d8a8f373",
 	"pkg/api/sendkeys.go":                   "4176a1bb09552a9c2402b63304681ca9242deba3ee19c180a124dc249d3c20cf",
@@ -241,6 +255,8 @@ func (p Profile) Validate() error {
 	switch p.ID {
 	case currentProfileID:
 		inputs = contractInputs
+	case retainedV17ProfileID:
+		inputs = retainedV17ContractInputs
 	case retainedV16ProfileID:
 		inputs = retainedV16ContractInputs
 	case retainedV15ProfileID:

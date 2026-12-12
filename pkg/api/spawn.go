@@ -527,6 +527,10 @@ func hasControlChar(id string) bool {
 //     (docs/operator-actions.md); another row's or another agent-director store's
 //     session is another agent and must not be ended.
 //   - ErrTemplateNotFound: the named template file does not exist.
+//   - ErrTemplateUnreadable: the named Template exists but cannot be read
+//     (for example, because of its permissions); nothing was written or
+//     launched, including with the reuse opt-in. Fix the file or name another
+//     Template and retry.
 //   - ErrTemplateMalformed: the template TOML could not be parsed, or it
 //     sets an unknown key, one key under names differing only in letter
 //     case, a relay_mode other than on/off, a send_mode other than

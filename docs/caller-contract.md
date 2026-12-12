@@ -359,6 +359,7 @@ Messages:
 | `make-template` naming `claude` without `delivery` | `ErrDeliveryMissing`, with no `err_details`. |
 | Empty or unknown `delivery` on `spawn` or `resume` | `ErrInvalidFlags` |
 | Explicit MCP `null` on any of the three verbs | `ErrInvalidFlags`; omit the key to inherit where applicable. |
+| An existing Template cannot be read on spawn/reuse or when Claude resume reads it | `ErrTemplateUnreadable`, with no `err_details`. |
 | Empty or unknown value on `make-template` or in a Template file | `ErrTemplateMalformed` |
 | A Template file naming a non-Claude agent and carrying `delivery` | `ErrTemplateMalformed` |
 | A non-Claude launch, or `make-template` naming a non-Claude agent, carrying `delivery` | `ErrDeliveryUnsupported`, with no `err_details`. |
@@ -386,9 +387,13 @@ defaults to use typed delivery. Saved defaults follow the
 
 A spawn or reuse naming a missing Template still returns `ErrTemplateNotFound`,
 even with a valid call value; name an existing Template or omit the Template.
-A Template that exists but cannot be loaded keeps its load error. Correct
-the Template; a call override does not bypass spawn's Template load or the
-defaults load when switching to busy send.
+A Template that exists but cannot be read returns `ErrTemplateUnreadable`;
+`err_description` names the Template and includes the file-read error. Fix
+its permissions or replace a directory at that path with a readable Template,
+then retry; spawn/reuse may instead name another Template. A readable
+Template with invalid content keeps its validation error. A call override
+does not bypass spawn/reuse's Template load or the defaults load when
+switching to busy send.
 
 ### Typed Claude
 

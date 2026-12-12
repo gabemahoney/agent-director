@@ -175,6 +175,33 @@ func TestSpawnCLITemplateAgentArgs(t *testing.T) {
 	}
 }
 
+// TestSpawnCLITemplateUnreadable covers b.tnw: the CLI reports a named read
+// refusal on stderr, exits nonzero, and creates neither a row nor a session.
+func TestSpawnCLITemplateUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode-000 Templates; run as an unprivileged user")
+	}
+	fakeDir := buildFakeTmux(t)
+	home := t.TempDir()
+	delivery := "typed"
+	seedTemplate(t, home, "UNREADABLE", apitest.TemplateFields{Agent: "claude", Delivery: &delivery})
+	if err := os.Chmod(filepath.Join(directorDir(home), "templates", "UNREADABLE.toml"), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, code := runSpawnCLI(t, home, fakeDir,
+		"spawn", "--template", "UNREADABLE", "--agent", "claude", "--delivery", "typed", "--cwd", t.TempDir())
+
+	env := assertOnlyEnvelope(t, stdout, lastJSONLine(stderr), code, "ErrTemplateUnreadable")
+	if !strings.Contains(env.ErrDescription, "UNREADABLE") {
+		t.Errorf("err_description = %q; want the Template name", env.ErrDescription)
+	}
+	assertInvocationKinds(t, home)
+	if ids := listIDs(t, home, fakeDir); len(ids) != 0 {
+		t.Errorf("rows = %v; want none", ids)
+	}
+}
+
 // seedTemplate writes a template under home from fields.
 func seedTemplate(t *testing.T, home, name string, fields apitest.TemplateFields) {
 	t.Helper()

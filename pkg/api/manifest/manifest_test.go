@@ -647,7 +647,7 @@ func TestSpawnHasAllSRDErrorNames(t *testing.T) {
 	assertErrorNames(t, "spawn", "Spawn", false, "ErrCwdMissing", "ErrCwdNotAPath", "ErrCwdNotFound", "ErrCwdNotADirectory",
 		"ErrRelayModeInvalid", "ErrSpawnDeniedFlag", "ErrReservedEnvKey", "ErrInvalidFlags", "ErrInstanceIdCollision",
 		"ErrTmuxSessionNameInvalid", "ErrTmuxNotAvailable", "ErrTmuxSessionCreate", "ErrTmuxUnresponsive", "ErrTmuxSessionConflict",
-		"ErrAgentMissing", "ErrAgentInvalid", "ErrAgentArgsMismatch", "ErrPermissionsUnsupported", "ErrTemplateAgentMissing",
+		"ErrAgentMissing", "ErrAgentInvalid", "ErrAgentArgsMismatch", "ErrPermissionsUnsupported", "ErrTemplateAgentMissing", "ErrTemplateUnreadable",
 		"ErrExperimentalAgentDisabled", "ErrModelMissing", "ErrAgentCapabilityUnsupported", "ErrHostCredentialMissing", "ErrCantSend", "ErrPermissionRulesRefused", "ErrLaunchGuardRefused", "ErrDeliveryUnsupported", "ErrDeliveryMissing")
 	conflict := goDocErrorBulletText(t, "Spawn", "ErrTmuxSessionConflict")
 	for _, phrase := range []string{`after "duplicate session"`, "the new row is ended"} {
@@ -726,14 +726,14 @@ func TestReadPaneHasInteractErrorNames(t *testing.T) {
 // for Codex/Cursor (ErrPermissionsUnsupported, b.8gf), delivery on a
 // non-Claude row (ErrDeliveryUnsupported, b.7ff), and the load errors of a
 // Claude row's Template on record, as a spawn naming it gets them
-// (ErrTemplateMalformed, ErrTemplateAgentMissing, ErrTemplateNameUnsafe;
+// (ErrTemplateMalformed, ErrTemplateUnreadable, ErrTemplateAgentMissing, ErrTemplateNameUnsafe;
 // b.7ff SR-3.4). No setting, no recorded Template or a deleted Template is
 // ErrDeliveryMissing, not ErrTemplateNotFound.
 func TestResumeHasSRDErrorNames(t *testing.T) {
 	assertErrorNames(t, "resume", "Resume", true, "ErrAgentCapabilityUnsupported", "ErrCwdNotADirectory", "ErrCwdNotFound", "ErrJsonlMissing", "ErrJsonlNeverWritten", "ErrNoSessionId",
 		"ErrReservedEnvKey", "ErrSpawnNotFound", "ErrSpawnNotResumable", "ErrTmuxNotAvailable", "ErrTmuxSessionConflict",
 		"ErrTmuxSessionCreate", "ErrTmuxUnresponsive", "ErrInvalidFlags", "ErrCantSend", "ErrPermissionsUnsupported", "ErrDeliveryUnsupported", "ErrDeliveryMissing",
-		"ErrTemplateMalformed", "ErrTemplateAgentMissing", "ErrTemplateNameUnsafe")
+		"ErrTemplateMalformed", "ErrTemplateUnreadable", "ErrTemplateAgentMissing", "ErrTemplateNameUnsafe")
 }
 
 // TestMakeTemplateHasErrorNames pins make-template's to exactly its three
