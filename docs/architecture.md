@@ -4805,9 +4805,13 @@ but can't be opened is `migration_lock_unestablished`. An attempt therefore
 never creates a store file; an existing empty one (version 0) needs no
 authorization, and the open builds the current schema in it. Before the backup it checks, from a private snapshot (`ReadSnapshot`),
 that the store is not newer than this release and that its migration is
-authorized, so either refusal leaves no backup directory. It then makes an
-exclusive stopped-writer DB/WAL/SHM/evidence backup before any hop, and verifies
-committed authority before retiring operational JSON. File authority ends at
+authorized, so either refusal leaves no backup directory. An authorization
+snapshot that times out retrying SQLite locks or changing sidecars yields
+`store_busy`. Other snapshot or version-read failures, including a copy that
+outlasts its deadline without a retry wait, yield `store_version_unreadable`.
+It then makes an exclusive stopped-writer DB/WAL/SHM/evidence backup before
+any hop, and verifies committed authority before retiring operational JSON.
+File authority ends at
 commit even if retirement fails. Recovery never reimports over newer SQLite
 state and never synthesizes a downgraded replayable journal. Backup/restore and
 operator refusals are owned by the
