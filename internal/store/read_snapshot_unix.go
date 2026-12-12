@@ -29,12 +29,14 @@ const (
 
 var errSnapshotChanged = errors.New("SQLite sidecars changed during readonly snapshot")
 
+// snapshotWait marks a context ending during a lock or sidecar retry as busy,
+// preserving the wait's error text and underlying context error.
 func snapshotWait(ctx context.Context) error {
 	timer := time.NewTimer(10 * time.Millisecond)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return fmt.Errorf("readonly SQLite snapshot busy or changed past its timeout: %w", ctx.Err())
+		return &snapshotBusyError{err: fmt.Errorf("readonly SQLite snapshot busy or changed past its timeout: %w", ctx.Err())}
 	case <-timer.C:
 		return nil
 	}

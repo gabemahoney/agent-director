@@ -665,9 +665,15 @@ func checkInputMigrationLock(lock *os.File) error {
 // refusal leaves the store and its sidecars as they were; it runs before this
 // process opens the store, as ReadSnapshot requires. MigrateInputJournal has
 // refused a store that does not exist; one that vanished since cannot be read.
+// A context ending in a snapshot lock or sidecar retry is store_busy; other
+// snapshot failures, including a copy timeout without waiting, are unreadable.
 func authorizeInputMigration(ctx context.Context, resolved string, busyMs int) error {
 	version, err := snapshotUserVersion(ctx, resolved, busyMs)
 	if err != nil {
+		var busy *snapshotBusyError
+		if errors.As(err, &busy) {
+			return withInputMigrationCause(CauseStoreBusy, err)
+		}
 		return withInputMigrationCause(CauseStoreVersionUnreadable, err)
 	}
 	switch {

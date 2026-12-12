@@ -8,6 +8,17 @@ import (
 	"time"
 )
 
+// snapshotBusyError marks a context ending while retrying SQLite locks or
+// changing sidecars. A copy that exceeds its context without waiting is not busy.
+// Keep the marker available on every platform; only snapshotWait produces it.
+type snapshotBusyError struct {
+	err error
+}
+
+func (e *snapshotBusyError) Error() string { return e.err.Error() }
+
+func (e *snapshotBusyError) Unwrap() error { return e.err }
+
 // ReadSnapshot copies a consistent database and its committed WAL into an
 // existing empty private directory. It never opens the source through SQLite:
 // even a readonly SQLite connection can create or rewrite source sidecars.
