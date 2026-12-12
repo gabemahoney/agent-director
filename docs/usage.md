@@ -127,7 +127,7 @@ agent:
   an agent while it works.
 
 While the agent is idle, either goes in on its wake, subject to the
-[two wake-delivery gaps](caller-contract.md#wake-delivery-gaps). Neither
+[wake timing limits](caller-contract.md#wake-delivery-gaps). Neither
 interrupts or cancels the turn or answers a Dialog. Covered Messages arrive
 as Claude Code hook feedback, with an agent-director separator before each
 body; your system prompt needs to account for that channel. Framing,
@@ -959,10 +959,10 @@ editable draft text are not restored. Session-selector filtering is defined in
 the [Cursor caller contract](caller-contract.md#cursor-operation-boundaries).
 
 For covered Claude resumed without a delivery switch, `send-keys` continues
-through busy send, carrying Held Messages in accepted order. Startup can wake
-an idle agent to receive them without another send, subject to the
-[wake-delivery gaps](caller-contract.md#wake-delivery-gaps); see
-[startup delivery and switching](caller-contract.md#launch-end-resume-and-reuse).
+through busy send, carrying Held Messages in accepted order. An async
+SessionStart entry hands eligible Held Messages to the idle agent without
+another send or a file wake. See
+[startup delivery, timing limits and switching](caller-contract.md#launch-end-resume-and-reuse).
 A migrated Claude launch without a route holds
 `route_unavailable` until reconnected. For Codex, `send-keys` uses its input fallback. Native confirmed
 [ordinary text submission](caller-contract.md#ordinary-text-submission)

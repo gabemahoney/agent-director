@@ -248,6 +248,7 @@ func TestSynthesizeSettingsRelayTimeout(t *testing.T) {
 
 // TestSettingsSessionStartHookTimeoutIs600 pins the SessionStart hook timeout
 // at the SRD-mandated 600 s (SR-22.9); other tests compare against the constant.
+// The separate b.ar9 asyncRewake entry follows FileChanged's omitted timeout.
 func TestSettingsSessionStartHookTimeoutIs600(t *testing.T) {
 	if sessionStartHookTimeoutSeconds != 600 {
 		t.Fatalf("sessionStartHookTimeoutSeconds = %d; want 600 (SR-22.9)", sessionStartHookTimeoutSeconds)

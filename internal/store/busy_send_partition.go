@@ -8,8 +8,10 @@ import (
 // The inbox's prompt partition (SR-2.3): a frozen hand-over's Messages, in
 // accepted order, packed into the fewest prompts that fit the route's complete
 // prompt limit. Packing is pure: it reads no store, makes no provider, process
-// or file call, and keeps no limit of its own. Production claims use only the
-// guarded destination Launch's stored mode and measure. Its delivery envelope
+// or file call, and keeps no limit of its own. Production claims retain the
+// guarded destination Launch's stored numerical limits. Ordinary/force wakes
+// use its stored wrapping; startup/resume select the wrapping compiled into
+// the captured hook executable for that invocation. The delivery envelope
 // must preserve whole-Message fit across boundaries and retained resumes;
 // carried custody is never re-admitted or rewritten to make it fit.
 //
@@ -27,9 +29,10 @@ import (
 // prompt whose body is body: the body plus everything the route's own wrapper
 // adds, as the provider receives it. A partition test may supply it; it must
 // be pure (no I/O), never return less than len(body), and never shrink when a
-// Message is added to the body. Production callers always pass nil, selecting the stored
-// mode's explicit measure (BusySendModeLimits.Measure); no route callback can
-// override the Launch's arithmetic.
+// Message is added to the body. Production callers always pass nil, selecting
+// the supplied mode's explicit measure (BusySendModeLimits.Measure), including
+// any startup/resume wrapping selected by the claim source. No route callback
+// can override that arithmetic or the Launch's stored numerical limits.
 type BusySendPromptMeasure func(body []byte) int64
 
 // BusySendPromptPart is one prompt of a partition: Count Messages starting at
@@ -40,8 +43,9 @@ type BusySendPromptPart struct {
 }
 
 // ErrBusySendPromptUnfit means a Message cannot fit a prompt alone under the
-// destination Launch's stored prompt limit and measure. This is a defensive
-// guard, never the planned outcome of a compatible resume: a later route must
+// destination Launch's stored prompt limit and the invocation's selected
+// wrapping measure. This defensive guard is never the planned outcome of a
+// compatible resume: a later route must
 // preserve the delivery envelope for earlier accepted custody. Nothing is
 // claimed; the Message stays Held.
 var ErrBusySendPromptUnfit = errors.New("store: busy-send Message does not fit a prompt alone")

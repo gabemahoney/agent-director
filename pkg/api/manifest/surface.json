@@ -2827,6 +2827,15 @@
           "nullable": false,
           "allow_empty": true,
           "allowed_values": null
+        },
+        {
+          "name": "claude_startup_rewake",
+          "type": "bool",
+          "description": "Internal Claude startup/resume SessionStart re-wake, set automatically by spawn. Uses ordinary busy-send delivery; exit 2 only after a complete prompt on stderr. Absent or false: ordinary hook handling.",
+          "required": false,
+          "nullable": false,
+          "allow_empty": false,
+          "allowed_values": null
         }
       ],
       "result_fields": [],

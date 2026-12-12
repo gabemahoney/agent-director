@@ -797,6 +797,7 @@ Internal: row's hooks write; others: ad.hook.ignored. Lifecycle: exit 0 (fail-op
 - `timeout` (int, optional): The per-hook timeout, in seconds, spawn wrote for this hook in the agent's settings (the PermissionRequest entry: the relay window). The relay hook's kill instant is its start plus it; the write budget ends 2 s before it. A final parent/deadline check suppresses late output; a late or uncertain commit may retain acknowledgement without an answer. Absent, unparseable or not positive: the loaded config's relay.timeout_seconds.
 - `context_source` (string, optional): Internal native Claude capacity callback: statusLine or subagentStatusLine, set automatically by spawn. Absent or empty: ordinary lifecycle hook handling.
 - `context_forward` (string, optional): Internal original Claude status-line command, encoded as unpadded standard base64 by spawn. Native capacity callbacks preserve its stdin, stdout, stderr and exit status. Absent or empty: no command to forward.
+- `claude_startup_rewake` (bool, optional): Internal Claude startup/resume SessionStart re-wake, set automatically by spawn. Uses ordinary busy-send delivery; exit 2 only after a complete prompt on stderr. Absent or false: ordinary hook handling.
 
 ### Result
 

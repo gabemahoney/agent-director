@@ -699,8 +699,10 @@ Covered Wait Turn input reaches Claude as Claude Code's Stop-hook feedback.
 On Claude Code 2.1.296, 2.1.311 and 2.1.335, the persisted `task-notification`
 record says `Stop hook feedback`, followed by a `<system-reminder>` containing
 `Stop hook blocking error from command "FileChanged":`, then the separator
-and Message body. Claude Code supplies this wrapper; agent-director adds
-only the separator. During a Stop-hook continuation it can instead be a
+and Message body. Startup and resume hand-overs use the labels
+`SessionStart:startup` and `SessionStart:resume`, measured on Claude Code
+2.1.332. Claude Code supplies this wrapper; agent-director adds only the
+separator. During a Stop-hook continuation it can instead be a
 system-role record with the same label. The model-facing render is
 unestablished. Steer Turn uses `PostToolBatch` `additionalContext`, also
 hook-supplied context. Do not tell the model in your system prompt that real
@@ -1147,16 +1149,21 @@ switch completed or repeat the resume automatically.
 
 A resume without a delivery switch keeps saved defaults with the call's
 overrides, and carries Held Messages in accepted order with their options. They
-wait `agent_starting` while the row is `pending`. Claude normally starts
-watching the Launch's wake file before SessionStart. After recording its own
-update, SessionStart touches once for eligible Held Messages; a send also
-touches once after accepting a new Message. This covers Messages Held at
-resume or sent during startup, subject to the [two gaps below](#wake-delivery-gaps).
+wait `agent_starting` while the row is `pending`. At covered Claude startup or
+resume, an async SessionStart entry records the session and attempts one
+ordinary hand-over of eligible Held Messages. It needs no file notification,
+so another hook's `watchPaths` or a matcher-unsafe wake path does not delay
+Messages already Held when it claims. Complete output remains an unconfirmed
+hand-over, not proof of model execution.
 A spawn or reuse with a startup prompt runs that prompt first; its first
 turn's end enables delivery. No background wake job or timed retry runs.
-These hints change no Message custody or send Result. `sweep` and reads can
+File wake hints still serve later admissions: the synchronous SessionStart
+entry touches once for eligible Held Messages on a safe path, and a send
+touches once after accepting a new Message. Messages admitted after the async
+claim remain subject to the [wake-delivery gaps](#wake-delivery-gaps).
+Those hints change no Message custody or send Result. `sweep` and reads can
 [notify the wake after confirmed Claude turn recovery](#lost-end-of-turn-reports);
-only the owned callback delivers.
+the owned FileChanged callback delivers on that hint.
 A failed launch leaves them Held, waiting `launch_ended`.
 
 A reuse starts a new conversation. Until it is published, sends still go to
@@ -1177,10 +1184,9 @@ afterwards; an unconfirmed Message has no lookup.
   a touch it has not yet reported, normally one made in roughly the preceding
   0.5 s. A touch during the restart can also be missed; a touch after the new
   watcher is live is reported normally.
-  If another SessionStart hook (not agent-director's) returns `watchPaths`
-  and Claude applies them within about 0.5 s after agent-director's startup
-  touch, that wake is dropped. The Held Message goes at the next touch
-  (a later send) or turn event.
+  A Message admitted after the async SessionStart claim can still lose its
+  touch when another SessionStart hook returns `watchPaths` during this
+  window. Messages already claimed by the async entry do not need the watch.
   If another hook's FileChanged callback returns `watchPaths`, a Message
   committed before that file event is delivered by agent-director's
   no-matcher hook on the same callback, whatever `file_path` names.
@@ -1191,12 +1197,15 @@ afterwards; an unconfirmed Message has no lookup.
   wake path (`~/.config/agent-director/launch/<store>/<token>/busy-send-wake`,
   in practice the value of HOME) contains a pipe (`|`), a line break, or
   leading or trailing whitespace. That Launch registers its watch through
-  SessionStart's `watchPaths` instead. A Message Held at start or resume, or
-  sent before Claude registers the watch, is delayed until the next send or
-  turn event, and is never lost.
+  the synchronous SessionStart entry's `watchPaths` instead. The async entry
+  handles eligible Messages already Held when it claims. A Message admitted
+  after that claim but before Claude registers the watch can still miss its
+  wake.
 
-Neither condition adds a refusal or changes a send Result. Keep observing the
-original Message; a delayed wake never permits resending it.
+In either window, the Message stays Held until a later send or eligible turn
+event supplies another wake. Neither condition adds a refusal or changes a
+send Result. Keep observing the original Message; a delayed wake never
+permits resending it.
 
 ## Reading many agents
 
