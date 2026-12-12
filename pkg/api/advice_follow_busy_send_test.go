@@ -450,10 +450,13 @@ func TestAdviceFollow_B24_TypedResumeDefaults(t *testing.T) {
 // resume stating delivery typed, or busy_send on a covered row, reads none and
 // launches. Once the Template is fixed, the refused switch to busy_send
 // launches with its Agent Defaults.
+// b.tnw: directory-at-path read errors have the ErrTemplateUnreadable identity.
 func TestAdviceFollow_B25_ResumeTemplateUnreadable(t *testing.T) {
 	// Serial: it checks every record written to the shared trail since its mark.
 	adviceAssertGoDoc(t, "resume.go", "Resume",
 		"Fix the Template, or state delivery on the call; a switch to busy_send still reads the Template for its Agent Defaults.")
+	adviceAssertGoDoc(t, "resume.go", "Resume",
+		"Fix the file and retry, or state delivery on the call; a switch to busy_send still reads the Template for its Agent Defaults.")
 	if err := os.MkdirAll(mustTemplatesDir(t), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +468,7 @@ func TestAdviceFollow_B25_ResumeTemplateUnreadable(t *testing.T) {
 		{"malformed", "ErrTemplateMalformed", true, func(t *testing.T, name string) {
 			writeRecordTemplate(t, name, apitest.TemplateFields{Delivery: ptr("")})
 		}},
-		{"unreadable", "ErrInternal", false, func(t *testing.T, name string) {
+		{"unreadable", "ErrTemplateUnreadable", false, func(t *testing.T, name string) {
 			if err := os.Mkdir(filepath.Join(mustTemplatesDir(t), name+".toml"), 0o700); err != nil {
 				t.Fatal(err)
 			}

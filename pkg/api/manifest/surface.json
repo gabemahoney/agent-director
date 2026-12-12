@@ -272,6 +272,7 @@
         "ErrTmuxUnresponsive",
         "ErrTmuxSessionConflict",
         "ErrTemplateNotFound",
+        "ErrTemplateUnreadable",
         "ErrTemplateMalformed",
         "ErrTemplateAgentMissing",
         "ErrTemplateNameUnsafe",
@@ -2030,6 +2031,7 @@
         "ErrTmuxUnresponsive",
         "ErrTmuxSessionConflict",
         "ErrTemplateMalformed",
+        "ErrTemplateUnreadable",
         "ErrTemplateAgentMissing",
         "ErrTemplateNameUnsafe"
       ]

@@ -65,6 +65,8 @@ func errorName(err error) string {
 		return "ErrTemplateNameUnsafe"
 	case errors.Is(err, config.ErrTemplateNotFound):
 		return "ErrTemplateNotFound"
+	case errors.Is(err, config.ErrTemplateUnreadable):
+		return "ErrTemplateUnreadable"
 	case errors.Is(err, config.ErrTemplateMalformed):
 		return "ErrTemplateMalformed"
 	case errors.Is(err, config.ErrTemplateExists):

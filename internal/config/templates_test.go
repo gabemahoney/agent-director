@@ -129,6 +129,47 @@ func TestLoadTemplate(t *testing.T) {
 	}
 }
 
+// TestLoadTemplateUnreadable covers b.tnw: read failures have their own identity,
+// distinct from a missing Template or invalid TOML, and retain the OS error.
+func TestLoadTemplateUnreadable(t *testing.T) {
+	for _, kind := range []string{"mode-000", "directory"} {
+		t.Run(kind, func(t *testing.T) {
+			if kind == "mode-000" && os.Geteuid() == 0 {
+					t.Skip("root can read mode-000 Templates; run as an unprivileged user")
+			}
+			const name = "unreadable"
+			dir := templatesDir(t)
+			path := filepath.Join(dir, name+".toml")
+			if kind == "directory" {
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeTemplate(t, dir, name, apitest.TemplateBody(apitest.TemplateFields{}))
+				if err := os.Chmod(path, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, readErr := os.ReadFile(path)
+			if readErr == nil {
+				t.Fatal("fixture is readable; want an OS read error")
+			}
+
+			_, err := config.LoadTemplate(name)
+
+			if !errors.Is(err, config.ErrTemplateUnreadable) {
+				t.Errorf("LoadTemplate = %v; want ErrTemplateUnreadable", err)
+			}
+			if errors.Is(err, config.ErrTemplateMalformed) || errors.Is(err, config.ErrTemplateNotFound) {
+				t.Errorf("LoadTemplate = %v; read failure must not be malformed or missing", err)
+			}
+			if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), readErr.Error()) {
+				t.Errorf("LoadTemplate = %v; want Template %q and OS error %q", err, name, readErr)
+			}
+		})
+	}
+}
+
 func TestLoadTemplateValidFileDecodes(t *testing.T) {
 	dir := templatesDir(t)
 	writeTemplate(t, dir, "valid", apitest.TemplateBody(apitest.TemplateFields{

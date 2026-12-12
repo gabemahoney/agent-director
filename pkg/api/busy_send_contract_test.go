@@ -16,6 +16,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
+	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
@@ -193,6 +194,7 @@ func TestDeliveryMakeTemplateRoundTrip(t *testing.T) {
 }
 
 // Fresh and reused launches share call/Template validation, before any mutation.
+// b.tnw: a directory at the Template path is ErrTemplateUnreadable, with no writes.
 func TestDeliverySpawnRefusalOrder(t *testing.T) {
 	// Serial: scratch HOME and whole-trail snapshots.
 	t.Setenv("HOME", t.TempDir())
@@ -224,8 +226,8 @@ func TestDeliverySpawnRefusalOrder(t *testing.T) {
 			{"unknown-before-resolve", api.SpawnParams{Template: "missing", Delivery: ptr("later")}, "ErrInvalidFlags", `delivery "later"`, false},
 			{"missing-template", api.SpawnParams{Template: "missing"}, "ErrTemplateNotFound", "", false},
 			{"missing-template-with-call", api.SpawnParams{Template: "missing", Delivery: ptr("typed")}, "ErrTemplateNotFound", "", false},
-			{"unreadable-template-with-call", api.SpawnParams{Template: "unreadable", Delivery: ptr("busy_send")}, "ErrInternal", "read template unreadable", false},
-			{"unreadable-template", api.SpawnParams{Template: "unreadable"}, "ErrInternal", "read template unreadable", false},
+			{"unreadable-template-with-call", api.SpawnParams{Template: "unreadable", Delivery: ptr("busy_send")}, "ErrTemplateUnreadable", "unreadable", false},
+			{"unreadable-template", api.SpawnParams{Template: "unreadable"}, "ErrTemplateUnreadable", "unreadable", false},
 			{"malformed-template-with-call", api.SpawnParams{Template: "malformed", Delivery: ptr("typed")}, "ErrTemplateMalformed", "delivery", false},
 			{"named-nonclaude-template", api.SpawnParams{Template: "named", Delivery: ptr("typed")}, "ErrTemplateMalformed", "requires agent claude or no agent", false},
 			{"missing-agent", api.SpawnParams{Template: "inherit"}, "ErrAgentMissing", "", false},
@@ -274,6 +276,103 @@ func TestDeliverySpawnRefusalOrder(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestTemplateUnreadableRefusesLaunch covers b.tnw at the Client boundary:
+// an unreadable Template refuses spawn, reuse and Claude resume before writes;
+// restoring read permission lets the same call launch successfully.
+func TestTemplateUnreadableRefusesLaunch(t *testing.T) {
+	// Serial: it sets HOME and checks whole-trail snapshots.
+	adviceAssertGoDoc(t, "spawn.go", "Spawn",
+		"Fix the file or name another Template and retry.")
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode-000 Templates; run as an unprivileged user")
+	}
+	t.Setenv("HOME", t.TempDir())
+	const name = "UNREADABLE"
+	path, err := apitest.SeedTemplate(mustTemplatesDir(t), name,
+		apitest.TemplateBody(apitest.TemplateFields{Agent: "claude", Delivery: ptr("typed")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range []string{"spawn", "reuse", "resume"} {
+		t.Run(verb, func(t *testing.T) {
+			e := newReuseEnv(t)
+			r := e.seedResumable(t, time.Hour, agentGone, apitest.WithAgent("claude"), apitest.WithTemplateName(name))
+			c, _ := e.client(t)
+			// The recorded Template exists when the row is seeded, then loses read permission.
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.Chmod(path, 0o600); err != nil {
+					t.Error(err)
+				}
+			})
+			entry := "spawn"
+			if verb == "resume" {
+				entry = "resume"
+			}
+			wantID := r.ID
+			var run func() (string, error)
+			if verb == "resume" {
+				p := api.ResumeParams{InstanceID: r.ID} // no call delivery
+				run = func() (string, error) {
+					res, err := c.Resume(p)
+					return res.InstanceID, err
+				}
+			} else {
+				p := api.SpawnParams{Template: name, Agent: "claude", CWD: r.CWD,
+					InstanceID: uuid.NewString(), Delivery: ptr("typed"), ExtraEnv: r.Trust.extraEnv()}
+				if verb == "reuse" {
+					p.InstanceID, p.ReuseFinished = r.ID, true
+				}
+				wantID = p.InstanceID
+				run = func() (string, error) {
+					res, err := c.Spawn(p)
+					return res.InstanceID, err
+				}
+			}
+			before := e.snapshotBusy(t, entry, r)
+			_, callErr := run()
+			assertOneName(t, callErr, "ErrTemplateUnreadable")
+			if !errors.Is(callErr, config.ErrTemplateUnreadable) || api.ErrDetails(callErr) != nil {
+				t.Errorf("refusal = %v / %#v; want ErrTemplateUnreadable and no err_details", callErr, api.ErrDetails(callErr))
+			}
+			e.assertBusyRefusedAs(t, before, "", "ErrTemplateUnreadable")
+
+			// Follow the repair advice without changing the refused request or Client.
+			if err := os.Chmod(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			id, err := run()
+			if err != nil || id != wantID {
+				t.Fatalf("same %s after permission repair = %q, %v; want %q and success", verb, id, err, wantID)
+			}
+			row, err := e.st.GetSpawn(id)
+			if err != nil || row.State != store.StatePending || row.Agent != "claude" || row.TemplateName != name {
+				t.Fatalf("row after repaired %s = %+v, %v; want pending Claude row with Template %s", verb, row, err, name)
+			}
+			wantSession := ""
+			if verb == "resume" {
+				wantSession = r.Spawn.SessionID
+			}
+			if row.SessionID != wantSession {
+				t.Errorf("session after %s = %q; want %q", verb, row.SessionID, wantSession)
+			}
+			creates := e.rec.SocketCallsOf(tmux.CallCreate)
+			if len(creates) != 1 || creates[0].InstanceID != id || creates[0].Token != row.Identity.Token {
+				t.Errorf("creates after permission repair = %+v; want one launch for %s with its recorded token", creates, id)
+			}
+			wantRows := before.rows
+			if verb == "spawn" {
+				wantRows++
+			}
+			if rows, err := e.st.ListSpawns(store.ListFilters{}); err != nil || len(rows) != wantRows {
+				t.Errorf("rows after repaired %s = %d, %v; want %d", verb, len(rows), err, wantRows)
+			}
+		})
 	}
 }
 
