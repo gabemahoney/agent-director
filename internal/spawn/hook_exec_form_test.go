@@ -36,9 +36,9 @@ var execFormEvents = map[string]bool{
 // it is non-empty. A covered Claude Launch (covered; SR-3.4) also has exactly
 // busy send's owned wake, one delivering FileChanged entry in exec form with
 // asyncRewake, no matcher or timeout, then its watch-only entry, and one PostToolBatch entry,
-// exec form with no asyncRewake, matcher or timeout; an uncovered one has
-// neither.
-func assertExecFormSettings(t *testing.T, settingsJSON, exe, wantHelp string, cfg config.Config, covered bool) {
+// exec form with no asyncRewake, matcher or timeout. An uncovered launch
+// gets PostToolBatch only with relay on; typed relay-off keeps the base hooks.
+func assertExecFormSettings(t *testing.T, settingsJSON, exe, wantHelp string, cfg config.Config, covered bool, relayMode string) {
 	t.Helper()
 	if strings.Contains(settingsJSON, ` hook"`) {
 		t.Errorf("settings contain a shell-form %q suffix: %s", " hook", settingsJSON)
@@ -81,11 +81,14 @@ func assertExecFormSettings(t *testing.T, settingsJSON, exe, wantHelp string, cf
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("FileChanged = %v; want only the owned wake %v", got, want)
 		}
+	}
+	var wantBatch []map[string]any
+	if covered || relayMode == "on" {
 		wantEvents = append(wantEvents, "PostToolBatch")
-		want = []map[string]any{{"hooks": []any{map[string]any{"type": "command", "command": exe, "args": []any{"hook"}}}}}
-		if got := top.Hooks["PostToolBatch"]; !reflect.DeepEqual(got, want) {
-			t.Errorf("PostToolBatch = %v; want only the owned steer %v", got, want)
-		}
+		wantBatch = []map[string]any{{"hooks": []any{map[string]any{"type": "command", "command": exe, "args": []any{"hook"}}}}}
+	}
+	if got := top.Hooks["PostToolBatch"]; !reflect.DeepEqual(got, wantBatch) {
+		t.Errorf("PostToolBatch = %v; want only the owned steer %v", got, wantBatch)
 	}
 	sort.Strings(wantEvents)
 	if !slices.Equal(gotEvents, wantEvents) {
@@ -181,7 +184,7 @@ func TestHookExecFormSettings(t *testing.T) {
 			if err != nil {
 				t.Fatalf("synthesizeSettings: %v", err)
 			}
-			assertExecFormSettings(t, got, tc.exe, tc.wantHelp, cfg, tc.covered)
+			assertExecFormSettings(t, got, tc.exe, tc.wantHelp, cfg, tc.covered, "off")
 		})
 	}
 }
@@ -195,10 +198,11 @@ func TestHookExecFormSettings(t *testing.T) {
 // this binary's covered set; a resume's is RelaunchInput.BusySendCoverage.
 func TestHookExecFormLaunchArgv(t *testing.T) {
 	binaryCovers := store.BusySendCoverageForAgent(store.AgentClaude) == store.BusySendCovered
-	fresh := func(delivery string, covered bool) func(t *testing.T) ([]string, config.Config) {
+	fresh := func(delivery string, covered bool, relayMode string) func(t *testing.T) ([]string, config.Config) {
 		return func(t *testing.T) ([]string, config.Config) {
 			e := newLaunchEnv(t)
 			e.r.AgentArgs, e.r.BusySendCovered = nil, !covered
+			e.r.RelayMode = relayMode
 			// The empty case deliberately exercises low-level composition without
 			// a caller setting; public launches must supply one.
 			e.r.Delivery = nil
@@ -224,9 +228,10 @@ func TestHookExecFormLaunchArgv(t *testing.T) {
 		create  func(t *testing.T) ([]string, config.Config)
 		covered bool
 	}{
-		{name: "spawn", create: fresh("", binaryCovers), covered: binaryCovers},
-		{name: "spawn with delivery busy_send", create: fresh(config.DeliveryBusySend, true), covered: true},
-		{name: "spawn with delivery typed", create: fresh(config.DeliveryTyped, false)},
+		{name: "spawn", create: fresh("", binaryCovers, "off"), covered: binaryCovers},
+		{name: "spawn with delivery busy_send", create: fresh(config.DeliveryBusySend, true, "off"), covered: true},
+		// b.hb2: typed relay-off keeps the base hooks, with no PostToolBatch key.
+		{name: "spawn with delivery typed", create: fresh(config.DeliveryTyped, false, "off")},
 		{name: "resume relaunch", create: relaunch("")},
 		{name: "resume relaunch of a covered conversation", create: relaunch(store.BusySendCovered), covered: true},
 	}
@@ -240,7 +245,7 @@ func TestHookExecFormLaunchArgv(t *testing.T) {
 			if i < 0 || i+1 >= len(argv) {
 				t.Fatalf("create argv = %v; want --settings <json>", argv)
 			}
-			assertExecFormSettings(t, argv[i+1], "/bin/agent-director", "", cfg, tc.covered)
+			assertExecFormSettings(t, argv[i+1], "/bin/agent-director", "", cfg, tc.covered, "off")
 		})
 	}
 }

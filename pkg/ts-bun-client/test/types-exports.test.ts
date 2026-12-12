@@ -104,7 +104,7 @@ function _assertUnprovenTypes(get: GetResult, row: ListRow, info: PermissionRequ
   // @ts-expect-error — list rows carry no unproven_requests (get only)
   void row.unproven_requests;
   const _how: ProvenGoneHow | null = info.proven_gone_how;
-  // @ts-expect-error — proven_gone_how is one of tool_ran, turn_end, agent_gone
+  // @ts-expect-error — proven_gone_how is one of tool_ran, tool_batch_end, turn_end, agent_gone
   const _bad: ProvenGoneHow = "delivered";
   const _times: (string | null)[] = [info.proven_gone_at, info.unproven_since, d.unproven_since];
   const _state: string = d.state;
