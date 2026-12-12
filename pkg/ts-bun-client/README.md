@@ -580,7 +580,8 @@ Cursor uses the same fields for permissions and blocking plans, with
 `decision_reason` is `"operator"`, `"timeout"`, `"find_missing"`, `"ended"`,
 `"pane"`, `"pane_outside"` or `"tool_ran"`. Read the verdict from `decision`,
 not its reason. `proven_gone_at` and `proven_gone_how` (`ProvenGoneHow`:
-`"tool_ran"`, `"turn_end"` or `"agent_gone"`) describe dialog proof;
+`"tool_ran"`, `"tool_batch_end"`, `"turn_end"` or `"agent_gone"`) describe dialog
+proof;
 `get.unproven_requests` lists remaining holds with `unproven_since`.
 Delivery and pane-answer records are not dialog proof. The field meanings
 are in [Permissions](../../docs/permissions.md#delivery).
