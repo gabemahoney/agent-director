@@ -3,11 +3,15 @@
 package adminapi
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -130,6 +134,71 @@ func journalFaults(t *testing.T, f store.InputMigrationFaults) (restore func()) 
 	restore = store.SetInputMigrationFaultsForTest(f)
 	t.Cleanup(restore)
 	return restore
+}
+
+// journalSQLiteWriter owns the WAL write lock in another process: POSIX
+// record locks in this process would not block the read-only snapshot.
+func journalSQLiteWriter(t *testing.T, path string) func() {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestJournalSQLiteWriteHolderProcess$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "AD_JOURNAL_TEST_HOLD_DB="+path)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stopped := false
+	stop := func() {
+		t.Helper()
+		if stopped {
+			return
+		}
+		stopped = true
+		closeErr := stdin.Close()
+		waitErr := cmd.Wait()
+		cancel()
+		if err := errors.Join(closeErr, waitErr); err != nil {
+			t.Errorf("SQLite write holder exit: %v: %s", err, stderr.String())
+		}
+	}
+	t.Cleanup(stop)
+	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || line != "sqlite-write-held\n" {
+		t.Fatalf("SQLite write holder readiness = %q, %v", line, err)
+	}
+	return stop
+}
+
+func TestJournalSQLiteWriteHolderProcess(t *testing.T) {
+	path := os.Getenv("AD_JOURNAL_TEST_HOLD_DB")
+	if path == "" {
+		t.Skip("SQLite write holder subprocess only")
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("sqlite-write-held")
+	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // journalStoreDump is the store's version, schema and rows, its bytes when it
@@ -378,6 +447,15 @@ func TestAdviceFollow_G13_StoreCauseReasons(t *testing.T) {
 				// This also bounds ReadSnapshot's whole copy before the busy open.
 				restore := journalFaults(t, store.InputMigrationFaults{BusyTimeoutMs: 2000})
 				release := apitest.HoldWriteLock(t, c.db, time.Minute)
+				return func() { release(); restore() }
+			}},
+		// b.7vx: the snapshot itself must classify another process's WAL
+		// write lock as store_busy, before making any backup.
+		{name: "store_busy other_process", reason: "store_busy", version: 15, cutover: store.CutoverNotCommitted, noBackup: true,
+			action: "stop every process that holds the store open, keep the maintenance window, " + retry,
+			arm: func(t *testing.T, c *g13Case) func() {
+				restore := journalFaults(t, store.InputMigrationFaults{BusyTimeoutMs: 300})
+				release := journalSQLiteWriter(t, c.db)
 				return func() { release(); restore() }
 			}},
 		{name: "schema_step_failed cutover", reason: "schema_step_failed", version: 15, cutover: store.CutoverNotCommitted,

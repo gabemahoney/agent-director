@@ -29,21 +29,34 @@ const (
 
 var errSnapshotChanged = errors.New("SQLite sidecars changed during readonly snapshot")
 
+func snapshotBusyContextError(err error) error {
+	return &snapshotBusyError{err: fmt.Errorf("readonly SQLite snapshot busy or changed past its timeout: %w", err)}
+}
+
+// snapshotWait marks a context ending during a lock or sidecar retry as busy.
+// Lock checks after a wait use the same error; before any wait and during
+// copying, context errors remain unmarked.
 func snapshotWait(ctx context.Context) error {
 	timer := time.NewTimer(10 * time.Millisecond)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return fmt.Errorf("readonly SQLite snapshot busy or changed past its timeout: %w", ctx.Err())
+		return snapshotBusyContextError(ctx.Err())
 	case <-timer.C:
 		return nil
 	}
 }
 
-func snapshotReadLock(ctx context.Context, f *os.File, start, length int64) error {
+// snapshotReadLock marks a context ending at a lock check as busy only after
+// this snapshot has waited for a lock or changing sidecars. Before any wait,
+// the context error is unmarked, as are context errors during copying.
+func snapshotReadLock(ctx context.Context, f *os.File, start, length int64, waited *bool) error {
 	lock := unix.Flock_t{Type: unix.F_RDLCK, Whence: io.SeekStart, Start: start, Len: length}
 	for {
 		if err := ctx.Err(); err != nil {
+			if *waited {
+				return snapshotBusyContextError(err)
+			}
 			return fmt.Errorf("readonly SQLite snapshot lock timeout: %w", err)
 		}
 		err := unix.FcntlFlock(f.Fd(), unix.F_SETLK, &lock)
@@ -53,6 +66,7 @@ func snapshotReadLock(ctx context.Context, f *os.File, start, length int64) erro
 		if !errors.Is(err, unix.EACCES) && !errors.Is(err, unix.EAGAIN) && !errors.Is(err, unix.EINTR) {
 			return fmt.Errorf("readonly SQLite snapshot lock: %w", err)
 		}
+		*waited = true
 		if err := snapshotWait(ctx); err != nil {
 			return err
 		}
@@ -87,24 +101,26 @@ func snapshotSourceInfo(f *os.File) (os.FileInfo, error) {
 }
 
 func copyReadSnapshot(ctx context.Context, source, destination string) error {
+	waited := false
 	for {
-		err := copyReadSnapshotAttempt(ctx, source, destination)
+		err := copyReadSnapshotAttempt(ctx, source, destination, &waited)
 		if !errors.Is(err, errSnapshotChanged) {
 			return err
 		}
+		waited = true
 		if err := snapshotWait(ctx); err != nil {
 			return err
 		}
 	}
 }
 
-func copyReadSnapshotAttempt(ctx context.Context, source, destination string) (resultErr error) {
+func copyReadSnapshotAttempt(ctx context.Context, source, destination string, waited *bool) (resultErr error) {
 	db, err := openSnapshotSource(source)
 	if err != nil {
 		return err
 	}
 	defer func() { resultErr = errors.Join(resultErr, db.Close()) }()
-	if err := snapshotReadLock(ctx, db, snapshotDBLockStart, snapshotDBLockLength); err != nil {
+	if err := snapshotReadLock(ctx, db, snapshotDBLockStart, snapshotDBLockLength, waited); err != nil {
 		return err
 	}
 	if _, err := snapshotSourceInfo(db); err != nil {
@@ -117,7 +133,7 @@ func copyReadSnapshotAttempt(ctx context.Context, source, destination string) (r
 	}
 	if shm != nil {
 		defer func() { resultErr = errors.Join(resultErr, shm.Close()) }()
-		if err := snapshotReadLock(ctx, shm, snapshotSHMLockStart, snapshotSHMLockLength); err != nil {
+		if err := snapshotReadLock(ctx, shm, snapshotSHMLockStart, snapshotSHMLockLength, waited); err != nil {
 			return err
 		}
 		if _, err := snapshotSourceInfo(shm); err != nil {
