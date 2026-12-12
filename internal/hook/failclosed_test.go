@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/hook"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
+	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
 // flakyRelayStore is a HookStore and hook.RelayStore double with programmable
@@ -271,6 +273,214 @@ func TestReadPayloadAndInstanceID(t *testing.T) {
 		"abc\x00def": hook.ErrInstanceIDInvalid, "abc\tdef": hook.ErrInstanceIDInvalid} {
 		if _, err := hook.ResolveInstanceID(func(string) string { return v }); !errors.Is(err, want) {
 			t.Errorf("ResolveInstanceID(%q) err = %v; want %v", v, err, want)
+		}
+	}
+}
+
+// b.fm1: a rejected payload stays fail-open but identifies its validated row.
+// b.45p: even a PermissionRequest-shaped body is unknown after a read failure.
+func TestHandleOversizedPayloadFm1(t *testing.T) {
+	// Serial: it checks every record written to the shared trail since its mark.
+	cases := []struct {
+		name, agent, relay, event, envID string
+	}{
+		{"codex_relay_off", store.AgentCodex, hook.RelayModeOff, "PostToolUse", "fm1-over-cap"},
+		{"claude_relay_on", store.AgentClaude, hook.RelayModeOn, "PermissionRequest", "fm1-over-cap"},
+		{"invalid_id", store.AgentCodex, hook.RelayModeOff, "PostToolUse", "fm1-invalid/id"},
+		{"default_claude_agent", "", hook.RelayModeOff, "PostToolUse", "fm1-over-cap"},
+		{"invalid_agent", "invalid-agent", hook.RelayModeOn, "PostToolUse", "fm1-over-cap"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			const id = "fm1-over-cap"
+			st, _ := seedAgentRow(t, id, store.StateWorking)
+			prior := mustGetSpawn(t, st, id)
+			parent := agentParent(t, st, id)
+			parent.Agent = tc.agent
+			hc := hookConfig(envHook(tc.envID, tc.relay), parent)
+			const private = "fm1-private-payload-do-not-log"
+			extra := map[string]any{"hook_event_name": tc.event,
+				"tool_input": map[string]any{"command": private}, "prompt": private, "tool_response": private}
+			base := variant(t, "post-tool-use.json", setKey("hook_event_name", tc.event),
+				setKey("tool_input", extra["tool_input"]), setKey("prompt", private), setKey("tool_response", private))
+			if tc.agent == store.AgentCodex {
+				base = cxFixture(t, "post-tool-use-bash.json", extra)
+			}
+			payload := string(base) + strings.Repeat(" ", int(hook.MaxPayloadBytes)+1-len(base))
+			before := len(readTrailLines(t, trailFile()))
+			var stdout, logs bytes.Buffer
+
+			err := hook.Handle(context.Background(), strings.NewReader(payload), &stdout, st, hc, log.New(&logs, "", 0))
+
+			if err != nil || stdout.Len() != 0 {
+				t.Errorf("Handle error = %v, stdout bytes = %d; want nil and empty", err, stdout.Len())
+			}
+			assertRowUnchanged(t, st, id, prior)
+			fired := hookFiredAt(t, before)
+			if tc.envID == id {
+				assertStr(t, fired, "instance_id", id)
+				wantAgent := tc.agent
+				if wantAgent == "" {
+					wantAgent = store.AgentClaude
+				}
+				if !strings.Contains(logs.String(), id) || !strings.Contains(logs.String(), fmt.Sprintf("agent=%q", wantAgent)) {
+					t.Errorf("log = %q; want instance %s and agent %s", logs.String(), id, wantAgent)
+				}
+			} else {
+				assertNull(t, fired, "instance_id")
+				if strings.Contains(logs.String(), tc.envID) {
+					t.Error("log contains an invalid instance id")
+				}
+			}
+			bound := fmt.Sprintf("%d MiB", hook.MaxPayloadBytes>>20)
+			if !strings.Contains(logs.String(), "exceeds "+bound) {
+				t.Errorf("log = %q; want exceeded bound %s", logs.String(), bound)
+			}
+			for _, key := range []string{"event_name", "tool_name", "upsert_outcome", "request_token"} {
+				assertNull(t, fired, key)
+			}
+			for _, line := range readTrailLines(t, trailFile())[before:] {
+				assertNoToolInput(t, line)
+				encoded, err := json.Marshal(line)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if bytes.Contains(encoded, []byte(private)) {
+					t.Error("trail contains rejected payload content")
+				}
+			}
+			if strings.Contains(logs.String(), private) {
+				t.Error("log contains rejected payload content")
+			}
+		})
+	}
+}
+
+// b.fm1: malformed JSON diagnostics must not quote a byte of private content.
+func TestHandleMalformedPayloadRedactsFm1(t *testing.T) {
+	// Serial: cxFire reads the shared trail since its mark.
+	const id = "fm1-malformed-private"
+	st, _ := cxSeed(t, id, store.StateWorking)
+	prior := mustGetSpawn(t, st, id)
+	raw := append(cxFixture(t, "post-tool-use-bash.json", map[string]any{
+		"tool_input": "private-input", "tool_response": "private-response", "prompt": "private-prompt",
+	}), '\x7f')
+
+	run := cxFire(t, st, id, cxOwn(t, st, id), raw)
+
+	want := fmt.Sprintf("hook: classify (instance=%s, agent=codex, payload_bytes=%d): invalid payload (*json.SyntaxError)\n", id, len(raw))
+	if run.Log != want || run.Stdout != "" {
+		t.Errorf("log/stdout = %q/%q; want %q/empty", run.Log, run.Stdout, want)
+	}
+	assertRowUnchanged(t, st, id, prior)
+}
+
+// b.fm1: PermissionRequest retains main's storage/output bound for both agents.
+func TestPermissionPayloadLimitFm1(t *testing.T) {
+	// Serial: it reads the shared trail; sizes and relay cases run sequentially.
+	const permissionLimit = 1 << 20
+	for _, agent := range []string{store.AgentClaude, store.AgentCodex} {
+		for _, relay := range []string{hook.RelayModeOff, hook.RelayModeOn} {
+			for _, size := range []int{64 << 10, permissionLimit + 1, 3 << 19} {
+				t.Run(fmt.Sprintf("%s/%s/%d", agent, relay, size), func(t *testing.T) {
+					const id, private = "fm1-permission-size", "fm1-private-permission-input"
+					st, path := seedAgentRow(t, id, store.StateWorking, apitest.WithAgent(agent), apitest.WithRelayMode(relay))
+					hc := relayHC(id, cxRelayParent(t, st, id, agent), 10*time.Second)
+					hc.Agent, hc.Env = agent, envHook(id, relay)
+					base := variant(t, "permission-request.json")
+					if agent == store.AgentCodex {
+						base = cxFixture(t, "permission-request-bash.json", nil)
+					}
+					var obj map[string]any
+					if err := json.Unmarshal(base, &obj); err != nil {
+						t.Fatal(err)
+					}
+					input := map[string]any{"command": private}
+					obj["tool_input"] = input
+					raw, err := json.Marshal(obj)
+					if err != nil {
+						t.Fatal(err)
+					}
+					input["command"] = private + strings.Repeat("x", size-len(raw))
+					raw, err = json.Marshal(obj)
+					if err != nil || len(raw) != size {
+						t.Fatalf("payload bytes/error = %d/%v; want %d/nil", len(raw), err, size)
+					}
+					wantInput, err := json.Marshal(input)
+					if err != nil {
+						t.Fatal(err)
+					}
+					over := size > permissionLimit
+					if !over && relay == hook.RelayModeOn {
+						atSleep(t, hc, 1, func() { decideOnly(t, st, id, "allow") })
+					}
+					prior := mustGetSpawn(t, st, id)
+					before := len(readTrailLines(t, trailFile()))
+					var stdout, logs bytes.Buffer
+
+					err = hook.Handle(context.Background(), bytes.NewReader(raw), &stdout, st, hc, log.New(&logs, "", 0))
+
+					wantOut := ""
+					if !over && relay == hook.RelayModeOn {
+						wantOut = hook.EncodeDecision(hook.EventNamePermissionRequest, "allow", "") + "\n"
+					}
+					if err != nil || stdout.String() != wantOut {
+						t.Errorf("Handle/stdout = %v/%q; want nil/%q", err, stdout.String(), wantOut)
+					}
+					fired := hookFiredAt(t, before)
+					assertStr(t, fired, "instance_id", id)
+					assertStr(t, fired, "event_name", "PermissionRequest")
+					off := readOffPrompts(t, path, id)
+					if over {
+						assertRowUnchanged(t, st, id, prior)
+						assertNoRequests(t, st, id)
+						if len(off) != 0 {
+							t.Errorf("relay-off prompts = %d; want none", len(off))
+						}
+						for _, key := range []string{"tool_name", "upsert_outcome", "request_token"} {
+							assertNull(t, fired, key)
+						}
+						for _, want := range []string{id, fmt.Sprintf("agent=%q", agent), fmt.Sprintf("event=%q", "PermissionRequest"), "exceeds 1 MiB"} {
+							if !strings.Contains(logs.String(), want) {
+								t.Errorf("log = %q; want %q", logs.String(), want)
+							}
+						}
+						if n := len(readTrailLines(t, trailFile())[before:]); n != 1 {
+							t.Errorf("trail events = %d; want only ad.hook.fired", n)
+						}
+					} else {
+						if row := mustGetSpawn(t, st, id); row.State != store.StateCheckPermission {
+							t.Errorf("control state = %q; want check_permission", row.State)
+						}
+						if relay == hook.RelayModeOn {
+							if req := onlyRequest(t, st, id); req.ToolInput != string(wantInput) {
+								t.Error("control request input was not recorded verbatim")
+							}
+							if len(off) != 0 {
+								t.Errorf("relay-off prompts = %d; want none", len(off))
+							}
+						} else {
+							assertNoRequests(t, st, id)
+							if len(off) != 1 || off[0].Input != string(wantInput) {
+								t.Error("control relay-off prompt was not recorded verbatim")
+							}
+						}
+					}
+					if strings.Contains(logs.String(), private) || strings.Contains(logs.String(), strings.Repeat("x", 80)) {
+						t.Error("log contains permission payload content")
+					}
+					for _, line := range readTrailLines(t, trailFile())[before:] {
+						assertNoToolInput(t, line)
+						encoded, err := json.Marshal(line)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if bytes.Contains(encoded, []byte(private)) || bytes.Contains(encoded, []byte(strings.Repeat("x", 80))) {
+							t.Error("trail contains permission payload content")
+						}
+					}
+				})
+			}
 		}
 	}
 }

@@ -18,16 +18,20 @@ import (
 	"strings"
 )
 
-// MaxPayloadBytes is the cap ReadPayload enforces. Claude Code's hook
-// payloads are well under 1 MiB in practice; the cap exists to bound
-// memory in case a misbehaving event ships a runaway transcript.
-const MaxPayloadBytes int64 = 1 << 20 // 1 MiB
+// MaxPayloadBytes bounds lifecycle reports, including a tool's input or output.
+// A model API's 20 MB image needs about 27 MB as base64; 32 MiB accommodates
+// that report while still bounding memory for a runaway event.
+const MaxPayloadBytes int64 = 32 << 20 // 32 MiB
+
+// MaxPermissionPayloadBytes preserves the original PermissionRequest bound so
+// persisted tool input and caller-facing request projections cannot grow.
+const MaxPermissionPayloadBytes int64 = 1 << 20 // 1 MiB
 
 // ErrPayloadTooLarge is returned by ReadPayload when stdin exceeds the
-// MaxPayloadBytes cap. The hook handler converts this to a silent exit-0
-// per the fail-open invariant; the sentinel exists so tests can pin the
+// MaxPayloadBytes cap. The hook handler logs metadata and exits 0 with no
+// stdout per the fail-open invariant; the sentinel exists so tests can pin the
 // exact rejection path.
-var ErrPayloadTooLarge = errors.New("hook: payload exceeds 1 MiB")
+var ErrPayloadTooLarge = errors.New("hook: payload exceeds 32 MiB")
 
 // ErrInstanceIDMissing is returned by ResolveInstanceID when the env var
 // is unset or empty.

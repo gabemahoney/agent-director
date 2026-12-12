@@ -13,7 +13,7 @@ import (
 // minimum ignores a hook's `args` and runs `command`, the bare binary, through
 // /bin/sh, so every hook reaches agent-director with no verb and its payload
 // on standard input. cmd/agent-director reads that input (not a terminal, at
-// most MaxPayloadBytes, with a deadline) and passes it here as raw.
+// most 1 MiB, with a deadline) and passes it here as raw.
 //
 // It reports whether raw is a hook payload: a JSON object with a non-empty
 // string `hook_event_name`. The `event_name` alias PeekEventName accepts does

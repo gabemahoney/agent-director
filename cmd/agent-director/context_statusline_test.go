@@ -2,7 +2,6 @@ package main_test
 
 import (
 	"encoding/base64"
-	"github.com/gabemahoney/agent-director/internal/hook"
 	"github.com/gabemahoney/agent-director/internal/testsupport/contextfix"
 	"strings"
 	"testing"
@@ -13,7 +12,7 @@ func TestContextStatuslineForwardsOriginalCommand(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			raw := string(contextfix.Must(t, "claude-parent").Callback)
 			if name == "oversized stdin" {
-				raw = strings.Repeat("x\x00\n", int(hook.MaxPayloadBytes)) + "final bytes\n"
+				raw = strings.Repeat("x\x00\n", nonLifecyclePayloadBytes) + "final bytes\n"
 			}
 			if name == "malformed stdin" {
 				raw = "{partial"
