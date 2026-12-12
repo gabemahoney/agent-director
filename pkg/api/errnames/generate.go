@@ -95,6 +95,7 @@ var packageOf = map[string]string{
 	// internal/config
 	"ErrTemplateNameUnsafe":   "config",
 	"ErrTemplateNotFound":     "config",
+	"ErrTemplateUnreadable":   "config",
 	"ErrTemplateMalformed":    "config",
 	"ErrTemplateExists":       "config",
 	"ErrTemplateAgentMissing": "config",
