@@ -13,6 +13,8 @@ package hook_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"log"
 	"reflect"
 	"slices"
@@ -165,6 +167,87 @@ func TestCodexReportIn(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// b.fm1: image-sized PostToolUse reports must reach the row and trail whole.
+// The image response is synthetic, derived from the captured tool fixtures.
+func TestImagePostToolUsePayloadFm1(t *testing.T) {
+	// Serial: it checks every record written to the shared trail since its mark.
+	cases := []struct {
+		name, agent, state string
+		imageBytes         int
+	}{
+		{"codex_pending_control", store.AgentCodex, store.StatePending, 64 << 10},
+		{"codex_pending_large", store.AgentCodex, store.StatePending, 3 << 19},
+		{"codex_working_control", store.AgentCodex, store.StateWorking, 64 << 10},
+		{"codex_working_large", store.AgentCodex, store.StateWorking, 3 << 19},
+		{"claude_working_large", store.AgentClaude, store.StateWorking, 3 << 19},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "fm1-image-" + tc.name
+			var st *store.Store
+			if tc.agent == store.AgentCodex {
+				st, _ = cxSeed(t, id, tc.state)
+			} else {
+				st, _ = seedAgentRow(t, id, tc.state)
+			}
+			parent := agentParent(t, st, id)
+			image := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0xa5}, tc.imageBytes))
+			const privatePath = "/work/fm1-private-image.png"
+			tool := "view_image"
+			extra := map[string]any{
+				"tool_name":  tool,
+				"tool_input": map[string]any{"path": privatePath},
+				"tool_response": []any{map[string]any{
+					"type":      "input_image",
+					"image_url": "data:image/png;base64," + image,
+				}},
+			}
+			var payload []byte
+			if tc.agent == store.AgentCodex {
+				parent = cxOwn(t, st, id)
+				payload = cxFixture(t, "post-tool-use-bash.json", extra)
+			} else {
+				tool = "Read"
+				payload = variant(t, "post-tool-use.json", setKey("tool_name", tool),
+					setKey("tool_input", map[string]any{"file_path": privatePath}),
+					setKey("tool_response", map[string]any{"type": "image", "file": map[string]any{
+						"base64": image, "type": "image/png",
+					}}))
+			}
+			prior := mustGetSpawn(t, st, id)
+			before := len(readTrailLines(t, trailFile()))
+
+			run := cxFire(t, st, id, parent, payload)
+
+			row := mustGetSpawn(t, st, id)
+			if row.State != store.StateWorking || row.RowVersion != prior.RowVersion+1 {
+				t.Errorf("%d-byte PostToolUse: row = %s/%d; want working/%d",
+					len(payload), row.State, row.RowVersion, prior.RowVersion+1)
+			}
+			if run.Stdout != "" || run.Log != "" {
+				t.Errorf("stdout/log lengths = %d/%d; want both empty", len(run.Stdout), len(run.Log))
+			}
+			fired := hookFiredAt(t, before)
+			for key, want := range map[string]string{
+				"instance_id": id, "event_name": "PostToolUse", "tool_name": tool, "upsert_outcome": "updated",
+			} {
+				assertStr(t, fired, key, want)
+			}
+			for _, line := range readTrailLines(t, trailFile())[before:] {
+				assertNoToolInput(t, line)
+				encoded, err := json.Marshal(line)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if bytes.Contains(encoded, []byte(privatePath)) || bytes.Contains(encoded, []byte(image[:80])) ||
+					bytes.Contains(encoded, []byte("tool_response")) {
+					t.Error("trail contains private image payload content")
+				}
+			}
+		})
 	}
 }
 

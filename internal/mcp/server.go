@@ -139,8 +139,8 @@ func NewWithOptions(d Dispatcher, logger *log.Logger, options Options) *Server {
 func (s *Server) Serve(ctx context.Context, stdin io.Reader, stdout io.Writer) error {
 	// The scanner's default buffer is 64KB — tool args can include
 	// large JSON blobs (e.g. a spawn with many extra_env entries),
-	// so we bump the cap to 1MB which matches the hook handler's
-	// MaxPayloadBytes.
+	// so incoming tool requests have a 1 MiB cap, independent of
+	// lifecycle hook payloads. This does not cap outgoing tool results.
 	scanner := bufio.NewScanner(stdin)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 

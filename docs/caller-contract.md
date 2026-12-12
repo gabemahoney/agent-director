@@ -1687,7 +1687,7 @@ not evidence that every member was checked. It has no
 [confirmation](#confirmations) record, and the row's own confirmed records
 say nothing about its descendants. A stopped agent still recorded
 as `working` keeps the raw family working until an existing detector or
-state change records otherwise. A hook payload over 1 MiB is dropped whole,
+state change records otherwise. A hook report over 32 MiB, or a PermissionRequest over 1 MiB, is dropped whole,
 so its state or subagent report is lost; a missing report is not proof that
 work ended. Cursor's existing per-agent read projection
 can show `missing` before its terminal write succeeds; `family_state`
