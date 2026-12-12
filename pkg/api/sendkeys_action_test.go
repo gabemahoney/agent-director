@@ -9,12 +9,14 @@ import (
 	"bytes"
 	"fmt"
 	"log"
+	"strings"
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
+	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
@@ -107,6 +109,55 @@ func TestKeysVerbsActionTimeout(t *testing.T) {
 						apitest.DescKeysTimeout(v.verb, a.call, e.cfg.EffectiveActionTimeout()), a.call, a.calls)
 				})
 			}
+		}
+	}
+}
+
+// b.ts6: chunking preserves non-timeout first-text failures and final Enter
+// failure mappings, including Enter attached to the last pane-only piece.
+func TestSendKeysTypedTextTransportFailures(t *testing.T) {
+	// Serial: it sets the process-wide paced-typing selection with api.SetClaudePacedTypingForTest.
+	t.Cleanup(api.SetClaudePacedTypingForTest(false))
+	text := strings.Repeat("s", 17000)
+	for _, agent := range []string{store.AgentClaude, store.AgentDroid} {
+		for _, failEnter := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/enter_%t", agent, failEnter), func(t *testing.T) {
+				e := newNativeSubmissionEnv(t)
+				r := e.seedRow(t, killRowSpec{State: store.StateWaiting, Opts: agentRowOpts(agent,
+					apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1))})
+				e.env.Input = &capabilityDeliveryBackend{deliveryBackend: e.b, supported: false}
+				call := tmux.CallSendText
+				failure := tmux.FailUnrecognized
+				if failEnter {
+					failure = tmux.FailTimeout
+					call = callEnterKey
+					if agent == store.AgentDroid {
+						call = tmux.CallSendEnter
+					}
+				}
+				e.rec.Script(r.Socket, tmuxfix.Script{Failure: failure}, call)
+
+				_, err := e.send(api.SendKeysParams{InstanceID: r.ID, Text: text})
+
+				assertOneName(t, err, "ErrTmuxUnresponsive")
+				wantPieces, wantEnters, wantText := 1, 0, text[:8192]
+				if failEnter {
+					wantPieces, wantEnters, wantText = 3, 1, text
+				}
+				calls := e.rec.SocketCallsOf(tmux.CallSendText)
+				var joined string
+				for i, c := range calls {
+					wantEnter := failEnter && agent == store.AgentDroid && i == wantPieces-1
+					if len(c.Text) > 8192 || c.PressEnter != wantEnter || c.Paste {
+						t.Errorf("piece %d: bytes=%d enter=%t paste=%t; want bounded literal text, Enter only with the last pane-only piece", i, len(c.Text), c.PressEnter, c.Paste)
+					}
+					joined += c.Text
+				}
+				if len(calls) != wantPieces || joined != wantText || len(ordinaryEnters(e.killEnv)) != wantEnters {
+					t.Errorf("transport after failure: pieces=%d bytes=%d enters=%d; want %d, %d, %d",
+						len(calls), len(joined), len(ordinaryEnters(e.killEnv)), wantPieces, len(wantText), wantEnters)
+				}
+			})
 		}
 	}
 }

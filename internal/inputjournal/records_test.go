@@ -2,6 +2,7 @@ package inputjournal
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -44,6 +45,44 @@ func TestSplitAdvancesInRuneAlignedPieces(t *testing.T) {
 			t.Errorf("Chunks = %d pieces, %v; want Split's 3 pieces", len(chunks), err)
 		}
 	})
+}
+
+// b.ts6: the shared cutter keeps its byte/rune rules at the typed transport's
+// larger limit, including forward progress on invalid UTF-8.
+func TestSplitAt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		text string
+		size int
+		lens []int
+	}{
+		{"empty", "", 8192, nil},
+		{"rune across 8192", strings.Repeat("a", 8191) + "界" + strings.Repeat("b", 8192), 8192, []int{8191, 8192, 3}},
+		{"invalid UTF-8 advances", strings.Repeat("\x80", 17000), 8192, []int{8192, 8192, 616}},
+		{"smallest size", "🌍界🌍", 4, []int{4, 3, 4}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pieces := SplitAt(tc.text, tc.size)
+			var lens []int
+			for _, piece := range pieces {
+				lens = append(lens, len(piece))
+			}
+			if !slices.Equal(lens, tc.lens) || strings.Join(pieces, "") != tc.text {
+				t.Errorf("SplitAt gave lengths %v (joined equal: %v); want %v", lens, strings.Join(pieces, "") == tc.text, tc.lens)
+			}
+		})
+	}
+	for _, size := range []int{-1, 0, 3} {
+		t.Run("invalid size "+strconv.Itoa(size), func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Error("size smaller than a UTF-8 rune must panic before cutting")
+				}
+			}()
+			SplitAt("text", size)
+		})
+	}
 }
 
 func pasted(id, text string) string {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/gabemahoney/agent-director/internal/inputdelivery"
+	"github.com/gabemahoney/agent-director/internal/inputjournal"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 )
 
@@ -66,6 +67,11 @@ func (r *keysRun) checkPhysicalTarget() error {
 // it codexLineClearPresses times in one call (keysRun.clearPresses), enough
 // for a draft of up to 64 lines.
 const lineClearKey = "C-u"
+
+// typedTextPieceBytes leaves room for tmux's packed-command headers and argv
+// below its roughly 16 KiB command limit (tmux 3.2a/3.3a). No pacing is needed
+// for this transport bound; macOS Claude's smaller paced pieces take precedence.
+const typedTextPieceBytes = 8 << 10
 
 // keysTmux is the tmux surface of the pane verbs that type keys
 // (SendKeysTmux, PauseTmux): the lookup, the pane listing and the keys sent
@@ -203,9 +209,13 @@ func (r *keysRun) targetPane() (string, tmux.Launch, error) {
 
 // typeText is deliver's second phase on the agent's pane paneID: with
 // r.clear set it first sends lineClearKey (b.9o4), then types text
-// literally, then Enter when enter is set (send-keys' no_enter clears it),
-// only if the text call succeeded. A failed call is mapped in the "keys may
-// have reached the pane" mode (sendFailed) with the verb's next step.
+// literally in rune-aligned pieces of at most typedTextPieceBytes, then Enter
+// when enter is set (send-keys' no_enter clears it), only if every piece
+// succeeded. The pieces replace one text call without admission rechecks
+// between them. A failed later piece, or a timed-out first piece of a
+// multi-piece text, reports partial_input_unconfirmed with no further text,
+// Enter or follow-up lookup. Single-piece text failures, non-timeout
+// first-piece failures and Enter failures map through sendFailed.
 func (r *keysRun) typeText(paneID string, launch tmux.Launch, text string, enter bool) error {
 	if err := r.checkRowGuard(); err != nil {
 		return err
@@ -231,18 +241,32 @@ func (r *keysRun) typeText(paneID string, launch tmux.Launch, text string, enter
 			return err
 		}
 	}
-	if r.beforeWrite != nil && enter || text == "" {
-		// Keep the caller's captured authority across the waited text call.
+	separateEnter := r.beforeWrite != nil && enter || text == ""
+	pieces := inputjournal.SplitAt(text, typedTextPieceBytes)
+	for i, piece := range pieces {
+		withEnter := enter && !separateEnter && i == len(pieces)-1
+		r.found.Sent = true
+		r.found.BytesAttempted += len(piece)
+		if err := r.kt.SendKeysPane(r.socket, paneID, piece, withEnter); err != nil {
+			r.found.SendErr = err
+			var ce *tmux.CallError
+			timedOut := errors.As(err, &ce) && ce.Failure == tmux.FailTimeout
+			if enterFailedAfterText(ce) {
+				r.found.TextSent, r.found.EnterAttempted = true, true
+			} else if i > 0 || len(pieces) > 1 && timedOut {
+				a := r.found.deliveryAttempt()
+				r.found.SendErr = deliveryError(r.verb, r.row, a, unresolvedOutcome(a),
+					"typed text failed, so part of it may be in the input; "+pacedReadPane+": "+err.Error())
+				return r.found.SendErr
+			}
+			return r.sendFailed(err, tmux.CallSendText, launch)
+		}
+		r.found.TextSent, r.found.EnterAttempted = true, withEnter
+	}
+	if separateEnter {
+		// Keep the caller's captured authority across the waited text calls.
 		// A stale/cancelled continuation cannot issue its following Enter.
 		// Empty input has no literal action, even on a compatibility path.
-		if text != "" {
-			r.found.Sent, r.found.BytesAttempted = true, len(text)
-			if err := r.kt.SendKeysPane(r.socket, paneID, text, false); err != nil {
-				r.found.SendErr = err
-				return r.sendFailed(err, tmux.CallSendText, launch)
-			}
-			r.found.TextSent = true
-		}
 		if !enter {
 			return nil
 		}
@@ -261,18 +285,7 @@ func (r *keysRun) typeText(paneID string, launch tmux.Launch, text string, enter
 			r.found.SendErr = err
 			return r.sendFailed(err, tmux.CallSendKey, launch)
 		}
-		return nil
 	}
-	r.found.Sent, r.found.BytesAttempted = true, len(text)
-	if err := r.kt.SendKeysPane(r.socket, paneID, text, enter); err != nil {
-		r.found.SendErr = err
-		var ce *tmux.CallError
-		if errors.As(err, &ce) && enterFailedAfterText(ce) {
-			r.found.TextSent, r.found.EnterAttempted = true, true
-		}
-		return r.sendFailed(err, tmux.CallSendText, launch)
-	}
-	r.found.TextSent, r.found.EnterAttempted = true, enter
 	return nil
 }
 

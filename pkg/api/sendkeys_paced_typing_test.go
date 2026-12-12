@@ -2,8 +2,8 @@ package api_test
 
 // sendkeys_paced_typing_test.go (b.vr5): on macOS a Claude pane lost the
 // start of typed text longer than about 1 KiB, so send-keys typed a Claude
-// typed row's fallback text in paced pieces; other agents retain one text
-// call. api.SetClaudePacedTypingForTest sets
+// typed row's fallback text in paced pieces; other typed routes use bounded,
+// unpaced pieces. api.SetClaudePacedTypingForTest sets
 // the selection for the whole test binary, so these tests are serial.
 
 import (
@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
@@ -173,6 +174,9 @@ func sendPaced(t *testing.T, tc pacedSend) {
 	}
 	var typed string
 	for _, c := range in.texts {
+		if !utf8.ValidString(c.Text) {
+			t.Errorf("text call split a UTF-8 rune")
+		}
 		if c.Socket != r.Socket || c.Target != r.Spawn.Identity.PaneID {
 			t.Errorf("text call to %s on %s; want the row's pane %s on %s", c.Target, c.Socket, r.Spawn.Identity.PaneID, r.Socket)
 		}
@@ -270,5 +274,88 @@ func TestSendKeysPacedTypingRowVersion(t *testing.T) {
 			}
 			assertInputWrites(t, e.killEnv, r, text)
 		})
+	}
+}
+
+// b.ts6: every unpaced typed route must stay below tmux's packed-command
+// limit, preserving rune boundaries and the existing Enter/no_enter behavior.
+func TestSendKeysTypedTextPieces(t *testing.T) {
+	// Serial: it sets the process-wide paced-typing selection with api.SetClaudePacedTypingForTest.
+	for _, agent := range []string{store.AgentClaude, store.AgentCursor, store.AgentDroid} {
+		for _, tc := range []struct {
+			name   string
+			text   string
+			pieces []int
+		}{
+			{"short", "small prompt", []int{12}},
+			{"8192", strings.Repeat("s", 8192), []int{8192}},
+			{"16000", strings.Repeat("s", 16000), []int{8192, 7808}},
+			{"17000", strings.Repeat("s", 17000), []int{8192, 8192, 616}},
+			// 65553 bytes: 8192 bytes cannot hold a whole number of these runes.
+			{"65553_utf8", strings.Repeat("界", 21851), []int{8190, 8190, 8190, 8190, 8190, 8190, 8190, 8190, 33}},
+		} {
+			for _, noEnter := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/no_enter_%t", agent, tc.name, noEnter), func(t *testing.T) {
+					var want []string
+					for _, size := range tc.pieces {
+						want = append(want, fmt.Sprintf("type %d", size))
+					}
+					if !noEnter {
+						want = append(want, "Enter")
+					}
+					sendPaced(t, pacedSend{agent: agent, text: tc.text, noEnter: noEnter, want: want})
+				})
+			}
+		}
+	}
+}
+
+// b.ts6: a failed later piece leaves partial input, never Enter or a blind
+// retry. Exercise both the guarded separate Enter and pane-only combined path.
+func TestSendKeysTypedTextSecondPieceFailure(t *testing.T) {
+	// Serial: it sets the process-wide paced-typing selection with api.SetClaudePacedTypingForTest.
+	t.Cleanup(api.SetClaudePacedTypingForTest(false))
+	text := strings.Repeat("s", 17000)
+	for _, agent := range []string{store.AgentClaude, store.AgentCursor, store.AgentDroid} {
+		for _, noEnter := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/no_enter_%t", agent, noEnter), func(t *testing.T) {
+				e := newNativeSubmissionEnv(t)
+				r := e.seedRow(t, killRowSpec{State: store.StateWaiting, Opts: agentRowOpts(agent,
+					apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1))})
+				e.env.Input = noJournalDeliveryBackend{}
+				in := watchPaneInput(e.killEnv, r.Spawn.Identity.PaneID, false)
+				e.rec.Script(r.Socket, tmuxfix.Script{Times: 1}, tmux.CallSendText)
+				e.rec.Script(r.Socket, tmuxfix.Script{Failure: tmux.FailTimeout, Times: 1}, tmux.CallSendText)
+
+				_, err := e.send(api.SendKeysParams{InstanceID: r.ID, Text: text, NoEnter: noEnter})
+
+				d := assertDeliveryError(t, err, "partial_input_unconfirmed", 16384, false)
+				if d.Phase != "text_attempted" || !d.KeysSent {
+					t.Errorf("partial input details=%+v; want text_attempted and keys_sent", d)
+				}
+				calls := e.rec.SocketCallsOf(tmux.CallSendText)
+				if len(calls) != 2 {
+					t.Fatalf("text calls=%d; want two attempts and no remaining piece", len(calls))
+				}
+				for i, c := range calls {
+					if c.Text != text[i*8192:(i+1)*8192] || c.Socket != r.Socket || c.Target != r.Spawn.Identity.PaneID || c.PressEnter || c.Paste {
+						t.Errorf("piece %d: bytes=%d enter=%t paste=%t; want literal 8192 bytes to the owned pane without Enter", i, len(c.Text), c.PressEnter, c.Paste)
+					}
+				}
+				if len(ordinaryEnters(e.killEnv)) != 0 || len(in.submitted) != 0 || in.box != text[:8192] {
+					t.Fatal("failed second piece must leave only the first piece typed, with no Enter")
+				}
+				adviceAssertAdvice(t, err, api.ErrSubmissionUnconfirmed, "read-pane before sending again, and do not resend the text blindly")
+				// Follow the uncertainty advice by inspection only. Neither text
+				// nor Enter may be replayed while observing the partial input.
+				pane, readErr := e.readPaneClient(t, api.ReadPaneParams{InstanceID: r.ID})
+				if readErr != nil || pane.Pane != text[:8192] {
+					t.Fatalf("read-pane after partial input: bytes=%d err=%v; want first piece", len(pane.Pane), readErr)
+				}
+				if len(e.rec.SocketCallsOf(tmux.CallSendText)) != 2 || len(ordinaryEnters(e.killEnv)) != 0 {
+					t.Fatal("inspection replayed input after uncertainty")
+				}
+			})
+		}
 	}
 }

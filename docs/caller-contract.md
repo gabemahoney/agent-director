@@ -2175,6 +2175,19 @@ check for [gateway refusal](#cursor-input-outcomes). They serialize with ordinar
 delivery. Fresh Claude `no_enter` text also takes the
 [startup readiness checks](#fresh-claude-input).
 
+Long typed text is sent in pieces of at most 8 KiB; macOS Claude uses smaller
+paced pieces. Enter follows only after all text pieces succeed, unless
+`no_enter` is set. If a later text piece fails, or the first piece of a
+multi-piece text times out, the call returns
+`ErrSubmissionUnconfirmed` with `outcome: "partial_input_unconfirmed"`,
+`phase: "text_attempted"`, `keys_sent: true` and
+`enter_may_have_been_sent: false`. `bytes_attempted` includes the failed
+piece. No further text or Enter is sent. Run `read-pane` before sending
+again, and do not resend the text blindly. These uncertainty rules apply
+with Enter and `no_enter` alike. For unpaced typed input, single-piece text
+timeouts return `ErrTmuxUnresponsive`; non-timeout first-piece failures and
+Enter failures use the tmux error mapping.
+
 Input admission gives writers priority over proof reads: a writer allows up to
 100 ms to gain admission, then up to 2 s for a proof read already in
 progress to finish. Later proof reads defer, so repeated reads cannot
