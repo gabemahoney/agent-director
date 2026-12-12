@@ -823,25 +823,30 @@ func TestNoVerbListsErrOldLayout(t *testing.T) {
 	}
 }
 
-// TestHookVerbListsAgentParam pins the agent and native capacity callback
-// parameters; TestSurfaceJSONMirrorsManifest carries them to surface.json.
+// TestHookVerbListsAgentParam pins the agent and internal hook callback
+// parameters (b.ar9: startup re-wake is an optional bool).
+// TestSurfaceJSONMirrorsManifest carries them to surface.json.
 func TestHookVerbListsAgentParam(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
+		name, kind string
 		allowEmpty bool
 		values     []string
 	}{
-		{"agent", false, []string{"claude", "codex", "cursor"}},
-		{"context_source", true, []string{"statusLine", "subagentStatusLine"}},
-		{"context_forward", true, nil},
+		{"agent", "string", false, []string{"claude", "codex", "cursor"}},
+		{"context_source", "string", true, []string{"statusLine", "subagentStatusLine"}},
+		{"context_forward", "string", true, nil},
+		{"claude_startup_rewake", "bool", false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, p := range verbOf(t, "hook").Params {
 				if p.Name != tc.name {
 					continue
 				}
-				if p.Type != "string" || p.Required || p.Nullable || p.AllowEmpty != tc.allowEmpty || !reflect.DeepEqual(p.AllowedValues, tc.values) {
-					t.Errorf("hook %s param = %+v; want optional non-null string, allow_empty=%t, values=%v", tc.name, p, tc.allowEmpty, tc.values)
+				if p.Type != tc.kind || p.Required || p.Nullable || p.AllowEmpty != tc.allowEmpty || !reflect.DeepEqual(p.AllowedValues, tc.values) {
+					t.Errorf("hook %s param = %+v; want optional non-null %s, allow_empty=%t, values=%v", tc.name, p, tc.kind, tc.allowEmpty, tc.values)
+				}
+				if tc.name != "agent" && !strings.HasPrefix(p.Description, "Internal ") {
+					t.Errorf("hook %s description = %q; want Internal marker", tc.name, p.Description)
 				}
 				return
 			}

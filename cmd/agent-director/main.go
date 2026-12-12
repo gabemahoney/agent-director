@@ -181,15 +181,22 @@ func runHook() (exit int) {
 	// log, exiting silently.
 	stdinRaw, _ := io.ReadAll(io.LimitReader(os.Stdin, hook.MaxPayloadBytes+1))
 	args := parseHookArgs(os.Args[2:])
+	startupRewake := args.claudeStartupRewake && args.contextSource == "" && hook.IsClaudeStartupRewake(args.agent, stdinRaw)
+	if args.claudeStartupRewake && !startupRewake {
+		// This internal mode has no authority on another event/provider,
+		// malformed payload, subagent or context callback, even for a relay.
+		return hookExitCode
+	}
 	eventName := hook.PeekEventNameForAgent(args.agent, stdinRaw)
-	if eventName == hook.EventNameFileChanged {
+	wakeOutput := eventName == hook.EventNameFileChanged || startupRewake
+	if wakeOutput {
 		// Busy send's owned wake (SR-3.4): its stderr is the prompt it may
 		// hand the agent. Teardown's diagnostics go nowhere until the hook's
 		// own sink is known, and a panic, which would exit 2 with its trace
 		// on stderr, exits 0 instead and hands the agent nothing.
 		teardownDiagnostics = io.Discard
 	}
-	if eventName == hook.EventNameFileChanged || eventName == hook.EventNamePostToolBatch {
+	if wakeOutput || eventName == hook.EventNamePostToolBatch {
 		// Busy send's owned wake and steer (SR-3.4): a panic, which would exit
 		// 2 with its trace on stderr, exits 0 instead. Neither hands the agent
 		// that trace, and a steer's stdout gets nothing appended.
@@ -211,11 +218,12 @@ func runHook() (exit int) {
 
 	// The old-layout refusal comes before the logger, which creates
 	// errors.log, and before the trail and the store: a refused hook creates
-	// nothing. It fails open (exit 0, one diagnostic line on stderr) and a
+	// nothing. It fails open (exit 0); wake-output hooks and context callbacks
+	// stay silent, while other hooks write one diagnostic line on stderr. A
 	// relayed PermissionRequest still gets its deny, as for any failure
 	// before Handle.
 	if err := hookOldLayout(args.agent); err != nil {
-		if args.contextSource == "" {
+		if args.contextSource == "" && !wakeOutput {
 			hookLog(log.New(os.Stderr, "agent-director-hook ", log.LstdFlags), "hook: %v", err)
 		}
 		if relayActive && eventName == hook.EventNamePermissionRequest {
@@ -230,7 +238,7 @@ func runHook() (exit int) {
 	if args.contextSource == "" {
 		logger = newHookLogger()
 	}
-	if eventName == hook.EventNameFileChanged {
+	if wakeOutput {
 		// Busy send's owned wake (SR-3.4): its stderr is the prompt it may
 		// hand the agent, so no diagnostic may reach it, teardown's included.
 		if logger.Writer() == os.Stderr {
@@ -316,8 +324,15 @@ func runHook() (exit int) {
 	// (b.146 rule 13), with the same readers and relay window the verbs judge
 	// it with; that close matches no Claude or Codex request, which carries no
 	// tool_use_id (b.wbs).
+	stderrEvent := eventName
+	if startupRewake {
+		// Select FileChanged's clean, deadline-capable stderr policy; the
+		// actual classified/lifecycle event remains SessionStart throughout.
+		stderrEvent = hook.EventNameFileChanged
+	}
 	hc := hook.HandleConfig{
 		Agent:                args.agent,
+		ClaudeStartupRewake:  startupRewake,
 		ContextSource:        args.contextSource,
 		Env:                  hook.OSGetenv,
 		Cfg:                  cfg.Relay,
@@ -332,7 +347,7 @@ func runHook() (exit int) {
 		RelayTimeout:         args.timeout,
 		Self:                 hookSelf(probe.NewProcChecker()),
 		RelayHookGone:        hookRelayHookGone(cfg.Relay),
-		Stderr:               hookStderr(eventName),
+		Stderr:               hookStderr(stderrEvent),
 		PrepareBusySendWake:  spawn.PrepareBusySendWake,
 		ClaudeStartupPrompt:  spawn.HasClaudeStartupPrompt,
 	}
@@ -392,9 +407,10 @@ type hookArgs struct {
 	agent string
 	// timeout is --timeout's per-hook timeout; 0 when absent, unparseable or
 	// not positive (Handle then reads the loaded config's relay window).
-	timeout        time.Duration
-	contextSource  string
-	contextForward string
+	timeout             time.Duration
+	contextSource       string
+	contextForward      string
+	claudeStartupRewake bool
 }
 
 // parseHookArgs parses the hook verb's arguments in one pass, --agent and
@@ -412,6 +428,7 @@ func parseHookArgs(args []string) hookArgs {
 	var seconds int
 	var agent agentFlag
 	var contextSource, contextForward string
+	var claudeStartupRewake bool
 	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	// An unparseable --timeout value is no parse error: it leaves seconds 0, so
@@ -421,6 +438,7 @@ func parseHookArgs(args []string) hookArgs {
 	fs.Var(&agent, "agent", "the reporting agent, claude, codex or cursor (absent: claude; reports identified as belonging to pane-only rows are ignored regardless of this value)")
 	fs.StringVar(&contextSource, "context-source", "", "internal native capacity callback")
 	fs.StringVar(&contextForward, "context-forward", "", "internal original status-line command")
+	fs.BoolVar(&claudeStartupRewake, "claude-startup-rewake", false, "internal Claude startup/resume hand-over")
 	rest := args
 	for len(rest) > 0 {
 		err := fs.Parse(rest)
@@ -443,7 +461,7 @@ func parseHookArgs(args []string) hookArgs {
 		// (an unknown flag, or a flag and its value); carry on from there.
 		rest = after
 	}
-	out := hookArgs{agent: agent.val, contextSource: contextSource, contextForward: contextForward}
+	out := hookArgs{agent: agent.val, contextSource: contextSource, contextForward: contextForward, claudeStartupRewake: claudeStartupRewake}
 	if agent.set && agent.val == "" {
 		out.agent = hookAgentNoValue
 	}
@@ -969,7 +987,7 @@ func runOrdinary() int {
 }
 
 // teardownDiagnostics is where main's own teardown writes its diagnostics:
-// os.Stderr, except for busy send's owned FileChanged hook, whose stderr is
+// os.Stderr, except for busy send's owned wake-output hooks, whose stderr is
 // the prompt it may hand the agent; runHook points it at that hook's
 // diagnostic sink, so nothing follows a written prompt and the exit status
 // stays.

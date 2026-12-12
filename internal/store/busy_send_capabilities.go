@@ -13,7 +13,9 @@ import (
 // per-agent held limits, its force admission, limits and force-state table
 // (SR-4.4), and its Confirm From Transcripts capability (SR-4.5). It is the
 // authoring definition for new Launch snapshots and this binary's route
-// metadata. Admission, projection and packing read the immutable snapshot.
+// metadata. Admission and projection read the immutable snapshot. Packing
+// retains its numerical limits; startup/resume select the captured hook
+// executable's compiled wrapping for that invocation (ClaudeRewakeMode).
 // New Launch admission limits may differ, but a covering table and route must
 // keep every whole Message any earlier Launch in the retained conversation
 // could accept deliverable at every applicable boundary, including Wait Turn
@@ -252,6 +254,40 @@ var claudeWakeWrapping = BusySendWrapping{
 		{Raw: "</system-reminder>", Escaped: "&lt;/system-reminder>"},
 		{Raw: "</task-notification>", Escaped: `<\/task-notification>`},
 	},
+}
+
+// ClaudeRewakeMode keeps a Launch's limits but selects its callback's rendering.
+// b.ar9: 2.1.332 job j20261210023757-a95e86 measured the SessionStart prefixes
+// below. Equal escapes are an inference from the shared exit-2 renderer,
+// checked by the real-provider regression. Only the owned hook packs/sights
+// startup work: its immutable captured executable also composed that Launch's
+// settings (installversion.CaptureExecutable), so that image is this wrapping's
+// snapshot. No later binary's table replaces the stored ordinary mode measure;
+// no schema or per-Launch wrapping records are added.
+func ClaudeRewakeMode(limits BusySendModeLimits, source BusySendClaimSource) (BusySendModeLimits, bool) {
+	if source == "" {
+		return limits, true
+	}
+	if limits.Mode != BusySendWaitTurn {
+		return BusySendModeLimits{}, false
+	}
+	var event string
+	switch source {
+	case BusySendClaimClaudeStartup:
+		event = "SessionStart:startup"
+	case BusySendClaimClaudeResume:
+		event = "SessionStart:resume"
+	default:
+		return BusySendModeLimits{}, false
+	}
+	limits.MeasureKind = BusySendMeasureLiteralEscapes
+	limits.Wrapping = BusySendWrapping{
+		Prefix: "<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\n" +
+			`Stop hook blocking error from command "` + event + `": `,
+		Suffix:  claudeWakeWrapping.Suffix,
+		Escapes: append([]BusySendEscape(nil), claudeWakeWrapping.Escapes...),
+	}
+	return limits, true
 }
 
 // claudeWaitTurn is Claude Code's Wait Turn. Its wrapper budget is what a

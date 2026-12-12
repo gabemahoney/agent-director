@@ -267,6 +267,9 @@ type ClassifyResult struct {
 	// carries the payload's session_id as PayloadSessionID, for busy send's
 	// delivery authority only.
 	SessionID string
+	// SessionStartSource selects only the measured startup/resume re-wake
+	// framing. It supplies no ownership or lifecycle authority.
+	SessionStartSource string
 
 	// TranscriptPath is the full hook-reported transcript_path, for every
 	// event. It is written verbatim to spawns.jsonl_path (SR-9.1) with the
@@ -512,6 +515,7 @@ func classifyClaude(p payload) ClassifyResult {
 
 	switch res.EventName {
 	case "SessionStart":
+		res.SessionStartSource = p.Source
 		if p.Source == "compact" {
 			// Compaction continues the turn. The SessionStart identity write
 			// still applies, preserving a live turn's state.
