@@ -190,6 +190,14 @@ runs `bun install --frozen-lockfile` and `bun run build` in
 `bun test` (in `pkg/ts-bun-client`), then prints one last line:
 `VERDICT: PASS` or `VERDICT: FAIL`.
 
+The base image preloads `/go/pkg/mod` with the historical modules declared
+by `test/install-sh/release-revisions.txt`; its coverage test checks each
+revision's `go.sum`. Download the candidate's modules during the image build
+too, before disabling runtime network. Jobs that build historical releases
+need 20 GiB disk: three such tests have peaked at 10.5 GB. The `make sandbox*`
+targets instead mount the host module cache over the image cache and keep
+runtime network access to fill cache misses.
+
 That base image has no init; without the setup below, the suites fail on
 unchanged code. Make the source a git clone of the tree under test with its
 uncommitted changes copied in, because some tests run `git rev-parse HEAD`.

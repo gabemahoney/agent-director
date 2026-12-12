@@ -1,0 +1,10 @@
+# Role and exact revision built by the genuine-release fixtures.
+advice v0.11.1
+snapshot-legacy v0.12.0
+store-v14 v0.16.0
+store-v15 v0.17.3
+snapshot-missing v0.17.8
+snapshot-supported v0.18.0
+cutover-exempt v0.18.4
+exempt-live-rows v0.18.8
+rollback ccb41e075695609b084292f52c36512f3665d210

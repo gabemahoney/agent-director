@@ -3464,7 +3464,13 @@ test_J22_NoStoreAfterOpenCheckAndRerun() {
 # old one can run the `find-missing` ErrAgentsLive advises, and only it makes a
 # store in the shape the move carries over. A checkout without the tag skips
 # the tests that need it, with the reason.
-OLD_REL_TAG=v0.11.1
+OLD_REL_TAG="$(awk '
+    $1 == "advice" { if (NF != 2 || found++) exit 1; tag = $2 }
+    END {
+        if (found != 1 || tag !~ /^v[0-9]+\.[0-9]+\.[0-9]+$/) exit 1
+        print tag
+    }
+' "$HERE/release-revisions.txt")" || die "read advice tag from release-revisions.txt"
 OLD_REL_BIN="$ROOT/bin/agent-director-$OLD_REL_TAG"
 OLD_REL_STORE="$ROOT/old-release-store.db"
 OLD_REL_STATE=""
