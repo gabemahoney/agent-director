@@ -137,8 +137,17 @@ A Claude launch that busy send covers registers a delivering `FileChanged`
 entry with no matcher and `asyncRewake`, followed by a watch-only entry whose
 matcher is the absolute wake path and whose `hooks` list is empty. These and
 the [shared `PostToolBatch` entry](#claude-tool-batch-proof) report no state.
+
+A second `SessionStart` entry matches `startup|resume` and uses `asyncRewake`
+with no explicit timeout. It repeats the session/state write, preserving
+[active states](#sessionstart-active-states), then attempts one ordinary
+hand-over of eligible Held Messages without a file notification. It returns
+no `watchPaths` and touches no file. Compact and clear use the synchronous
+entry and FileChanged route. Complete startup/resume output uses the same
+stderr/exit-2 policy below.
+
 The private wake file exists before Claude starts; Claude watches it during
-process setup, before SessionStart. The launch's main `SessionStart` normally
+process setup, before SessionStart. The synchronous `SessionStart` normally
 returns no `watchPaths` and touches once for eligible Held Messages after its
 own update is recorded. Paths the matcher cannot name use SessionStart's
 `watchPaths` instead; see the [wake-delivery gaps](caller-contract.md#wake-delivery-gaps).
@@ -149,7 +158,7 @@ Message, and again at a current main-agent `Stop`, `StopFailure` or idle-prompt
 [force call that never ended](caller-contract.md#stored-force-attempts).
 A confirmed [transcript turn recovery](caller-contract.md#lost-end-of-turn-reports)
 can also touch it once under the conditions in that contract. This is a
-best-effort wake hint; only the owned `FileChanged` callback delivers.
+best-effort wake hint for the owned `FileChanged` callback.
 On any FileChanged callback of its launch, whatever `file_path` names, the
 delivering hook checks the agent again. It either writes
 one whole prompt to stderr and exits 2, so Claude Code hands that prompt to
@@ -167,7 +176,7 @@ or writes nothing and exits 0:
 
 The main agent's `UserPromptSubmit` records agent-director's sighting of its
 own prompt: evidence the agent took it, and a force prompt's admission. It
-and the main `SessionStart` also finish a force call that never
+and the synchronous `SessionStart` also finish a force call that never
 ended, once its deadline has passed: its never-issued Messages return to Held,
 and the wake file is touched when any did. Neither issues a prompt.
 
@@ -356,23 +365,25 @@ Subagent prompts, messages, result text, errors and output files are not stored.
 ## Fail-open invariant
 
 State-tracking failures leave the agent running; they do not confirm its
-state. State hooks add no context or permission decision, and `SubagentStop`
-does not block a stop. Relay permission decisions have a separate
+state. Synchronous state hooks add no context or permission decision, and
+`SubagentStop` does not block a stop. Relay permission decisions have a separate
 [fail-closed boundary](#fail-closed-boundary).
 
 [Busy-send delivery](#busy-send-delivery-to-a-covered-claude-launch) is the
-only other hook output: the `SessionStart` watch path, the `FileChanged`
-prompt on stderr and the `PostToolBatch` prompt on stdout. It carries no
-permission decision and changes no dialog, settings or hooks of yours. A
-failed delivery exits 0. A failed wake gives the agent nothing; a prompt cut
+only other hook output: the synchronous `SessionStart` watch path, the async
+`SessionStart` and `FileChanged` prompts on stderr, and the `PostToolBatch`
+prompt on stdout. It carries no permission decision and changes no dialog,
+settings or hooks of yours. A failed delivery exits 0. A failed wake gives
+the agent nothing; a prompt cut
 short is never written again.
 
 For a spawn that never reports, see
 [Pending rows and startup screens](caller-contract.md#pending-rows-and-startup-screens).
 Diagnostics go to the configured
 [error log](configuration.md#keys), or stderr if it cannot be opened. The
-`FileChanged` hook never writes diagnostics to stderr. For HOME failures and
-the no-cwd-write guarantee, see the [caller contract](caller-contract.md#caller-contract).
+`FileChanged` and async `SessionStart` delivery hooks never write diagnostics
+to stderr. For HOME failures and the no-cwd-write guarantee, see the
+[caller contract](caller-contract.md#caller-contract).
 
 ## Fire order
 

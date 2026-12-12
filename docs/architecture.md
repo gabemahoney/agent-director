@@ -4635,9 +4635,11 @@ tables, deferred and never cascading, and every core row names the store id.
 **Must use: the bound Launch's capabilities.** Admission and
 `delivery_capabilities`' admission fields read the published current Launch
 in their existing transaction, including while a candidate awaits publication.
-Ordinary and force claims use the guarded destination Launch's snapshot for
-packing; routes use it for wrapping, complete-output size checks and sighting
-interpretation. A retained sender applies these facts even without a route
+The guarded destination Launch's stored limits remain authoritative. Ordinary
+FileChanged and force use its stored wrapping; Claude startup/resume use the
+captured hook image's [selected wrapping](#the-claude-route) for packing,
+complete-output size checks and sighting. Other routes use the snapshot
+unchanged. A retained sender applies these facts even without a route
 for the provider; it notifies only through the recorded wake file.
 
 **Permanent capability meanings.** Every covered Launch offers `wait_turn`;
@@ -4667,7 +4669,8 @@ could admit deliverable at every applicable boundary, including Steer Turn
 custody at turn end, force and after resume. New Launch admission limits may
 differ; carried Messages keep their original bytes and options, without
 re-admission, refusal, splitting, truncation, rewriting or mode switching.
-The destination snapshot governs packing. `ErrBusySendPromptUnfit` is only a
+The destination snapshot governs packing under the wrapping rule above.
+`ErrBusySendPromptUnfit` is only a
 defensive guard that leaves custody Held, never a way to narrow this promise.
 
 - **Must use: the permanent core.** Later code reads and writes these records
@@ -6947,10 +6950,11 @@ exits 0 (SRD §3.2). A missed UPSERT never blocks Claude. The one
 deliberate delay is SessionStart's bounded wait for its launch's identity
 write: it can hold the hook, and so the agent's first response, until the
 launch start plus the pending grace period or 540 s after the wait began,
-whichever comes first; the hook still exits 0, with empty stdout unless the
-Launch is covered. A covered Claude Launch's `SessionStart` watch path,
-`FileChanged` exit 2 and `PostToolBatch` `additionalContext` are the only
-other hook output ([The Claude route](#the-claude-route)); none is a
+whichever comes first; state-write failure still exits 0. A covered Claude
+Launch's synchronous `SessionStart` watch
+path, async `SessionStart` or `FileChanged` exit 2, and `PostToolBatch`
+`additionalContext` are the only other hook output
+([The Claude route](#the-claude-route)); none is a
 permission decision.
 
 ### The agent-aware hook classifier
@@ -10622,7 +10626,8 @@ advances its revision, so an obsolete job can neither issue nor release.
    evidence is not idleness while AD's own input may still be pending.
    `PartitionBusySendPrompts` packs it, in accepted order, into the
    fewest whole-Message prompts whose complete rendering
-   (`RenderBusySendPromptBody` measured by the destination Launch's stored mode)
+   (`RenderBusySendPromptBody` measured by the destination Launch's stored mode,
+   with the [startup/resume wrapping](#the-claude-route) selected for those claims)
    fits its prompt limit (Steer Turn at `tool_boundary`, else Wait Turn);
    the hand-over records the partition, destination, Turn Start counter,
    permission epoch and deadlines, and owns the conversation until it
@@ -10791,8 +10796,9 @@ force fails `admission_unknown`.
 
 Claude's busy-send route (`internal/hook/busy_send_claude.go`) is
 `claudeRoute`, a `busysend.Route` under [the coordinator's reuse
-rule](#the-inbox-coordinator); its measure and wrapping come from the
-[guarded destination Launch](#internalstore). **Must use:** a later route reuses
+rule](#the-inbox-coordinator); its limits come from the
+[guarded destination Launch](#internalstore), with the startup wrapping
+selected as described below. **Must use:** a later route reuses
 its store pieces for the same steps: `store.ReadBusySendRouteFacts`, one
 advisory snapshot of the current Launch's authority and readiness that every
 store step judges again; `store.BusySendWakePath` and
@@ -10810,13 +10816,16 @@ watch path; a nil `ClaudeStartupPrompt` claims and issues nothing and waits
 **Composition.** `Resolved.BusySendCovered` adds an exec-form `FileChanged`
 entry with `asyncRewake`, no matcher and no timeout, followed by a watch-only
 entry whose matcher is the absolute wake path and whose hooks list is empty.
+It also adds a second exec-form `SessionStart` entry matching `startup|resume`,
+using the internal `hook --claude-startup-rewake` flag, `asyncRewake` and no
+explicit timeout. Both async delivery entries use the same captured executable
+as the twelve state-tracking entries.
 `Resolved.BusySendCovered || Resolved.RelayMode == "on"` adds one synchronous
-exec-form `PostToolBatch` entry with no matcher or timeout, beside the twelve
-state-tracking entries. It serves [batch proof](#claude-batch-proof-reusable-component)
-and covered steer. Typed relay-off Launches receive neither extra event.
-Existing running Launches acquire this registration only on relaunch or resume.
-Claude starts its settings watch during process setup, before SessionStart.
-**Must use:** settings and
+exec-form `PostToolBatch` entry with no matcher or timeout. It serves
+[batch proof](#claude-batch-proof-reusable-component) and covered steer.
+Typed relay-off Launches receive none of these extra entries. Existing running
+Launches acquire these registrations only on relaunch or resume. Claude starts
+its settings watch during process setup, before SessionStart. **Must use:** settings and
 SessionStart share `store.ClaudeStaticWakePathSafe`: an absolute path with no
 pipe, line break or edge whitespace can use the settings watch. Other paths
 omit the watch-only entry and use SessionStart watch output; no route-choice
@@ -10859,22 +10868,36 @@ reuse and resume. **Must use:** `PrepareLaunchFiles` creates it before the
 row change and process creation, with the shared owner, mode, no-follow and
 rollback checks. `ReclaimLaunchFiles` removes it.
 
-After its own durable write applies, the main SessionStart first recovers an
+The async SessionStart entry handles only an owned main-agent `startup` or
+`resume` payload. It pins the Launch token before repeating `recordSessionStart`,
+including the existing finite pane-identity wait. This lets either entry
+establish the session first; a late same-session synchronous write preserves
+active state. Both writes advance `row_version` and emit a state transition.
+After its write applies, the async entry makes one ordinary `Deliver` at
+`turn_end` through `handleClaudeRewake`, with the ordinary wake budgets and
+readiness guards. **Must use:** startup delivery shares this coordinator and
+exclusive claim with FileChanged; never add a second issuer or take force
+authority. The Launch token captured before the identity write is checked
+against the first route-facts read and at later eligibility/issue checks.
+The entry emits no watch path and
+touches no file; complete stderr output alone gives exit 2.
+
+After its own durable write applies, the synchronous SessionStart recovers an
 abandoned force. For a settings-safe path, `writeClaudeWatchPath` then emits
 no `watchPaths` and calls `resignalClaudeWake`, which reads fresh gated facts
 and touches once only for eligible Held Messages. It suppresses a separate
 touch from force recovery on this route. An empty inbox touches nothing;
 a failed touch is logged and leaves custody unchanged. A send commits before
-its own single touch. Thus SessionStart covers work admitted before its read,
-including pre-watch sends and Held work at resume, and a later admission has
-its own touch after setup. Startup-prompt precedence remains in `launchWait`.
+its own single touch. These hints serve admissions after the async claim;
+that claim handles eligible work already Held without relying on a watch.
+Startup-prompt precedence remains in `launchWait`.
 
 For an unsafe matcher path, SessionStart instead prepares or verifies the
 recorded endpoint through `HandleConfig.PrepareBusySendWake` (a regular file
 owned by the current user, opened with `O_NOFOLLOW`) and returns it in
 `hookSpecificOutput.watchPaths`. This fallback supplies no post-registration
 startup touch. The exact delayed-delivery conditions for this route and for
-another hook restarting the watcher are the two
+another hook restarting the watcher, after the one-shot async claim, are the
 [caller-contract gaps](caller-contract.md#wake-delivery-gaps).
 
 A main `Stop`, `StopFailure` or idle-prompt `Notification` whose write applied
@@ -10918,6 +10941,21 @@ read):
   budgets (30 s issue, 60 s job, 30 s cleanup), which first finishes an
   abandoned force.
 
+**Startup wrapping.** An internal, invocation-only claim source selects
+`SessionStart:startup` or `SessionStart:resume` instead of `FileChanged` in
+the measured Stop-hook wrapper. Packing freezes `RenderedBytes` under that
+selected measure; authorization uses the same measure and stored limits.
+The startup/resume fixed overhead is 178/177 bytes, versus FileChanged's 169;
+a maximum Message still fits alone (worst case 9,543/9,542 bytes under 9,600).
+The 8,000-byte Message limit and stored ordinary modes stay unchanged.
+Startup/resume escaping is inferred to match FileChanged; the standalone
+provider regression checks that assumption separately from hand-over.
+Only the owned hook packs and sights startup hand-overs, and its immutable
+captured executable also composed that Launch's settings. That image is the
+startup-wrapper snapshot: no per-Launch wrapping record, `store_meta` entry
+or schema change is needed. Existing Launches retain their captured behavior;
+a new spawn, reuse or resume composes the new entry.
+
 **Steer.** The owned `PostToolBatch` hook likewise writes no state and no
 `ad.hook.ignored`. With relay on it first attempts
 [batch proof](#claude-batch-proof-reusable-component), committing that proof
@@ -10958,8 +10996,9 @@ The route's steps:
 - `Authorize` re-reads the facts and refuses (`readiness_unknown`) when the
   current or prepared destination is not the pinned one, the hook's own
   identity is unreadable or its output stream takes no write deadline. It
-  checks the complete size against the captured stored measure and prompt
-  limit and the frozen prompt's `RenderedBytes`; it never resizes a prompt. For a
+  checks the complete size against the stored prompt limit, the selected
+  measure ([Startup wrapping](#the-claude-route)) and the frozen prompt's
+  `RenderedBytes`; it never resizes a prompt. For a
   steer it then serializes the prompt's whole output (`claudeSteerEnvelope`)
   before the issue commit; a body that is not valid UTF-8 refuses. Otherwise
   it names the hook process as the Launch's helper, which the issue commit
@@ -10999,8 +11038,9 @@ the parent's `Stop` or `StopFailure` [turn-end evidence](#busy-send-admission-an
 prompt the only evidence that Claude took it is the main agent's own
 `UserPromptSubmit`, after its gated write applied (held
 included), whose sessions agree (`claudeCallbackSession`) and whose prompt
-`unwrapClaudeWake` unwraps exactly from the destination Launch's stored Wait
-Turn `Wrapping`; a body showing
+`unwrapClaudeWake` unwraps exactly using the destination Launch's stored Wait
+Turn `Wrapping` or the captured image's compiled startup/resume alternatives.
+It requires one unambiguous body across those alternatives; a body showing
 an escaped or raw reserved closing tag gives none.
 `RecordBusySendSighting` (`busy_send_turns.go`) binds it in one durable
 transaction, under the gate and current Launch's full captured destination,
@@ -11074,6 +11114,13 @@ in either fact order on the running Launch. Neither fact alone, Stop alone,
 ambiguous/unmatched/stale sightings nor completion after Launch End secures
 order. The provider-premise verdicts above test what Claude does after AD's
 own ordering obligations hold; they cannot excuse early AD issue.
+
+The standalone [startup/resume regression](../test/claude-live/startup-rewake/README.md)
+uses real pinned Claude with a dummy key and no runtime network to exercise
+sibling `watchPaths` timing and matcher-unsafe HOME paths. It separates the
+durable hand-over oracle from observed UserPromptSubmit wrapping and reserved-tag
+escaping; missing prompt evidence proves neither escaping nor model execution.
+Synthetic hook/CLI tests cover the claim and output plumbing, not provider intake.
 
 The sibling case binds the original parent terminal, authenticated Stop and
 one-shot continuation to an actual foreground tool, its result and both
@@ -12609,7 +12656,7 @@ window, the `pkg/api/deliverability.go` cutoffs (the window less
 hook's kill instant can overflow a `time.Duration` or `time.Time`. Without the field Claude Code
 would kill the polling hook at its own 600-second default per-hook timeout —
 discarding the hook's output with no envelope, so a late decision falls open
-into the native permission flow. The `SessionStart` `agent-director hook`
+into the native permission flow. The synchronous `SessionStart` state-tracking
 entry carries a fixed inner `"timeout": 600`
 (`sessionStartHookTimeoutSeconds`, Claude Code's current default, stated so
 a change to that default cannot move it), which does not move with the relay
@@ -12619,7 +12666,8 @@ settings: it keeps Claude Code's kill boundary above the SessionStart wait's
 [Hooks move a row only for its own
 agent](#hooks-move-a-row-only-for-its-own-agent)). The other eight hook
 events (`SubagentStart` and `SubagentStop` among them) and the `inject_help_hook` `SessionStart` entry carry no `timeout`
-and are unchanged.
+and are unchanged. See [The Claude route](#the-claude-route) for the covered
+Launch's additional async SessionStart entry.
 Any future author touching the emitted timeout, the hook's `--timeout`
 argument or the relay hook's fallback window must route through
 `EffectiveTimeoutSeconds()` — it is the single source of truth for the window
@@ -12640,7 +12688,7 @@ text remain unchanged. Cursor uses this setting through the scoped guidance
 owner above, without an extra user message or session.
 
 When `defaults.inject_help_hook = true` is set in `config.toml`,
-stage 4 also appends a second `SessionStart` entry to the synthesized
+stage 4 also appends an additional `SessionStart` entry to the synthesized
 `--settings`: a single `command` of
 `~/.config/agent-director/bin/agent-director help` (post `~` expansion).
 This mirrors the static hook `install.sh` writes into

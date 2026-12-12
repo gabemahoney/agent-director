@@ -161,8 +161,12 @@ const sessionStartHookTimeoutSeconds = 600
 //
 // A covered Claude Launch (r.BusySendCovered; SR-3.4) also gets the owned
 // FileChanged entry, in exec form with "asyncRewake": true and no timeout
-// (hookFileChanged). Covered or relay-on Claude Launches get one synchronous
-// PostToolBatch entry with no matcher or timeout; covered launches use it for steer.
+// (hookFileChanged). A second SessionStart entry matches startup|resume and
+// uses asyncRewake to claim Held work after its own identity write, without
+// a watcher. It uses the same captured image and default timeout as FileChanged.
+// Covered or relay-on Claude Launches also get one synchronous PostToolBatch
+// entry with no matcher or timeout, serving batch proof and covered steer.
+// Uncovered Launches get no busy-send wake or startup re-wake entry.
 // Other people's hooks and settings are never read, reordered or replaced.
 //
 // `statusLine` and `subagentStatusLine` carry the context-fullness callbacks
@@ -217,6 +221,14 @@ func synthesizeSettings(r Resolved, cfg config.Config) (string, error) {
 		hooks[string(evt)] = []any{entry}
 	}
 	if r.BusySendCovered {
+		// b.ar9: this hook claims startup custody without a file notification.
+		// Both composers use these settings; unsafe matcher paths need it too.
+		// Like FileChanged, asyncRewake uses the provider's default timeout.
+		hooks[string(hookSessionStart)] = append(hooks[string(hookSessionStart)].([]any), map[string]any{
+			"matcher": "startup|resume", "hooks": []any{
+				map[string]any{"type": "command", "command": exe, "args": []string{"hook", "--claude-startup-rewake"}, "asyncRewake": true},
+			},
+		})
 		// SR-3.4: the owned wake, in exec form like every agent-director
 		// hook, so its parent is the agent process the gate compares. It
 		// carries no matcher and no timeout of its own.
