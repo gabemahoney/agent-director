@@ -139,12 +139,15 @@ const (
 	PaneAnswerToolRan = "tool_ran"
 )
 
-// The proven_gone_how values (schema v7; b.146 step 2c): how Claude Code, not
+// The proven_gone_how values: how the agent, not
 // agent-director's own records, proved a request's permission dialog gone.
 // ProvenGoneToolRan: its tool ran, by the Cursor gateway's validated execution
 // proof (ProveCursorToolRan) or a Claude PostToolUse or PostToolUseFailure
 // carrying the request's tool_use_id, which no Claude or Codex request has
-// (b.wbs), so in practice Cursor's only. ProvenGoneTurnEnd:
+// (b.wbs), so in practice Cursor's only. ProvenGoneToolBatchEnd: a qualified
+// main Claude batch resolved the matching request, including a denied call;
+// owner, generation, admission/ID cuts and relay liveness are rechecked.
+// ProvenGoneTurnEnd:
 // the turn of the agent that asked ended after the request was written; the
 // main agent's Stop or idle-prompt Notification, or a Codex main agent's
 // Interrupt (Esc), or a verified Cursor main Stop/Interrupt, proves only a
@@ -161,9 +164,12 @@ const (
 // (migrateV6toV7's backfill). A relay hook's ack, a pane answer and
 // record-pane-answer prove nothing.
 const (
-	ProvenGoneToolRan   = "tool_ran"
-	ProvenGoneTurnEnd   = "turn_end"
-	ProvenGoneAgentGone = "agent_gone"
+	// ProvenGoneToolBatchEnd is a qualified main Claude batch's resolution,
+	// including denied calls. It establishes neither execution nor an answer.
+	ProvenGoneToolBatchEnd = "tool_batch_end"
+	ProvenGoneToolRan      = "tool_ran"
+	ProvenGoneTurnEnd      = "turn_end"
+	ProvenGoneAgentGone    = "agent_gone"
 )
 
 // PermissionRow is the materialized shape returned by GetPermissionRequest,
@@ -234,7 +240,7 @@ type PermissionRow struct {
 	// one that was decided but not acked. Zero when no close closed it.
 	ClosedAt time.Time
 	// ProvenGoneAt is when Claude Code proved the request's permission dialog
-	// gone (b.146 step 2c), and ProvenGoneHow how (ProvenGoneToolRan,
+	// gone, and ProvenGoneHow how (ProvenGoneToolRan, ProvenGoneToolBatchEnd,
 	// ProvenGoneTurnEnd or ProvenGoneAgentGone); zero and "" until then.
 	ProvenGoneAt  time.Time
 	ProvenGoneHow string

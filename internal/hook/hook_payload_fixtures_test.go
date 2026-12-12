@@ -252,9 +252,8 @@ var codexNotRegistered = map[string]string{
 	"SubagentStop":  "Codex subagents are untracked",
 }
 
-// claudeConditional are the Claude events internal/spawn registers only on
-// some Launches, by the constant that names each: busy send's owned wake and
-// steer, on a covered Claude Launch only (Resolved.BusySendCovered, SR-3.4).
+// claudeConditional are the extra Claude events registered outside hookEvents:
+// the covered-only wake and the covered-or-relay-on synchronous batch callback.
 var claudeConditional = map[string]string{"FileChanged": "hookFileChanged", "PostToolBatch": "hookPostToolBatch"}
 
 // TestPayloadFixtureEventsMatchRegistered: for each agent, every event

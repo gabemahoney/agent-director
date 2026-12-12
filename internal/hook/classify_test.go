@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -294,7 +295,7 @@ func TestClassifyEventAgentID(t *testing.T) {
 			if tc.wantAgentID != "" {
 				want.HealsTranscript = false
 			}
-			if res != want {
+			if !reflect.DeepEqual(res, want) {
 				t.Errorf("result = %+v; want %+v", res, want)
 			}
 		})

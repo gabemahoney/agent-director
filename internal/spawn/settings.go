@@ -57,10 +57,9 @@ var hookEvents = []hookEventName{
 const hookFileChanged hookEventName = "FileChanged"
 
 // hookPostToolBatch is busy send's owned steer (SR-3.4): registered, as a
-// synchronous hook, only for a covered Claude Launch (Resolved.BusySendCovered),
-// beside the owned wake and never as a state report. Claude Code runs it once
-// a batch of tool calls has finished; a parent's stdout may return one Steer
-// Turn prompt as additionalContext.
+// synchronous hook on covered or relay-on Claude Launches, never as a state
+// report. A main callback can prove matching permission dialogs gone; a
+// covered parent's stdout may also return one Steer Turn prompt as additionalContext.
 const hookPostToolBatch hookEventName = "PostToolBatch"
 
 var matcherFields = map[hookEventName]bool{
@@ -162,9 +161,8 @@ const sessionStartHookTimeoutSeconds = 600
 //
 // A covered Claude Launch (r.BusySendCovered; SR-3.4) also gets the owned
 // FileChanged entry, in exec form with "asyncRewake": true and no timeout
-// (hookFileChanged), and the owned PostToolBatch entry, in exec form with no
-// asyncRewake, matcher or timeout (hookPostToolBatch); an uncovered Launch's
-// settings are exactly as before.
+// (hookFileChanged). Covered or relay-on Claude Launches get one synchronous
+// PostToolBatch entry with no matcher or timeout; covered launches use it for steer.
 // Other people's hooks and settings are never read, reordered or replaced.
 //
 // `statusLine` and `subagentStatusLine` carry the context-fullness callbacks
@@ -233,8 +231,10 @@ func synthesizeSettings(r Resolved, cfg config.Config) (string, error) {
 			entries := hooks[string(hookFileChanged)].([]any)
 			hooks[string(hookFileChanged)] = append(entries, map[string]any{"matcher": wake, "hooks": []any{}})
 		}
-		// The owned steer, synchronous so its stdout reaches the running
-		// turn: exec form, no matcher and no timeout of its own.
+	}
+	if r.BusySendCovered || r.RelayMode == "on" {
+		// One synchronous entry serves covered steer and relay-on proof.
+		// Typed relay-off launches have neither consumer and keep base settings.
 		hooks[string(hookPostToolBatch)] = []any{map[string]any{"hooks": []any{
 			map[string]any{"type": "command", "command": exe, "args": []string{"hook"}},
 		}}}

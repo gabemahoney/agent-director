@@ -196,6 +196,9 @@ func ResolveAgent(raw string) (string, error) {
 // use NewState / SoftRefresh / SessionID to drive the gated row write, and
 // EventName for telemetry / log lines on unknown events.
 type ClassifyResult struct {
+	// BatchCalls is present only for a valid main Claude batch callback.
+	// A batch is completion evidence, never a state report or a tool ID claim.
+	BatchCalls []store.ClaudeBatchCall
 	// PromptID correlates a main Claude start or end, never input authority.
 	PromptID string
 	// Agent is the agent whose table classified the hook: store.AgentClaude,
@@ -466,7 +469,29 @@ func ClassifyEvent(agent string, raw json.RawMessage) (ClassifyResult, error) {
 	if agent == store.AgentCodex {
 		return classifyCodex(p), nil
 	}
-	return classifyClaude(p), nil
+	res := classifyClaude(p)
+	if res.EventName == EventNamePostToolBatch {
+		res.BatchCalls = decodeClaudeBatch(raw)
+	}
+	return res, nil
+}
+
+// Malformed or unattributed batches retain the existing steer path, but grant
+// no permission proof. Presence of agent_id (even null/empty) excludes proof.
+func decodeClaudeBatch(raw []byte) []store.ClaudeBatchCall {
+	var batch struct {
+		AgentID json.RawMessage         `json:"agent_id"`
+		Calls   []store.ClaudeBatchCall `json:"tool_calls"`
+	}
+	if json.Unmarshal(raw, &batch) != nil || len(batch.AgentID) != 0 {
+		return nil
+	}
+	for _, call := range batch.Calls {
+		if call.ToolName == "" || !json.Valid(call.ToolInput) {
+			return nil
+		}
+	}
+	return batch.Calls
 }
 
 // classifyClaude is Claude's table (SRD §5.2). Claude's session id is the
@@ -544,9 +569,8 @@ func classifyClaude(p payload) ClassifyResult {
 		res.SoftRefresh = true
 	case EventNamePostToolBatch:
 		// Busy send's owned steer (SR-3.4): a tool boundary, not a state
-		// report, turn start or end, permission resolution or proof a tool
-		// ran. Handle routes it to handleClaudeSteer, which writes no state;
-		// AgentID and both session ids decide whose boundary it is.
+		// report or turn start/end. Handle proves eligible matching main
+		// requests gone before the covered steer, without writing state.
 		res.SoftRefresh = true
 	case "SessionEnd":
 		// b.pmn: soft-refresh by default. Only mark `ended` on known-
