@@ -183,6 +183,12 @@ func TestHookCLISteerBrokenPipe(t *testing.T) {
 // before or during its write exits 0 and records uncertain or partial output.
 // A later wake writes nothing and issues no retry while that prompt is unresolved.
 func TestHookCLIWakeBrokenPipe(t *testing.T) {
+	testHookCLIWakeBrokenPipe(t, "")
+}
+
+// b.ar9: startup/resume reuse the same real-pipe failure fixture. Empty source
+// retains the original FileChanged cases and their payload/argv unchanged.
+func testHookCLIWakeBrokenPipe(t *testing.T, source string) {
 	for _, tc := range []struct {
 		name   string
 		during bool
@@ -209,10 +215,21 @@ func TestHookCLIWakeBrokenPipe(t *testing.T) {
 			if _, err := openDBForRead(t, h.home).AdmitBusySend(store.BusySendAdmissionRequest{InstanceID: id, Text: text}); err != nil {
 				t.Fatalf("AdmitBusySend: %v", err)
 			}
-			payload, err := json.Marshal(map[string]string{"hook_event_name": "FileChanged", "session_id": session,
-				"transcript_path": "/x/" + session + ".jsonl", "cwd": "/x", "file_path": wake, "event": "change"})
+			fields := map[string]string{"hook_event_name": "FileChanged", "session_id": session,
+				"transcript_path": "/x/" + session + ".jsonl", "cwd": "/x", "file_path": wake, "event": "change"}
+			filePayload, err := json.Marshal(fields)
 			if err != nil {
 				t.Fatal(err)
+			}
+			payload := filePayload
+			var args []string
+			if source != "" {
+				fields["hook_event_name"], fields["source"] = "SessionStart", source
+				payload, err = json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				args = []string{"--claude-startup-rewake"}
 			}
 
 			r, w, err := os.Pipe()
@@ -230,7 +247,7 @@ func TestHookCLIWakeBrokenPipe(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), gateHookDeadline)
 			defer cancel()
-			cmd := h.hookCmd(ctx, t, id, "", string(payload))
+			cmd := h.hookCmd(ctx, t, id, "", string(payload), args...)
 			var stdout strings.Builder
 			cmd.Stdout, cmd.Stderr = &stdout, w
 			if err := cmd.Start(); err != nil {
@@ -253,11 +270,18 @@ func TestHookCLIWakeBrokenPipe(t *testing.T) {
 			if got := issuedPromptTransports(t, db, id); !slices.Equal(got, []string{tc.want}) {
 				t.Errorf("issued prompts' transport = %q; want [%s]", got, tc.want)
 			}
+			if source != "" {
+				got := queryStrings(t, db, `SELECT place || '|' || result_class || '|' || result_final || '|' || forced
+				    FROM busy_send_messages WHERE instance_id = ? ORDER BY accepted_seq`, id)
+				if !slices.Equal(got, []string{"issued|sent_unconfirmed|0|0"}) {
+					t.Errorf("ambiguous startup custody/Result = %q; want [issued|sent_unconfirmed|0|0]", got)
+				}
+			}
 
 			// A later wake, with an ordinary blocking stderr pipe that is read.
 			ctx2, cancel2 := context.WithTimeout(context.Background(), gateHookDeadline)
 			defer cancel2()
-			cmd2 := h.hookCmd(ctx2, t, id, "", string(payload))
+			cmd2 := h.hookCmd(ctx2, t, id, "", string(payload), args...)
 			var out2, err2 strings.Builder
 			cmd2.Stdout, cmd2.Stderr = &out2, &err2
 			runErr := cmd2.Run()
@@ -266,6 +290,17 @@ func TestHookCLIWakeBrokenPipe(t *testing.T) {
 			}
 			if got := issuedPromptTransports(t, db, id); !slices.Equal(got, []string{tc.want}) {
 				t.Errorf("after a later wake, issued transports = %q; want [%s] and no retry", got, tc.want)
+			}
+			if source != "" {
+				cmd3 := h.hookCmd(ctx2, t, id, "", string(filePayload))
+				var out3, err3 strings.Builder
+				cmd3.Stdout, cmd3.Stderr = &out3, &err3
+				if err := cmd3.Run(); err != nil || out3.Len() != 0 || err3.Len() != 0 {
+					t.Errorf("later FileChanged = %v, stdout %q, stderr %q; want exit 0 and empty streams", err, out3.String(), err3.String())
+				}
+				if got := issuedPromptTransports(t, db, id); !slices.Equal(got, []string{tc.want}) {
+					t.Errorf("after FileChanged, issued transports = %q; want [%s] and no retry", got, tc.want)
+				}
 			}
 			assertNoTmuxCall(t, h.home)
 		})

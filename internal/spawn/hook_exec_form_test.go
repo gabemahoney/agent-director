@@ -31,7 +31,8 @@ var execFormEvents = map[string]bool{
 }
 
 // assertExecFormSettings checks settingsJSON: each event has exactly one
-// exec-form agent-director hook for exe; SessionStart also carries the
+// exec-form state-tracking hook for exe; covered SessionStart also carries
+// its startup|resume asyncRewake entry. SessionStart carries the
 // shell-form help entry wantHelp (exactly {type, command}, no timeout) when
 // it is non-empty. A covered Claude Launch (covered; SR-3.4) also has exactly
 // busy send's owned wake, one delivering FileChanged entry in exec form with
@@ -99,6 +100,7 @@ func assertExecFormSettings(t *testing.T, settingsJSON, exe, wantHelp string, cf
 			wantMatcher = "*"
 		}
 		var ours, help []map[string]any
+		var startup []map[string]any
 		for _, entry := range top.Hooks[evt] {
 			for k := range entry {
 				if k != "matcher" && k != "hooks" {
@@ -111,6 +113,10 @@ func assertExecFormSettings(t *testing.T, settingsJSON, exe, wantHelp string, cf
 				continue
 			}
 			cmd, _ := inner[0].(map[string]any)
+			if evt == "SessionStart" && entry["matcher"] == "startup|resume" && cmd["command"] == exe {
+				startup = append(startup, cmd)
+				continue
+			}
 			if cmd["command"] == exe {
 				ours = append(ours, cmd)
 				if entry["matcher"] != wantMatcher {
@@ -119,6 +125,13 @@ func assertExecFormSettings(t *testing.T, settingsJSON, exe, wantHelp string, cf
 			} else {
 				help = append(help, cmd)
 			}
+		}
+		var wantStartup []map[string]any
+		if evt == "SessionStart" && covered {
+			wantStartup = []map[string]any{{"type": "command", "command": exe, "args": []any{"hook", "--claude-startup-rewake"}, "asyncRewake": true}}
+		}
+		if !reflect.DeepEqual(startup, wantStartup) {
+			t.Errorf("%s: startup re-wake = %v; want %v", evt, startup, wantStartup)
 		}
 		if len(ours) != 1 {
 			t.Errorf("%s: %d agent-director hooks with command %q; want exactly 1 (entries %v)", evt, len(ours), exe, top.Hooks[evt])

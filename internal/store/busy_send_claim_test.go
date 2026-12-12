@@ -98,6 +98,68 @@ func (in *busySendInbox) claimRequest(at time.Time, race bool) store.BusySendCla
 		RaceExposed: race, IssueBudget: time.Hour, JobBudget: 2 * time.Hour, At: at}
 }
 
+// b.ar9: the selected SessionStart wrapper, not FileChanged's shorter one,
+// decides the frozen partition. This also runs against the pre-fix API.
+func TestBusySendStartupRewakePacking(t *testing.T) {
+	for _, source := range []string{"", "claude_startup", "claude_resume"} {
+		t.Run(source, func(t *testing.T) {
+			// Two separators (33+33), the two-byte gap, FileChanged's 169-byte
+			// wrapper and 9,363 body bytes fit exactly at 9,600. Either startup
+			// wrapper is larger and must split these whole Messages.
+			in := newBusySendInbox(t, strings.Repeat("a", 4681), strings.Repeat("b", 4682))
+			req := in.claimRequest(time.Time{}, true)
+			if f := reflect.ValueOf(&req).Elem().FieldByName("Source"); f.IsValid() {
+				f.SetString(source)
+			}
+			h := in.claimed(t, req)
+			want := 1
+			if source != "" {
+				want = 2
+			}
+			if len(h.Prompts) != want {
+				t.Fatalf("prompts=%d; want %d", len(h.Prompts), want)
+			}
+			if source == "" {
+				if got := h.Prompts[0].RenderedBytes; got != 9600 {
+					t.Errorf("rendered=%d; want 9600", got)
+				}
+			} else {
+				// [agent-director: message 1 of 1] LF = 33 bytes; startup's
+				// wrapper = 178 bytes, resume's = 177 bytes.
+				wrapper := int64(178)
+				if source == "claude_resume" {
+					wrapper = 177
+				}
+				if got := h.Prompts[0].RenderedBytes; got != 33+4681+wrapper {
+					t.Errorf("rendered=%d; want %d", got, 33+4681+wrapper)
+				}
+			}
+		})
+	}
+}
+
+// b.ar9: retained maximum-size Messages fit the longer startup rendering even
+// when every reserved closing tag expands; the frozen size counts the escapes.
+func TestBusySendStartupRewakeMaximumMessage(t *testing.T) {
+	for _, source := range []string{"claude_startup", "claude_resume"} {
+		t.Run(source, func(t *testing.T) {
+			in := newBusySendInbox(t, strings.Repeat("</system-reminder>", 444)+"12345678")
+			req := in.claimRequest(time.Time{}, true)
+			if f := reflect.ValueOf(&req).Elem().FieldByName("Source"); f.IsValid() {
+				f.SetString(source)
+			}
+			h := in.claimed(t, req)
+			want := int64(9543)
+			if source == "claude_resume" {
+				want = 9542
+			}
+			if len(h.Prompts) != 1 || h.Prompts[0].RenderedBytes != want {
+				t.Errorf("partition=%+v; want one %d-byte prompt", h.Prompts, want)
+			}
+		})
+	}
+}
+
 // steerRequest is claimRequest at a parent tool boundary of the running turn,
 // as Claude's PostToolBatch route claims: not race-exposed, under the Steer
 // Turn row's own measure.

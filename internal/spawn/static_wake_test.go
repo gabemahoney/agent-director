@@ -38,6 +38,7 @@ func TestClaudeStaticWakeSettings(t *testing.T) {
 	if !reflect.DeepEqual(top.Hooks["FileChanged"], want) {
 		t.Errorf("FileChanged = %#v; want delivering entry then exact watch-only entry %#v", top.Hooks["FileChanged"], want)
 	}
+	assertExecFormSettings(t, settings, "/bin/agent-director", "", config.Default(), true)
 }
 
 func TestClaudeStaticWakeSettingsG5(t *testing.T) {
@@ -58,6 +59,13 @@ func TestClaudeStaticWakeSettingsG5(t *testing.T) {
 			}
 			if got := top.Hooks["FileChanged"]; len(got) != 1 || len(got[0]) != 1 || got[0]["matcher"] != nil {
 				t.Errorf("G5 path produced a watch-only entry: %#v", got)
+			}
+			startup := top.Hooks["SessionStart"]
+			want := map[string]any{"matcher": "startup|resume", "hooks": []any{
+				map[string]any{"type": "command", "command": "/bin/agent-director", "args": []any{"hook", "--claude-startup-rewake"}, "asyncRewake": true},
+			}}
+			if len(startup) != 2 || !reflect.DeepEqual(startup[1], want) {
+				t.Errorf("G5 startup entries = %#v; want the same async re-wake", startup)
 			}
 		})
 	}

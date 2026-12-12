@@ -104,6 +104,9 @@ type HandleConfig struct {
 	// (fail-open; closed for a relayed PermissionRequest), found after
 	// ad.hook.fired is armed.
 	Agent string
+	// ClaudeStartupRewake selects the second SessionStart entry. It repeats
+	// the ordinary identity write before one ordinary, file-independent wake.
+	ClaudeStartupRewake bool
 	// ContextSource selects a native capacity callback, never a lifecycle event.
 	ContextSource string
 	Env           func(string) string
@@ -196,8 +199,8 @@ type HandleConfig struct {
 	// With a nil one no wake issues at all, for any Launch: the wake claims
 	// nothing, logs and waits readiness_unknown.
 	ClaudeStartupPrompt func(args []string) bool
-	// Stderr is the hook's error stream, where busy send's owned FileChanged
-	// wake writes its one prompt (handleClaudeWake); Handle then returns
+	// Stderr is the hook's error stream, where an owned FileChanged or
+	// startup/resume re-wake writes its one prompt; Handle then returns
 	// ErrRewake and the verb exits RewakeExitCode. cmd/agent-director wires
 	// os.Stderr and keeps the hook logger off it for that event. A nil Stderr
 	// delivers nothing.
@@ -372,7 +375,9 @@ func (hc HandleConfig) self() store.ProcessIdentity {
 //
 // Busy send's Claude route A (SR-3.4; decision 10): a covered Claude Launch's
 // owned FileChanged hook writes no state and drives one coordinator
-// invocation (handleClaudeWake). When it wrote one whole prompt to
+// invocation (handleClaudeWake). The separate startup/resume SessionStart
+// re-wake entry first repeats recordSessionStart and then makes one ordinary
+// invocation without any touch or watchPaths. When either wrote one prompt to
 // HandleConfig.Stderr, Handle returns ErrRewake and the verb exits
 // RewakeExitCode, so Claude Code takes that prompt; otherwise it returns nil
 // and the hook exits 0. While a force's call runs, that invocation is the
@@ -441,6 +446,9 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 	raw, err := ReadPayload(stdin)
 	if err != nil {
 		logf(logger, "hook: read payload: %v", err)
+		return nil
+	}
+	if hc.ClaudeStartupRewake && (hc.ContextSource != "" || !IsClaudeStartupRewake(hc.Agent, raw)) {
 		return nil
 	}
 
@@ -539,6 +547,18 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 	}
 	if res.SessionID != "" {
 		fields["session_id"] = res.SessionID
+	}
+	var startupLaunchToken string
+	if hc.ClaudeStartupRewake {
+		sp, err := st.GetSpawn(instanceID)
+		if err != nil {
+			logf(logger, "hook: startup re-wake row (instance=%s): %v", instanceID, err)
+			return nil
+		}
+		if sp.Agent != store.AgentClaude && sp.Agent != "" {
+			return nil
+		}
+		startupLaunchToken = sp.Identity.Token
 	}
 
 	if res.UnknownEvent {
@@ -693,8 +713,16 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 			return nil
 		}
 		if applied.Applied {
-			// SR-3.4: hint Held work, or return the legacy wake watch path.
-			writeClaudeWatchPath(ctx, stdout, st, hc, instanceID, gate, res, logger)
+			if hc.ClaudeStartupRewake {
+				// b.ar9: repeat the same identity write (including its finite
+				// wait), then claim without a watch, touch or force authority.
+				if handleClaudeRewake(ctx, hc.Stderr, st, hc, instanceID, gate, res, claudeStartupRewakeSource(res), startupLaunchToken, logger) {
+					return ErrRewake
+				}
+			} else {
+				// SR-3.4: hint Held work, or return the legacy wake watch path.
+				writeClaudeWatchPath(ctx, stdout, st, hc, instanceID, gate, res, logger)
+			}
 		}
 	case relayActive && res.EventName == EventNamePermissionRequest:
 		// The relay branch (b.146 rule 1): its first write records the
