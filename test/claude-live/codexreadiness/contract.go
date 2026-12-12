@@ -8,7 +8,8 @@ import (
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
-const currentProfileID = "codex-0166-fallback-20s-v12"
+const currentProfileID = "codex-0166-fallback-20s-v13"
+const retainedV12ProfileID = "codex-0166-fallback-20s-v12"
 const retainedV11ProfileID = "codex-0166-fallback-20s-v11"
 const retainedV10ProfileID = "codex-0166-fallback-20s-v10"
 const retainedV9ProfileID = "codex-0166-fallback-20s-v9"
@@ -23,19 +24,31 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 
 // Setup uses only this reviewed profile. A changed input stops setup;
 // updating a hash requires re-reading its contract.
-// Re-read for b.oxn set-notes: the text changes only
-// the caller contract. Main's send/admission inputs, SR-4.1, SR-4.2 and D7
-// remain unchanged, as does ResultMatches.
+// Re-read for the b.ek4 merge into b.oxn: Notes change only the caller
+// contract; main's Claude window/advice and send/admission inputs are retained.
+// Codex waiting/pending and manual send results, SR-4.1, SR-4.2, D7 and
+// ResultMatches remain unchanged.
 var contractInputs = map[string]string{
-	"docs/caller-contract.md":               "f6a0b7adee004cc2e34cdcd054c20c31525a16599de3e5a74b045470a52b70fc",
+	"docs/caller-contract.md":               "21cd6ef6cdfb60c23ba532e1148ee5b6015f64aa518fd61be1e7361e84ec866b",
 	"pkg/api/sendkeys.go":                   "e2556dafbb9fbfbc6bf775c02fdb9dc119ae0def82e767eacc55de04d3258c80",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
-	"pkg/api/sendkeys_legacy_submission.go": "429f8bb650037490a822e49e57b61e0df2a647a8b4f580ff4ffd87e5534404e6",
+	"pkg/api/sendkeys_legacy_submission.go": "16d566fbd93defea1fe6342fa2800ad80ee70f43e4546808bb8bcb0e084cd8f7",
 	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
 }
 
-// Keep main's v11 exact hashes for evidence loading, never for new setup.
-// The branch-only v11 recorded no evidence and is not retained.
+// Keep main 1dfe2971's exact v12 hashes for evidence loading, never for
+// new setup. The branch-only v12 recorded no evidence and is not retained.
+var retainedV12ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "43e50f7af652b3c3d2e187e499d1cd35687a139a779d76235b52da85625b6c36",
+	"pkg/api/sendkeys.go":                   "e2556dafbb9fbfbc6bf775c02fdb9dc119ae0def82e767eacc55de04d3258c80",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "16d566fbd93defea1fe6342fa2800ad80ee70f43e4546808bb8bcb0e084cd8f7",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+}
+
+// b.ek4 changes only Claude's submission window/advice and the caller-contract;
+// Codex send results and ResultMatches stay unchanged. Keep v11's exact
+// hashes (b.fd9) for evidence loading, never for new setup.
 var retainedV11ContractInputs = map[string]string{
 	"docs/caller-contract.md":               "8820a71a9782ba1c36af19eef58dbd00a2dcb70f844d78e3d7fbc476305d0c06",
 	"pkg/api/sendkeys.go":                   "e2556dafbb9fbfbc6bf775c02fdb9dc119ae0def82e767eacc55de04d3258c80",
@@ -181,6 +194,8 @@ func (p Profile) Validate() error {
 	switch p.ID {
 	case currentProfileID:
 		inputs = contractInputs
+	case retainedV12ProfileID:
+		inputs = retainedV12ContractInputs
 	case retainedV11ProfileID:
 		inputs = retainedV11ContractInputs
 	case retainedV10ProfileID:

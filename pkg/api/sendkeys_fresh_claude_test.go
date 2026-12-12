@@ -105,6 +105,60 @@ func TestSendKeysFreshClaudeProof(t *testing.T) {
 	}
 }
 
+// b.ek4: fresh waiting sends need time for the first owned turn start too.
+func TestSendKeysFreshClaudeLateHookActivity(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		delay   time.Duration
+		confirm bool
+	}{
+		{500 * time.Millisecond, true},
+		{1900 * time.Millisecond, true},
+		{2500 * time.Millisecond, true},
+		{3500 * time.Millisecond, true},
+		{5 * time.Second, true},
+		{7850 * time.Millisecond, true},
+		{9900 * time.Millisecond, true},
+		{10100 * time.Millisecond, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.delay.String(), func(t *testing.T) {
+			t.Parallel()
+			e := newNativeSubmissionEnv(t)
+			e.env.Input = nil
+			r := e.seedRow(t, killRowSpec{State: store.StateWaiting, SessionID: "fresh-session", Opts: []apitest.SpawnOption{
+				apitest.WithAgent(store.AgentClaude), apitest.WithBusySendCapabilities(nil),
+			}})
+			e.env.Sleep = e.clock.Advance
+			var sentAt time.Time
+			e.s.read = func(row api.Spawn) (api.Spawn, error) {
+				if sentAt.IsZero() {
+					sentAt = e.clock.Now()
+				}
+				if e.clock.Now().Sub(sentAt) >= tc.delay {
+					row.TurnStarts++
+				}
+				return row, nil
+			}
+			result, err := api.SendKeys(e.s, e.rec, e.env, api.SendKeysParams{InstanceID: r.ID, Text: skpText})
+			if tc.confirm {
+				if err != nil {
+					t.Errorf("owned turn start %v after Enter: %v; want success", tc.delay, err)
+				}
+				if got := jsonOf(t, result); got != "{}" {
+					t.Errorf("result = %s; want {}", got)
+				}
+			} else {
+				assertSubmissionUnconfirmed(t, err, store.StateWaiting)
+			}
+			assertInputWrites(t, e.killEnv, r, skpText)
+			if writes := e.rec.SocketCallsOf(tmux.CallSendText); len(writes) != 1 {
+				t.Errorf("text writes = %+v; want exactly one", writes)
+			}
+		})
+	}
+}
+
 func TestSendKeysFreshClaudeRefusalAndRetry(t *testing.T) {
 	t.Parallel()
 	for _, noEnter := range []bool{false, true} {
