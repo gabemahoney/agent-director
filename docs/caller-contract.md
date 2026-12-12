@@ -1867,6 +1867,10 @@ only while it shows `idle_screen`.
   `idle_screen` row can omit `displayed_state` for this reader's timeout;
   selection is never widened or refilled.
   `--state needs_intelligence` is accepted and matches only a row showing it.
+  Values are exact and case-sensitive. An unknown value refuses the whole
+  call with `ErrInvalidFlags` before rows are read, even when another value
+  is valid. The error quotes the value and lists accepted states. The same
+  rule applies to MCP's `state` array and the Go client's state filter.
 - **Detection happens on checks.** Nothing runs between your calls and
   nothing changes on a timer. With settling off, the shared `idle_screen`
   episode starts at the check that commits its entry; see

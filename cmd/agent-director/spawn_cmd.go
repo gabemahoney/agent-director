@@ -713,7 +713,7 @@ func makeTemplateFlagSet(p *pkgapi.MakeTemplateParams, labelKVs *map[string]stri
 func listFlagSet(p *pkgapi.ListParams, stateRaw *string, labels *[]string) *flag.FlagSet {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	fs.StringVar(stateRaw, "state", "", "comma-separated states to filter (e.g. waiting,working)")
+	fs.StringVar(stateRaw, "state", "", "comma-separated states to filter (case-sensitive; unknown values refuse the call with ErrInvalidFlags)")
 	fs.Var(newStringSlice(labels), "label", "label k=v filter (repeatable; multiple AND together)")
 	fs.StringVar(&p.Parent, "parent", "", "filter by parent_id exact match")
 	fs.StringVar(&p.Cwd, "cwd", "", "filter by canonicalized cwd exact match")

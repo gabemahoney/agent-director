@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -107,9 +109,9 @@ func TestListEmptyAgentAvailability(t *testing.T) {
 	}
 }
 
-// TestListFailures: a negative limit (b.c4n) and a label not in key=value form
-// with a non-empty key are refused before the store read, and every failure
-// encodes spawns as [] (b.hbt).
+// TestListFailures: a negative limit (b.c4n), a label not in key=value form
+// with a non-empty key and an unknown state (b.jdg) are refused before the
+// store read, and every failure encodes spawns as [] (b.hbt).
 func TestListFailures(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -119,6 +121,7 @@ func TestListFailures(t *testing.T) {
 		"label with no separator": {api.ListParams{Labels: []string{"foo"}}, api.ErrListInvalidLabel},
 		"label with an empty key": {api.ListParams{Labels: []string{"=value"}}, api.ErrListInvalidLabel},
 		"negative limit":          {api.ListParams{Limit: -1}, api.ErrInvalidFlags},
+		"unknown state":           {api.ListParams{State: []string{"bogusstate"}}, api.ErrInvalidFlags},
 		"store read fails":        {api.ListParams{Labels: []string{"k=v"}}, errSentinel},
 	} {
 		res, err := api.List(failingListStore{}, api.RelayView{}, tc.p)
@@ -128,6 +131,63 @@ func TestListFailures(t *testing.T) {
 		if got := jsonOf(t, res); got != `{"spawns":[]}` {
 			t.Errorf("%s: List = %s; want {\"spawns\":[]}", name, got)
 		}
+	}
+}
+
+// b.jdg: Client.List refuses unknown states, including a mixed selection,
+// without normalizing spelling or case; every store state remains accepted.
+func TestListClientStateValidation(t *testing.T) {
+	t.Parallel()
+	c, err := api.New(api.Options{
+		StorePath:       filepath.Join(t.TempDir(), "state.db"),
+		ConfigPath:      filepath.Join(t.TempDir(), "config.toml"),
+		TmuxClient:      tmuxfix.NewRecorder(),
+		CreateIfMissing: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	accepted := []string{
+		store.StatePending, store.StateWaiting, store.StateWorking,
+		store.StateAskUser, store.StateCheckPermission, store.StateEnded,
+		store.StateMissing, store.StateNeedsIntelligence, store.StateIdleScreen,
+	}
+	for _, tc := range []struct {
+		states []string
+		bad    string
+	}{
+		{[]string{"bogusstate"}, "bogusstate"},
+		{[]string{"check-permission"}, "check-permission"},
+		{[]string{"idle"}, "idle"},
+		{[]string{"Waiting"}, "Waiting"},
+		{[]string{store.StateWaiting, "bogusstate"}, "bogusstate"},
+	} {
+		t.Run(strings.Join(tc.states, ","), func(t *testing.T) {
+			res, err := c.List(api.ListParams{State: tc.states})
+			if !errors.Is(err, api.ErrInvalidFlags) {
+				t.Fatalf("List(%q) = %+v, %v; want ErrInvalidFlags", tc.states, res, err)
+			}
+			if !strings.Contains(err.Error(), strconv.Quote(tc.bad)) {
+				t.Errorf("error %q does not name quoted value %q", err, tc.bad)
+			}
+			for _, state := range accepted {
+				if !strings.Contains(err.Error(), state) {
+					t.Errorf("error %q does not list accepted state %q", err, state)
+				}
+			}
+			if got := jsonOf(t, res); got != `{"spawns":[]}` {
+				t.Errorf("List failure = %s; want empty spawns", got)
+			}
+		})
+	}
+	for _, state := range accepted {
+		t.Run(state, func(t *testing.T) {
+			res, err := c.List(api.ListParams{State: []string{state}})
+			if err != nil || jsonOf(t, res) != `{"spawns":[]}` {
+				t.Fatalf("List(%q) = %+v, %v; want success on empty store", state, res, err)
+			}
+		})
 	}
 }
 
