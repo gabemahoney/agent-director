@@ -628,7 +628,7 @@ Light rows; other fields: get-many. Filters AND then limit; check fixed IDs. Uno
 
 ### Input schema
 
-- `state`: type=[]string, required=false — Filter by state. Multiple values OR together. Comma-separated on CLI; JSON array via MCP. A row matches when its state or its displayed_state is one of the values, so `working` keeps a working row that shows `idle_screen`, and `idle_screen` keeps it too; `needs_intelligence` is accepted and matches only a row showing it. Applied before limit. Selection uses stored state/display facts; checks retain those IDs even after a state change.
+- `state`: type=[]string, required=false — Filter by state. Multiple values OR together. Comma-separated on CLI; JSON array via MCP. Values are case-sensitive. An unknown value refuses the entire call with `ErrInvalidFlags`, naming the value and accepted states. A row matches when its state or its displayed_state is one of the values, so `working` keeps a working row that shows `idle_screen`, and `idle_screen` keeps it too; `needs_intelligence` is accepted and matches only a row showing it. Applied before limit. Selection uses stored state/display facts; checks retain those IDs even after a state change.
 - `label`: type=[]string, required=false — Filter by label k=v. Repeatable on CLI; each entry must contain a literal `=`. Multiple entries AND together.
 - `parent`: type=string, required=false — Filter by parent_id exact match.
 - `cwd`: type=string, required=false — Filter by canonicalized cwd exact match.

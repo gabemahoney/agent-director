@@ -1492,7 +1492,7 @@ var Verbs = []VerbDef{
 			{
 				Name:          "state",
 				Type:          "[]string",
-				Description:   "Filter by state. Multiple values OR together. Comma-separated on CLI; JSON array via MCP. A row matches when its state or its displayed_state is one of the values, so `working` keeps a working row that shows `idle_screen`, and `idle_screen` keeps it too; `needs_intelligence` is accepted and matches only a row showing it. Applied before limit. Selection uses stored state/display facts; checks retain those IDs even after a state change.",
+				Description:   "Filter by state. Multiple values OR together. Comma-separated on CLI; JSON array via MCP. Values are case-sensitive. An unknown value refuses the entire call with `ErrInvalidFlags`, naming the value and accepted states. A row matches when its state or its displayed_state is one of the values, so `working` keeps a working row that shows `idle_screen`, and `idle_screen` keeps it too; `needs_intelligence` is accepted and matches only a row showing it. Applied before limit. Selection uses stored state/display facts; checks retain those IDs even after a state change.",
 				Required:      false,
 				Nullable:      false,
 				AllowEmpty:    true,
