@@ -135,7 +135,7 @@ func TestLoadTemplateUnreadable(t *testing.T) {
 	for _, kind := range []string{"mode-000", "directory"} {
 		t.Run(kind, func(t *testing.T) {
 			if kind == "mode-000" && os.Geteuid() == 0 {
-					t.Skip("root can read mode-000 Templates; run as an unprivileged user")
+				t.Skip("root can read mode-000 Templates; run as an unprivileged user")
 			}
 			const name = "unreadable"
 			dir := templatesDir(t)
