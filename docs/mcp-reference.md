@@ -81,6 +81,7 @@ Launch tmux; Claude needs delivery busy_send/typed via call/Template. Returns in
 - `ErrTmuxUnresponsive`
 - `ErrTmuxSessionConflict`
 - `ErrTemplateNotFound`
+- `ErrTemplateUnreadable`
 - `ErrTemplateMalformed`
 - `ErrTemplateAgentMissing`
 - `ErrTemplateNameUnsafe`
@@ -513,6 +514,7 @@ Resume latest ended/missing: saved args/env/cwd/transcript; new tmux. Claude nee
 - `ErrTmuxUnresponsive`
 - `ErrTmuxSessionConflict`
 - `ErrTemplateMalformed`
+- `ErrTemplateUnreadable`
 - `ErrTemplateAgentMissing`
 - `ErrTemplateNameUnsafe`
 

@@ -528,6 +528,8 @@ export class ErrListInvalidLabel extends AgentDirectorError {}
 export class ErrTemplateNameUnsafe extends AgentDirectorError {}
 /** Mirrors ErrTemplateNotFound (package: config) */
 export class ErrTemplateNotFound extends AgentDirectorError {}
+/** Mirrors ErrTemplateUnreadable (package: config) */
+export class ErrTemplateUnreadable extends AgentDirectorError {}
 /** Mirrors ErrTemplateMalformed (package: config) */
 export class ErrTemplateMalformed extends AgentDirectorError {}
 /** Mirrors ErrTemplateExists (package: config) */
@@ -730,6 +732,7 @@ const ERROR_TABLE = {
   // config package
   ErrTemplateNameUnsafe,
   ErrTemplateNotFound,
+  ErrTemplateUnreadable,
   ErrTemplateMalformed,
   ErrTemplateExists,
   ErrTemplateAgentMissing,
