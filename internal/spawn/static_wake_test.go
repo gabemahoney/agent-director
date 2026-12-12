@@ -38,7 +38,7 @@ func TestClaudeStaticWakeSettings(t *testing.T) {
 	if !reflect.DeepEqual(top.Hooks["FileChanged"], want) {
 		t.Errorf("FileChanged = %#v; want delivering entry then exact watch-only entry %#v", top.Hooks["FileChanged"], want)
 	}
-	assertExecFormSettings(t, settings, "/bin/agent-director", "", config.Default(), true)
+	assertExecFormSettings(t, settings, "/bin/agent-director", "", config.Default(), true, r.RelayMode)
 }
 
 func TestClaudeStaticWakeSettingsG5(t *testing.T) {

@@ -121,12 +121,23 @@ There is no fixed-time guarantee for its write. For the current-turn checks
 on each effect, hookless turn ends and remaining delayed-event limits, see
 [Lost end-of-turn reports](caller-contract.md#lost-end-of-turn-reports).
 
+### Claude tool-batch proof
+
+Covered Claude launches and typed relay-on Claude launches register one
+synchronous exec-form `PostToolBatch` entry. It reports no state and returns
+no permission decision. With relay on, it first attempts
+[`tool_batch_end` dialog proof](permissions.md#the-dialog-hold), then offers
+busy-send steer delivery when covered. Typed relay-off launches do not
+register this hook. Launch settings take effect at spawn, relaunch or resume;
+an already running launch needs relaunch or resume to acquire the hook.
+
 ### Busy-send delivery to a covered Claude launch
 
 A Claude launch that busy send covers registers a delivering `FileChanged`
 entry with no matcher and `asyncRewake`, followed by a watch-only entry whose
-matcher is the absolute wake path and whose `hooks` list is empty. It also
-registers one synchronous `PostToolBatch` entry. These report no state.
+matcher is the absolute wake path and whose `hooks` list is empty. These and
+the [shared `PostToolBatch` entry](#claude-tool-batch-proof) report no state.
+
 A second `SessionStart` entry matches `startup|resume` and uses `asyncRewake`
 with no explicit timeout. It repeats the session/state write, preserving
 [active states](#sessionstart-active-states), then attempts one ordinary
@@ -178,7 +189,8 @@ identify a predecessor.
 
 When a batch of the main agent's tool calls finishes, the `PostToolBatch`
 hook can hand [Steer Turn](caller-contract.md#steer-turn-delivery) Messages
-into the running turn. It writes at most one prompt to stdout, as
+into the running turn after attempting permission proof. It writes at most
+one prompt to stdout, as
 `{"hookSpecificOutput":{"additionalContext":"<prompt>","hookEventName":"PostToolBatch"}}`
 and a newline, or nothing, and always exits 0. It returns no permission
 decision. It too first finishes a force call that never ended.

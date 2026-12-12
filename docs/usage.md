@@ -821,6 +821,8 @@ still awaits an answer, so follow each request you track with
 `proven_gone_at` and `proven_gone_how` say when and how the agent itself
 showed the request's dialog gone: `tool_ran` (see
 [Cursor permissions](permissions.md#cursor-spawns)),
+`tool_batch_end` (a qualified main Claude batch; see
+[The dialog hold](permissions.md#the-dialog-hold)),
 `turn_end` (an eligible main request
 was written before the main turn ended, or a Claude subagent's request
 before that subagent's turn ended, see [The dialog hold](permissions.md#the-dialog-hold);
