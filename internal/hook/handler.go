@@ -435,6 +435,23 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 		_ = trail.Emit(ctx, "ad.hook.fired", fields)
 	}()
 
+	// Rejections expose attribution only, never partial payload contents.
+	rejectPayload := func(event string, bound, minimumBytes int64) {
+		agent, err := ResolveAgent(hc.Agent)
+		if err != nil {
+			agent = hc.Agent
+		}
+		instanceID, _ := ResolveInstanceID(env)
+		if instanceID != "" {
+			fields["instance_id"] = instanceID
+		}
+		if event != "" {
+			fields["event_name"] = event
+		}
+		logf(logger, "hook: read payload (instance=%q, agent=%q, event=%q, read_at_least=%d): payload exceeds %d MiB",
+			instanceID, agent, event, minimumBytes, bound>>20)
+	}
+
 	// Read the payload BEFORE resolving instance id so we can peek the
 	// event name from the raw bytes (b.45p). A payload-read failure is
 	// the one pre-classify error that genuinely cannot know the event
@@ -445,17 +462,26 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 	// process's allow.
 	raw, err := ReadPayload(stdin)
 	if err != nil {
-		logf(logger, "hook: read payload: %v", err)
+		if errors.Is(err, ErrPayloadTooLarge) {
+			rejectPayload("", MaxPayloadBytes, MaxPayloadBytes+1)
+		} else {
+			logf(logger, "hook: read payload: %v", err)
+		}
+		return nil
+	}
+	// Identify the event before any post-read failure. Claude/Codex peeks
+	// ignore unrelated field types; Cursor keeps its strict decode. An
+	// unreadable event name still silences the PermissionRequest envelope.
+	eventName := PeekEventNameForAgent(hc.Agent, raw)
+	if eventName == EventNamePermissionRequest && int64(len(raw)) > MaxPermissionPayloadBytes {
+		// Main's former read cap rejected this event without a deny envelope,
+		// regardless of relay mode. Preserve that storage/output boundary.
+		rejectPayload(eventName, MaxPermissionPayloadBytes, int64(len(raw)))
 		return nil
 	}
 	if hc.ClaudeStartupRewake && (hc.ContextSource != "" || !IsClaudeStartupRewake(hc.Agent, raw)) {
 		return nil
 	}
-
-	// Identify the event before any post-read failure. Claude/Codex peeks
-	// ignore unrelated field types; Cursor keeps its strict decode. An
-	// unreadable event name still silences the PermissionRequest envelope.
-	eventName := PeekEventNameForAgent(hc.Agent, raw)
 
 	// failClosed emits a deny envelope ONLY when this invocation is a
 	// PermissionRequest AND relay mode is on (SRD §6.4). Non-permission
@@ -536,7 +562,7 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 	}
 	res, err := ClassifyEvent(agent, raw)
 	if err != nil {
-		failClosed(fmt.Sprintf("classify (instance=%s): %v", instanceID, err))
+		failClosed(fmt.Sprintf("classify (instance=%s, agent=%s, payload_bytes=%d): invalid payload (%T)", instanceID, agent, len(raw), err))
 		return nil
 	}
 	if res.EventName != "" {
@@ -771,7 +797,7 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 			if recorder, ok := st.(relayOffRecorder); ok {
 				pp, decodeErr := readPermissionPayload(raw)
 				if decodeErr != nil {
-					logf(logger, "hook: unmarshal permission payload (instance=%s): %v", instanceID, decodeErr)
+					logf(logger, "hook: unmarshal permission payload (instance=%s, payload_bytes=%d): %T", instanceID, len(raw), decodeErr)
 				}
 				prompt := store.RelayOffPrompt{ToolName: pp.ToolName, ToolInput: string(pp.ToolInput), AgentID: res.AgentID}
 				upsertOutcome, applied, err = recorder.ApplyRelayOffPermission(instanceID, gate, prompt, transcriptPath, jsonlPresent)

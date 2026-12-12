@@ -174,20 +174,28 @@ func runHook() (exit int) {
 	// Stdin is consumed here and passed to Handle via a bytes.Reader so
 	// Handle's own ReadPayload still works, before other I/O.
 	//
-	// A stdin-read failure leaves stdinRaw empty and eventName "",
-	// which forces earlyFailClosed into silent mode — fail-open is
-	// the correct b.45p-safe default when we don't know what the
-	// event was. Handle's own ReadPayload will then also fail and
-	// log, exiting silently.
-	stdinRaw, _ := io.ReadAll(io.LimitReader(os.Stdin, hook.MaxPayloadBytes+1))
+	// Retain only a one-byte probe past the selected bound. An oversized
+	// report cannot identify an event, even if it is complete JSON padded
+	// with whitespace: early failures must stay silent (b.45p). Handle's
+	// ReadPayload rejects that same buffer and logs the exceeded bound.
 	args := parseHookArgs(os.Args[2:])
-	startupRewake := args.claudeStartupRewake && args.contextSource == "" && hook.IsClaudeStartupRewake(args.agent, stdinRaw)
+	payloadLimit := hook.MaxPayloadBytes
+	if args.contextSource != "" {
+		payloadLimit = maxNonLifecyclePayloadBytes
+	}
+	stdinRaw, _ := io.ReadAll(io.LimitReader(os.Stdin, payloadLimit+1))
+	withinLimit := int64(len(stdinRaw)) <= payloadLimit
+	startupRewake := withinLimit && args.claudeStartupRewake && args.contextSource == "" && hook.IsClaudeStartupRewake(args.agent, stdinRaw)
 	if args.claudeStartupRewake && !startupRewake {
 		// This internal mode has no authority on another event/provider,
 		// malformed payload, subagent or context callback, even for a relay.
 		return hookExitCode
 	}
-	eventName := hook.PeekEventNameForAgent(args.agent, stdinRaw)
+	eventName := ""
+	if withinLimit {
+		eventName = hook.PeekEventNameForAgent(args.agent, stdinRaw)
+	}
+	oversizedPermission := eventName == hook.EventNamePermissionRequest && int64(len(stdinRaw)) > hook.MaxPermissionPayloadBytes
 	wakeOutput := eventName == hook.EventNameFileChanged || startupRewake
 	if wakeOutput {
 		// Busy send's owned wake (SR-3.4): its stderr is the prompt it may
@@ -211,7 +219,7 @@ func runHook() (exit int) {
 		defer func() {
 			exit = forwardContextStatusline(args.contextForward, io.MultiReader(bytes.NewReader(stdinRaw), os.Stdin))
 		}()
-		if int64(len(stdinRaw)) > hook.MaxPayloadBytes {
+		if !withinLimit {
 			return hookExitCode
 		}
 	}
@@ -220,13 +228,13 @@ func runHook() (exit int) {
 	// errors.log, and before the trail and the store: a refused hook creates
 	// nothing. It fails open (exit 0); wake-output hooks and context callbacks
 	// stay silent, while other hooks write one diagnostic line on stderr. A
-	// relayed PermissionRequest still gets its deny, as for any failure
-	// before Handle.
+	// relayed PermissionRequest within its size bound still gets its deny,
+	// as for any other failure before Handle.
 	if err := hookOldLayout(args.agent); err != nil {
 		if args.contextSource == "" && !wakeOutput {
 			hookLog(log.New(os.Stderr, "agent-director-hook ", log.LstdFlags), "hook: %v", err)
 		}
-		if relayActive && eventName == hook.EventNamePermissionRequest {
+		if relayActive && !oversizedPermission && eventName == hook.EventNamePermissionRequest {
 			fmt.Fprintln(stdout, hook.EncodeDecision(eventName, "deny", ""))
 		}
 		return hookExitCode
@@ -252,6 +260,14 @@ func runHook() (exit int) {
 	// first Emit (SR-A-7.6).
 	trail.SetLogger(logger)
 
+	if !withinLimit || oversizedPermission {
+		// Use Handle's fail-open rejection before config/store failures could
+		// hide attribution or emit a deny. Neither size rejection uses its nil store.
+		_ = hook.Handle(context.Background(), bytes.NewReader(stdinRaw), stdout, nil,
+			hook.HandleConfig{Agent: args.agent, Env: hook.OSGetenv}, logger)
+		return hookExitCode
+	}
+
 	// Pre-Handle fail-closed: if relay is active AND we know this is
 	// a PermissionRequest event AND we can't get far enough to even
 	// invoke hook.Handle, emit deny here. Handle itself owns
@@ -261,7 +277,7 @@ func runHook() (exit int) {
 	// tool, racing the legitimate PermissionRequest sibling process.
 	earlyFailClosed := func(why string) {
 		hookLog(logger, "hook: %s", why)
-		if relayActive && eventName == hook.EventNamePermissionRequest {
+		if relayActive && !oversizedPermission && eventName == hook.EventNamePermissionRequest {
 			fmt.Fprintln(stdout, hook.EncodeDecision(eventName, "deny", ""))
 		}
 	}
@@ -684,7 +700,7 @@ type codexHelpSpecific struct {
 // source included (compact too). A Codex agent that runs `agent-director help`
 // in its own shell has the signal but no such payload, so it gets the plain
 // form. It reads stdin only when the signal is set, through the bounded reader
-// (not a terminal, hook.MaxPayloadBytes, deadline), so it never blocks past
+// (not a terminal, maxNonLifecyclePayloadBytes, deadline), so it never blocks past
 // the deadline and writes nothing. Every failure (a terminal, empty input,
 // input held open past the deadline, not JSON, another event, no signal)
 // reports false: the caller prints the plain form.

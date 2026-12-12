@@ -237,7 +237,7 @@ func runRelay(ctx context.Context, stdout io.Writer, hs HookStore, hc HandleConf
 	if err != nil {
 		// Continue with what was read, but log so a post-mortem can see why
 		// an audit row is blank.
-		logf(logger, "relay: unmarshal payload (instance=%s): %v", instanceID, err)
+		logf(logger, "relay: unmarshal payload (instance=%s, payload_bytes=%d): %T", instanceID, len(in.raw), err)
 	}
 	toolInput := string(pp.ToolInput)
 
