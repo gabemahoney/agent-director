@@ -26735,11 +26735,15 @@ matrices remain in `internal/installversion`.
 
 `test/install-sh/release_fixture_test.go` builds a released pair from its
 git tag or commit, as the release builds it, for the cases that start from a
-genuine previous install rather than the stand-in.
+genuine previous install rather than the stand-in. Declare every revision in
+`test/install-sh/release-revisions.txt`; the shell fixture reads its `advice`
+row. The sandbox image preloads their modules for offline builds, checked
+against each revision's `go.sum` by `TestGenuineReleaseModulesInSandboxImage`.
 
-- `releaseBuildOf(rev)` exports the commit with `git archive` and builds
-  `agent-director` and `agent-director-admin` once per test binary run with
-  `CGO_ENABLED=0`, `-trimpath` and the release's `-X` version and commit stamps
+- `releaseBuildOf(rev)` refuses undeclared revisions before consulting its
+  build cache or running git, then exports the commit with `git archive`.
+  It builds `agent-director` and `agent-director-admin` once per test binary
+  run with `CGO_ENABLED=0`, `-trimpath` and the release's `-X` version and commit stamps
   (the version from that commit's `pkg/ts-bun-client/package.json`). It
   returns the pair and that commit's `install.sh`. A rev not in the checkout
   wraps `errReleaseAbsent`. `releaseFixtureShutdown`, which `TestMain`
