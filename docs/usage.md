@@ -638,7 +638,7 @@ These cases show a record late or oddly:
 A record stays `running` until a stop signal arrives: a stop event, or for a
 foreground subagent its finished launch result. It also stays `running` when
 its subagent ends with no stop event (for example when the user interrupts it),
-and when its stop event and its launch result are both over the 1 MiB payload
+and when its stop event and its launch result are both over the 32 MiB payload
 limit (see [Fail-open invariant](hooks.md#fail-open-invariant)). A later stop
 turns a record `lost` only in one case, described next: a `running` background
 record of the agent's current launch whose stop event was dropped or never

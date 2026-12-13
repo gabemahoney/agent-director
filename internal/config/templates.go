@@ -38,6 +38,9 @@ var ErrTemplateNotFound = errors.New("ErrTemplateNotFound")
 // busy_send or typed in the template or on the call.
 var ErrTemplateMalformed = errors.New("ErrTemplateMalformed")
 
+// ErrTemplateUnreadable is returned when a template exists but cannot be read.
+var ErrTemplateUnreadable = errors.New("ErrTemplateUnreadable")
+
 // ErrTemplateAgentMissing is returned when a template holds a non-empty
 // agent_args and names no agent: make-template refuses to write one, and a
 // spawn that loads a hand-made or copied one refuses it, whatever agent the

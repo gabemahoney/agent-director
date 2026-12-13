@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -231,11 +232,26 @@ func (f *fakeFindMissingStore) ids(op string) []string {
 
 // recordingLogger captures Printf lines so per-row error tests can assert the continue-and-log behaviour.
 type recordingLogger struct {
-	lines []string
+	mu      sync.Mutex
+	lines   []string
+	forward api.FindMissingLogger
 }
 
 func (r *recordingLogger) Printf(format string, v ...any) {
-	r.lines = append(r.lines, fmt.Sprintf(format, v...))
+	line := fmt.Sprintf(format, v...)
+	r.mu.Lock()
+	r.lines = append(r.lines, line)
+	r.mu.Unlock()
+	if r.forward != nil {
+		r.forward.Printf(format, v...)
+	}
+}
+
+// snapshot copies the log without waiting for the sweep or its forwarded logger.
+func (r *recordingLogger) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.lines)
 }
 
 // fmGrace and fmBudget are the default pending grace period (SR-11.2) and sweep budget (SR-13.5) every sweep
@@ -244,6 +260,15 @@ var (
 	fmGrace  = time.Duration(config.DefaultPendingGraceSeconds) * time.Second
 	fmBudget = time.Duration(config.DefaultSweepBudgetSeconds) * time.Second
 )
+
+// fmStoreWorkBudget gives incidental real-store work headroom under -race.
+const fmStoreWorkBudget = 5 * time.Minute
+
+// fmStore returns a borrowed sweep-test view; close only its owning Store.
+// Install SQLite observers on the owner before making this or any other view.
+func fmStore(s *store.Store) *store.Store {
+	return s.WithImmediateWorkBudgetForTest(fmStoreWorkBudget)
+}
 
 // fmBudgetSpent is a non-positive sweep budget: no tmux call is made and every row reaching the lookup is
 // Skipped (not_run), so it gets the "not called" note.
@@ -276,7 +301,34 @@ type fmSweep struct {
 // Must use: every pkg/api sweep test goes through it (or mustSweep / mustFindMissing) with a tmuxfix.Recorder
 // and procfix.Checker, never a second store, tmux or process-checker fake and never real waiting; a budget or
 // timeout is reached through the Recorder's virtual time on the shared tmuxfix.Clock (or fmBudgetSpent).
-func runFindMissing(s api.FindMissingStore, pc api.ProcChecker, o fmSweep) (api.FindMissingResult, error) {
+// Concrete real stores get fmStore's execution budget; wrappers must embed that view themselves.
+// Cleanup snapshots diagnostics on failure without waiting for an unfinished sweep.
+func runFindMissing(t *testing.T, s api.FindMissingStore, pc api.ProcChecker, o fmSweep) (res api.FindMissingResult, err error) {
+	t.Helper()
+	lg, ok := o.lg.(*recordingLogger)
+	if !ok {
+		lg = &recordingLogger{forward: o.lg}
+		o.lg = lg
+	}
+	var diagnosticMu sync.Mutex
+	var completed bool
+	var diagnosticResult api.FindMissingResult
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		diagnosticMu.Lock()
+		result, done := diagnosticResult, completed
+		diagnosticMu.Unlock()
+		if !done {
+			t.Logf("sweep still running; sweep log = %q", lg.snapshot())
+			return
+		}
+		dumpSweepOnFailure(t, result, lg)
+	})
+	if real, ok := s.(*store.Store); ok {
+		s = fmStore(real)
+	}
 	if o.grace == 0 {
 		o.grace = fmGrace
 	}
@@ -293,23 +345,25 @@ func runFindMissing(s api.FindMissingStore, pc api.ProcChecker, o fmSweep) (api.
 		o.tmux.WithVirtualTime(o.clock, tmux.Timeouts{})
 		o.now = o.clock.Now
 	}
-	if o.lg == nil {
-		o.lg = &recordingLogger{}
-	}
 	if o.ctx == nil {
 		o.ctx = context.Background()
 	}
 	if o.canonical {
-		return api.Sweep(o.ctx, s, o.tmux, pc, o.grace, o.budget, o.now, o.lg)
+		res, err = api.Sweep(o.ctx, s, o.tmux, pc, o.grace, o.budget, o.now, o.lg)
+	} else {
+		res, err = api.FindMissing(o.ctx, s, o.tmux, pc, o.grace, o.budget, o.now, o.lg)
 	}
-	return api.FindMissing(o.ctx, s, o.tmux, pc, o.grace, o.budget, o.now, o.lg)
+	diagnosticMu.Lock()
+	diagnosticResult, completed = res, true
+	diagnosticMu.Unlock()
+	return res, err
 }
 
 // mustSweep is runFindMissing with o, failing the test on a sweep error or, on the fake store, a write not
 // guarded on its row's guard.
 func mustSweep(t *testing.T, s api.FindMissingStore, pc api.ProcChecker, o fmSweep) api.FindMissingResult {
 	t.Helper()
-	res, err := runFindMissing(s, pc, o)
+	res, err := runFindMissing(t, s, pc, o)
 	if err != nil {
 		t.Fatalf("FindMissing: %v", err)
 	}
@@ -325,18 +379,18 @@ func sweepFrom(t *testing.T, s api.FindMissingStore, pc api.ProcChecker, o fmSwe
 	t.Helper()
 	lg, ok := o.lg.(*recordingLogger)
 	if !ok {
-		lg = &recordingLogger{}
+		lg = &recordingLogger{forward: o.lg}
 		o.lg = lg
 	}
 	before := trailLen(t)
 	return mustSweep(t, s, pc, o), lg, before
 }
 
-// dumpSweepOnFailure is deferred by real-store assertions to retain write errors and per-row outcomes.
+// dumpSweepOnFailure retains write errors and per-row outcomes after the caller's assertions.
 func dumpSweepOnFailure(t *testing.T, res api.FindMissingResult, lg *recordingLogger) {
 	t.Helper()
 	if t.Failed() {
-		t.Logf("sweep log = %q; checks = %s", lg.lines, jsonOf(t, res.Checks))
+		t.Logf("sweep log = %q; checks = %s", lg.snapshot(), jsonOf(t, res.Checks))
 	}
 }
 

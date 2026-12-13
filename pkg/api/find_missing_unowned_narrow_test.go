@@ -29,7 +29,7 @@ func TestFindMissingUnownedSessionsNarrowStore(t *testing.T) {
 		// Even a real orphan cannot be reported without complete membership.
 		e.rec.SeedSessions(reportSocket(), tmuxfix.SeedSession{Name: "unknown",
 			Label: tmuxfix.Valid(tmuxfix.Token, "unknown", e.st.StoreID())})
-		narrow := struct{ api.FindMissingStore }{e.st}
+		narrow := struct{ api.FindMissingStore }{fmStore(e.st)}
 		started := e.clock.Now()
 		res := mustSweep(t, narrow, e.pc, fmSweep{canonical: canonical, tmux: e.rec, clock: e.clock})
 		if got := unownedOf(t, res); got == nil || len(got) != 0 {

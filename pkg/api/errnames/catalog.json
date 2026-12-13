@@ -210,6 +210,11 @@
     "description": ""
   },
   {
+    "name": "ErrTemplateUnreadable",
+    "package": "config",
+    "description": "The named Template exists but cannot be read (for example, because of its permissions). Nothing was written or launched; fix the file and retry."
+  },
+  {
     "name": "ErrTemplateMalformed",
     "package": "config",
     "description": ""

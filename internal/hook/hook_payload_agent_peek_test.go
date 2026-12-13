@@ -87,7 +87,7 @@ func TestRelayNumericSessionIDUsesAgentPeekPolicy(t *testing.T) {
 			if out.String() != want {
 				t.Errorf("strict decode stdout = %q; want %q", out.String(), want)
 			}
-			wantLog := "hook: classify (instance=" + id + "): json: cannot unmarshal number into Go struct field payload.session_id of type string\n"
+			wantLog := fmt.Sprintf("hook: classify (instance=%s, agent=%s, payload_bytes=%d): invalid payload (*json.UnmarshalTypeError)\n", id, rowAgent, len(raw))
 			if logs.String() != wantLog {
 				t.Errorf("log = %q; want %q", logs.String(), wantLog)
 			}
@@ -101,27 +101,27 @@ func TestRelayNumericSessionIDUsesAgentPeekPolicy(t *testing.T) {
 // classification fails, without changing the row (including row_version).
 func TestRelayClassifierFailureDeniesKnownPermission(t *testing.T) {
 	type testCase struct {
-		name, agent, fixture, key, jsonType string
-		value                               any
-		fields                              map[string]any
-		silent, relayOff, capacity          bool
+		name, agent, fixture, key  string
+		value                      any
+		fields                     map[string]any
+		silent, relayOff, capacity bool
 	}
 	var cases []testCase
 	for _, key := range hook.StrictPayloadFieldsForTest {
 		if key != "hook_event_name" {
-			cases = append(cases, testCase{name: "claude/" + key, agent: "claude", key: key, value: 12345, jsonType: "number"})
+			cases = append(cases, testCase{name: "claude/" + key, agent: "claude", key: key, value: 12345})
 		}
 	}
 	cases = append(cases,
-		testCase{name: "default/tool_name", key: "tool_name", value: 12345, jsonType: "number"},
-		testCase{name: "codex/tool_name", agent: "codex", fixture: "codex/permission-request-bash.json", key: "tool_name", value: 12345, jsonType: "number"},
-		testCase{name: "codex/session_id", agent: "codex", fixture: "codex/permission-request-bash.json", key: "session_id", value: 12345, jsonType: "number"},
-		testCase{name: "control/numeric-primary-with-alias", key: "hook_event_name", value: 12345, jsonType: "number", fields: map[string]any{"event_name": "PermissionRequest"}, silent: true},
-		testCase{name: "control/pretool-with-wrong-alias", key: "event_name", value: 12345, jsonType: "number", fields: map[string]any{"hook_event_name": "PreToolUse"}, silent: true},
-		testCase{name: "control/pretool-with-wrong-tool", key: "tool_name", value: 12345, jsonType: "number", fields: map[string]any{"hook_event_name": "PreToolUse", "event_name": "PermissionRequest"}, silent: true},
-		testCase{name: "control/unknown-with-wrong-tool", key: "tool_name", value: 12345, jsonType: "number", fields: map[string]any{"hook_event_name": "Unknown"}, silent: true},
-		testCase{name: "control/relay-off", key: "tool_name", value: 12345, jsonType: "number", relayOff: true, silent: true},
-		testCase{name: "control/capacity", key: "tool_name", value: 12345, jsonType: "number", capacity: true, silent: true},
+		testCase{name: "default/tool_name", key: "tool_name", value: 12345},
+		testCase{name: "codex/tool_name", agent: "codex", fixture: "codex/permission-request-bash.json", key: "tool_name", value: 12345},
+		testCase{name: "codex/session_id", agent: "codex", fixture: "codex/permission-request-bash.json", key: "session_id", value: 12345},
+		testCase{name: "control/numeric-primary-with-alias", key: "hook_event_name", value: 12345, fields: map[string]any{"event_name": "PermissionRequest"}, silent: true},
+		testCase{name: "control/pretool-with-wrong-alias", key: "event_name", value: 12345, fields: map[string]any{"hook_event_name": "PreToolUse"}, silent: true},
+		testCase{name: "control/pretool-with-wrong-tool", key: "tool_name", value: 12345, fields: map[string]any{"hook_event_name": "PreToolUse", "event_name": "PermissionRequest"}, silent: true},
+		testCase{name: "control/unknown-with-wrong-tool", key: "tool_name", value: 12345, fields: map[string]any{"hook_event_name": "Unknown"}, silent: true},
+		testCase{name: "control/relay-off", key: "tool_name", value: 12345, relayOff: true, silent: true},
+		testCase{name: "control/capacity", key: "tool_name", value: 12345, capacity: true, silent: true},
 	)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,7 +161,7 @@ func TestRelayClassifierFailureDeniesKnownPermission(t *testing.T) {
 			if out.String() != want {
 				t.Errorf("stdout = %q; want %q", out.String(), want)
 			}
-			wantLog := fmt.Sprintf("hook: classify (instance=%s): json: cannot unmarshal %s into Go struct field payload.%s of type string\n", id, tc.jsonType, tc.key)
+			wantLog := fmt.Sprintf("hook: classify (instance=%s, agent=%s, payload_bytes=%d): invalid payload (*json.UnmarshalTypeError)\n", id, agent, len(raw))
 			if tc.capacity {
 				wantLog = ""
 			}

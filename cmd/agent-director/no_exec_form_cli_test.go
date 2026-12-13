@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gabemahoney/agent-director/internal/hook"
 	"github.com/gabemahoney/agent-director/internal/probe"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/ptyfix"
@@ -21,6 +20,9 @@ import (
 // noExecFormTranscript is a payload transcript_path; hook_session_id is its
 // basename without the extension.
 const noExecFormTranscript = "/home/agent/.claude/projects/-work/0a1b2c3d-noexec-uuid.jsonl"
+
+// Non-lifecycle stdin keeps its 1 MiB contract independently of hook reports.
+const nonLifecyclePayloadBytes = 1 << 20
 
 // runNoVerb runs the binary under home with env and stdin, failing the test
 // when it outlives surfaceDeadline (the binary's own stdin deadline is 1 s).
@@ -79,7 +81,7 @@ func TestNoExecFormCLIHookPayloadIgnored(t *testing.T) {
 			wantEvent: "PreToolUse", wantInstance: nil, wantHookSessn: nil},
 		{name: "--home only global flag writes under that home", stdin: sessionStart, instanceID: instanceID,
 			globalFlags: true, wantEvent: "SessionStart", wantInstance: instanceID, wantHookSessn: "0a1b2c3d-noexec-uuid"},
-		{name: "exactly the 1 MiB cap", stdin: oversizedHookPayload(int(hook.MaxPayloadBytes)),
+		{name: "exactly the 1 MiB cap", stdin: oversizedHookPayload(nonLifecyclePayloadBytes),
 			wantEvent: "SessionStart", wantInstance: nil, wantHookSessn: nil},
 		{name: "malformed config is not loaded", stdin: sessionStart, instanceID: instanceID, badConfig: true,
 			wantEvent: "SessionStart", wantInstance: instanceID, wantHookSessn: "0a1b2c3d-noexec-uuid"},
@@ -165,7 +167,7 @@ func TestNoExecFormCLINonHookStdinPrintsHelp(t *testing.T) {
 		{name: "JSON null", stdin: `null`},
 		{name: "non-JSON text", stdin: "hello there\n"},
 		{name: "truncated JSON", stdin: `{"hook_event_name":"SessionStart"`},
-		{name: "over 1 MiB", stdin: oversizedHookPayload(int(hook.MaxPayloadBytes) + 1)},
+		{name: "over 1 MiB", stdin: oversizedHookPayload(nonLifecyclePayloadBytes + 1)},
 		{name: "open pipe that never sends data", holdOpen: true},
 		{name: "payload on a pipe still open at the deadline", stdin: hookPayload, holdOpen: true},
 		{name: "help verb with a payload", stdin: hookPayload, args: []string{"help"}},

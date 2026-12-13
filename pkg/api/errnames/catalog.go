@@ -96,6 +96,7 @@ var Catalog = []Entry{
 	{Name: "ErrListInvalidLabel", Err: api.ErrListInvalidLabel},
 	{Name: "ErrTemplateNameUnsafe", Err: config.ErrTemplateNameUnsafe},
 	{Name: "ErrTemplateNotFound", Err: config.ErrTemplateNotFound},
+	{Name: "ErrTemplateUnreadable", Err: config.ErrTemplateUnreadable, Description: "The named Template exists but cannot be read (for example, because of its permissions). Nothing was written or launched; fix the file and retry."},
 	{Name: "ErrTemplateMalformed", Err: config.ErrTemplateMalformed},
 	{Name: "ErrTemplateExists", Err: config.ErrTemplateExists},
 	{Name: "ErrTemplateAgentMissing", Err: config.ErrTemplateAgentMissing},

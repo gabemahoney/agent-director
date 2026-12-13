@@ -10,7 +10,7 @@ package hook_test
 //   - variant: a fixture with keys set or removed, nested ones included, so no
 //     test writes a JSON literal. The builders after it (nestedRequest,
 //     secondStart, ...) are the SR-15.1 variants every test file uses.
-//   - sentinelPayload, oversized, longOf and longVariant: the no-content, 1 MiB
+//   - sentinelPayload, oversized, longOf and longVariant: the no-content, payload-cap
 //     and 1 KiB tests' inputs.
 
 import (
@@ -325,7 +325,7 @@ func sentinelPayload(t *testing.T, fixture string, edits ...payloadEdit) []byte 
 }
 
 // oversizeAt sets the dotted path to the sentinel repeated past the hook's
-// 1 MiB limit.
+// MaxPayloadBytes limit.
 func oversizeAt(path string) payloadEdit {
 	return setKey(path, strings.Repeat(subSentinel, int(hook.MaxPayloadBytes)/len(subSentinel)+1))
 }

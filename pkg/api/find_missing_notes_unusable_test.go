@@ -6,11 +6,17 @@ package api_test
 // same-life guard and store errors are the shared write tests' (find_missing_notes_test.go).
 
 import (
+	"context"
+	"database/sql/driver"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/sqliteobserve"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
@@ -54,30 +60,71 @@ func TestFindMissingUnusableNameNoteRealStore(t *testing.T) {
 			{"same note", []apitest.SpawnOption{apitest.WithLivenessNote(f.note), apitest.WithLivenessUnverifiedSince(since)}, 0, ""},
 		}
 		for _, tc := range cases {
-			t.Run(f.label+"/"+tc.name, func(t *testing.T) {
-				isolateFindMissingTrail(t)
-				s, dbPath := seedPaneRow(t, append([]apitest.SpawnOption{apitest.WithTmuxSessionName(f.raw)}, tc.opts...)...)
-				was := readRow(t, dbPath)
-				rec := tmuxfix.NewRecorder()
-				before := trailLen(t)
+			for _, canonical := range []bool{false, true} {
+				entry := map[bool]string{false: "FindMissing", true: "Sweep"}[canonical]
+				t.Run(f.label+"/"+tc.name+"/"+entry, func(t *testing.T) {
+					isolateFindMissingTrail(t)
+					s, dbPath := seedPaneRow(t, append([]apitest.SpawnOption{apitest.WithTmuxSessionName(f.raw)}, tc.opts...)...)
+					// b.bom: observe the r26 note write's deadline without waiting
+					// for the production one-second execution budget to expire.
+					var mu sync.Mutex
+					var deadlines []time.Time
+					stop, err := store.ObserveSQLiteForTest(s, func(d driver.Driver) driver.Driver {
+						return sqliteobserve.Wrap(d, sqliteobserve.Hooks{Before: func(ctx context.Context, q string) error {
+							if strings.HasPrefix(strings.TrimSpace(q), "UPDATE spawns") && strings.Contains(q, "SET liveness_note") {
+								deadline, _ := ctx.Deadline()
+								mu.Lock()
+								deadlines = append(deadlines, deadline)
+								mu.Unlock()
+							}
+							return nil
+						}})
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() {
+						ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+						defer cancel()
+						if err := stop(ctx); err != nil {
+							t.Error(err)
+						}
+					})
+					was := readRow(t, dbPath)
+					rec := tmuxfix.NewRecorder()
+					before := trailLen(t)
 
-				res := mustSweep(t, s, paneChecker(procfix.Unreadable()), fmSweep{tmux: rec})
-				assertLists(t, res, nil, []string{"r"})
-				now := readRow(t, dbPath)
-				if now.LivenessNote != f.note || now.RowVersion.(int64)-was.RowVersion.(int64) != tc.delta {
-					t.Errorf("note %v, row_version %v -> %v; want %s, +%d", now.LivenessNote, was.RowVersion, now.RowVersion, f.note, tc.delta)
-				}
-				switch {
-				case tc.delta == 0 && !reflect.DeepEqual(now, was):
-					t.Errorf("row changed: %+v -> %+v; want untouched", was, now)
-				case tc.opts == nil && now.LivenessUnverifiedSince == nil:
-					t.Errorf("liveness_unverified_since = NULL; want set on entry")
-				case tc.opts != nil && now.LivenessUnverifiedSince != since:
-					t.Errorf("liveness_unverified_since = %v; want the first stored %s", now.LivenessUnverifiedSince, since)
-				}
-				assertNoteTick(t, before, "r", tc.tick)
-				assertReportLookupsOnly(t, rec, apitest.TestSocket)
-			})
+					started := time.Now()
+					res := mustSweep(t, s, paneChecker(procfix.Unreadable()), fmSweep{canonical: canonical, tmux: rec})
+					finished := time.Now()
+					mu.Lock()
+					observed := append([]time.Time(nil), deadlines...)
+					mu.Unlock()
+					if len(observed) != int(tc.delta) {
+						t.Errorf("note UPDATE deadlines = %v; want %d", observed, tc.delta)
+					}
+					for _, d := range observed {
+						if d.Before(started.Add(fmStoreWorkBudget)) || d.After(finished.Add(fmStoreWorkBudget)) {
+							t.Errorf("note UPDATE deadline = %v; want sweep start/end + %v (%v to %v)", d, fmStoreWorkBudget, started.Add(fmStoreWorkBudget), finished.Add(fmStoreWorkBudget))
+						}
+					}
+					assertLists(t, res, nil, []string{"r"})
+					now := readRow(t, dbPath)
+					if now.LivenessNote != f.note || now.RowVersion.(int64)-was.RowVersion.(int64) != tc.delta {
+						t.Errorf("note %v, row_version %v -> %v; want %s, +%d", now.LivenessNote, was.RowVersion, now.RowVersion, f.note, tc.delta)
+					}
+					switch {
+					case tc.delta == 0 && !reflect.DeepEqual(now, was):
+						t.Errorf("row changed: %+v -> %+v; want untouched", was, now)
+					case tc.opts == nil && now.LivenessUnverifiedSince == nil:
+						t.Errorf("liveness_unverified_since = NULL; want set on entry")
+					case tc.opts != nil && now.LivenessUnverifiedSince != since:
+						t.Errorf("liveness_unverified_since = %v; want the first stored %s", now.LivenessUnverifiedSince, since)
+					}
+					assertNoteTick(t, before, "r", tc.tick)
+					assertReportLookupsOnly(t, rec, apitest.TestSocket)
+				})
+			}
 		}
 	}
 }

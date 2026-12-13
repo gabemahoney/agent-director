@@ -111,7 +111,7 @@ func runTickOnce(t *testing.T, c trailCase) {
 	st, _, pc, rec := c.setUp(t)
 	for sweep, wantTicks := range []int{1, 0} {
 		before := trailLen(t)
-		res, err := runFindMissing(st, pc, fmSweep{budget: c.budget, tmux: rec})
+		res, err := runFindMissing(t, st, pc, fmSweep{budget: c.budget, tmux: rec})
 		if err != nil {
 			t.Fatalf("sweep %d: %v", sweep+1, err)
 		}
@@ -199,10 +199,10 @@ func TestFindMissingMarkOrderTrail(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SeedPermissionRequest: %v", err)
 			}
-			ord := &orderStore{Store: st, t: t}
+			ord := &orderStore{Store: fmStore(st), t: t}
 			before := trailLen(t)
 
-			res, err := runFindMissing(ord, pc, fmSweep{tmux: rec})
+			res, err := runFindMissing(t, ord, pc, fmSweep{tmux: rec})
 			if err != nil {
 				t.Fatalf("FindMissing: %v", err)
 			}

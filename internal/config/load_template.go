@@ -16,6 +16,8 @@ import (
 //
 //   - Name safety is enforced via ValidateTemplateName + TemplatePath.
 //   - Missing file → ErrTemplateNotFound.
+//   - Other file read failure → ErrTemplateUnreadable, naming the Template
+//     and retaining the OS error text.
 //   - Decode failure → ErrTemplateMalformed.
 //   - One key set under two or more names differing only in letter case
 //     (RELAY_MODE and relay_mode, or allow under both [permissions] and
@@ -59,7 +61,7 @@ func LoadTemplate(name string) (TemplateFile, error) {
 		if os.IsNotExist(err) {
 			return TemplateFile{}, fmt.Errorf("%w: %s", ErrTemplateNotFound, name)
 		}
-		return TemplateFile{}, fmt.Errorf("config: read template %s: %w", name, err)
+		return TemplateFile{}, fmt.Errorf("%w: %s: %v", ErrTemplateUnreadable, name, err)
 	}
 
 	var tf TemplateFile

@@ -361,6 +361,9 @@ export declare class ErrTemplateNameUnsafe extends AgentDirectorError {
 /** Mirrors ErrTemplateNotFound (package: config) */
 export declare class ErrTemplateNotFound extends AgentDirectorError {
 }
+/** Mirrors ErrTemplateUnreadable (package: config) */
+export declare class ErrTemplateUnreadable extends AgentDirectorError {
+}
 /** Mirrors ErrTemplateMalformed (package: config) */
 export declare class ErrTemplateMalformed extends AgentDirectorError {
 }

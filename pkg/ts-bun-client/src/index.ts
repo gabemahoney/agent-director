@@ -77,6 +77,7 @@ export {
   ErrListInvalidLabel,
   ErrTemplateNameUnsafe,
   ErrTemplateNotFound,
+  ErrTemplateUnreadable,
   ErrTemplateMalformed,
   ErrTemplateExists,
   ErrTemplateAgentMissing,

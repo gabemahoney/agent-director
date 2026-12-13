@@ -3,7 +3,7 @@ package hook_test
 // The safety of subagent capture through hook.Handle (b.xjn; SRD SR-5.2, SR-5.3,
 // SR-15.1, SR-18, N3, N6): no content field of a payload reaches the store, the
 // trail or the hook log; a store failure of the entry write never fails the
-// hook; a payload past the 1 MiB limit writes nothing; and every string of a
+// hook; a payload past the lifecycle limit writes nothing; and every string of a
 // record is cut to 1 KiB the same way whichever hook writes it.
 
 import (
@@ -186,7 +186,7 @@ func TestSubagentCaptureFailsOpen(t *testing.T) {
 
 // fireUnread runs payload as the row's own agent and returns the hook log,
 // asserting nil, empty stdout and that its one trail line is an ad.hook.fired
-// that names no instance, event or outcome: the hook could not read it.
+// naming the instance but no event or outcome: the hook could not read it.
 func fireUnread(t *testing.T, r *subRow, payload []byte, atMs int64) string {
 	t.Helper()
 	hc := hookConfig(envHook(r.id, ""), agentParent(t, r.st, r.id))
@@ -201,33 +201,35 @@ func fireUnread(t *testing.T, r *subRow, payload []byte, atMs int64) string {
 	}
 	lines := readTrailLines(t, trailFile())[before:]
 	if len(lines) != 1 || lines[0]["event"] != "ad.hook.fired" || lines[0]["event_name"] != nil ||
-		lines[0]["instance_id"] != nil || lines[0]["upsert_outcome"] != nil {
-		t.Errorf("trail lines = %v; want one bare ad.hook.fired", lines)
+		lines[0]["instance_id"] != r.id || lines[0]["upsert_outcome"] != nil {
+		t.Errorf("trail lines = %v; want one attributed ad.hook.fired with unknown event/outcome", lines)
 	}
 	return logBuf.String()
 }
 
-// TestSubagentCaptureOverLimit: a payload over 1 MiB writes nothing, so a
+// TestSubagentCaptureOverLimit: a payload over MaxPayloadBytes writes nothing, so a
 // foreground subagent whose SubagentStop and completed result are both over the
 // limit stays a running record.
 func TestSubagentCaptureOverLimit(t *testing.T) {
+	// Serial: it checks the shared trail; each case builds only its own payload.
 	r := newSubRow(t, subRowID)
 	r.fire(variant(t, fxRequest), at(1))
 	r.fire(variant(t, fxStart), at(2))
 	running1 := running(subAgentID, subType, true, at(2))
 	assertEntries(t, r, running1)
 	for _, tc := range []struct {
-		name    string
-		payload []byte
+		name, fixture string
+		edits         []payloadEdit
 	}{
-		{"SubagentStop", oversized(t, fxStop)},
-		{"completed result", oversized(t, fxCompleted, setKey("tool_response.agentId", subAgentID))},
-		{"launch request", oversized(t, fxRequest, setKey("tool_use_id", subSecondToolUseID))},
-		{"SubagentStart", oversized(t, fxStart, setKey("agent_id", subChildID))},
+		{"SubagentStop", fxStop, nil},
+		{"completed result", fxCompleted, []payloadEdit{setKey("tool_response.agentId", subAgentID)}},
+		{"launch request", fxRequest, []payloadEdit{setKey("tool_use_id", subSecondToolUseID)}},
+		{"SubagentStart", fxStart, []payloadEdit{setKey("agent_id", subChildID)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			payload := oversized(t, tc.fixture, tc.edits...)
 			spawnBefore := r.spawn()
-			if got := fireUnread(t, r, tc.payload, at(5)); !strings.Contains(got, "read payload") {
+			if got := fireUnread(t, r, payload, at(5)); !strings.Contains(got, "read payload") {
 				t.Errorf("log = %q; want a read payload line", got)
 			}
 			assertEntries(t, r, running1)

@@ -66,10 +66,7 @@ func TestFindMissingAdoptRealStore(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateFindMissingTrail(t)
 			s, dbPath := openSeeded(t, seedLostReplyAt)
-			// b.j4k: five minutes leaves scheduling, race instrumentation and I/O
-			// ample headroom, well below the package's 40-minute test timeout.
-			// This test judges adoption and its snapshot, not wall-clock speed.
-			const workBudget = 5 * time.Minute
+			// b.j4k: judge adoption and its snapshot, not wall-clock speed.
 			var mu sync.Mutex
 			var deadlines []time.Time
 			stop, err := store.ObserveSQLiteForTest(s, func(d driver.Driver) driver.Driver {
@@ -97,16 +94,15 @@ func TestFindMissingAdoptRealStore(t *testing.T) {
 			was := readRow(t, dbPath)
 
 			started := time.Now()
-			res, lg, before := sweepFrom(t, s.WithImmediateWorkBudgetForTest(workBudget), adoptChecker(procfix.Unreadable()), fmSweep{tmux: rec})
+			res, _, before := sweepFrom(t, s, adoptChecker(procfix.Unreadable()), fmSweep{tmux: rec})
 			finished := time.Now()
-			defer dumpSweepOnFailure(t, res, lg)
 			mu.Lock()
 			observed := append([]time.Time(nil), deadlines...)
 			mu.Unlock()
 			if len(observed) != 1 {
 				t.Errorf("adoption UPDATE deadlines = %v; want exactly one", observed)
-			} else if d := observed[0]; d.Before(started.Add(workBudget)) || d.After(finished.Add(workBudget)) {
-				t.Errorf("adoption UPDATE deadline = %v; want sweep start/end + %v (%v to %v)", d, workBudget, started.Add(workBudget), finished.Add(workBudget))
+			} else if d := observed[0]; d.Before(started.Add(fmStoreWorkBudget)) || d.After(finished.Add(fmStoreWorkBudget)) {
+				t.Errorf("adoption UPDATE deadline = %v; want sweep start/end + %v (%v to %v)", d, fmStoreWorkBudget, started.Add(fmStoreWorkBudget), finished.Add(fmStoreWorkBudget))
 			}
 			now := readRow(t, dbPath)
 			got := []any{now.State, now.LivenessNote, now.TmuxServerPID, now.TmuxServerStarted, now.TmuxServerStarttime,

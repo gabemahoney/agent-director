@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/adminapi"
 	"github.com/gabemahoney/agent-director/internal/clisetup"
+	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
@@ -34,6 +36,10 @@ func TestClassifyKnown(t *testing.T) {
 			}
 			if entry.Name == "ErrPermissionRulesRefused" && !strings.Contains(entry.Description, "A configuration error: retrying without an operator change gives the same result.") {
 				t.Errorf("catalog lost the operator configuration refusal: %q", entry.Description)
+			}
+			// b.tnw: keep the repair advice pinned beside the API recovery follows.
+			if entry.Name == "ErrTemplateUnreadable" && !strings.Contains(entry.Description, "fix the file and retry") {
+				t.Errorf("catalog lost the Template read-repair advice: %q", entry.Description)
 			}
 			if entry.Name == "ErrLaunchGuardRefused" {
 				const want = "The required launch guard could not be checked; the description names the problem kind and, where known, a source line number, never file content, paths or child output. A configuration error: retrying without an operator change gives the same result. No row, session, trust entry or launch file was written and nothing launched."
@@ -80,6 +86,26 @@ func TestClassifyUnknown(t *testing.T) {
 	err := errors.New("something completely unexpected")
 	if name, desc := errnames.Classify(err); name != "ErrInternal" || desc != err.Error() {
 		t.Errorf("Classify(%q) = (%q, %q), want (%q, %q)", err, name, desc, "ErrInternal", err.Error())
+	}
+}
+
+// TestClassifyTemplateUnreadable covers b.tnw: a Template read refusal must
+// remain actionable to CLI and MCP callers instead of becoming ErrInternal.
+func TestClassifyTemplateUnreadable(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir, err := config.EnsureTemplatesDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "UNREADABLE.toml"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err = config.LoadTemplate("UNREADABLE")
+	if err == nil {
+		t.Fatal("LoadTemplate accepted a directory; want a read refusal")
+	}
+	if name, desc := errnames.Classify(err); name != "ErrTemplateUnreadable" || desc != err.Error() {
+		t.Errorf("Classify = (%q, %q); want (ErrTemplateUnreadable, %q)", name, desc, err)
 	}
 }
 
