@@ -3,6 +3,7 @@ package installsh_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -47,7 +48,26 @@ func TestOldPairSnapshotCapability(t *testing.T) {
 					t.Fatalf("refusal changed crontab: %q, writes %d", cron, stub.CronWrites())
 				}
 				// Follow the advice to use this pair's own installer.
-				if res := installOld(t, h, b); res.Code != 0 {
+				if runtime.GOOS == "linux" && runtime.GOARCH == "arm64" {
+					// b.ort: the unshimmed way back must leave the case intact.
+					state := *h
+					state.Home = h.Root
+					unchanged := state.PhysicalSnapshot()
+					res := installOld(t, h, b)
+					if res.Code != 2 || !strings.Contains(res.Stderr, "install.sh: unsupported host: Linux/aarch64") {
+						t.Fatalf("unshimmed way back: %+v", res)
+					}
+					if diff := moveDiff(unchanged, state.PhysicalSnapshot()); diff != "" {
+						t.Fatalf("refused way back changed the case: %s", diff)
+					}
+					// Shim setup so the existing-store checks still run.
+					setup, old := *h, *h.S
+					old.Install = b.Install
+					setup.S, setup.Pair, setup.Flags = &old, b.Pair, opsOriginalFlags(h.Flags)
+					if res := moveRunReleaseSetup(t, h, setup.command(), movePair{}); res.Code != 0 {
+						t.Fatalf("old install setup: %+v", res)
+					}
+				} else if res := installOld(t, h, b); res.Code != 0 {
 					t.Fatalf("release's own installer: %+v", res)
 				}
 				// The current installer must also refuse before reading a store

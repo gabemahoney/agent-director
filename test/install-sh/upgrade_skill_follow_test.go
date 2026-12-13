@@ -1100,7 +1100,12 @@ func TestAdviceFollow_J47_UpgradeSkill(t *testing.T) {
 	// against the shared v0.11.1 build, before the one-time directory move.
 	t.Run("old directory get fallback", func(t *testing.T) {
 		h := newMoveHome(t)
-		if res := installOld(t, h, genuineRelease(t, "v0.11.1")); res.Code != 0 {
+		// b.ort: only setup uses the Host Shim.
+		r := genuineRelease(t, "v0.11.1")
+		setup, old := *h, *h.S
+		old.Install = r.Install
+		setup.S, setup.Pair, setup.Flags = &old, r.Pair, opsOriginalFlags(h.Flags)
+		if res := moveRunReleaseSetup(t, h, setup.command(), movePair{}); res.Code != 0 {
 			t.Fatalf("old install setup: exit %d: %s", res.Code, res.Stderr)
 		}
 		c := &crossingCase{h: h, db: filepath.Join(h.Old, "state.db")}
