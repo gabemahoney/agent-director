@@ -136,18 +136,18 @@ func TestCursorTrailRollbackIsSilent(t *testing.T) {
 					e.rejectCommitOnUpdate(t)
 				}
 				before, mark := e.read(t, "target"), store.TrailMark(t)
-				seen := e.beforeCommit(t, mark)
+				seen, s := e.beforeCommit(t, mark)
 				var err error
 				if operation == "native" {
 					var ok bool
-					ok, err = e.f.s.ClaimCursorPaneAnswer(e.b, "target", "allow", e.until, store.DefaultLockWait, cursorTrailCheck)
+					ok, err = s.ClaimCursorPaneAnswer(e.b, "target", "allow", e.until, store.DefaultLockWait, cursorTrailCheck)
 					if ok {
 						t.Fatal("rollback returned claimed")
 					}
 				} else {
-					err = e.f.s.ProveCursorToolRan(e.b, "target", "tool-target", true, cursorTrailCheck)
+					err = s.ProveCursorToolRan(e.b, "target", "tool-target", true, cursorTrailCheck)
 				}
-				if err == nil || (failure == "commit" && (!*seen || !strings.Contains(err.Error(), "commit"))) || len(e.events(t, mark)) != 0 || !reflect.DeepEqual(before, e.read(t, "target")) {
+				if err == nil || (failure == "commit" && (!*seen || !strings.Contains(err.Error(), "FOREIGN KEY constraint failed"))) || len(e.events(t, mark)) != 0 || !reflect.DeepEqual(before, e.read(t, "target")) {
 					t.Fatalf("failed %s changed row/emitted or missed commit failure: %v", failure, err)
 				}
 			})
