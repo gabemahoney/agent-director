@@ -24367,7 +24367,9 @@ exit 1 and a `host-shim:` diagnostic before the installer runs. Otherwise
 the helper returns the command's status.
 
 Callers are `h.InstallRelease` and CurrentLayoutRollback's initial install
-through `moveInstallReleaseSetup`, `TestScheduleReleasedCompatibility`'s
+through `moveInstallReleaseSetup`, J47's old-directory setup and
+`TestOldPairSnapshotCapability`'s ARM existing-store setup through
+`moveRunReleaseSetup`, `TestScheduleReleasedCompatibility`'s
 released installer through `moveInstallReleasePipedSetup` (with `--installs`
 naming the pair its curl stand-in serves), and `old-layout.sh`.
 
