@@ -11,7 +11,8 @@
  *   - No shell interpolation, no sh -c.
  *   - Mapping between camelCase method name and kebab CLI verb follows the
  *     same mapping in src/internal/verbs.ts.
- *   - Optional fields are omitted when undefined / falsy.
+ *   - Optional fields are omitted when undefined / falsy. Notes is included
+ *     whenever present, as one --notes=<text> token, even for empty text.
  *   - Boolean flags (--no-pre-trust, --reuse-finished, --ansi, --overwrite,
  *     --only-if-waiting) are only appended when the field is explicitly true.
  *   - Delivery and busy send's options (send_mode, confirmed_delivery, caller_uuid, force,
@@ -38,7 +39,7 @@
  * Internal — NOT re-exported from src/index.ts.
  */
 
-import { ErrInvalidFlags, ErrReservedEnvKey } from "../errors.js";
+import { ErrInvalidFlags, ErrInvalidNotes, ErrReservedEnvKey } from "../errors.js";
 import type { VerbName } from "./verbs.js";
 import type {
   SpawnParams,
@@ -51,6 +52,7 @@ import type {
   DecideParams,
   GetPermissionParams,
   RecordPaneAnswerParams,
+  SetNotesParams,
   ResumeParams,
   ExpireParams,
   MakeTemplateParams,
@@ -205,6 +207,8 @@ function buildVerbFlags(verb: VerbName, params: unknown): string[] {
       return buildGetPermission(params as GetPermissionParams);
     case "record-pane-answer":
       return buildRecordPaneAnswer(params as RecordPaneAnswerParams);
+    case "set-notes":
+      return buildSetNotes(params as SetNotesParams);
     case "resume":
       return buildResume(params as ResumeParams);
     case "sweep":
@@ -248,12 +252,37 @@ function buildGetMany(p: GetManyParams): string[] {
   return ["get-many", ...p.instance_ids];
 }
 
+/**
+ * notesFlag preserves Notes as one argv token, including an empty value.
+ * Every Notes entry point, including set-notes, must reuse this refusal and
+ * encoding rule. The binary owns the UTF-8 byte-size check.
+ */
+function notesFlag(verb: VerbName, value: string): string {
+  let rule: "invalid_utf8" | "nul_byte" | undefined;
+  // Iteration combines valid surrogate pairs; remaining surrogates would
+  // otherwise be replaced while encoding the subprocess argument.
+  for (const char of value) {
+    const point = char.codePointAt(0)!;
+    if (point >= 0xd800 && point <= 0xdfff) {
+      rule = "invalid_utf8";
+      break;
+    }
+  }
+  if (rule === undefined && value.includes("\u0000")) rule = "nul_byte";
+  if (rule !== undefined) {
+    throw new ErrInvalidNotes(verb, "ErrInvalidNotes",
+      `rule ${rule} (limit 1024 bytes)`, { rule, limit_bytes: 1024 });
+  }
+  return `--notes=${value}`;
+}
+
 function buildVersion(): string[] {
   return ["version"];
 }
 
 function buildSpawn(p: SpawnParams): string[] {
   const f: string[] = ["spawn"];
+  if (p.notes !== undefined) f.push(notesFlag("spawn", p.notes));
 
   f.push("--cwd", p.cwd);
 
@@ -480,6 +509,13 @@ function buildRecordPaneAnswer(p: RecordPaneAnswerParams): string[] {
   ];
   if (p.n_lines !== undefined && p.n_lines !== 0) f.push("--n-lines", String(p.n_lines));
   return f;
+}
+
+function buildSetNotes(p: SetNotesParams): string[] {
+  if (typeof p?.notes !== "string") {
+    throw new ErrInvalidFlags("set-notes", "ErrInvalidFlags", "set-notes: notes must be a string");
+  }
+  return ["set-notes", "--instance-id", p.instance_id, notesFlag("set-notes", p.notes)];
 }
 
 function buildResume(p: ResumeParams): string[] {

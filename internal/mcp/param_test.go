@@ -100,7 +100,7 @@ func paramRequiredArgs(t *testing.T, e *mcpEnv, v manifest.VerbDef) map[string]a
 			args[p.Name] = "unknown"
 		case "expect_pane_sha256":
 			args[p.Name] = strings.Repeat("0", 64)
-		case "text":
+		case "text", "notes":
 			args[p.Name] = "hi"
 		case "name":
 			args[p.Name] = "mcp-param-tpl"

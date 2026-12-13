@@ -249,7 +249,8 @@ func TestSpawnIdentityWriteStoreErrorWarnsOnce(t *testing.T) {
 	env := newSpawnEnv(t)
 	id := "identfail-" + uuid.NewString()[:8]
 	storefix.InjectWriteFailure(t, env.dbPath, storefix.WriteFailLaunchIdentity, id)
-	res, err := env.c.Spawn(api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", CWD: t.TempDir(), InstanceID: id})
+	mark := trailMark(t)
+	res, err := env.c.Spawn(api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", CWD: t.TempDir(), InstanceID: id, Notes: notesPrivacyMarker})
 	if err != nil || res.InstanceID != id {
 		t.Fatalf("Spawn = %+v, %v; want %s, nil", res, err, id)
 	}
@@ -262,6 +263,8 @@ func TestSpawnIdentityWriteStoreErrorWarnsOnce(t *testing.T) {
 		t.Fatalf("client log lines = %q; want exactly one", lines)
 	}
 	apitest.AssertDescription(t, lines[0], apitest.DescIdentityWriteWarn(id), tok, storeID)
+	assertSpawnNotes(t, env.c, id, notesPrivacyMarker)
+	assertNotesPrivate(t, env.rec, []string{adConfigDir(env.home)}, mark, env.logs.String())
 }
 
 // TestSpawnCreateFailureLeavesRowPending: tmux unavailable at the create is

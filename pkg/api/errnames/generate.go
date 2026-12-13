@@ -128,6 +128,7 @@ var packageOf = map[string]string{
 	"ErrCodexTurnErrored":        "api",
 	"ErrInvalidDecision":         "api",
 	"ErrInvalidFlags":            "api",
+	"ErrInvalidNotes":            "api",
 	"ErrTooManyIds":              "api",
 	"ErrMissingRequestToken":     "api",
 

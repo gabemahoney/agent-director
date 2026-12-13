@@ -121,8 +121,9 @@ func IsLiveState(state string) bool {
 //
 // Which fields a Spawn holds depends on the reader. The full-row readers
 // (GetSpawn, GetSpawnSettled, ListSpawns and the other spawnColumns/scanSpawn
-// reads) fill every field, and the field comments below describe those
-// reads. SpawnStatusRow is a partial reader: it fills only the fields its
+// reads) fill the stored fields, except input-only fields such as Notes,
+// and the field comments below describe those reads. SpawnStatusRow is a
+// partial reader: it fills only the fields its
 // comment lists, and every other field keeps its zero value, which says
 // nothing about what the row stores.
 type Spawn struct {
@@ -143,6 +144,10 @@ type Spawn struct {
 	StartedAt       time.Time
 	LastSeenAt      time.Time
 	EndedAt         *time.Time
+
+	// Notes is input for fresh/reuse creation, not a spawns column. Full-row
+	// scans do not populate it; read Notes separately with ReadNotes.
+	Notes string
 
 	// ExtraEnv holds the spawn's captured extra environment (schema v3,
 	// extra_env column). Decoded like Labels by a full-row read:
@@ -526,7 +531,13 @@ func (s *Store) InsertPending(sp Spawn) error {
 		if _, err := conn.ExecContext(ctx, stmt, args...); err != nil {
 			return err
 		}
-		return s.insertBusySendPublished(ctx, conn, sp)
+		if err := s.insertBusySendPublished(ctx, conn, sp); err != nil {
+			return err
+		}
+		if sp.Notes != "" {
+			return s.writeNotes(ctx, conn, sp.InstanceID, sp.Notes)
+		}
+		return nil
 	})
 	if err != nil {
 		var serr *sqlite.Error

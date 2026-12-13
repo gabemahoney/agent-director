@@ -17,6 +17,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import type { Client } from "../src/client.js";
+import { ErrInvalidNotes } from "../src/index.js";
 import type { SweepCheck, SweepResult, Confirmation, DeliveryPair, DeliveryResult, ForceResult } from "../src/types.js";
 import { AgentDirectorError, ErrCallTimeout, ErrConsumerSignal, ErrInternal, ErrInvalidFlags, ErrSpawnNotResumable, ErrStoreBusy, ErrTooManyIds, ErrUnknownVerb } from "../src/errors.js";
 import { PKG_VERSION, openClient, rejection, withProcessEnv } from "./internal/helper.js";
@@ -61,6 +62,65 @@ esac
 function makeClient(fixture: string, extra: Record<string, unknown> = {}) {
   return openClient(path.join(tmp, `${crypto.randomUUID()}.db`), { _cliPath: path.join(FIXTURES, fixture), callTimeoutMs: 5000, ...extra });
 }
+
+test("Notes invalid Unicode and NUL refuse before subprocess; queue stays usable", async () => {
+  const argvFile = path.join(tmp, `${crypto.randomUUID()}-notes-argv`);
+  const marker = "PRIVATE-NOTES-ts-oxn-31b";
+  await withProcessEnv({ ARGV_NUL_FILE: argvFile }, async () => {
+    using client = await makeClient("argv-recorder.sh");
+    await client.version({});
+    const before = fs.readFileSync(argvFile);
+    for (const [suffix, rule] of [
+      ["\ud800", "invalid_utf8"], ["\udfff", "invalid_utf8"], ["\0", "nul_byte"],
+      ["\ud800\0" + "x".repeat(1024), "invalid_utf8"], ["\0" + "x".repeat(1024), "nul_byte"],
+    ]) {
+      const error = await rejection(client.spawn({ cwd: "/ws", notes: marker + suffix }));
+      expect(error).toBeInstanceOf(ErrInvalidNotes);
+      const err = error as ErrInvalidNotes;
+      expect([err.verb, err.errName, err.errDetails]).toEqual(["spawn", "ErrInvalidNotes", { rule, limit_bytes: 1024 }]);
+      expect(err.errDescription).toBe(`rule ${rule} (limit 1024 bytes)`);
+      expect(err.message).toBe(`ErrInvalidNotes: rule ${rule} (limit 1024 bytes)`);
+      expect(err.message).not.toContain(marker);
+      expect(fs.readFileSync(argvFile)).toEqual(before);
+    }
+    const notes = marker + "\n雪�😀=unchanged";
+    await client.spawn({ cwd: "/ws", notes });
+    const argv = fs.readFileSync(argvFile, "utf8").split("\0").slice(0, -1);
+    expect(argv.slice(argv.indexOf("spawn"))).toEqual(["spawn", `--notes=${notes}`, "--cwd", "/ws"]);
+  });
+});
+
+// b.oxn: observe the actual method's subprocess boundary after version discovery.
+test("set-notes local refusals start no subprocess and leave the queue usable", async () => {
+  const argvFile = path.join(tmp, `${crypto.randomUUID()}-set-notes-argv`);
+  const marker = "PRIVATE-NOTES-set-oxn";
+  await withProcessEnv({ ARGV_NUL_FILE: argvFile }, async () => {
+    using client = await makeClient("argv-recorder.sh");
+    await client.version({});
+    const before = fs.readFileSync(argvFile);
+    for (const [suffix, rule] of [["\ud800", "invalid_utf8"], ["\udfff", "invalid_utf8"], ["\0", "nul_byte"]]) {
+      const error = await client.setNotes({ instance_id: "id-1", notes: marker + suffix }).catch(e => e);
+      expect(error).toBeInstanceOf(ErrInvalidNotes);
+      expect([error.verb, error.errName, error.errDetails]).toEqual(["set-notes", "ErrInvalidNotes", { rule, limit_bytes: 1024 }]);
+      expect(error.errDescription).toBe(`rule ${rule} (limit 1024 bytes)`);
+      expect(error.message).toBe(`ErrInvalidNotes: rule ${rule} (limit 1024 bytes)`);
+      expect(error.message).not.toContain(marker);
+      expect(fs.readFileSync(argvFile)).toEqual(before);
+    }
+    for (const params of [{}, { notes: undefined }, { notes: null }, { notes: 0 }, { notes: false }, { notes: { marker } }]) {
+      const error = await client.setNotes({ instance_id: "id-1", ...params } as any).catch(e => e);
+      expect(error).toBeInstanceOf(ErrInvalidFlags);
+      expect([error.verb, error.errName, error.errDescription, error.message]).toEqual([
+        "set-notes", "ErrInvalidFlags", "set-notes: notes must be a string", "ErrInvalidFlags: set-notes: notes must be a string",
+      ]);
+      expect(fs.readFileSync(argvFile)).toEqual(before);
+    }
+    const notes = marker + "\n雪�😀=unchanged";
+    await client.setNotes({ instance_id: "id-1", notes });
+    const argv = fs.readFileSync(argvFile, "utf8").split("\0").slice(0, -1);
+    expect(argv.slice(argv.indexOf("set-notes"))).toEqual(["set-notes", "--instance-id", "id-1", `--notes=${notes}`]);
+  });
+});
 
 test("getMany refuses unsafe ids before starting a subprocess", async () => {
   const argvFile = path.join(tmp, `${crypto.randomUUID()}-get-many-argv`);

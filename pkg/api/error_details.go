@@ -16,7 +16,8 @@ import (
 // and its text is the description. Details is the err_details object, one of
 // RelayFallenBackDetails, PaneAnswerInProgressDetails, ClaimTooSoonDetails,
 // PaneChangedDetails, PaneKeySentDetails, DialogMaybeOpenDetails,
-// PauseTimeoutDetails, TooManyIdsDetails, RowChangedDetails, CantSendDetails,
+// PauseTimeoutDetails, TooManyIdsDetails, InvalidNotesDetails, RowChangedDetails,
+// CantSendDetails,
 // SendAcceptedForceFailedDetails, NotPausableDetails or NotResumableDetails.
 // A delegated resume retains the recipient's raw details, including unknown
 // fields and explicit null.
@@ -69,6 +70,14 @@ type NotResumableDetails struct {
 type TooManyIdsDetails struct {
 	// IdCap is the maximum number of ids the Client accepts in one call.
 	IdCap int `json:"id_cap"`
+}
+
+// InvalidNotesDetails is ErrInvalidNotes's err_details.
+type InvalidNotesDetails struct {
+	// Rule is invalid_utf8, nul_byte or too_long, checked in that order.
+	Rule string `json:"rule"`
+	// LimitBytes is always 1024, including for encoding and NUL refusals.
+	LimitBytes int `json:"limit_bytes"`
 }
 
 // RowChangedDetails is ErrRowChanged's err_details: the row's current version

@@ -196,6 +196,22 @@ func (x *j47Tmux) agent(t *testing.T, name string) (paneID string, pid int, star
 func (x *j47Tmux) liveAgent(t *testing.T, c *crossingCase, id string) {
 	t.Helper()
 	pane, pid, start := x.agent(t, "ad-"+id)
+	version, err := strconv.Atoi(moveUserVersion(t, c.h, c.db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if version >= 21 {
+		// Current stores bind every row to a published conversation and Launch.
+		// Reuse the canonical writer; legacy stores below still get raw rows
+		// so the candidate's actual migration supplies their bindings.
+		_, err := apitest.SeedSpawn(c.db, id, "working", "/tmp", "off", "", false,
+			apitest.WithTmuxSessionName("ad-"+id), apitest.WithPID(pid), apitest.WithProcStarttime(start),
+			apitest.WithLaunchIdentity(store.LaunchIdentity{PaneID: pane, PanePID: pid, PaneStarttime: start}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	c.h.Sqlite(c.db, j47LiveAgentSQL(id, "working", pane, pid, start))
 }
 

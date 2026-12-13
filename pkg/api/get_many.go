@@ -27,8 +27,9 @@ func emptyGetManyResult() GetManyResult {
 // nested unproven relay-on requests and open relay-off records with request
 // null, following raw state without settling. It validates
 // against the Id Cap from the Client's loaded config. Every failure
-// returns both lists non-nil and empty. A read failure other than not found
-// stops the call, leaving earlier reads' writes in place.
+// returns both lists non-nil and empty. Only an ID missing at selection goes
+// to NotFound. Any failure after selecting a row stops the call, leaving
+// earlier reads' writes in place.
 //
 // GetMany never waits for the store's write lock or for a state to settle.
 // Agents are read one after another, each through get's own read, so they
@@ -53,6 +54,8 @@ func emptyGetManyResult() GetManyResult {
 //   - [ErrInvalidFlags]: no ids, an empty id or a repeated id.
 //   - [ErrTooManyIds]: more ids than the configured Id Cap; err_details is
 //     [TooManyIdsDetails], carrying that cap.
+//   - [ErrSpawnNotFound]: a selected row disappeared before a later read.
+//     An ID unknown at selection is listed in NotFound instead.
 //   - [ErrStoreBusy]: a zero-wait store read selecting the row, or projecting
 //     its checked result, did not finish within its bound: another operation
 //     of this process held the store's operation slot or connection (another
@@ -92,8 +95,9 @@ func (c *Client) GetMany(instanceIDs []string) (GetManyResult, error) {
 	for _, id := range instanceIDs {
 		view := c.relayView()
 		view.active.stoppedSockets = stopped
-		row, err := getSettled(c.st, view, c.settleRead(), id)
-		if errors.Is(err, ErrSpawnNotFound) {
+		selected := false
+		row, err := getSettledSelected(c.st, view, c.settleRead(), id, &selected)
+		if !selected && errors.Is(err, ErrSpawnNotFound) {
 			out.NotFound = append(out.NotFound, id)
 			continue
 		}

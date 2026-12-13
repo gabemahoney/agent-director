@@ -38,6 +38,15 @@ func TestMixedVersionStoreDriver(t *testing.T) {
 		t.Fatal(err)
 	}
 	identifier := regexp.MustCompile(`^[a-z_][a-z_0-9]*$`)
+	// Test-only lifecycle protocol, deliberately compatible with pre-Notes
+	// e559f0c7. The historical snapshot overlays this file alone.
+	type stagedLife struct {
+		kind, token string
+		version     int64
+		old         Spawn
+		prior       ReuseRow
+	}
+	staged := map[string]stagedLife{}
 	for {
 		var req struct {
 			Op     string `json:"op"`
@@ -45,6 +54,7 @@ func TestMixedVersionStoreDriver(t *testing.T) {
 				Table, Reader, Key, ID string
 				Set                    map[string]any
 				Capabilities           *BusySendLaunchCapabilities
+				Kind, Token, Coverage  string
 			}
 		}
 		if err := in.Decode(&req); err == io.EOF {
@@ -56,6 +66,29 @@ func TestMixedVersionStoreDriver(t *testing.T) {
 		var err error
 		p := req.Params
 		switch req.Op {
+		case "lifecycle-stage":
+			old := busyLaunchRow(t, s, p.ID)
+			prior, _, e := s.ReadForReuse(p.ID)
+			if e != nil {
+				err = e
+				break
+			}
+			v := busyLaunchStageWith(t, s, p.ID, p.Kind, AgentClaude, p.Token, func(sp *Spawn) { sp.LaunchCoverage = BusySendCoverage(p.Coverage) })
+			staged[p.ID] = stagedLife{kind: p.Kind, token: p.Token, version: v, old: old, prior: prior}
+			value = v
+		case "lifecycle-publish", "lifecycle-restore":
+			x, ok := staged[p.ID]
+			if !ok {
+				err = fmt.Errorf("no staged lifecycle for %s", p.ID)
+				break
+			}
+			if req.Op == "lifecycle-publish" {
+				value, err = s.RecordLaunchIdentity(p.ID, x.version, x.token, LaunchIdentity{})
+			} else if x.kind == "reuse" {
+				value, err = s.RestoreAfterFailedReuse(p.ID, x.version, x.prior.Life, time.Unix(3, 0))
+			} else {
+				value, err = s.RestoreAfterFailedResume(p.ID, x.version, ResumePrior{State: x.old.State, Identity: x.old.Identity, TurnStarts: x.old.TurnStarts})
+			}
 		case "seed-records":
 			if err = s.InsertPending(Spawn{InstanceID: "rec", Agent: AgentClaude, CWD: "/tmp", TmuxSessionName: "ad-mixed-records", RelayMode: "off"}); err != nil {
 				break

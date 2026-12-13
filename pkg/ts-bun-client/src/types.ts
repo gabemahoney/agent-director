@@ -585,6 +585,12 @@ export interface SpawnParams extends AgentDefaultParams {
   instance_id?: string;
   /** KEY=VALUE label pairs. */
   label?: string[];
+  /**
+   * Optional caller-supplied text for the row.
+   * Plain text any caller and the agent can read: never store secrets.
+   * See [Notes](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes).
+   */
+  notes?: string;
   /** permissions.allow entries. */
   allow?: string[];
   /** permissions.deny entries. */
@@ -938,6 +944,14 @@ export interface GetResult {
   jsonl_path: string;
   session_id: string;
   labels: Record<string, string>;
+  /**
+   * Current Notes text, empty when none is stored.
+   * Null means unread this time (store busy or no Notes reader); read again.
+   * Any other Notes read failure fails the call.
+   * Plain text any caller and the agent can read: never store secrets.
+   * See [Notes](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes).
+   */
+  notes: string | null;
   /** Row insert time (RFC3339). */
   started_at: string;
   /** Last hook UPSERT time (RFC3339). */
@@ -1301,6 +1315,23 @@ export interface RecordPaneAnswerResult {
   decision_reason: "pane_outside";
 }
 
+/** Replace or clear an existing row's Notes. */
+export interface SetNotesParams {
+  /** Id of the row whose Notes will change. */
+  instance_id: string;
+  /**
+   * Replacement text; empty clears.
+   * Plain text any caller and the agent can read: never store secrets.
+   * See https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes.
+   */
+  notes: string;
+}
+
+/** The row whose Notes write committed. */
+export interface SetNotesResult {
+  instance_id: string;
+}
+
 // ---------------------------------------------------------------------------
 // err_details shapes
 //
@@ -1313,6 +1344,13 @@ export interface RecordPaneAnswerResult {
 export interface TooManyIdsDetails {
   /** Maximum number of ids accepted in one call. */
   id_cap: number;
+}
+
+/** ErrInvalidNotes's errDetails: the failed rule and byte limit. */
+export interface InvalidNotesDetails {
+  /** Rules are checked in this order. */
+  rule: "invalid_utf8" | "nul_byte" | "too_long";
+  limit_bytes: 1024;
 }
 
 /** ErrRowChanged's errDetails: the current row version and raw lifecycle state; nothing was sent or killed. */

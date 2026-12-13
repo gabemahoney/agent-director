@@ -7,6 +7,7 @@ package main_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,6 +26,184 @@ import (
 // spawnResult mirrors api.SpawnResult for the CLI tests.
 type spawnResult struct {
 	InstanceID string `json:"instance_id"`
+}
+
+const cliNotesMarker = "PRIVATE-NOTES-cli-oxn-54b"
+
+// checkCLISpawnNotes uses the existing binary runner and public read projections.
+// globals lets routing cases read the same explicit home/store they launched in.
+// Future CLI spawn Notes tests must reuse this checker.
+func checkCLISpawnNotes(t *testing.T, home, fakeDir, id, want string, globals ...string) {
+	t.Helper()
+	read := func(args ...string) []byte {
+		out, stderr, code := runSpawnCLI(t, home, fakeDir, append(slices.Clone(globals), args...)...)
+		if code != 0 || stderr != "" {
+			t.Fatalf("Notes read: exit=%d stderr=%q", code, stderr)
+		}
+		return []byte(out)
+	}
+	apitest.CheckNotesRead(t, read("get", "--instance-id", id), id, want)
+	var many struct {
+		Spawns   []json.RawMessage `json:"spawns"`
+		NotFound []string          `json:"not_found"`
+	}
+	if err := json.Unmarshal(read("get-many", id), &many); err != nil || len(many.Spawns) != 1 || len(many.NotFound) != 0 {
+		t.Fatalf("Notes get-many = %+v, %v", many, err)
+	}
+	apitest.CheckNotesRead(t, many.Spawns[0], id, want)
+}
+
+// b.oxn: caller identity does not authorize or normalize a Notes change.
+func TestSetNotesCLIRoundTrip(t *testing.T) {
+	fakeDir := buildFakeTmux(t)
+	prefix := cliNotesMarker + "\n雪�"
+	boundary := prefix + strings.Repeat("é", (1024-len(prefix))/2) + strings.Repeat(" ", (1024-len(prefix))%2)
+	for _, caller := range []string{"other", "self", "absent"} {
+		t.Run(caller, func(t *testing.T) {
+			home, id, _ := seedRowOnSocket(t, store.StateEnded, apitest.WithNotes("previous"))
+			identity := map[string]string{}
+			if caller != "absent" {
+				identity["AGENT_DIRECTOR_INSTANCE_ID"] = "another-caller"
+				if caller == "self" {
+					identity["AGENT_DIRECTOR_INSTANCE_ID"] = id
+				}
+			}
+			for _, tc := range []struct {
+				name, notes string
+				flags       []string
+			}{
+				{"replace separate", cliNotesMarker, []string{"--notes", cliNotesMarker}},
+				{"clear equals", "", []string{"--notes="}},
+				{"1024 bytes equals", boundary, []string{"--notes=" + boundary}},
+				{"clear separate", "", []string{"--notes", ""}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					args := append([]string{"set-notes", "--instance-id", id}, tc.flags...)
+					out, stderr, code := runSpawnCLIEnv(t, home, fakeDir, identity, args...)
+					if want := fmt.Sprintf("{\"instance_id\":%q}\n", id); code != 0 || out != want || stderr != "" {
+						t.Fatalf("set-notes: exit=%d stdout=%q stderr=%q; want %q", code, out, stderr, want)
+					}
+					checkCLISpawnNotes(t, home, fakeDir, id, tc.notes)
+				})
+			}
+			assertInvocationKinds(t, home)
+		})
+	}
+}
+
+// b.oxn: refusals keep existing Notes and never echo Notes-bearing argv.
+func TestSetNotesCLIRefusals(t *testing.T) {
+	fakeDir := buildFakeTmux(t)
+	for _, tc := range []struct {
+		name, errName, description, rule string
+		flags                            []string
+	}{
+		{"missing id", "ErrInvalidFlags", "--instance-id is required", "", []string{"--notes=" + cliNotesMarker}},
+		{"empty id", "ErrInvalidFlags", "--instance-id is required", "", []string{"--instance-id=", "--notes=" + cliNotesMarker}},
+		{"missing notes", "ErrInvalidFlags", "set-notes: notes is required", "", []string{"--instance-id", "<id>"}},
+		{"bare notes", "ErrInvalidFlags", "flag needs an argument: -notes", "", []string{"--instance-id", "<id>", "--notes"}},
+		{"invalid UTF-8", "ErrInvalidNotes", "rule invalid_utf8 (limit 1024 bytes)", "invalid_utf8", []string{"--instance-id", "<id>", "--notes", cliNotesMarker + "\xff"}},
+		{"1025 bytes", "ErrInvalidNotes", "rule too_long (limit 1024 bytes)", "too_long", []string{"--instance-id", "<id>", "--notes=" + cliNotesMarker + strings.Repeat("x", 1025-len(cliNotesMarker))}},
+		{"positional notes", "ErrInvalidFlags", "unexpected arguments", "", []string{"--instance-id", "<id>", cliNotesMarker, "--notes=ignored"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, id, _ := seedRowOnSocket(t, store.StateEnded, apitest.WithNotes("previous"))
+			args := []string{"set-notes"}
+			for _, arg := range tc.flags {
+				if arg == "<id>" {
+					arg = id
+				}
+				args = append(args, arg)
+			}
+			out, stderr, code := runSpawnCLI(t, home, fakeDir, args...)
+			env := assertOnlyEnvelope(t, out, stderr, code, tc.errName)
+			if env.ErrDescription != tc.description || strings.Contains(out+stderr, cliNotesMarker) {
+				t.Errorf("Notes refusal description = %q; want safe %q", env.ErrDescription, tc.description)
+			}
+			var envelope map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
+				t.Fatal(err)
+			}
+			if tc.rule != "" {
+				var details map[string]any
+				if json.Unmarshal(envelope["err_details"], &details) != nil || jsonOf(t, details) != fmt.Sprintf(`{"limit_bytes":1024,"rule":%q}`, tc.rule) {
+					t.Errorf("Notes details = %s", envelope["err_details"])
+				}
+			}
+			checkCLISpawnNotes(t, home, fakeDir, id, "previous")
+			assertInvocationKinds(t, home)
+		})
+	}
+}
+
+// b.oxn: the CLI carries exact bytes and keeps operational diagnostics private.
+func TestSpawnCLINotesRoundTrip(t *testing.T) {
+	fakeDir := buildFakeTmux(t)
+	prefix := cliNotesMarker + "\n雪�"
+	boundary := prefix + strings.Repeat("é", (1024-len(prefix))/2) + strings.Repeat(" ", (1024-len(prefix))%2)
+	for _, tc := range []struct {
+		name, notes string
+		args        []string
+	}{
+		{"supplied", cliNotesMarker, []string{"--notes", cliNotesMarker}},
+		{"omitted", "", nil},
+		{"empty", "", []string{"--notes="}},
+		{"1024 bytes", boundary, []string{"--notes=" + boundary}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			args := append(withAgent("claude", "spawn", "--cwd", t.TempDir()), tc.args...)
+			out, stderr, code := runSpawnCLI(t, home, fakeDir, args...)
+			var result spawnResult
+			if code != 0 || json.Unmarshal([]byte(out), &result) != nil || result.InstanceID == "" {
+				t.Fatalf("spawn: exit=%d stdout=%q stderr=%q", code, out, stderr)
+			}
+			// A missing trust file produces an observed, nonempty diagnostic.
+			if !strings.Contains(stderr, "pre-trust failed") || strings.Contains(stderr, cliNotesMarker) {
+				t.Errorf("unsafe or missing pre-trust diagnostic: %q", stderr)
+			}
+			checkCLISpawnNotes(t, home, fakeDir, result.InstanceID, tc.notes)
+		})
+	}
+}
+
+// b.oxn/CR-1: malformed argv must not echo a Notes-bearing unparsed tail.
+func TestSpawnCLINotesRefusals(t *testing.T) {
+	fakeDir := buildFakeTmux(t)
+	for _, tc := range []struct {
+		name, errName, description, rule string
+		tail                             []string
+	}{
+		{"invalid UTF-8", "ErrInvalidNotes", "rule invalid_utf8 (limit 1024 bytes)", "invalid_utf8", []string{"--notes", cliNotesMarker + "\xff"}},
+		{"too long", "ErrInvalidNotes", "rule too_long (limit 1024 bytes)", "too_long", []string{"--notes=" + cliNotesMarker + strings.Repeat("x", 1025-len(cliNotesMarker))}},
+		{"missing value", "ErrInvalidFlags", "flag needs an argument: -notes", "", []string{"--notes"}},
+		{"unexpected before equals", "ErrInvalidFlags", "unexpected arguments", "", []string{"unexpected", "--notes=" + cliNotesMarker}},
+		{"unexpected before separate", "ErrInvalidFlags", "unexpected arguments", "", []string{"unexpected", "--notes", cliNotesMarker}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			args := append(withAgent("claude", "spawn", "--cwd", t.TempDir()), tc.tail...)
+			out, stderr, code := runSpawnCLI(t, home, fakeDir, args...)
+			env := assertOnlyEnvelope(t, out, stderr, code, tc.errName)
+			if env.ErrDescription != tc.description || strings.Contains(out+stderr, cliNotesMarker) {
+				t.Errorf("Notes refusal description = %q; want safe %q", env.ErrDescription, tc.description)
+			}
+			var envelope map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
+				t.Fatal(err)
+			}
+			if tc.rule != "" {
+				var details map[string]any
+				if json.Unmarshal(envelope["err_details"], &details) != nil || jsonOf(t, details) != fmt.Sprintf(`{"limit_bytes":1024,"rule":%q}`, tc.rule) {
+					t.Errorf("Notes details = %s", envelope["err_details"])
+				}
+			}
+			assertInvocationKinds(t, home)
+			if ids := listIDs(t, home, fakeDir); len(ids) != 0 {
+				t.Errorf("refusal left rows: %v", ids)
+			}
+		})
+	}
 }
 
 // spawnOK runs a Claude spawn under home with args, requires exit 0 and returns the

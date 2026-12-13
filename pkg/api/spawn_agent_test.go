@@ -838,6 +838,93 @@ func paneOnlyArgs(agent, model string) []string {
 	return []string{"--model", model}
 }
 
+// One parent discovers Notes beside child state without making list rows heavy.
+func TestSpawnNotesAgentsAndChildren(t *testing.T) {
+	// Serial: newSpawnEnv sets HOME, this test sets the parent and scans the shared trail.
+	e := newSpawnEnv(t)
+	t.Setenv("OPENROUTER_API_KEY", "synthetic-notes-test-key")
+	droid := droidfix.New(t, droidfix.Pass)
+	c := agentClientWithConfig(t, e, droidRulesConfig(t, "", droid.Path, "droid", "opencode"))
+	e.rec.AfterCall(tmux.CallCreate, func(call tmuxfix.SocketCall, _ error) {
+		for _, s := range e.rec.Sessions(call.Socket) {
+			for _, pane := range s.Panes {
+				e.pc.Set(pane.PID, procfix.Alive(apitest.LinuxProcStarttime))
+			}
+		}
+	})
+	mark := trailMark(t)
+	parent, err := c.Spawn(api.SpawnParams{Agent: "claude", Delivery: ptr("busy_send"), CWD: t.TempDir(), Notes: notesPrivacyMarker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSpawnNotes(t, c, parent.InstanceID, notesPrivacyMarker)
+	t.Setenv("AGENT_DIRECTOR_INSTANCE_ID", parent.InstanceID)
+	want := map[string]api.SpawnRow{}
+	for _, tc := range []struct {
+		name, agent string
+		notes       *string
+	}{
+		{"boundary", "claude", ptr(notesBoundaryText())},
+		{"codex", "codex", ptr(notesPrivacyMarker)},
+		{"droid", "droid", ptr(notesPrivacyMarker)},
+		{"opencode", "opencode", ptr(notesPrivacyMarker)},
+		{"omitted", "claude", nil},
+		{"empty", "claude", ptr("")},
+		{"whitespace", "claude", ptr(" \t\n ")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := api.SpawnParams{Agent: tc.agent, Delivery: ordinaryDelivery(tc.agent), CWD: t.TempDir(),
+				AgentDirectorLabels: map[string]string{"team": "notes"}}
+			if tc.notes != nil {
+				p.Notes = *tc.notes
+			}
+			if tc.agent == "droid" || tc.agent == "opencode" {
+				p.AgentArgs = paneOnlyArgs(tc.agent, "test-model")
+			}
+			res, err := c.Spawn(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := assertSpawnNotes(t, c, res.InstanceID, p.Notes)
+			if row.Agent != tc.agent || row.ParentID != parent.InstanceID || row.State != "pending" || row.Labels["team"] != "notes" {
+				t.Errorf("agent/parent/state/label changed: %+v", row)
+			}
+			want[res.InstanceID] = row
+			creates := e.rec.SocketCallsOf(tmux.CallCreate)
+			last := creates[len(creates)-1]
+			if last.InstanceID != res.InstanceID || last.Envs["AGENT_DIRECTOR_LABEL_TEAM"] != "notes" {
+				t.Errorf("launch lost its label: %+v", last)
+			}
+		})
+	}
+	list, err := c.List(api.ListParams{Parent: parent.InstanceID, Labels: []string{"team=notes"}})
+	if err != nil || len(list.Spawns) != len(want) || len(want) != 7 {
+		t.Fatalf("List children = %+v, %v; want seven", list, err)
+	}
+	ids := make([]string, 0, len(list.Spawns))
+	for _, row := range list.Spawns {
+		if _, ok := want[row.InstanceID]; !ok {
+			t.Fatalf("unexpected child %s", row.InstanceID)
+		}
+		ids = append(ids, row.InstanceID)
+	}
+	many, err := c.GetMany(ids)
+	if err != nil || len(many.NotFound) != 0 || len(many.Spawns) != len(ids) {
+		t.Fatalf("GetMany = %+v, %v", many, err)
+	}
+	for _, row := range many.Spawns {
+		get := want[row.InstanceID]
+		if row.Notes == nil || get.Notes == nil || *row.Notes != *get.Notes || row.State != get.State {
+			t.Errorf("GetMany disagrees with Get for %s: Notes=%v, state=%s", row.InstanceID, row.Notes, row.State)
+		}
+	}
+	files := snapshotTrees(t, []string{filepath.Join(adConfigDir(e.home), "launch")})
+	if len(files) == 0 {
+		t.Fatal("no generated launch files observed")
+	}
+	assertNotesPrivate(t, e.rec, []string{adConfigDir(e.home)}, mark, e.logs.String())
+}
+
 func TestOpenCodeMissingHostKeyWritesNothing(t *testing.T) {
 	// Serial: it sets HOME and the host credential and observes the shared trail.
 	for _, unset := range []bool{false, true} {

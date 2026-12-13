@@ -16,6 +16,29 @@ import { thrownBy } from "./internal/helper.js";
 const CLI = "/usr/local/bin/agent-director";
 const ID = ["--instance-id", "id-1"];
 
+// b.oxn: a present Notes value is one token; undefined alone is omitted.
+test.each([undefined, "", " \t\n雪�😀=value ", ...GLOBAL_FLAGS.flatMap((flag) => [flag, `${flag}=private-value`])])(
+  "Notes argv preserves one token: %p", (notes) => {
+    expect(buildArgv(CLI, "spawn", { cwd: "/ws", notes }))
+      .toEqual([CLI, "spawn", ...(notes === undefined ? [] : [`--notes=${notes}`]), "--cwd", "/ws"]);
+  });
+
+// b.oxn: set-notes requires a string, including the explicit empty clear.
+test.each(["", " \t\n雪�😀=value ", "é".repeat(510) + "\n雪",
+  ...GLOBAL_FLAGS.flatMap((flag) => [flag, `${flag}=private-value`])])(
+  "set-notes argv preserves one token: %p", (notes) => {
+    expect(buildArgv(CLI, "set-notes", { instance_id: "id-1", notes }))
+      .toEqual([CLI, "set-notes", ...ID, `--notes=${notes}`]);
+  });
+
+test.each([{}, { notes: undefined }, { notes: null }, { notes: 0 }, { notes: false }, { notes: {} }])(
+  "set-notes requires string Notes: %p", (params) => {
+    const err = thrownBy(() => buildArgv(CLI, "set-notes", { instance_id: "id-1", ...params }));
+    expect(err).toBeInstanceOf(ErrInvalidFlags);
+    expect(err).toMatchObject({ verb: "set-notes", errName: "ErrInvalidFlags",
+      errDescription: "set-notes: notes must be a string" });
+  });
+
 test.each([
   ["version", "version", {}, ["version"]],
   ["list: no params", "list", {}, ["list"]],

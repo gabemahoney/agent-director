@@ -50,6 +50,12 @@ func TestHelpVerbAndAliases(t *testing.T) {
 	if listed["help"] == "" {
 		t.Error("help verb has an empty description")
 	}
+	for _, verb := range []string{"get", "get-many"} {
+		const notesSuffix = ` Notes: Plain text any caller and the agent can read: never store secrets. See docs/caller-contract.md "Notes".`
+		if description, ok := listed[verb]; !ok || !strings.HasSuffix(description, notesSuffix) {
+			t.Errorf("help %s description = %q; want exact Notes suffix %q", verb, description, notesSuffix)
+		}
+	}
 }
 
 // TestVerbAliases: --help and -h run help, --version and -v run version

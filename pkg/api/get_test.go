@@ -80,7 +80,7 @@ const emptyConfirmationJSON = `{"status":"","confirmed_at":null,"source":null,"c
 const emptyGetJSON = `{"row_version":0,"last_turn_errored":null,"context":` + contextfix.UnknownJSON + `,"instance_id":"","parent_id":"","state":"","failure_reason":null,"family_state":"",` +
 	`"process_liveness":"","confirmations":{"state":` + emptyConfirmationJSON + `,"process_liveness":` + emptyConfirmationJSON +
 	`,"displayed_state":` + emptyConfirmationJSON + `},"cwd":"","agent":"","tmux_session_name":"",` +
-	`"agent_args":[],"relay_mode":"","jsonl_path":"","session_id":"","labels":{},` +
+	`"agent_args":[],"relay_mode":"","jsonl_path":"","session_id":"","labels":{},"notes":null,` +
 	`"started_at":"0001-01-01T00:00:00Z","last_seen_at":"0001-01-01T00:00:00Z","state_changed_at":"0001-01-01T00:00:00Z",` +
 	`"permission_requests":[],"unproven_requests":[],"outstanding_prompts":[],"family_outstanding_prompts":[],"transcript_status":"","prior_sessions":[]}`
 

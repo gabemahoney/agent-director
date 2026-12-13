@@ -374,6 +374,10 @@ const (
 	WriteFailInputAuthority          = writefailfix.InputAuthority
 	WriteFailPermissionResponseIssue = writefailfix.PermissionResponseIssue
 	WriteFailBusySendForceInsert     = writefailfix.BusySendForceInsert
+	// WriteFailNotesInsert and WriteFailNotesDelete reuse the scoped Notes
+	// faults for lifecycle rollback; install only on an existing Notes table.
+	WriteFailNotesInsert = writefailfix.NotesInsert
+	WriteFailNotesDelete = writefailfix.NotesDelete
 )
 
 // InjectWriteFailure makes one kind of write to instanceID's rows fail with a

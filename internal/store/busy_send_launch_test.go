@@ -181,6 +181,134 @@ func busyLaunchStageWith(t *testing.T, s *Store, id, kind, agent, token string, 
 	return v
 }
 
+// TestNotesLifecycle (b.oxn SR-2/SR-3) extends the staged-publication and
+// restore fixtures with conversation-owned text. Both switch directions and
+// explicit equal coverage use the real move and guarded publication/restore.
+func TestNotesLifecycle(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, text string
+		from, to         BusySendCoverage
+	}{
+		{"reuse text", "reuse", "reuse Notes\n🙂", BusySendCovered, BusySendCovered},
+		{"reuse empty", "reuse", "", BusySendCovered, BusySendCovered},
+		{"resume inferred equal", "resume", notesText, BusySendCovered, ""},
+		{"resume explicit equal covered", "resume", notesText, BusySendCovered, BusySendCovered},
+		{"resume explicit equal uncovered", "resume", notesText, BusySendNotCovered, BusySendNotCovered},
+		{"switch to uncovered", "resume", notesText, BusySendCovered, BusySendNotCovered},
+		{"switch to covered", "resume", notesText, BusySendNotCovered, BusySendCovered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := openTempStore(t)
+			mark := TrailMark(t)
+			id := busyLaunchInsertWith(t, s, AgentClaude, func(sp *Spawn) { sp.Notes, sp.LaunchCoverage = notesText, tc.from })
+			old := busyLaunchFinish(t, s, id)
+			wantNotes(t, s, id, notesText)
+			prior, _, err := s.ReadForReuse(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stage := func(token string) int64 {
+				return busyLaunchStageWith(t, s, id, tc.kind, AgentClaude, token, func(sp *Spawn) { sp.Notes, sp.LaunchCoverage = tc.text, tc.to })
+			}
+			v := stage("1122334455667788")
+			wantNotes(t, s, id, tc.text)
+			var res CondResult
+			if tc.kind == "reuse" {
+				res, err = s.RestoreAfterFailedReuse(id, v, prior.Life, time.Unix(3, 0))
+			} else {
+				res, err = s.RestoreAfterFailedResume(id, v, ResumePrior{State: old.State, Identity: old.Identity, TurnStarts: old.TurnStarts})
+			}
+			if err != nil || res != CondApplied {
+				t.Fatalf("restore = %v, %v", res, err)
+			}
+			wantNotes(t, s, id, notesText)
+			v = stage("2233445566778899")
+			wantNotes(t, s, id, tc.text)
+			if res, err := s.RecordLaunchIdentity(id, v, "2233445566778899", LaunchIdentity{}); err != nil || res != CondApplied {
+				t.Fatalf("publish = %v, %v", res, err)
+			}
+			wantNotes(t, s, id, tc.text)
+			busyLaunchFinish(t, s, id)
+			wantNotes(t, s, id, tc.text)
+			mustExec(t, s.db, `UPDATE spawns SET state='missing' WHERE instance_id=?`, id)
+			wantNotes(t, s, id, tc.text)
+			for _, event := range readStoreTrailLines(t)[mark:] {
+				encoded := fmt.Sprint(event)
+				if strings.Contains(encoded, "private Notes sentinel") || strings.Contains(encoded, "reuse Notes") {
+					t.Fatal("lifecycle trail exposed Notes text")
+				}
+			}
+		})
+	}
+}
+
+// TestNotesSwitchWithoutRecord (b.oxn SR-2.4) distinguishes lazy absence from
+// an existing table without this Row's record. Neither switch writes Notes.
+func TestNotesSwitchWithoutRecord(t *testing.T) {
+	for _, table := range []bool{false, true} {
+		t.Run(fmt.Sprintf("table=%t", table), func(t *testing.T) {
+			s, path := openTempStore(t)
+			id := busyLaunchInsert(t, s, AgentClaude)
+			if table {
+				busyLaunchInsertWith(t, s, AgentClaude, func(sp *Spawn) { sp.Notes = "other Row" })
+				busyLaunchFinish(t, s, id)
+				prior, _, err := s.ReadForReuse(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				v := busyLaunchStageWith(t, s, id, "reuse", AgentClaude, "3344556677889900", func(sp *Spawn) { sp.Notes = "obsolete without published source" })
+				if res, err := s.RestoreAfterFailedReuse(id, v, prior.Life, time.Unix(3, 0)); err != nil || res != CondApplied {
+					t.Fatalf("prepare obsolete Notes = %v, %v", res, err)
+				}
+			}
+			busyLaunchFinish(t, s, id)
+			before := dbDump(t, path)["rows notes"]
+			v := busyLaunchStageWith(t, s, id, "resume", AgentClaude, "1122334455667788", func(sp *Spawn) { sp.LaunchCoverage = BusySendNotCovered })
+			wantNotes(t, s, id, "")
+			if res, err := s.RecordLaunchIdentity(id, v, "1122334455667788", LaunchIdentity{}); err != nil || res != CondApplied {
+				t.Fatalf("publish = %v, %v", res, err)
+			}
+			wantNotes(t, s, id, "")
+			after := dbDump(t, path)
+			if !reflect.DeepEqual(before, after["rows notes"]) {
+				t.Fatal("empty switch changed Notes records")
+			}
+			_, exists := after["table notes"]
+			if exists != table {
+				t.Fatal("empty switch created Notes table")
+			}
+		})
+	}
+}
+
+// TestNotesSwitchReplacesUncertain (b.oxn SR-1.4/SR-2.4) must copy the
+// published source, preserve it for restore and prune the abandoned candidate.
+func TestNotesSwitchReplacesUncertain(t *testing.T) {
+	s, _ := openTempStore(t)
+	id := busyLaunchInsertWith(t, s, AgentClaude, func(sp *Spawn) { sp.Notes = notesText })
+	other := busyLaunchInsertWith(t, s, AgentClaude, func(sp *Spawn) { sp.Notes = "other Row" })
+	old := busyLaunchFinish(t, s, id)
+	busyLaunchStageWith(t, s, id, "reuse", AgentClaude, "1122334455667788", func(sp *Spawn) { sp.Notes = "abandoned candidate" })
+	wantNotes(t, s, id, "abandoned candidate")
+	if err := s.MarkBusySendLaunchUncertain(id, "1122334455667788"); err != nil {
+		t.Fatal(err)
+	}
+	busyLaunchFinish(t, s, id)
+	v := busyLaunchStageWith(t, s, id, "resume", AgentClaude, "2233445566778899", func(sp *Spawn) { sp.LaunchCoverage = BusySendNotCovered })
+	wantNotes(t, s, id, notesText)
+	wantNotes(t, s, other, "other Row")
+	busyLaunchWantCount(t, s, 2, `SELECT count(*) FROM notes WHERE instance_id=?`, id)
+	busyLaunchWantCount(t, s, 0, `SELECT count(*) FROM notes WHERE instance_id=? AND text='abandoned candidate'`, id)
+	busyLaunchWantCount(t, s, 1, `SELECT count(*) FROM notes WHERE instance_id=? AND conversation_id=? AND text=?`, id, old.BusyConversationID, notesText)
+	if res, err := s.RecordLaunchIdentity(id, v, "2233445566778899", LaunchIdentity{}); err != nil || res != CondApplied {
+		t.Fatalf("publish = %v, %v", res, err)
+	}
+	notesWrite(t, s, id, "")
+	wantNotes(t, s, id, "")
+	busyLaunchWantCount(t, s, 0, `SELECT count(*) FROM notes WHERE instance_id=?`, id)
+	wantNotes(t, s, other, "other Row")
+}
+
 // busyLaunchSnapshots reads every retained/candidate snapshot independently of phase.
 func busyLaunchSnapshots(t *testing.T, s *Store, id string) map[string]*BusySendLaunchCapabilities {
 	t.Helper()

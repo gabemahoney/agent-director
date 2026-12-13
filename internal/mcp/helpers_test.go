@@ -11,8 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/config"
@@ -45,21 +47,31 @@ func (f *fakeDispatcher) Call(_ context.Context, name string, args json.RawMessa
 // when the request produced none).
 func runOne(t *testing.T, d mcp.Dispatcher, req mcp.Request) *mcp.Response {
 	t.Helper()
-	in, out := &bytes.Buffer{}, &bytes.Buffer{}
+	in := &bytes.Buffer{}
 	if err := json.NewEncoder(in).Encode(req); err != nil {
 		t.Fatalf("encode request: %v", err)
 	}
-	if err := mcp.New(d, nil).Serve(context.Background(), in, out); err != nil && !errors.Is(err, io.EOF) {
+	resp, _ := runRawRequest(t, d, in.String())
+	return resp
+}
+
+// runRawRequest preserves deliberately malformed Unicode on the server's wire
+// and captures its operational diagnostics without re-encoding the request.
+// Future MCP raw-wire and diagnostic tests must reuse this transport.
+func runRawRequest(t *testing.T, d mcp.Dispatcher, line string) (*mcp.Response, string) {
+	t.Helper()
+	out, diagnostics := &bytes.Buffer{}, &bytes.Buffer{}
+	if err := mcp.New(d, log.New(diagnostics, "", 0)).Serve(context.Background(), strings.NewReader(line), out); err != nil && !errors.Is(err, io.EOF) {
 		t.Fatalf("Serve: %v", err)
 	}
 	if out.Len() == 0 {
-		return nil
+		return nil, diagnostics.String()
 	}
 	var resp mcp.Response
 	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &resp); err != nil {
 		t.Fatalf("parse response: %v\nraw=%s", err, out.String())
 	}
-	return &resp
+	return &resp, diagnostics.String()
 }
 
 // callTool sends one tools/call request with raw JSON args.

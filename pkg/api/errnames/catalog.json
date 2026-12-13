@@ -300,6 +300,11 @@
     "description": ""
   },
   {
+    "name": "ErrInvalidNotes",
+    "package": "api",
+    "description": ""
+  },
+  {
     "name": "ErrTooManyIds",
     "package": "api",
     "description": ""

@@ -101,6 +101,7 @@ export {
   ErrStoreBusy,
   ErrMissingRequestToken,
   ErrInvalidFlags,
+  ErrInvalidNotes,
   ErrTooManyIds,
   ErrConfigMalformed,
   ErrStoreOpen,
@@ -143,6 +144,7 @@ export type {
 // err_details shapes (b.146 rule 15), the values of AgentDirectorError.errDetails.
 export type {
   TooManyIdsDetails,
+  InvalidNotesDetails,
   RowChangedDetails,
   PauseTimeoutDetails,
   RelayFallenBackDetails,
@@ -171,6 +173,7 @@ export type {
   DecideParams, DecideResult,
   GetPermissionParams, GetPermissionResult,
   RecordPaneAnswerParams, RecordPaneAnswerResult,
+  SetNotesParams, SetNotesResult,
   ResumeParams, ResumeResult,
   FindMissingParams, FindMissingResult,
   SweepParams, SweepResult, SweepCheck, UnownedSession,

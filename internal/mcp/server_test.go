@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -26,6 +27,18 @@ func TestServeParseErrorLogOmitsInput(t *testing.T) {
 		errorType string
 		message   string
 	}{
+		{
+			name:      "truncated set_notes with Notes (b.oxn)",
+			line:      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_notes","arguments":{"instance_id":"target","notes":"` + mcpNotesMarker + `"}}`,
+			errorType: "*json.SyntaxError",
+			message:   "unexpected end of JSON input",
+		},
+		{
+			name:      "truncated spawn with Notes (b.oxn)",
+			line:      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spawn","arguments":{"notes":"` + mcpNotesMarker + `"}}`,
+			errorType: "*json.SyntaxError",
+			message:   "unexpected end of JSON input",
+		},
 		{
 			name:      "truncated spawn with credential",
 			line:      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spawn","arguments":{"cwd":"/tmp/é","extra_env":{"ANTHROPIC_API_KEY":"DECOY_TOKEN_e2a"}}}`,
@@ -47,11 +60,15 @@ func TestServeParseErrorLogOmitsInput(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var diagnostics, out bytes.Buffer
-			srv := mcp.New(&fakeDispatcher{}, log.New(&diagnostics, "", 0))
+			dispatcher := &fakeDispatcher{}
+			srv := mcp.New(dispatcher, log.New(&diagnostics, "", 0))
 			if err := srv.Serve(context.Background(), strings.NewReader(tc.line+"\n"), &out); err != nil {
 				t.Fatalf("Serve: %v", err)
 			}
-			if strings.Contains(diagnostics.String(), "DECOY_TOKEN_e2a") {
+			if len(dispatcher.calls) != 0 {
+				t.Fatal("unparsable request reached the dispatcher")
+			}
+			if strings.Contains(diagnostics.String(), "DECOY_TOKEN_e2a") || strings.Contains(diagnostics.String(), mcpNotesMarker) {
 				t.Error("parse-error log leaked the decoy credential")
 			}
 			// Only the error type and byte count may depend on the request.
@@ -106,15 +123,24 @@ func TestServeFraming(t *testing.T) {
 // TestToolsListMatchesManifest: tools/list is exactly the manifest's verbs
 // accepted by mcp.ExposedVerb, each with a description. It includes no delete
 // (an agent-director-admin verb only, b.vqr) or operator action (SR-6.8).
-// TestMCPParamToolsListNames pins the schemas.
+// get and get_many retain the Notes warning; TestMCPParamToolsListNames pins the schemas.
 func TestToolsListMatchesManifest(t *testing.T) {
 	tools, body := toolsList(t)
 	var got, want []string
-	listed := map[string]bool{}
+	listed := map[string]string{}
+	setNotesCount := 0
 	for _, tool := range tools {
-		got, listed[tool.Name] = append(got, tool.Name), true
+		got, listed[tool.Name] = append(got, tool.Name), tool.Description
 		if tool.Description == "" {
 			t.Errorf("tool %s has an empty description", tool.Name)
+		}
+		if tool.Name == "set_notes" {
+			setNotesCount++
+			if !reflect.DeepEqual(tool.InputSchema.Required, []string{"instance_id", "notes"}) ||
+				!reflect.DeepEqual(tool.InputSchema.Properties, map[string]propSchema{"instance_id": {Type: "string"}, "notes": {Type: "string"}}) ||
+				tool.InputSchema.AdditionalProperties != false {
+				t.Errorf("set_notes schema = %+v; want both required strings and no extra params", tool.InputSchema)
+			}
 		}
 		if tool.Name == mcp.ToolName("list") {
 			v, ok := manifest.Lookup("list")
@@ -135,8 +161,23 @@ func TestToolsListMatchesManifest(t *testing.T) {
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("tools = %v; want the manifest's exposed verbs %v", got, want)
 	}
+	if setNotesCount != 1 {
+		t.Errorf("tools/list set_notes count = %d; want one", setNotesCount)
+	}
+	const notesSuffix = ` Notes: Plain text any caller and the agent can read: never store secrets. See docs/caller-contract.md "Notes".`
+	for _, name := range []string{"get", "get_many"} {
+		t.Run(name, func(t *testing.T) {
+			description, ok := listed[name]
+			if !ok {
+				t.Fatalf("tools/list lacks %s", name)
+			}
+			if !strings.HasSuffix(description, notesSuffix) {
+				t.Errorf("tools/list %s description = %q; want exact Notes suffix %q", name, description, notesSuffix)
+			}
+		})
+	}
 	for _, name := range []string{"cursor-host", "tool-guard", "hook", "serve", "trail-emit", "delete"} {
-		if listed[mcp.ToolName(name)] {
+		if _, ok := listed[mcp.ToolName(name)]; ok {
 			t.Errorf("tools/list exposes %s", name)
 		}
 	}
@@ -201,6 +242,7 @@ func TestDeleteToolCallIsUnknownTool(t *testing.T) {
 
 // TestHelpToolOmitsKillOptIn (SR-6.8, b.vqr): the MCP help tool lists kill and
 // never names its former opt-in, the admin binary or its kill-finished verb.
+// Both read verb descriptions retain the exact Notes warning and reference.
 func TestHelpToolOmitsKillOptIn(t *testing.T) {
 	obj := callToolText(t, mcp.NewLiveDispatcher(nil), "help", `{}`) // help reads only the manifest
 	body, _ := json.Marshal(obj)
@@ -208,15 +250,29 @@ func TestHelpToolOmitsKillOptIn(t *testing.T) {
 		t.Errorf("SR-6.8: MCP help names the operator action %q: %s", m, body)
 	}
 	var verbs []struct {
-		Name string `json:"name"`
+		Name        string `json:"name"`
+		Description string `json:"description"`
 	}
 	if err := json.Unmarshal(obj["verbs"], &verbs); err != nil {
 		t.Fatalf("parse help verbs: %v", err)
 	}
+	listed := map[string]string{}
 	for _, v := range verbs {
-		if v.Name == "kill" {
-			return
-		}
+		listed[v.Name] = v.Description
 	}
-	t.Errorf("MCP help does not list kill; the SR-6.8 check would pass vacuously: %+v", verbs)
+	if _, ok := listed["kill"]; !ok {
+		t.Errorf("MCP help does not list kill; the SR-6.8 check would pass vacuously: %+v", verbs)
+	}
+	const notesSuffix = ` Notes: Plain text any caller and the agent can read: never store secrets. See docs/caller-contract.md "Notes".`
+	for _, name := range []string{"get", "get-many"} {
+		t.Run(name, func(t *testing.T) {
+			description, ok := listed[name]
+			if !ok {
+				t.Fatalf("MCP help lacks %s", name)
+			}
+			if !strings.HasSuffix(description, notesSuffix) {
+				t.Errorf("MCP help %s description = %q; want exact Notes suffix %q", name, description, notesSuffix)
+			}
+		})
+	}
 }

@@ -25,7 +25,7 @@ import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 
-import { Client, AgentDirectorError, ErrCantSend, ErrInvalidFlags, ErrSpawnNotPausable, ErrTooManyIds } from "../src/index.js";
+import { Client, AgentDirectorError, ErrCantSend, ErrInvalidFlags, ErrInvalidNotes, ErrSpawnNotPausable, ErrTooManyIds } from "../src/index.js";
 import {
   runHelper,
   privateTmuxSocket,
@@ -209,6 +209,55 @@ function assertErrorEnvelopes(cliStderr: string, tsErr: unknown): void {
 }
 
 // ── per-verb tests ────────────────────────────────────────────────────────────
+
+describe("set-notes", () => {
+  test.each(["changed\n雪�😀=value", ""])("success path: set-notes replacement %p", async (notes) => {
+    const id = "notes-envelope";
+    const { homeA, storeA, storeB, cleanup } = prepareStores(store => {
+      runHelper("seed-spawn", { store, id, state: "ended", notes: "prior", "create-store": true });
+    });
+    try {
+      const cli = runCli(["set-notes", "--instance-id", id, `--notes=${notes}`], cliEnv(homeA));
+      expect(cli.exitCode).toBe(0);
+      using client = await Client.create({ storePath: storeB, _cliPath: process.env.CLI_PATH } as any);
+      const ts = await client.setNotes({ instance_id: id, notes });
+      assertEnvelopesEqual(JSON.parse(cli.stdout), ts, { ignorePaths: loadIgnorePathsForVerb("set-notes") });
+      expect(ts).toEqual({ instance_id: id });
+      for (const storePath of [storeA, storeB]) {
+        using reader = await Client.create({ storePath, _cliPath: process.env.CLI_PATH } as any);
+        expect((await reader.get({ instance_id: id })).notes).toBe(notes);
+      }
+    } finally {
+      cleanup();
+    }
+  }, TIMEOUT);
+
+  test("error path: set-notes binary too_long has exact safe details and preserves Notes", async () => {
+    const id = "notes-envelope-error";
+    const { homeA, storeA, storeB, cleanup } = prepareStores(store => {
+      runHelper("seed-spawn", { store, id, state: "ended", notes: "prior", "create-store": true });
+    });
+    try {
+      const notes = "x".repeat(1025);
+      const cli = runCli(["set-notes", "--instance-id", id, `--notes=${notes}`], cliEnv(homeA));
+      expect(cli.exitCode).not.toBe(0);
+      using client = await Client.create({ storePath: storeB, _cliPath: process.env.CLI_PATH } as any);
+      const err = await client.setNotes({ instance_id: id, notes }).catch(e => e);
+      expect(err).toBeInstanceOf(ErrInvalidNotes);
+      assertErrorEnvelopes(cli.stderr, err);
+      const expected = { err_name: "ErrInvalidNotes", err_description: "rule too_long (limit 1024 bytes)",
+        err_details: { rule: "too_long", limit_bytes: 1024 } };
+      expect(JSON.parse(cli.stderr)).toEqual(expected);
+      expect(err.errDetails).toEqual(expected.err_details);
+      for (const storePath of [storeA, storeB]) {
+        using reader = await Client.create({ storePath, _cliPath: process.env.CLI_PATH } as any);
+        expect((await reader.get({ instance_id: id })).notes).toBe("prior");
+      }
+    } finally {
+      cleanup();
+    }
+  }, TIMEOUT);
+});
 
 // ── spawn ─────────────────────────────────────────────────────────────────────
 

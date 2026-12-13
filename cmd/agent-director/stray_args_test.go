@@ -39,6 +39,7 @@ func TestCLIFlagVerbsRejectStrayArguments(t *testing.T) {
 		"decide":             {"--instance-id", token, "--request-token", token, "--decision", "allow"},
 		"get-permission":     {"--request-token", token},
 		"record-pane-answer": {"--request-token", token, "--as", "allow", "--expect-pane-sha256", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		"set-notes":          {"--instance-id", token, "--notes", "text"},
 		"resume":             {"--instance-id", token},
 		"sweep":              {},
 		"find-missing":       {},
@@ -75,7 +76,14 @@ func TestCLIFlagVerbsRejectStrayArguments(t *testing.T) {
 					if timedOut {
 						t.Fatalf("%q started long-lived work instead of refusing leftovers; stderr=%q", args, stderr)
 					}
-					assertStrayArguments(t, stdout, stderr, code, "STRAY")
+					if verb.Name == "spawn" || verb.Name == "set-notes" {
+						env := assertOnlyEnvelope(t, stdout, stderr, code, "ErrInvalidFlags")
+						if env.ErrDescription != "unexpected arguments" {
+							t.Errorf("%s err_description = %q; want value-free unexpected-arguments refusal", verb.Name, env.ErrDescription)
+						}
+					} else {
+						assertStrayArguments(t, stdout, stderr, code, "STRAY")
+					}
 					if verb.Name == "trail-emit" {
 						effects.assertUnchanged(t, 0)
 					}
@@ -92,14 +100,14 @@ func TestCLISpawnRejectsUndelimitedAgentArgs(t *testing.T) {
 	fakeDir := buildFakeTmux(t)
 	for _, tc := range []struct {
 		name        string
-		args, words []string
+		args        []string
 		refusalOnly bool
 	}{
-		{"explicit agent", []string{"--cwd", "<cwd>", "--agent", "claude", "prompt", "--template", "T"}, []string{"prompt", "--template", "T"}, false},
-		{"template agent hidden", []string{"--cwd", "<cwd>", "prompt", "--template", "T"}, []string{"prompt", "--template", "T"}, false},
-		{"later separator does not rescue prompt", []string{"--cwd", "<cwd>", "--agent", "claude", "prompt", "--", "--model", "M"}, []string{"prompt", "--", "--model", "M"}, false},
-		{"cwd consumes dashdash as its value", []string{"--cwd", "--", "x"}, []string{"x"}, true},
-		{"bare boolean does not consume prompt", []string{"--cwd", "<cwd>", "--agent", "claude", "--no-pre-trust", "prompt"}, []string{"prompt"}, false},
+		{"explicit agent", []string{"--cwd", "<cwd>", "--agent", "claude", "prompt", "--template", "T"}, false},
+		{"template agent hidden", []string{"--cwd", "<cwd>", "prompt", "--template", "T"}, false},
+		{"later separator does not rescue prompt", []string{"--cwd", "<cwd>", "--agent", "claude", "prompt", "--", "--model", "M"}, false},
+		{"cwd consumes dashdash as its value", []string{"--cwd", "--", "x"}, true},
+		{"bare boolean does not consume prompt", []string{"--cwd", "<cwd>", "--agent", "claude", "--no-pre-trust", "prompt"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, cwd := t.TempDir(), t.TempDir()
@@ -124,8 +132,9 @@ func TestCLISpawnRejectsUndelimitedAgentArgs(t *testing.T) {
 					t.Errorf("undelimited agent args stored rows: %q", ids)
 				}
 			}
-			for _, word := range tc.words {
-				assertStrayArguments(t, stdout, stderr, code, word)
+			env := assertOnlyEnvelope(t, stdout, stderr, code, "ErrInvalidFlags")
+			if env.ErrDescription != "unexpected arguments" {
+				t.Errorf("spawn err_description = %q; want value-free unexpected-arguments refusal", env.ErrDescription)
 			}
 			if !tc.refusalOnly {
 				effects.assertUnchanged(t, 0)

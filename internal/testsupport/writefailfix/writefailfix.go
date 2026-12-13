@@ -133,6 +133,13 @@ const (
 	// including refused attempts (such as route_unavailable). Message admission
 	// and updates/deletes of existing forces are unaffected. Install after seeding.
 	BusySendForceInsert Kind = 15
+	// NotesInsert fails a Row's Notes INSERT/UPSERT, including fresh spawn,
+	// reuse and Switching Resume's copy. Install only after Notes exists;
+	// installation never creates the feature table. Reusable through storefix.
+	NotesInsert Kind = 16
+	// NotesDelete fails a Row's Notes clear/pruning/cascade DELETE. The
+	// Switching Resume rollback consumer proves failure after its copy INSERT.
+	NotesDelete Kind = 17
 )
 
 // String names the kind, for test failure messages.
@@ -168,6 +175,10 @@ func (k Kind) String() string {
 		return "permission response issue"
 	case BusySendForceInsert:
 		return "busy-send force insert"
+	case NotesInsert:
+		return "Notes insert"
+	case NotesDelete:
+		return "Notes delete"
 	default:
 		return fmt.Sprintf("writefailfix.Kind(%d)", int(k))
 	}
@@ -175,7 +186,7 @@ func (k Kind) String() string {
 
 // Kinds lists every kind, for table-driven tests.
 func Kinds() []Kind {
-	return []Kind{ReuseArchive, ReuseReset, ReusePermissionDelete, ReuseRestore, LaunchIdentityWrite, PermissionDecision, SubagentRecord, MissingDeadlineOverrun, DisplayObservation, InputAttemptInsert, InputTextIntent, InputCurrent, InputAuthority, PermissionResponseIssue, BusySendForceInsert}
+	return []Kind{ReuseArchive, ReuseReset, ReusePermissionDelete, ReuseRestore, LaunchIdentityWrite, PermissionDecision, SubagentRecord, MissingDeadlineOverrun, DisplayObservation, InputAttemptInsert, InputTextIntent, InputCurrent, InputAuthority, PermissionResponseIssue, BusySendForceInsert, NotesInsert, NotesDelete}
 }
 
 // createTargetsTable creates the bookkeeping table: one row per installed
@@ -201,6 +212,14 @@ type trigger struct {
 // triggersByKind holds every trigger's SQL: the single source (SR-20.3).
 // The kind number in each WHEN clause is the Kind constant's fixed value.
 var triggersByKind = map[Kind][]trigger{
+	NotesInsert: {{name: "ad_test_fail_notes_insert", create: `CREATE TRIGGER IF NOT EXISTS ad_test_fail_notes_insert
+ BEFORE INSERT ON notes
+ WHEN EXISTS (SELECT 1 FROM ad_test_write_failure WHERE kind=16 AND instance_id=NEW.instance_id)
+ BEGIN SELECT RAISE(ABORT, 'injected write failure: Notes insert'); END`}},
+	NotesDelete: {{name: "ad_test_fail_notes_delete", create: `CREATE TRIGGER IF NOT EXISTS ad_test_fail_notes_delete
+ BEFORE DELETE ON notes
+ WHEN EXISTS (SELECT 1 FROM ad_test_write_failure WHERE kind=17 AND instance_id=OLD.instance_id)
+ BEGIN SELECT RAISE(ABORT, 'injected write failure: Notes delete'); END`}},
 	BusySendForceInsert: {{name: "ad_test_fail_busy_send_force_insert", create: `CREATE TRIGGER IF NOT EXISTS ad_test_fail_busy_send_force_insert
  BEFORE INSERT ON busy_send_forces
  WHEN EXISTS (SELECT 1 FROM ad_test_write_failure WHERE kind=15 AND instance_id=NEW.instance_id)

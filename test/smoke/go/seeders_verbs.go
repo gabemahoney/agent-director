@@ -15,6 +15,17 @@ import (
 
 func init() {
 	busySend := "busy_send"
+	seeders["set-notes"] = seederSpec{
+		Manifest: mustVerb("set-notes"), SeedKind: seedResumable, SeedID: "smoke-set-notes-id",
+		Happy: func(c *api.Client, id string, _ context.Context) (any, error) {
+			text := "smoke Notes\n雪"
+			return c.SetNotes(api.SetNotesParams{InstanceID: id, Notes: &text})
+		},
+		Error: func(c *api.Client, _ context.Context) error {
+			_, err := c.SetNotes(api.SetNotesParams{})
+			return err
+		},
+	}
 	// ── spawn ─────────────────────────────────────────────────────────────
 	seeders["spawn"] = seederSpec{
 		Manifest: mustVerb("spawn"),

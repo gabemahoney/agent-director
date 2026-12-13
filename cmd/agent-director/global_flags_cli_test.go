@@ -11,12 +11,201 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gabemahoney/agent-director/internal/clisetup"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/faketmuxfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// b.oxn: Notes owns global-looking values in both string-flag spellings.
+func TestSpawnCLINotesGlobalValues(t *testing.T) {
+	fakeDir := buildFakeTmux(t)
+	for _, name := range clisetup.GlobalFlagNames() {
+		for _, equals := range []bool{false, true} {
+			for _, inline := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/equals=%t/inline=%t", name, equals, inline), func(t *testing.T) {
+					inherited, home, dir, decoy, cwd := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+					path := filepath.Join(dir, "intended.db")
+					apitest.SeedStore(t, path)
+					if err := os.MkdirAll(directorDir(home), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(directorDir(home), "config.toml"), []byte("[defaults]\ninject_help_hook = true\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					trustPath := filepath.Join(home, ".claude.json")
+					if err := os.WriteFile(trustPath, []byte(`{"projects":{}}`), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					tmuxCmd := filepath.Join(t.TempDir(), "selected-tmux")
+					if err := os.Symlink(faketmuxfix.Binary(t), tmuxCmd); err != nil {
+						t.Fatal(err)
+					}
+					notes := name
+					if equals {
+						value := filepath.Join(decoy, "unused")
+						if name == "--create-if-missing" {
+							value = "true"
+						}
+						notes += "=" + value
+					}
+					globals := []string{"--home", home, "--store-path", path, "--tmux-command", tmuxCmd, "--create-if-missing=false"}
+					args := append([]string{"--home", home}, withAgent("claude", "spawn", "--cwd", cwd)...)
+					if inline {
+						args = append(args, "--notes="+notes)
+					} else {
+						args = append(args, "--notes", notes)
+					}
+					args = append(args, globals[2:]...)
+					out, stderr, code := runSpawnCLI(t, inherited, fakeDir, args...)
+					var result spawnResult
+					if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &result) != nil || result.InstanceID == "" {
+						t.Fatalf("routed spawn: exit=%d stdout=%q stderr=%q", code, out, stderr)
+					}
+					checkCLISpawnNotes(t, inherited, fakeDir, result.InstanceID, notes, globals...)
+					calls := faketmuxfix.ReadLog(t, filepath.Join(inherited, "fake-tmux.log"))
+					if len(calls) == 0 {
+						t.Fatal("selected tmux was never called")
+					}
+					for _, call := range calls {
+						if call[0] != tmuxCmd {
+							t.Errorf("tmux executable = %q", call[0])
+						}
+					}
+					var trust struct {
+						Projects map[string]struct {
+							Accepted bool `json:"hasTrustDialogAccepted"`
+						} `json:"projects"`
+					}
+					raw, err := os.ReadFile(trustPath)
+					if err != nil || json.Unmarshal(raw, &trust) != nil || !trust.Projects[cwd].Accepted {
+						t.Fatalf("wrong trust home: %s, %v", raw, err)
+					}
+					// Claude's settings are inline. Its optional help hook makes
+					// the effective home observable in the actual launch command.
+					argv := assertInvocationKinds(t, inherited, "new-session")[0]
+					index := slices.Index(argv, "--settings")
+					if index < 0 || index+1 >= len(argv) {
+						t.Fatalf("missing launch settings: %q", argv)
+					}
+					var settings struct {
+						Hooks map[string][]struct {
+							Hooks []struct{ Command string }
+						}
+					}
+					if err := json.Unmarshal([]byte(argv[index+1]), &settings); err != nil {
+						t.Fatal(err)
+					}
+					var commands []string
+					for _, entry := range settings.Hooks["SessionStart"] {
+						for _, hook := range entry.Hooks {
+							commands = append(commands, hook.Command)
+						}
+					}
+					wantHelp := filepath.Join(directorDir(home), "bin", "agent-director") + " help"
+					if !slices.Contains(commands, wantHelp) {
+						t.Fatalf("launch help commands = %q; want %q", commands, wantHelp)
+					}
+					assertHomeTree(t, decoy)
+					for _, absent := range []string{directorDir(inherited), stateDB(home)} {
+						if _, err := os.Stat(absent); !errors.Is(err, fs.ErrNotExist) {
+							t.Errorf("unexpected routing artifact %s: %v", absent, err)
+						}
+					}
+				})
+			}
+		}
+	}
+	// The genuine false policy wins over a conflicting Notes value on a missing store.
+	for _, inline := range []bool{false, true} {
+		home, dir := t.TempDir(), t.TempDir()
+		args := withAgent("claude", "spawn", "--cwd", t.TempDir(), "--store-path", filepath.Join(dir, "missing.db"), "--create-if-missing=false")
+		if inline {
+			args = append(args, "--notes=--create-if-missing=true")
+		} else {
+			args = append(args, "--notes", "--create-if-missing=true")
+		}
+		out, stderr, code := runSpawnCLI(t, home, fakeDir, args...)
+		assertOnlyEnvelope(t, out, stderr, code, "ErrStoreOpen")
+		assertInvocationKinds(t, home)
+		assertHomeTree(t, dir)
+	}
+}
+
+// b.oxn: Notes are opaque to global routing, even after value-taking options.
+func TestSetNotesCLIGlobalValues(t *testing.T) {
+	fakeDir := buildFakeTmux(t)
+	for _, name := range clisetup.GlobalFlagNames() {
+		for _, equals := range []bool{false, true} {
+			for _, inline := range []bool{false, true} {
+				for _, suffix := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s/equals=%t/inline=%t/suffix=%t", name, equals, inline, suffix), func(t *testing.T) {
+						inherited, home, decoy := t.TempDir(), t.TempDir(), t.TempDir()
+						path := filepath.Join(home, "routed.db")
+						id, err := apitest.SeedSpawn(path, "", "ended", "", "", "", true, apitest.WithNotes("previous"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						notes := name
+						if equals {
+							value := filepath.Join(decoy, "unused")
+							if name == "--create-if-missing" {
+								value = "true"
+							}
+							notes += "=" + value
+						}
+						// The tilde store makes --home observable even with an
+						// explicit store override; inherited HOME has no such DB.
+						globals := []string{"--home", home, "--store-path", "~/routed.db", "--create-if-missing=false", "--tmux-command", filepath.Join(decoy, "no-tmux")}
+						args := []string{"set-notes", "--instance-id", id}
+						if inline {
+							args = append(args, "--notes="+notes)
+						} else {
+							args = append(args, "--notes", notes)
+						}
+						if suffix {
+							args = append(args, globals...)
+						} else {
+							args = append(slices.Clone(globals), args...)
+						}
+						out, stderr, code := runSpawnCLI(t, inherited, fakeDir, args...)
+						if want := fmt.Sprintf("{\"instance_id\":%q}\n", id); code != 0 || out != want || stderr != "" {
+							t.Fatalf("routed set-notes: exit=%d stdout=%q stderr=%q; want %q", code, out, stderr, want)
+						}
+						checkCLISpawnNotes(t, inherited, fakeDir, id, notes, globals...)
+						assertHomeTree(t, decoy)
+						for _, absent := range []string{directorDir(inherited), filepath.Join(inherited, "routed.db"), stateDB(home)} {
+							if _, err := os.Stat(absent); !errors.Is(err, fs.ErrNotExist) {
+								t.Errorf("unexpected routing artifact %s: %v", absent, err)
+							}
+						}
+						assertInvocationKinds(t, inherited)
+					})
+				}
+			}
+		}
+	}
+	// A false suffix policy must refuse an absent store, despite Notes
+	// spelling a conflicting true policy, without creating even its parent.
+	for _, inline := range []bool{false, true} {
+		t.Run(fmt.Sprintf("missing store/inline=%t", inline), func(t *testing.T) {
+			home, dir := t.TempDir(), t.TempDir()
+			args := []string{"set-notes", "--instance-id", "unknown"}
+			if inline {
+				args = append(args, "--notes=--create-if-missing=true")
+			} else {
+				args = append(args, "--notes", "--create-if-missing=true")
+			}
+			args = append(args, "--store-path", filepath.Join(dir, "absent", "state.db"), "--create-if-missing=false")
+			out, stderr, code := runSpawnCLI(t, home, fakeDir, args...)
+			assertOnlyEnvelope(t, out, stderr, code, "ErrStoreOpen")
+			assertHomeTree(t, dir)
+			assertInvocationKinds(t, home)
+		})
+	}
+}
 
 // TestGlobalFlagsOpenTheirStore: --store-path and --home (b.32k), in either
 // form, reach the store a store-opening verb opens, and "~" values expand

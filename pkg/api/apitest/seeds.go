@@ -4,12 +4,15 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/google/uuid"
@@ -46,7 +49,9 @@ import (
 //   - opts: optional trailing SpawnOption values seeding columns the store
 //     writes above cannot (the v3 identity/liveness columns, the v5 columns,
 //     timestamps and raw structured text) and session history
-//     (WithSessionHistory). Options and the SR-20.3 defaults are applied by
+//     (WithSessionHistory). WithNotes supplies input to the production
+//     InsertPending transaction, before these column overrides. Other options
+//     and the SR-20.3 defaults are applied by
 //     apitest-internal SQL in one transaction after the InsertPending and
 //     gated hook sequence:
 //     one UPDATE writes the options and defaults, for a pending row with no
@@ -122,6 +127,10 @@ func SeedSpawn(dbPath, id, state, cwd, relayMode, sessionID string, createStore 
 	if relayMode == "" {
 		relayMode = "off"
 	}
+	input := &spawnOpts{}
+	for _, opt := range opts {
+		opt(input)
+	}
 
 	if err := s.InsertPending(store.Spawn{
 		InstanceID:      id,
@@ -129,6 +138,7 @@ func SeedSpawn(dbPath, id, state, cwd, relayMode, sessionID string, createStore 
 		TmuxSessionName: "ts-" + id,
 		RelayMode:       relayMode,
 		Agent:           store.AgentClaude,
+		Notes:           input.notes,
 	}); err != nil {
 		return "", fmt.Errorf("SeedSpawn: InsertPending: %w", err)
 	}
@@ -141,7 +151,7 @@ func SeedSpawn(dbPath, id, state, cwd, relayMode, sessionID string, createStore 
 		}
 	}
 
-	if err := applySpawnColumns(dbPath, id, state, opts); err != nil {
+	if err := applySpawnColumns(dbPath, id, state, input); err != nil {
 		return "", err
 	}
 
@@ -155,11 +165,7 @@ func SeedSpawn(dbPath, id, state, cwd, relayMode, sessionID string, createStore 
 // The column names come from the options' literals, never from input. The
 // pending default launch start is a second statement because it reads the
 // final started_at, which the first may have written.
-func applySpawnColumns(dbPath, id, state string, opts []SpawnOption) error {
-	o := &spawnOpts{}
-	for _, opt := range opts {
-		opt(o)
-	}
+func applySpawnColumns(dbPath, id, state string, o *spawnOpts) error {
 	token, err := newLaunchToken()
 	if err != nil {
 		return fmt.Errorf("SeedSpawn: launch token: %w", err)
@@ -581,4 +587,102 @@ func SeedSubagentLaunch(dbPath, instanceID, toolUseID string, opts ...SubagentLa
 		return fmt.Errorf("SeedSubagentLaunch: insert %q for %s: %w", toolUseID, instanceID, err)
 	}
 	return nil
+}
+
+// NotesReadSeed describes one row in SeedNotesReadSurface (reusable fixture).
+// Future Notes read-surface tests must reuse this row description.
+type NotesReadSeed struct{ ID, State, Notes string }
+
+// SeedNotesReadSurface reuses SeedSpawn and the Light Row process fixture for
+// paired Notes/empty rows in every state across Go, CLI and MCP read tests.
+// Future Go, CLI and MCP Notes read tests must reuse this fixture.
+func SeedNotesReadSurface(t testing.TB, path string) []NotesReadSeed {
+	t.Helper()
+	live, err := ReadSurfaceProcessOptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []NotesReadSeed{}
+	for _, state := range []string{"pending", "waiting", "working", "ask_user", "check_permission", "ended", "missing"} {
+		for i, text := range []string{"", strings.Repeat("雪", 340) + "\nend"} {
+			id := fmt.Sprintf("notes-%s-%d", state, i)
+			opts := append([]SpawnOption{WithNotes(text), WithNoPane(), WithRawLabels(`{"notes":"matrix"}`)}, live...)
+			if _, err := SeedSpawn(path, id, state, "/tmp/notes-read", "off", "", true, opts...); err != nil {
+				t.Fatal(err)
+			}
+			rows = append(rows, NotesReadSeed{id, state, text})
+		}
+	}
+	for _, id := range []string{"notes-waiting-0", "notes-waiting-1"} {
+		if err := SeedParentChild(path, "notes-pending-0", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return rows
+}
+
+// NotesListCase is shared by the Go, CLI and MCP exclusion checks.
+// Future Go, CLI and MCP Notes exclusion tests must reuse this case type.
+type NotesListCase struct {
+	Params map[string]any
+	IDs    []string
+}
+
+// NotesListCases extends the Light Row filter coverage with exact, nonempty
+// Notes-bearing and empty selections. Limit uses a fixed selected ID.
+// Future Notes list-filter tests must reuse these cases.
+func NotesListCases(rows []NotesReadSeed) []NotesListCase {
+	all := []string{}
+	for _, r := range rows {
+		all = append(all, r.ID)
+	}
+	cases := []NotesListCase{
+		{map[string]any{}, all},
+		{map[string]any{"label": []string{"notes=matrix"}}, all},
+		{map[string]any{"parent": "notes-pending-0"}, []string{"notes-waiting-0", "notes-waiting-1"}},
+		{map[string]any{"cwd": "/tmp/notes-read"}, all},
+		{map[string]any{"tmux_session_name": "ts-notes-ended-1"}, []string{"notes-ended-1"}},
+		{map[string]any{"tmux_session_name": "ts-notes-ended-1", "limit": 1}, []string{"notes-ended-1"}},
+	}
+	for _, state := range []string{"pending", "waiting", "working", "ask_user", "check_permission", "ended", "missing"} {
+		cases = append(cases, NotesListCase{map[string]any{"state": []string{state}}, []string{"notes-" + state + "-0", "notes-" + state + "-1"}})
+	}
+	return cases
+}
+
+// CheckNotesLightList reuses the independent Light Row key checker and pins
+// selected IDs, so exclusion never passes on an empty selection.
+// Future Notes list-exclusion tests must reuse this checker.
+func CheckNotesLightList(t testing.TB, raw []byte, want []string) {
+	t.Helper()
+	rows := CheckLightList(t, raw)
+	got := []string{}
+	for id, row := range rows {
+		got = append(got, id)
+		if _, ok := row["notes"]; ok {
+			t.Fatal("Light Row exposed Notes")
+		}
+	}
+	slices.Sort(got)
+	expected := slices.Clone(want)
+	slices.Sort(expected)
+	if !slices.Equal(got, expected) {
+		t.Fatalf("list IDs=%v; want %v", got, expected)
+	}
+}
+
+// CheckNotesRead checks exact bytes and presence on a full wire row.
+// Future full-row Notes wire tests must reuse this checker.
+func CheckNotesRead(t testing.TB, raw []byte, id, text string) {
+	t.Helper()
+	var row struct {
+		ID    string  `json:"instance_id"`
+		Notes *string `json:"notes"`
+	}
+	if err := json.Unmarshal(raw, &row); err != nil {
+		t.Fatal(err)
+	}
+	if row.ID != id || row.Notes == nil || *row.Notes != text {
+		t.Fatalf("%s Notes=%v; want %q", row.ID, row.Notes, text)
+	}
 }

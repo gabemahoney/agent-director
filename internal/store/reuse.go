@@ -513,6 +513,11 @@ func (s *Store) ResetForReuse(instanceID string, examined RowSnapshot, examinedA
 	if err := s.stageBusySendLaunch(ctx, conn, instanceID, BusySendLaunchReuse, coverage, fresh.BusySendDefaults, exit, fresh.LaunchStartedAtMillis); err != nil {
 		return 0, "", 0, fmt.Errorf("%s: stage busy-send Launch: %w", errPrefix, err)
 	}
+	if fresh.Notes != "" {
+		if err := s.writeNotes(ctx, conn, instanceID, fresh.Notes); err != nil {
+			return 0, "", 0, fmt.Errorf("%s: %w", errPrefix, err)
+		}
+	}
 
 	if _, err := q.Exec(resetForReuseDeleteRequestsSQL, instanceID); err != nil {
 		return 0, "", 0, fmt.Errorf("%s: delete permission requests: %w", errPrefix, err)

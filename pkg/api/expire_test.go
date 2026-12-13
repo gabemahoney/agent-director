@@ -82,6 +82,35 @@ func (e *killEnv) assertStillStored(t *testing.T, rows ...killRow) {
 	}
 }
 
+// b.oxn: the actual guarded deletion removes a preceding Notes commit;
+// the same public write cannot recreate an expired row.
+func TestSetNotesExpiryOrdering(t *testing.T) {
+	// Serial: it checks the entire trail around Notes and expiry.
+	e := newKillEnv(t)
+	r := e.seedFinished(t, 2*time.Hour, agentGone, apitest.WithNotes("prior"))
+	c, logs := e.client(t)
+	w := e.expireStore()
+	changed := false
+	p := api.SetNotesParams{InstanceID: r.ID, Notes: ptr(notesPrivacyMarker + " before expiry")}
+	w.beforeDelete(r.ID, func() {
+		changed = true
+		if _, err := setNotesQuiet(t, c, e.rec, logs, p); err != nil {
+			t.Fatal(err)
+		}
+		assertChangedNotes(t, c, r.ID, *p.Notes)
+	})
+	mark := trailMark(t)
+	res, _, err := e.expireWith(w, olderThan(time.Hour))
+	if err != nil || !changed {
+		t.Fatalf("guarded expire did not reach the Notes commit: %v", err)
+	}
+	assertExpired(t, res, mark, map[string]string{r.ID: ""})
+	_, err = c.Get(r.ID)
+	assertOneSentinel(t, err, api.ErrSpawnNotFound)
+	_, err = setNotesQuiet(t, c, e.rec, logs, p)
+	assertOneSentinel(t, err, api.ErrSpawnNotFound)
+}
+
 // TestExpireSelection checks the window (override, else config's retention)
 // selects finished rows by ended_at on the fixture clock; an explicit zero
 // selects all; a live row and a NULL-ended_at row are never selected. A

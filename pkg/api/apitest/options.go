@@ -44,12 +44,21 @@ const storeTimestampLayout = "2006-01-02 15:04:05"
 // (SeedSpawn adds its SR-20.3 defaults for the v5 columns no option names);
 // a later option for the same column wins. history holds the
 // session_history entries WithSessionHistory seeds, in seeding order; they
-// are not spawns columns and never enter cols.
+// are not spawns columns and never enter cols. notes is input to the earlier
+// production InsertPending transaction, never a column override.
 type spawnOpts struct {
 	cols                map[string]any
+	notes               string
 	history             []SessionHistorySeed
 	busyCapabilities    *store.BusySendLaunchCapabilities
 	busyCapabilitiesSet bool
+}
+
+// WithNotes supplies spawn input to SeedSpawn's production InsertPending
+// transaction (reusable fixture). Notes never enter the column overrides.
+// Future spawn fixtures with Notes must reuse this option.
+func WithNotes(text string) SpawnOption {
+	return func(o *spawnOpts) { o.notes = text }
 }
 
 // WithBusySendCapabilities supplies complete immutable creation facts to
@@ -76,7 +85,7 @@ func (o *spawnOpts) has(column string) bool {
 	return ok
 }
 
-// SpawnOption configures optional columns on a SeedSpawn row. Options are
+// SpawnOption configures optional input and stored facts on a SeedSpawn row. Options are
 // variadic and trailing, so every pre-existing 7-arg SeedSpawn call site
 // compiles unchanged; supplying no options keeps the default row.
 type SpawnOption func(*spawnOpts)

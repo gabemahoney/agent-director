@@ -29,6 +29,7 @@ function seed(name, agent, session, data, fresh = false) {
  const start = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/)[19];
  const values = [name, fresh ? 'pending' : 'ended', caseDir, name, 'off', agent, fresh ? '' : session, transcript, 'a1a1a1a1a1a1a1a1', agent === 'claude' ? 1 : 0, process.pid, start];
  sql('INSERT INTO spawns (instance_id,state,cwd,tmux_session_name,relay_mode,agent,session_id,jsonl_path,launch_token,subagent_tracking,pane_pid,pane_starttime) VALUES (' + values.map(quote).join(',') + ')');
+ execFileSync('/opt/driver/bind-conversation.sh', [db, name]);
  if (fresh) {
   hook(name, session, transcript, 'startup', agent);
   if (agent === 'codex') assert.notEqual(sql('SELECT codex_startup FROM spawns WHERE instance_id=' + quote(name)), '', 'startup was not admitted');

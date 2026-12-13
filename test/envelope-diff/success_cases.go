@@ -104,6 +104,24 @@ type successCase struct {
 // The init() guard below ensures every callable verb is represented at least
 // once, no verb and name pair twice, and that no non-callable verb sneaks in.
 var successCases = append([]successCase{
+	{
+		verb: "set-notes",
+		seed: func(t *testing.T) (string, map[string]any) {
+			path := apitest.SeedEmptyStore(t)
+			id, err := apitest.SeedSpawn(path, "notes-envelope-id", "ended", "", "", "", false, apitest.WithNotes("previous"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return filepath.Dir(path), map[string]any{"id": id}
+		},
+		params: func(ctx map[string]any) map[string]any {
+			return map[string]any{"instance_id": ctx["id"], "notes": "replacement\n雪"}
+		},
+		cliArgv: func(ctx map[string]any) []string {
+			return []string{"set-notes", "--instance-id", ctx["id"].(string), "--notes=replacement\n雪"}
+		},
+		want: map[string]any{"instance_id": "notes-envelope-id"},
+	},
 
 	// ── spawn ─────────────────────────────────────────────────────────────
 	// spawn mints a fresh instance_id (excluded from diff via

@@ -30,6 +30,7 @@ Launch tmux; Claude needs delivery busy_send/typed via call/Template. Returns in
 - `agent` (string, optional): The agent to launch: claude (Claude Code), codex (Codex) or cursor (Cursor fresh Linux ACP), case-sensitive; empty or absent means not given. A per-call agent overrides the template's; with neither, ErrAgentMissing; an unrecognized value, ErrAgentInvalid. Experimental agents require an install opt-in. A template's non-empty agent_args are inherited only when the template's agent is this agent, else ErrAgentArgsMismatch (this call's supplied agent_args replace them, including an explicit empty Go/MCP array; CLI/TypeScript empty arrays are omitted). A codex, cursor or pane-only spawn with any allow, deny or ask entry, from the call or the template, is refused with ErrPermissionsUnsupported. The row records the agent for life; get, get-many and list show it.
 - `instance_id` (string, optional): Optional explicit id; an empty or absent id mints a fresh UUID4. An explicit id containing an ASCII control character (0x00-0x1f or 0x7f) is rejected with ErrInvalidFlags. An explicit id that already has a row returns ErrInstanceIdCollision: without the reuse opt-in any existing row collides, in any state; with it, only a live row (pending included) or a row that changed or was removed after this spawn examined it.
 - `label` ([]string, optional): Label k=v entries, one per array element (on the CLI, a repeatable flag). Each becomes AGENT_DIRECTOR_LABEL_<UPPER_KEY> on the session env and persists in labels; the resulting environment entry counts toward launch-size checks.
+- `notes` (string, optional): Optional caller-supplied text for the row. Plain text any caller and the agent can read: never store secrets. See [Notes](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes).
 - `allow` ([]string, optional): permissions.allow entries, one per array element (on the CLI, a repeatable flag), concatenated with the user / project tiers.
 - `deny` ([]string, optional): permissions.deny entries, one per array element (on the CLI, a repeatable flag), concatenated with the user / project tiers.
 - `ask` ([]string, optional): permissions.ask entries, one per array element (on the CLI, a repeatable flag), concatenated with the user / project tiers.
@@ -72,6 +73,7 @@ Launch tmux; Claude needs delivery busy_send/typed via call/Template. Returns in
 - `ErrPermissionsUnsupported`
 - `ErrReservedEnvKey`
 - `ErrInvalidFlags`
+- `ErrInvalidNotes`
 - `ErrInstanceIdCollision`
 - `ErrTmuxSessionNameEmpty`
 - `ErrTmuxSessionNameInvalid`
@@ -124,7 +126,7 @@ State: pending/waiting/working/ask_user/check_permission/ended/missing; displaye
 
 ## get
 
-Identity/state/session/tmux socket.
+Identity/state/session/tmux socket. Notes: Plain text any caller and the agent can read: never store secrets. See docs/caller-contract.md "Notes".
 
 ### Parameters
 
@@ -162,6 +164,7 @@ Identity/state/session/tmux socket.
 - `jsonl_path` (string): Current session's recorded transcript path; empty until a present path is recorded. An applied Claude or Codex main-agent hook can fill a missing path for the same session without replacing a recorded path. Claude state reads and sweeps also try conventional-path recovery. Resume tries this path, then for claude recomputes the current session's path from cwd + session_id (under a usable absolute CLAUDE_CONFIG_DIR from extra_env, otherwise ~/.claude). A codex row uses only its recorded path; resume never builds one for it. Older sessions are never candidates.
 - `session_id` (string): Agent session id, recorded from the agent's hooks: Claude's is its transcript file's name, Codex's the session_id its hooks report. Empty until the first SessionStart.
 - `labels` (map[string]string): Caller-supplied labels.
+- `notes` (string): Current Notes text, empty when none is stored. Null means unread this time (store busy or no Notes reader); read again. Any other Notes read failure fails the call. Plain text any caller and the agent can read: never store secrets. See [Notes](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes).
 - `started_at` (timestamp): Row insert time.
 - `last_seen_at` (timestamp): Last hook UPSERT time.
 - `state_changed_at` (timestamp): When the row's raw state last changed: RFC3339 UTC with millisecond precision, on every row, pending included. A hook, readiness move or command that changes the raw state moves it; a write of the same state and a hook that only refreshes last_seen_at leave it, so compare it, not last_seen_at, with your own time to learn whether the state changed since. It is the raw time: with [state] settle_ms set, state may still show the earlier settled value. It is not since, the entry into a Displayed State. 1970-01-01T00:00:00Z means the raw state has not changed since agent-director began recording it. A Cursor row that get, get-many or list finds lost reads missing at once; state_changed_at moves when that mark is stored, which can be after the read that first shows missing.
@@ -185,7 +188,7 @@ Identity/state/session/tmux socket.
 
 ## get-many
 
-Return get's full row for each given id, in order; ids with no row are listed in not_found.
+Return get's full row for each given id, in order; ids with no row are listed in not_found. Notes: Plain text any caller and the agent can read: never store secrets. See docs/caller-contract.md "Notes".
 
 ### Parameters
 
@@ -193,13 +196,14 @@ Return get's full row for each given id, in order; ids with no row are listed in
 
 ### Result
 
-- `spawns` ([]object): For each id with a record, in input order, exactly the row get returns, including outstanding_prompts and family_outstanding_prompts. A busy Family read leaves that entry's Family field null and also its own outstanding_prompts null exactly for stored-relay-off Claude Code/Codex rows (unknown, never an all-clear); read again. Earlier row/request fields and other entries stand. The family summary is read after the row's own requests and may differ if facts change. See get's fields for element shapes, kinds, ordering and nullability, and docs/caller-contract.md "Permission relay" for recovery and tokenless answers. Never null; [] when none are found. Each row carries optional readiness_unavailable (string). A current raw-pending Codex Start cannot be watched. version_unqualified includes an unsuccessful version probe. resume_goal: a qualified resume has a paused, blocked or usage_limited goal, or cannot rule one out: unknown location (including a custom SQLite home), missing/unopenable/busy store, another schema or undecodable row. An unreadable launch-socket server environment, including no running server on the first resume after a host restart, also gives resume_goal. Open string. Omitted without a current Start record reason, including watched/no-record Starts, other agents and rows that have left raw pending even during settling. A caller unable to read panes stops waiting for waiting and hands the row to a person or an LLM. The field authorizes nothing. See docs/caller-contract.md#pending-rows-and-startup-screens.
-- `not_found` ([]string): Ids with no record, in the order given. Never null; [] when every id is found.
+- `spawns` ([]object): For each id with a record, in input order, exactly the row get returns, including outstanding_prompts and family_outstanding_prompts, plus notes (empty when none is stored). Null notes means unread this time (store busy or no Notes reader); read again. Any other Notes read failure fails the call. Plain text any caller and the agent can read: never store secrets. See [Notes](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes). A busy Family read leaves that entry's Family field null and also its own outstanding_prompts null exactly for stored-relay-off Claude Code/Codex rows (unknown, never an all-clear); read again. Earlier row/request fields and other entries stand. The family summary is read after the row's own requests and may differ if facts change. See get's fields for element shapes, kinds, ordering and nullability, and docs/caller-contract.md "Permission relay" for recovery and tokenless answers. Never null; [] when none are found. Each row carries optional readiness_unavailable (string). A current raw-pending Codex Start cannot be watched. version_unqualified includes an unsuccessful version probe. resume_goal: a qualified resume has a paused, blocked or usage_limited goal, or cannot rule one out: unknown location (including a custom SQLite home), missing/unopenable/busy store, another schema or undecodable row. An unreadable launch-socket server environment, including no running server on the first resume after a host restart, also gives resume_goal. Open string. Omitted without a current Start record reason, including watched/no-record Starts, other agents and rows that have left raw pending even during settling. A caller unable to read panes stops waiting for waiting and hands the row to a person or an LLM. The field authorizes nothing. See docs/caller-contract.md#pending-rows-and-startup-screens.
+- `not_found` ([]string): Ids unknown at selection, in the order given. A row disappearing after selection fails the call with ErrSpawnNotFound. Never null; [] when every id is found.
 
 ### Errors
 
 - `ErrInvalidFlags`
 - `ErrTooManyIds`
+- `ErrSpawnNotFound`
 - `ErrStoreBusy`
 
 ## send-keys
@@ -261,7 +265,7 @@ Covered: Held. Else text+Enter (empty text: Enter only). ErrCodexTurnErrored: re
 
 ## force-delivery
 
-Force Held Messages. Agents not covered: success, force_result refused, agent_not_covered.
+Force Held Messages. Uncovered: success, force_result refused, agent_not_covered.
 
 ### Parameters
 
@@ -316,7 +320,7 @@ Get confirmed Message Result. Durable facts only; starts no work.
 
 ## read-pane
 
-Capture this agent's last N pane lines (default 25, uncapped). Strip ANSI; keep unicode glyphs; `ansi=true`: raw bytes. tmux errors: ErrTmuxCaptureFailed (GONE: only it means the row's session is not there), ErrTmuxUnresponsive (UNAVAILABLE), ErrTmuxSessionConflict (CONFLICT), ErrTmuxNotAvailable (ENVIRONMENT). Unusable recorded name: ErrInternal (see kill).
+Read last N agent pane lines (default 25, uncapped). Strip ANSI, keep Unicode; `ansi=true`: raw bytes. tmux: ErrTmuxCaptureFailed (GONE: only it means the row's session is not there), ErrTmuxUnresponsive (UNAVAILABLE), ErrTmuxSessionConflict (CONFLICT), ErrTmuxNotAvailable (ENVIRONMENT). Unusable recorded name: ErrInternal (see kill).
 
 ### Parameters
 
@@ -341,7 +345,7 @@ Capture this agent's last N pane lines (default 25, uncapped). Strip ANSI; keep 
 
 ## kill
 
-End current live launch's agent (pending included): pane and labelled session by tmux id on row's recorded socket; succeeds only once the agent process and every other process found in the session's panes are gone; otherwise it returns ErrTmuxKillFailed. kill_sent says whether a kill was sent. No launch session: agent process gone/unrecorded succeeds, nothing sent; if in another session's pane, end it and recheck. On a finished row (ended or missing) kill is a no-op success with kill_sent false and no tmux call. `missing` is not proof of exit (see sweep). kill never changes the row's state: a state read or sweep marks it once its agent process is gone. kill directly signals no process; a process the agent started may outlive success. Before pending session creation: kill_sent false, launch not stopped. Never end an earlier launch's session. Success is judged per call: after ErrTmuxKillFailed names a non-agent process outliving the kill, a retried kill checks only the agent process and its success means only that the agent is gone; the named process needs a human (see docs/operator-actions.md). If the row finishes while kill waits and the agent outlives the wait, kill returns ErrTmuxKillFailed; a retried kill is a finished-row no-op. Errors (for kill, GONE is success): ErrTmuxKillFailed (UNAVAILABLE): an agent or other session pane process outlived the kill exit wait, or the process cannot be checked and its labelled session remains, or no launch session/pane was found while the agent runs; retry later. ErrTmuxUnresponsive (UNAVAILABLE): tmux did not answer usably, before or after a kill was sent; retry later with backoff. ErrTmuxSessionConflict (CONFLICT, permanent until a human looks): found session is not this launch's, or tmux has conflicting labels; no kill was sent (see docs/operator-actions.md). ErrTmuxNotAvailable (ENVIRONMENT): tmux cannot run, its socket is not accessible to this user, or this is not the agent's tmux server; an operator must fix it. A repeated kill right after the last session on its tmux server ends can get ErrTmuxUnresponsive or ErrTmuxNotAvailable while the server exits; wait and check again. None of these errors means that the agent is dead. Run kill as the agents' user in their tmux environment. So kill's success on a finished row is not verification of exit; on the wrong tmux server, a row wrongly marked missing, kill's no-op success and a reuse together start a second agent for the same id. Agents never run expire (operator-scheduled finished-row cleanup). A live row whose recorded tmux session name cannot be used (empty, or containing a control character or a character tmux stores differently) gets ErrInternal with no tmux call; removing the row is a human's decision (see docs/operator-actions.md). Live-row sequence (a pending row included): 1. kill and check the result; on an error follow its class. 2. If pending, wait until its launch start (status) plus the pending grace period (60 s unless configured); inside it, wait and check again, never escalate. 3. Run sweep, then check status; repeat about 5 s apart until ended or missing, at most three runs. 4. Still live: kill once more, wait about 5 s, run sweep once more and check. 5. Still live: escalate to a human. 6. Then resume the row if it has a session id and the caller wants the conversation back; otherwise spawn with reuse_finished (--reuse-finished on the CLI) and the row's agent, which get shows; callers whose ids agent-director mints spawn fresh. For Claude, state delivery busy_send or typed in the Template or on the call.
+End current live launch's agent (pending included): pane and labelled session by tmux id on row's recorded socket; succeeds only once the agent process and every other process found in the session's panes are gone; otherwise it returns ErrTmuxKillFailed. kill_sent says whether a kill was sent. No launch session: agent gone/unrecorded succeeds, nothing sent; in another session's pane, end it and recheck. On a finished row (ended or missing) kill is a no-op success with kill_sent false and no tmux call. `missing` is not proof of exit (see sweep). kill never changes the row's state: a state read or sweep marks it once its agent process is gone. kill signals no process directly; agent-started processes may outlive success. Before pending session creation: kill_sent false, launch not stopped. Never end an earlier launch's session. Success is judged per call: after ErrTmuxKillFailed names a non-agent process outliving the kill, a retried kill checks only the agent process and its success means only that the agent is gone; the named process needs a human (see docs/operator-actions.md). If the row finishes while kill waits and the agent outlives the wait, kill returns ErrTmuxKillFailed; a retried kill is a finished-row no-op. Errors (for kill, GONE is success): ErrTmuxKillFailed (UNAVAILABLE): agent/other session pane process outlived kill exit wait; or process cannot be checked with labelled session remaining; or no launch session/pane found while agent runs; retry later. ErrTmuxUnresponsive (UNAVAILABLE): no usable tmux reply before/after kill sent; retry later with backoff. ErrTmuxSessionConflict (CONFLICT, permanent until a human looks): session is not this launch's, or tmux has conflicting labels; no kill was sent (see docs/operator-actions.md). ErrTmuxNotAvailable (ENVIRONMENT): tmux cannot run, socket inaccessible to this user, or wrong tmux server; operator must fix. A repeated kill right after the last session on its tmux server ends can get ErrTmuxUnresponsive or ErrTmuxNotAvailable while the server exits; wait and check again. None of these errors means that the agent is dead. Run kill as the agents' user in their tmux environment. So kill's success on a finished row is not verification of exit; on the wrong tmux server, a row wrongly marked missing, kill's no-op success and a reuse together start a second agent for the same id. Agents never run expire (operator-scheduled finished-row cleanup). A live row whose recorded tmux session name cannot be used (empty, or containing a control character or a character tmux stores differently) gets ErrInternal with no tmux call; removing the row is a human's decision (see docs/operator-actions.md). Live-row sequence (a pending row included): 1. kill and check the result; on an error follow its class. 2. If pending, wait until its launch start (status) plus the pending grace period (60 s unless configured); inside it, wait and check again, never escalate. 3. Run sweep, then check status; repeat about 5 s apart until ended or missing, at most three runs. 4. Still live: kill once more, wait about 5 s, run sweep once more and check. 5. Still live: escalate to a human. 6. Then resume the row if it has a session id and the caller wants the conversation back; otherwise spawn with reuse_finished (--reuse-finished on the CLI) and the row's agent, which get shows; callers whose ids agent-director mints spawn fresh. For Claude, state delivery busy_send or typed in the Template or on the call.
 
 ### Parameters
 
@@ -365,7 +369,7 @@ End current live launch's agent (pending included): pane and labelled session by
 
 ## decide
 
-Caller's allow/deny on open PermissionRequest (relay_mode=on only): first wins (else ErrAlreadyDecided). Cursor allow: offered allow_once or blocking-plan acceptance; deny: supported rejection; persistent native choices need deliberate pane selection. Up to 1 s for relay-hook ack: delivery delivered/not_confirmed (poll get-permission; ends by confirm_by). Hook gone: immediate ErrRelayFallenBack. ErrNoOpenPermissionRequest (absent, closed, proven-gone or obsolete request): no pane answer.
+Allow/deny open PermissionRequest (relay_mode=on only): first wins (else ErrAlreadyDecided). Cursor allow: offered allow_once or blocking-plan acceptance; deny: supported rejection; persistent native choices need deliberate pane selection. Relay-hook ack up to 1 s: delivery delivered/not_confirmed (poll get-permission; ends by confirm_by). Hook gone: immediate ErrRelayFallenBack. ErrNoOpenPermissionRequest (absent, closed, proven-gone or obsolete): no pane answer.
 
 ### Parameters
 
@@ -475,6 +479,26 @@ Record outside answer to fallen-back request; no typing, response authority or p
 - `ErrTmuxUnresponsive`
 - `ErrTmuxSessionConflict`
 
+## set-notes
+
+Replace/clear Notes.
+
+### Parameters
+
+- `instance_id` (string, required): Id of the row whose Notes will change.
+- `notes` (string, required): Replacement text; empty clears. Plain text any caller and the agent can read: never store secrets. See [Notes](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes).
+
+### Result
+
+- `instance_id` (string): Id of the row whose Notes write committed.
+
+### Errors
+
+- `ErrInvalidFlags`
+- `ErrInvalidNotes`
+- `ErrSpawnNotFound`
+- `ErrStoreBusy`
+
 ## resume
 
 Resume latest ended/missing: saved args/env/cwd/transcript; new tmux. Claude needs delivery busy_send/typed via call/recorded Template. Cursor history loss fails async; no fallback. No prompt/input/readiness/decisions/proof replay. `missing` is not proof of exit (see sweep). Cwd best-effort pre-trust unless the row's latest spawn set no_pre_trust; pre-trust failure never fails the resume. Returns instance_id and pre_trust (ok, skipped or failed). Moves the row to pending, keeping its session id and history; waiting on report-in (Cursor: verified first prompt) or watched Codex logs before First Input/SessionStart. Plain First Input continues; no new session facts/typing: docs/caller-contract.md#pending-rows-and-startup-screens. Non-timeout failure restores the row's prior ended or missing state if applied; errors reported. Lost tmux reply: success; no restore/retry. ErrTmuxNotAvailable ENVIRONMENT; ErrTmuxSessionCreate LAUNCH FAILURE; preflight unchanged. Timeout: ErrTmuxUnresponsive UNAVAILABLE/transient; the session may have been created and the row stays pending; do not retry until get shows the row ended or missing. Pre-move unchanged: ErrTmuxSessionConflict, human; ErrTmuxUnresponsive (starting/stopping), retry. Held create: restore/refuse. A pending row (a launch in progress): ErrSpawnNotResumable. Cursor: keep row/session/transcript/artifacts. Fresh: follow kill; survivors: STOP, human (docs/operator-actions.md#inspect-and-end-a-session-by-hand); spawn agent=cursor, project cwd, omit instance_id, same HOME, supported extra_env/template intent. None: personal login/default dirs; dirs don't isolate accounts. Unavailable intent/needs protected data: STOP, human; no saved-env edit/drop credential intent. Saved credential/bad-dir: ErrReservedEnvKey pre-mutation. No delegate reply: ErrInternal, possible Launch; get, no retry. ErrInternal: control-character id/unusable recorded name (see kill); log, no tmux/launch.
@@ -566,7 +590,7 @@ _None._
 
 ## expire
 
-Delete ended/missing rows older by ended_at than defaults.expire_retention_days (older_than overrides). It reads tmux to decide: delete only if no recorded agent process is seen running and tmux shows no agent session. It never kills a session or touches transcripts. `missing` is not proof of exit (see sweep). Finished rows are removed by an operator-scheduled expire at the default retention, run as the same user and in the same tmux environment as the agents; it keeps and reports rows whose session runs or cannot be checked. Agents never run it (even with a zero window). A run as another user, as root or against another tmux server can wrongly delete rows.
+Delete ended/missing rows older by ended_at than defaults.expire_retention_days (older_than overrides). It reads tmux to decide: delete only if recorded agent process not seen running and tmux shows no agent session. It never kills a session or touches transcripts. `missing` is not proof of exit (see sweep). Finished rows are removed by an operator-scheduled expire at the default retention, run as the same user in the same tmux environment as the agents; it keeps and reports rows whose session runs or cannot be checked. Agents never run it (even with a zero window). A run as another user, as root or against another tmux server can wrongly delete rows.
 
 ### Parameters
 

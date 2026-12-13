@@ -161,6 +161,8 @@ func cmdSeedSpawn(args []string, stdout, stderr io.Writer) int {
 		id                 = fs.String("id", "", "instance_id (UUID); auto-generated if empty")
 		relayMode          = fs.String("relay-mode", "off", "relay_mode value (on|off); defaults to off")
 		sessionID          = fs.String("session-id", "", "session_id; non-empty enables resume pre-flight")
+		labels             = fs.String("labels", "{}", "fixture labels as a JSON object (apitest.WithRawLabels)")
+		notes              = fs.String("notes", "", "Notes spawn input (apitest.WithNotes)")
 		readinessFixture   = fs.String("readiness-fixture", "", "prepare readiness through the shared stand-in: mismatch, failed, watched, prompt, resume-goal or resume-watched")
 		codexErroredTurn   = fs.Bool("codex-errored-turn", false, "seed the captured errored Codex turn's agent, session and rollout")
 		contextFixture     = fs.String("context-fixture", "", "named sanitized context fixture; seeds its agent, session and transcript")
@@ -195,14 +197,14 @@ func cmdSeedSpawn(args []string, stdout, stderr io.Writer) int {
 	if *id == "" {
 		*id = uuid.NewString()
 	}
-	var opts []apitest.SpawnOption
+	opts := []apitest.SpawnOption{apitest.WithNotes(*notes), apitest.WithRawLabels(*labels)}
 	if *writerPID > 0 {
 		live, err := apitest.ReadSurfaceProcessOptions(*writerPID)
 		if err != nil {
 			printError(stderr, err)
 			return 1
 		}
-		opts = live
+		opts = append(opts, live...)
 		if *writerKeepPane {
 			identity, err := apitest.ContextWriter(*writerPID)
 			if err != nil {

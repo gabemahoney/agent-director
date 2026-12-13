@@ -1807,7 +1807,7 @@ in `init`. The verb registry
 | `internal/cursormcp` | Typed session-scoped ACP stdio registration, explicit protected routing scope and finite nonce observation. Gateway and scoped CLI serve MUST reuse its `New`, `Parse`, `Binding` and observation owners; routing is not permission or publication authority. | stdlib; `internal/store`. | `pkg/api`; `internal/cursorhost`; `internal/mcp`; native configuration/authentication access. |
 | `internal/helptext` | Pure canonical JSON help renderer shared by CLI help and scoped MCP instructions; consumers MUST reuse `Marshal`/`Plain` for top-level help and `api.HelpVerb` / `helptext.MarshalVerb` for per-verb metadata and CLI flag syntax, leaving agent wrapping at adapters. | stdlib; `pkg/api`. | Config/store/process access; agent-specific wrappers. |
 | `internal/cursortranscript` | Shared protected transcript verification, append access for resume/recording and read-only access for send-keys. Owns shared submission record kinds and `TextSHA256`; writers and readers must reuse them. | stdlib; `golang.org/x/sys/unix`. | `pkg/api`; `internal/cursorhost`; native Cursor storage parsing. |
-| `cmd/agent-director` | Thin CLI shim: argv parser and JSON envelope marshaller. `parseCommandGlobalFlags` routes the verb after parsing the global prefix, then extracts globals from its flag region using the same FlagSet builder as its handler; aliases select the canonical grammar. `get-many` skips this suffix scan: every post-verb word is an unchanged ID, including globals and `--`. `trail-emit` resolves its sub-verb before scanning that grammar and never resumes after a stray operand. **Must use:** every flag-only verb handler calls `rejectUnexpectedArgs(fs.Args())` after successful `Parse` and the single-value repeat check, before value validation or verb actions. The shared helper refuses all leftover words, including later flags, with `ErrInvalidFlags`; `trail-emit relay-attempt` checks after consuming its sub-verb. `spawn` walks the consumed flag prefix with `fs.Lookup` / `IsBoolFlag` to distinguish a real `--` from a flag value, reuses the helper when no separator was consumed, and passes only post-separator words as agent arguments. An empty tail stays omitted for template inheritance. Excluded from the shared check: `get-many` (IDs), `help`, `version`, `hook`, `cursor-host` and `tool-guard`. Store-backed startup constructs one `pkg/api.Client` via `setupClient()`, a thin wrapper over `internal/clisetup.Open`, which `cmd/agent-director-admin` uses for `kill-finished` and `delete`; every store-backed verb calls a method on that Client (`client.Spawn(params)`, `client.Status(id)`, etc.) — no business logic lives in `cmd/`. The pre-client trial parse uses the verb's own FlagSet: reaching `--help`, `-h` or `-help` answers per-verb help before config load, `cursorMCPScope` and client/store setup. Other parse errors remain with the handler after store setup; global validation and repeat refusals retain their pre-client precedence. Internal `tool-guard` uses a thin shim to dispatch the first-argument form before global flags, config, store or client setup, delegating to `internal/toolguard.Run`; see [Guard decision boundary](#guard-decision-boundary-reusable-component). Internal `cursor-host` is parsed/dispatched before public client setup and delegates to `internal/cursorhost`; `hookCursorVerifier` wires independent runtime/transcript/pane verification into the hook without changing its dependency boundary. Privately scoped `serve` uses `cursorMCPScope` before client setup and `cursorMCPOptions` for the bounded protected guidance bootstrap described above. `serve` opens a second Client for its MCP tools, from the same global-flag overrides (`clisetup.APIOptions`) with no logger, and names a failed open of it with `clisetup.NewOpenError`, as `Open` names its own (b.uii; see [Per-Client logger (Pin H4)](#per-client-logger-pin-h4)). **DB-free exceptions:** `tool-guard` takes the early standalone route above. After global flags, `help`, `version` (and their aliases, below), the no-verb run (no verb after the global flags, so a run with only global flags counts), and `trail-emit` are dispatched BEFORE `setupClient` so they never open or create a store (SR-4.1/4.2, b.8dr); help/version run against a zero-value `Client` and consult no store. **Verb aliases (b.fv2):** `--help` and `-h` run `help`; `--version` and `-v` run `version`. `runOrdinary()` replaces an alias with its verb (the `verbAliases` map in `main.go`) when it is the first argument after the global flags, before the `trail-emit` check, the DB-free short-circuit and dispatch, so an alias gives its verb's stdout byte for byte and its exit code, opens no store, and hands its trailing arguments to the verb (`--version --json` is `version --json`). Elsewhere it is no alias: `list --version` is `ErrInvalidFlags`; per-verb help uses the FlagSet request above, not alias resolution. Aliases are not verbs: no manifest entry and no `handlers()` key names them, and `help`'s and `version`'s manifest descriptions list them. **Must:** a new verb alias goes in `verbAliases`, never in `handlers()`; `TestCLIFlagsAreManifestParams` fails on a `handlers()` key that is not a manifest verb. The no-verb run prints help, except that when stdin is not a terminal and carries a hook payload (a Claude Code that does not run exec-form hooks, SR-22.9) it prints nothing, exits 0 and writes one `ad.hook.ignored` `no_exec_form`, still with no store and no config load; the trail file is the only thing it may create (`noVerbHookIgnored` in `noverb.go`, which reads stdin with a 1 MiB cap and a 1 s deadline and hands the bytes to `hook.HandleNoExecForm`; see [Hooks move a row only for its own agent](#hooks-move-a-row-only-for-its-own-agent)). `version` and its aliases never read stdin; `help` and its aliases read it only when `AGENT_DIRECTOR_AGENT` is `codex`, through the same bounded reader (see [Opt-in dynamic help-hook injection](#opt-in-dynamic-help-hook-injection)). **`runHook` exception:** pre-reads lifecycle stdin up to `hook.MaxPayloadBytes+1` (32 MiB cap) and passes that buffer to `Handle`; a lifecycle report over the 32 MiB cap or a recognized PermissionRequest over `hook.MaxPermissionPayloadBytes` (1 MiB) takes `Handle`'s metadata-only rejection path before ordinary config/store startup, after old-layout refusal and logger/trail setup, with no deny envelope. Context-source forwarding keeps its independent 1 MiB admission cap. It retains independent `config.Load` + `store.Open` calls per SRD §3.2 fail-open; hook fires must never be blocked by Client-startup failures. For Claude/Codex it opens the verbs' configured store: it takes the path from `config.Store.EffectiveDbPath`, which is `pkg/api.New`'s store-path tiers 2 and 3 (the hook takes no `--store-path`), so an empty `db_path` gives the default store, never a file in Claude's cwd (b.8up). For Cursor, `runHook` instead uses the actual opened store path propagated by the launch in `AGENT_DIRECTOR_CURSOR_STORE_PATH`; the hook still has no `--store-path` flag. It opens that store with `store.OpenOrInitWithBusyTimeout` for Claude/Codex or non-initializing `store.OpenWithBusyTimeout` for Cursor, and `config.Store.EffectiveBusyTimeoutMs`, the busy timeout `pkg/api.New` uses too (b.c7f), and right after the open hands it `config.State.EffectiveSettleMs` through `Store.SetSettleMs`, the settle time with which the hook's state write judges whether the state it replaces had settled (b.3ie; see "v8 columns" under [`internal/store`](#internalstore)). `runHook` builds the `hook.HandleConfig`, wiring `Now: time.Now` and `PendingGrace: cfg.Tmux.EffectivePendingGrace()` (the grace bound of SessionStart's wait for its launch's identity write, SR-22.9, SR-13.4) beside the parent-process readers and the production `PollClock`. It also wires [the Claude route](#the-claude-route)'s seams, its `FileChanged` stderr and its `PostToolBatch` stdout. `runHook` calls `parseHookArgs` once before its event-name peek and reuses the parsed agent for the old-layout check, store routing and `HandleConfig.Agent`. The peek uses `PeekEventNameForAgent` with that reporting agent (see [The agent-aware hook classifier](#the-agent-aware-hook-classifier)). `parseHookArgs` reads `--agent` and `--timeout` in one pass, in either order; an unknown flag or a positional is skipped without losing a valid one, `--agent` with no value or an empty one reaches `Handle` as the invalid value `(no value)` (a hook failure, below), and an absent `--agent` stays empty, which `ResolveAgent` reads as `claude`. `runHook` hands the raw value to `HandleConfig.Agent`; the manifest's `hook` verb lists the optional `agent` param in agent-neutral terms, keeping experimental agents out of generated references (see [The agent-aware hook classifier](#the-agent-aware-hook-classifier)). | stdlib; `pkg/api`; `pkg/api/errnames`; `internal/hook`; `internal/probe` (the hook's parent-process readers, `hookParentProc`, shared by `runHook` and the no-verb run); `golang.org/x/sys/unix` (the no-verb run's terminal check, `isTerminal`, with the per-OS `ioctlReadTermios` in `noverb_linux.go` / `noverb_darwin.go`); `internal/clisetup` (`setupClient`'s `Open`, `serve`'s `APIOptions` and `NewOpenError`, and the global-flag stages `ParseGlobalFlags` / `ParseVerbGlobalFlags`, called through `parseCommandGlobalFlags`, and `GlobalFlags.Apply` in `runOrdinary()`; the Guard prefix check reuses `GlobalFlagNames` without applying values); `internal/config` in `runHook`, `newHookLogger` and `setupClient` (the `config.Config` it returns); `internal/store` in `runHook` and scoped `cursorMCPOptions`; `internal/spawn` (launch argument, permission and environment helpers, and the hook's busy-send seams); `internal/cursormcp`; `internal/helptext`; `internal/cursorhost` for the internal gateway and injected Cursor verifier; `internal/toolguard` for the standalone Guard shim. | Direct `database/sql` use; raw SQL strings; ad-hoc subprocess management; `store.Open` / `config.Load` / `tmux.New` outside `runHook`, `newHookLogger` and the narrowly scoped `cursorMCPOptions` bootstrap (the Client's config load and logger bootstrap are `internal/clisetup.Open`'s). |
+| `cmd/agent-director` | Thin CLI shim: argv parser and JSON envelope marshaller. `parseCommandGlobalFlags` routes the verb after parsing the global prefix, then extracts globals from its flag region using the same FlagSet builder as its handler; aliases select the canonical grammar. `get-many` skips this suffix scan: every post-verb word is an unchanged ID, including globals and `--`. `trail-emit` resolves its sub-verb before scanning that grammar and never resumes after a stray operand. **Must use:** flag-only verb handlers other than `spawn` and `set-notes` call `rejectUnexpectedArgs(fs.Args())` after successful `Parse` and the single-value repeat check, before value validation or verb actions. The shared helper lists all leftover words, including later flags, in its `ErrInvalidFlags` description; `trail-emit relay-attempt` checks after consuming its sub-verb. `spawn` walks the consumed flag prefix with `fs.Lookup` / `IsBoolFlag` to distinguish a real `--` from a flag value and passes only post-separator words as agent arguments. When no separator was consumed, `spawn`, like `set-notes`, refuses leftover words with fixed `unexpected arguments` under `ErrInvalidFlags`, without their values because they may hold Notes. An empty tail stays omitted for template inheritance. Excluded from the shared check: `get-many` (IDs), `help`, `version`, `hook`, `cursor-host` and `tool-guard`. Store-backed startup constructs one `pkg/api.Client` via `setupClient()`, a thin wrapper over `internal/clisetup.Open`, which `cmd/agent-director-admin` uses for `kill-finished` and `delete`; every store-backed verb calls a method on that Client (`client.Spawn(params)`, `client.Status(id)`, etc.) — no business logic lives in `cmd/`. The pre-client trial parse uses the verb's own FlagSet: reaching `--help`, `-h` or `-help` answers per-verb help before config load, `cursorMCPScope` and client/store setup. Other parse errors remain with the handler after store setup; global validation and repeat refusals retain their pre-client precedence. Internal `tool-guard` uses a thin shim to dispatch the first-argument form before global flags, config, store or client setup, delegating to `internal/toolguard.Run`; see [Guard decision boundary](#guard-decision-boundary-reusable-component). Internal `cursor-host` is parsed/dispatched before public client setup and delegates to `internal/cursorhost`; `hookCursorVerifier` wires independent runtime/transcript/pane verification into the hook without changing its dependency boundary. Privately scoped `serve` uses `cursorMCPScope` before client setup and `cursorMCPOptions` for the bounded protected guidance bootstrap described above. `serve` opens a second Client for its MCP tools, from the same global-flag overrides (`clisetup.APIOptions`) with no logger, and names a failed open of it with `clisetup.NewOpenError`, as `Open` names its own (b.uii; see [Per-Client logger (Pin H4)](#per-client-logger-pin-h4)). **DB-free exceptions:** `tool-guard` takes the early standalone route above. After global flags, `help`, `version` (and their aliases, below), the no-verb run (no verb after the global flags, so a run with only global flags counts), and `trail-emit` are dispatched BEFORE `setupClient` so they never open or create a store (SR-4.1/4.2, b.8dr); help/version run against a zero-value `Client` and consult no store. **Verb aliases (b.fv2):** `--help` and `-h` run `help`; `--version` and `-v` run `version`. `runOrdinary()` replaces an alias with its verb (the `verbAliases` map in `main.go`) when it is the first argument after the global flags, before the `trail-emit` check, the DB-free short-circuit and dispatch, so an alias gives its verb's stdout byte for byte and its exit code, opens no store, and hands its trailing arguments to the verb (`--version --json` is `version --json`). Elsewhere it is no alias: `list --version` is `ErrInvalidFlags`; per-verb help uses the FlagSet request above, not alias resolution. Aliases are not verbs: no manifest entry and no `handlers()` key names them, and `help`'s and `version`'s manifest descriptions list them. **Must:** a new verb alias goes in `verbAliases`, never in `handlers()`; `TestCLIFlagsAreManifestParams` fails on a `handlers()` key that is not a manifest verb. The no-verb run prints help, except that when stdin is not a terminal and carries a hook payload (a Claude Code that does not run exec-form hooks, SR-22.9) it prints nothing, exits 0 and writes one `ad.hook.ignored` `no_exec_form`, still with no store and no config load; the trail file is the only thing it may create (`noVerbHookIgnored` in `noverb.go`, which reads stdin with a 1 MiB cap and a 1 s deadline and hands the bytes to `hook.HandleNoExecForm`; see [Hooks move a row only for its own agent](#hooks-move-a-row-only-for-its-own-agent)). `version` and its aliases never read stdin; `help` and its aliases read it only when `AGENT_DIRECTOR_AGENT` is `codex`, through the same bounded reader (see [Opt-in dynamic help-hook injection](#opt-in-dynamic-help-hook-injection)). **`runHook` exception:** pre-reads lifecycle stdin up to `hook.MaxPayloadBytes+1` (32 MiB cap) and passes that buffer to `Handle`; a lifecycle report over the 32 MiB cap or a recognized PermissionRequest over `hook.MaxPermissionPayloadBytes` (1 MiB) takes `Handle`'s metadata-only rejection path before ordinary config/store startup, after old-layout refusal and logger/trail setup, with no deny envelope. Context-source forwarding keeps its independent 1 MiB admission cap. It retains independent `config.Load` + `store.Open` calls per SRD §3.2 fail-open; hook fires must never be blocked by Client-startup failures. For Claude/Codex it opens the verbs' configured store: it takes the path from `config.Store.EffectiveDbPath`, which is `pkg/api.New`'s store-path tiers 2 and 3 (the hook takes no `--store-path`), so an empty `db_path` gives the default store, never a file in Claude's cwd (b.8up). For Cursor, `runHook` instead uses the actual opened store path propagated by the launch in `AGENT_DIRECTOR_CURSOR_STORE_PATH`; the hook still has no `--store-path` flag. It opens that store with `store.OpenOrInitWithBusyTimeout` for Claude/Codex or non-initializing `store.OpenWithBusyTimeout` for Cursor, and `config.Store.EffectiveBusyTimeoutMs`, the busy timeout `pkg/api.New` uses too (b.c7f), and right after the open hands it `config.State.EffectiveSettleMs` through `Store.SetSettleMs`, the settle time with which the hook's state write judges whether the state it replaces had settled (b.3ie; see "v8 columns" under [`internal/store`](#internalstore)). `runHook` builds the `hook.HandleConfig`, wiring `Now: time.Now` and `PendingGrace: cfg.Tmux.EffectivePendingGrace()` (the grace bound of SessionStart's wait for its launch's identity write, SR-22.9, SR-13.4) beside the parent-process readers and the production `PollClock`. It also wires [the Claude route](#the-claude-route)'s seams, its `FileChanged` stderr and its `PostToolBatch` stdout. `runHook` calls `parseHookArgs` once before its event-name peek and reuses the parsed agent for the old-layout check, store routing and `HandleConfig.Agent`. The peek uses `PeekEventNameForAgent` with that reporting agent (see [The agent-aware hook classifier](#the-agent-aware-hook-classifier)). `parseHookArgs` reads `--agent` and `--timeout` in one pass, in either order; an unknown flag or a positional is skipped without losing a valid one, `--agent` with no value or an empty one reaches `Handle` as the invalid value `(no value)` (a hook failure, below), and an absent `--agent` stays empty, which `ResolveAgent` reads as `claude`. `runHook` hands the raw value to `HandleConfig.Agent`; the manifest's `hook` verb lists the optional `agent` param in agent-neutral terms, keeping experimental agents out of generated references (see [The agent-aware hook classifier](#the-agent-aware-hook-classifier)). | stdlib; `pkg/api`; `pkg/api/errnames`; `internal/hook`; `internal/probe` (the hook's parent-process readers, `hookParentProc`, shared by `runHook` and the no-verb run); `golang.org/x/sys/unix` (the no-verb run's terminal check, `isTerminal`, with the per-OS `ioctlReadTermios` in `noverb_linux.go` / `noverb_darwin.go`); `internal/clisetup` (`setupClient`'s `Open`, `serve`'s `APIOptions` and `NewOpenError`, and the global-flag stages `ParseGlobalFlags` / `ParseVerbGlobalFlags`, called through `parseCommandGlobalFlags`, and `GlobalFlags.Apply` in `runOrdinary()`; the Guard prefix check reuses `GlobalFlagNames` without applying values); `internal/config` in `runHook`, `newHookLogger` and `setupClient` (the `config.Config` it returns); `internal/store` in `runHook` and scoped `cursorMCPOptions`; `internal/spawn` (launch argument, permission and environment helpers, and the hook's busy-send seams); `internal/cursormcp`; `internal/helptext`; `internal/cursorhost` for the internal gateway and injected Cursor verifier; `internal/toolguard` for the standalone Guard shim. | Direct `database/sql` use; raw SQL strings; ad-hoc subprocess management; `store.Open` / `config.Load` / `tmux.New` outside `runHook`, `newHookLogger` and the narrowly scoped `cursorMCPOptions` bootstrap (the Client's config load and logger bootstrap are `internal/clisetup.Open`'s). |
 | `cmd/agent-director-admin` | Thin operator shim for `kill-finished`, `delete`, `migrate-journal`, `snapshot-store`, the four version-installation commands, `help` and `version`; verbs come from `internal/adminapi.Verbs`, never the public manifest. Shared global-flag parsing uses `internal/clisetup`. Only `kill-finished`/`delete` open a Client through `clisetup.Open` and call the private API hooks. Migration resolves config and calls `adminapi.MigrateJournal`; with `--check-only` it calls `adminapi.CheckJournalMigration` (arguments only) or, with an explicit `--store-path`, `adminapi.CheckJournalMigrationHolders`, loading no config and opening no store; snapshot requires an explicit source and calls `adminapi.SnapshotStore` without config or Client initialization. Version commands dispatch through file-only adminapi adapters before Client/config setup, accept only --home and reject explicit store/tmux/create overrides before Apply. Publication uses writeVersionInstallError and its separate ErrVersionInstallRefused envelope; malformed arguments remain ErrInvalidFlags. JSON results go to stdout; stderr errors carry `err_name` and `err_description`, and every `migrate-journal` error also carries `details` with its commit state, written only by `writeJournalError` (must use). Help/version and their aliases open no store and load no config. See [Operator tool `agent-director-admin`](#operator-tool-agent-director-admin). | stdlib; `internal/adminapi`; `internal/installversion` (publication result/refusal types); `internal/clisetup`; `internal/config` for migration path resolution; `internal/store` for snapshot constants and the migration result type; `internal/oldnames`; `pkg/api`; `pkg/api/errnames`. | `pkg/api/manifest`; direct SQL or store opening; direct tmux construction; business logic. |
 | `internal/adminapi` | Internal operator boundaries and metadata; row-repair hooks reach `pkg/api` (b.vqr). Declares the hooks `KillFinished(c any, id) (KillResult, error)` and `Delete(c any, ids) (DeleteResult, error)` as function variables, which `pkg/api`'s `init` (`pkg/api/admin.go`) sets to the unexported `Client.killFinished` (`kill_optin.go`) and `Client.deleteRows` (`delete.go`); a `c` that is not a non-nil `*api.Client` is an error and nothing runs. Also holds the admin binary's own verb list (`Verbs`, `Lookup`), global-flag list (`GlobalFlags`, `GlobalFlagsText`) and `ApprovalStatement`, from which its help and the generated `docs/admin-reference.md` are built. Being under `internal/`, no other module can import it, so neither action has a public Go entry point. The administrator-only `MigrateJournal` and `SnapshotStore` call typed store primitives without a public Client; `CheckJournalMigrationHolders` reuses the migration verifier for read-only pre-flight inventory; see schema versioning and install-time preflight below. VersionFacts, VersionInstallRoot, PublishVersion, RollbackVersion and ListVersions adapt compiled facts and the file-only installversion engine/readers without config, Client or store initialization; exact contracts are in docs/admin-reference.md. | stdlib; `internal/installfacts`; `internal/installversion`; `internal/layout`; `internal/store`; `internal/probe`; `golang.org/x/sys/unix`. | `pkg/api` (`pkg/api` imports it: a cycle); `pkg/api/manifest`. |
 | `internal/clisetup` | Client setup shared by both command binaries (b.vqr). `APIOptions(Overrides)` builds the `pkg/api.Options` of every Client a command binary opens: the config path, `CreateIfMissing` (true unless the overrides set it false, b.78b) and the overrides' store path and tmux command, with `Logger` nil. `Open(Overrides)` builds the `pkg/api.Client` used by public store-backed CLI verbs and admin `kill-finished`/`delete`, from `APIOptions` plus the recovery logger (the design pins: `CreateIfMissing`, the store-path precedence, the recovery logger `NewRecoveryLogger`, the returned `config.Config`). `Open` returns an `*OpenError` naming `ErrConfigMalformed`, `ErrSchemaMismatch`, `ErrSchemaMigrationRequired`, `ErrOldLayout` or `ErrStoreOpen`; it refuses with `ErrOldLayout` first (Pin 4, before the recovery logger and `errors.log`), under the rule in [Old layout (step 2b)](#pkgapi-client-lifecycle), and `ErrOldLayout` is the store's own sentinel, `store.ErrOldLayout`, re-exported by `clisetup` and `pkg/api`. `NewOpenError(err)` holds the one naming of a `pkg/api.New` failure: the `*OpenError` named `ErrSchemaMismatch` or `ErrSchemaMigrationRequired` when the store's schema refused the open, `ErrStoreOpen` otherwise; `Open` names its `pkg/api.New` failure with it, and `serve` the failure of its MCP Client's, so every Client a command binary opens names a failed open alike (b.uii). It also exposes the sentinels `pkg/api/errnames.Catalog` pairs with the names the command binaries give outside any verb handler (b.vma, b.cm7): `ErrConfigMalformed`, `ErrStoreOpen`, `ErrSchemaMismatch` and `ErrSchemaMigrationRequired` (`(*OpenError).Is` matches the sentinel its `Name` names, so `errors.Is` and `errnames.Classify` recognise an `OpenError` of any of the five names); and `ErrUnknownVerb`, `ErrJSONMarshal` and `ErrTrailWrite`, which no error wraps, because the binaries write those names themselves. `ErrStoreOpen` aliases `store.ErrStoreOpen` for constructor classification. The two schema sentinels and `ErrOldLayout` are the store's own, `store.ErrSchemaMismatch`, `store.ErrSchemaMigrationRequired` and `store.ErrOldLayout` (`pkg/api` re-exports them under the same names), so `Classify` gives a schema or old-layout refusal the same name whether it comes as an `OpenError` or straight from `pkg/api.New` (b.x8s); the store returns them only when it opens (`ErrOldLayout`, when the open is about to begin), so no verb error wraps them. `globalflags.go` holds both global-flag stages: `ParseGlobalFlags` consumes only the prefix before the verb; `ParseVerbGlobalFlags` scans option ownership through the selected verb's `flag.FlagSet.Lookup` / `IsBoolFlag`. It requires a silent trial-parse callback for a non-nil FlagSet: when it finds a verb repeat, the callback parses the extracted argv on a fresh set with throwaway values, built by the same builder as the handler. The scan and trial parse run before client/config/store setup; a real parse error takes precedence over a verb repeat, and the command adapter owns diagnostics and help. A nil FlagSet scans only leading globals and needs no callback. Never maintain a separate arity table. A value-taking flag owns its next word even if it spells a global or `--`; inline values stay with their flag. Extraction stops at a positional word, genuine `--`, unknown flag or malformed token, preserving the suffix for the handler. Operand-only routes such as `get-many` skip it. Both stages share the four-name registry and validate every global copy. Missing or malformed globals win over global repeats; repeated globals are refused within or across stages before verb errors. `IsGlobalFlagRepeat` and `GlobalFlagScanError` preserve a pending repeat while later global positions are validated. Verb parse errors (help, unknown/old names, malformed values in any copy) win in argv order, then verb repeats, then leftover words. Repeats return name-only `ErrInvalidFlags`, exit 1, before store, config, template, tmux or trail work. `singleflags.go` supplies `TrackSingleFlag` counting wrappers, which forward `IsBoolFlag` and pass every occurrence to its original Value parser. `SingleFlagCheck` rejects repeats after a successful Parse, before parsed values are used. Repeatable Values opt out through `IsRepeatableFlag() bool`. `hook`, `get-many` operands and spawn's post-`--` tail retain their own grammars. `GlobalFlags.Apply` applies the result (`--home` must expand to a nonempty absolute path before it sets HOME and before any config load; `--store-path`, `--tmux-command` and `--create-if-missing` become `Overrides`). On this ordinary CLI path, `--create-if-missing` takes exactly `true` or `false`; any other value, or none, is `ErrInvalidFlags` with exit 1 before dispatch, `help` and `version` included (b.78b). `ExpandTilde` expands a bare `~` or a leading `~/` against nonempty absolute `HOME` (`layout.HomeDir`) and nothing else, never the passwd home, the store's rule (b.4uz, b.38a); it reports when there is no HOME to expand against. `Apply` expands and validates `--home` first, then expands `--store-path` and `--tmux-command` against the effective HOME. Direct `pkg/api.New` callers use the same store-path expansion. A relative explicit `--home` is refused before Setenv, as is `~` or `~/…` when inherited HOME is unusable. Both binaries print `ErrInvalidFlags` and exit 1 before dispatch, `help` and `version` included; HOME stays unchanged. The standalone Guard bypasses this setup; see [Guard decision boundary](#guard-decision-boundary-reusable-component). A `--tmux-command` `ExpandTilde` cannot expand goes on unexpanded. **Must use:** a command binary opens its Client through `Open` (a Client that must not log, such as `serve`'s MCP Client, takes its options from `APIOptions` and names a failed `pkg/api.New` with `NewOpenError`) and parses its global flags through `ParseGlobalFlags` / `ParseVerbGlobalFlags` / `Apply`; never a second setup, options builder, open-failure naming or flag parser. Every new flag-only FlagSet builder calls `fs.VisitAll(clisetup.TrackSingleFlag)` after registration, and its parser checks `SingleFlagCheck` after successful Parse, before leftover words, value validation or actions. Repeatable Values declare `IsRepeatableFlag`; new routes use the pre-client scan and disposable trial parser. A new override goes into `APIOptions`, so every Client a binary opens gets it. A global flag's `~` is expanded only here, never by a caller such as the TS client (see [Client lifecycle](#client-lifecycle)). | stdlib; `pkg/api`; `internal/config`; `internal/store` (error sentinels only). | `internal/mcp`; `cmd/*`; `pkg/api/errnames` (`errnames` imports `clisetup` for its sentinels: a cycle); direct `database/sql`. |
@@ -2941,8 +2941,10 @@ The [Codex resume goal check](#codex-resume-goal-check) has a separate,
 confined read-only path in `internal/spawn/codexgoalstore.go` for Codex's
 provider store. This exception permits no other direct database access.
 
-The separately owned `relay_off_prompts` table is outside this schema and
-the permanent core; see [Relay-off prompt storage](#relay-off-prompt-storage).
+The feature-owned `notes` table and the separately owned
+`relay_off_prompts` table are outside this schema and the permanent core;
+see [Caller Notes](#caller-notes) and
+[Relay-off prompt storage](#relay-off-prompt-storage).
 
 **Schema v21** lives in `internal/store/schema.go`, with the tables below and
 the busy-send core (see "v21: the permanent busy-send core" below). The v9 hop
@@ -3293,6 +3295,92 @@ columns to this same list. None has a CHECK constraint or an index.
 | `closed_at` | INTEGER (epoch ms) | a close of the Spawn's requests (`closeOrphanedRequests`): shared recovery's mark, waiting-keys pause, the terminal SessionEnd's move to `ended`, and resume's move to `pending` | When the close closed the request, which still awaited an answer when its Spawn was marked `missing` or ended, or when its finished Spawn was resumed (b.146 rule 12): an undecided one is also denied (`find_missing` for the mark, `ended` for the other closes); a decided one whose hook had not acked keeps its verdict. A closed request no longer awaits an answer (`PermissionRow.Closed`). NULL on every request no close closed; a decided pre-v7 request without an ack or completed pane answer is closed too, preserving its verdict. |
 | `proven_gone_at`, `proven_gone_how` | INTEGER (epoch ms), TEXT | a hook's proof (`ProveRequestsGone`, `internal/store/request_proof.go`), Claude batch proof (`ProveClaudeBatch`, `internal/store/claude_batch.go`), validated Cursor invocation proof (`CommitCursorProof`), a Cursor turn's end (`ProveCursorTurnEnded`), the PostToolUse close, a close of the Spawn's requests (`closeOrphanedRequests`), and `migrateV6toV7`'s phase 3 (`v7ProveFinishedSQL`) | When the agent proved the request's permission dialog gone (b.146 step 2c; see "Proofs by agent" under [The dialog hold](#the-dialog-hold-step-2c)), and how: `tool_ran` (a `PostToolUse`/`PostToolUseFailure` with its `tool_use_id`, which no Claude or Codex request records, b.wbs, or authenticated exact-request Cursor invocation proof under [Cursor authorization dataflow and authority](#cursor-authorization-dataflow-and-authority), where a failed MCP invocation proves only dialog closure; Codex has no tool-run proof), `tool_batch_end` (qualified main Claude batch evidence; see [Claude batch proof](#claude-batch-proof-reusable-component)), `turn_end` (the turn of the agent that asked ended after it was written; Claude's main-agent `Stop`, `StopFailure` or idle-prompt Notification, or Codex's main-agent `Stop` or `Interrupt`, proves a durably eligible request with no `agent_id` whose `created_at` is before the second the hook started, b.omt, and a Claude subagent's `SubagentStop` proves that subagent's requests (its `agent_id`) created before that second, b.wbs; on Cursor, the gateway proves every request of the completing prompt turn not already proven or closed, answered or not; pending tool proofs retain their flush path), `agent_gone` (on a non-Cursor row only: a close of its Spawn's requests, including the Codex move to `ended` after its verified process is gone and its end report is recorded, or the v6 → v7 hop on a row already `ended` or `missing`). The values are the `ProvenGone*` constants of `internal/store/permission.go`; `PermissionRow.ProvenGone` reports a proven request. Each is written once: a write never replaces an earlier proof. NULL until proven, every request recorded before v7 on a live row included; while NULL on a live relay-on Spawn, the request holds plain `send-keys` without a pane hash and `pause` (`ErrDialogMaybeOpen`), unless it is a Cursor request of an earlier launch (`PermissionRow.HoldsDialog`), and is never evicted at the cap (see "Cap-based GC"), and, while it also awaits an answer, holds the row (the writes and reads the `holdsRowSQL` Must use entry under [v11 proof eligibility](#v11-columns-durable-main-turn-proof-eligibility) lists; b.omt). Once set, the request holds the row no longer, even while it still awaits an answer. |
 | `spawns.idle_since` | TEXT (`CURRENT_TIMESTAMP`) | the idle-prompt Notification | When the main agent's idle-prompt Notification last landed; later hooks clear it except subagent lifecycle hooks and a state-preserving SessionStart (see [Event → state mapping](#event--state-mapping-srd-52)). |
+
+### Caller Notes
+
+`internal/store/notes_schema.go` declares the feature-owned `notes` table
+once: `(instance_id, conversation_id)` is its key, `text` is nonempty, and
+the Row foreign key cascades deletion. Empty Notes mean no record.
+Only nonempty spawn/reuse or `set-notes` input creates the table, inside its write
+transaction. Store open, migrations, core-schema checks and installers do
+nothing for Notes. Notes writes change neither core tables nor `row_version`.
+
+The Current Conversation is the candidate when present, otherwise the
+published conversation. `readNotesConversation` validates its binding,
+owner, store identity, publication, provider and coverage on the leased
+connection. **Must reuse:** `Store.ReadNotes` resolves that binding and
+reads text in one read transaction, independently of any earlier Row read.
+A valid binding with no table or record gives empty text; a malformed binding,
+wrong-kind object or invalid record is an error. It never creates or writes.
+
+**Must reuse:** `Store.writeNotes` is the one transaction-local Notes writer,
+including for future Notes operations. Its caller owns the write transaction
+and rolls it back on any error, including DDL and pruning. After writing or
+clearing the Current Conversation, cleanup retains only its published and
+candidate records, at most two per Row. Its callers are:
+
+- `InsertPending` writes nonempty fresh spawn input after creating its
+  published conversation.
+- `ResetForReuse` writes nonempty reuse input after staging its candidate;
+  omitted or empty input leaves that new conversation without a Notes record.
+- `MoveToPendingWithLaunch` in `internal/store/resume_writes.go` calls
+  `copyNotesForSwitchingResume` immediately after `stageBusySendLaunch`.
+  Every `MoveToPending` variant reaches this path. Only a Switching Resume
+  has a candidate here: the copy reads the published source, never an
+  uncertain candidate replaced by staging, then uses `writeNotes` and its
+  cleanup. It checks for the table first; no source record means no write
+  or pruning. The copy never creates the table, emits no trail event and
+  fails the entire move if it fails.
+- `Store.SetNotes` in `internal/store/notes.go` wraps replacement, clear and
+  cleanup in one `inWriteTx(DefaultLockWait)` transaction. The shared writer
+  checks existence and resolves the Current Conversation on that transaction's
+  connection before any write. Clearing an absent table creates none.
+
+Fresh Notes are readable once `InsertPending` commits. Reuse publication
+selects its candidate. Pending reuse shows its new Notes; failed reuse
+restores the published binding and its Notes. Resume staging discards any
+retained uncertain candidate. A switch copies the published source and
+exposes the copy both pending and published; failed-switch restore exposes
+that source, not the abandoned candidate. Publication, restore, terminal
+writes and resumes that keep delivery add no Notes write. Expire/delete
+rely on the Row cascade. Ended/missing reads retain Notes.
+
+`pkg/api` projects Notes only on `get` and each `get-many` entry, after the
+Row read, with a zero-wait `ReadNotes`. The optional `notesReader` stays
+outside `GetStore`; `notesOf` unwraps `activeReadStore` to its source, so
+wrapping cannot hide the capability. Missing capability or `ErrStoreBusy`
+yields nil/JSON null without retry: unavailable this time, read again.
+Empty text means no Notes. Every other Notes read error fails the call;
+post-selection disappearance fails `get-many` with `ErrSpawnNotFound`.
+Neither `list` nor `status` projects or reads Notes.
+
+**Must reuse:** all Notes entry points use `validateNotes` in
+`pkg/api/notes.go` before side effects, with `ErrInvalidNotes` and
+`InvalidNotesDetails` from the shared error catalog/details. The checker
+preserves original bytes and orders encoding, NUL and byte-limit checks.
+MCP entry points use `validateRawNotes` and the existing `jsonStringValid`
+before decoding can replace malformed Unicode. TypeScript entry points use
+`notesFlag` in `src/internal/argv.ts`: reject unpaired surrogates/NUL before
+starting a subprocess and encode the value as one `--notes=<text>` token;
+the binary checks byte length. CLI Notes are an ordinary value-taking
+string flag under `ParseVerbGlobalFlags`, with no Notes pre-scan or change
+to `ParseGlobalFlags` or the other setup stages.
+
+`Client.SetNotes` checks closure, then delegates to `api.SetNotes` through
+the narrow `SetNotesStore` capability. Required-parameter and Notes checks
+precede the store call; `SetNotesParams.Notes *string` distinguishes omission
+from clear, and success returns only `instance_id`. CLI, MCP `set_notes` and
+TypeScript `setNotes` preserve that presence contract through the shared
+Client; `setNotesFlagSet` serves both CLI parsing stages. This path emits no
+trail event, including no generic mutation event, and performs no tmux,
+pane or recovery work. Future Notes writers must reuse the writer, checker
+and adapter boundary rules above.
+
+Notes input goes only to store writes, never the launched agent's argv,
+environment, settings, hooks or pane. Trails, logs and errors omit its text;
+`notesSQLError` hides driver diagnostics while preserving the cause for
+classification. Public reads remain available to any caller, the agent
+included. [Notes](caller-contract.md#notes) owns the public contract.
 
 ### v11 columns: durable main-turn proof eligibility
 
@@ -5823,6 +5911,9 @@ envelope and rethrows them as the matching `Err*` subclass.
 
 Every arrow from a caller surface terminates at `pkg/api.Client`; no surface short-circuits to a lower layer.
 
+Notes reads and optional-capability handling are defined in
+[Caller Notes](#caller-notes).
+
 ### Shared active checks
 
 **Must reuse:** state reads and recovery sweeps use `checkActiveRows` and its
@@ -6223,6 +6314,9 @@ hidden or CLI-only flag, and none of them can run these operator actions.
 `pkg/ts-bun-client/` is the TypeScript client library for agent-director.
 It ships as a Bun-native ESM package (`type: "module"`, `target: "bun"`)
 and spawns the host's installed CLI binary as a subprocess per verb call.
+
+The [Notes transport](#caller-notes) preserves original text before any
+subprocess starts.
 
 ### Subprocess Client
 
@@ -9103,9 +9197,9 @@ pane eligibility may be added.
 ## Spawn Parameter Resolution
 
 `spawn` is implemented as a four-stage pipeline, preceded by two
-checks in the shared verb layer (the explicit id, then the
-`idle_screen` timeout override) and, for a caller-supplied id with no
-row, followed by the label scan before the launch. The boundaries exist
+checks after the [Notes validation](#caller-notes) in the shared verb
+layer (the explicit id, then the `idle_screen` timeout override) and, for a
+caller-supplied id with no row, followed by the label scan before the launch. The boundaries exist
 so each stage can be tested in isolation against synthesized input.
 
 `Resolve` takes a stated call `delivery` over the Template's value. After
@@ -24332,6 +24426,19 @@ specific refusals as single calls. `test/driver-scripts/kill_retry_test.go`
 uses a stub CLI and a recording sleep to check recovery, refusal and the cap
 without launching agents or waiting.
 
+### Published conversations for raw rows: `bind-conversation.sh` (reusable driver helper)
+
+`test/driver/bind-conversation.sh` (installed at `/opt/driver/bind-conversation.sh`)
+takes `DB INSTANCE_ID...` only in the Docker test harness. It gives raw-seeded
+rows the published conversation a real store has, so `get` and `get-many` can
+read Notes. Through `sql.sh`, it copies the store identity, row provider and
+recorded coverage into a new conversation, then binds the row in the same
+transaction. Each ID must insert exactly one conversation and update exactly
+one unbound spawn; a missing, already-bound or repeated ID fails and rolls back
+that ID's transaction. The helper creates no Notes table or record and adds no
+Launch, route or delivery evidence. Future Docker cases needing a published
+conversation for a raw-seeded row must reuse this helper.
+
 ### Store access from a case: `sql.sh` (reusable driver helper)
 
 `test/driver/sql.sh` (installed at `/opt/driver/sql.sh`) is the `sqlite3`
@@ -26376,6 +26483,11 @@ kinds (`WriteFailureKind`, an alias of `writefailfix.Kind`) include:
 fails the target instance's force INSERT, including route-unavailable refused
 attempts, while allowing Message admission and existing-force updates. CLI,
 MCP and TypeScript accepted-error tests reuse this cut; install after seeding.
+
+Notes fault tests MUST use `WriteFailNotesInsert` / `WriteFailNotesDelete`
+(`writefailfix.NotesInsert` / `NotesDelete`). They fail the target Row's
+Notes INSERT/UPSERT or DELETE, including clear/cascade/pruning, only after
+the table exists; installation never creates it. Other Rows remain writable.
 
 Native input additionally uses `WriteFailInputAttempt` (attempt INSERT,
 including UPSERT), `WriteFailInputTextIntent` (positive-byte attempt INSERT),
@@ -28783,6 +28895,54 @@ time, and check them with one:
 - Concrete-store write failures come only from `storefix.InjectWriteFailure`
   (see "storefix seeders" above). Writes behind a store interface fail
   through a failing wrapper of that interface.
+
+### Notes lifecycle and surface helpers (reusable test fixtures)
+
+Future Notes tests MUST reuse these helpers rather than add seeders, fault
+SQL, wire checkers or subprocess protocols:
+
+- `internal/store/notes_test.go`: `NotesSnapshotForTest` bridges the complete
+  `dbDump`; `NotesFinishForTest` bridges `busyLaunchFinish`'s synthetic
+  terminal evidence for external canonical-fault consumers.
+  `notesCoreSnapshot` compares all durable facts except Notes schema/data.
+  `wantNotes` checks stored text; `notesWrite` / `notesWriteErr` run the private
+  writer in a real transaction; `notesRecords` snapshots conversation/text records.
+  `TestMixedVersionStoreDriver` in `busy_send_mixed_version_test.go` supports
+  `lifecycle-stage`, `lifecycle-publish` and `lifecycle-restore`, retaining
+  the matching staged operation and checking the exact historical commit.
+- `pkg/api/apitest`: `WithNotes` supplies `SeedSpawn`'s production
+  `InsertPending` input, never raw Notes SQL. `NotesReadSeed` and
+  `SeedNotesReadSurface` share paired empty/nonempty rows in every state.
+  `NotesListCase` / `NotesListCases` share exact filter selections;
+  `CheckNotesLightList` reuses the independent Light Row key checker and
+  requires selected IDs; `CheckNotesRead` checks exact full-row text and
+  presence. `ts-helper seed-spawn --notes` bridges the same canonical writer;
+  its labels input permits existing label filters.
+- `pkg/api/spawn_notes_privacy_test.go`: `notesBoundaryText` supplies the
+  exact 1,024-byte multilingual/whitespace boundary; `assertSpawnNotes`
+  checks the public read on an idle store; `assertNotesPrivate` requires a
+  real create observation and scans launch resources, diagnostics and every
+  new trail event. `invalidSpawnNotes` / `assertInvalidSpawnNotes` in
+  `spawn_test.go` share ordered-rule cases and typed error/details checks.
+  `reuseRequest.Notes` in `spawn_reuse_fixture_test.go` passes through
+  `reuseParams`, preserving the existing omitted-input behavior.
+- `pkg/api/notes_read_test.go`: `notesGetStore` supplies the Notes capability double.
+  `notesClient` supplies a concrete recording client with an optional logger.
+- `pkg/api/set_notes_test.go`: `setNotesQuiet` checks the write's result,
+  tmux/log silence and absence of trail events before reads can run Active
+  Checks; it requires serial ownership of the shared trail and accounts for
+  the FIFO drain sentinel. `assertChangedNotes` reuses the exact `Get` check
+  and adds `GetMany` agreement.
+- `cmd/agent-director/spawn_cli_test.go`: `checkCLISpawnNotes` uses the
+  existing CLI runner and public read checker, including `get-many`
+  agreement and optional genuine global flags.
+- `internal/mcp/helpers_test.go`: `runRawRequest` preserves raw malformed
+  Unicode and captures server diagnostics; `runOne` delegates to it.
+  `checkMCPNotes` in `spawn_input_test.go` shares exact Notes checks through
+  both MCP read surfaces for spawn and `set_notes` tests.
+- `pkg/ts-bun-client/test/fixtures/epic-a/argv-recorder.sh` provides
+  `ARGV_NUL_FILE` for lossless arguments and `ARGV_FORWARD_CLI` for
+  forwarding to the real binary; ordinary recorder behavior is unchanged.
 
 ### apitest template factory (reusable test fixture)
 

@@ -97,6 +97,13 @@ func parseVerbGlobalFlags(verb string, g clisetup.GlobalFlags, args []string) (c
 			return fs.Parse(tail)
 		}
 		g, tail, err = clisetup.ParseVerbGlobalFlags(fs, g, args, trialParse)
+	case "set-notes":
+		fs := setNotesFlagSet(new(pkgapi.SetNotesParams), new(string))
+		parse = func(tail []string) error {
+			fs.SetOutput(io.Discard)
+			return fs.Parse(tail)
+		}
+		g, tail, err = clisetup.ParseVerbGlobalFlags(fs, g, args, trialParse)
 	case "read-pane":
 		fs := readPaneFlagSet(new(pkgapi.ReadPaneParams))
 		parse = func(tail []string) error {

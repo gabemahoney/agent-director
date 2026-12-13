@@ -2,6 +2,8 @@ package api_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -286,6 +288,150 @@ func TestBusySendResumeDefaults(t *testing.T) {
 			t.Errorf("agent_defaults after the switch = %s; want none", got)
 		}
 	})
+}
+
+// A successful delivery switch keeps the caller's Notes out of its new launch.
+func TestBusySendResumeSwitchNotes(t *testing.T) {
+	// Serial: it owns HOME and checks every newly appended trail record.
+	home := withTempHome(t)
+	e := newKillEnv(t)
+	r := e.seedResumable(t, time.Hour, agentGone, apitest.WithBusySendCapabilities(nil), apitest.WithNotes(notesPrivacyMarker+"\n雪"))
+	c, logs := e.client(t)
+	assertSpawnNotes(t, c, r.ID, notesPrivacyMarker+"\n雪")
+	prior := busyFacts(t, e.dbPath, r.ID)
+	if prior.Coverage != store.BusySendNotCovered {
+		t.Fatalf("resume fixture was not typed: %+v", prior)
+	}
+	mark := trailMark(t)
+	// b.oxn SR-11.2: commit after examination, before the guarded switch move.
+	changed := notesPrivacyMarker + " changed before move\n雪"
+	w := &hookedResumeStore{st: e.st}
+	changedBeforeMove, sawCandidate := false, false
+	var examinedVersion int64
+	w.afterExamination(func() {
+		before := e.columns(t, r.ID).RowVersion
+		examinedVersion = before.(int64)
+		if _, err := setNotesQuiet(t, c, e.rec, logs, api.SetNotesParams{InstanceID: r.ID, Notes: &changed}); err != nil {
+			t.Fatal(err)
+		}
+		if e.columns(t, r.ID).RowVersion != before {
+			t.Fatal("Notes advanced the examined row_version before resume move")
+		}
+		changedBeforeMove = true
+	})
+	w.afterMove(func() {
+		sawCandidate = true
+		if !changedBeforeMove || e.columns(t, r.ID).State != store.StatePending {
+			t.Fatal("switch did not move after the Notes commit")
+		}
+		if e.columns(t, r.ID).RowVersion != examinedVersion+1 {
+			t.Fatal("switch move did not make its own normal row_version advance")
+		}
+		assertBusyLaunchPhase(t, e.dbPath, r.ID, "resume", "candidate", store.BusySendCovered)
+		assertChangedNotes(t, c, r.ID, changed)
+	})
+	cfg := config.Default()
+	cfg.Tmux = e.cfg
+	if _, err := api.Resume(w, e.rec, e.pc, cfg, e.storeID, e.clock.Now, log.New(logs, "", 0), api.ResumeParams{InstanceID: r.ID, Delivery: ptr("busy_send")}); err != nil {
+		t.Fatal(err)
+	}
+	if !sawCandidate {
+		t.Fatal("switch never exposed its pending candidate")
+	}
+	facts := busyFacts(t, e.dbPath, r.ID)
+	if facts.Binding == prior.Binding || facts.Coverage != store.BusySendCovered {
+		t.Fatal("resume did not switch delivery and publish a new conversation")
+	}
+	creates := e.rec.SocketCallsOf(tmux.CallCreate)
+	if len(creates) != 1 {
+		t.Fatalf("resume made %d create calls", len(creates))
+	}
+	assertOwnedHooks(t, creates[0], true)
+	assertChangedNotes(t, c, r.ID, changed)
+	if len(ptRecords(t, mark, "ad.resume.moved_to_pending", r.ID)) != 1 {
+		t.Fatal("resume did not emit its move event")
+	}
+	stderr := &wakeBuffer{}
+	if err := fireClaudeHook(t, e, r.ID, r.Spawn.SessionID, "PostToolUse", map[string]any{"tool_name": "Read", "tool_input": map[string]any{}}, stderr); err != nil {
+		t.Fatal(err)
+	}
+	if len(ptRecords(t, mark, "ad.hook.fired", r.ID)) != 1 {
+		t.Fatal("resumed launch did not execute the observed hook")
+	}
+	assertChangedNotes(t, c, r.ID, changed)
+	assertNotesPrivate(t, e.rec, []string{adConfigDir(home), r.Trust.dir}, mark, logs.String(), stderr.String())
+}
+
+// b.oxn: a pending switch owns separate Notes; failed creation abandons them.
+func TestSetNotesPendingSwitch(t *testing.T) {
+	// Serial: it owns HOME and checks the entire trail around Notes calls.
+	home := withTempHome(t)
+	for _, text := range []string{notesPrivacyMarker + " candidate", ""} {
+		for _, fail := range []bool{false, true} {
+			name := "replace"
+			if text == "" {
+				name = "clear"
+			}
+			if fail {
+				name += "/restore"
+			} else {
+				name += "/publish"
+			}
+			t.Run(name, func(t *testing.T) {
+				e := newKillEnv(t)
+				r := e.seedResumable(t, time.Hour, agentGone, apitest.WithNotes("old published"))
+				seedBusyCovered(t, e, r.ID)
+				c, logs := e.client(t)
+				prior := busyFacts(t, e.dbPath, r.ID)
+				w := &hookedResumeStore{st: e.st}
+				candidate := ""
+				w.afterMove(func() {
+					if e.columns(t, r.ID).State != store.StatePending {
+						t.Fatal("switch did not move")
+					}
+					assertBusyLaunchPhase(t, e.dbPath, r.ID, "resume", "candidate", store.BusySendNotCovered)
+					for _, conv := range busyFacts(t, e.dbPath, r.ID).Conversations {
+						if conv.ID != prior.Binding && conv.Publication == string(store.BusySendCandidate) {
+							candidate = conv.ID
+						}
+					}
+					if candidate == "" {
+						t.Fatal("resume did not stage a separate candidate conversation")
+					}
+					if _, err := setNotesQuiet(t, c, e.rec, logs, api.SetNotesParams{InstanceID: r.ID, Notes: &text}); err != nil {
+						t.Fatal(err)
+					}
+					assertChangedNotes(t, c, r.ID, text)
+				})
+				if fail {
+					e.rec.Script(r.Socket, tmuxfix.Script{Failure: tmux.FailUnavailable, ExitStatus: 1, Times: 1}, tmux.CallCreate)
+				}
+				mark := trailMark(t)
+				cfg := config.Default()
+				cfg.Tmux = e.cfg
+				_, err := api.Resume(w, e.rec, e.pc, cfg, e.storeID, e.clock.Now, log.New(logs, "", 0), api.ResumeParams{InstanceID: r.ID, Delivery: ptr("typed")})
+				if candidate == "" {
+					t.Fatal("pending switch was not observed")
+				}
+				facts := busyFacts(t, e.dbPath, r.ID)
+				want := text
+				if fail {
+					assertOneSentinel(t, err, api.ErrTmuxNotAvailable)
+					want = "old published"
+					if w.restores != 1 || facts.Binding != prior.Binding || e.columns(t, r.ID).State != store.StateEnded {
+						t.Fatal("switch did not execute its guarded restore")
+					}
+				} else {
+					if err != nil || facts.Binding != candidate || facts.Coverage != store.BusySendNotCovered {
+						t.Fatalf("switch did not publish candidate: %v", err)
+					}
+					assertBusyLaunchPhase(t, e.dbPath, r.ID, "resume", "current", store.BusySendNotCovered)
+				}
+				assertChangedNotes(t, c, r.ID, want)
+				assertNotesPrivate(t, e.rec, []string{adConfigDir(home), r.Trust.dir}, mark, logs.String(), fmt.Sprint(err))
+			})
+		}
+	}
 }
 
 // TestBusySendResumeSwitchDefaults (b.7ff SR-5.3, SR-3.5, SR-4.2): a typed

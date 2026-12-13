@@ -162,6 +162,7 @@ func Launch(s *store.Store, t LaunchTmux, pc tmux.ProcChecker, r Resolved, minte
 	// Read once, so a held-name outcome carries exactly what the insert wrote.
 	launchStart := now().UnixMilli()
 	row := c.Row
+	row.Notes = r.Notes
 	row.LaunchStartedAtMillis = launchStart
 	row.Identity = store.LaunchIdentity{Token: token, Socket: socket}
 	row.LaunchOwner = CurrentLaunchOwner(pc)

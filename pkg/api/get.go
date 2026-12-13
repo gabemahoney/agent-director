@@ -181,6 +181,12 @@ type SpawnRow struct {
 	// Labels are the caller-supplied key-value tags set at spawn time.
 	// Always a non-nil map (possibly empty) for JSON-stability.
 	Labels map[string]string `json:"labels"`
+	// Notes is the Current Conversation's text, empty when none is stored.
+	// Nil means Notes were not read this time (store busy or no Notes reader);
+	// read again. Any other Notes read failure fails the call.
+	// Plain text any caller and the agent can read: never store secrets.
+	// See https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes.
+	Notes *string `json:"notes"`
 	// StartedAt is the time the row was inserted (spawn time).
 	StartedAt time.Time `json:"started_at"`
 	// LastSeenAt is the time of the most recent hook UPSERT for this Spawn.
@@ -445,8 +451,8 @@ func emptySpawnRow() SpawnRow {
 // Get returns the full Spawn row for the given instance_id. Missing
 // rows surface store.ErrSpawnNotFound for the CLI to translate.
 //
-// Every failure (the row read's ErrSpawnNotFound or other error, the
-// session-history read's, the permission-request read's, and ErrClientClosed
+// Every failure (the row read's ErrSpawnNotFound or other error, the Notes
+// read's, the session-history read's, the permission-request read's, and ErrClientClosed
 // from (c *Client).Get) returns emptySpawnRow: AgentArgs, Labels,
 // PermissionRequests, UnprovenRequests, OutstandingPrompts,
 // FamilyOutstandingPrompts and PriorSessions non-nil and empty,
@@ -517,6 +523,33 @@ type settledSpawnReader interface {
 	GetSpawnSettled(instanceID string, r store.SettleRead) (Spawn, error)
 }
 
+// notesReader is the optional Notes read, kept outside GetStore so existing
+// implementations remain valid. The store resolves the Current Conversation
+// and reads its text in one snapshot, independently of the earlier row read.
+type notesReader interface {
+	ReadNotes(instanceID string, maxWait time.Duration) (string, error)
+}
+
+var _ notesReader = (*store.Store)(nil)
+
+func notesOf(s any, instanceID string) (*string, error) {
+	if run, ok := s.(*activeReadStore); ok {
+		s = run.source
+	}
+	reader, ok := s.(notesReader)
+	if !ok {
+		return nil, nil
+	}
+	text, err := reader.ReadNotes(instanceID, readerLockWait)
+	if errors.Is(err, store.ErrStoreBusy) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &text, nil
+}
+
 // readSpawnSettled reads instanceID's row and the state get reports: with a
 // settle time, and a store that provides the settled read, the row's
 // ReportedState (store.SettleRead's derivation, in the read's own statement);
@@ -541,6 +574,13 @@ func readSpawnSettled(s GetStore, settle store.SettleRead, instanceID string) (S
 // debounced). Active checks inspect only this row; family state uses stored
 // contributions. It never waits for a state to settle.
 func getSettled(s GetStore, v RelayView, settle store.SettleRead, instanceID string) (SpawnRow, error) {
+	return getSettledSelected(s, v, settle, instanceID, nil)
+}
+
+// getSettledSelected also reports successful initial Row selection when selected
+// is non-nil. GetMany distinguishes an unknown input ID from a later failure
+// without wrapping or replacing errors; getSettled keeps its existing seam.
+func getSettledSelected(s GetStore, v RelayView, settle store.SettleRead, instanceID string, selected *bool) (SpawnRow, error) {
 	if concrete, ok := s.(*store.Store); ok {
 		s = concrete.WithRecoveryTickSource("ad_recovery")
 	}
@@ -554,6 +594,9 @@ func getSettled(s GetStore, v RelayView, settle store.SettleRead, instanceID str
 		if len(rows) != 1 {
 			return emptySpawnRow(), fmt.Errorf("%w: %s", store.ErrSpawnNotFound, instanceID)
 		}
+		if selected != nil {
+			*selected = true
+		}
 		run := checkActiveRows(context.Background(), s, v, settle, rows, refresh, true, delivery)
 		out, err := getSettled(run, run.view, settle, instanceID)
 		finishErr := run.finish()
@@ -566,6 +609,10 @@ func getSettled(s GetStore, v RelayView, settle store.SettleRead, instanceID str
 		return out, nil
 	}
 	row, reported, err := readSpawnSettled(s, settle, instanceID)
+	if err != nil {
+		return emptySpawnRow(), err
+	}
+	notes, err := notesOf(s, row.InstanceID)
 	if err != nil {
 		return emptySpawnRow(), err
 	}
@@ -590,6 +637,7 @@ func getSettled(s GetStore, v RelayView, settle store.SettleRead, instanceID str
 		JSONLPath:               row.JSONLPath,
 		SessionID:               row.SessionID,
 		Labels:                  row.Labels,
+		Notes:                   notes,
 		StartedAt:               row.StartedAt,
 		LastSeenAt:              row.LastSeenAt,
 		StateChangedAt:          millisToUTC(row.StateChangedMillis),
