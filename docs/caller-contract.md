@@ -259,8 +259,10 @@ parsing succeeds, before leftover words are checked.
 
 After global flags are extracted, a flag-only CLI verb rejects every word
 left after flag parsing with exit 1 and `ErrInvalidFlags`. The description
-lists all leftover words as `unexpected arguments: [...]`, including any
-flags after the first stray word. The verb performs no action.
+is `unexpected arguments` without values for `spawn` (no `--` consumed) and
+`set-notes`, because the words may hold Notes; other flag-only verbs list them
+as `unexpected arguments: [...]`, including flags after the first stray word.
+The verb performs no action.
 `trail-emit relay-attempt` applies this rule after the sub-verb.
 
 `spawn` accepts native agent arguments only after a standalone `--` separator.

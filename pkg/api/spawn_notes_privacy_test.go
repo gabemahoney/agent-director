@@ -14,12 +14,14 @@ const notesPrivacyMarker = "PRIVATE-NOTES-oxn-7ac39"
 
 // notesBoundaryText is exactly 1024 UTF-8 bytes, including whitespace, a
 // newline, multibyte text and a literal replacement character.
+// Future Notes byte-boundary tests must reuse this text.
 func notesBoundaryText() string {
 	prefix := " \t" + notesPrivacyMarker + "\n雪\ufffd"
 	return prefix + strings.Repeat("é", (1024-len(prefix))/2) + strings.Repeat(" ", (1024-len(prefix))%2)
 }
 
 // assertSpawnNotes reads only the public projection, on the fixture's idle store.
+// Future spawn Notes read tests on idle stores must reuse this checker.
 func assertSpawnNotes(t *testing.T, c *api.Client, id, want string) api.SpawnRow {
 	t.Helper()
 	row, err := c.Get(id)
@@ -35,6 +37,7 @@ func assertSpawnNotes(t *testing.T, c *api.Client, id, want string) api.SpawnRow
 // assertNotesPrivate shares launch/privacy observations across fresh, reuse,
 // failure and switching-resume tests. Callers prove their operation's outcome;
 // this helper requires a real create observation and scans every new event.
+// Future launch Notes privacy tests must reuse these observations.
 func assertNotesPrivate(t *testing.T, rec *tmuxfix.Recorder, roots []string, mark int, diagnostics ...string) {
 	t.Helper()
 	creates := rec.SocketCallsOf(tmux.CallCreate)

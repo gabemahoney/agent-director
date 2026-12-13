@@ -25,12 +25,15 @@ const notesText = "private Notes sentinel: 雪\nsecond line\r\n\tend "
 
 // NotesSnapshotForTest reuses dbDump for the external Notes fault consumers,
 // including all lifecycle, history, permission, subagent and Notes facts.
+// Future external Notes fault tests must reuse this snapshot.
 func NotesSnapshotForTest(t *testing.T, path string) map[string]any { return dbDump(t, path) }
 
 // NotesFinishForTest shares busyLaunchFinish's synthetic terminal evidence
 // with cross-package fault consumers; it makes no real process-exit claim.
+// Future cross-package Notes fault tests must reuse this terminal fixture.
 func NotesFinishForTest(t *testing.T, s *Store, id string) Spawn { return busyLaunchFinish(t, s, id) }
 
+// wantNotes checks exact stored text; future store Notes read tests must reuse it.
 func wantNotes(t *testing.T, s *Store, id, want string) {
 	t.Helper()
 	got, err := s.ReadNotes(id, 0)
@@ -41,6 +44,7 @@ func wantNotes(t *testing.T, s *Store, id, want string) {
 
 // notesWrite reuses the real write transaction for the private shared writer;
 // it is test setup, not a second public Notes operation.
+// Future store Notes tests needing private-writer setup must reuse it.
 func notesWrite(t *testing.T, s *Store, id, text string) {
 	t.Helper()
 	if err := notesWriteErr(s, id, text); err != nil {
@@ -48,12 +52,16 @@ func notesWrite(t *testing.T, s *Store, id, text string) {
 	}
 }
 
+// notesWriteErr runs the private writer in a real transaction; future store
+// Notes tests observing write errors must reuse it.
 func notesWriteErr(s *Store, id, text string) error {
 	return s.inWriteTx(DefaultLockWait, func(ctx context.Context, conn *sql.Conn) error {
 		return s.writeNotes(ctx, conn, id, text)
 	})
 }
 
+// notesRecords snapshots one row's conversation/text records; future store
+// Notes record-preservation checks must reuse it.
 func notesRecords(t *testing.T, s *Store, id string) []string {
 	t.Helper()
 	return queryStrings(t, s.db, `SELECT conversation_id || ':' || text FROM notes WHERE instance_id = '`+id+`' ORDER BY conversation_id`)

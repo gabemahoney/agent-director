@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Complete raw Docker rows before get/get-many reads their Current Conversation.
+# Future Docker cases needing a published conversation for raw-seeded rows
+# must reuse this helper.
 # Mirrors insertBusySendConversation (busy_send_launch_writes.go) and the
 # provider fallback in busySendProviderSQL (busy_send_schema.go). Keep the
 # fixture's recorded coverage; this adds no Launch, route, delivery or Notes.

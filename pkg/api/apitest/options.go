@@ -56,6 +56,7 @@ type spawnOpts struct {
 
 // WithNotes supplies spawn input to SeedSpawn's production InsertPending
 // transaction (reusable fixture). Notes never enter the column overrides.
+// Future spawn fixtures with Notes must reuse this option.
 func WithNotes(text string) SpawnOption {
 	return func(o *spawnOpts) { o.notes = text }
 }

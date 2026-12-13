@@ -57,6 +57,7 @@ func runOne(t *testing.T, d mcp.Dispatcher, req mcp.Request) *mcp.Response {
 
 // runRawRequest preserves deliberately malformed Unicode on the server's wire
 // and captures its operational diagnostics without re-encoding the request.
+// Future MCP raw-wire and diagnostic tests must reuse this transport.
 func runRawRequest(t *testing.T, d mcp.Dispatcher, line string) (*mcp.Response, string) {
 	t.Helper()
 	out, diagnostics := &bytes.Buffer{}, &bytes.Buffer{}

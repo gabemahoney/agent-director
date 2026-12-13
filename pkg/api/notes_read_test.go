@@ -25,6 +25,7 @@ import (
 )
 
 // Keep recordingGetStore a legacy GetStore: only this derivative has Notes.
+// Future Notes capability tests must reuse notesGetStore.
 type notesGetStore struct {
 	*recordingGetStore
 	text  string
@@ -105,6 +106,8 @@ func TestNotesCapabilityFailure(t *testing.T) {
 	}
 }
 
+// notesClient opens an isolated Notes test client with a recording tmux client
+// and an optional logger. Future Notes client tests must reuse this fixture.
 func notesClient(t *testing.T, path string, logger ...*log.Logger) *api.Client {
 	t.Helper()
 	cfg := filepath.Join(t.TempDir(), "config.toml")

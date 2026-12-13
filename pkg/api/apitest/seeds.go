@@ -590,10 +590,12 @@ func SeedSubagentLaunch(dbPath, instanceID, toolUseID string, opts ...SubagentLa
 }
 
 // NotesReadSeed describes one row in SeedNotesReadSurface (reusable fixture).
+// Future Notes read-surface tests must reuse this row description.
 type NotesReadSeed struct{ ID, State, Notes string }
 
 // SeedNotesReadSurface reuses SeedSpawn and the Light Row process fixture for
 // paired Notes/empty rows in every state across Go, CLI and MCP read tests.
+// Future Go, CLI and MCP Notes read tests must reuse this fixture.
 func SeedNotesReadSurface(t testing.TB, path string) []NotesReadSeed {
 	t.Helper()
 	live, err := ReadSurfaceProcessOptions()
@@ -620,6 +622,7 @@ func SeedNotesReadSurface(t testing.TB, path string) []NotesReadSeed {
 }
 
 // NotesListCase is shared by the Go, CLI and MCP exclusion checks.
+// Future Go, CLI and MCP Notes exclusion tests must reuse this case type.
 type NotesListCase struct {
 	Params map[string]any
 	IDs    []string
@@ -627,6 +630,7 @@ type NotesListCase struct {
 
 // NotesListCases extends the Light Row filter coverage with exact, nonempty
 // Notes-bearing and empty selections. Limit uses a fixed selected ID.
+// Future Notes list-filter tests must reuse these cases.
 func NotesListCases(rows []NotesReadSeed) []NotesListCase {
 	all := []string{}
 	for _, r := range rows {
@@ -648,6 +652,7 @@ func NotesListCases(rows []NotesReadSeed) []NotesListCase {
 
 // CheckNotesLightList reuses the independent Light Row key checker and pins
 // selected IDs, so exclusion never passes on an empty selection.
+// Future Notes list-exclusion tests must reuse this checker.
 func CheckNotesLightList(t testing.TB, raw []byte, want []string) {
 	t.Helper()
 	rows := CheckLightList(t, raw)
@@ -667,6 +672,7 @@ func CheckNotesLightList(t testing.TB, raw []byte, want []string) {
 }
 
 // CheckNotesRead checks exact bytes and presence on a full wire row.
+// Future full-row Notes wire tests must reuse this checker.
 func CheckNotesRead(t testing.TB, raw []byte, id, text string) {
 	t.Helper()
 	var row struct {

@@ -32,6 +32,7 @@ const cliNotesMarker = "PRIVATE-NOTES-cli-oxn-54b"
 
 // checkCLISpawnNotes uses the existing binary runner and public read projections.
 // globals lets routing cases read the same explicit home/store they launched in.
+// Future CLI spawn Notes tests must reuse this checker.
 func checkCLISpawnNotes(t *testing.T, home, fakeDir, id, want string, globals ...string) {
 	t.Helper()
 	read := func(args ...string) []byte {

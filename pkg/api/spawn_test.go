@@ -45,6 +45,7 @@ type spawnEnv struct {
 
 // Notes refusals share byte inputs across fresh and reusable rows. The overlap
 // cases pin the rule order without introducing unrelated invalid spawn fields.
+// Future fresh/reused spawn Notes refusal tests must reuse these inputs.
 func invalidSpawnNotes() []struct{ name, text, rule string } {
 	return []struct{ name, text, rule string }{
 		{"invalid UTF-8", notesPrivacyMarker + "\xff", "invalid_utf8"},
@@ -55,6 +56,8 @@ func invalidSpawnNotes() []struct{ name, text, rule string } {
 	}
 }
 
+// assertInvalidSpawnNotes checks the typed Notes error and exact rule details.
+// Future spawn Notes refusal tests must reuse this assertion.
 func assertInvalidSpawnNotes(t *testing.T, err error, rule string) {
 	t.Helper()
 	assertLaunchSentinel(t, err, api.ErrInvalidNotes)
