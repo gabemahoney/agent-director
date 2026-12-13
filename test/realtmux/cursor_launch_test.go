@@ -615,11 +615,19 @@ func TestCursorRepeatedCancellationDoesNotExtendDeadline(t *testing.T) {
 				}
 			}
 			failures := hookTrailRecords(t, os.Getenv("HOME"), "ad.cursor.failed", id)
-			reason := "operation timed out"
-			if mode == "denial" {
-				reason = "authorization after cancellation; no response sent"
+			if len(failures) != 1 {
+				t.Fatalf("cancellation did not retain bounded deadline: %v", failures)
 			}
-			if len(failures) != 1 || !strings.Contains(fmt.Sprint(failures[0]["reason"]), reason) {
+			reason := fmt.Sprint(failures[0]["reason"])
+			// b.xjd: session.go's await pre-check and the deadline selects in await
+			// and runWithLoadPublicationObserver can observe the same cancellation
+			// deadline expiry with different reasons. Its report closure can wrap
+			// the operation timeout with "(phase=..., report=...)" context.
+			validReason := strings.Contains(reason, "Cursor ACP operation timed out") || strings.Contains(reason, "Cursor cancellation timed out")
+			if mode == "denial" {
+				validReason = strings.Contains(reason, "authorization after cancellation; no response sent")
+			}
+			if !validReason {
 				t.Fatalf("cancellation did not retain bounded deadline: %v", failures)
 			}
 			if cancels != 1 {
