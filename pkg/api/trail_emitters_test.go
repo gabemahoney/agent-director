@@ -156,7 +156,7 @@ func TestFindMissingTickUnderCancelledContext(t *testing.T) {
 		}
 		done := make(chan outcome, 1)
 		go func() {
-			res, err := runFindMissing(st, procfix.New(), fmSweep{ctx: ctx})
+			res, err := runFindMissing(t, st, procfix.New(), fmSweep{ctx: ctx})
 			done <- outcome{res, err, time.Now()}
 		}()
 		var got outcome

@@ -29786,7 +29786,7 @@ A new `pkg/api` fixture gets a test's own `TMUX_TMPDIR` through
 `find-missing` unit-test fakes and the one sweep helper. Its doc comments
 carry the detail.
 
-- `runFindMissing(s, pc, fmSweep{...})` runs one sweep: the one place the
+- `runFindMissing(t, s, pc, fmSweep{...})` runs one sweep: the one place the
   unit tests call `api.FindMissing`, or `api.Sweep` with `fmSweep.canonical`.
   Both reuse the same fixture. By default it passes a fresh
   `tmuxfix.Recorder` as the `FindMissingTmux` (no server, so every lookup
@@ -29795,13 +29795,22 @@ carry the detail.
   `recordingLogger`, and one `tmuxfix.Clock` (`fmNow`) that is both the
   sweep's clock and the Recorder's virtual time. `fmSweep` overrides any
   of them (`grace`, `budget`, `now`, `clock`, `tmux`, `lg`).
+  Concrete real stores get the shared `fmStoreWorkBudget` (five minutes)
+  through `fmStore`; wrappers MUST embed that borrowed view before narrowing
+  interfaces or adding overrides. Install SQLite observers on the owner before
+  making views, and close only the owner. Shared fixture owners and Client
+  production wiring keep their original budgets.
   `fmBudgetSpent` is a spent budget (no tmux call; every row reaching the
   lookup gets the "not called" note). `mustSweep` adds the sweep-error
   check and, on the fake store, `assertGuards`; `mustFindMissing` is
   `mustSweep` with every default.
-- `sweepFrom` returns the sweep result, recording logger and trail checkpoint.
-  Real-store sweep assertions MUST defer `dumpSweepOnFailure(t, res, lg)`
-  to print the sweep log and per-row `Checks` on failure.
+- `runFindMissing` automatically prints synchronized snapshots of the sweep log
+  and completed per-row `Checks` during test cleanup on failure, including
+  failures in the caller's later assertions, for real and fake stores and both
+  API spellings. An unfinished invocation reports "sweep still running" with
+  its log snapshot; cleanup never waits for the sweep. Supplied loggers retain
+  their output; successful tests stay quiet. `mustSweep` delegates to it;
+  `sweepFrom` returns the same recording logger, result and trail checkpoint.
 - `fakeFindMissingStore` is the `api.FindMissingStore` fake: a fixed
   live-row read, every write logged in order with the snapshot it carried,
   and each guarded write answered per row from `answers` (op `adopt`,

@@ -194,8 +194,8 @@ func TestExpireSweepWrongServer(t *testing.T) {
 			other := tmuxfix.NewRecorder()
 			before := e.columns(t, r.ID)
 
-			fm, err := api.FindMissing(context.Background(), e.st, other, e.pc, e.cfg.EffectivePendingGrace(),
-				e.cfg.EffectiveSweepBudget(), e.clock.Now, &recordingLogger{})
+			fm, err := runFindMissing(t, e.st, e.pc, fmSweep{ctx: context.Background(), tmux: other,
+				grace: e.cfg.EffectivePendingGrace(), budget: e.cfg.EffectiveSweepBudget(), now: e.clock.Now, lg: &recordingLogger{}})
 			if err != nil {
 				t.Fatalf("FindMissing: %v", err)
 			}

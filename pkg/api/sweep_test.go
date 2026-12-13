@@ -59,7 +59,7 @@ func TestSweepAliases(t *testing.T) {
 			var err error
 			switch entry {
 			case "Sweep", "FindMissing":
-				got, err = runFindMissing(e.st, e.pc, fmSweep{canonical: entry == "Sweep", tmux: e.rec, clock: e.clock})
+				got, err = runFindMissing(t, e.st, e.pc, fmSweep{canonical: entry == "Sweep", tmux: e.rec, clock: e.clock})
 			default:
 				c, _ := e.client(t)
 				if entry == "Client.Sweep" {
@@ -211,8 +211,8 @@ func TestSweepCancellationRetainsSelectedEvidence(t *testing.T) {
 	e.clock.Advance(time.Minute)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s := interleavedStore{Store: e.st, between: cancel}
-	got, err := runFindMissing(s, e.pc, fmSweep{canonical: true, ctx: ctx, clock: e.clock, tmux: e.rec})
+	s := interleavedStore{Store: fmStore(e.st), between: cancel}
+	got, err := runFindMissing(t, s, e.pc, fmSweep{canonical: true, ctx: ctx, clock: e.clock, tmux: e.rec})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,8 +264,8 @@ func TestSweepIncompleteReasonsAndIndependentProgress(t *testing.T) {
 			e := newKillEnv(t)
 			a := e.seedRow(t, killRowSpec{State: store.StateWorking})
 			b := e.seedRow(t, killRowSpec{State: store.StateWaiting})
-			s := sweepPermissionFailure{Store: e.st, id: a.ID, err: tc.err}
-			got, err := runFindMissing(s, e.pc, fmSweep{canonical: true, clock: e.clock, tmux: e.rec})
+			s := sweepPermissionFailure{Store: fmStore(e.st), id: a.ID, err: tc.err}
+			got, err := runFindMissing(t, s, e.pc, fmSweep{canonical: true, clock: e.clock, tmux: e.rec})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -297,9 +297,9 @@ func TestSweepFailedAttemptCanBeComplete(t *testing.T) {
 	e := newKillEnv(t)
 	a := e.seedRow(t, killRowSpec{State: store.StateWaiting})
 	b := e.seedRow(t, killRowSpec{State: store.StateWaiting})
-	s := &busyProcessRecordStore{Store: e.st, busy: a.ID}
+	s := &busyProcessRecordStore{Store: fmStore(e.st), busy: a.ID}
 	checkedAt := e.clock.Now() // b.9ps: report scans happen after the process samples.
-	got, err := runFindMissing(s, e.pc, fmSweep{canonical: true, tmux: e.rec, clock: e.clock})
+	got, err := runFindMissing(t, s, e.pc, fmSweep{canonical: true, tmux: e.rec, clock: e.clock})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestSweepFixedSnapshot(t *testing.T) {
 	endedDuring := e.seedRow(t, killRowSpec{State: store.StateWorking})
 	e.seedRow(t, killRowSpec{State: store.StateEnded})
 	var added killRow
-	s := interleavedStore{Store: e.st, between: func() {
+	s := interleavedStore{Store: fmStore(e.st), between: func() {
 		// b.915: a row finished by another writer after selection stays represented.
 		if hook := apitest.ApplyAgentHook(t, e.dbPath, endedDuring.ID, "SessionEnd", ""); !hook.Applied {
 			t.Fatalf("SessionEnd = %+v", hook)
@@ -346,7 +346,7 @@ func TestSweepFixedSnapshot(t *testing.T) {
 		cursorReadSQL(t, e.dbPath, "UPDATE spawns SET launch_token=?, row_version=row_version+1 WHERE instance_id=?", tmuxfix.OtherToken, changed.ID)
 		added = e.seedRow(t, killRowSpec{State: store.StateWorking, Agent: agentGone})
 	}}
-	got, err := runFindMissing(s, e.pc, fmSweep{canonical: true, clock: e.clock, tmux: e.rec})
+	got, err := runFindMissing(t, s, e.pc, fmSweep{canonical: true, clock: e.clock, tmux: e.rec})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +446,7 @@ func TestSweepNarrowStoreAndFatalSelection(t *testing.T) {
 		pc := procfix.New()
 		pc.Set(9301, procfix.Alive(fmStart))
 		s := &fakeFindMissingStore{rows: []store.LiveSpawnIdentity{liveRow("legacy", withSessionStart(9301, fmStart))}}
-		got, err := runFindMissing(s, pc, fmSweep{canonical: canonical})
+		got, err := runFindMissing(t, s, pc, fmSweep{canonical: canonical})
 		if err != nil || len(got.Checks) != 1 {
 			t.Fatalf("narrow store: %+v %v", got, err)
 		}
@@ -454,7 +454,7 @@ func TestSweepNarrowStoreAndFatalSelection(t *testing.T) {
 		if check.Completion != "incomplete" || check.Reason == nil || *check.Reason != "unsupported" {
 			t.Errorf("narrow coverage = %+v; want explicit unsupported", check)
 		}
-		failed, err := runFindMissing(&fakeFindMissingStore{listErr: errSentinel}, pc, fmSweep{canonical: canonical})
+		failed, err := runFindMissing(t, &fakeFindMissingStore{listErr: errSentinel}, pc, fmSweep{canonical: canonical})
 		if !errors.Is(err, errSentinel) || jsonOf(t, failed) != `{"checks":[],"count":0,"ids":[],"unverified":0,"unverified_ids":[],"unowned_sessions":[]}` {
 			t.Errorf("fatal selection = %+v %v", failed, err)
 		}
@@ -627,12 +627,12 @@ func TestSweepProtectedCursorUnknownGatewayReason(t *testing.T) {
 				e.pc.Set(b.GatewayPID, procfix.Unreadable())
 				var source api.FindMissingStore = e.st
 				if provider == "narrow" {
-					var narrow sweepCursorNarrowStore = e.st
+					var narrow sweepCursorNarrowStore = fmStore(e.st)
 					source = struct{ sweepCursorNarrowStore }{narrow}
 				}
 				before := e.columns(t, b.InstanceID)
 				mark, probed := trailMark(t), len(e.pc.StartTimeCalls())
-				got, err := runFindMissing(source, e.pc, fmSweep{canonical: true, clock: e.clock, tmux: e.rec})
+				got, err := runFindMissing(t, source, e.pc, fmSweep{canonical: true, clock: e.clock, tmux: e.rec})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -688,8 +688,9 @@ func TestSweepOptionalWriterCoverage(t *testing.T) {
 				state = store.StateWaiting
 			}
 			r := e.seedRow(t, killRowSpec{State: state, RelayOn: true})
-			var narrow sweepOptionalStore = e.st
-			process := sweepWithProcess{sweepOptionalStore: narrow, backing: e.st}
+			backing := fmStore(e.st)
+			var narrow sweepOptionalStore = backing
+			process := sweepWithProcess{sweepOptionalStore: narrow, backing: backing}
 			var source api.FindMissingStore = process
 			calls := 0
 			switch mode {
@@ -705,7 +706,7 @@ func TestSweepOptionalWriterCoverage(t *testing.T) {
 				}
 			}
 			mark := trailMark(t)
-			got, err := runFindMissing(source, e.pc, fmSweep{canonical: true, clock: e.clock, tmux: e.rec})
+			got, err := runFindMissing(t, source, e.pc, fmSweep{canonical: true, clock: e.clock, tmux: e.rec})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -57,7 +57,8 @@ func TestFindMissingUnownedSessionsRejections(t *testing.T) {
 						Label: tmuxfix.Valid(tmuxfix.Token, id, e.st.StoreID())}
 				}
 				e.rec.SeedSessions(r.Socket, session(candidate, "$1")).SeedSessions(reportSocket(), session(survivor, "$2"))
-				s := &unownedRecheckStore{FindMissingStore: e.st, real: e.st, candidates: []string{candidate, survivor}}
+				backing := fmStore(e.st)
+				s := &unownedRecheckStore{FindMissingStore: backing, real: backing, candidates: []string{candidate, survivor}}
 				lg := &recordingLogger{}
 				var inserted *apitest.SpawnColumns
 				mark := trailLen(t)

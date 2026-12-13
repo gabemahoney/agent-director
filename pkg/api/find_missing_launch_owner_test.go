@@ -172,8 +172,8 @@ func TestFindMissingSparesALaunchInProgress(t *testing.T) {
 						}
 						during = e.columns(t, id)
 						e.clock.Advance(fmGrace + 5*time.Second)
-						res, sweepErr = api.FindMissing(context.Background(), e.st, e.rec, e.pc, fmGrace, fmBudget, e.clock.Now,
-							&recordingLogger{})
+						res, sweepErr = runFindMissing(t, e.st, e.pc, fmSweep{ctx: context.Background(), tmux: e.rec,
+							grace: fmGrace, budget: fmBudget, now: e.clock.Now, lg: &recordingLogger{}})
 						swept = e.columns(t, id)
 					})
 

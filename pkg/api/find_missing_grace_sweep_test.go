@@ -72,7 +72,7 @@ func TestFindMissingGraceSweep(t *testing.T) {
 			pc := procfix.New()
 			pc.Set(gracePID, tc.proc) // the zero Process answers gone
 
-			res, err := runFindMissing(st, pc, fmSweep{grace: tc.grace, tmux: fmCantTell()})
+			res, err := runFindMissing(t, st, pc, fmSweep{grace: tc.grace, tmux: fmCantTell()})
 			if err != nil {
 				t.Fatalf("FindMissing: %v", err)
 			}
