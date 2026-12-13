@@ -655,17 +655,33 @@ func TestCursorQueuedPromptNeverMigratesAfterAuthorityLoss(t *testing.T) {
 	// Serial: verified runtime fixture sets HOME/PATH and signal handlers.
 	for _, loss := range []string{"launch", "conversation", "connection", "runtime crash"} {
 		t.Run(loss, func(t *testing.T) {
-			c := startCursorSession(t, "HOLD")
+			barrier, opener := newMatchingRecordBarrier(t, "submission_accepted", func(raw []byte) bool {
+				return bytes.Contains(raw, []byte("must-never-migrate"))
+			})
+			options := Options{InitialPrompt: "HOLD", beforeControllerCleanup: func(error) { barrier.unblock() }}
+			c := beginConfiguredCursorSession(t, options, cursorfix.Scenario{SessionID: "synthetic-session-1", Requests: []json.RawMessage{}}, opener, terminalLoop, nil)
+			c.wait(t, "confirmed ready", func() bool { return bytes.Contains(c.pane.bytes(), []byte("Cursor ready")) })
 			c.wait(t, "active receipt", func() bool { return len(c.prompts(t)) == 1 })
 			c.keys(t, "must-never-migrate\r")
+			id := ""
 			c.wait(t, "accepted queue", func() bool {
 				for _, r := range c.records(t) {
 					if r.Kind == "submission_accepted" && r.Data.Text == "must-never-migrate" {
+						id = r.Data.ID
 						return true
 					}
 				}
 				return false
 			})
+			select {
+			case <-barrier.entered:
+			case <-time.After(testWaitBudget(5 * time.Second)):
+				t.Fatalf("acceptance record %s did not reach Sync", id)
+			}
+			// b.mns: Record visibility precedes await completion; wait for the controller's own line.
+			barrier.unblock()
+			line := []byte("Cursor submission " + id + " accepted\r\n")
+			c.wait(t, "controller accepted", func() bool { return bytes.Contains(c.pane.bytes(), line) })
 			switch loss {
 			case "launch":
 				c.e.exec(t, `UPDATE spawns SET launch_token='2222222222222222'`)
