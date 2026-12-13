@@ -1429,7 +1429,7 @@ and runtime/user data; it is explicit teardown, not publication rollback. State
 the baseline up front so the questions are only about the
 destructive *additions*.
 
-1. **Also delete `state.db` and templates? (`--purge`)**
+1. **Also delete the store and templates? (`--purge`)**
 
    - *What this is:* by default uninstall removes program/layout resources and
      hooks but leaves `~/.config/agent-director/` itself in place — so
@@ -1445,6 +1445,9 @@ destructive *additions*.
      directory (removed as a link, never what it points to). A
      directory named `*.aside-*` is always left and named: an operator
      set it aside and it may hold data.
+     If `[store] db_path` puts the store outside the AD directory,
+     **purge also deletes that configured store**. See the
+     [file inventory and retention rules](https://github.com/gabemahoney/agent-director/blob/main/docs/install.md#uninstall).
    - *Options:*
      - **(a) Keep state (default).** Re-installing later picks up
        your existing Spawn history and templates.
@@ -1462,20 +1465,21 @@ destructive *additions*.
      Purging the kept old directory also removes the only way back to
      the previous release ("Going back to the previous release" below
      needs it): say so when one is present.
-     `uninstall.sh` does not read `[store] db_path`: a store that
-     `db_path` puts outside `~/.config/agent-director/` survives `--purge`,
-     and the operator deletes it by hand if they want it gone.
      Without `--purge`, the script names each kept directory, with the
      advice to delete it once the upgrade is confirmed.
 
 2. **Skip the script's `[y/N]` safety prompt? (`--force`)** *(only ask if (b) above was chosen)*
 
    - *What this is:* with `--purge`, `uninstall.sh` prints
-     `uninstall.sh: --purge will rm -rf ~/.config/agent-director[, and
+     `uninstall.sh: --purge will rm -rf <root>[<store clause>][, and
      also remove these other AD directories ...: <path> (<what it is>),
-     ...] — proceed? [y/N]` (it names each directory it will remove)
-     before it removes or changes anything, and reads the reply from
-     its stdin. `--force` suppresses that prompt. Your tool call gives
+     ...] — proceed? [y/N]` before it removes or changes anything,
+     and reads the reply from stdin. The store clause lists the exact
+     physical file paths to remove and any directories it leaves, from
+     the inventory taken before the prompt, or says the store's location
+     could not be read. For retained files, follow
+     [purge recovery](https://github.com/gabemahoney/agent-director/blob/main/docs/operator-actions.md#uninstallsh-leaves-outside-store-files).
+     `--force` suppresses that prompt. Your tool call gives
      the script no stdin, so the prompt gets no reply: the script then
      exits 1, with nothing removed or changed.
    - *Options:*
@@ -1683,11 +1687,12 @@ destructive *additions*.
 - With `--purge`: also removes `~/.config/agent-director/` entirely
   (including state.db + templates) and every other AD directory listed
   under question 1 (`uninstall.sh: purged <dir> (<what it is>)` for each;
-  a link is removed as a link). A store `[store] db_path` puts
-  outside `~/.config/agent-director/` is not removed. Unless `--force` is
-  supplied, it first prints the prompt of question 2, which names each
-  directory, and reads
-  one reply line from stdin, before anything is removed or changed
+  a link is removed as a link), plus the configured outside store
+  described under question 1. One summary lists the removed store paths;
+  use the linked purge recovery for retained files.
+  Unless `--force` is supplied, it first prints the prompt of question 2,
+  which names each directory and any outside store, and reads one reply
+  line from stdin, before anything is removed or changed
   (but after the `settings.json` symlink check above). Then:
   - `y`, `Y`, `yes` or `YES` (or `--force`): the purge runs. A
     symlinked `config.toml` it cannot write through is not refused:

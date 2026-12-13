@@ -75,12 +75,23 @@
 #                        ~/.agent-director.recreated-*, a ~/.agent-director
 #                        beside the new directory, and a compatibility link
 #                        ~/.agent-director. A link is removed as a link,
-#                        never what it points to. Every *.aside-*
-#                        directory is left (it may hold data an operator
+#                        never what it points to. Also remove an external
+#                        [store] db_path and its -wal, -shm, -journal and
+#                        .initlock files, the cleaned path's
+#                        .input-migration.lock, and migrate-authorized.
+#                        Inventory physical parent directories before
+#                        the prompt, keeping each final link as a link.
+#                        List store files not covered by the physical AD
+#                        directories being purged, keeping their containing
+#                        directories. Uncovered directories at store-file
+#                        names are listed and left. If config.toml cannot be read,
+#                        name the refusal and leave any external store.
+#                        A symlinked AD root keeps its target and store.
+#                        Every *.aside-* directory is left (it may hold data an operator
 #                        did not choose), and named. Requires --force or
 #                        an interactive confirmation, which names each
-#                        directory, asked before anything is removed or
-#                        changed.
+#                        AD directory and external store file, asked before
+#                        anything is removed or changed.
 #   --force              Skip the --purge confirmation prompt.
 #   --mcp-also           Also run `claude mcp remove agent-director`
 #                        through the Claude Code program install.sh runs:
@@ -254,13 +265,14 @@ ad_backup_keeping_mode() {
     chmod "$(ad_mode_of "$1")" "$2"
 }
 
-# The config reader (b.2io, SR-11.4). uninstall.sh reads [launch] claude_path
-# with it, to run `mcp remove` through the Claude Code program install.sh
-# found. The block below is a verbatim copy of install.sh's block of the same
-# name (it holds ad_clean_path as well, so uninstall.sh has no other copy):
+# The config reader (b.2io, SR-11.4). uninstall.sh reads [store] db_path
+# for --purge, and [launch] claude_path to run `mcp remove` through the
+# Claude Code program install.sh found. The block below is a verbatim copy
+# of install.sh's block of the same name (it holds ad_clean_path as well,
+# so uninstall.sh has no other copy):
 # keep it in step with install.sh's, and change both together. uninstall.sh
-# asks it for the "launch" lines only and never lets its refusal stop the
-# run (see "Optional MCP deregistration" below). It is self-contained (bash
+# never lets its refusal stop the run (see the purge preparation and
+# "Optional MCP deregistration" below). It is self-contained (bash
 # 3.2 or later, builtins only), so a test can extract it by its marker lines,
 # as it does install.sh's, and call ad_store_db_path alone.
 
@@ -1174,6 +1186,119 @@ if [[ "$settings_edit" -eq 1 ]] && ! ad_link_write_check "$DEFAULT_SETTINGS_PATH
         "with $hook_prefix or $old_hook_prefix."
 fi
 
+# Resolve a purged store before the prompt and the config edit, reading
+# through a config.toml link even if the later edit cannot write through it.
+# A symlinked AD root is only unlinked: leave its target's store alone too.
+# Build each of the seven names as its creator does: the database and four
+# suffixes use the reader's path, the migration lock uses its cleaned path,
+# and ad_sentinel_path derives the sentinel. Resolve physical parents now,
+# before earlier teardown can remove a path component; never follow a final
+# link. Preserve trailing newlines in captured physical directory names.
+# Drop duplicates and paths equal to or under the physical root or a real
+# purge_extras directory; linked extras do not cover their retained targets.
+# Inventory uncovered directories separately to leave them. Other files
+# are not ours to remove.
+# A reader refusal leaves every external store path alone.
+purge_store_files=()
+purge_store_left=()
+purge_store_prompt=""
+if [[ "$PURGE" -eq 1 && "$ROOT_IS_LINK" -eq 0 ]]; then
+    if purge_store_out="$(ad_store_db_path "$CONFIG_TOML" "$HOME" "$DEFAULT_INSTALL_ROOT" 2>&1)"; then
+        purge_store_db="$purge_store_out"
+        purge_store_clean="$(ad_clean_path "$purge_store_db")"
+        purge_store_sentinel="$(ad_sentinel_path "$purge_store_db")"
+        if purge_root_phys="$(cd -P -- "$DEFAULT_INSTALL_ROOT" 2>/dev/null && pwd -P && printf .)"; then
+            purge_root_phys="${purge_root_phys%.}"
+            purge_root_phys="${purge_root_phys%$'\n'}"
+        else
+            purge_root_phys=""
+        fi
+        purge_covered_dirs=()
+        if [[ -n "$purge_root_phys" ]]; then
+            purge_covered_dirs+=("$purge_root_phys")
+        fi
+        for purge_extra in ${purge_extras[@]+"${purge_extras[@]}"}; do
+            [[ ! -L "$purge_extra" && -d "$purge_extra" ]] || continue
+            if purge_extra_phys="$(cd -P -- "$purge_extra" 2>/dev/null && pwd -P && printf .)"; then
+                purge_extra_phys="${purge_extra_phys%.}"
+                purge_extra_phys="${purge_extra_phys%$'\n'}"
+                purge_covered_dirs+=("$purge_extra_phys")
+            fi
+        done
+        purge_store_seen=()
+        purge_store_remove_names=""
+        purge_store_left_names=""
+        for f in "$purge_store_db" "${purge_store_db}-wal" \
+            "${purge_store_db}-shm" "${purge_store_db}-journal" \
+            "${purge_store_db}.initlock" "${purge_store_clean}.input-migration.lock" \
+            "$purge_store_sentinel"; do
+            [[ -e "$f" || -L "$f" ]] || continue
+            purge_store_phys="$f"
+            purge_store_base="${f##*/}"
+            case "$purge_store_base" in
+                ""|.|..) ;; # Directory spellings stay verbatim and are never removed.
+                *)
+                    purge_store_dir="${f%/*}"
+                    purge_store_dir="${purge_store_dir:-/}"
+                    if purge_store_phys_dir="$(cd -P -- "$purge_store_dir" 2>/dev/null && pwd -P && printf .)"; then
+                        purge_store_phys_dir="${purge_store_phys_dir%.}"
+                        purge_store_phys_dir="${purge_store_phys_dir%$'\n'}"
+                        purge_store_phys="${purge_store_phys_dir%/}/$purge_store_base"
+                    fi
+                    ;;
+            esac
+            purge_store_covered=0
+            for purge_covered_dir in ${purge_covered_dirs[@]+"${purge_covered_dirs[@]}"}; do
+                case "$purge_store_phys" in
+                    "$purge_covered_dir"|"${purge_covered_dir%/}/"*)
+                        purge_store_covered=1
+                        break
+                        ;;
+                esac
+            done
+            [[ "$purge_store_covered" -eq 0 ]] || continue
+            purge_store_duplicate=0
+            for purge_store_seen_path in ${purge_store_seen[@]+"${purge_store_seen[@]}"}; do
+                if [[ "$purge_store_phys" == "$purge_store_seen_path" ]]; then
+                    purge_store_duplicate=1
+                    break
+                fi
+            done
+            [[ "$purge_store_duplicate" -eq 0 ]] || continue
+            purge_store_seen+=("$purge_store_phys")
+            if [[ ! -L "$purge_store_phys" && -d "$purge_store_phys" ]]; then
+                purge_store_left+=("$purge_store_phys")
+                purge_store_left_names="${purge_store_left_names:+$purge_store_left_names, }$purge_store_phys"
+            else
+                purge_store_files+=("$purge_store_phys")
+                purge_store_remove_names="${purge_store_remove_names:+$purge_store_remove_names, }$purge_store_phys"
+            fi
+        done
+        if [[ -n "$purge_store_remove_names" ]]; then
+            purge_store_prompt=", and remove the store $purge_store_db ([store] db_path in $CONFIG_TOML): $purge_store_remove_names"
+            if [[ -n "$purge_store_left_names" ]]; then
+                purge_store_prompt="${purge_store_prompt}; leave $purge_store_left_names (directories, not store files)"
+            fi
+        elif [[ -n "$purge_store_left_names" ]]; then
+            purge_store_prompt=", and leave $purge_store_left_names (directories at the store $purge_store_db's file names, [store] db_path in $CONFIG_TOML)"
+        fi
+    else
+        purge_store_prompt=", and leave any store [store] db_path puts outside it (the location could not be read from $CONFIG_TOML)"
+        # Keep the reader's config, line and reason, as --mcp-also does;
+        # its install.sh headline and closing instructions do not apply.
+        {
+            echo "uninstall.sh: could not read [store] db_path from $CONFIG_TOML; a store it puts outside $DEFAULT_INSTALL_ROOT is left."
+            while IFS= read -r purge_store_line; do
+                case "$purge_store_line" in
+                    "install.sh:"*) continue ;;
+                    "  install.sh reads"*|"  Nothing was installed"*) break ;;
+                esac
+                printf '%s\n' "$purge_store_line"
+            done <<<"$purge_store_out"
+        } >&2
+    fi
+fi
+
 # --------------------------------------------------------------------
 # --purge confirmation (b.nw5). Asked here, before anything is removed
 # or changed, as config.toml's symlink check below depends on it; and
@@ -1186,7 +1311,7 @@ fi
 
 purge_aborted=0
 if [[ "$PURGE" -eq 1 && "$FORCE" -eq 0 ]]; then
-    purge_prompt="uninstall.sh: --purge will rm -rf ${DEFAULT_INSTALL_ROOT}"
+    purge_prompt="uninstall.sh: --purge will rm -rf ${DEFAULT_INSTALL_ROOT}${purge_store_prompt}"
     if [[ "${#purge_extras[@]}" -gt 0 ]]; then
         purge_prompt="${purge_prompt}, and also remove these other AD directories (a link is removed as a link, never what it points to):"
         for ((i = 0; i < ${#purge_extras[@]}; i++)); do
@@ -1638,8 +1763,14 @@ if [[ "$MCP_ALSO" -eq 1 ]]; then
 fi
 
 # --------------------------------------------------------------------
-# --purge: full directory removal, confirmed above. rm -rf removes a
-# symlink under ~/.config/agent-director, not the file it points to.
+# --purge: directory removal and the external store inventoried above,
+# confirmed above. rm -rf removes a symlink under ~/.config/agent-director,
+# not the file it points to. The pre-prompt inventory fixes physical paths
+# outside directory purges without following final links, so earlier teardown of
+# path components cannot hide files. Remove those files individually before
+# the root, keeping their directories; defer their stdout lines until after
+# the root's existing "purged" line. Inventoried directories are left alone.
+# A failed store-file removal is reported and never changes the exit status.
 # --------------------------------------------------------------------
 
 # Without a confirmed --purge, every other AD directory found is kept and
@@ -1665,8 +1796,25 @@ if [[ "$purge_aborted" -eq 1 ]]; then
     exit "$(( MCP_REMOVE_FAILED == 1 ? 6 : 0 ))"
 fi
 if [[ "$PURGE" -eq 1 ]]; then
+    purge_store_removed=""
+    for f in ${purge_store_files[@]+"${purge_store_files[@]}"}; do
+        [[ -e "$f" || -L "$f" ]] || continue
+        if [[ ! -L "$f" && -d "$f" ]]; then
+            purge_store_left+=("$f")
+        elif rm -f -- "$f"; then
+            purge_store_removed="${purge_store_removed:+$purge_store_removed, }$f"
+        else
+            echo "uninstall.sh: could not remove store file $f; delete it yourself if it is not needed" >&2
+        fi
+    done
     rm -rf "$DEFAULT_INSTALL_ROOT"
     echo "uninstall.sh: purged $DEFAULT_INSTALL_ROOT"
+    for f in ${purge_store_left[@]+"${purge_store_left[@]}"}; do
+        echo "uninstall.sh: left $f (a directory, not a store file); delete it yourself if it is not needed"
+    done
+    if [[ -n "$purge_store_removed" ]]; then
+        echo "uninstall.sh: purged the store $purge_store_db ([store] db_path in $CONFIG_TOML): removed $purge_store_removed"
+    fi
     for ((i = 0; i < ${#purge_extras[@]}; i++)); do
         rm -rf "${purge_extras[$i]}"
         echo "uninstall.sh: purged ${purge_extras[$i]} (${purge_extra_kinds[$i]})"
