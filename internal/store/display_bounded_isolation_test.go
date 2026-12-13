@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -88,7 +89,9 @@ func TestCursorBoundedTransactionsIgnoreUnrelatedDisplayExit(t *testing.T) {
 	}
 }
 
+// b.kyu: incidental COMMIT instrumentation needs more than the production budget.
 func TestCursorBoundedMissingDisplayExitCommitIsolation(t *testing.T) {
+	const commitWork = 1100 * time.Millisecond
 	for _, outcome := range []string{"committed", "stale snapshot", "failed close", "failed commit"} {
 		for _, marker := range unrelatedExits {
 			t.Run(outcome+"/"+marker.name, func(t *testing.T) {
@@ -113,15 +116,23 @@ func TestCursorBoundedMissingDisplayExitCommitIsolation(t *testing.T) {
 				}
 				mark := store.TrailMark(t)
 				var commits int
-				store.BeforeCursorTrailExecForTest(t, e.f.s, e.f.path, func(q string) {
+				store.ObserveDecisionBoundaryForTest(t, e.f.s, e.f.path, func(ctx context.Context, q string) error {
 					if q == "COMMIT" {
 						commits++
 						if commits == 1 {
+							// Model expensive trail parsing inside the real operation deadline.
+							dl, ok := ctx.Deadline()
+							if !ok || time.Until(dl) <= commitWork {
+								t.Errorf("COMMIT budget cannot cover incidental trail work: deadline=%v present=%v required=%v", dl, ok, commitWork)
+							}
 							assertDisplayRecords(t, mark, row.InstanceID)
 						}
 					}
-				})
-				prior, result, err := e.f.s.MarkCursorMissingIfSameLaunch(examined, e.b)
+					return nil
+				}, nil)
+				// b.kyu: the observer replaces the pool; borrow its view afterward.
+				s := e.f.s.WithImmediateWorkBudgetForTest(30 * time.Second)
+				prior, result, err := s.MarkCursorMissingIfSameLaunch(examined, e.b)
 				after, readErr := e.f.s.GetSpawn(row.InstanceID)
 				if readErr != nil {
 					t.Fatal(readErr)
@@ -136,7 +147,7 @@ func TestCursorBoundedMissingDisplayExitCommitIsolation(t *testing.T) {
 					}
 					exit := displayRecord{store.StateNeedsIntelligence, store.StateMissing, time.UnixMilli(stamp)}
 					assertDisplayRecords(t, mark, row.InstanceID, exit)
-					if _, result, err := e.f.s.MarkCursorMissingIfSameLaunch(examined, e.b); err != nil || result != store.CondChanged {
+					if _, result, err := s.MarkCursorMissingIfSameLaunch(examined, e.b); err != nil || result != store.CondChanged {
 						t.Errorf("repeat: %v %v", result, err)
 					}
 					assertDisplayRecords(t, mark, row.InstanceID, exit)
@@ -145,7 +156,7 @@ func TestCursorBoundedMissingDisplayExitCommitIsolation(t *testing.T) {
 						if err != nil || result != store.CondChanged || prior != "" {
 							t.Errorf("refused missing: %q %v %v", prior, result, err)
 						}
-					} else if err == nil || prior != "" || (outcome == "failed commit" && (commits != 1 || !strings.Contains(err.Error(), "commit"))) {
+					} else if err == nil || prior != "" || (outcome == "failed commit" && (commits != 1 || !strings.Contains(err.Error(), "FOREIGN KEY constraint failed"))) {
 						t.Errorf("failure not observed: %q %v %v commits=%d", prior, result, err, commits)
 					}
 					if after.State != row.State || after.RowVersion != row.RowVersion || after.DisplayObservation != row.DisplayObservation || e.read(t, token) != before {

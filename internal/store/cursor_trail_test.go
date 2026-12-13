@@ -159,7 +159,7 @@ func (e *cursorTrailEnv) events(t *testing.T, mark int) []map[string]any {
 	return store.TrailEventsSince(t, mark, "ad.row_mutation.committed", e.b.InstanceID)
 }
 
-func (e *cursorTrailEnv) beforeCommit(t *testing.T, mark int) *bool {
+func (e *cursorTrailEnv) beforeCommit(t *testing.T, mark int) (*bool, *store.Store) {
 	t.Helper()
 	seen := new(bool)
 	store.BeforeCursorTrailExecForTest(t, e.f.s, e.f.path, func(query string) {
@@ -170,7 +170,8 @@ func (e *cursorTrailEnv) beforeCommit(t *testing.T, mark int) *bool {
 			}
 		}
 	})
-	return seen
+	// b.kyu: incidental trail parsing needs a budget view of the replaced pool.
+	return seen, e.f.s.WithImmediateWorkBudgetForTest(30 * time.Second)
 }
 
 func (e *cursorTrailEnv) assertEvent(t *testing.T, mark int, token, kind, decision, reason string) store.PermissionRow {
@@ -219,7 +220,7 @@ func (e *cursorTrailEnv) sent(t *testing.T, token, decision string, complete boo
 func TestCursorTrailAdmissionAndTimeout(t *testing.T) {
 	e := newCursorTrailEnv(t)
 	mark := store.TrailMark(t)
-	seen := e.beforeCommit(t, mark)
+	seen, s := e.beforeCommit(t, mark)
 	e.insert(t, "admission")
 	r := e.assertEvent(t, mark, "admission", "insert", "", "")
 	if !*seen || r.Hook != (store.ProcessIdentity{}) || r.MainTurnEndEligible {
@@ -230,8 +231,8 @@ func TestCursorTrailAdmissionAndTimeout(t *testing.T) {
 		t.Fatalf("admission transition: %v", transitions)
 	}
 	mark = store.TrailMark(t)
-	seen = e.beforeCommit(t, mark)
-	d, ack, err := e.f.s.AckCursorDecision(e.b, "admission", true, e.until, e.until, store.DefaultLockWait, cursorTrailCheck)
+	seen, s = e.beforeCommit(t, mark)
+	d, ack, err := s.AckCursorDecision(e.b, "admission", true, e.until, e.until, store.DefaultLockWait, cursorTrailCheck)
 	if err != nil || !ack || d != "deny" || !*seen {
 		t.Fatalf("timeout: %q %v %v", d, ack, err)
 	}
@@ -240,7 +241,7 @@ func TestCursorTrailAdmissionAndTimeout(t *testing.T) {
 		t.Fatal("timeout event without committed ack")
 	}
 	mark = store.TrailMark(t)
-	if _, ack, err = e.f.s.AckCursorDecision(e.b, "admission", false, e.until, e.until, store.DefaultLockWait, cursorTrailCheck); err != nil || ack || len(e.events(t, mark)) != 0 {
+	if _, ack, err = s.AckCursorDecision(e.b, "admission", false, e.until, e.until, store.DefaultLockWait, cursorTrailCheck); err != nil || ack || len(e.events(t, mark)) != 0 {
 		t.Fatalf("duplicate ack: %v %v", ack, err)
 	}
 }
@@ -259,8 +260,8 @@ func TestCursorTrailNativeClaim(t *testing.T) {
 				e.sent(t, "target", decision, true)
 			}
 			mark := store.TrailMark(t)
-			seen := e.beforeCommit(t, mark)
-			ok, err := e.f.s.ClaimCursorPaneAnswer(e.b, "target", decision, e.until, store.DefaultLockWait, cursorTrailCheck)
+			seen, s := e.beforeCommit(t, mark)
+			ok, err := s.ClaimCursorPaneAnswer(e.b, "target", decision, e.until, store.DefaultLockWait, cursorTrailCheck)
 			if err != nil || !ok || !*seen {
 				t.Fatalf("claim: %v %v", ok, err)
 			}
@@ -322,8 +323,8 @@ func TestCursorTrailProofFinalValuesAndDuplicate(t *testing.T) {
 				wantOrigin = "" // unknown historical provenance stays unknown
 			}
 			mark := store.TrailMark(t)
-			seen := e.beforeCommit(t, mark)
-			if err := e.f.s.ProveCursorToolRan(e.b, "target", "tool-target", true, cursorTrailCheck); err != nil {
+			seen, s := e.beforeCommit(t, mark)
+			if err := s.ProveCursorToolRan(e.b, "target", "tool-target", true, cursorTrailCheck); err != nil {
 				t.Fatal(err)
 			}
 			r := e.assertEvent(t, mark, "target", "update", decision, reason)
@@ -348,7 +349,7 @@ func TestCursorTrailProofFinalValuesAndDuplicate(t *testing.T) {
 			}
 			mark = store.TrailMark(t)
 			e.rejectCommitOnUpdate(t)
-			if err := e.f.s.ProveCursorToolRan(e.b, "target", "tool-target", true, cursorTrailCheck); err != nil {
+			if err := s.ProveCursorToolRan(e.b, "target", "tool-target", true, cursorTrailCheck); err != nil {
 				t.Fatal(err)
 			}
 			if len(e.events(t, mark)) != 0 || !reflect.DeepEqual(r, e.read(t, "target")) {
