@@ -38,9 +38,10 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 // ResultMatches are unchanged. Retain main's exact v18 through v1 for evidence
 // loading; drop b.oxn's branch-only v18, which recorded no evidence. New setup
 // uses merged v19.
-// This Epic's refusal wording changes only the caller-contract input.
+// This Epic's refusal wording and the 0.21.0 Notes version floor change only
+// the caller-contract input.
 var contractInputs = map[string]string{
-	"docs/caller-contract.md":               "3c9e0f01a0995d2523dcc4f3af3de17662d8908a4bb0bcc558ab61b75e062231",
+	"docs/caller-contract.md":               "ed50499410f593711179f296f5910f93a03d2be0bf5f4ff3b4bcbec023ada2b9",
 	"pkg/api/sendkeys.go":                   "4176a1bb09552a9c2402b63304681ca9242deba3ee19c180a124dc249d3c20cf",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
 	"pkg/api/sendkeys_legacy_submission.go": "16d566fbd93defea1fe6342fa2800ad80ee70f43e4546808bb8bcb0e084cd8f7",

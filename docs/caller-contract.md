@@ -1296,12 +1296,12 @@ Notes do not change parentage. Use `get` for session details. Ordering,
 batching, the Id Cap and read guarantees are in
 [Reading many agents](#reading-many-agents).
 
-Check for agent-director **0.20.0** or later using the
+Check for agent-director **0.21.0** or later using the
 version checks above (`agent-director version`, MCP `version`, TypeScript
 `binaryVersion`). An older binary refuses `--notes` with
 `ErrInvalidFlags`, and `set-notes` with `ErrUnknownVerb`; an older MCP
 server refuses `set_notes` with `ErrUnknownTool`.
-MCP `serve` versions at least 0.11.0 and below 0.20.0
+MCP `serve` versions at least 0.11.0 and below 0.21.0
 refuse spawn's `notes` as an unknown parameter with `ErrInvalidFlags`;
 0.10.x or earlier and 0.11.0-rc.1 (which reports 0.11.0) silently ignore it.
 A version that can switch a resume's delivery but lacks Notes support
