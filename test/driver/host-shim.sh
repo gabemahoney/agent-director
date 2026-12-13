@@ -25,8 +25,10 @@
 # Exit status: the command's status, or 1 for a shim refusal/setup failure.
 #
 # Callers: moveInstallReleaseSetup in test/install-sh/release_fixture_test.go
-# (InstallRelease and CurrentLayoutRollback's setup), moveInstallReleasePipedSetup
-# there (TestScheduleReleasedCompatibility's released variant), and old-layout.sh.
+# (InstallRelease and CurrentLayoutRollback setup), moveRunReleaseSetup there
+# (J47 old-directory setup and TestOldPairSnapshotCapability ARM setup),
+# moveInstallReleasePipedSetup there (TestScheduleReleasedCompatibility
+# released variant), and old-layout.sh.
 
 set -euo pipefail
 
