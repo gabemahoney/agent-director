@@ -192,6 +192,87 @@ use step 1). Inspect each session first (steps 1 to 3), then:
 3. Rerun the refused command; if the error said the row was not restored, only
    once `get` shows it `ended` or `missing`.
 
+## Retained launch files after failed launch
+
+After a failed `resume` or `spawn --reuse-finished`, this warning means the
+attempt may still run and its files were kept. Ordinary cleanup may no
+longer reach them:
+
+```text
+WARN: retained launch files may be unreachable after failed launch: store_id="<store_id>" launch_token="<launch_token>" row_state="<row_state>" owning_path="<path>"
+```
+
+`store_id` identifies the store; `launch_token` identifies the failed attempt,
+not necessarily the row's current launch. `row_state` is the restored state,
+`absent` if the row was removed, or `changed` if another write prevented
+restoration. `owning_path` is the retained directory under agent-director's
+`HOME`, even with a custom database or agent home:
+`~/.config/agent-director/launch/<store_id>/<launch_token>/`.
+
+| Agent | Files to remove only after the checks below |
+|---|---|
+| Claude with busy-send coverage | `busy-send-wake` |
+| Codex with a readiness record | `codex-readiness.json`; if present, regular files immediately inside `codex-log/`, then that directory if empty |
+| Droid | `droid-settings.json` |
+
+1. Match the warning to [this store](#this-stores-id) and the exact failed
+   attempt. Establish that it never started, or use
+   [session inspection](#inspect-and-end-a-session-by-hand) and
+   [process inspection](#an-agent-process-that-runs-with-no-session-or-pane-of-its-launch)
+   to verify that both its session and agent process are gone. A finished or
+   restored row, a missing session alone, and a successful finished-row `kill`
+   do not prove exit. If ownership or exit cannot be established, keep the files.
+2. Keep other writers away during inspection and removal. From the agents'
+   `HOME` down, check every path component is a real directory, not a symlink;
+   components below `HOME` must be owned by the agents' user and not group-
+   or world-writable. `launch`, the store and token directories, and
+   `codex-log` must have private 0700 access (an inherited setgid bit is
+   allowed). On Linux and macOS, inspect each component in order with
+   `ls -ld --`, without a trailing slash. Stop at the first symlink (type
+   `l`), wrong owner, disallowed mode or failure, before inspecting anything
+   below it:
+
+   ```sh
+   ls -ld -- "$HOME"
+   ls -ld -- "$HOME/.config"
+   ls -ld -- "$HOME/.config/agent-director"
+   ls -ld -- "$HOME/.config/agent-director/launch"
+   ls -ld -- "$HOME/.config/agent-director/launch/<store_id>"
+   ls -ld -- "$HOME/.config/agent-director/launch/<store_id>/<launch_token>"
+   # Codex, if present; check before inspecting any log file.
+   ls -ld -- "$HOME/.config/agent-director/launch/<store_id>/<launch_token>/codex-log"
+   ```
+
+   Then inspect each candidate with `ls -ld -- '<absolute file path>'`.
+   Removal requires a regular file (type `-`), not a symlink, owned by the
+   agents' user. Keep links, nested directories, special or foreign-owned
+   entries, and unrelated files, including native-input evidence. If any
+   check is uncertain, stop.
+3. As the agents' user, run only the commands for that attempt's checked
+   files. For each Codex log file, substitute its exact name, including hidden
+   files; do not use a wildcard or recurse. Skip absent files and directories.
+
+   ```sh
+   # Claude
+   rm -- "$HOME/.config/agent-director/launch/<store_id>/<launch_token>/busy-send-wake"
+   # Codex
+   rm -- "$HOME/.config/agent-director/launch/<store_id>/<launch_token>/codex-readiness.json"
+   rm -- "$HOME/.config/agent-director/launch/<store_id>/<launch_token>/codex-log/<checked file name>"
+   rmdir -- "$HOME/.config/agent-director/launch/<store_id>/<launch_token>/codex-log"
+   # Droid
+   rm -- "$HOME/.config/agent-director/launch/<store_id>/<launch_token>/droid-settings.json"
+   # Remove the token directory only if empty.
+   rmdir -- "$HOME/.config/agent-director/launch/<store_id>/<launch_token>"
+   ```
+
+   Leave nonempty directories and the parent store directory in place. Never
+   use recursive removal.
+
+The rarer `WARN: retained launch files: store_id="<store_id>" launch_token="<launch_token>" step="resolve directory"`
+means the directory could not be resolved. Preserve the warning and files;
+do not guess a path. Establish the agents' `HOME`, store and launch identity
+independently before applying the same checks.
+
 ## A row whose recorded name cannot be used
 
 A recorded session name that is empty or holds a control character, `.`, `:` or
