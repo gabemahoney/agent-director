@@ -9664,9 +9664,8 @@ an unlabelled session was killed; successful restoration is not no-start
 proof. If failed reuse or resume restores the old row, the new token can
 become unreachable to ordinary cleanup; the retained-file warning identifies
 `store_id`, `launch_token`, `row_state` and `owning_path` for
-[operator session inspection](operator-actions.md#inspect-and-end-a-session-by-hand);
-[Droid overlay removal](experimental.md#retained-launch-files-after-failed-reuse)
-has its own procedure. `ReportRetainedLaunchFiles` reports metadata without
+[operator inspection and launch-file removal](operator-actions.md#retained-launch-files-after-failed-launch).
+`ReportRetainedLaunchFiles` reports metadata without
 scanning the directory. There is no scanner or cleanup timer.
 
 **Must use:** each adapter's policy owns its caller refusal list and client

@@ -525,30 +525,10 @@ template is written.
 The Go client exports these sentinels; the TypeScript client throws the
 matching error classes.
 
-## Retained launch files after failed reuse
-
-This applies to Droid; OpenCode launches write no launch files.
+## Droid launch overlay
 
 `~/.config/agent-director/launch/<store_id>/<launch_token>/` holds a launch's
 private `droid-settings.json` overlay: the requested model ID, optional
 checked Rule Set, Guard and expanded Path List, with no credentials.
-The warning `retained launch files may
-be unreachable after failed reuse` means a failed attempt's files were kept because its launch may
-still run; its `store_id`, `launch_token`, `row_state` and `owning_path`
-identify it, and ordinary cleanup may never reach it.
-
-Before removal, match the warning to [this store](operator-actions.md#this-stores-id)
-and the exact launch. Establish that it never started, or use
-[session inspection](operator-actions.md#inspect-and-end-a-session-by-hand)
-to verify that both its session and agent process are gone. A finished or
-restored row and a successful finished-row `kill` are not enough. If ownership
-or exit cannot be established, keep the files.
-
-Then check that the path components are real directories, not symlinks, and
-the overlay is a regular file owned by the agents' user. As that user, remove
-only the overlay, then the token directory if empty; never recursively:
-
-```sh
-rm -- "$HOME/.config/agent-director/launch/<store_id>/<launch_token>/droid-settings.json"
-rmdir -- "$HOME/.config/agent-director/launch/<store_id>/<launch_token>"
-```
+OpenCode launches write no launch files. For a failed resume or reuse warning,
+see [Retained launch files after failed launch](operator-actions.md#retained-launch-files-after-failed-launch).
