@@ -668,7 +668,7 @@ func TestGetManyHasSRDErrorNames(t *testing.T) {
 
 func TestGetManyDescription(t *testing.T) {
 	v := verbOf(t, "get-many")
-	want := "Return get's full row for each given id, in order; ids with no row are listed in not_found."
+	want := "Return get's full row for each given id, in order; ids with no row are listed in not_found. Notes: Plain text any caller and the agent can read: never store secrets. See docs/caller-contract.md \"Notes\"."
 	if v.Description != want {
 		t.Fatalf("get-many description = %q; want %q", v.Description, want)
 	}

@@ -202,9 +202,9 @@ const expireCleanupPointer = "Agents never run expire (operator-scheduled finish
 // by its bare param name (b.ro3), as make-template's param texts do, so an MCP
 // caller is not told a CLI-only spelling and help does not grow.
 const expireDescription = "Delete ended/missing rows older by ended_at than defaults.expire_retention_days (older_than overrides). " +
-	"It reads tmux to decide: delete only if no recorded agent process is seen running and tmux shows no agent session. " +
+	"It reads tmux to decide: delete only if recorded agent process not seen running and tmux shows no agent session. " +
 	"It never kills a session or touches transcripts. " + missingNotProofShort + " " +
-	"Finished rows are removed by an operator-scheduled expire at the default retention, run as the same user and in the same tmux environment as the agents; it keeps and reports rows whose session runs or cannot be checked. " +
+	"Finished rows are removed by an operator-scheduled expire at the default retention, run as the same user in the same tmux environment as the agents; it keeps and reports rows whose session runs or cannot be checked. " +
 	"Agents never run it (even with a zero window). " +
 	"A run as another user, as root or against another tmux server can wrongly delete rows."
 
@@ -266,10 +266,10 @@ const killDescription = "End current live launch's agent (pending included): " +
 	"pane and labelled session by tmux id on row's recorded socket; succeeds only once the agent process and every other process found in the session's panes are gone; otherwise it returns ErrTmuxKillFailed. kill_sent says whether a kill was sent. " +
 	"No launch session: agent gone/unrecorded succeeds, nothing sent; in another session's pane, end it and recheck. " +
 	"On a finished row (ended or missing) kill is a no-op success with kill_sent false and no tmux call. " + missingNotProofShort + " " +
-	"kill never changes the row's state: a state read or sweep marks it once its agent process is gone. kill directly signals no process; a process the agent started may outlive success. " +
+	"kill never changes the row's state: a state read or sweep marks it once its agent process is gone. kill signals no process directly; agent-started processes may outlive success. " +
 	"Before pending session creation: kill_sent false, launch not stopped. Never end an earlier launch's session. " +
 	"Success is judged per call: after ErrTmuxKillFailed names a non-agent process outliving the kill, a retried kill checks only the agent process and its success means only that the agent is gone; the named process needs a human (see docs/operator-actions.md). If the row finishes while kill waits and the agent outlives the wait, kill returns ErrTmuxKillFailed; a retried kill is a finished-row no-op. " +
-	"Errors (for kill, GONE is success): ErrTmuxKillFailed (UNAVAILABLE): an agent or other session pane process outlived the kill exit wait, or the process cannot be checked and its labelled session remains, or no launch session/pane was found while the agent runs; retry later. ErrTmuxUnresponsive (UNAVAILABLE): no usable tmux reply before/after a kill was sent; retry later with backoff. ErrTmuxSessionConflict (CONFLICT, permanent until a human looks): found session is not this launch's, or tmux has conflicting labels; no kill was sent (see docs/operator-actions.md). ErrTmuxNotAvailable (ENVIRONMENT): tmux cannot run, its socket is inaccessible to this user, or this is the wrong tmux server; an operator must fix it. A repeated kill right after the last session on its tmux server ends can get ErrTmuxUnresponsive or ErrTmuxNotAvailable while the server exits; wait and check again. None of these errors means that the agent is dead. " +
+	"Errors (for kill, GONE is success): ErrTmuxKillFailed (UNAVAILABLE): agent/other session pane process outlived kill exit wait; or process cannot be checked with labelled session remaining; or no launch session/pane found while agent runs; retry later. ErrTmuxUnresponsive (UNAVAILABLE): no usable tmux reply before/after kill sent; retry later with backoff. ErrTmuxSessionConflict (CONFLICT, permanent until a human looks): session is not this launch's, or tmux has conflicting labels; no kill was sent (see docs/operator-actions.md). ErrTmuxNotAvailable (ENVIRONMENT): tmux cannot run, socket inaccessible to this user, or wrong tmux server; operator must fix. A repeated kill right after the last session on its tmux server ends can get ErrTmuxUnresponsive or ErrTmuxNotAvailable while the server exits; wait and check again. None of these errors means that the agent is dead. " +
 	"Run kill as the agents' user in their tmux environment. " + sameEnvConsequences + " " + expireCleanupPointer + " " +
 	"A live row whose recorded tmux session name cannot be used (empty, or containing a control character or a character tmux stores differently) gets ErrInternal with no tmux call; removing the row is a human's decision (see docs/operator-actions.md). " +
 	liveRowSequence
@@ -745,7 +745,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "get",
-		Description: "Identity/state/session/tmux socket.",
+		Description: "Identity/state/session/tmux socket. Notes: Plain text any caller and the agent can read: never store secrets. See docs/caller-contract.md \"Notes\".",
 		Callable:    true,
 		HandleFree:  false,
 		Params: []ParamDef{
@@ -808,7 +808,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "get-many",
-		Description: "Return get's full row for each given id, in order; ids with no row are listed in not_found.",
+		Description: "Return get's full row for each given id, in order; ids with no row are listed in not_found. Notes: Plain text any caller and the agent can read: never store secrets. See docs/caller-contract.md \"Notes\".",
 		Callable:    true,
 		HandleFree:  false,
 		Params: []ParamDef{
@@ -1001,7 +1001,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "read-pane",
-		Description: "Read agent's last N pane lines (default 25, uncapped). Strip ANSI, keep Unicode; `ansi=true`: raw bytes. tmux: ErrTmuxCaptureFailed (GONE: only it means the row's session is not there), ErrTmuxUnresponsive (UNAVAILABLE), ErrTmuxSessionConflict (CONFLICT), ErrTmuxNotAvailable (ENVIRONMENT). " + unusableNamePointer,
+		Description: "Read last N agent pane lines (default 25, uncapped). Strip ANSI, keep Unicode; `ansi=true`: raw bytes. tmux: ErrTmuxCaptureFailed (GONE: only it means the row's session is not there), ErrTmuxUnresponsive (UNAVAILABLE), ErrTmuxSessionConflict (CONFLICT), ErrTmuxNotAvailable (ENVIRONMENT). " + unusableNamePointer,
 		Callable:    true,
 		HandleFree:  false,
 		Params: []ParamDef{
@@ -1109,7 +1109,7 @@ var Verbs = []VerbDef{
 	},
 	{
 		Name:        "decide",
-		Description: "Caller's allow/deny on open PermissionRequest (relay_mode=on only): first wins (else ErrAlreadyDecided). Cursor allow: offered allow_once or blocking-plan acceptance; deny: supported rejection; persistent native choices need deliberate pane selection. Up to 1 s for relay-hook ack: delivery delivered/not_confirmed (poll get-permission; ends by confirm_by). Hook gone: immediate ErrRelayFallenBack. ErrNoOpenPermissionRequest (absent, closed, proven-gone or obsolete request): no pane answer.",
+		Description: "Allow/deny open PermissionRequest (relay_mode=on only): first wins (else ErrAlreadyDecided). Cursor allow: offered allow_once or blocking-plan acceptance; deny: supported rejection; persistent native choices need deliberate pane selection. Relay-hook ack up to 1 s: delivery delivered/not_confirmed (poll get-permission; ends by confirm_by). Hook gone: immediate ErrRelayFallenBack. ErrNoOpenPermissionRequest (absent, closed, proven-gone or obsolete): no pane answer.",
 		Callable:    true,
 		HandleFree:  false,
 		Params: []ParamDef{

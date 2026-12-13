@@ -95,7 +95,10 @@ import "testing"
 // The scheduler quick check verifies the binary measurement.
 // On 2026-12-11 b.oxn's set-notes entry and lossless description trims
 // lowered it to 14611, measured by the scheduler binary (free downward step).
-const helpStdoutBytes = 14611
+// Epic t1.uas.yq F1, MI decision 2026-12-13: Notes warnings add 226 bytes;
+// 11 lossless trims pay 96 bytes. The remaining measured increase is 130 bytes
+// (14611 to 14741). The hard cap stays unchanged.
+const helpStdoutBytes = 14741
 
 // helpHardCap is the user's hard cap on `agent-director help` stdout, in
 // bytes. Help stdout must stay at or under it, with no slack.

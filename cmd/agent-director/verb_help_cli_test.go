@@ -130,9 +130,15 @@ func assertVerbHelp(t *testing.T, verb, stdout, stderr string, code int) {
 	if !strings.HasSuffix(stdout, "\n") || strings.Count(stdout, "\n") != 1 {
 		t.Errorf("help stdout must be exactly one JSON line: %q", stdout)
 	}
-	var got any
+	var got map[string]any
 	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
 		t.Fatalf("decode verb help: %v; stdout=%q", err, stdout)
+	}
+	if verb == "get" {
+		const notesSuffix = ` Notes: Plain text any caller and the agent can read: never store secrets. See docs/caller-contract.md "Notes".`
+		if description, _ := got["description"].(string); !strings.HasSuffix(description, notesSuffix) {
+			t.Errorf("get help description = %q; want exact Notes suffix %q", description, notesSuffix)
+		}
 	}
 	v, ok := manifest.Lookup(verb)
 	if !ok {

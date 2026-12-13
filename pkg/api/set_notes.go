@@ -13,6 +13,8 @@ type SetNotesParams struct {
 	InstanceID string `json:"instance_id"`
 	// Notes replaces the entire text. nil is missing and refused; a non-nil
 	// pointer to an empty string clears. Valid text is stored byte for byte.
+	// Plain text any caller and the agent can read: never store secrets.
+	// See https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes.
 	Notes *string `json:"notes"`
 }
 
@@ -33,6 +35,8 @@ var _ SetNotesStore = (*store.Store)(nil)
 // SetNotes checks required parameters and the Notes Rules before accessing
 // the store. Any failure returns a zero result and preserves the error.
 // It performs no agent interaction and emits no trail event or log line.
+// Plain text any caller and the agent can read: never store secrets.
+// See https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#notes.
 func SetNotes(s SetNotesStore, params SetNotesParams) (SetNotesResult, error) {
 	if params.InstanceID == "" {
 		return SetNotesResult{}, fmt.Errorf("%w: set-notes: instance_id is required", ErrInvalidFlags)
