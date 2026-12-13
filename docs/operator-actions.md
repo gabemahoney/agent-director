@@ -1699,6 +1699,54 @@ a scope:
   get agent-director` shows one scope at a time, so run it again after each
   removal until it finds none.
 
+## `uninstall.sh` leaves outside-store files
+
+Before running uninstall, while its binary and config still exist, follow the
+[stop procedure](#stopping-a-set-of-agents-before-a-binary-change) for every
+agent, caller and `serve` using the store. Save verified process, tmux
+socket/session and store identities with the store path for later checks.
+
+These three purge outcomes leave the exit status unchanged: ordinarily 0,
+or 6 if MCP deregistration failed. Check the output even after exit 0.
+
+- **The store location could not be read.** Stderr names the config, line and
+  reason. At the prompt, decline with `n` to keep the config and store; the
+  plain uninstall still runs. Continuing removes the AD directory and leaves
+  any outside store. Before continuing, save the config outside the purged
+  directories and establish the store's location from its `db_path`:
+
+  ```sh
+  cp -- ~/.config/agent-director/config.toml ~/agent-director-config.toml.saved
+  ```
+
+  For an install never moved, copy `config.toml` from the old directory that
+  [the upgrade](install.md#upgrade) moves instead.
+  If already purged, use a saved config or backup; never guess which database
+  to delete.
+- **A directory occupies a store-file name.** The `left <path> (a directory,
+  not a store file)` output names it. Inspect its contents with
+  `ls -la -- '<directory>'`; it may hold unrelated data. Handle directories
+  separately from the file cleanup below.
+- **A store-file removal failed.** Stderr names each failed path. Check which
+  paths remain and why removal failed before trying again by hand.
+
+Compare retained paths with the [purge inventory](install.md#uninstall).
+Inspect each path named in the output with `ls -ld -- '<path>'`; for a link,
+check its target with `readlink -f -- '<path>'`. Never guess or strip `..`
+across a symlink; that can select a different file.
+
+If already uninstalled, [inspect tmux sessions by hand](#inspect-and-end-a-session-by-hand)
+using the saved identities, and keep launchers stopped. Check retained store
+files for open handles with `lsof -- '<store-file>'`, and saved process identities with
+`ps -o pid,lstart,args -p '<pid>'`. Resolve surviving processes or inspection
+errors before cleanup; an absent session alone does not prove process exit.
+After checking a retained file's location, link target and contents, remove it
+only if unwanted:
+
+```sh
+rm -- '<file>'
+```
+
 ## Inspecting a versioned install
 
 Apply the [file-based classification](install.md#choose-the-upgrade-path)

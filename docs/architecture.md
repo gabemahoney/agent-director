@@ -16396,19 +16396,41 @@ link is removed as a link, never what it points to): every kept
 `~/.agent-director.recreated-*`, an old directory present beside the new one
 and a compatibility link. A `*.aside-*` directory, which an operator set
 aside to settle `ErrMoveConflict`, is never removed: it may hold data the
-operator did not choose, so it is left and named. `uninstall.sh` does not read `[store]
-db_path`, so a store that `db_path` puts outside `~/.config/agent-director`
-survives `--purge`. `rm -rf` removes a symlink under
+operator did not choose, so it is left and named. `rm -rf` removes a symlink under
 `~/.config/agent-director`, never the file it points to. Restore copies
 outside the directories removed by `--purge`, including a managed PATH-link
 copy, survive it.
+
+For a non-symlinked AD root, purge resolves `[store] db_path` with the same
+`ad_store_db_path` reader as install, before the prompt and config edit,
+reading through a config symlink. It builds the
+[candidate names](install.md#uninstall) as their creators do; the sentinel
+uses `ad_sentinel_path` of the reader's result. Inventory is taken once before
+the prompt. Existing candidates (including dangling links) are resolved through
+their physical parent directories with `cd -P` / `pwd -P`, without following
+the final component. Directory-only spellings and failed parent resolution
+retain the candidate spelling. Physical-path captures preserve trailing
+newlines, and containment excludes a candidate from both lists when its own
+physical path equals or lies under the resolved physical root or a resolved
+real-directory purge extra. Unresolved directories and symlink extras cover no
+candidates. Duplicate paths are dropped; directories are collected separately
+from removal paths.
+The prompt lists exact removal paths and retained directories from that
+inventory; output uses the same paths. Store files are removed before the
+root. Stdout remains ordered: the root's `purged` line, retained-directory
+lines in inventory order, then the removed-store summary in inventory order.
+A reader refusal skips outside-store cleanup, reports the config, line and
+reason on stderr, and still permits the root purge. Symlinked AD roots skip
+store resolution. The inventory and retention rules belong in
+[Uninstall](install.md#uninstall); recovery and unchanged exit statuses are in
+[retained outside-store files](operator-actions.md#uninstallsh-leaves-outside-store-files).
 
 The confirmation is asked before anything is removed or changed: after
 `settings.json`'s symlink check, which `--purge` does not waive, so that
 check's refusal (exit 2) comes before any prompt; and before
 `config.toml`'s, whose outcome it decides (see "A symlinked
-`settings.json` or `config.toml`" above). The prompt,
-`uninstall.sh: --purge will rm -rf <dir> — proceed? [y/N] `, reads one
+`settings.json` or `config.toml`" above). It names any inventoried outside
+store, or the reader refusal, before the other AD directories, and reads one
 line from stdin. Each reply, and what a caller sees:
 
 - **`y`, `Y`, `yes` or `YES`:** the purge runs; exit 0.
