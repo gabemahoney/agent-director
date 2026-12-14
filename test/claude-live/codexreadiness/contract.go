@@ -8,7 +8,8 @@ import (
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
-const currentProfileID = "codex-0166-fallback-20s-v19"
+const currentProfileID = "codex-0166-fallback-20s-v20"
+const retainedV19ProfileID = "codex-0166-fallback-20s-v19"
 const retainedV18ProfileID = "codex-0166-fallback-20s-v18"
 const retainedV17ProfileID = "codex-0166-fallback-20s-v17"
 const retainedV16ProfileID = "codex-0166-fallback-20s-v16"
@@ -30,17 +31,20 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 
 // Setup uses only this reviewed profile. A changed input stops setup;
 // updating a hash requires re-reading its contract.
-// Re-read for the e7dca599 merge into b.oxn: main accepts hook reports up
-// to 32 MiB and keeps PermissionRequest at 1 MiB, on b.tnw's unreadable
-// Template contract. b.oxn adds Notes and the disappearance-between-reads
-// qualification. Only the caller-contract pin changes; the four send/admission
-// inputs, Codex readiness, ordinary fallback/refusals, SR-4.1, SR-4.2, D7 and
-// ResultMatches are unchanged. Retain main's exact v18 through v1 for evidence
-// loading; drop b.oxn's branch-only v18, which recorded no evidence. New setup
-// uses merged v19.
-// This Epic's refusal wording and the 0.21.0 Notes version floor change only
-// the caller-contract input.
+// b.sk9 changes Claude literal text+Enter to CSI-u. Re-read the caller
+// contract and sendkeys.go GoDoc: Codex behavior, its 20-second pending budget
+// and ResultMatches are unchanged; the other three inputs are unchanged.
+// New setup uses v20; keep exact v19 through v1 maps for evidence loading.
 var contractInputs = map[string]string{
+	"docs/caller-contract.md":               "6ec01a5da989c069b848539ae7c280d960d333234c9e73cb85b0c1c25f465d11",
+	"pkg/api/sendkeys.go":                   "bb89f06a42ee9ad22a8f0b2cb98590bc389f89e98e90f6828da04332512ed181",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "16d566fbd93defea1fe6342fa2800ad80ee70f43e4546808bb8bcb0e084cd8f7",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+}
+
+// Keep the exact merged b.oxn v19 map for evidence loading, never new setup.
+var retainedV19ContractInputs = map[string]string{
 	"docs/caller-contract.md":               "ed50499410f593711179f296f5910f93a03d2be0bf5f4ff3b4bcbec023ada2b9",
 	"pkg/api/sendkeys.go":                   "4176a1bb09552a9c2402b63304681ca9242deba3ee19c180a124dc249d3c20cf",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
@@ -271,6 +275,8 @@ func (p Profile) Validate() error {
 	switch p.ID {
 	case currentProfileID:
 		inputs = contractInputs
+	case retainedV19ProfileID:
+		inputs = retainedV19ContractInputs
 	case retainedV18ProfileID:
 		inputs = retainedV18ContractInputs
 	case retainedV17ProfileID:

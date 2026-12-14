@@ -80,38 +80,54 @@ func TestPauseClaudeSingleRead(t *testing.T) {
 	pauAssertState(t, e.killEnv, r.ID, store.StateEnded)
 }
 
-// b.sk9: changing Claude text+Enter must leave the literal short-text lanes alone.
+// b.sk9: changing Claude text+Enter must leave literal text and Enter-only alone.
 func TestSendKeysSingleReadLiteralScope(t *testing.T) {
 	t.Parallel()
-	for _, agent := range []string{store.AgentClaude, store.AgentDroid} {
-		t.Run(agent, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, text string
+		noEnter           bool
+	}{
+		{"claude", store.AgentClaude, "short literal text", true},
+		{"droid", store.AgentDroid, "short literal text", false},
+		{"claude Enter-only", store.AgentClaude, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := newNativeSubmissionEnv(t)
 			e.env.Input = &capabilityDeliveryBackend{deliveryBackend: e.b, supported: false}
 			r := e.seedRow(t, killRowSpec{State: store.StateWaiting, Opts: []apitest.SpawnOption{
-				apitest.WithAgent(agent), apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1),
+				apitest.WithAgent(tc.agent), apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1),
 			}})
 			in := watchPaneInput(e.killEnv, r.Spawn.Identity.PaneID, false)
-			noEnter := agent == store.AgentClaude
-			in.singleRead = noEnter
-			text := "short literal text"
-			res, err := api.SendKeys(e.s, &typedPasteTmux{Recorder: e.rec}, e.env, api.SendKeysParams{InstanceID: r.ID, Text: text, NoEnter: noEnter})
+			in.singleRead = tc.agent == store.AgentClaude
+			res, err := api.SendKeys(e.s, &typedPasteTmux{Recorder: e.rec}, e.env, api.SendKeysParams{InstanceID: r.ID, Text: tc.text, NoEnter: tc.noEnter})
 			if err != nil || jsonOf(t, res) != "{}" {
 				t.Fatalf("send result=%+v err=%v; want success", res, err)
 			}
 			in.readPending(e.rec)
 			calls := e.rec.SocketCallsOf(tmux.CallSendText)
-			if len(calls) != 1 || calls[0].Text != text || calls[0].Paste {
-				t.Errorf("text calls=%+v; want one literal write of %q", calls, text)
+			if tc.text == "" {
+				if len(calls) != 0 {
+					t.Errorf("text calls=%+v; want none for Enter-only", calls)
+				}
+			} else if len(calls) != 1 || calls[0].Text != tc.text || calls[0].Paste {
+				t.Errorf("text calls=%+v; want one literal write of %q", calls, tc.text)
 			}
-			if noEnter {
-				if in.box != text || len(in.submitted) != 0 || len(ordinaryEnters(e.killEnv)) != 0 {
-					t.Errorf("box=%q submitted=%q Enter writes=%d; want only unsubmitted literal text", in.box, in.submitted, len(ordinaryEnters(e.killEnv)))
+			enters := ordinaryEnters(e.killEnv)
+			if tc.noEnter {
+				if in.box != tc.text || len(in.submitted) != 0 || len(enters) != 0 {
+					t.Errorf("box=%q submitted=%q Enter writes=%d; want only unsubmitted literal text", in.box, in.submitted, len(enters))
 				}
 			} else {
-				in.assertSubmittedOnce(t, text)
-				if len(ordinaryEnters(e.killEnv)) != 1 {
-					t.Errorf("Enter writes=%d; want one", len(ordinaryEnters(e.killEnv)))
+				if tc.text == "" {
+					if in.box != "" || len(in.submitted) != 0 {
+						t.Errorf("box=%q submitted=%q; want empty composer with no submission", in.box, in.submitted)
+					}
+				} else {
+					in.assertSubmittedOnce(t, tc.text)
+				}
+				if len(enters) != 1 || enters[0].Socket != r.Socket || enters[0].Target != r.Spawn.Identity.PaneID || enters[0].KeyBytes != "" {
+					t.Errorf("Enter calls=%+v; want one owned-pane named Enter with no literal bytes", enters)
 				}
 			}
 		})

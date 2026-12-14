@@ -416,6 +416,13 @@ func TestSendKeysSubmissionApplicability(t *testing.T) {
 			if pastes != map[bool]int{false: 0, true: 1}[tc.paste] {
 				t.Errorf("paste calls=%d; want selected=%v", pastes, tc.paste)
 			}
+			// b.sk9: explicit Claude Enter keeps named-key encoding.
+			if r.Spawn.Agent == store.AgentClaude && p.Key == "Enter" {
+				enters := ordinaryEnters(e.killEnv)
+				if len(enters) != 1 || enters[0].Socket != r.Socket || enters[0].Target != r.Spawn.Identity.PaneID || enters[0].KeyBytes != "" {
+					t.Errorf("Enter calls=%+v; want one owned-pane named Enter with no literal bytes", enters)
+				}
+			}
 		})
 	}
 }
