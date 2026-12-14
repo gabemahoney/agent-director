@@ -15,6 +15,8 @@
 # can reach the real ~/.config/agent-director.
 #
 # ADVICE_FOLLOW_ONLY=<extended regex> runs only the tests whose names match.
+# ADVICE_FOLLOW_PRIOR_STORE supplies the genuine S-1 DB for J7's migrating
+# probe; TestAdviceFollow_J7_MigratedProbeReadRerun prepares it automatically.
 # Optional ADVICE_FOLLOW_TS_HELPER names a same-source helper already built in
 # the sandbox; otherwise this script builds it once with its other fixtures.
 # The move tests (J23-J25, G8) build the previous release's binary from its git tag
@@ -1845,8 +1847,9 @@ test_J7_NotAVersionAfterOpenRerun() {
 # output unless that sqlite3 or state.db changes." when step 3's read after a
 # successful probe with a preexisting sentinel gives no version: exit 5 with
 # no step-3 verdict (b.dzw). A current store with a stale sentinel reaches this
-# retained installer path. Native migration itself cannot run at the probe;
+# retained installer path. The native-input cutover cannot run at the probe;
 # J6 and J34 separately assert that it requires the administrator boundary.
+# The re-run reads the current store; it does not identify a prior migration.
 test_J7_UnreadableAfterProbeRerun() {
     local -a J7ARGV
     local answer before J7_RETAINED_SENTINEL could="tell whether the probe (agent-director list) ran a migration. A sentinel written before this install was beside state.db, and it may have authorized one."
@@ -1875,6 +1878,50 @@ test_J7_UnreadableAfterProbeRerun() {
         fi
         [[ "$(cat "$(sentinel "$J7H")")" == "$J7_RETAINED_SENTINEL" ]] || bad "current store consumed a stale sentinel"
         [[ "$("$SQLITE" -batch -init /dev/null "$J7H/.config/agent-director/state.db" '.sha3sum --schema')" == "$before" ]] || bad "probe-read failure/retry changed current schema or data"
+    done
+}
+
+# b.6mh: unlike the stale-sentinel case above, an exact sentinel on a
+# non-crossing S-1 store lets the probe migrate and consume it before the
+# second sqlite3 read fails. The Go driver supplies a genuine released DB;
+# standalone runs may supply the same ADVICE_FOLLOW_PRIOR_STORE fixture.
+test_J7_MigratedProbeReadRerun() {
+    if [[ -z "${ADVICE_FOLLOW_PRIOR_STORE:-}" ]]; then
+        echo "    SKIP: run TestAdviceFollow_J7_MigratedProbeReadRerun for the genuine prior-store fixture"
+        T_SKIPPED=2
+        return
+    fi
+    local -a J7ARGV=("${J7FULL[@]}")
+    local answer db prior=$((SCHEMA - 1))
+    for answer in "" "[{\"user_version\":$SCHEMA}]"; do
+        j7_installed || continue
+        db="$J7H/.config/agent-director/state.db"
+        "$SQLITE" -batch -init /dev/null "$ADVICE_FOLLOW_PRIOR_STORE" ".backup \"$db\"" \
+            || { bad "copy genuine prior store"; continue; }
+        [[ "$(db_version "$J7H")" == "$prior" && "$prior" -ge 16 ]] \
+            || { bad "fixture must be a non-crossing v$prior store"; continue; }
+        printf '{"from":%s,"to":%s}' "$prior" "$SCHEMA" >"$(sentinel "$J7H")"
+        j7_run 2 "$answer"
+        expect_exit5 ErrVersionUnreadable "migrating probe, read answered \"$answer\"" || continue
+        expect_advice "tell whether the probe (agent-director list) ran a migration."
+        if grep -qF "  schema  : " "$OUT"; then
+            bad "post-probe read failure printed a step-3 verdict: $(flat "$OUT")"
+        fi
+        [[ "$(db_version "$J7H")" == "$SCHEMA" ]] || bad "probe did not migrate to v$SCHEMA"
+        [[ ! -e "$(sentinel "$J7H")" ]] || bad "probe did not consume its exact sentinel"
+        if [[ -z "$answer" ]]; then
+            expect_advice "Re-running this install retries the read."
+        else
+            expect_advice "A re-run gets the same output unless that sqlite3 or state.db changes."
+        fi
+        expect_advice "A re-run reads the version again; a successful store open leaves state.db at the version this agent-director expects. A re-run that finishes therefore leaves it at that version."
+        expect_advice 'If this probe migrated state.db, it consumed the sentinel. A re-run cannot identify that migration: it reports "no migration authorization needed" and prints no "migration verified".'
+        j7_rerun_verified "migrating probe, re-run with working sqlite3" || continue
+        grep -qxF "  schema  : state.db at v$SCHEMA; no migration authorization needed" "$OUT" \
+            || bad "re-run did not report the current store without migration authorization: $(flat "$OUT")"
+        if grep -qF "migration verified" "$OUT"; then
+            bad "re-run claimed to identify the earlier probe's migration: $(flat "$OUT")"
+        fi
     done
 }
 
