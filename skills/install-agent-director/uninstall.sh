@@ -992,8 +992,8 @@ done
 # Inside the event lists the filter takes any value, so no shape there
 # fails it (b.ak5). An entry is agent-director's (ours) only when it is
 # an object whose hooks is a list holding an object whose command is a
-# string starting with hook_prefix; any other value (an entry that is a
-# string, a hooks list holding a number, a command that is not a string,
+# string starting with a raw or shell-quoted hook_prefix; any other value
+# (an entry that is a string, a hooks list holding a number, a command that is not a string,
 # say) is kept verbatim, never indexed or read as a string. Such values
 # can sit beside agent-director's entries (install.sh's merge passes a
 # command that is not a string, and a hand edit can add any of them
@@ -1003,17 +1003,30 @@ done
 # on.
 # --------------------------------------------------------------------
 
+# Keep this POSIX shell rule in sync with install.sh and quoteHelpHookPath
+# in Go; hook commands may be run by sh, so Bash printf %q is not enough.
+ad_quote_help_hook_path() {
+    local path="$1" LC_ALL=C
+    case "$path" in
+        *[!A-Za-z0-9_@%+=:,./-]*) printf "'%s'" "${path//\'/\'\\\'\'}" ;;
+        *) printf '%s' "$path" ;;
+    esac
+}
+
 hook_prefix="${NEW_INSTALL_ROOT}/bin/agent-director"
 old_hook_prefix="${OLD_INSTALL_ROOT}/bin/agent-director"
+quoted_hook_prefix="$(ad_quote_help_hook_path "$hook_prefix")"
+old_quoted_hook_prefix="$(ad_quote_help_hook_path "$old_hook_prefix")"
 # ours, for the count and the filter below: a command
-# starting with either directory's bin/agent-director path.
+# starting with either directory's raw or shell-quoted bin/agent-director path.
 hook_ours_jq='
     def ours:
       type == "object"
       and (.hooks | type) == "array"
       and any(.hooks[]; type == "object"
         and (.command | type) == "string"
-        and ((.command | startswith($prefix)) or (.command | startswith($oldprefix))));
+        and (.command | startswith($prefix) or startswith($quotedprefix)
+          or startswith($oldprefix) or startswith($oldquotedprefix)));
 '
 settings_edit=0
 if [[ -f "$DEFAULT_SETTINGS_PATH" ]]; then
@@ -1040,7 +1053,8 @@ if [[ -f "$DEFAULT_SETTINGS_PATH" ]]; then
         # the filter would rewrite it in jq's layout, filling in the event
         # lists, with nothing removed.
         if ! removed=$(printf '%s' "$existing" | jq \
-            --arg prefix "$hook_prefix" --arg oldprefix "$old_hook_prefix" "$hook_ours_jq"'
+            --arg prefix "$hook_prefix" --arg quotedprefix "$quoted_hook_prefix" \
+            --arg oldprefix "$old_hook_prefix" --arg oldquotedprefix "$old_quoted_hook_prefix" "$hook_ours_jq"'
             .hooks //= {}
             | [(.hooks.SessionStart // []), (.hooks.SessionEnd // []) | .[] | select(ours)]
             | length
@@ -1048,7 +1062,8 @@ if [[ -f "$DEFAULT_SETTINGS_PATH" ]]; then
             echo "uninstall.sh: cannot remove agent-director's hook entries from ~/.claude/settings.json (jq's error is above); leaving it alone" >&2
         elif [[ "$removed" -gt 0 ]]; then
             if new=$(printf '%s' "$existing" | jq \
-                --arg prefix "$hook_prefix" --arg oldprefix "$old_hook_prefix" "$hook_ours_jq"'
+                --arg prefix "$hook_prefix" --arg quotedprefix "$quoted_hook_prefix" \
+                --arg oldprefix "$old_hook_prefix" --arg oldquotedprefix "$old_quoted_hook_prefix" "$hook_ours_jq"'
                 .hooks //= {}
                 | .hooks.SessionStart //= []
                 | .hooks.SessionEnd //= []

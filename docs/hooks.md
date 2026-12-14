@@ -412,8 +412,13 @@ The installer adds `agent-director help` to Claude Code's `SessionStart` and
 `SessionEnd` with matcher `compact` in `~/.claude/settings.json`. These run
 for every Claude session, not only supervised spawns.
 
-Reinstalling preserves other entries and skips matching help commands.
-Uninstall removes the installer's entries. Installation choices are in
+The command uses the absolute installed binary path followed by ` help`.
+Paths containing only `[A-Za-z0-9_@%+=:,./-]` stay bare; otherwise the path
+is POSIX single-quoted, with each `'` escaped as `'\''`.
+
+Reinstalling preserves user hooks. For paths needing quoting, it upgrades
+raw help commands and keeps one quoted match per event. Uninstall removes
+both raw and quoted forms. Installation choices are in
 [Installation](install.md#claude-code-and-codex); per-launch guidance is in
 [Settings](settings.md#defaultsinject_help_hook-config).
 

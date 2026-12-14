@@ -376,9 +376,8 @@ Going back across an exempt schema conversion instead requires the
      - **(a) Inject the hooks** *(recommended for almost all
        installs)*. The merge is additive — existing user hooks at
        those events are preserved, and re-running the install is
-       idempotent (duplicate entries are detected and skipped). The
-       install keeps no copy of `~/.claude/settings.json`, whose `env`
-       can hold tokens. On an upgrade from the old layout it
+       idempotent. The install keeps no copy of `~/.claude/settings.json`,
+       whose `env` can hold tokens. On an upgrade from the old layout it
        also removes the entries whose hook names the old directory's
        binary, which that upgrade replaced, before it adds the new ones.
      - **(b) Skip the hook injection (`--no-hooks`)**. Pick this if
@@ -963,17 +962,24 @@ The exempt script:
    fresh session. Mirrors how `bees sting` keeps its skill list
    alive across compacts.
 
-   On an upgrade that moved the old directory, this step also removes
-   the help-hook entries that name the old directory's binary, so the
-   file ends with the new entries only. With `--no-hooks` the file is
-   left as it is, and the install prints the old entries and the fix.
+   The command uses the absolute installed binary path, followed by
+   ` help`. Paths containing only `[A-Za-z0-9_@%+=:,./-]` stay bare;
+   otherwise the path is POSIX single-quoted, with each `'` escaped as
+   `'\''`. Plain-path command text stays unchanged.
 
-   The merge is additive: existing user hooks are preserved. Re-running
-   the install is idempotent — duplicate entries are detected and
-   skipped. An entry counts as already there only where Claude Code
-   runs it: in the event's list, with the hook in the entry's own
-   `hooks` list. An entry whose `hooks` is an object does not count, so
-   the install adds a proper entry beside it (b.zbg). No copy of
+   On an upgrade that moved the old directory, this step also removes
+   the help-hook entries that name the old directory's binary in raw or
+   quoted form, so the file ends with the new entries only. With
+   `--no-hooks` the file is left as it is, and the install prints the
+   old entries and the fix.
+
+   The merge preserves existing user hooks and is idempotent. For paths
+   needing quoting, it upgrades raw commands and coalesces raw and quoted
+   matches into one help hook per event (`SessionEnd` matcher `compact`
+   only), retaining its options. An entry counts as already there only
+   where Claude Code runs it: in the event's list, with the hook in the
+   entry's own `hooks` list. An entry whose `hooks` is an object does
+   not count, so the install adds a proper entry beside it (b.zbg). No copy of
    `settings.json` is kept, as its `env` can hold tokens (b.f3n): a file
    the merge cannot use is refused before any write (below), and the
    write is atomic, so a failed one leaves the file as it was. The
@@ -1119,7 +1125,8 @@ The exempt script:
      in, then re-run the install with the same flags.
    - **Re-run with `--no-hooks` added**, then add the entries in the
      dotfiles or home-manager source. In `settings.json`, add to each
-     event's list (beside any entries already there):
+     event's list (beside any entries already there), using step 6's
+     help-command quoting rule:
 
          {"hooks": {
            "SessionStart": [{"hooks": [{"type": "command", "command": "/home/<you>/.config/agent-director/bin/agent-director help"}]}],
@@ -1591,10 +1598,9 @@ destructive *additions*.
   entries, to remove by hand.
 
   An entry is agent-director's only when it is an object whose `hooks`
-  is a list holding a hook whose `command` starts with
-  `~/.config/agent-director/bin/agent-director` (the path spelled out)
-  or with the old directory's `bin/agent-director` (the help hooks an
-  install before the move wrote). Any
+  is a list holding a hook whose `command` starts with the raw or
+  shell-quoted absolute path to either directory's `bin/agent-director`:
+  `~/.config/agent-director` (with `~` expanded) or the old directory. Any
   other value in the `SessionStart` and `SessionEnd` lists (a string,
   a number, an entry whose `hooks` is an object or whose `command` is
   not a string, say) is kept as it is, while agent-director's entries

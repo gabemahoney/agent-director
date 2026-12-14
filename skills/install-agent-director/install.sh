@@ -3879,34 +3879,79 @@ fi
 # is never merged and agent-director loads it, so it is not refused.
 # --------------------------------------------------------------------
 
+# Keep this POSIX shell rule in sync with uninstall.sh and quoteHelpHookPath
+# in Go. Unlike printf %q, its output also works with sh (not just Bash).
+ad_quote_help_hook_path() {
+    local path="$1" LC_ALL=C
+    case "$path" in
+        *[!A-Za-z0-9_@%+=:,./-]*) printf "'%s'" "${path//\'/\'\\\'\'}" ;;
+        *) printf '%s' "$path" ;;
+    esac
+}
+
+HELP_HOOK_RAW_CMD="${DEFAULT_BIN_DIR}/agent-director help"
+HELP_HOOK_PATH="$(ad_quote_help_hook_path "${DEFAULT_BIN_DIR}/agent-director")"
+HELP_HOOK_CMD="${HELP_HOOK_PATH} help"
 OLD_HOOK_PREFIX="${OLD_BIN_DIR}/agent-director"
+OLD_HOOK_QUOTED_PREFIX="$(ad_quote_help_hook_path "$OLD_HOOK_PREFIX")"
 OLD_HOOK_OURS_JQ='
+    def old_command:
+      startswith($oldprefix) or startswith($oldquotedprefix);
     def ours:
       type == "object"
       and (.hooks | type) == "array"
       and any(.hooks[]; type == "object"
         and (.command | type) == "string"
-        and (.command | startswith($oldprefix)));
+        and (.command | old_command));
 '
 
 # Reuse the actual merge in preflight and at the write, so a semantic no-op
 # also works through a read-only settings symlink without replacing its file.
 ad_merge_help_hooks() {
     jq \
-        --arg cmd "${DEFAULT_BIN_DIR}/agent-director help" --arg oldprefix "$OLD_HOOK_PREFIX" "$OLD_HOOK_OURS_JQ"'
+        --arg cmd "$HELP_HOOK_CMD" --arg rawcmd "$HELP_HOOK_RAW_CMD" \
+        --arg oldprefix "$OLD_HOOK_PREFIX" --arg oldquotedprefix "$OLD_HOOK_QUOTED_PREFIX" "$OLD_HOOK_OURS_JQ"'
+            def help_command: .command == $cmd or .command == $rawcmd;
+            # Upgrade raw commands and coalesce both spellings, retaining
+            # sibling user hooks and the first help hook entry options.
+            def upgrade_help($compact):
+                if type != "array" or $rawcmd == $cmd then .
+                else reduce .[] as $entry ({entries: [], found: false};
+                    if ($entry | type) != "object"
+                      or ($compact and $entry.matcher != "compact") or ($entry.hooks | type) != "array"
+                    then .entries += [$entry]
+                    else
+                        (reduce $entry.hooks[] as $hook ({hooks: [], found: .found, matched: false};
+                            if ($hook | type) == "object" and ($hook | help_command) then
+                                .matched = true
+                                | if .found then .
+                                  else .found = true | .hooks += [$hook | .command = $cmd]
+                                  end
+                            else .hooks += [$hook]
+                            end
+                        )) as $upgraded
+                        | .found = $upgraded.found
+                        | if $upgraded.matched and ($upgraded.hooks | length) == 0 then .
+                          else .entries += [$entry | .hooks = $upgraded.hooks]
+                          end
+                    end
+                ) | .entries
+                end;
             .hooks //= {}
             | .hooks.SessionStart //= []
             | .hooks.SessionEnd //= []
             | .hooks.SessionStart |= (if type == "array" then [.[] | select(ours | not)] else . end)
             | .hooks.SessionEnd |= (if type == "array" then [.[] | select(ours | not)] else . end)
+            | .hooks.SessionStart |= upgrade_help(false)
+            | .hooks.SessionEnd |= upgrade_help(true)
             | (
-                if any(.hooks.SessionStart | arrays | .[]; .hooks | arrays | any(.[]; .command == $cmd))
+                if any(.hooks.SessionStart | arrays | .[]; .hooks | arrays | any(.[]; help_command))
                   then .
                   else .hooks.SessionStart += [{"hooks":[{"type":"command","command":$cmd}]}]
                 end
             )
             | (
-                if any(.hooks.SessionEnd | arrays | .[]; .matcher == "compact" and (.hooks | arrays | any(.[]; .command == $cmd)))
+                if any(.hooks.SessionEnd | arrays | .[]; .matcher == "compact" and (.hooks | arrays | any(.[]; help_command)))
                   then .
                   else .hooks.SessionEnd += [{"matcher":"compact","hooks":[{"type":"command","command":$cmd}]}]
                 end
@@ -4154,7 +4199,7 @@ ad_link_refuse() {
     echo "  merges add where the files come from (your dotfiles or home-manager" >&2
     echo "  configuration, say): in settings.json, a SessionStart hook and a" >&2
     echo "  SessionEnd hook with matcher \"compact\", each a command hook running" >&2
-    echo "  \"${DEFAULT_BIN_DIR}/agent-director help\"; in config.toml," >&2
+    printf '  "%s"; in config.toml,\n' "$HELP_HOOK_CMD" >&2
     echo "  inject_help_hook = true under [defaults]." >&2
     echo "  Nothing was installed or changed. Re-run this install after the change." >&2
 }
@@ -7302,16 +7347,16 @@ elif [[ "$NO_HOOKS" -eq 1 ]]; then
     # settings.json stays byte-identical; entries naming the old directory's
     # binary are printed with their fix.
     if [[ -f "$DEFAULT_SETTINGS_PATH" ]]; then
-        old_hook_lines=$(jq -r --arg oldprefix "$OLD_HOOK_PREFIX" "$OLD_HOOK_OURS_JQ"'
+        old_hook_lines=$(jq -r --arg oldprefix "$OLD_HOOK_PREFIX" --arg oldquotedprefix "$OLD_HOOK_QUOTED_PREFIX" "$OLD_HOOK_OURS_JQ"'
             (.hooks | objects) as $h
             | ("SessionStart", "SessionEnd") as $e
-            | ($h[$e] | arrays | .[] | select(ours) | .hooks[] | objects | .command | strings | select(startswith($oldprefix)))
+            | ($h[$e] | arrays | .[] | select(ours) | .hooks[] | objects | .command | strings | select(old_command))
             | "\($e): \(.)"
         ' "$DEFAULT_SETTINGS_PATH" 2>/dev/null || true)
         if [[ -n "$old_hook_lines" ]]; then
             echo "  hooks   : $DEFAULT_SETTINGS_PATH holds hook entries that name the old directory's binary (${OLD_HOOK_PREFIX}), which this upgrade replaced; they were left as they are:"
             sed 's/^/    /' <<<"$old_hook_lines"
-            echo "    Fix: re-run this install without --no-hooks (it removes them and adds the new ones), or edit each command to start with ${CANONICAL} (or delete the entry)."
+            printf '    Fix: re-run this install without --no-hooks (it removes them and adds the new ones), or edit each command to start with %s (or delete the entry).\n' "$HELP_HOOK_PATH"
         fi
     fi
 elif ad_help_hooks_unchanged "$DEFAULT_SETTINGS_PATH"; then
@@ -7346,8 +7391,8 @@ else
     fi
 
     # Our hook entries are uniquely identified by the command string
-    # (the canonical binary path + " help"). Idempotency check: only add
-    # if the command isn't already present in that event's hook list.
+    # (the shell-quoted canonical binary path + " help"). The merge upgrades
+    # raw entries and coalesces both spellings before its idempotency check.
 
     # Merge logic (jq):
     #   - Ensure hooks.SessionStart is an array; append our entry if not
@@ -7406,7 +7451,7 @@ else
     fi
 
     # How many entries the merge removed as naming the old directory's binary.
-    old_hook_count=$(printf '%s' "$existing" | jq -r --arg oldprefix "$OLD_HOOK_PREFIX" "$OLD_HOOK_OURS_JQ"'
+    old_hook_count=$(printf '%s' "$existing" | jq -r --arg oldprefix "$OLD_HOOK_PREFIX" --arg oldquotedprefix "$OLD_HOOK_QUOTED_PREFIX" "$OLD_HOOK_OURS_JQ"'
         [(.hooks | objects) as $h | ("SessionStart", "SessionEnd") as $e | $h[$e] | arrays | .[] | select(ours)] | length
     ' 2>/dev/null || echo 0)
 
@@ -8936,7 +8981,7 @@ if [[ "$MCP_FAILED" -eq 1 ]]; then
     echo "install.sh: installed, but the MCP registration failed (see above); exit 6" >&2
     exit 6
 fi
-echo "install.sh: done. Try: $CANONICAL help"
+printf 'install.sh: done. Try: %s\n' "$HELP_HOOK_CMD"
 if [[ "$SCHED_WARN" -eq 1 ]]; then
     ad_sched_warn "$SCHED_REASON"
 fi
