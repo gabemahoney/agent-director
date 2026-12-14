@@ -108,12 +108,10 @@ func (c *Client) SendKeysPane(socket, paneID, text string, pressEnter bool) erro
 }
 
 // SendKeyPane sends one key to the pane paneID on socket, by its tmux key
-// name and never typed literally: send-keys -t <pane id> <key> (b.9o4). pause
-// sends C-u, which deletes the agent's input from the cursor back to the
-// start of its line, before typing /exit. key is a fixed key name the caller
-// chooses, never caller text. CSIuEnter instead sends that Enter encoding
-// literally. Action timeout. The error's Call is
-// CallSendKey.
+// name: send-keys -t <pane id> <key> (b.9o4). CSIuEnter is instead sent
+// literally with -l --. Pause sends C-u to delete input back to the start of
+// its line before typing /exit. key is a fixed key name the caller chooses,
+// never caller text. Action timeout. The error's Call is CallSendKey.
 func (c *Client) SendKeyPane(socket, paneID, key string) error {
 	if key == CSIuEnter {
 		return c.runAction(CallSendKey, socket, []string{"send-keys", "-t", paneID, "-l", "--", CSIuEnter})

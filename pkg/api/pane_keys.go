@@ -333,6 +333,7 @@ func (r *keysRun) sendTypedEnter(paneID string) error {
 
 // sendTypedText preserves the compatibility path's two writes and Enter error
 // label when the agent requires an encoded submit key after literal text.
+// Dispatch facts remain independent of an injected adapter's error type.
 func (r *keysRun) sendTypedText(paneID, text string, enter bool) error {
 	if !enter || !config.TypedEnterUsesCSIu(r.row.Agent) {
 		return r.kt.SendKeysPane(r.socket, paneID, text, enter)
@@ -340,6 +341,8 @@ func (r *keysRun) sendTypedText(paneID, text string, enter bool) error {
 	if err := r.kt.SendKeysPane(r.socket, paneID, text, false); err != nil {
 		return err
 	}
+	r.found.TextSent = true
+	r.found.EnterAttempted = true
 	err := r.sendTypedEnter(paneID)
 	var ce *tmux.CallError
 	if errors.As(err, &ce) {

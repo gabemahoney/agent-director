@@ -2092,8 +2092,9 @@ generated settings are in [Ordinary delivery launch settings](settings.md#ordina
 When native capability is unavailable, including other versions, platforms,
 resumed conversations or unsupported launch arguments, ordinary Codex input
 uses one paste followed by one Enter; other agents retain literal text plus
-Enter. Paste framing requires the application to have enabled bracketed paste;
-it does not establish composer readiness.
+Enter, with Claude's encoding described under [Manual input
+ownership](#manual-input-ownership). Paste framing requires the application to
+have enabled bracketed paste; it does not establish composer readiness.
 
 After successful pending Codex fallback transport, the call observes the same
 launch for up to 20 s for hook-derived `working`, `ask_user` or
@@ -2224,7 +2225,8 @@ caller deadline or cancellation shortens the wait. A readiness refusal returns
 `ErrSubmissionUnconfirmed` with `outcome: "not_started"`: nothing was typed,
 so retry after its stated condition clears.
 
-After successful text-plus-Enter transport in one call, success `{}` requires
+After successful text-plus-Enter transport in one call (using the encoding under
+[Manual input ownership](#manual-input-ownership)), success `{}` requires
 an owned turn start on the same launch and session within 10 s, even if the turn has
 already stopped back to `waiting`. This means submitted, not turn completion
 or exact transcript confirmation. A caller deadline or cancellation can shorten
@@ -2296,7 +2298,11 @@ delivery. Fresh Claude `no_enter` text also takes the
 [startup readiness checks](#fresh-claude-input).
 
 Unpaced pane text of at most 16000 bytes is typed in one literal send.
-Longer text is sent as one guarded bracketed paste, followed by Enter unless
+For Claude, the requested Enter after nonempty literal text is CSI-u Enter
+(`ESC [ 1 3 u`), including paced typing. Enter-only sends and `key: Enter`
+retain their named-key encoding; `no_enter` sends no Enter. Other agents and
+native/covered delivery keep their own delivery behavior. Longer unpaced
+text keeps one guarded bracketed paste followed by named Enter unless
 `no_enter` is set. Bracketed framing applies only if the application enabled
 that mode; other applications receive raw paste bytes. macOS Claude uses
 paced typing instead.

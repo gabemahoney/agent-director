@@ -3,6 +3,7 @@ package api_test
 // Uncovered Codex and typed Claude rows retain established pane input.
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -95,6 +96,47 @@ func TestSendKeysClaudeTypedEnterTimeout(t *testing.T) {
 			if got := ordinaryEnters(e.killEnv)[0].KeyBytes; got != tmux.CSIuEnter {
 				t.Fatalf("Enter encoding=%q; want CSI-u", got)
 			}
+		})
+	}
+}
+
+// b.sk9 round 1: a compatibility adapter's ordinary Enter error cannot erase
+// known text/Enter progress, including pause's no-session /exit path.
+func TestSendKeysClaudeCompatibilityUntypedEnterFailure(t *testing.T) {
+	t.Parallel()
+	for _, verb := range []string{"send-keys", "pause"} {
+		t.Run(verb, func(t *testing.T) {
+			t.Parallel()
+			e := newNativeSubmissionEnv(t)
+			r := e.seedRow(t, killRowSpec{State: store.StateWaiting, Opts: agentRowOpts(store.AgentClaude,
+				apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1))})
+			e.env.Input = noJournalDeliveryBackend{}
+			ktrRestart(t, e.killEnv, &r) // Make the action observable in the shared trail.
+			e.rec.Script(r.Socket, tmuxfix.Script{Failure: tmux.FailUnrecognized, Times: 1}, tmuxfix.KeyCall("Enter"))
+			transport := untypedSubmissionTmux{e.rec}
+			text := "submit once"
+			var err error
+			if verb == "pause" {
+				text = "/exit"
+				_, err = api.Pause(context.Background(), e.store, transport,
+					api.PauseEnv{Input: e.env.Input, Relay: e.env.Relay}, 0, pauseParams(r))
+			} else {
+				_, err = api.SendKeys(e.s, transport, e.env, api.SendKeysParams{InstanceID: r.ID, Text: text})
+			}
+			assertOneName(t, err, "ErrTmuxUnresponsive")
+			want := api.SubmissionUnconfirmedDetails{Outcome: "submission_unconfirmed", Phase: "enter_attempted",
+				BytesAttempted: len(text), EnterMayHaveBeenSent: true, KeysSent: true, RowState: store.StateWaiting,
+				Reason: "text was sent; following Enter failed"}
+			if got := api.ErrDetails(err); got != want {
+				t.Errorf("details=%+v; want %+v", got, want)
+			}
+			if !strings.Contains(err.Error(), "the text may be typed but not submitted") ||
+				strings.Contains(err.Error(), "nothing was done") || strings.Contains(err.Error(), "nothing was sent") {
+				t.Errorf("successful text lost its consequence: %v", err)
+			}
+			assertInputWrites(t, e.killEnv, r, text)
+			assertKeysDisagrees(t, e.killEnv, pendTrail(t, "ad.provenance.disagree", r.ID), r, verb, apitest.OtherStoreID(e.storeID),
+				[]disagreeWant{{reason: "server_restarted", server: "restarted", verdict: "ours", action: "text_sent", ours: true}})
 		})
 	}
 }
