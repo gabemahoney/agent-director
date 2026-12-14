@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -56,6 +57,7 @@ with open(root / 'go', 'rb') as start:
 hook('SessionStart')
 (root / 'ready').write_text('ready')
 pending = b''
+csiu = b'\x1b[13u'
 while True:
     b = os.read(0, 1)
     if not b:
@@ -63,10 +65,14 @@ while True:
     if b != b'\r':
         pending += b
         os.write(1, b)
-        typed = root / 'typed.tmp'
-        typed.write_bytes(pending)
-        typed.replace(root / 'typed')
-        continue
+        # b.sk9: Claude submits CSI-u Enter (ESC [ 1 3 u) as Enter.
+        if pending.endswith(csiu):
+            pending = pending[:-len(csiu)]
+        else:
+            typed = root / 'typed.tmp'
+            typed.write_bytes(pending)
+            typed.replace(root / 'typed')
+            continue
     age = int((root / 'clock').read_text())
     submitted = age >= int(window)
     text = pending.decode()
@@ -87,6 +93,7 @@ type freshClaudeTmux struct {
 	t             *testing.T
 	ctl           string
 	texts, enters int
+	enterKeys     []string // b.sk9: each Enter's encoding, named or CSI-u
 }
 
 // b.7gi: Resume retains an old transcript and session, but resets this launch's
@@ -184,6 +191,10 @@ func TestFreshClaudeResumeRealTmux(t *testing.T) {
 	if cl.texts != 2 || cl.enters != 2 {
 		t.Fatalf("transport: texts=%d enters=%d", cl.texts, cl.enters)
 	}
+	// b.sk9: each typed text+Enter submits with CSI-u Enter.
+	if want := []string{tmux.CSIuEnter, tmux.CSIuEnter}; !slices.Equal(cl.enterKeys, want) {
+		t.Fatalf("Enter encodings=%q; want %q", cl.enterKeys, want)
+	}
 }
 
 func (c *freshClaudeTmux) received() {
@@ -198,6 +209,7 @@ func (c *freshClaudeTmux) SendKeysPane(socket, pane, text string, enter bool) er
 	err := c.Client.SendKeysPane(socket, pane, text, enter)
 	if err == nil && enter {
 		c.enters++
+		c.enterKeys = append(c.enterKeys, "combined")
 		c.received()
 	}
 	return err
@@ -205,8 +217,9 @@ func (c *freshClaudeTmux) SendKeysPane(socket, pane, text string, enter bool) er
 
 func (c *freshClaudeTmux) SendKeyPane(socket, pane, key string) error {
 	err := c.Client.SendKeyPane(socket, pane, key)
-	if err == nil && key == "Enter" {
+	if err == nil && (key == "Enter" || key == tmux.CSIuEnter) {
 		c.enters++
+		c.enterKeys = append(c.enterKeys, key)
 		c.received()
 	}
 	return err
@@ -314,6 +327,14 @@ func TestFreshClaudeRealTmux(t *testing.T) {
 			t.Logf("result=%s error=%v details=%+v TUI=%s turns=%d state=%s text_calls=%d enter_calls=%d", body, sendErr, api.ErrDetails(sendErr), data, after.TurnStarts, after.State, cl.texts, cl.enters)
 			if cl.texts != 1 || cl.enters != 1 {
 				t.Errorf("transport replay: %d text calls and %d Enters", cl.texts, cl.enters)
+			}
+			// b.sk9: typed text+Enter submits with CSI-u Enter; an explicit key Enter stays named.
+			wantEnter := tmux.CSIuEnter
+			if tc.twoCall {
+				wantEnter = "Enter"
+			}
+			if !slices.Equal(cl.enterKeys, []string{wantEnter}) {
+				t.Errorf("Enter encodings=%q; want [%q]", cl.enterKeys, wantEnter)
 			}
 			if tc.success {
 				if sendErr != nil || string(body) != "{}" || !receipt.Submitted || receipt.Text != text || receipt.Pending != "" || after.TurnStarts != 1 || after.State != store.StateWaiting {
