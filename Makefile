@@ -9,10 +9,10 @@
         verify-installed-pkg-full \
         verify-prerelease-linux
 
-# Pinned Claude Code version. Per SRD §15.2 the harness's image must install
-# *this* version of @anthropic-ai/claude-code; bumping it requires re-running
-# the empirical notes under reference/*-research.md before merging.
-CLAUDE_CODE_VERSION ?= 2.1.120
+# Pin to README's minimum Claude Code version. Before merging a bump, run
+# harness-smoke (smoke-1's exact version check) and epic-05-stop
+# (pause-5's real-Claude settings and SessionStart hook).
+CLAUDE_CODE_VERSION ?= 2.1.280
 
 # Docker image tag the harness uses. Override-friendly so CI can publish
 # under a different name without editing the file.
