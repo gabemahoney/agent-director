@@ -7891,8 +7891,8 @@ start later than the hook's clock (a wall-clock step back, or clocks
 that disagree) likewise keeps `find-missing` counting the row as inside
 the grace period; the hook's wait still ends by the cap at the latest. While a SessionStart waits, the agent's first response
 waits too, since Claude Code waits on SessionStart hooks. A Claude Code
-version that does not run exec-form hooks (Claude Code 2.1.120, the
-Docker pin, is one) never applies a hook, so its rows stay `pending`
+version that does not run exec-form hooks (Claude Code 2.1.120 is one)
+never applies a hook, so its rows stay `pending`
 until `kill` or until shared recovery marks them `missing`, noted
 `unreported` while the agent runs (no hook of theirs
 clears the note); each of its hooks writes
@@ -24640,20 +24640,20 @@ copies it together with its `sql.sh`; never fork or reimplement it.
 
 ### Pinned Claude Code version
 
-The harness installs `@anthropic-ai/claude-code@2.1.120`. Pin sites:
+The harness installs `@anthropic-ai/claude-code@2.1.280`, README's minimum
+supported version. Pin sites:
 `CLAUDE_CODE_VERSION` in `Makefile`, the `ARG` in `test/Dockerfile`.
-Empirical behaviors the harness relies on (env-var auth, settings merge,
-hook surface) are recorded in `reference/*-research.md`.
 
-Claude Code 2.1.120 starts with exec-form hook settings but ignores the
-exec form's `args` and runs `command` through `/bin/sh`, so a real 2.1.120
-agent's hooks would run `agent-director` with no verb and never apply;
-each would print nothing and write `ad.hook.ignored` `no_exec_form`. No
-Docker case relies on a real Claude Code hook (the pinned agent stops at
-first-run onboarding and sends none): every case that needs a hook uses
-the stand-in pattern below. A future case that needs a real agent's hook
-to apply must bump the pin to the minimum Claude Code version in README.md,
-and harness-smoke's `claude --version` check with it.
+In `epic-05-stop`, `pause-5` (`t2.75s.ks.mc`) requires a real Claude row's
+SessionStart hook to apply before checking that pause discards its drafts.
+It uses a temporary HOME with onboarding and project trust preset in
+`~/.claude.json` and a placeholder `apiKeyHelper` in `~/.claude/settings.json`,
+without runtime network access. Cases that need deterministic hooks use
+the stand-in pattern below.
+
+Keep the pin at README's minimum supported Claude Code version. Update
+both pin sites and smoke-1's exact `claude --version` check together.
+Before merging a bump, run `harness-smoke` and `epic-05-stop` on the new pin.
 
 ### Docker hook pattern: the stand-in `claude` and `pane-hook.sh`
 
@@ -24805,12 +24805,13 @@ except to assert that such a hook is ignored. Instead:
   `updated`, state `waiting` with the stand-in's session id, and `pid` =
   `pane_pid` = the stand-in's pid.
 
-**Must use:** every Docker case that needs a hook to apply spawns with the
-stand-in and fires the hook through `pane-hook.sh`; never hand-roll the
+**Must use:** Docker cases that synthesise hooks spawn with the
+stand-in and fire the hook through `pane-hook.sh`; never hand-roll the
 `send-keys` line. The one exception is a SessionStart that must start
 before the identity write, which uses the delayed-create `tmux` and the
 early-hook stand-in above; never add another way to hold the create
-back.
+back. Cases exercising real Claude Code hooks use the setup in
+[Pinned Claude Code version](#pinned-claude-code-version).
 
 ### Claude static wake: `assert-claude-wake.py` (reusable driver helper)
 

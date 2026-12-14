@@ -2,7 +2,7 @@
 
 You are the *driver Claude* for the agent-director Docker test harness. The
 operator runs `make test-docker EPIC=<n>` on the host; the host builds an
-image with `claude` (pinned 2.1.120), the `agent-director` binary, `tmux`,
+image with `claude` (pinned 2.1.280), the `agent-director` binary, `tmux`,
 `jq`, and `sqlite3`; you are launched inside that container with this prompt
 followed by one t2 case body.
 
