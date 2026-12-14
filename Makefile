@@ -2,7 +2,7 @@
         check-doccomments check-sandbox-bypass test-install-sh test-install-sh-advice \
         test-image test-docker list-test-docker-epics \
         test-sandbox sandbox-shell sandbox \
-        release-binaries \
+        release-binaries release-host-binary \
         release-shellcheck release-smoke \
         ts-helper fake-tmux \
         agent-director envelope-diff-ts \
@@ -29,19 +29,19 @@ GO_TEST_TIMEOUT ?= 30m
 # Version stamp embedded via -ldflags -X. Per SR-2.6 (b.ue3 / Epic 1):
 # every non-release build stamps the dev sentinel literal `0.0.0-dev`.
 #
-# Release path: `make release-binaries` reads .version from
-#               $(RELEASE_PKG_DIR)/package.json (default
+# Release path: `make release-binaries` and `make release-host-binary` read
+#               .version from $(RELEASE_PKG_DIR)/package.json (default
 #               pkg/ts-bun-client/package.json) via jq. If it cannot (no
 #               jq, no readable package.json, no .version), it stops with
 #               an error and builds nothing (b.x7z).
 # Dev path:     `make build` (and all other targets) stamps 0.0.0-dev.
-#               Only release-binaries runs jq to read the version, and
-#               make never runs jq while reading this file.
+#               Only the two release targets read the version with jq,
+#               never while make reads this file.
 # Env override: set AGENT_DIRECTOR_BUILD_VERSION=X.Y.Z to stamp a custom
 #               value on any target; takes precedence over both paths.
 #               Any non-empty value is stamped verbatim; the caller is
 #               responsible for passing a value the discovery pipeline
-#               can parse. With it set, release-binaries runs no jq.
+#               can parse. With it set, neither release target runs jq.
 VERSION_PKG     := github.com/gabemahoney/agent-director/internal/version
 ifneq ($(strip $(AGENT_DIRECTOR_BUILD_VERSION)),)
 VERSION_STR     := $(AGENT_DIRECTOR_BUILD_VERSION)
@@ -54,21 +54,20 @@ VERSION_LDFLAGS := -X $(VERSION_PKG).Version=$(VERSION_STR) -X $(VERSION_PKG).Co
 # RELEASE_PKG_DIR is the directory holding the canonical ts-bun-client package
 # (package.json + packable sources). It defaults to the real in-repo package.
 # It is an isolation hook: a caller (or test) can substitute an isolated copy
-# of pkg/ts-bun-client so a version rewrite cannot race the `release-binaries`
-# / `bun pm pack` step of a concurrent run (b.aur). A trailing slash is not
+# of pkg/ts-bun-client so a version rewrite cannot race a release build
+# or `bun pm pack` in a concurrent run (b.aur). A trailing slash is not
 # required.
 RELEASE_PKG_DIR ?= pkg/ts-bun-client
 
 # RELEASE_DIST_DIR is the output directory for the cross-compiled release
-# binaries. It defaults to the repo-root dist/; tests point it at a per-test
-# t.TempDir() so concurrent `make release-binaries` runs (and the cleanups that
+# binaries and the host-only release CLI. It defaults to the repo-root dist/;
+# tests point it at a per-test t.TempDir() so concurrent builds (and cleanups that
 # delete the dir) never collide on the shared repo-root dist/ (b.aur).
 RELEASE_DIST_DIR ?= dist
 
 # RELEASE_VERSION is lazily evaluated (recursive `=`): jq runs only when a
-# recipe expands it, never while make reads this file. Only the
-# release-binaries recipe expands it, once per run, through its VERSION_LDFLAGS
-# below, so only release-binaries runs jq to read the version.
+# recipe expands it, never while make reads this file. Only the two release
+# recipes expand it, once per run, through their VERSION_LDFLAGS below.
 RELEASE_VERSION = $(shell jq -r .version '$(RELEASE_PKG_DIR)/package.json')
 
 # _release_version_checked returns its argument, the version jq read, when it
@@ -81,13 +80,13 @@ RELEASE_VERSION = $(shell jq -r .version '$(RELEASE_PKG_DIR)/package.json')
 # once however often the value is used here.
 _release_version_checked = $(if $(and $(filter 1,$(words $(1))),$(filter-out null,$(1))),$(1),$(error release-binaries: cannot read the release version: jq -r .version '$(RELEASE_PKG_DIR)/package.json' gave '$(1)', want one version string. Install jq and check that file has a .version field, or set AGENT_DIRECTOR_BUILD_VERSION=X.Y.Z. No binary was built))
 
-# Target-scoped override: make release-binaries stamps from package.json.
+# Target-scoped override: both release targets stamp from package.json.
 # AGENT_DIRECTOR_BUILD_VERSION still wins, and then jq never runs: $(if)
 # expands only the branch it takes. Both lines must stay recursive (`=`). A
 # target-specific `:=` expands its right-hand side while make reads the line,
 # and so ran jq on every make invocation, whatever the target (b.x7z).
-release-binaries: VERSION_STR = $(if $(strip $(AGENT_DIRECTOR_BUILD_VERSION)),$(AGENT_DIRECTOR_BUILD_VERSION),$(call _release_version_checked,$(RELEASE_VERSION)))
-release-binaries: VERSION_LDFLAGS = -X $(VERSION_PKG).Version=$(VERSION_STR) -X $(VERSION_PKG).Commit=$(COMMIT_SHA)
+release-binaries release-host-binary: VERSION_STR = $(if $(strip $(AGENT_DIRECTOR_BUILD_VERSION)),$(AGENT_DIRECTOR_BUILD_VERSION),$(call _release_version_checked,$(RELEASE_VERSION)))
+release-binaries release-host-binary: VERSION_LDFLAGS = -X $(VERSION_PKG).Version=$(VERSION_STR) -X $(VERSION_PKG).Commit=$(COMMIT_SHA)
 
 # all runs generate, so outside the sandbox it stops at generate's
 # _require-sandbox guard (b.8yq) before anything runs; build waits for that
@@ -594,7 +593,7 @@ _REQUIRE_SANDBOX_GUARDED := generate surface-json errnames-json \
 # through _REQUIRE_SANDBOX_HOST_GOALS), unless it lists _require-sandbox.
 _REQUIRE_SANDBOX_WAIT := $(_REQUIRE_SANDBOX_HOST_GOALS) build lint fmt-check \
 	check-sandbox-bypass list-test-docker-epics \
-	release-binaries \
+	release-binaries release-host-binary \
 	verify-installed-pkg-full bin/ts-helper test/fake-tmux/tmux
 ifneq ($(filter $(_REQUIRE_SANDBOX_GUARDED),$(_REQUIRE_SANDBOX_GOALS)),)
 $(_REQUIRE_SANDBOX_WAIT): | _require-sandbox
@@ -772,6 +771,15 @@ tla-parse:
 
 tla-print:
 	bash spec/tla/ci/run_ci.sh --print
+
+# release-host-binary builds only the host agent-director for RC-stamp tests.
+# It uses the release version rules and flags, without building the admin tool
+# or the cross-platform matrix. Tests isolate output with RELEASE_DIST_DIR.
+release-host-binary:
+	@mkdir -p "$(RELEASE_DIST_DIR)"
+	@os="$$(go env GOOS)" && arch="$$(go env GOARCH)" && \
+		CGO_ENABLED=0 go build -trimpath -ldflags="-s -w $(VERSION_LDFLAGS)" \
+			-o "$(RELEASE_DIST_DIR)/agent-director-$${os}-$${arch}" ./cmd/agent-director
 
 # release-binaries cross-compiles both binaries, agent-director and
 # agent-director-admin (b.vqr), for each of the three supported targets into
