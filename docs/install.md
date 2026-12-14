@@ -596,6 +596,9 @@ skills/install-agent-director/uninstall.sh           # keep state.db + templates
 skills/install-agent-director/uninstall.sh --purge   # also remove state and templates
 ```
 
+Pass the same `--symlink-dir <dir>` the install used (default `~/.local/bin`)
+so uninstall can find the managed PATH link and its restore copies.
+
 It works on `~/.config/agent-director`, or on the old directory (see
 [Upgrade](#upgrade)) for an install that was never moved. It removes the
 binaries, all retained versions, publication history, `current`, the contract,
@@ -634,6 +637,20 @@ external-store cleanup leaves backups chosen with `--backup-dir` /
 `--journal-backup` alone.
 For unreadable config, directories at store-file names or failed removals,
 see [retained outside-store files](operator-actions.md#uninstallsh-leaves-outside-store-files).
+
+Confirmed purge also removes restore copies an interrupted upgrade kept
+outside those directories: `agent-director.restore-<YYYYmmdd-HHMMSS>.<suffix>`
+in `--symlink-dir`, and `migrate-authorized.restore-<YYYYmmdd-HHMMSS>.<suffix>`
+beside the configured store. The timestamp must be eight digits, a hyphen and
+six digits; the suffix must be six ASCII letters or digits. A link copy must
+be a real directory holding only an `agent-director` symlink; a sentinel copy
+must be a regular file, not a link. Sentinel copies are inventoried only when
+the AD root is not symlinked and the store path can be read.
+The prompt names physical paths to remove and entries with matching names but
+other shapes to leave; stdout reports each removal or retained entry.
+A plain uninstall leaves these external copies without reporting them; an
+aborted purge leaves them without result lines. For retained copies or failed
+removals, see [retained restore copies](operator-actions.md#uninstallsh-leaves-restore-copies).
 
 Purge also removes every directory the upgrade or the way back left:
 each `~/.agent-director.pre-move-*`, `~/.config/agent-director.after-upgrade-*`
