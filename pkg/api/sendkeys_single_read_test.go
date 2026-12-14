@@ -2,7 +2,9 @@ package api_test
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"slices"
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/store"
@@ -76,6 +78,25 @@ func TestPauseClaudeSingleRead(t *testing.T) {
 	enters := ordinaryEnters(e.killEnv)
 	if in.reads != 1 || len(in.pending) != 0 || len(enters) != 1 || enters[0].KeyBytes != tmux.CSIuEnter {
 		t.Errorf("reads=%d pending=%d Enter writes=%+v; want one complete read and one CSI-u Enter", in.reads, len(in.pending), enters)
+	}
+	// b.sk9 after b.edd: a Claude pause sends C-c, literal /exit, then CSI-u Enter, all to its own pane.
+	var keys []string
+	for _, c := range e.rec.SocketCalls() {
+		if c.Call != tmux.CallSendKey && c.Call != tmux.CallSendText && c.Call != tmux.CallSendEnter {
+			continue
+		}
+		if c.Socket != r.Socket || c.Target != r.Spawn.Identity.PaneID {
+			t.Errorf("keys call %+v; want only the owned pane", c)
+		}
+		keys = append(keys, fmt.Sprintf("%s|%s|%q|%q", c.Call, c.Key, c.Text, c.KeyBytes))
+	}
+	wantKeys := []string{
+		fmt.Sprintf("%s|C-c|%q|%q", tmux.CallSendKey, "", ""),
+		fmt.Sprintf("%s||%q|%q", tmux.CallSendText, "/exit", ""),
+		fmt.Sprintf("%s|Enter|%q|%q", tmux.CallSendKey, "", tmux.CSIuEnter),
+	}
+	if !slices.Equal(keys, wantKeys) {
+		t.Errorf("pause keys calls=%q; want %q", keys, wantKeys)
 	}
 	pauAssertState(t, e.killEnv, r.ID, store.StateEnded)
 }

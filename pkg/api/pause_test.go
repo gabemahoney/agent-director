@@ -130,9 +130,30 @@ func TestPauseGuards(t *testing.T) {
 
 }
 
-// TestPauseClearsInputLineFirst (b.9o4): pause sends C-u to the agent's pane
-// as a key before typing /exit, so a line left typed (a failed /exit, a
-// draft) is cleared and the agent gets /exit alone, submitted once.
+// TestPauseClearsComposerBeforeExit (b.edd): waiting uncovered Claude gets
+// exactly one C-c and no C-u before /exit and Enter; Codex and Cursor retain
+// their 127 C-u presses in one call and never receive C-c.
+func TestPauseClearsComposerBeforeExit(t *testing.T) {
+	t.Parallel()
+	for _, agent := range []string{store.AgentClaude, store.AgentCodex, store.AgentCursor} {
+		t.Run(agent, func(t *testing.T) {
+			t.Parallel()
+			e := newKillEnv(t)
+			e.rowAgent = agent
+			r := e.seedRow(t, killRowSpec{State: store.StateWaiting,
+				Opts: []apitest.SpawnOption{apitest.WithBusySendCapabilities(nil)}})
+
+			if err := e.pauseToWait(r); !errors.Is(err, context.Canceled) {
+				t.Fatalf("Pause = %v; want /exit delivered, then the wait", err)
+			}
+			e.assertExitDelivered(t, r.Socket, r.Spawn.Identity.PaneID)
+		})
+	}
+}
+
+// TestPauseClearsInputLineFirst (b.9o4, b.edd): pause clears a failed /exit
+// or draft before typing /exit, using C-c on Claude and C-u on Codex, so the
+// agent gets /exit alone, submitted once.
 func TestPauseClearsInputLineFirst(t *testing.T) {
 	// Serial: it changes the pause wait's process-wide poll knobs (api.SetPauseTestKnobs).
 	for _, agent := range []string{"codex", "claude"} {

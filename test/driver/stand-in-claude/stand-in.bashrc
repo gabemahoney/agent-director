@@ -22,6 +22,10 @@ function /exit() {
     exit "$status"
 }
 
+# b.sk9: agent-director sends Claude's typed Enter as CSI-u (ESC [ 1 3 u),
+# which Claude Code submits; readline has no default binding for it.
+bind '"\e[13u": accept-line'
+
 # Optional physical receipt for the mixed delivery case's authorized Escape.
 # It records the key only, without claiming that a permission Dialog is gone.
 if [[ -n "${AD_CLAUDE_KEY_RECEIPT:-}" ]]; then

@@ -21,7 +21,7 @@ type PauseTmux interface {
 	// ListPanes lists every pane of the server at socket.
 	ListPanes(socket string) ([]TmuxPane, error)
 	// SendKeyPane sends one key, by its tmux key name and never typed
-	// literally, to the pane paneID on socket (key send): pause's C-u.
+	// literally, to the pane paneID on socket (key send): pause's composer clear.
 	SendKeyPane(socket, paneID, key string) error
 	// SendKeyPaneRepeat sends the key count times in one call (send-keys -N
 	// count; a count of 1 or less is SendKeyPane's call), by its tmux key name
@@ -141,10 +141,10 @@ var pauseSleep = time.Sleep
 
 // Pause politely shuts down a live Spawn. Covered rows and busy uncovered
 // Codex rows use an identity-checked SIGTERM. Waiting uncovered rows clear the
-// input line of the agent's own pane of the row's current launch (one C-u on a Claude row: it
-// clears a one-line leftover, not a multi-line input; codexLineClearPresses
-// C-u in one call on a Codex row, which clears a draft of up to 64 lines), by
-// pane id, then typing `/exit` and Enter, and waiting up to timeoutSeconds for
+// composer of the agent's own pane of the row's current launch (one C-c on a
+// Claude row to cancel the whole draft; codexLineClearPresses C-u in one call
+// on Codex and Cursor rows, clearing up to 64 lines on Codex), by pane id,
+// then type `/exit` and Enter and wait up to timeoutSeconds for
 // the row to reach `ended` (SRD SR-7.2, SR-7.3, SR-3.6, SR-3.7, SR-13.2; b.9o4).
 // Behavior:
 //
@@ -217,9 +217,8 @@ var pauseSleep = time.Sleep
 //     ErrTmuxNotAvailable) and one lookup by the row's current label, then as
 //     below.
 //
-// Relay guard (b.zdz): pause types C-u, `/exit` and Enter as a plain
-// send-keys without expect_pane_sha256 would, so on a waiting row with
-// relay_mode on it is held as one. Send-keys' own relay guard (relayGuard
+// Relay guard (b.zdz): waiting pause is held as a plain send-keys without
+// expect_pane_sha256 on a row with relay_mode on. Send-keys' own relay guard (relayGuard
 // with no request token and no pane hash; b.146 rule 7 and step 2c) reads
 // the row's permission requests by the check-before-read rule and refuses,
 // with no tmux call and no wait, in send-keys' order, with its descriptions
@@ -253,14 +252,13 @@ var pauseSleep = time.Sleep
 //
 // The lookup's outcomes on a waiting row:
 //
-//   - Ours: one pane listing, then C-u, `/exit` and Enter to the agent's pane
-//     (the entry with the row's recorded pane id and pid, wherever it now
-//     is), then the wait. C-u, sent as a key, deletes from the cursor back to
-//     the start of its line, not earlier lines of a multi-line input, so a
-//     one-line leftover with the cursor at its end (the unsubmitted `/exit` a
-//     failed pause left, or a one-line draft) is cleared and the agent gets
-//     `/exit` alone, never `/exit/exit`. On a Codex row the clear is
-//     codexLineClearPresses C-u presses in this one key-send call (a Codex
+//   - Ours: one pane listing, then the composer clear, `/exit` and Enter to
+//     the agent's pane (the entry with the row's recorded pane id and pid,
+//     wherever it now is), then the wait. Claude gets one C-c to cancel the
+//     whole draft, including wrapped and multi-line input or an unsubmitted
+//     `/exit` from a failed pause, so the agent gets `/exit` alone. The key is
+//     selected from row.Agent without reading screen text. On a Codex row
+//     the clear is codexLineClearPresses C-u presses in one call (a Codex
 //     composer needs 2N-1 presses to empty an N-line draft, and extra presses
 //     on an empty one are harmless), never C-c, which quits an empty Codex.
 //     Pause reads no screen text, so it cannot count draft lines: a draft
@@ -281,14 +279,14 @@ var pauseSleep = time.Sleep
 //     (ErrTmuxNotAvailable, ErrTmuxSessionConflict "conflicting labels",
 //     ErrTmuxUnresponsive), nothing sent. A listing that shows no server is
 //     Gone.
-//   - A failed C-u, text or Enter call: a timeout is ErrTmuxUnresponsive
+//   - A failed clear, text or Enter call: a timeout is ErrTmuxUnresponsive
 //     saying the keys may have been delivered, with no further call; any
 //     other failure makes one follow-up lookup, whose Gone or Leftover gives
 //     ErrTmuxSendKeys and whose other outcomes give ErrTmuxUnresponsive, or
 //     ErrTmuxNotAvailable for a different server or tmux unavailable
 //     (SR-7.3). Once the text call went through, every description says the
 //     text may be typed but not submitted, never that nothing was sent. A
-//     failed C-u types nothing and ends the call before `/exit`: it is
+//     failed clear types nothing and ends the call before `/exit`: it is
 //     described as a failed text call is, naming the key send. Every
 //     ErrTmuxUnresponsive ends "retry later": a retried pause clears the line
 //     before typing, so it submits a clean `/exit` whatever its own failed
@@ -300,7 +298,7 @@ var pauseSleep = time.Sleep
 // these checks do not establish a single lookup/listing ceiling for Pause.
 // On any error the wait does not start.
 //
-// The wait, once C-u, `/exit` and Enter went through: the row's state is
+// The wait, once the clear, `/exit` and Enter went through: the row's state is
 // polled at pausePollInterval until it is `ended` (nil) or timeoutSeconds
 // elapse on the real clock (ErrPauseTimeout with PauseTimeoutDetails requiring
 // session inspection before further input); ctx.Done() during the wait
@@ -338,7 +336,7 @@ var pauseSleep = time.Sleep
 // neither adds nor removes a provenance record. Each record's action is
 // what the call typed, as for send-keys: keys_sent (`/exit` and Enter both
 // went through), text_sent (the `/exit` call timed out, or it went through
-// and the Enter call failed or timed out) or nothing_sent (a failed C-u
+// and the Enter call failed or timed out) or nothing_sent (a failed clear
 // included: it types no text). Codex and keyless end handling also emit ad.find_missing.tick
 // with source ad_recovery (proc_absent and permission_orphan_closeout),
 // ad.row_mutation.committed for denied requests, and any retained
@@ -494,7 +492,7 @@ func (r *pauseRun) endIfGoneInWait(instanceID string) func() (bool, error) {
 
 // exit is pause's row read, state rules, relay guard and tmux phase, which
 // clears the agent's input line before typing (keysRun.clear). It reports
-// whether C-u, `/exit` and Enter went through, so the wait is due. With
+// whether the clear, `/exit` and Enter went through, so the wait is due. With
 // OnlyIfWaiting, an uncovered row is refused by onlyIfWaitingGate whatever its
 // agent or state, and a covered one is paused keylessly under its claim
 // (keyless, conditional). Without it, pane-only rows are refused in every
@@ -569,8 +567,8 @@ func (r *pauseRun) exit(t PauseTmux, env PauseEnv, params PauseParams) (sent boo
 			ErrSpawnNotPausable, params.InstanceID, row.State)
 	}
 
-	// C-u, `/exit` and Enter are what a plain send-keys without a pane hash
-	// types, so pause is held as one (b.zdz): send-keys' relay guard, with no
+	// The composer clear, `/exit` and Enter are held as a plain send-keys
+	// without a pane hash (b.zdz): send-keys' relay guard, with no
 	// request token and no expect_pane_sha256, whose refusal on a recorded
 	// verdict advises retryLater, as the refused call is pause.
 	guard, err := relayGuard(r.s, newRelayJudge(env.Relay), env.IntentHold, row, SendKeysParams{}, retryLater)
@@ -605,6 +603,9 @@ func (r *pauseRun) exit(t PauseTmux, env PauseEnv, params PauseParams) (sent boo
 	}
 	r.keysRun = newKeysRun("pause", t, env.Relay.Procs, row, r.s.StoreID(), socket, r.s)
 	r.clear = t
+	if row.Agent == store.AgentClaude {
+		r.clearKey = "C-c"
+	}
 	if row.Agent == store.AgentCursor {
 		r.clearPresses = codexLineClearPresses
 	}
@@ -732,11 +733,10 @@ func waitEnded(ctx context.Context, s PauseStore, timeoutSeconds int, instanceID
 // session_id kept without a SessionEnd report. It bypasses the relay guard,
 // input sessions and tmux. Refusals are ErrSpawnNotPausable with
 // NotPausableDetails (cause, signal_sent), as for covered keyless pause.
-// Waiting uncovered pause sends C-u (which deletes the
-// agent's input from the cursor back to the start of its line, clearing a
-// one-line leftover such as the `/exit` a failed pause left typed), `/exit`
-// and Enter to the agent's own pane of the row's current launch, by pane id,
-// and polling until the row reaches ended, or until the configured timeout
+// Waiting uncovered pause clears the composer (one C-c on Claude to cancel
+// the whole draft, codexLineClearPresses C-u on Codex and Cursor), then sends
+// `/exit` and Enter to the agent's own pane of the row's current launch, by
+// pane id, and polls until the row reaches ended or the configured timeout
 // (pause.timeout_seconds in config.toml; a missing key or 0 gives the default,
 // 30 s) elapses. With OnlyIfWaiting true, the coverage the row's current
 // Launch recorded (Spawn.BusySend) decides first, in any state: not_covered is
@@ -769,9 +769,9 @@ func waitEnded(ctx context.Context, s PauseStore, timeoutSeconds int, instanceID
 // plain Pause signals only while no claim stands. Pause is one-shot — no
 // incremental progress callback; ctx cancellation short-circuits the poll.
 //
-// Waiting uncovered Pause types what a plain send-keys without ExpectPaneSHA256
-// types, so on a relayed Spawn it is held as one: it is refused, typing nothing (no C-u
-// either) and with no wait, whenever such a send-keys would be
+// Waiting uncovered Pause is held as a plain send-keys without ExpectPaneSHA256
+// on a relayed Spawn: it is refused with no composer clear, typing or wait
+// whenever such a send-keys would be
 // (ErrSendKeysWhileRelayed, ErrRelayFallenBack or ErrDialogMaybeOpen, in that
 // order and with the same err_details). It takes no pane hash, so it has no
 // way past the hold (ErrDialogMaybeOpen), which lasts until the agent's own
@@ -798,7 +798,7 @@ func waitEnded(ctx context.Context, s PauseStore, timeoutSeconds int, instanceID
 // partial_input_unconfirmed, phase text_attempted, bytes_attempted 5,
 // keys_sent true and enter_may_have_been_sent false. The pane may hold an
 // unsubmitted /exit. Inspect get/read-pane before more input; never blindly
-// replay text or Enter. An admitted retry clears the leftover line with C-u.
+// replay text or Enter. An admitted retry clears the composer before /exit.
 // Cleanup failure also returns ErrSubmissionUnconfirmed with attempted-input
 // facts unless it preserves an existing primary error. Follow "Manual input
 // ownership" in docs/caller-contract.md.
@@ -858,7 +858,7 @@ func waitEnded(ctx context.Context, s PauseStore, timeoutSeconds int, instanceID
 //     earlier launch left behind is there, or tmux holds conflicting labels;
 //     nothing was sent.
 //   - [ErrTmuxUnresponsive]: tmux did not answer, or gave a reply that could
-//     not be recognised; when the C-u, `/exit` or Enter call timed out, the
+//     not be recognised; when the clear, `/exit` or Enter call timed out, the
 //     keys may have been delivered, and when the Enter call failed after
 //     `/exit`, `/exit` may be typed but not submitted. Retry later: a retried
 //     pause clears the one-line `/exit` its failed attempt left before typing
