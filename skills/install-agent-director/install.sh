@@ -29,14 +29,15 @@
 # Without --from-release, each binary comes from the first of these it
 # finds (b.azo):
 #   agent-director        --binary; bin/agent-director of the checkout
-#                         the script sits in; `command -v agent-director`.
+#                         the script sits in; `command -v agent-director`;
+#                         the installed ~/.config/agent-director/bin/agent-director.
 #   agent-director-admin  --admin-binary; bin/agent-director-admin of
 #                         that checkout; the installed
 #                         ~/.config/agent-director/admin/agent-director-admin.
 #                         Never PATH.
 # So a re-run from the installed skill, outside any checkout and with
-# no flags, reinstalls the agent-director on PATH with the installed
-# agent-director-admin; like any other pair, they are refused (exit 3)
+# no flags, reinstalls the agent-director on PATH or at its installed path
+# with the installed agent-director-admin; they are refused (exit 3)
 # when their version stamps differ. When a source is not found, the
 # install is refused (exit 3), naming every path tried and the flags to
 # pass.
@@ -45,7 +46,8 @@
 #   --binary <path>      Source binary to install. Defaults to
 #                        bin/agent-director of the checkout the script
 #                        sits in, then to whatever `command -v
-#                        agent-director` resolves to.
+#                        agent-director` resolves to, then to the installed
+#                        ~/.config/agent-director/bin/agent-director.
 #   --admin-binary <path>
 #                        Source agent-director-admin binary to install.
 #                        Defaults to bin/agent-director-admin of the
@@ -407,8 +409,8 @@
 #
 # Idempotent: re-running it after a clean install, with the same
 # binaries (a no-flag re-run outside a checkout picks the
-# agent-director on PATH and the installed agent-director-admin, as
-# above) and the same --no-hooks, symlink and --register-mcp choices,
+# agent-director on PATH or at its installed path and the installed admin)
+# and the same --no-hooks, symlink and --register-mcp choices,
 # ends in the same state and returns 0 on success. On the exempt/legacy
 # branch, with no layout evidence:
 # Its steps run
@@ -3073,9 +3075,8 @@ fi
 # Locate source binary
 # --------------------------------------------------------------------
 
-# Defaults to 1; cleared to 0 only when BINARY_SRC came from PATH
-# (option (c)), since "whatever's on PATH" makes no claim about the
-# operator's source tree.
+# PATH and installed sources make no claim about the operator's source tree.
+# Their version stamps must still match the admin binary's below.
 VERSION_CHECK_REQUIRED=1
 
 # Prefer the in-repo builds: bin/ of source_root, resolved above.
@@ -3088,6 +3089,9 @@ if [[ -z "$BINARY_SRC" ]]; then
     elif command -v agent-director >/dev/null 2>&1; then
         BINARY_SRC="$(command -v agent-director)"
         VERSION_CHECK_REQUIRED=0
+    elif [[ -x "${DEFAULT_BIN_DIR}/agent-director" ]]; then
+        BINARY_SRC="${DEFAULT_BIN_DIR}/agent-director"
+        VERSION_CHECK_REQUIRED=0
     fi
 fi
 if [[ -n "$BINARY_SRC" && ! -x "$BINARY_SRC" ]]; then
@@ -3099,11 +3103,11 @@ fi
 # downloaded release asset, the in-repo build beside bin/agent-director,
 # or else the one an earlier install put in place (b.azo), so a re-run
 # from the installed skill, outside any checkout, pairs it with the
-# agent-director on PATH. The version-stamp check below refuses it when
-# it is from another build than agent-director. It is never looked up
-# on PATH, where it is never installed. Installing it over itself is
-# safe: it is copied to a temp file beside it, which is moved into
-# place, and the --keep-prior snapshot to its .prior only reads it.
+# agent-director on PATH or at its installed path. The version-stamp check
+# below refuses it when it is from another build. It is never looked up
+# on PATH, where it is never installed. Either installed binary is safe as
+# its own source: staging freezes both before replacement or publication,
+# including permanent entries linking into the versioned layout.
 if [[ -z "$ADMIN_SRC" ]]; then
     if [[ -x "$admin_candidate" ]]; then
         ADMIN_SRC="$admin_candidate"
@@ -3122,25 +3126,27 @@ if [[ -z "$BINARY_SRC" || -z "$ADMIN_SRC" ]]; then
         echo "install.sh: no source binary found." >&2
         echo "  Tried: $candidate" >&2
         echo "  Tried: command -v agent-director" >&2
+        echo "  Tried: ${DEFAULT_BIN_DIR}/agent-director" >&2
         echo "  Pass --binary <path> to override." >&2
-    elif [[ -n "$BINARY_SRC" && "$VERSION_CHECK_REQUIRED" -eq 1 ]]; then
+    elif [[ -n "$BINARY_SRC" ]] && { [[ "$VERSION_CHECK_REQUIRED" -eq 1 ]] \
+        || [[ "$BINARY_SRC" == "${DEFAULT_BIN_DIR}/agent-director" ]]; }; then
         echo "install.sh: no agent-director-admin source binary found." >&2
         echo "  Tried: $admin_candidate" >&2
         echo "  Tried: $DEFAULT_ADMIN_PATH" >&2
         echo "  Pass --admin-binary <path> to override." >&2
     else
         # Here no agent-director-admin was found, and agent-director was
-        # either not found at all or found only on PATH. The headline says
-        # "or on PATH" only when none was there; the found-on-PATH case is
-        # named by its own line below.
+        # either not found at all or found only on PATH. In the PATH case
+        # the installed fallback was not tried; name the found source below.
         bin_looked="beside the script"
-        [[ -n "$BINARY_SRC" ]] || bin_looked="beside the script or on PATH"
+        [[ -n "$BINARY_SRC" ]] || bin_looked="beside the script, on PATH or installed"
         echo "install.sh: no source binaries found: no agent-director-admin beside the script or installed, and no agent-director ${bin_looked}." >&2
         echo "  Tried: $candidate" >&2
         if [[ -n "$BINARY_SRC" ]]; then
             echo "  Found on PATH, not used: $BINARY_SRC (no agent-director-admin to pair with it)" >&2
         else
             echo "  Tried: command -v agent-director" >&2
+            echo "  Tried: ${DEFAULT_BIN_DIR}/agent-director" >&2
         fi
         echo "  Tried: $admin_candidate" >&2
         echo "  Tried: $DEFAULT_ADMIN_PATH" >&2
@@ -3236,9 +3242,8 @@ ad_arch_probe "$ADMIN_SRC" "--admin-binary"
 #     (b.1rs): a curled tarball, or an installed copy of the skill in
 #     some other repo, such as a dotfiles ~ or ~/.claude, whose HEAD no
 #     agent-director binary is built from
-#   - BINARY_SRC came from `command -v` (option (c)): there's no
-#     promise it was built from this tree, and the user explicitly
-#     asked for "whatever's on PATH"
+#   - BINARY_SRC came from `command -v` or the installed-path fallback:
+#     neither promises it was built from this tree
 # --------------------------------------------------------------------
 
 if [[ "$FROM_RELEASE" -eq 0 && "${VERSION_CHECK_REQUIRED:-1}" -eq 1 ]]; then
