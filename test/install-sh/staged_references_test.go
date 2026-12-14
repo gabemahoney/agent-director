@@ -104,6 +104,59 @@ func TestStagedReferencesArePhysicalNoops(t *testing.T) {
 	}
 }
 
+// b.33h: later installs preserve value suffixes and use CRLF even when
+// supplying the missing newline of the last record, with or without a BOM.
+func TestStagedConfigMergeKeepsOperatorText(t *testing.T) {
+	const header = "\ufeff[defaults]\r\n"
+	for _, tc := range []struct {
+		name, config, want string
+	}{
+		{"basic", header + `  INJECT_HELP_HOOK = "hash # \"quoted\"" # basic` + "\r\n",
+			header + "  inject_help_hook = true # basic\r\n"},
+		{"literal", header + `  INJECT_HELP_HOOK = 'hash # "quoted"' # literal` + "\r\n",
+			header + "  inject_help_hook = true # literal\r\n"},
+		{"number", header + "  INJECT_HELP_HOOK = 0x2A # number\r\n",
+			header + "  inject_help_hook = true # number\r\n"},
+		{"compound", header + `  INJECT_HELP_HOOK = ["# inside"]` + "\r\n",
+			header + "inject_help_hook = true\r\n"},
+		{"unclosed", header + `  INJECT_HELP_HOOK = "unclosed # inside` + "\r\n",
+			header + "inject_help_hook = true\r\n"},
+		{"unterminated-rewrite", "[defaults]\r\n  INJECT_HELP_HOOK = false # mine",
+			"[defaults]\r\n  inject_help_hook = true # mine\r\n"},
+		{"unterminated-rewrite-bom", header + "  INJECT_HELP_HOOK = false # mine",
+			header + "  inject_help_hook = true # mine\r\n"},
+		{"unterminated-append-key", "[defaults]\r\nrelay_mode = \"off\"",
+			"[defaults]\r\nrelay_mode = \"off\"\r\ninject_help_hook = true\r\n"},
+		{"unterminated-append-table", "[relay]\r\npoll_base_ms = 100",
+			"[relay]\r\npoll_base_ms = 100\r\n\r\n[defaults]\r\ninject_help_hook = true\r\n"},
+		{"unterminated-header", "# mine\r\n[defaults]",
+			"# mine\r\n[defaults]\r\ninject_help_hook = true\r\n"},
+		{"mixed-unrelated-final-lf", "[defaults]\r\n  inject_help_hook = false # mine\r\nrelay_mode = \"off\"\n",
+			"[defaults]\r\n  inject_help_hook = true # mine\r\nrelay_mode = \"off\"\n"},
+		{"mixed-append-key", "[defaults]\r\nrelay_mode = \"off\"\n",
+			"[defaults]\r\nrelay_mode = \"off\"\ninject_help_hook = true\r\n"},
+		{"mixed-rewrite-key-lf", "[defaults]\r\n  inject_help_hook = false # mine\nrelay_mode = \"off\"\n",
+			"[defaults]\r\n  inject_help_hook = true # mine\r\nrelay_mode = \"off\"\n"},
+		{"mixed-final-key-lf", "[defaults]\r\n  inject_help_hook = false # mine\n",
+			"[defaults]\r\n  inject_help_hook = true # mine\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMoveHome(t)
+			moveMustInstall(t, h)
+			h.Flags = []string{"--no-symlink"}
+			cfg := filepath.Join(h.New, "config.toml")
+			h.Write(cfg, tc.config, 0600)
+			moveMustInstall(t, h)
+			if got := h.migRead(cfg); got != tc.want {
+				t.Fatalf("merged config = %q, want %q", got, tc.want)
+			}
+			before := stagedSnapshot(t, h, moveNewRel+"/config.toml")
+			moveMustInstall(t, h)
+			before.Unchanged(t, h)
+		})
+	}
+}
+
 func TestStagedSourcesAndCapability(t *testing.T) {
 	for _, later := range []bool{false, true} {
 		t.Run(fmt.Sprintf("malformed-capability/later=%v", later), func(t *testing.T) {
