@@ -11,12 +11,14 @@ import (
 	"github.com/gabemahoney/agent-director/internal/tmux"
 )
 
-// claudePacedTyping selects paced typing (typePaced) for a Claude row's
+// claudePacedTyping selects macOS paced typing policy for a Claude row's
 // fallback text longer than inputdelivery.ChunkBytes (b.vr5). On macOS a
 // Claude pane loses the start of a longer burst typed in one call, which
 // reaches it in reads of about 1 KiB; each paced piece arrives in one read.
-// Other typed routes use typeText's single call or guarded paste.
-// Tests set this selection with SetClaudePacedTypingForTest.
+// Linux also paces such text up to pacedTextMaxBytes to avoid Claude 2.1.332+
+// treating a large literal burst as pasted content (b.n9u). Longer Linux text
+// keeps typeText's guarded paste, which Claude 2.1.332+ wraps as pasted content.
+// Tests force macOS policy with SetClaudePacedTypingForTest.
 var claudePacedTyping = runtime.GOOS == "darwin"
 
 // pacedPiecePause follows each paced piece, and pacedEnterPause the last
@@ -43,11 +45,12 @@ const pacedReadPane = "read-pane before sending again, and do not resend the tex
 // cancelled or reaches its deadline.
 const pacedCancelledReason = "the call was cancelled or reached its deadline"
 
-// pacedText reports whether send types text for a row of agent in paced
-// pieces (typePaced): on macOS, a Claude row's text longer than
-// inputdelivery.ChunkBytes.
+// pacedText selects typePaced for Claude text longer than inputdelivery.ChunkBytes:
+// on Linux up to pacedTextMaxBytes, and under macOS policy at every length
+// (pacedTextTooLong refuses over pacedTextMaxBytes before input on macOS).
 func pacedText(agent, text string) bool {
-	return claudePacedTyping && agent == store.AgentClaude && len(text) > inputdelivery.ChunkBytes
+	return agent == store.AgentClaude && len(text) > inputdelivery.ChunkBytes &&
+		(claudePacedTyping || (runtime.GOOS == "linux" && len(text) <= pacedTextMaxBytes))
 }
 
 // pacedTextTooLong is run's not_started refusal of text that send would type
@@ -68,7 +71,7 @@ func pacedTextTooLong(agent, text string) string {
 // encoded according to the agent's typed-input capability (CSI-u for Claude)
 // (b.vr5). send runs the applicable pending or fresh waiting Claude readiness
 // wait, input admission and recordManualInput before it, as before typeText;
-// run has refused text longer than pacedTextMaxBytes.
+// Linux selects it only up to pacedTextMaxBytes; on macOS run refuses longer text.
 //
 // The first piece follows a context check and beforeWrite (with an input
 // session, the full admission recheck and, with a pane hash, the hash compared
@@ -101,7 +104,7 @@ func pacedTextTooLong(agent, text string) string {
 // the call holds that launch's exclusive input writer throughout (run's
 // openInputDelivery), so a concurrent call to the row is refused not_started;
 // only on a row without a token can the pieces of concurrent calls interleave
-// in its input. So on macOS long Claude text goes to one row one call at a time.
+// in its input. Send paced Claude text to one row one call at a time.
 func (r *sendKeysRun) typePaced(paneID string, launch tmux.Launch, text string, enter bool, params SendKeysParams) error {
 	if r.env.Context != nil && r.env.Context.Err() != nil {
 		return deliveryNotStarted(r.observedRow(), "paced Claude typing did not begin because "+pacedCancelledReason+"; nothing was typed")
@@ -192,7 +195,7 @@ func (r *sendKeysRun) pacedStop(params SendKeysParams) (Spawn, string) {
 // when the read failed. The launch must be unchanged (life number and token),
 // the state still pass the state guard and not have become check_permission or
 // ask_user since the call observed the row (a send begun on such a row goes
-// on, as on Linux), and the guard not refuse. It makes no tmux call.
+// on), and the guard not refuse. It makes no tmux call.
 func (r *sendKeysRun) pacedRefusal(params SendKeysParams) (Spawn, string) {
 	row, err := r.s.GetSpawnWithin(r.row.InstanceID, time.Second)
 	if err != nil {

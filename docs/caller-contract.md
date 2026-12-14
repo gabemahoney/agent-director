@@ -110,7 +110,8 @@ error:
   `ErrCallTimeout` while the verb may still complete: check the row first.
   A first send to pending Codex can wait up to 20 s for hooks, plus transport
   and admission. Raise `callTimeoutMs` if it is below about 25000 ms; slow
-  transport or store contention can require more.
+  transport or store contention can require more. For long Linux Claude sends,
+  see [pacing and timeout headroom](#manual-input-ownership).
 
 `kill` success on a live row verifies the process checks of that call. A
 finished-row call is a no-op without checking the process; it is not proof
@@ -2239,9 +2240,9 @@ caller deadline or cancellation shortens the wait. A readiness refusal returns
 `ErrSubmissionUnconfirmed` with `outcome: "not_started"`: nothing was typed,
 so retry after its stated condition clears.
 
-After successful text-plus-Enter transport in one call (using the encoding under
-[Manual input ownership](#manual-input-ownership)), success `{}` requires
-an owned turn start on the same launch and session within 10 s, even if the turn has
+After successful text-plus-Enter transport in one `send-keys` request (using the
+transport and timing under [Manual input ownership](#manual-input-ownership)),
+success `{}` requires an owned turn start on the same launch and session within 10 s, even if the turn has
 already stopped back to `waiting`. This means submitted, not turn completion
 or exact transcript confirmation. A caller deadline or cancellation can shorten
 observation. Without proof, the call returns the legacy `ErrSubmissionUnconfirmed`
@@ -2313,6 +2314,33 @@ delivery. Fresh Claude `no_enter` text also takes the
 Waiting Codex manual sends do not take the ordinary fallback's turn-start
 observation; pending Codex Enter-only and pane-hash sends have the exception below.
 
+A Claude fallback send paces text over 512 bytes and at most 32 KiB on Linux
+and macOS, including `no_enter` and pane-hash sends. Lengths count bytes after
+CR removal. Pieces contain at most 512 bytes, with a 100 ms pause after each
+and another 500 ms before the requested Enter. At 32 KiB, allow about 7 s of
+pauses (6.9 s for ASCII; UTF-8 boundaries can add a piece), plus transport and
+guard overhead. `no_enter` omits the extra 500 ms and Enter. Allow this time
+in addition to any startup readiness and submission-observation waits;
+their full allowances plus pacing can approach 29 s before other overhead.
+The TypeScript client's default `callTimeoutMs` of 30000 can be too short for a
+long Linux Claude send; raise it with headroom or send a short instruction
+naming a prompt file. A caller deadline can stop typing partway through.
+
+Cancellation or a deadline before the first paced piece reports
+`ErrSubmissionUnconfirmed` with `outcome: "not_started"`. A first-piece timeout, a later-piece failure,
+or a guard, authority or context stop before a later piece or Enter reports
+`ErrSubmissionUnconfirmed` with `outcome: "partial_input_unconfirmed"`,
+`phase: "text_attempted"`, the attempted pieces' `bytes_attempted`,
+`keys_sent: true` and `enter_may_have_been_sent: false`. No further piece or
+Enter is sent. Run `read-pane` before sending again; never resend blindly.
+Send paced text to one row one call at a time.
+
+Linux Claude text over 32 KiB uses one guarded bracketed paste and arrives
+wrapped as pasted content (`<pasted_content>`) on Claude Code 2.1.332+.
+Keep sends at most 32 KiB to use typed delivery, or expect that wrapping;
+another option is a short instruction to read a prompt file. macOS refuses
+text over 32 KiB with `ErrSubmissionUnconfirmed`/`not_started` before input.
+
 Unpaced pane text of at most 16000 bytes is typed in one literal send.
 For Claude, the requested Enter after nonempty literal text is CSI-u Enter
 (`ESC [ 1 3 u`), including paced typing. Enter-only sends and `key: Enter`
@@ -2320,8 +2348,7 @@ retain their named-key encoding; `no_enter` sends no Enter. Other agents and
 native/covered delivery keep their own delivery behavior. Longer unpaced
 text keeps one guarded bracketed paste followed by named Enter unless
 `no_enter` is set. Bracketed framing applies only if the application enabled
-that mode; other applications receive raw paste bytes. macOS Claude uses
-paced typing instead.
+that mode; other applications receive raw paste bytes.
 
 A failed or timed-out paste returns `ErrSubmissionUnconfirmed` with
 `outcome: "partial_input_unconfirmed"`, `phase: "text_attempted"`,

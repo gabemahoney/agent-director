@@ -77,6 +77,11 @@ func TestSendKeysLongTypedPasteRequiresGuardedCapability(t *testing.T) {
 	// Serial: it sets the process-wide paced-typing selection with api.SetClaudePacedTypingForTest.
 	t.Cleanup(api.SetClaudePacedTypingForTest(false))
 	for _, agent := range []string{store.AgentClaude, store.AgentCursor, store.AgentDroid} {
+		text := strings.Repeat("s", 16001)
+		if agent == store.AgentClaude {
+			// b.n9u: keep testing guarded paste beyond Claude's paced range.
+			text = strings.Repeat("s", 32769)
+		}
 		for _, noEnter := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/no_enter_%t", agent, noEnter), func(t *testing.T) {
 				e := newNativeSubmissionEnv(t)
@@ -85,7 +90,7 @@ func TestSendKeysLongTypedPasteRequiresGuardedCapability(t *testing.T) {
 				e.env.Input = noJournalDeliveryBackend{}
 				legacy := struct{ api.SendKeysTmux }{e.rec}
 				_, err := api.SendKeys(e.s, legacy, e.env, api.SendKeysParams{
-					InstanceID: r.ID, Text: strings.Repeat("s", 16001), NoEnter: noEnter,
+					InstanceID: r.ID, Text: text, NoEnter: noEnter,
 				})
 				d := assertDeliveryError(t, err, "not_started", 0, false)
 				if d.Phase != "pre_input" || d.KeysSent {
@@ -143,8 +148,12 @@ func (t rowGuardPasteTmux) preparedPaste(send func(string, string, string, func(
 func TestSendKeysLongTypedPasteRowVersion(t *testing.T) {
 	// Serial: it sets the process-wide paced-typing selection with api.SetClaudePacedTypingForTest.
 	t.Cleanup(api.SetClaudePacedTypingForTest(false))
-	text := strings.Repeat("s", 17000)
 	for _, agent := range []string{store.AgentClaude, store.AgentCursor, store.AgentDroid} {
+		text := strings.Repeat("s", 17000)
+		if agent == store.AgentClaude {
+			// b.n9u: retain the paste-preparation guard, outside paced typing.
+			text = strings.Repeat("s", 32769)
+		}
 		for _, noEnter := range []bool{false, true} {
 			for _, mode := range []string{"match", "during preparation", "after paste"} {
 				t.Run(fmt.Sprintf("%s/no_enter_%t/%s", agent, noEnter, mode), func(t *testing.T) {
@@ -226,8 +235,12 @@ func TestSendKeysLongTypedPasteRowVersion(t *testing.T) {
 func TestSendKeysLongTypedPastePreparationRefusals(t *testing.T) {
 	// Serial: it sets the process-wide paced-typing selection with api.SetClaudePacedTypingForTest.
 	t.Cleanup(api.SetClaudePacedTypingForTest(false))
-	text := strings.Repeat("s", 17000)
 	for _, agent := range []string{store.AgentClaude, store.AgentCursor, store.AgentDroid} {
+		text := strings.Repeat("s", 17000)
+		if agent == store.AgentClaude {
+			// b.n9u: retain paste refusal and private-buffer cleanup coverage.
+			text = strings.Repeat("s", 32769)
+		}
 		for _, noEnter := range []bool{false, true} {
 			for _, mode := range []string{"pane changed", "admission expired"} {
 				for _, cleanup := range []bool{false, true} {

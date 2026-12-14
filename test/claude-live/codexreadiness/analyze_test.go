@@ -145,6 +145,7 @@ func TestCodexReadinessSyntheticProfileControls(t *testing.T) {
 		{ID: retainedV20ProfileID, Inputs: retainedV20ContractInputs, PendingSeconds: 20},
 		{ID: retainedV21ProfileID, Inputs: retainedV21ContractInputs, PendingSeconds: 20},
 		{ID: retainedV22ProfileID, Inputs: retainedV22ContractInputs, PendingSeconds: 20},
+		{ID: retainedV23ProfileID, Inputs: retainedV23ContractInputs, PendingSeconds: 20},
 		{ID: currentProfileID, Inputs: contractInputs, PendingSeconds: 20},
 	} {
 		t.Run(profile.ID, func(t *testing.T) {
@@ -159,7 +160,7 @@ func TestCodexReadinessSyntheticProfileControls(t *testing.T) {
 			requireStatus(t, r, "not_completed")
 			result(t, r, "fresh-ordinary/item1", "not_completed")
 			result(t, r, "fresh-ordinary/item2", "pass")
-			if profile.ID == currentProfileID || profile.ID == retainedV22ProfileID {
+			if profile.ID == currentProfileID {
 				// b.jf1: copying the counter source into a kit is insufficient
 				// if the tested product was built from different writer bytes.
 				f.b.Product.Files["internal/store/codex_turn.go"] = strings.Repeat("0", 64)
