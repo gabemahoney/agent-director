@@ -231,10 +231,11 @@ func (s StartingSessionCheck) UnavailableError() error { return s.c.unavailableE
 // OwnIDConflictError returns step 3's own-id conflict.
 func (s StartingSessionCheck) OwnIDConflictError() error { return s.c.ownIDConflictError() }
 
-// SetClaudePacedTypingForTest sets the macOS selection of paced Claude typing
-// (claudePacedTyping, b.vr5) for the whole test binary, so Linux tests exercise
-// it; restore puts back the previous value. A test that calls it is serial.
-// TestMain sets it off for the binary, so on a Mac too it is off unless set.
+// SetClaudePacedTypingForTest sets the macOS Claude pacing policy override
+// (claudePacedTyping, b.vr5, b.n9u) for the whole test binary. True forces that
+// policy, including its oversize refusal; false leaves Linux's bounded policy
+// enabled. Restore puts back the previous value. Callers are serial.
+// TestMain clears the override, including on macOS.
 func SetClaudePacedTypingForTest(on bool) (restore func()) {
 	previous := claudePacedTyping
 	claudePacedTyping = on

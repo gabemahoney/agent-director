@@ -162,7 +162,11 @@ type MakeTemplateResult struct {
 //   - Overwrite == false (zero value): the target is opened with
 //     O_WRONLY|O_CREATE|O_EXCL; a pre-existing target yields
 //     ErrTemplateExists with the absolute target path embedded.
-func MakeTemplate(params MakeTemplateParams) (MakeTemplateResult, error) {
+//
+// A required HOME path that cannot resolve returns ErrStoreOpen with
+// ErrDetails reason no_home, without writing a template.
+func MakeTemplate(params MakeTemplateParams) (_ MakeTemplateResult, err error) {
+	defer func() { err = normalizeHomeError(err) }()
 	cfg := config.Default()
 	if spawn.IsPaneOnly(params.Agent) {
 		var err error
@@ -363,6 +367,9 @@ func validateTemplateRelayMode(m string) error {
 // CLI: agent-director make-template
 //
 // Errors:
+//   - ErrStoreOpen: the templates directory cannot resolve because HOME is
+//     unset, empty or relative; ErrDetails carries reason no_home. Nothing
+//     was written or replaced.
 //   - ErrTemplateNameUnsafe: Name contains path-unsafe characters (path
 //     separators, leading dot, or "..").
 //   - ErrTemplateExists: a template with that name already exists.
@@ -421,7 +428,8 @@ func validateTemplateRelayMode(m string) error {
 //
 // Nondeterminism: .path — the absolute path reflects the host's templates
 // directory (~/.config/agent-director/templates/) and varies across environments.
-func (c *Client) MakeTemplate(params MakeTemplateParams) (MakeTemplateResult, error) {
+func (c *Client) MakeTemplate(params MakeTemplateParams) (_ MakeTemplateResult, err error) {
+	defer func() { err = normalizeHomeError(err) }()
 	if err := c.checkClosed(); err != nil {
 		return MakeTemplateResult{}, err
 	}

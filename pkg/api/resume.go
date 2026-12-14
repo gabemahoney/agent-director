@@ -1228,6 +1228,10 @@ func launchInProgressError(row Spawn) error {
 // CLI: agent-director resume
 //
 // Errors:
+//   - ErrStoreOpen: a required HOME-relative path cannot resolve because HOME
+//     is unset, empty or relative; ErrDetails carries reason no_home. Nothing
+//     was launched or written. Cursor protected-transcript refusal retains
+//     ErrJsonlMissing instead.
 //   - [ErrInvalidFlags]: instance_id is empty, or SendMode is neither
 //     wait_turn nor steer_turn, or Delivery is neither busy_send nor typed;
 //     nothing was read, written or launched.
@@ -1393,7 +1397,8 @@ func launchInProgressError(row Spawn) error {
 //     retry until get shows the row ended or missing.
 //
 // Nondeterminism: none.
-func (c *Client) Resume(params ResumeParams) (ResumeResult, error) {
+func (c *Client) Resume(params ResumeParams) (_ ResumeResult, err error) {
+	defer func() { err = normalizeHomeError(err) }()
 	if err := c.checkClosed(); err != nil {
 		return ResumeResult{}, err
 	}

@@ -14,12 +14,46 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/cwdfix"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 	"github.com/gabemahoney/agent-director/pkg/api/errnames"
 )
+
+// b.maz: a malformed launch selector retains its ConfigError and HOME cause
+// through New, without adding the public StoreOpen sentinel.
+func TestBmazNewLaunchTildeKeepsConfigError(t *testing.T) {
+	// Serial: this table changes process HOME and cwd.
+	for _, home := range []string{"unset", "", "relative-home"} {
+		t.Run(home, func(t *testing.T) {
+			cwd := cwdfix.Temp(t)
+			dir := t.TempDir()
+			cfg, db := filepath.Join(dir, "config.toml"), filepath.Join(dir, "state.db")
+			writeConfig(t, cfg, "[launch]\nclaude_path = '~/bin/claude'\n")
+			before, cwdBefore := snapTree(t, dir), snapTree(t, cwd)
+			bmazResumeBadHome(t, home)
+			c, err := api.New(api.Options{ConfigPath: cfg, StorePath: db, CreateIfMissing: true})
+			if c != nil {
+				_ = c.Close()
+				t.Fatal("malformed launch selector returned a client")
+			}
+			for _, wrapped := range []error{err, fmt.Errorf("caller: %w", err)} {
+				var ce *config.ConfigError
+				if !errors.As(wrapped, &ce) || ce.Path != cfg || !errors.Is(wrapped, layout.ErrNoHome) || errors.Is(wrapped, store.ErrStoreOpen) {
+					t.Errorf("New lost ConfigError or its HOME cause, or added ErrStoreOpen: %v", wrapped)
+				}
+				if got := jsonOf(t, api.ErrDetails(wrapped)); got != `{"reason":"no_home"}` {
+					t.Errorf("details = %s; want exactly no_home", got)
+				}
+			}
+			if !reflect.DeepEqual(snapTree(t, dir), before) || !reflect.DeepEqual(snapTree(t, cwd), cwdBefore) {
+				t.Error("malformed launch selector wrote files")
+			}
+		})
+	}
+}
 
 // b.n81 D1: explicit absolute ConfigPath/StorePath work without usable HOME.
 func TestN81NewAbsolutePathsControl(t *testing.T) {

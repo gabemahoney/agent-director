@@ -119,8 +119,12 @@ func TestKeysVerbsActionTimeout(t *testing.T) {
 func TestSendKeysTypedTextTransportFailures(t *testing.T) {
 	// Serial: it sets the process-wide paced-typing selection with api.SetClaudePacedTypingForTest.
 	t.Cleanup(api.SetClaudePacedTypingForTest(false))
-	text := strings.Repeat("s", 17000)
 	for _, agent := range []string{store.AgentClaude, store.AgentCursor, store.AgentDroid} {
+		text := strings.Repeat("s", 17000)
+		if agent == store.AgentClaude {
+			// b.n9u: Claude's Linux paste path starts above its paced range.
+			text = strings.Repeat("s", 32769)
+		}
 		for _, noEnter := range []bool{false, true} {
 			for _, tc := range []struct {
 				name    string

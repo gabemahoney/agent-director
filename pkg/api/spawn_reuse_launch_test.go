@@ -44,6 +44,85 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
+// b.maz: Template resolution refuses before a finished life is reset or archived.
+func TestBmazReuseTemplateRequiredHome(t *testing.T) {
+	// Serial: newSpawnEnv and unusableHomeBait change process HOME and cwd.
+	for _, home := range []string{"unset", "", "relative-home"} {
+		t.Run(home, func(t *testing.T) {
+			e := newSpawnEnv(t)
+			id, before := seedFinishedRow(t, e.dbPath, store.StateEnded)
+			checkFiles := unusableHomeBait(t, home)
+			_, err := e.c.Spawn(api.SpawnParams{InstanceID: id, ReuseFinished: true, Template: "home-check",
+				Agent: "claude", Delivery: ptr("busy_send"), CWD: t.TempDir(), NoPreTrust: true})
+			assertRequiredHomeRefusal(t, err)
+			assertRowStateUnchanged(t, e.dbPath, id, before)
+			assertNoTmuxCalls(t, e.rec)
+			checkFiles()
+		})
+	}
+}
+
+// bmazClaudeVersionProgram reaches native preparation without a provider install.
+func bmazClaudeVersionProgram(t *testing.T) string {
+	t.Helper()
+	program := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\n[ \"$1\" = --version ] || exit 91\nprintf '%s\\n' '2.1.280 (Claude Code)'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return program
+}
+
+// b.maz: typed Claude reaches native preparation after insert/reset when help
+// injection is off; its local HOME refusal must not turn into a tmux failure.
+func TestBmazNativePreparationRequiredHome(t *testing.T) {
+	// Serial: the fixture and unusableHomeBait change process HOME and cwd.
+	for _, home := range []string{"unset", "", "relative-home"} {
+		for _, operation := range []string{"fresh", "reuse"} {
+			t.Run(home+"/"+operation, func(t *testing.T) {
+				withTempHome(t)
+				e := newReuseEnv(t)
+				program := bmazClaudeVersionProgram(t)
+				c, logs := e.configClient(t, "[defaults]\ninject_help_hook = false\n[launch]\nclaude_path = "+strconv.Quote(program)+"\n")
+				p := api.SpawnParams{Agent: "claude", InstanceID: "home-" + uuid.NewString()[:8], CWD: t.TempDir(), NoPreTrust: true}
+				var before apitest.SpawnColumns
+				var history []apitest.HistoryEntry
+				if operation == "reuse" {
+					r := e.seedReusable(t, agentGone, reuseRowSpec{Age: time.Hour})
+					p = reuseParams(t, r, reuseRequest{NoPreTrust: true})
+					before, history = e.columns(t, r.ID), rrHistory(t, e, r.ID)
+				}
+				p.Delivery = ptr("typed")
+				checkFiles := unusableHomeBait(t, home)
+				_, err := c.Spawn(p)
+				assertRequiredHomeRefusal(t, err)
+				if err != nil && strings.Contains(err.Error()+logs.String(), "relative-home") {
+					t.Errorf("native refusal exposed private HOME: %v / %s", err, logs)
+				}
+				if len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
+					t.Error("native HOME refusal attempted tmux create")
+				}
+				if operation == "fresh" {
+					if got := e.columns(t, p.InstanceID); got.State != store.StatePending || got.LaunchOwnerPID != nil || got.LaunchOwnerStarttime != nil || got.LaunchOwnerPIDNS != nil {
+						t.Errorf("late refusal must leave pending row and release owner: %+v", got)
+					}
+				} else {
+					want := before
+					want.LaunchStartedAt, want.RowVersion = nil, before.RowVersion.(int64)+2
+					e.assertRowUnchanged(t, p.InstanceID, want)
+					if got := rrHistory(t, e, p.InstanceID); len(got) != len(history)+1 {
+						t.Errorf("reuse history = %+v; want prior history plus reset archive", got)
+					}
+					restored := pendTrail(t, "ad.spawn.reuse_restored", p.InstanceID)
+					if len(restored) != 1 || restored[0]["applied"] != true || restored[0]["launch_error"] != "ErrStoreOpen" || restored[0]["restore_error"] != nil || restored[0]["source"] != "ad_spawn" {
+						t.Errorf("reuse HOME restore audit = %v; want one applied ErrStoreOpen restore without restore error", restored)
+					}
+				}
+				checkFiles()
+			})
+		}
+	}
+}
+
 // b.e37: exercise the three real launch paths with resolved/template-folded
 // arguments. A failed observation is still final, including for native input.
 func TestCodexReadinessLaunchClassification(t *testing.T) {
