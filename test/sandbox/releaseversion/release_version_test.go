@@ -4,8 +4,8 @@
 // expands while it reads the Makefile. So every make invocation, whatever the
 // target, ran `jq -r .version pkg/ts-bun-client/package.json`: a tree without
 // that file or a host without jq printed a `jq:` error on every target, and
-// release-binaries stamped an empty version instead of failing. Now no target
-// but release-binaries runs jq, and release-binaries stops before building
+// release-binaries stamped an empty version instead of failing. Only the release
+// targets run jq, and each stops before building
 // anything when it cannot read one version string.
 //
 // Like the other test/sandbox suites it drives a copy of the real Makefile, in
@@ -150,14 +150,21 @@ func TestMakeParse_RunsNoJq(t *testing.T) {
 	}
 }
 
-// TestReleaseBinaries_Version (b.x7z): release-binaries stamps package.json's
+// TestReleaseBinaries_Version (b.x7z, b.z16): both release targets stamp package.json's
 // version, AGENT_DIRECTOR_BUILD_VERSION wins with no jq call, and a version it
 // cannot read stops make with an error before anything is built.
 //
 // env_override_wins_without_jq follows the error's advice to set AGENT_DIRECTOR_BUILD_VERSION.
 // no_jq_fails drops only jq from PATH, so it fails for the version, not for a missing mkdir or go.
 func TestReleaseBinaries_Version(t *testing.T) {
-	sandboxtest.RequireTools(t, "skipping b.x7z release-binaries version test", "make", "jq", "mkdir")
+	for _, target := range []string{"release-binaries", "release-host-binary"} {
+		t.Run(target, func(t *testing.T) { testReleaseVersion(t, target) })
+	}
+}
+
+func testReleaseVersion(t *testing.T, target string) {
+	t.Helper()
+	sandboxtest.RequireTools(t, "skipping release target version test", "make", "jq", "mkdir")
 	const advice = "or set AGENT_DIRECTOR_BUILD_VERSION=X.Y.Z. No binary was built"
 
 	for _, tc := range []struct {
@@ -176,9 +183,9 @@ func TestReleaseBinaries_Version(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := tree(t, tc.pkgJSON)
-			args := []string{"release-binaries"}
+			args := []string{target}
 			if tc.wantVersion != "" {
-				args = []string{"-n", "release-binaries"} // no real cross-compile
+				args = []string{"-n", target} // no real cross-compile
 			}
 			out, calls, err := runMake(t, root, tc.noJq, tc.env, args...)
 
@@ -187,15 +194,15 @@ func TestReleaseBinaries_Version(t *testing.T) {
 			}
 			if tc.wantVersion != "" {
 				if err != nil {
-					t.Errorf("make -n release-binaries failed (%v), want exit 0; output:\n%s", err, out)
+					t.Errorf("make -n %s failed (%v), want exit 0; output:\n%s", target, err, out)
 				}
 				if want := "/internal/version.Version=" + tc.wantVersion + " "; !strings.Contains(out, want) {
-					t.Errorf("make -n release-binaries does not stamp %q:\n%s", want, out)
+					t.Errorf("make -n %s does not stamp %q:\n%s", target, want, out)
 				}
 				return
 			}
 			if err == nil {
-				t.Errorf("make release-binaries exited 0, want non-zero; output:\n%s", out)
+				t.Errorf("make %s exited 0, want non-zero; output:\n%s", target, out)
 			}
 			for _, want := range []string{"release-binaries: cannot read the release version", advice} {
 				if !strings.Contains(out, want) {
@@ -203,8 +210,42 @@ func TestReleaseBinaries_Version(t *testing.T) {
 				}
 			}
 			if _, serr := os.Stat(filepath.Join(root, "dist")); !errors.Is(serr, os.ErrNotExist) {
-				t.Errorf("make release-binaries created dist/ (stat: %v), want nothing built; output:\n%s", serr, out)
+				t.Errorf("make %s created dist/ (stat: %v), want nothing built; output:\n%s", target, serr, out)
 			}
 		})
+	}
+}
+
+// b.z16: the RC tests need one host CLI with release flags and an isolated
+// output, without jq when the caller supplies the stamp. Before the fix this
+// fails at the make-success assertion: release-host-binary has no rule.
+func TestReleaseHostBinary_BuildPlan(t *testing.T) {
+	sandboxtest.RequireTools(t, "skipping b.z16 host release build plan", "make", "jq")
+	root := tree(t, "")
+	out, calls, err := runMake(t, root, false, []string{
+		"AGENT_DIRECTOR_BUILD_VERSION=9.8.7-rc.1", "RELEASE_DIST_DIR=isolated-dist",
+	}, "-n", "release-host-binary")
+	if err != nil {
+		t.Fatalf("make -n release-host-binary failed (%v), want exit 0:\n%s", err, out)
+	}
+	if len(calls) != 0 {
+		t.Errorf("jq calls = %q; want none with version override", calls)
+	}
+	if got := strings.Count(out, "go build "); got != 1 {
+		t.Errorf("go build commands = %d; want one host CLI build:\n%s", got, out)
+	}
+	for _, want := range []string{
+		"go env GOOS", "go env GOARCH", "CGO_ENABLED=0 go build -trimpath",
+		`-ldflags="-s -w -X `, "/internal/version.Version=9.8.7-rc.1 ",
+		"/internal/version.Commit=", `-o "isolated-dist/agent-director-`, "./cmd/agent-director",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("build plan missing %q:\n%s", want, out)
+		}
+	}
+	for _, unwanted := range []string{"agent-director-admin", "GOOS=", "GOARCH=", "for "} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("host build plan contains %q:\n%s", unwanted, out)
+		}
 	}
 }

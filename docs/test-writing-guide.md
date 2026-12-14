@@ -496,7 +496,8 @@ Copy what the test needs into `t.TempDir()` and change the copy, as
 `helper-tag-replay` (a copy of the Go module) and `coverage-bun-test-fires` (a
 fixture package) do. The same applies to build and install output that other
 packages read: a build, install or pack the test runs writes under
-`t.TempDir()` (e.g. `make release-binaries` with `RELEASE_DIST_DIR`,
+`t.TempDir()` (e.g. `make release-host-binary` or `make release-binaries` with
+`RELEASE_DIST_DIR`,
 `pack-first.sh` with `PACK_OUTPUT_DIR`), never into the real tree's `bin/`,
 `pkg/ts-bun-client/dist/` or `node_modules/`.
 

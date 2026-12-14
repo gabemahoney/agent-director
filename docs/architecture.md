@@ -5826,19 +5826,20 @@ agent-director ships a single Go build path:
 | Path | Command | CGO | Output |
 | --- | --- | --- | --- |
 | Static CLI and operator tool (host) | `make build` | `CGO_ENABLED=0` | `bin/agent-director`, `bin/agent-director-admin` |
+| Host release CLI (RC-stamp tests) | `make release-host-binary` | `CGO_ENABLED=0` | `$(RELEASE_DIST_DIR)/agent-director-<os>-<arch>` from `go env GOOS`/`GOARCH` |
 | Release cross-compile (3 platforms, 6 binaries) | `make release-binaries` | `CGO_ENABLED=0` | `dist/agent-director-{linux-amd64,linux-arm64,darwin-arm64}`, `dist/agent-director-admin-{linux-amd64,linux-arm64,darwin-arm64}` |
 
 Both binaries of a build carry the same version stamp. `make build` stamps
-`0.0.0-dev`. `make release-binaries` stamps `.version` from
+`0.0.0-dev`. The two release targets stamp `.version` from
 `$(RELEASE_PKG_DIR)/package.json` (default `pkg/ts-bun-client`), read with
 jq. When it cannot read one version string (jq not on PATH,
 `package.json` missing or unreadable, `.version` missing, `null`, empty or
-more than one word), make stops with `release-binaries: cannot read the
-release version: …` and builds nothing, rather than stamping an empty
-version. `AGENT_DIRECTOR_BUILD_VERSION` overrides both, and then no jq runs.
-Only `release-binaries` runs jq to read the version, and make never runs
-jq while reading the Makefile (b.x7z; the Makefile comment on the
-`release-binaries:` assignments says why they must stay recursive).
+more than one word), make stops with the shared `release-binaries: cannot
+read the release version: …` error and builds nothing.
+`AGENT_DIRECTOR_BUILD_VERSION` overrides the stamp on every target, and then
+no jq runs. Only the two release targets read the version with jq, during
+recipe expansion. Both use `-trimpath` and `-s -w` with the same version and
+commit ldflags. `RELEASE_DIST_DIR` defaults to `dist/`.
 The CLI and the operator tool are statically linked everywhere (pure-Go
 SQLite via `modernc.org/sqlite`). Linux binaries pass an `ldd → "not a
 dynamic executable"` check in the release's
@@ -24074,8 +24075,9 @@ versioning. For v1:
 Pre-release tags (e.g. `v0.1.0-rc1`) are **not supported in v1**.
 The release skill rejects them at the semver gate. Iterating
 toward a release happens on a branch; the tag lands once. A release
-candidate is a stamped build, never a tag: `make build` (or
-`make release-binaries`) with `AGENT_DIRECTOR_BUILD_VERSION=X.Y.Z-rc.N`
+candidate is a stamped build, never a tag: `make build`,
+`make release-host-binary` or `make release-binaries` with
+`AGENT_DIRECTOR_BUILD_VERSION=X.Y.Z-rc.N`
 stamps that version verbatim, and feature detection counts it as `X.Y.Z`
 (see [Reuse of a finished id](#reuse-of-a-finished-id)).
 
@@ -31704,10 +31706,14 @@ direction against pre-fix workflows.
 `releaseversion` copies the Makefile into a temp tree and puts a logging jq
 wrapper first on PATH. It checks that a dry run of a non-release target
 (`build`, `all`, `lint`, `list-test-docker-epics`), with no
-`pkg/ts-bun-client/package.json`, runs no jq, and that `release-binaries`
-stamps the `package.json` version, takes `AGENT_DIRECTOR_BUILD_VERSION`
+`pkg/ts-bun-client/package.json`, runs no jq, and that both release targets
+stamp the `package.json` version, take `AGENT_DIRECTOR_BUILD_VERSION`
 without running jq, and, with no jq, no `package.json`, no `.version` or an
-empty one, exits non-zero with the version error and creates no `dist/`.
+empty one, exit non-zero with the version error and create no `dist/`.
+The host target dry run checks one CLI build, host selection, release flags
+and the isolated output path. The Go and Bun RC-stamp checks each require
+only the host CLI in their output directory and verify the exact stamp
+through the version verb/MCP tool and `Client.create()`, respectively.
 
 `requiresandbox` copies the Makefile into a temp tree and puts logging
 fakes of go, bun and docker first on PATH, with neither sandbox variable
