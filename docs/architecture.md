@@ -14577,13 +14577,15 @@ from one build, because both open the same store. With `--from-release`
 both come from the release's assets. Otherwise each source is the first
 of these found (b.azo):
 
-| Binary | 1st | 2nd | 3rd |
-|---|---|---|---|
-| `agent-director` | `--binary <path>` | `bin/agent-director` of the checkout the script sits in | `command -v agent-director` |
-| `agent-director-admin` | `--admin-binary <path>` | `bin/agent-director-admin` of that checkout (`make build` builds both) | the installed `~/.config/agent-director/admin/agent-director-admin` (`DEFAULT_ADMIN_PATH`) |
+| Binary | 1st | 2nd | 3rd | 4th |
+|---|---|---|---|---|
+| `agent-director` | `--binary <path>` | `bin/agent-director` of the checkout the script sits in | `command -v agent-director` | the installed `~/.config/agent-director/bin/agent-director` (`DEFAULT_BIN_DIR`) |
+| `agent-director-admin` | `--admin-binary <path>` | `bin/agent-director-admin` of that checkout (`make build` builds both) | the installed `~/.config/agent-director/admin/agent-director-admin` (`DEFAULT_ADMIN_PATH`) | — |
 
 `agent-director-admin` is never looked up on PATH, where it is never
-installed. The version-stamp check below guards a PATH/installed pair.
+installed. The version-stamp check below guards both PATH and installed pairs.
+Installed sources are staged before replacement or publication, including
+permanent links into the versioned layout.
 `DEFAULT_ADMIN_PATH` is install.sh's one name for that path, both this
 fallback and the install target (`ADMIN_CANONICAL`); never spell it out
 again. An `agent-director`
@@ -14622,7 +14624,7 @@ and J9 (an installed admin from another build, refused, then
   `agent-director` beside an old `agent-director-admin`; the EXIT trap
   removes a staged copy that was never moved.
 - **Other refusals, all exit 3:** a source not found, naming every place
-  tried (the installed admin path included) and the flags to pass; with
+  tried (both installed paths included when reached) and the flags to pass; with
   neither found, one combined refusal ("no source binaries found") naming
   both `--binary` and `--admin-binary`, never one per binary; a
   `--from-release` tag before 0.11.0, refused at once
@@ -14633,8 +14635,9 @@ and J9 (an installed admin from another build, refused, then
   fetched from its tag (that release's install.sh must support this host)).
 
 **The source-tree version check (b.go9, b.1rs).** When `agent-director`
-comes from `--binary` or the in-repo build (never from PATH, never with
-`--from-release`), install.sh holds its stamp's commit to `source_head`,
+comes from `--binary` or the in-repo build (never from PATH or the
+installed-path fallback, never with `--from-release`), install.sh holds its
+stamp's commit to `source_head`,
 the `HEAD` of `source_root`: the tree two levels above the script,
 resolved physically (`cd -P … && pwd -P`), the same tree it takes `bin/`
 from. Both are read once, early (before `--from-release`), and shared

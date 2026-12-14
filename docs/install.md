@@ -123,7 +123,11 @@ files only. The permanent entries and retained binaries are described in the
   versioned install; see [Upgrade](#upgrade). To verify, pass both
   `--sha256 <hex>` and `--admin-sha256 <hex>`, or neither.
 - `--binary <path>`, `--admin-binary <path>`: install from explicit binaries
-  of the same build.
+  of the same build. Without these flags or `--from-release`, the script tries
+  the checkout's `bin/` builds, then PATH for `agent-director`, then the installed
+  binaries at `~/.config/agent-director/bin/agent-director` and
+  `~/.config/agent-director/admin/agent-director-admin`. The admin binary is
+  never looked up on PATH.
 - `--check-holders`: on an exempt install, strictly read-only process inventory
   for native-input cutover holders, then exit without installing. On a later
   install it exits 0 without inspecting the store or holders, publishing,
