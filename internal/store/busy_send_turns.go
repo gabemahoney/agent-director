@@ -14,8 +14,11 @@ import (
 // with no record of their own:
 //
 //   - The Turn Start counter, spawns.turn_starts: an owned main-agent Claude
-//     UserPromptSubmit advances it in the same statement as its applied or
-//     permission-held write (claudeTurnStartSet, claudeHeldTurnSQL). A claim
+//     or main-thread Codex UserPromptSubmit advances it in the same statement
+//     as its applied or permission-held write (claudeTurnStartSet,
+//     claudeHeldTurnSQL, codexTurnSet, codexHeldTurnSQL). A held Codex start
+//     counts only when its existing turn/idle/pane write applies; a no-op
+//     counts nothing. A claim
 //     captures it and the issue commit compares it, so a turn started since
 //     the claim refuses the issue (turn_changed).
 //   - The awaiting obligation: a prompt of a Launch whose emission intent is

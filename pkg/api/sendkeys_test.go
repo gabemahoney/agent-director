@@ -228,6 +228,13 @@ func TestSendKeysGuards(t *testing.T) {
 					2*sendKeysWindow())
 			}
 			// The requests are stored at wall-clock time, so the guard is judged against it.
+			if tc.want == nil && tc.state == store.StateWaiting {
+				// b.jf1: a passed state guard alone is not submission proof.
+				e.onceAfter(t, tmux.CallSendEnter, "owned submit", func() (bool, string) {
+					a := storefix.ApplyAgentHook(t, e.st, r.ID, "UserPromptSubmit", "", storefix.HookAgent("codex"))
+					return a.Applied, a.Reason
+				})
+			}
 			_, err := e.sendKeysAt(sendKeysWindow(), time.Now(), api.SendKeysParams{InstanceID: r.ID,
 				Text: "1", AllowPending: tc.allow})
 			if tc.want == nil {
@@ -377,6 +384,10 @@ func TestRelayFallenBackIncidentRegression(t *testing.T) {
 	assertDialogMaybeOpen(t, err, storefix.TestRequestTokenA, store.StateCheckPermission)
 	e.assertNoTmuxCall(t)
 	proveGone(t, e, r.ID, turnEnd())
+	e.onceAfter(t, tmux.CallSendEnter, "owned submit", func() (bool, string) {
+		a := storefix.ApplyAgentHook(t, e.st, r.ID, "UserPromptSubmit", "", storefix.HookAgent("codex"))
+		return a.Applied, a.Reason
+	})
 	if _, err := e.sendKeysAt(relayGuardWindow, now, api.SendKeysParams{InstanceID: r.ID, Text: "2"}); err != nil {
 		t.Fatalf("plain SendKeys once the agent's Stop proved the request gone: %v", err)
 	}

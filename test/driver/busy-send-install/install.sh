@@ -80,7 +80,7 @@ agent-director get --instance-id "$rid" | jq -e '.state == "waiting"' >/dev/null
 
 # MCP and the real Go Client are constructed before the no-install control.
 # They remain alive across staging, rename, process death, recovery and rollback.
-coproc CALLERS { timeout --kill-after=3s 200s bun "$driver/callers.ts" "$build" "$work" "$id" "$uid" "$caller" 2>"$work/callers.err"; }
+coproc CALLERS { timeout --kill-after=3s 200s bun "$driver/callers.ts" "$build" "$work" "$id" "$uid" "$caller" "$usid" "$rollout" 2>"$work/callers.err"; }
 client_pid="$CALLERS_PID"
 client_in="${CALLERS[1]}"; client_out="${CALLERS[0]}"
 read -r -t 20 clients_ready <&"$client_out" || fail 'callers did not initialize'
@@ -89,7 +89,7 @@ jq -e '.ready == true' "$work/clients.json" >/dev/null
 printf '%s\n' "$clients_ready"
 
 phase() {
-    local phase="$1" token relay_job started elapsed out
+    local phase="$1" token relay_job started elapsed out starts
     cmp "$work/config.expected" "$root/config.toml" || fail 'installer changed caller settings/budgets'
     # Exactly the same supported zero-wait decision in control and overlap.
     relay_job="$(/opt/driver/pane-hook.sh --no-wait "$rid" "$(relay_payload PermissionRequest)")"
@@ -111,6 +111,11 @@ phase() {
     jq -c '.rows[] | select(.target=="covered")' <<<"$out" >>"$work/accepted.jsonl"
     for surface in cli mcp go ts; do node "$driver/wait.cjs" file "$work/fence-$phase-$surface" >/dev/null; printf '%s-%s\n' "$phase" "$surface" >>"$work/uncovered.want"; done
     cmp "$work/uncovered.want" "$work/uncovered" || fail 'uncovered input differed or was duplicated'
+    # Every uncovered prompt supplied an owned fast turn and stopped again;
+    # no later surface can bypass waiting-origin confirmation by staying busy.
+    agent-director get --instance-id "$uid" | jq -e '.state=="waiting" and .busy_send=="not_covered"' >/dev/null
+    starts="$(/opt/driver/sql.sh -readonly "$db" "SELECT turn_starts FROM spawns WHERE instance_id='$uid';")"
+    [ "$starts" -eq "$(wc -l <"$work/uncovered.want")" ] || fail 'uncovered owned turn count differs'
     agent-director get --instance-id "$id" | jq -e '.state=="working" and .busy_send=="covered"' >/dev/null
     agent-director version | jq -e --arg a "$initial" --arg b "$later" '.version==$a or .version==$b' >/dev/null
     "$initial_path" version | jq -e --arg a "$initial" '.version==$a' >/dev/null

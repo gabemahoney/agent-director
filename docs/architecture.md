@@ -3849,8 +3849,8 @@ still the one it read, so it knows the row has not changed since. As built:
 - `InsertPending` starts a row at 0 (the column default). A path that writes
   nothing advances nothing. Examples are the non-Cursor `working`-transition hold path
   (a permission request holding the row, `holdsRowSQL`, at the hold's read
-  or at the move's own UPDATE; a row with no `idle_since` set, unless an owned
-  main-agent Claude `UserPromptSubmit` advances its Turn Start counter). Cursor
+  or at the move's own UPDATE; no `idle_since`, Codex turn/pane change or owned
+  main-agent Claude `UserPromptSubmit` requiring a write). Cursor
   instead performs a gated soft refresh after a rejected guarded working
   or waiting UPDATE; an applied refresh advances the version even with
   `idle_since` already NULL. Other examples are a write
@@ -4808,7 +4808,16 @@ advances it by one in the same statement as its applied write
 (`claudeTurnStartSet` in `gatedHookUpdate`) or its permission-held write
 (`claudeHeldTurnSQL`, which preserves the current state), on a Claude row whose
 recorded session is the hook's or that records none
-(`busy_send_turns.go`). Nothing else advances it; Codex turns are not counted.
+(`busy_send_turns.go`). An owned main-thread Codex `UserPromptSubmit`
+(`HookGate.CodexTurnStart`, set by `codexTurnGate`) also advances it on a
+Codex row with the current or first session binding, under the existing
+parent-process gate (`codexTurnStartSQL`). The applied write counts even
+with an absent/repeated turn ID or an already-working state (`codexTurnSet`).
+A permission-held start counts only when its existing turn/idle/pane write
+applies (`codexHeldTurnSQL`): a new turn ID, `idle_since` set, or pane evidence
+to invalidate. An absent/repeated ID with nothing to clear remains a no-op,
+with no counter or version advance; every spawns update must advance
+`row_version`. Nothing else advances the counter.
 A hand-over captures it, an ordinary issue commit refuses a changed one (a
 [force](#the-force-protocol) prompt records the current one instead), and the
 [Claude route](#the-claude-route) orders a startup prompt by it.
@@ -4821,7 +4830,9 @@ writes the prior Launch's counter back with its token: from
 `ResumePrior.TurnStarts`, which `resumePriorOf` (`pkg/api/resume.go`) fills
 from the row it read, or from `RawLife`. Full-row readers return it through
 `spawnColumns`; `SpawnStatusRow` omits it, so a partial `Spawn`'s zero is no
-recorded counter. A hand-over keeps its own captured copy.
+recorded counter. A hand-over keeps its own captured copy. Codex fallback
+submission observation also compares the admitted pre-input counter; see
+[Ordinary input delivery](#ordinary-input-delivery).
 
 **Schema versioning convention.** `schemaVersion` is 21. Fresh creation
 commits the [schema](../internal/store/schema.go), store id, store-bound
@@ -7273,7 +7284,8 @@ unique.
   `UserPromptSubmit` is `CodexTurnStart`, `Stop` and `Interrupt`
   `CodexTurnEnd`, `PreToolUse` and `PostToolUse` `CodexToolTurn`. The
   applied gated write records the turn in its own statement
-  (`codexTurnSet`): a turn start sets `codex_turn` (NULL with no turn id); a
+  (`codexTurnSet`): a turn start counts the owned start in `turn_starts` and
+  sets `codex_turn` (NULL with no turn id); a
   turn end with a turn id always sets `codex_turn_ended` to it, and sets
   `codex_turn` to it only when `codex_turn` is NULL, already ended, or that
   same turn. So a stale `codex_turn` (a turn Codex began with no
@@ -7282,8 +7294,9 @@ unique.
   turn's `UserPromptSubmit`, never replaces that running turn; the row
   still reads `waiting` until that turn's next tool hook moves it back to
   `working`. A held `UserPromptSubmit` records `codex_turn` in
-  `reportWorkingHeld`'s one write (`codexHeldTurnSQL`), so no read ends an
-  older turn while it runs. Both turn-start writes invalidate
+  `reportWorkingHeld`'s one write (`codexHeldTurnSQL`), and counts only when
+  that write applies (see "Turn Start counter" under [`internal/store`](#internalstore)).
+  Thus no read ends an older turn while it runs. Both turn-start writes invalidate
   [pane evidence](#displayed-state-reporting), including when the raw state
   stays `working`.
 - *Late tool hooks.* A `CodexToolTurn` move to `working` applies only while
@@ -12945,8 +12958,8 @@ native ordinary delivery through `internal/inputdelivery`, described below;
 [paced pieces](#ordinary-input-delivery);
 `pkg/api/sendkeys_cursor_gateway.go` reads a Cursor row's
 [gateway verdict](#cursor-gateway-verdict);
-`pkg/api/sendkeys_legacy_submission.go` checks pending Codex/Claude and fresh
-waiting Claude fallback input for bounded hook evidence.
+`pkg/api/sendkeys_legacy_submission.go` checks pending Codex/Claude, ordinary
+waiting Codex and fresh waiting Claude fallback input for bounded hook evidence.
 Delivery begins with a lookup
 (the session found by its `@ad_owner` label on the row's recorded socket)
 and, on Ours, one pane listing; journal-backed delivery then revalidates that
@@ -13144,7 +13157,7 @@ manual interference. Guarded manual delivery repeats captured-admission
 physical-target checks before dispatch steps; a single lookup/listing count
 does not bound its tmux phase. Each tmux operation retains its configured
 query/action and pipe-close limits. Native readiness, write/drain and proof
-budgets, pending/fresh Claude readiness and hook observation, pending Codex observation,
+budgets, pending/fresh Claude readiness and hook observation, Codex fallback observation,
 and the original-deadline admission rules are described under
 [Ordinary input delivery](#ordinary-input-delivery); Cursor's verdict window
 under [Cursor gateway verdict](#cursor-gateway-verdict).
@@ -13231,13 +13244,17 @@ other agents use `keysRun.typeText`, with Cursor's
 [gateway verdict check](#cursor-gateway-verdict) and macOS Claude's paced
 typing below. Successful fallback returns an empty `SendKeysResult`, without
 exact transcript confirmation. `confirmLegacySubmission`
-observes a pending Codex row for up to 20 s, or the pending Claude path below
-for up to 10 s, after a successful fallback send with Enter;
-only hook-derived `working`, `ask_user` or `check_permission` state satisfies
-that pending-row observation. Fresh waiting Claude text with Enter uses the
+observes Codex fallback with Enter first read as `pending`, and ordinary
+fallback first read as `waiting`, for up to 20 s. Both first and later
+waiting ordinary sends qualify. Codex proof is a `TurnStarts` increase above
+the admitted pre-input row's counter, including a fast start-then-Stop, or
+observed hook-derived `working`, `ask_user` or `check_permission` on the same
+life and launch token. A known session must stay unchanged; first binding
+is allowed. Pending Claude uses up to 10 s and accepts those active states.
+Fresh waiting Claude text with Enter uses the
 same 10 s allowance but requires `TurnStarts` to increase from the admitted row's
 counter, on the same life, launch token and session. A fast Stop back to
-`waiting` still qualifies; `working` alone does not. A changed launch or fresh-row
+`waiting` still qualifies; `working` alone does not. A changed launch or pinned
 session, a row finishing without proof, a read failure or timeout
 returns `ErrSubmissionUnconfirmed` with `KeysSent=true`,
 `SubmissionConfirmed=false` and `RowState`. Its JSON contains exactly
@@ -13246,6 +13263,15 @@ absent. Observation uses at most two hundred 100 ms sleeps for Codex, one hundre
 for Claude, capped by the caller's earlier context deadline or cancellation.
 A read completing at or after the deadline, or after cancellation, cannot
 confirm submission. Observation never resends text or Enter.
+
+Codex retains state evidence because children launched with an older retained
+hook executable do not count Codex starts. Their whole turn can still fall
+between successful observations, including before the first, and return
+unconfirmed until relaunched; the 100 ms sleep does not bound successful-read
+gaps. Current hooks have a narrower residual: a permission request recorded
+after Enter can hold a start with no turn ID and nothing to clear, so
+`codexHeldTurnSQL` stays a no-op. A Stop before the first successful activity
+observation can then leave no proof. A held start with a new ID counts normally.
 
 Codex's allowance follows 953 false-unconfirmed sends measured on 2026-11-18
 through 2026-11-25: estimated Enter-to-UserPromptSubmit p50 10.7 s and p95
@@ -13260,10 +13286,14 @@ in the [caller contract](caller-contract.md#ordinary-text-submission); the call
 itself never retries text or Enter.
 
 The send retains the path it first sampled: readiness `waiting` takes the
-existing waiting fallback with one paste, one Enter and empty success, without
-hook confirmation; a pending-origin `allow_pending` send racing readiness
+waiting fallback with one paste, one Enter and the ordinary observation above;
+a pending-origin `allow_pending` send racing readiness
 keeps the pending observation and result above. Manual `no_enter` followed by
 Enter-only or `key: Enter` also needs no `allow_pending` once waiting.
+Waiting Codex manual operations (`no_enter`, Enter-only, key, pane hash and
+permission answers) retain transport-only success. Pending Enter-only and
+pane-hash text with Enter retain their bounded hook observation; working-origin
+sends and Claude routing are unchanged.
 
 **Must use:** Claude fallback readiness goes through `sendKeysRun.waitTerminalRaw`
 in `pkg/api/sendkeys_terminal.go` and the optional `PaneTerminalTmux` capability.
@@ -13464,7 +13494,7 @@ retained and input is never replayed. Outside writers must remain excluded.
 Paste failures use `deliveryError` with conservative attempted-byte and Enter
 facts, without native request identity or proof. They bypass manual transport's
 Enter-retry advice. `sendKeysAction` records possible paste delivery as
-`text_sent`. Pending-Codex hook observation runs only after transport succeeds.
+`text_sent`. Codex fallback observation runs only after transport succeeds.
 
 `ComposeLaunch` sets `CreateRequest.OrdinaryInputSafe` from
 `inputdelivery.SafeArgs`; relaunches do not acquire a fresh-composer contract.
@@ -22576,8 +22606,8 @@ adds it here.
   is replayed automatically. Re-issue the same delivery request to observe
   exact late transcript proof while the [ordinary-input guards](#ordinary-input-delivery) allow it;
   an unresolved owner blocks new native text and fallback resends. Fallback
-  pending Codex and Claude observation uses hook state without claiming exact
-  text proof.
+  submission observation uses bounded hook activity without claiming exact text
+  proof; see [Ordinary input delivery](#ordinary-input-delivery).
   Pane text and hook state do not prove native submission (see
   [Ordinary text submission](caller-contract.md#ordinary-text-submission)).
 - Cursor's `gateway_refused` establishes that the gateway discarded the text

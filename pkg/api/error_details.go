@@ -301,9 +301,12 @@ type PaneKeySentDetails struct {
 // manual, permission-pane and pause input and its cleanup, refused or failed
 // Codex fallback paste, pending ordinary or fresh waiting Claude fallback text
 // refused before input (not_started, including no_enter and cancellation),
-// pending Codex/Claude fallback without bounded hook observation, fresh Claude
-// text plus Enter without an owned turn start, or a Cursor submission its
-// gateway refused. See [SendKeys] and its caller-contract link for scope.
+// failed bounded hook observation for pending Codex/Claude fallback with Enter
+// or ordinary fallback text plus Enter to a Codex row first read waiting,
+// fresh Claude text plus Enter without an owned turn start, or a Cursor
+// submission its gateway refused. Waiting Codex no_enter, key, pane-hash,
+// Enter-only and answer operations do not gain this hook-observation envelope.
+// See [SendKeys] and its caller-contract link for scope.
 // Outcome is not_started, partial_input_unconfirmed, submission_unconfirmed
 // or gateway_refused (KeysSent and EnterMayHaveBeenSent true, Phase
 // enter_attempted, Reason the gateway's recorded reason; nothing

@@ -39,6 +39,11 @@ type HookGate struct {
 	// (codexTurnSet). CodexToolTurn (PreToolUse, PostToolUse) adds a
 	// condition to the move to working: the turn must be the row's current,
 	// not-ended turn (codexToolTurnCurrentSQL), or the hook is a soft refresh.
+	// CodexTurnStart also counts the start in spawns.turn_starts on a Codex
+	// row whose session is SessionID or is not bound yet, even when CodexTurn
+	// is empty or repeated. A held start counts only when its existing write
+	// applies; an absent/repeated turn with nothing to clear remains a no-op.
+	// This changes no hook outcome or parent gate.
 	CodexTurn      string
 	CodexTurnStart bool
 	CodexTurnEnd   bool

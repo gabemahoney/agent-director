@@ -51,6 +51,25 @@ func (f *v5Store) rrRestore(r rrReset, version int64) (store.CondResult, error) 
 	return f.s.RestoreAfterFailedReuse(r.id, version, r.prior, rrFailedAt)
 }
 
+// b.jf1: reusing Codex as Codex resets its counter; a failed launch restores
+// the previous launch's counter, as the provider-switch fixture does.
+func TestCodexReuseTurnStarts(t *testing.T) {
+	f := newV5Store(t)
+	id := seedReuseRow(t, f, reuseSpec{opts: []apitest.SpawnOption{apitest.WithTurnStarts(rrTurnStarts)}}).id
+	fresh := reuseFresh("", false)
+	fresh.Agent = store.AgentCodex
+	r := rrDoReset(t, f, id, fresh)
+	if row, err := f.s.GetSpawn(id); err != nil || row.Agent != store.AgentCodex || row.TurnStarts != 0 {
+		t.Fatalf("reused Codex = %+v, %v; want TurnStarts 0", row, err)
+	}
+	if res, err := f.rrRestore(r, r.version); err != nil || res != store.CondApplied {
+		t.Fatalf("RestoreAfterFailedReuse = %v, %v", res, err)
+	}
+	if row, err := f.s.GetSpawn(id); err != nil || row.Agent != store.AgentCodex || row.TurnStarts != rrTurnStarts {
+		t.Fatalf("restored Codex = %+v, %v; want TurnStarts %d", row, err, rrTurnStarts)
+	}
+}
+
 // rrStorageClass distinguishes an empty blob from NULL for restoration checks.
 func rrStorageClass(t *testing.T, f *v5Store, id, column string) string {
 	t.Helper()

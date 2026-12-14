@@ -236,6 +236,12 @@ func TestNoPermissionRequestNeverHeld(t *testing.T) {
 			e := newKillEnv(t)
 			e.rowAgent = store.AgentCodex
 			r := e.seedRow(t, killRowSpec{State: state, RelayOn: true})
+			if state == store.StateWaiting {
+				e.onceAfter(t, tmux.CallSendEnter, "owned submit", func() (bool, string) {
+					a := storefix.ApplyAgentHook(t, e.st, r.ID, "UserPromptSubmit", "", storefix.HookAgent("codex"))
+					return a.Applied, a.Reason
+				})
+			}
 
 			run := runVerb(e, func() (api.SendKeysResult, error) {
 				return e.sendKeys(api.SendKeysParams{InstanceID: r.ID, Text: "go"})
@@ -251,6 +257,10 @@ func TestNoPermissionRequestNeverHeld(t *testing.T) {
 		p := newCodexPAEnv(t)
 		r7Acked(t, p)
 		p.prove(t, turnEnd())
+		p.onceAfter(t, tmux.CallSendEnter, "owned submit", func() (bool, string) {
+			a := storefix.ApplyAgentHook(t, p.st, p.r.ID, "UserPromptSubmit", "", storefix.HookAgent("codex"))
+			return a.Applied, a.Reason
+		})
 		if run := p.sendKeysRun(p.plain("go")); run.err != nil || !slices.Equal(paKinds(run.calls), codexPasteCalls) {
 			t.Errorf("send-keys = %v, calls %v; want it typed", run.err, paKinds(run.calls))
 		}

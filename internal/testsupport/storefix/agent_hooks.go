@@ -305,6 +305,12 @@ func FireHook(s *store.Store, id, event, sessionID string, parentPID int, parent
 		}
 		// As Handle: a hook with an agent_id records no session id or path.
 		gate.SessionID = res.SessionID
+		// Match Handle's codexTurnGate for starts: only a classified main-thread
+		// UserPromptSubmit counts, including one without a turn ID. Do not infer
+		// a main thread for fixture payloads lacking the session/transcript pair.
+		if res.MainThread && res.EventName == "UserPromptSubmit" {
+			gate.CodexTurnStart, gate.CodexTurn = true, res.TurnID
+		}
 		if res.AgentID != "" {
 			in.jsonlPath, in.jsonlPresent = "", false
 		}

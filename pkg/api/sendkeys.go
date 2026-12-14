@@ -291,7 +291,7 @@ type SendKeysEnv struct {
 	IntentHold time.Duration
 	// Sleep pauses between native readiness, drain and submission checks,
 	// pending or fresh waiting Claude fallback's readiness and settle,
-	// pending fallback hook checks, fresh Claude text-plus-Enter turn-start
+	// pending fallback and waiting ordinary Codex hook checks, fresh Claude turn-start
 	// checks, Cursor gateway verdict reads, and paced Claude typing's pieces
 	// and Enter. An injected Sleep ignores Context, so Claude readiness and
 	// fallback submission observation check Context after each pause, and
@@ -418,7 +418,13 @@ type sendKeysGuard struct {
 // checked before each later piece and the Enter (typePaced, pacedRefusal;
 // b.vr5). Longer than pacedTextMaxBytes it is refused not_started before any
 // input or durable input record.
-// Pending Codex and Claude fallback input gets bounded hook observation.
+// Pending Codex and Claude fallback input with Enter, and ordinary fallback
+// text plus Enter to a Codex row first read waiting, get bounded hook
+// observation. Codex accepts an owned turn-start counter increase or observed
+// working, ask_user or check_permission on the same launch, with a known
+// session unchanged; first session binding is allowed. The counter baseline
+// is the admitted row before input. Waiting Codex no_enter, key, pane-hash,
+// Enter-only and answer operations retain their transport-only result.
 // Fresh waiting Claude text plus Enter requires an owned turn-start counter
 // increase on the same launch and session, even if Stop has returned the row
 // to waiting; missing proof returns legacy [ErrSubmissionUnconfirmed] details.
@@ -837,7 +843,8 @@ func (r *sendKeysRun) run(params SendKeysParams) (resultErr error) {
 func (r *sendKeysRun) sendPrepared(plan sendKeysPlan, params SendKeysParams) error {
 	// Retain the Codex path first sampled, including when admission accepts a
 	// concurrent Readiness Move. Pending-origin sends keep their hook check;
-	// waiting-origin sends keep today's empty manual success result.
+	// waiting-origin ordinary fallback also checks, while manual input keeps
+	// its transport result. The admitted row retains the pre-input baseline.
 	row := r.row
 	if plan.enter {
 		// A literal retry after a text call with Enter would type the text
@@ -852,8 +859,13 @@ func (r *sendKeysRun) sendPrepared(plan sendKeysPlan, params SendKeysParams) err
 	}
 	err := r.send(plan, params)
 	r.facts.keysFacts = r.found
-	if err == nil && !r.automatic && row.State == store.StatePending && plan.enter && (row.Agent == store.AgentCodex || r.terminal != nil) {
-		return r.confirmLegacySubmission(row)
+	if err == nil && !r.automatic && plan.enter {
+		if row.Agent == store.AgentCodex && (row.State == store.StatePending || row.State == store.StateWaiting && r.ordinary) {
+			return r.confirmLegacySubmission(r.row)
+		}
+		if row.State == store.StatePending && r.terminal != nil {
+			return r.confirmLegacySubmission(row)
+		}
 	}
 	if err == nil && r.freshClaude && plan.enter {
 		return r.confirmLegacySubmission(r.row)
@@ -1427,8 +1439,9 @@ func isInteractiveState(state string) bool {
 //     relay-guard reread, a change of input authority (launch, session, pane
 //     or process), cancellation or the call's deadline (outcome
 //     partial_input_unconfirmed: part or all of the text may be typed,
-//     unsubmitted); pending Codex or Claude fallback lacks bounded hook-derived
-//     submission observation, or fresh waiting Claude text plus Enter lacks
+//     unsubmitted); pending Codex or Claude fallback with Enter, or ordinary
+//     fallback text plus Enter to a Codex row first read waiting, lacks bounded
+//     hook-derived submission observation; or fresh waiting Claude text plus Enter lacks
 //     an owned turn start on the same launch and session; or a Cursor row's
 //     gateway refused the submission (outcome gateway_refused). Structured
 //     outcomes distinguish no input, partial text, possible Enter delivery
@@ -1492,8 +1505,9 @@ func (c *Client) SendKeys(params SendKeysParams) (SendKeysResult, error) {
 // pending or fresh waiting Claude fallback's readiness wait (not_started with
 // nothing typed), input admission, intent commits and macOS paced Claude
 // typing's pauses and between-piece checks (not_started before the first piece,
-// partial_input_unconfirmed after one), pending fallback hook observation and
-// fresh Claude text-plus-Enter turn-start observation (submission remains
+// partial_input_unconfirmed after one), pending fallback and waiting ordinary
+// Codex hook observation, and fresh Claude text-plus-Enter turn-start
+// observation (submission remains
 // unknown after input). Fresh no_enter has readiness but no submission
 // observation; a key Enter retains its transport-only result. Other errors
 // keep their existing classifications. A begun transport can still be

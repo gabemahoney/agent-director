@@ -254,18 +254,20 @@ func TestImagePostToolUsePayloadFm1(t *testing.T) {
 // TestCodexLifecycleSequence: one agent's hooks in order move its row from
 // pending through a turn and back (SessionStart, UserPromptSubmit, Stop,
 // UserPromptSubmit, Interrupt), each step one write.
+// b.jf1: only the two prompt submissions advance the launch's counter.
 func TestCodexLifecycleSequence(t *testing.T) {
 	const id = "cx-sequence"
 	st, _ := cxSeed(t, id, store.StatePending)
 	steps := []struct {
 		fixture string
 		want    string
+		turns   int64
 	}{
-		{"session-start-startup.json", store.StateWaiting},
-		{"user-prompt-submit.json", store.StateWorking},
-		{"stop.json", store.StateWaiting},
-		{"user-prompt-submit.json", store.StateWorking},
-		{"interrupt.json", store.StateWaiting},
+		{"session-start-startup.json", store.StateWaiting, 0},
+		{"user-prompt-submit.json", store.StateWorking, 1},
+		{"stop.json", store.StateWaiting, 1},
+		{"user-prompt-submit.json", store.StateWorking, 2},
+		{"interrupt.json", store.StateWaiting, 2},
 	}
 	for i, s := range steps {
 		prior := mustGetSpawn(t, st, id)
@@ -274,6 +276,31 @@ func TestCodexLifecycleSequence(t *testing.T) {
 		if row.State != s.want || row.RowVersion != prior.RowVersion+1 {
 			t.Errorf("step %d (%s): state %q, row_version %d; want %q, %d", i, s.fixture, row.State, row.RowVersion, s.want, prior.RowVersion+1)
 		}
+		if row.TurnStarts != s.turns {
+			t.Errorf("step %d (%s): TurnStarts = %d; want %d", i, s.fixture, row.TurnStarts, s.turns)
+		}
+	}
+}
+
+// b.jf1: real Handle classification admits only main-thread prompt starts.
+func TestCodexPromptTurnStartsHandle(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		extra map[string]any
+		turns int64
+	}{
+		{"main", nil, 1},
+		{"main without turn ID", map[string]any{"turn_id": ""}, 1},
+		{"subagent", map[string]any{"agent_id": "child-thread"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const id = "cx-prompt-counter"
+			st, _ := cxSeed(t, id, store.StateWaiting)
+			cxFire(t, st, id, cxOwn(t, st, id), cxFixture(t, "user-prompt-submit.json", tc.extra))
+			if row := mustGetSpawn(t, st, id); row.TurnStarts != tc.turns {
+				t.Errorf("Handle UserPromptSubmit: TurnStarts = %d; want %d", row.TurnStarts, tc.turns)
+			}
+		})
 	}
 }
 
@@ -295,6 +322,14 @@ func TestCodexWorkingHold(t *testing.T) {
 
 			if row := mustGetSpawn(t, st, id); row.State != store.StateCheckPermission {
 				t.Errorf("State = %q; want check_permission (the open request holds the move to working)", row.State)
+			}
+			// b.jf1: recording a new prompt turn under the hold counts once.
+			wantTurns := int64(0)
+			if fixture == "user-prompt-submit.json" {
+				wantTurns = 1
+			}
+			if row := mustGetSpawn(t, st, id); row.TurnStarts != wantTurns {
+				t.Errorf("held %s: TurnStarts = %d; want %d", fixture, row.TurnStarts, wantTurns)
 			}
 			if got := run.lines("ad.hook.ignored"); len(got) != 0 {
 				t.Errorf("ad.hook.ignored lines = %v; want none (the hook is the agent's own, only the move is held)", got)
@@ -321,6 +356,10 @@ func TestCodexReviewThread(t *testing.T) {
 				run := cxFire(t, st, id, cxOwn(t, st, id), payload)
 				if got := mustGetSpawn(t, st, id).State; got != store.StateWorking {
 					t.Errorf("state after %s = %q; want working", fixture, got)
+				}
+				// b.jf1: a review thread moves state but is no main turn start.
+				if row := mustGetSpawn(t, st, id); row.TurnStarts != 0 {
+					t.Errorf("review %s: TurnStarts = %d; want 0", fixture, row.TurnStarts)
 				}
 				if got := run.lines("ad.hook.ignored"); len(got) != 0 {
 					t.Errorf("ad.hook.ignored lines = %v; want none", got)

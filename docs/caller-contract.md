@@ -2096,9 +2096,13 @@ Enter, with Claude's encoding described under [Manual input
 ownership](#manual-input-ownership). Paste framing requires the application to
 have enabled bracketed paste; it does not establish composer readiness.
 
-After successful pending Codex fallback transport, the call observes the same
-launch for up to 20 s for hook-derived `working`, `ask_user` or
-`check_permission`: startup hooks can lag accepted input. Pending Claude
+After successful ordinary Codex fallback transport first read as `waiting`,
+or Codex fallback with Enter first read as `pending`, the call observes the
+same launch for up to 20 s. Proof is an owned main-thread `UserPromptSubmit`
+after the pre-input baseline, even if the turn has already stopped, or an
+observed `working`, `ask_user` or `check_permission`. A known session must
+stay unchanged; its first binding is allowed. This covers first and later
+ordinary sends to a waiting row. Pending Claude
 fallback observes for up to 10 s after its readiness checks: the first turn
 can wait for the user's SessionStart hooks to finish.
 [Fresh waiting Claude input](#fresh-claude-input) requires an owned turn start instead.
@@ -2109,6 +2113,14 @@ Without that activity it returns `ErrSubmissionUnconfirmed` with
 an `outcome`. Read the pane and state instead of resending. Other fallback
 success returns `{}`; Cursor's verdict is described below.
 
+A child retaining an older hook executable can still return unconfirmed
+when its whole turn falls between successful observations, including before
+the first. Relaunching it enables the durable turn-start proof. With current
+hooks, a permission request recorded after Enter can hold a
+`UserPromptSubmit` with no turn ID; if that held report leaves no turn-start
+proof and Stop precedes the first activity observation, submission can also
+remain unconfirmed. Neither case authorizes resending.
+
 For Claude, if `read-pane` still shows the whole text unsubmitted in Claude
 Code's input box and no dialog is open, one Enter-only
 `agent-director send-keys --instance-id <id> --text ""` submits it. Do not
@@ -2116,8 +2128,8 @@ repeat the text or send another Enter automatically.
 
 The path is chosen from the state the send first reads. A Codex send that
 first reads readiness `waiting` uses the waiting fallback path without
-`allow_pending`: one paste and one Enter, returning `{}` without waiting
-for hook confirmation. An `allow_pending` send that first reads `pending`
+`allow_pending`: one paste and one Enter, followed by the observation above.
+An `allow_pending` send that first reads `pending`
 keeps the pending path and its result if readiness moves the row before
 input admission. That move permits no unrelated change of input authority.
 
@@ -2296,6 +2308,8 @@ object and make no transcript-confirmation claim. Cursor sends with Enter also
 check for [gateway refusal](#cursor-input-outcomes). They serialize with ordinary
 delivery. Fresh Claude `no_enter` text also takes the
 [startup readiness checks](#fresh-claude-input).
+Waiting Codex manual sends do not take the ordinary fallback's turn-start
+observation; pending Codex Enter-only and pane-hash sends have the exception below.
 
 Unpaced pane text of at most 16000 bytes is typed in one literal send.
 For Claude, the requested Enter after nonempty literal text is CSI-u Enter
