@@ -1446,6 +1446,9 @@ destructive *additions*.
 
 1. **Also delete the store and templates? (`--purge`)**
 
+   Obtain the install's `--symlink-dir` (default `~/.local/bin`) and pass the
+   same value to uninstall, so its link and restore copies are found.
+
    - *What this is:* by default uninstall removes program/layout resources and
      hooks but leaves `~/.config/agent-director/` itself in place — so
      `state.db` (the SQLite database with every Spawn's id,
@@ -1463,6 +1466,9 @@ destructive *additions*.
      If `[store] db_path` puts the store outside the AD directory,
      **purge also deletes that configured store**. See the
      [file inventory and retention rules](https://github.com/gabemahoney/agent-director/blob/main/docs/install.md#uninstall).
+     Confirmed purge also deletes matching restore copies an interrupted
+     upgrade kept in `--symlink-dir` or beside the configured store. Tell the
+     operator this removes those copies as a recovery option.
    - *Options:*
      - **(a) Keep state (default).** Re-installing later picks up
        your existing Spawn history and templates.
@@ -1486,14 +1492,27 @@ destructive *additions*.
 2. **Skip the script's `[y/N]` safety prompt? (`--force`)** *(only ask if (b) above was chosen)*
 
    - *What this is:* with `--purge`, `uninstall.sh` prints
-     `uninstall.sh: --purge will rm -rf <root>[<store clause>][, and
+     `uninstall.sh: --purge will rm -rf <root>[<store clause>][<restore-copy clause>][, and
      also remove these other AD directories ...: <path> (<what it is>),
      ...] — proceed? [y/N]` before it removes or changes anything,
      and reads the reply from stdin. The store clause lists the exact
      physical file paths to remove and any directories it leaves, from
      the inventory taken before the prompt, or says the store's location
-     could not be read. For retained files, follow
-     [purge recovery](https://github.com/gabemahoney/agent-director/blob/main/docs/operator-actions.md#uninstallsh-leaves-outside-store-files).
+     could not be read. The restore-copy clause follows it, before other AD
+     directories:
+     - With copies to remove:
+       `, and remove these restore copies an interrupted upgrade kept: <p1>, <p2>`.
+     - If entries are also left, append:
+       `; leave <q1>, <q2> (named like restore copies, but not as install.sh makes them)`.
+     - With only entries to leave:
+       `, and leave <q1>, <q2> (named like restore copies, but not as install.sh makes them)`.
+
+     Paths are physical and comma-separated, link-directory entries sorted
+     by name first, then sentinel-copy entries sorted by name. No clause is
+     added when neither list has entries. For retained store files, follow
+     [purge recovery](https://github.com/gabemahoney/agent-director/blob/main/docs/operator-actions.md#uninstallsh-leaves-outside-store-files);
+     for restore-copy entries, follow
+     [retained-copy cleanup](https://github.com/gabemahoney/agent-director/blob/main/docs/operator-actions.md#uninstallsh-leaves-restore-copies).
      `--force` suppresses that prompt. Your tool call gives
      the script no stdin, so the prompt gets no reply: the script then
      exits 1, with nothing removed or changed.
@@ -1706,10 +1725,22 @@ destructive *additions*.
   under question 1 (`uninstall.sh: purged <dir> (<what it is>)` for each;
   a link is removed as a link), plus the configured outside store
   described under question 1. One summary lists the removed store paths;
-  use the linked purge recovery for retained files.
+  use the linked purge recovery for retained store files.
+  For restore copies, follow the
+  [copy inventory](https://github.com/gabemahoney/agent-director/blob/main/docs/install.md#uninstall)
+  and [retained-copy cleanup](https://github.com/gabemahoney/agent-director/blob/main/docs/operator-actions.md#uninstallsh-leaves-restore-copies).
+  Stdout reports each result exactly:
+  - `uninstall.sh: purged restore copy <path> (kept by an interrupted upgrade)`
+  - `uninstall.sh: left <path> (named like a restore copy, but not as install.sh makes it); delete it yourself if it is not needed`
+
+  Failed removal reports on stderr
+  `uninstall.sh: could not remove restore copy <path>; delete it yourself if it is not needed`;
+  it does not change the exit status. A plain uninstall does not inventory
+  or report these external copies; an aborted purge removes none and prints
+  no restore-copy result lines.
   Unless `--force` is supplied, it first prints the prompt of question 2,
-  which names each directory and any outside store, and reads one reply
-  line from stdin, before anything is removed or changed
+  which names each directory, any outside store and restore-copy entries,
+  and reads one reply line from stdin, before anything is removed or changed
   (but after the `settings.json` symlink check above). Then:
   - `y`, `Y`, `yes` or `YES` (or `--force`): the purge runs. A
     symlinked `config.toml` it cannot write through is not refused:

@@ -87,11 +87,24 @@
 #                        names are listed and left. If config.toml cannot be read,
 #                        name the refusal and leave any external store.
 #                        A symlinked AD root keeps its target and store.
+#                        Also remove exact-name restore copies kept by an
+#                        interrupted upgrade: agent-director.restore-<8
+#                        digits>-<6 digits>.<6 ASCII letters or digits> in
+#                        --symlink-dir, and migrate-authorized.restore-...
+#                        beside a readable configured store (non-linked AD
+#                        root only). A link copy must be a real directory
+#                        holding only an agent-director symlink; a sentinel
+#                        copy must be a regular file, not a link. Name other
+#                        shapes and leave them. Recheck before deletion;
+#                        removal failures are reported without changing the
+#                        exit status. A plain uninstall or aborted purge
+#                        removes no external restore copies and prints no
+#                        restore-copy result lines.
 #                        Every *.aside-* directory is left (it may hold data an operator
 #                        did not choose), and named. Requires --force or
 #                        an interactive confirmation, which names each
-#                        AD directory and external store file, asked before
-#                        anything is removed or changed.
+#                        AD directory, external store file and restore-copy
+#                        entry, asked before anything is removed or changed.
 #   --force              Skip the --purge confirmation prompt.
 #   --mcp-also           Also run `claude mcp remove agent-director`
 #                        through the Claude Code program install.sh runs:
@@ -109,7 +122,8 @@
 #                        stderr; every other step still runs, and the
 #                        script then exits 6.
 #   --symlink-dir <dir>  Look for the PATH symlink at <dir>; default
-#                        is ~/.local/bin.
+#                        is ~/.local/bin. Pass the same directory the
+#                        install used, including for restore-copy cleanup.
 #
 # HOME must be set to the user's home directory, an absolute path: every
 # path above is built from it. With HOME unset, empty or relative the script
@@ -1243,29 +1257,25 @@ fi
 purge_store_files=()
 purge_store_left=()
 purge_store_prompt=""
+purge_store_sentinel=""
+# Link copies need the same coverage even when the root is a link or the
+# store reader refuses the config. Only real directory purges cover files.
+purge_covered_dirs=()
+if [[ "$PURGE" -eq 1 ]]; then
+    for purge_dir in "$DEFAULT_INSTALL_ROOT" ${purge_extras[@]+"${purge_extras[@]}"}; do
+        [[ ! -L "$purge_dir" && -d "$purge_dir" ]] || continue
+        if purge_dir_phys="$(cd -P -- "$purge_dir" 2>/dev/null && pwd -P && printf .)"; then
+            purge_dir_phys="${purge_dir_phys%.}"
+            purge_dir_phys="${purge_dir_phys%$'\n'}"
+            purge_covered_dirs+=("$purge_dir_phys")
+        fi
+    done
+fi
 if [[ "$PURGE" -eq 1 && "$ROOT_IS_LINK" -eq 0 ]]; then
     if purge_store_out="$(ad_store_db_path "$CONFIG_TOML" "$HOME" "$DEFAULT_INSTALL_ROOT" 2>&1)"; then
         purge_store_db="$purge_store_out"
         purge_store_clean="$(ad_clean_path "$purge_store_db")"
         purge_store_sentinel="$(ad_sentinel_path "$purge_store_db")"
-        if purge_root_phys="$(cd -P -- "$DEFAULT_INSTALL_ROOT" 2>/dev/null && pwd -P && printf .)"; then
-            purge_root_phys="${purge_root_phys%.}"
-            purge_root_phys="${purge_root_phys%$'\n'}"
-        else
-            purge_root_phys=""
-        fi
-        purge_covered_dirs=()
-        if [[ -n "$purge_root_phys" ]]; then
-            purge_covered_dirs+=("$purge_root_phys")
-        fi
-        for purge_extra in ${purge_extras[@]+"${purge_extras[@]}"}; do
-            [[ ! -L "$purge_extra" && -d "$purge_extra" ]] || continue
-            if purge_extra_phys="$(cd -P -- "$purge_extra" 2>/dev/null && pwd -P && printf .)"; then
-                purge_extra_phys="${purge_extra_phys%.}"
-                purge_extra_phys="${purge_extra_phys%$'\n'}"
-                purge_covered_dirs+=("$purge_extra_phys")
-            fi
-        done
         purge_store_seen=()
         purge_store_remove_names=""
         purge_store_left_names=""
@@ -1340,6 +1350,80 @@ if [[ "$PURGE" -eq 1 && "$ROOT_IS_LINK" -eq 0 ]]; then
     fi
 fi
 
+# Match the shapes ad_restore_copy makes without following a final link.
+# Include hidden entries: even one extra entry makes a link-copy directory
+# somebody else's to inspect. Keep these glob options local to the check.
+# Must use: inventory and the removal recheck must both use this check.
+ad_restore_copy_shape() (
+    local path="$1" kind="$2"
+    local GLOBIGNORE=
+    if [[ "$kind" == sentinel ]]; then
+        [[ ! -L "$path" && -f "$path" ]]
+    else
+        [[ ! -L "$path" && -d "$path" && -r "$path" && -x "$path" ]] || return 1
+        shopt -s nullglob dotglob
+        local -a entries=("$path"/*)
+        [[ "${#entries[@]}" -eq 1 && -L "$path/agent-director" ]]
+    fi
+)
+
+# Inventory once, before confirmation: physical parents survive teardown of
+# aliases, while final links are kept as links. Globs only enumerate names;
+# removal below uses individual inventoried paths and checks shapes again.
+# Must use: any new restore-copy discovery must use this inventory.
+purge_restore_paths=()
+purge_restore_kinds=()
+purge_restore_removable=()
+purge_restore_remove_names=""
+purge_restore_left_names=""
+purge_restore_prompt=""
+ad_inventory_restore_copies() {
+    local dir="$1" base="$2" kind="$3" phys covered path suffix
+    local LC_ALL=C GLOBIGNORE=
+    local pattern='^[0-9]{8}-[0-9]{6}\.[A-Za-z0-9]{6}$'
+    if ! phys="$(cd -P -- "$dir" >/dev/null 2>&1 && pwd -P && printf .)"; then
+        return 0
+    fi
+    phys="${phys%.}"
+    phys="${phys%$'\n'}"
+    for covered in ${purge_covered_dirs[@]+"${purge_covered_dirs[@]}"}; do
+        case "$phys" in
+            "$covered"|"${covered%/}/"*) return 0 ;;
+        esac
+    done
+    # Bash sorts this inventory by name in the C locale, independently for
+    # the link directory first and then the sentinel's directory.
+    for path in "${phys%/}/${base}.restore-"*; do
+        [[ -e "$path" || -L "$path" ]] || continue
+        suffix="${path#"${phys%/}/${base}.restore-"}"
+        [[ "$suffix" =~ $pattern ]] || continue
+        purge_restore_paths+=("$path")
+        purge_restore_kinds+=("$kind")
+        if ad_restore_copy_shape "$path" "$kind"; then
+            purge_restore_removable+=(1)
+            purge_restore_remove_names="${purge_restore_remove_names:+$purge_restore_remove_names, }$path"
+        else
+            purge_restore_removable+=(0)
+            purge_restore_left_names="${purge_restore_left_names:+$purge_restore_left_names, }$path"
+        fi
+    done
+}
+if [[ "$PURGE" -eq 1 ]]; then
+    ad_inventory_restore_copies "$SYMLINK_DIR" agent-director link
+    if [[ -n "$purge_store_sentinel" ]]; then
+        purge_sentinel_dir="${purge_store_sentinel%/*}"
+        ad_inventory_restore_copies "${purge_sentinel_dir:-/}" migrate-authorized sentinel
+    fi
+    if [[ -n "$purge_restore_remove_names" ]]; then
+        purge_restore_prompt=", and remove these restore copies an interrupted upgrade kept: $purge_restore_remove_names"
+        if [[ -n "$purge_restore_left_names" ]]; then
+            purge_restore_prompt="${purge_restore_prompt}; leave $purge_restore_left_names (named like restore copies, but not as install.sh makes them)"
+        fi
+    elif [[ -n "$purge_restore_left_names" ]]; then
+        purge_restore_prompt=", and leave $purge_restore_left_names (named like restore copies, but not as install.sh makes them)"
+    fi
+fi
+
 # --------------------------------------------------------------------
 # --purge confirmation (b.nw5). Asked here, before anything is removed
 # or changed, as config.toml's symlink check below depends on it; and
@@ -1352,7 +1436,7 @@ fi
 
 purge_aborted=0
 if [[ "$PURGE" -eq 1 && "$FORCE" -eq 0 ]]; then
-    purge_prompt="uninstall.sh: --purge will rm -rf ${DEFAULT_INSTALL_ROOT}${purge_store_prompt}"
+    purge_prompt="uninstall.sh: --purge will rm -rf ${DEFAULT_INSTALL_ROOT}${purge_store_prompt}${purge_restore_prompt}"
     if [[ "${#purge_extras[@]}" -gt 0 ]]; then
         purge_prompt="${purge_prompt}, and also remove these other AD directories (a link is removed as a link, never what it points to):"
         for ((i = 0; i < ${#purge_extras[@]}; i++)); do
@@ -1859,6 +1943,28 @@ if [[ "$PURGE" -eq 1 ]]; then
     for ((i = 0; i < ${#purge_extras[@]}; i++)); do
         rm -rf "${purge_extras[$i]}"
         echo "uninstall.sh: purged ${purge_extras[$i]} (${purge_extra_kinds[$i]})"
+    done
+    for ((i = 0; i < ${#purge_restore_paths[@]}; i++)); do
+        f="${purge_restore_paths[$i]}"
+        [[ -e "$f" || -L "$f" ]] || continue
+        if [[ "${purge_restore_removable[$i]}" -eq 0 ]] \
+            || ! ad_restore_copy_shape "$f" "${purge_restore_kinds[$i]}"; then
+            echo "uninstall.sh: left $f (named like a restore copy, but not as install.sh makes it); delete it yourself if it is not needed"
+            continue
+        fi
+        purge_restore_failed=0
+        if [[ "${purge_restore_kinds[$i]}" == link ]]; then
+            if ! rm -f -- "$f/agent-director" || ! rmdir -- "$f"; then
+                purge_restore_failed=1
+            fi
+        elif ! rm -f -- "$f"; then
+            purge_restore_failed=1
+        fi
+        if [[ "$purge_restore_failed" -eq 1 ]]; then
+            echo "uninstall.sh: could not remove restore copy $f; delete it yourself if it is not needed" >&2
+        else
+            echo "uninstall.sh: purged restore copy $f (kept by an interrupted upgrade)"
+        fi
     done
 fi
 

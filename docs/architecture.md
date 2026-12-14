@@ -15892,6 +15892,8 @@ install-time](#schema-migration-at-install-time), and
 the new directory beside the install root as
 `~/.config/agent-director.after-upgrade-<YYYYmmdd-HHMMSS>` with a suffix on
 a clash; the retained linked-directory restore branch is described there.
+Confirmed purge also cleans up matching external restore copies under the
+bounded [uninstall inventory](#uninstall-semantics).
 
 The install root is `layout.Dir` under `$HOME`: the installer reads no
 `XDG_CONFIG_HOME`. `~/.config` is the directory it lives under, and the
@@ -16540,9 +16542,8 @@ link is removed as a link, never what it points to): every kept
 and a compatibility link. A `*.aside-*` directory, which an operator set
 aside to settle `ErrMoveConflict`, is never removed: it may hold data the
 operator did not choose, so it is left and named. `rm -rf` removes a symlink under
-`~/.config/agent-director`, never the file it points to. Restore copies
-outside the directories removed by `--purge`, including a managed PATH-link
-copy, survive it.
+`~/.config/agent-director`, never the file it points to. It also removes
+matching external restore copies as described below.
 
 For a non-symlinked AD root, purge resolves `[store] db_path` with the same
 `ad_store_db_path` reader as install, before the prompt and config edit,
@@ -16568,13 +16569,47 @@ store resolution. The inventory and retention rules belong in
 [Uninstall](install.md#uninstall); recovery and unchanged exit statuses are in
 [retained outside-store files](operator-actions.md#uninstallsh-leaves-outside-store-files).
 
+**Must use:** All restore-copy cleanup must use `ad_restore_copy_shape` for
+inventory and removal shape checks, and `ad_inventory_restore_copies` for
+the shared physical-parent and name inventory.
+
+Purge inventories external restore copies once before confirmation, using
+physical parent paths without following final links. Operators must pass the
+same `--symlink-dir` the install used. Its physical directory is scanned even
+when the install root is linked or store resolution fails. Sentinel copies
+are scanned beside `ad_sentinel_path` only after successful store resolution
+for a non-symlinked root, even if the live sentinel is absent. A parent under
+a real directory already covered by purge is skipped; a symlinked directory
+purge does not cover its retained target.
+
+Only exact `agent-director.restore-<8 digits>-<6 digits>.<6 ASCII alphanumerics>`
+and corresponding `migrate-authorized.restore-...` names enter the inventory.
+Each directory's names are sorted in the C locale, link copies first, then
+sentinel copies. A link copy is a real, readable, searchable directory holding
+exactly one entry, an `agent-director` symlink (dangling is allowed); hidden
+extra entries invalidate it. A sentinel copy is a regular file, not a link.
+Matching names with other shapes enter the leave list; near misses enter
+neither list. The prompt inserts both lists after the store clause and before
+other AD directories, with the
+[skill's exact wording](../skills/install-agent-director/SKILL.md#operator-dialog-do-before-running-uninstallsh).
+
+After the other AD directories are purged, each inventoried entry still
+present is processed in inventory order. Rejected entries remain rejected;
+accepted entries have their shape checked again. Link-copy removal unlinks
+only the inner link, then removes the empty directory; sentinel removal
+unlinks the individual file. No wildcard delete is used. Each removal or
+retained entry has a stdout result; failed deletion has a stderr note and
+does not change the exit status. A plain uninstall does not inventory or
+report these external copies; an aborted purge removes none and prints no
+restore-copy result lines.
+
 The confirmation is asked before anything is removed or changed: after
 `settings.json`'s symlink check, which `--purge` does not waive, so that
 check's refusal (exit 2) comes before any prompt; and before
 `config.toml`'s, whose outcome it decides (see "A symlinked
 `settings.json` or `config.toml`" above). It names any inventoried outside
-store, or the reader refusal, before the other AD directories, and reads one
-line from stdin. Each reply, and what a caller sees:
+store, or the reader refusal, then restore-copy lists before the other AD
+directories, and reads one line from stdin. Each reply, and what a caller sees:
 
 - **`y`, `Y`, `yes` or `YES`:** the purge runs; exit 0.
 - **any other line:** a declined purge is a plain uninstall, so a

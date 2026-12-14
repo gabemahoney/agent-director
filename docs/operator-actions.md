@@ -1747,6 +1747,19 @@ only if unwanted:
 rm -- '<file>'
 ```
 
+## `uninstall.sh` leaves restore copies
+
+During purge, an entry with an exact copy name but the wrong shape is left,
+with stdout
+`uninstall.sh: left <path> (named like a restore copy, but not as install.sh makes it); delete it yourself if it is not needed`.
+The shape is checked again before deletion; an entry that no longer matches
+is also left. A failed removal reports on stderr
+`uninstall.sh: could not remove restore copy <path>; delete it yourself if it is not needed`.
+It does not change the exit status. Inspect each named path and remove it by
+name only when you are sure it is not needed; a link-copy removal may have
+removed its inner link before failing to remove the directory.
+See the [copy inventory and matching rules](install.md#uninstall).
+
 ## Inspecting a versioned install
 
 Apply the [file-based classification](install.md#choose-the-upgrade-path)
@@ -1904,9 +1917,14 @@ says.
 beside the `<path>` it copies, with its mode: the two installed binaries, the
 migration sentinel beside the store, and the managed PATH link. The link's copy
 is a directory of that name holding the copied link, `agent-director`, in the
-`--symlink-dir` directory. That is outside the install directory, so
-`uninstall.sh --purge` does not remove it. When the upgrade moves the old
-directory, nothing inside the old or new directory is copied: the pre-move
+`--symlink-dir` directory. A sentinel copy may also be outside the install
+directory, beside the configured store. A confirmed `uninstall.sh --purge`
+removes matching copies, including these external ones; pass the same
+`--symlink-dir` the install used (default `~/.local/bin`). Purge is teardown:
+do not run it when you intend to put copies back. See the
+[copy inventory and matching rules](install.md#uninstall).
+When the upgrade moves the old directory, nothing inside the old or new
+directory is copied: the pre-move
 directory, `~/.agent-director.pre-move-<YYYYmmdd-HHMMSS>`, is the copy.
 
 The envelope lists what was kept in `details.copies`, one `{"copy": "<path>",
