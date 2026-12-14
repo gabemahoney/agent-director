@@ -31,6 +31,11 @@ type paneInput struct {
 	box           string
 	submitted     []string
 	onSubmit      func(line string)
+	// b.sk9: singleRead holds writes until Enter (or readPending for no_enter),
+	// modelling a busy Claude reader receiving the whole call in one read.
+	singleRead bool
+	pending    []tmuxfix.SocketCall
+	reads      int
 }
 
 // typedPasteTmux extends the existing Recorder with the load/paste boundary
@@ -83,19 +88,52 @@ func watchPaneInput(e *killEnv, pane string, timeoutsReach bool) *paneInput {
 		if c.Target != pane || !in.reached(err) {
 			return
 		}
+		if c.Key != paneClearKey && c.Call != tmux.CallSendText && c.Call != tmux.CallSendEnter && recordedCall(c) != callEnterKey {
+			return
+		}
+		in.pending = append(in.pending, c)
+		if !in.singleRead || c.Call == tmux.CallSendEnter || recordedCall(c) == callEnterKey {
+			in.readPending(e.rec)
+		}
+	})
+	return in
+}
+
+// readPending releases the queued writes as one reader invocation. In b.sk9's
+// Claude parser, CR after plain text in that read is composer content. CSI-u
+// and modifyOtherKeys Enter are distinct key tokens even after plain text.
+// A paste terminator also separates text from CR, as for the long-text path.
+// The default mode releases each call immediately, preserving the old model.
+func (in *paneInput) readPending(rec *tmuxfix.Recorder) {
+	if len(in.pending) == 0 {
+		return
+	}
+	calls := in.pending
+	in.pending = nil
+	in.reads++
+	literal := false
+	for _, c := range calls {
 		switch {
 		case c.Key == paneClearKey:
 			in.box = in.box[:strings.LastIndex(in.box, "\n")+1]
+			literal = false
 		case c.Call == tmux.CallSendText:
 			in.box += c.Text
+			if c.Text != "" {
+				literal = !c.Paste
+			}
 		case c.Call == tmux.CallSendEnter || recordedCall(c) == callEnterKey:
-			in.submit()
-		default:
-			return
+			encodedEnter := c.KeyBytes == tmux.CSIuEnter || c.KeyBytes == "\x1b[27;1;13~"
+			if in.singleRead && literal && !encodedEnter {
+				in.box += "\r"
+			} else {
+				in.submit()
+			}
+			literal = false
 		}
-		e.rec.SetCapture(c.Socket, pane, in.box)
-	})
-	return in
+	}
+	last := calls[len(calls)-1]
+	rec.SetCapture(last.Socket, last.Target, in.box)
 }
 
 // reached reports whether a keys call that returned err reached the pane.

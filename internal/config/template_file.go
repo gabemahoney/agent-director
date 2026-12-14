@@ -65,21 +65,26 @@ const (
 	AgentOpenCode = "opencode"
 )
 
-// agentPaneOnly owns agent membership and the fixed capability classification.
+// agentCapabilities owns agent membership and fixed terminal capabilities.
 // Keep this dependency-free so hooks can use it without launch, tmux or probe
 // machinery; internal/spawn supplies each lane agent's launch adapter.
-var agentPaneOnly = map[string]bool{
-	AgentClaude:   false,
-	AgentCodex:    false,
-	AgentCursor:   false,
-	AgentDroid:    true,
-	AgentOpenCode: true,
+var agentCapabilities = map[string]struct {
+	paneOnly       bool
+	typedEnterCSIu bool
+}{
+	// b.sk9: CSI-u keeps the submit key separate from preceding literal text
+	// even when Claude reads both terminal writes together.
+	AgentClaude:   {typedEnterCSIu: true},
+	AgentCodex:    {},
+	AgentCursor:   {},
+	AgentDroid:    {paneOnly: true},
+	AgentOpenCode: {paneOnly: true},
 }
 
 // ValidAgent reports whether a is exactly claude, codex, cursor, droid or opencode. The match is
 // case-sensitive and the empty string is not an agent (it means none given).
 func ValidAgent(a string) bool {
-	_, ok := agentPaneOnly[a]
+	_, ok := agentCapabilities[a]
 	return ok
 }
 
@@ -114,4 +119,8 @@ const (
 func ValidDelivery(d string) bool { return d == DeliveryBusySend || d == DeliveryTyped }
 
 // IsPaneOnly identifies the fixed, supervised pane-only capability contract.
-func IsPaneOnly(agent string) bool { return agentPaneOnly[agent] }
+func IsPaneOnly(agent string) bool { return agentCapabilities[agent].paneOnly }
+
+// TypedEnterUsesCSIu selects the submit encoding after nonempty typed text.
+// Empty input, explicit keys, native input and paste retain their own encoding.
+func TypedEnterUsesCSIu(agent string) bool { return agentCapabilities[agent].typedEnterCSIu }

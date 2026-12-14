@@ -111,10 +111,25 @@ func (c *Client) SendKeysPane(socket, paneID, text string, pressEnter bool) erro
 // name and never typed literally: send-keys -t <pane id> <key> (b.9o4). pause
 // sends C-u, which deletes the agent's input from the cursor back to the
 // start of its line, before typing /exit. key is a fixed key name the caller
-// chooses, never caller text. Action timeout. The error's Call is
+// chooses, never caller text. CSIuEnter instead sends that Enter encoding
+// literally. Action timeout. The error's Call is
 // CallSendKey.
 func (c *Client) SendKeyPane(socket, paneID, key string) error {
+	if key == CSIuEnter {
+		return c.runAction(CallSendKey, socket, []string{"send-keys", "-t", paneID, "-l", "--", CSIuEnter})
+	}
 	return c.runAction(CallSendKey, socket, []string{"send-keys", "-t", paneID, key})
+}
+
+// CSIuEnter encodes the caller's Enter as a distinct terminal key token.
+const CSIuEnter = "\x1b[13u"
+
+// SendCSIuEnterPane sends one literal CSI-u Enter through the existing key
+// surface. Its errors retain CallSendKey, as a separate named Enter does.
+func SendCSIuEnterPane(t interface {
+	SendKeyPane(socket, paneID, key string) error
+}, socket, paneID string) error {
+	return t.SendKeyPane(socket, paneID, CSIuEnter)
 }
 
 // SendKeyPaneRepeat sends the key count times in one call: send-keys -t

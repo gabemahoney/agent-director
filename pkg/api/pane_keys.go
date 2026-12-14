@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/inputdelivery"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 )
@@ -76,6 +77,7 @@ const typedTextSingleCallBytes = 16000
 // Implementations check pane mode/input-off, prepare a private buffer, then
 // call beforeWrite(false) immediately before paste and beforeWrite(true)
 // immediately before Enter. The no-Enter variant never calls the latter.
+// Paste retains tmux's named Enter, independently of typed submit encoding.
 // Preparation failure calls neither gate; a failed paste never reaches Enter.
 // The base send/pause interfaces stay compatible; missing capability refuses
 // long text before input, never falling back to pieces or an oversized call.
@@ -223,7 +225,9 @@ func (r *keysRun) targetPane() (string, tmux.Launch, error) {
 
 // typeText is deliver's second phase: optionally clear the line, then type
 // up to typedTextSingleCallBytes in one literal call, retaining the separate
-// or combined Enter path. Longer text uses one guarded paste, with the same
+// or combined Enter path. The agent capability selects CSI-u Enter after
+// nonempty literal text; empty input retains a named Enter. Longer text uses
+// one guarded paste with its named Enter, with the same
 // admission recheck before paste and Enter. The caller's one-shot row guard
 // is checked after paste preparation. Pre-paste guard refusals retain their
 // original error and details; tmux preparation failures keep the text-call
@@ -293,14 +297,20 @@ func (r *keysRun) typeText(paneID string, launch tmux.Launch, text string, enter
 			}
 		}
 		r.found.Sent, r.found.EnterAttempted = true, true
-		if err := r.kt.SendKeyPane(r.socket, paneID, "Enter"); err != nil {
+		var err error
+		if text == "" {
+			err = r.kt.SendKeyPane(r.socket, paneID, "Enter")
+		} else {
+			err = r.sendTypedEnter(paneID)
+		}
+		if err != nil {
 			r.found.SendErr = err
 			return r.sendFailed(err, tmux.CallSendKey, launch)
 		}
 		return nil
 	}
 	r.found.Sent, r.found.BytesAttempted = true, len(text)
-	if err := r.kt.SendKeysPane(r.socket, paneID, text, enter); err != nil {
+	if err := r.sendTypedText(paneID, text, enter); err != nil {
 		r.found.SendErr = err
 		var ce *tmux.CallError
 		if errors.As(err, &ce) && enterFailedAfterText(ce) {
@@ -310,6 +320,34 @@ func (r *keysRun) typeText(paneID string, launch tmux.Launch, text string, enter
 	}
 	r.found.TextSent, r.found.EnterAttempted = true, enter
 	return nil
+}
+
+// sendTypedEnter changes only the encoding of the requested submit key. The
+// original admission boundary and separate-key failure classification remain.
+func (r *keysRun) sendTypedEnter(paneID string) error {
+	if config.TypedEnterUsesCSIu(r.row.Agent) {
+		return tmux.SendCSIuEnterPane(r.kt, r.socket, paneID)
+	}
+	return r.kt.SendKeyPane(r.socket, paneID, "Enter")
+}
+
+// sendTypedText preserves the compatibility path's two writes and Enter error
+// label when the agent requires an encoded submit key after literal text.
+func (r *keysRun) sendTypedText(paneID, text string, enter bool) error {
+	if !enter || !config.TypedEnterUsesCSIu(r.row.Agent) {
+		return r.kt.SendKeysPane(r.socket, paneID, text, enter)
+	}
+	if err := r.kt.SendKeysPane(r.socket, paneID, text, false); err != nil {
+		return err
+	}
+	err := r.sendTypedEnter(paneID)
+	var ce *tmux.CallError
+	if errors.As(err, &ce) {
+		enterErr := *ce
+		enterErr.Call = tmux.CallSendEnter
+		return &enterErr
+	}
+	return err
 }
 
 // pasteLongText checks any unconsumed caller row guard after preparation and

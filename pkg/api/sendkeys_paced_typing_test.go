@@ -206,6 +206,17 @@ func sendPaced(t *testing.T, tc pacedSend) {
 	if got := len(ordinaryEnters(e.killEnv)); got != enters {
 		t.Errorf("Enter calls = %d; want %d", got, enters)
 	}
+	// b.sk9: literal Claude submit uses CSI-u, including paced text; paste,
+	// empty input and other agents retain their existing named Enter.
+	for _, c := range ordinaryEnters(e.killEnv) {
+		wantBytes := ""
+		if tc.agent == store.AgentClaude && len(in.texts) > 0 && !in.texts[0].Paste {
+			wantBytes = tmux.CSIuEnter
+		}
+		if c.KeyBytes != wantBytes {
+			t.Errorf("Enter encoding=%q; want %q", c.KeyBytes, wantBytes)
+		}
+	}
 }
 
 // oneCall is the steps of n bytes in one call of kind (type or paste), with

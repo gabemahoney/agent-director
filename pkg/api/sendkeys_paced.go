@@ -65,6 +65,7 @@ func pacedTextTooLong(agent, text string) string {
 // at most inputdelivery.ChunkBytes bytes (inputdelivery.Split: rune-aligned,
 // and cut at that size where text is not UTF-8), pausing pacedPiecePause
 // after each, then, when enter is set, pacedEnterPause more and one Enter
+// encoded according to the agent's typed-input capability (CSI-u for Claude)
 // (b.vr5). send runs the applicable pending or fresh waiting Claude readiness
 // wait, input admission and recordManualInput before it, as before typeText;
 // run has refused text longer than pacedTextMaxBytes.
@@ -144,9 +145,9 @@ func (r *sendKeysRun) typePaced(paneID string, launch tmux.Launch, text string, 
 		return r.pacedUnconfirmed(row, "paced Claude typing sent no Enter after the text because "+why+", so the text may be in the input unsubmitted; "+pacedReadPane)
 	}
 	r.found.EnterAttempted = true
-	if err := r.t.SendKeyPane(r.socket, paneID, "Enter"); err != nil {
-		// The named Enter is the same tmux command as SendKeysPane's Enter
-		// after its text, so it fails as that Enter does (enterFailedAfterText).
+	if err := r.sendTypedEnter(paneID); err != nil {
+		// Keep the combined text/Enter failure label independently of the
+		// agent's submit encoding (enterFailedAfterText).
 		var ce *tmux.CallError
 		if errors.As(err, &ce) && ce.Call == tmux.CallSendKey {
 			enterErr := *ce
