@@ -1065,8 +1065,9 @@ fi
 
 # --------------------------------------------------------------------
 # Reverse install.sh's defaults.inject_help_hook merge: drop that key
-# from config.toml. If [defaults] is left empty (no other keys, only
-# blank lines or comments), drop the section header too. Symmetric
+# from config.toml. Drop the header only when this pass removed the key,
+# only blank lines remain, and the header has no comment (b.33h). Keep
+# comments and tables from which no key was removed. Symmetric
 # with install.sh's Q4=yes config merge, and headers are matched as
 # that merge matches them (b.onv): blanks before, inside and after the
 # brackets, a trailing # comment, a CRLF's CR, and a UTF-8 byte-order
@@ -1082,53 +1083,78 @@ fi
 CONFIG_TOML="${DEFAULT_INSTALL_ROOT}/config.toml"
 config_edit=0
 if [[ "$ROOT_IS_LINK" -eq 0 && -f "$CONFIG_TOML" ]]; then
-    cleaned=$(LC_ALL=C awk '
-        function flush_defaults() {
+    # As in install.sh, an empty substitution means LF or an empty file.
+    config_last_byte=$(tail -c 1 "$CONFIG_TOML")
+    config_unterminated=0
+    [[ -z "$config_last_byte" ]] || config_unterminated=1
+    cleaned=$(LC_ALL=C awk -v unterminated="$config_unterminated" '
+        # Hold one blank line so dropping an EOF table also drops its
+        # preceding separator, including the CR of a CRLF blank line.
+        function emit(text) {
+            if (pending_blank) print blank
+            pending_blank = (text == "" || text == "\r")
+            if (pending_blank) blank = text
+            else print text
+        }
+        function flush_defaults(at_eof) {
             has_content = 0
             for (i = 1; i <= n; i++) {
-                stripped = lines[i]
-                sub(/^[[:space:]]+/, "", stripped)
-                if (stripped != "" && stripped !~ /^#/) {
+                if (lines[i] !~ /^[[:space:]]*$/) {
                     has_content = 1
                     break
                 }
             }
-            if (has_content) {
-                print header
-                for (i = 1; i <= n; i++) print lines[i]
+            if (!removed_key || has_content || header_comment) {
+                emit(header)
+                for (i = 1; i <= n; i++) emit(lines[i])
+            } else if (at_eof) {
+                pending_blank = 0
             }
             delete lines
             n = 0
             header = ""
+            removed_key = 0
         }
         BEGIN { in_defaults = 0; n = 0; header = "" }
+        # Count records first, so only the last record can gain a missing
+        # CR when an edit supplies its newline. A no-key file stays untouched.
+        FNR == NR {
+            records = FNR
+            if (FNR == 1) eol = ($0 ~ /\r$/) ? "\r" : ""
+            next
+        }
+        unterminated && FNR == records && removed_any && eol != "" && $0 !~ /\r$/ { $0 = $0 eol }
         { line = $0 }
-        NR == 1 { sub(/^\357\273\277/, "", line) }
+        FNR == 1 { sub(/^\357\273\277/, "", line) }
         line ~ /^[[:blank:]]*\[/ {
             if (in_defaults) {
-                flush_defaults()
+                flush_defaults(0)
                 in_defaults = 0
             }
             if (line ~ /^[[:blank:]]*\[[[:blank:]]*[Dd][Ee][Ff][Aa][Uu][Ll][Tt][Ss][[:blank:]]*\][[:space:]]*(#.*)?$/) {
                 in_defaults = 1
                 header = $0
+                header_comment = (index(line, "#") != 0)
                 next
             }
-            print
+            emit($0)
             next
         }
         in_defaults {
             if ($0 ~ /^[[:space:]]*[Ii][Nn][Jj][Ee][Cc][Tt]_[Hh][Ee][Ll][Pp]_[Hh][Oo][Oo][Kk][[:space:]]*=/) {
+                removed_key = 1
+                removed_any = 1
                 next
             }
             lines[++n] = $0
             next
         }
-        { print }
+        { emit($0) }
         END {
-            if (in_defaults) flush_defaults()
+            if (in_defaults) flush_defaults(1)
+            if (pending_blank) print blank
         }
-    ' "$CONFIG_TOML")
+    ' "$CONFIG_TOML" "$CONFIG_TOML")
     original=$(<"$CONFIG_TOML")
     if [[ "$cleaned" != "$original" ]]; then
         config_edit=1
@@ -1343,8 +1369,8 @@ if [[ "$config_edit" -eq 1 ]] && ! ad_link_write_check "$CONFIG_TOML"; then
         echo "uninstall.sh: left $CONFIG_TOML alone: its symlink cannot be written through, and --purge removes the link; its target, $link_target, keeps inject_help_hook"
     else
         ad_link_refuse "$CONFIG_TOML" "clear inject_help_hook from" \
-            "inject_help_hook from [defaults], and the [defaults] header too when only" \
-            "blank lines and comments are left under it."
+            "inject_help_hook from [defaults]; remove its header too only if it has" \
+            "no comment and only blank lines remain after removing the key."
     fi
 fi
 

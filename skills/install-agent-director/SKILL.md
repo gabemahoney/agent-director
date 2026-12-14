@@ -1031,7 +1031,12 @@ The exempt script:
    the help hook whatever its `CLAUDE_CONFIG_DIR`. An existing
    `inject_help_hook` line there is rewritten, a missing one is added
    to the table, and a `[defaults]` header holding the key is added at
-   the end of the file when it has no `[defaults]` header; every other
+   the end of the file when it has no `[defaults]` header. A rewritten key
+   keeps its leading blanks and the spacing and comment after a recognised
+   scalar or quoted value; an uncertain value is replaced as a whole line.
+   Rewritten and added lines use CRLF when the first line does, otherwise LF.
+   Unrelated lines keep their existing line endings; a missing final newline
+   uses the first-line convention. Every other
    line is left as written, and the file is snapshotted to a timestamped
    `.bak` first. The
    `[defaults]` header is found however it is spaced: `[ defaults ]`,
@@ -1597,8 +1602,11 @@ destructive *additions*.
 - Removes `inject_help_hook` from `config.toml`'s `[defaults]` table
   (the header and the key found however they are spaced and in any
   letter case, as install finds them), and the `[defaults]` header too
-  when only blank lines and comments are left under it. When that
-  changes the file, it is snapshotted to a timestamped `.bak` first.
+  only when this pass removed the key, only blank lines remain and the
+  header has no comment. Body and header comments, and tables from which no
+  key was removed, stay as written. Removing an EOF table also removes its
+  preceding blank separator, including a CRLF separator. When that changes
+  the file, it is snapshotted to a timestamped `.bak` first.
 - Both rewrites keep the file's mode, and `config.toml`'s `.bak` has
   the same mode as the file it copies (b.ojn). A symlinked file is written
   through: the link is kept and the file it points to gets the edit
@@ -1622,8 +1630,8 @@ destructive *additions*.
     `~/.config/agent-director/bin/agent-director` or the old directory's
     `bin/agent-director` (the paths spelled out);
   - `config.toml`: `inject_help_hook` from `[defaults]`, and the
-    `[defaults]` header too when only blank lines and comments are left
-    under it.
+    `[defaults]` header too only if it has no comment and only blank lines
+    remain after removing the key.
 
   It ends
   `Nothing was removed or changed. Re-run this uninstall after the change.`

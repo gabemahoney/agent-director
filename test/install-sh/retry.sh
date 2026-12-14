@@ -75,6 +75,10 @@
 # inject_help_hook = true, in the table that set the key, else in the first
 # defaults table, and never a second spelling; INJECT_HELP_HOOKS is not the key,
 # and the key under another table ([defaultsx]) is left as it is.
+# Operator text (b.33h): rewriting the key keeps its indentation and trailing
+# comment; rewritten and added lines keep CRLF ends. Uninstall keeps defaults
+# tables with body or header comments, including a table that held only comments
+# before install, and leaves no stray CR line after removing an added table.
 #
 # Merge pre-check (b.whe): a hooks-on install over a config that sets defaults
 # as a key before any header (an inline table, in any letter case, right after
@@ -887,10 +891,10 @@ done 3<<'EOF'
 spaced|[ defaults ]\nrelay_mode = "off"|[ defaults ]\nrelay_mode = "off"\ninject_help_hook = true|
 comment|[defaults] # mine\nrelay_mode = "off"|[defaults] # mine\nrelay_mode = "off"\ninject_help_hook = true|
 indented-key-false|\t [defaults]\t# mine\ninject_help_hook = false\nrelay_mode = "off"|\t [defaults]\t# mine\ninject_help_hook = true\nrelay_mode = "off"|\t [defaults]\t# mine\nrelay_mode = "off"
-then-table|[ defaults ] # c\n[relay]\npoll_base_ms = 100|[ defaults ] # c\ninject_help_hook = true\n[relay]\npoll_base_ms = 100|[relay]\npoll_base_ms = 100
+then-table|[ defaults ] # c\n[relay]\npoll_base_ms = 100|[ defaults ] # c\ninject_help_hook = true\n[relay]\npoll_base_ms = 100|
 then-indented-table|[defaults]\nrelay_mode = "off"\n  [relay]\n  poll_base_ms = 100|[defaults]\nrelay_mode = "off"\ninject_help_hook = true\n  [relay]\n  poll_base_ms = 100|
 bom|\xef\xbb\xbf[defaults]\nrelay_mode = "off"|\xef\xbb\xbf[defaults]\nrelay_mode = "off"\ninject_help_hook = true|
-crlf|[ defaults ]\r\nrelay_mode = "off"\r|[ defaults ]\r\nrelay_mode = "off"\r\ninject_help_hook = true|
+crlf|[ defaults ]\r\nrelay_mode = "off"\r|[ defaults ]\r\nrelay_mode = "off"\r\ninject_help_hook = true\r|
 exact|[defaults]\nrelay_mode = "off"|[defaults]\nrelay_mode = "off"\ninject_help_hook = true|
 no-defaults|[defaultsx]\nrelay_mode = "off"|[defaultsx]\nrelay_mode = "off"\n\n[defaults]\ninject_help_hook = true|
 key-in-other-table|[defaultsx]\nINJECT_HELP_HOOK = false\nrelay_mode = "off"|[defaultsx]\nINJECT_HELP_HOOK = false\nrelay_mode = "off"\n\n[defaults]\ninject_help_hook = true|
@@ -901,6 +905,13 @@ case-header-no-key|[Defaults]\nrelay_mode = "off"\n[relay]\npoll_base_ms = 100|[
 case-first-table|[ DEFAULTS ] # mine\nrelay_mode = "off"\n[defaults]\nexpire_retention_days = 7|[ DEFAULTS ] # mine\nrelay_mode = "off"\ninject_help_hook = true\n[defaults]\nexpire_retention_days = 7|
 case-key-in-later-table|[Defaults]\nrelay_mode = "off"\n[relay]\npoll_base_ms = 100\n[defaults]\nInject_Help_Hook = false|[Defaults]\nrelay_mode = "off"\n[relay]\npoll_base_ms = 100\n[defaults]\ninject_help_hook = true|[Defaults]\nrelay_mode = "off"\n[relay]\npoll_base_ms = 100
 case-longer-key|[Defaults]\nINJECT_HELP_HOOKS = 1|[Defaults]\nINJECT_HELP_HOOKS = 1\ninject_help_hook = true|
+b33h-key-comment|[defaults]\n  INJECT_HELP_HOOK = false # mine\nrelay_mode = "off"|[defaults]\n  inject_help_hook = true # mine\nrelay_mode = "off"|[defaults]\nrelay_mode = "off"
+b33h-crlf-rewrite|[defaults]\r\ninject_help_hook = false\r\nrelay_mode = "off"\r|[defaults]\r\ninject_help_hook = true\r\nrelay_mode = "off"\r|[defaults]\r\nrelay_mode = "off"\r
+b33h-crlf-append|[ defaults ]\r\nrelay_mode = "off"\r|[ defaults ]\r\nrelay_mode = "off"\r\ninject_help_hook = true\r|
+b33h-crlf-new-table|[relay]\r\npoll_base_ms = 100\r|[relay]\r\npoll_base_ms = 100\r\n\r\n[defaults]\r\ninject_help_hook = true\r|
+b33h-uninstall-comments|[defaults]\n# operator note\ninject_help_hook = false\n# another\n[relay]\npoll_base_ms = 100|[defaults]\n# operator note\ninject_help_hook = true\n# another\n[relay]\npoll_base_ms = 100|[defaults]\n# operator note\n# another\n[relay]\npoll_base_ms = 100
+b33h-header-comment|[defaults] # keep me\ninject_help_hook = false|[defaults] # keep me\ninject_help_hook = true|[defaults] # keep me
+b33h-comment-only-table|[defaults]\n# only a comment\n[relay]\npoll_base_ms = 100|[defaults]\n# only a comment\ninject_help_hook = true\n[relay]\npoll_base_ms = 100|
 EOF
 HOOKS=""
 
