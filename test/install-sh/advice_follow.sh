@@ -806,11 +806,9 @@ test_J2_DownloadFailedRunWithBinaries() {
 # ---- J3: no source binary ------------------------------------------------------
 
 # J3: "Pass --binary <path> to override." when only agent-director is missing
-# (none beside the script or on PATH): --admin-binary given, or a re-run of the
-# installed skill with no flags, which finds the installed agent-director-admin
-# (b.azo; no installed-agent-director fallback, b.rdy). This refusal, not the
-# one for both, comes with nothing changed; --binary alone then installs, with
-# the installed agent-director-admin on the re-run of the installed skill.
+# (none beside the script, on PATH or installed): --admin-binary given, or
+# the installed skill with its main binary removed (b.rdy). This refusal leaves
+# everything unchanged; --binary alone then installs with the selected admin.
 test_J3_NoSourceBinaryPassBinary() {
     local how h admin before
     local -a argv
@@ -818,6 +816,7 @@ test_J3_NoSourceBinaryPassBinary() {
         if [[ "$how" == installed ]]; then
             j3_installed_skill "$BIN_NUL" "$ADMIN_NUL" || continue
             h="$J3H" admin="$ADMIN_NUL" argv=(bash "$J3SK") PATH_EXTRA=""
+            rm "$J11C" || { bad "remove installed main binary"; continue; }
         else
             h="$(new_home)" admin="$ADMIN" argv=(bash "$LOOSE" --admin-binary "$ADMIN" --no-hooks --no-symlink)
         fi
@@ -825,6 +824,7 @@ test_J3_NoSourceBinaryPassBinary() {
         run "$h" "${argv[@]}"
         expect_rc 3 "$how: no agent-director source binary" || continue
         expect_advice "install.sh: no source binary found."
+        expect_advice "Tried: $h/.config/agent-director/bin/agent-director"
         expect_advice "Pass --binary <path> to override."
         grep -qF "no source binaries found" "$ERR" && bad "$how: the refusal for both binaries came: $(flat "$ERR")"
         [[ "$(j14_snap "$h")" == "$before" ]] || bad "$how: the refusal changed $h: $(diff <(echo "$before") <(j14_snap "$h"))"
@@ -861,8 +861,9 @@ test_J3_NoSourceBinariesPassBoth() {
     h="$(new_home)"
     run "$h" "${argv[@]}"
     expect_rc 3 "no source binaries" || return
-    expect_advice "install.sh: no source binaries found: no agent-director-admin beside the script or installed, and no agent-director beside the script or on PATH."
+    expect_advice "install.sh: no source binaries found: no agent-director-admin beside the script or installed, and no agent-director beside the script, on PATH or installed."
     expect_advice "Tried: command -v agent-director"
+    expect_advice "Tried: $h/.config/agent-director/bin/agent-director"
     j3_pass_both "$h" "${argv[@]}"
 }
 
@@ -908,6 +909,32 @@ j3_installed_skill() {
     expect_rc 0 "first install" || return 1
     j11_paths "$J3H"
     [[ "$(readlink "$J3H/.local/bin/agent-director")" == "$J11C" ]] || { bad "no ~/.local/bin/agent-director symlink to $J11C"; return 1; }
+}
+
+# b.rdy: without PATH or flags, the installed pair is its own source. A
+# repeated exempt install preserves bytes and skips redundant .prior copies.
+test_J3_InstalledSkillNotOnPathUsesInstalledBinaries() {
+    j3_installed_skill || return
+    PATH_EXTRA=""
+    run "$J3H" bash "$J3SK"
+    expect_rc 0 "installed skill re-run, no flags, agent-director not on PATH" || return
+    grep -qxF "  source  : $J11C" "$OUT" || bad "wrong installed main source: $(flat "$OUT")"
+    grep -qxF "  admin source: $J11A" "$OUT" || bad "wrong installed admin source: $(flat "$OUT")"
+    expect_installed "$J3H" "$BIN" "$ADMIN"
+    run "$J3H" bash "$J3SK" --keep-prior
+    expect_rc 0 "same installed pair with --keep-prior" || return
+    expect_installed "$J3H" "$BIN" "$ADMIN"
+    j11_not_snapshotted "prior   " none "$J11_SAME_PAIR"
+    j11_not_snapshotted "admin prior" none "$J11_SAME_PAIR"
+    [[ ! -e "$J11C.prior" && ! -e "$J11A.prior" ]] || bad "same pair created .prior copies"
+    rm "$J11A" || { bad "remove installed admin binary"; return; }
+    run "$J3H" bash "$J3SK"
+    expect_rc 3 "installed main without admin" || return
+    expect_advice "install.sh: no agent-director-admin source binary found."
+    expect_advice "Pass --admin-binary <path> to override."
+    run "$J3H" bash "$J3SK" --admin-binary "$ADMIN"
+    expect_rc 0 "restore admin alongside installed main" || return
+    expect_installed "$J3H" "$BIN" "$ADMIN"
 }
 
 # J3 does not come on a re-run of the installed skill, outside any checkout,
@@ -962,6 +989,7 @@ test_J3_TriedPathsResolved() {
         rm -rf "$root/bin"
         run "$h" bash "$sh" --no-hooks --no-symlink
         expect_rc 3 "$dir: no source binaries" || continue
+        expect_advice "Tried: $h/.config/agent-director/bin/agent-director"
         grep -qxF "  Tried: $root/bin/agent-director" "$ERR" \
             || bad "$dir: no \"Tried: $root/bin/agent-director\" line: $(flat "$ERR")"
         grep -qxF "  Tried: $root/bin/agent-director-admin" "$ERR" \
