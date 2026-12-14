@@ -58,13 +58,9 @@ func (r *keysRun) checkPhysicalTarget() error {
 // (keysRun.leftover), their next step after a keys failure (keysRun.next),
 // whether the input line is cleared first (keysRun.clear) and the keys typed.
 
-// lineClearKey is the key pause sends to the agent's pane before typing
-// /exit (b.9o4): C-u, which Claude Code's prompt input binds to deleting
-// from the cursor to the start of the line, and a tty to erasing the line.
-// It clears a one-line leftover such as an unsubmitted /exit, not a
-// multi-line text, so send-keys does not send it. A Codex row's pause sends
-// it codexLineClearPresses times in one call (keysRun.clearPresses), enough
-// for a draft of up to 64 lines.
+// lineClearKey is pause's default clear before /exit: C-u. Codex and Cursor
+// send it codexLineClearPresses times in one call (keysRun.clearPresses).
+// Claude overrides it with C-c to cancel the whole draft. Send-keys sends none.
 const lineClearKey = "C-u"
 
 // typedTextSingleCallBytes leaves argv and pane-id room below tmux
@@ -162,12 +158,12 @@ type keysRun struct {
 	// "retry later" (pause, whose retry first clears the one-line `/exit` its
 	// failed attempt left).
 	next keysNext
-	// clear, when set, sends lineClearKey to the agent's pane before the text
-	// (pause), so a one-line leftover is cleared, not joined onto (C-u
-	// deletes only back to the start of the cursor's line); nil sends none
-	// (send-keys).
+	// clear, when set, clears the agent's composer before the text (pause);
+	// nil sends no clear (send-keys).
 	clear lineClearTmux
-	// clearPresses, when above 1, is how many presses of lineClearKey the
+	// clearKey selects the clear key; empty defaults to lineClearKey.
+	clearKey string
+	// clearPresses, when above 1, is how many presses of the clear key the
 	// clear sends, in one call (a Codex row: codexLineClearPresses); 0 or 1
 	// sends the one key as before.
 	clearPresses int
@@ -193,9 +189,9 @@ func newKeysRun(verb string, t keysTmux, pc ProcChecker, row Spawn, storeID, soc
 
 // deliver types text into the agent's pane of the row's current launch, by
 // pane id, then Enter (SR-7.2), or returns the verb error; with r.clear set
-// it first sends lineClearKey to that pane (b.9o4). The initial lookup and
-// pane listing may be repeated by admission rechecks before clear, text or
-// Enter. A failed literal/key/Enter call other than a timeout, or a failed
+// it first sends the selected clear key to that pane (b.9o4). The initial
+// lookup and pane listing may be repeated by admission rechecks before clear,
+// text or Enter. A failed literal/key/Enter call other than a timeout, or a failed
 // tmux paste preparation, may add a follow-up lookup; a guard refusal or
 // failed paste adds none. Every call uses the row's socket. Nothing is sent before the
 // lookup returned Ours and the listing showed the agent's pane. A failed
@@ -249,11 +245,15 @@ func (r *keysRun) typeText(paneID string, launch tmux.Launch, text string, enter
 		}
 	}
 	if r.clear != nil {
+		key := r.clearKey
+		if key == "" {
+			key = lineClearKey
+		}
 		var err error
 		if r.clearPresses > 1 {
-			err = r.clear.SendKeyPaneRepeat(r.socket, paneID, lineClearKey, r.clearPresses)
+			err = r.clear.SendKeyPaneRepeat(r.socket, paneID, key, r.clearPresses)
 		} else {
-			err = r.clear.SendKeyPane(r.socket, paneID, lineClearKey)
+			err = r.clear.SendKeyPane(r.socket, paneID, key)
 		}
 		if err != nil {
 			return r.sendFailed(err, tmux.CallSendKey, launch)
