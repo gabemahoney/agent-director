@@ -14,8 +14,9 @@ const (
 	codexLegacySubmissionTimeout = 20 * time.Second
 	// Claude's first UserPromptSubmit waits for the user's SessionStart hooks.
 	// Host trails on 2026-12-09..10 showed up to 7.85s from Enter to turn start;
-	// a scheduler run with a 5s SessionStart hook took about 3.5s. Allow 10s:
-	// about 12s readiness plus 10s observation fits the TS client's 30s default.
+	// a scheduler run with a 5s SessionStart hook took about 3.5s. Allow 10s.
+	// Readiness plus Linux pacing and observation can approach 29s before overhead;
+	// caller timeout headroom: docs/caller-contract.md, Manual input ownership.
 	claudeLegacySubmissionTimeout = 10 * time.Second
 )
 

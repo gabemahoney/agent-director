@@ -400,12 +400,12 @@ func TestCodexReadinessFirstReadContract(t *testing.T) {
 		{"waiting-uncertain", "waiting", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"pending"}}`, "fail", 1, false},
 		{"pending-refused", "pending", `{"err_name":"ErrNotReady"}`, "fail", 1, false},
 		{"pending-fabricated-outcome", "pending", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"waiting","outcome":"ok"}}`, "fail", 1, false},
-		// b.jf1: v22 admits waiting ordinary uncertainty; v21 above must
-		// keep rejecting it. Later row_state still cannot select the route.
-		{"v22-waiting-uncertain", "waiting", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"waiting"}}`, "pass", 1, true},
-		{"v22-waiting-uncertain-later-pending", "waiting", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"pending"}}`, "pass", 1, true},
-		{"v22-waiting-refused", "waiting", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":false,"submission_confirmed":false,"row_state":"waiting"}}`, "fail", 1, true},
-		{"v22-waiting-fabricated-outcome", "waiting", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"waiting","outcome":"ok"}}`, "fail", 1, true},
+		// b.jf1: v22 and later admit waiting ordinary uncertainty; v21 above
+		// must keep rejecting it. Later row_state cannot select the route.
+		{"current-waiting-uncertain", "waiting", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"waiting"}}`, "pass", 1, true},
+		{"current-waiting-uncertain-later-pending", "waiting", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"pending"}}`, "pass", 1, true},
+		{"current-waiting-refused", "waiting", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":false,"submission_confirmed":false,"row_state":"waiting"}}`, "fail", 1, true},
+		{"current-waiting-fabricated-outcome", "waiting", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"waiting","outcome":"ok"}}`, "fail", 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := specimenFor(t, "fresh-immediate")

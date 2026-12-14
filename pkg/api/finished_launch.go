@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"slices"
 	"time"
@@ -189,7 +190,8 @@ type finishedLaunch struct {
 // and then only logs.
 //
 // The create/restore error mappings match exactly one catalogued sentinel
-// (SR-1.5). Post-create publication errors do not change caller success.
+// (SR-1.5), with local HOME causes named at the public API boundary.
+// Post-create publication errors do not change caller success.
 func (l finishedLaunch) outcome(out spawn.CreateOutcome, req spawn.CreateRequest) error {
 	switch out.Kind {
 	case spawn.CreateLabelled:
@@ -234,6 +236,9 @@ func (l finishedLaunch) outcome(out spawn.CreateOutcome, req spawn.CreateRequest
 			return spawn.UnlabelledSessionError(out, req.Name, restored.Sentence)
 		}
 		// CreateFailed.
+		if out.PreparationErr != nil {
+			return fmt.Errorf("%s: %w; %s", l.v.Verb, out.PreparationErr, restored.Sentence)
+		}
 		return spawn.CreateFailedError(out.Cause, req.Name, restored.Sentence)
 	})
 	return err
@@ -335,7 +340,7 @@ func (l finishedLaunch) restore(token string, launchErr func(restored restoreRes
 	_ = trail.Emit(context.Background(), l.v.RestoredEvent, map[string]any{
 		"instance_id":   id,
 		"applied":       rerr == nil && res == CondApplied,
-		"launch_error":  errorName(err),
+		"launch_error":  errorName(normalizeHomeError(err)),
 		"restore_error": restoreError,
 		"source":        l.v.Source,
 	})

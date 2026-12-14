@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/gabemahoney/agent-director/internal/inputdelivery"
+	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 )
 
@@ -96,6 +97,9 @@ const (
 
 // CreateOutcome is the result of one create-and-label step.
 type CreateOutcome struct {
+	// PreparationErr retains a local HOME refusal before any tmux create.
+	// It is set only for CreateFailed with BeforeCreate, not a transport error.
+	PreparationErr error
 	// BeforeCreate means failure occurred before any tmux create was attempted.
 	BeforeCreate bool
 	// Kind classifies the outcome.
@@ -106,7 +110,7 @@ type CreateOutcome struct {
 	// Cause is the failure that decided the outcome: the create's for
 	// CreateUnresponsive, CreateUnavailable, CreateDuplicate and CreateFailed
 	// (and the lost reply's for CreateLostReply), the label by id's for the
-	// two CreateUnlabelled kinds; nil for CreateLabelled.
+	// two CreateUnlabelled kinds; nil for CreateLabelled or PreparationErr.
 	Cause *tmux.CallError
 }
 
@@ -129,6 +133,9 @@ func CreateAndLabel(t LaunchTmux, req CreateRequest) CreateOutcome {
 	if req.Agent != "" {
 		command, env, err := inputdelivery.PrepareWithVersion(inputdelivery.Identity{StoreID: req.StoreID, Token: req.Token, InstanceID: req.InstanceID, Socket: req.Socket, CWD: req.CWD, Agent: req.Agent}, req.Command, req.Env, req.OrdinaryInputSafe, req.ProgramVersion, req.Input)
 		if err != nil {
+			if errors.Is(err, layout.ErrNoHome) {
+				return CreateOutcome{Kind: CreateFailed, BeforeCreate: true, PreparationErr: launchFileFailure("prepare native input", err)}
+			}
 			return CreateOutcome{Kind: CreateFailed, BeforeCreate: true, Cause: asCallError(tmux.CallCreate, err)}
 		}
 		req.Command, req.Env = command, env

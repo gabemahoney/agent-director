@@ -90,8 +90,8 @@ func computeCoherenceDiff(
 	//                         requires a name in at least one callable verb's
 	//                         list, so those listings already satisfy it; the
 	//                         exception stays per SR-1.7.
-	//   • "ErrConfigMalformed", "ErrStoreOpen" — clisetup.Open names them before
-	//                         any verb runs, so no verb lists them (b.vma).
+	//   • "ErrConfigMalformed" — clisetup.Open names it before any verb runs.
+	//                         ErrStoreOpen also comes from HOME-dependent verbs.
 	//   • "ErrSchemaMismatch", "ErrSchemaMigrationRequired" — the same, for the
 	//                         store's schema refusals (b.cm7).
 	//   • "ErrOldLayout"   — the same, for the store's old-layout refusal (SR-1.6).
@@ -104,7 +104,6 @@ func computeCoherenceDiff(
 		"ErrInternal":                {},
 		"ErrInvalidFlags":            {},
 		"ErrConfigMalformed":         {},
-		"ErrStoreOpen":               {},
 		"ErrSchemaMismatch":          {},
 		"ErrSchemaMigrationRequired": {},
 		"ErrOldLayout":               {},
@@ -275,13 +274,24 @@ func TestDiffExclusionErrInvalidFlags(t *testing.T) {
 }
 
 // TestDiffExclusionCLISetupNames — the clisetup names are catalogued but listed
-// by no verb (clisetup.Open names the first five, b.vma, b.cm7 and SR-1.6; the
+// by no verb (clisetup.Open names the first four, b.vma, b.cm7 and SR-1.6; the
 // binaries write the last three outside any verb handler, b.cm7): check 3 skips them.
 func TestDiffExclusionCLISetupNames(t *testing.T) {
-	names := []string{"ErrConfigMalformed", "ErrStoreOpen", "ErrSchemaMismatch", "ErrSchemaMigrationRequired",
+	names := []string{"ErrConfigMalformed", "ErrSchemaMismatch", "ErrSchemaMigrationRequired",
 		"ErrOldLayout", "ErrUnknownVerb", "ErrJSONMarshal", "ErrTrailWrite"}
 	if findings := computeCoherenceDiff(nil, names, nil, nil); len(findings) != 0 {
 		t.Errorf("want 0 findings for the clisetup-name exclusions, got %d: %v", len(findings), findings)
+	}
+}
+
+// b.maz: a HOME-dependent verb emits ErrStoreOpen, so setup no longer exempts it.
+func TestDiffStoreOpenRequiresVerb(t *testing.T) {
+	findings := computeCoherenceDiff(nil, []string{"ErrStoreOpen"}, nil, nil)
+	if len(findings) != 1 || findings[0].Name != "ErrStoreOpen" {
+		t.Errorf("want missing verb declaration for ErrStoreOpen, got %v", findings)
+	}
+	if findings := computeCoherenceDiff(nil, []string{"ErrStoreOpen"}, []string{"ErrStoreOpen"}, nil); len(findings) != 0 {
+		t.Errorf("declared verb error: %v", findings)
 	}
 }
 
