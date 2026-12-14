@@ -51,9 +51,13 @@ var ErrRowChanged = errors.New("ErrRowChanged")
 // Fresh Claude readiness includes no_enter; only text plus Enter observes an
 // owned turn start on the same launch and session. See [SendKeys] and its
 // caller-contract link for freshness, timing and recovery. Native delivery
-// requires durable exact transcript proof. Pending Codex/Claude hook
-// observation and fresh waiting Claude turn-start observation are bounded;
-// their failure carries only KeysSent, SubmissionConfirmed and RowState.
+// requires durable exact transcript proof. Bounded hook observation covers
+// pending Codex/Claude fallback with Enter and ordinary fallback text plus
+// Enter to a Codex row first read waiting. Waiting Codex no_enter, key,
+// pane-hash, Enter-only and answer operations retain their transport-only
+// result. Fresh waiting Claude turn-start observation is also bounded. Failed
+// hook or turn-start observation carries only KeysSent, SubmissionConfirmed
+// and RowState.
 // Other validation, guard, transport and cleanup errors keep their existing
 // classifications. Attempted input is never relabeled not_started; partial or
 // uncertain input may still submit later. Never replay text or Enter

@@ -53,10 +53,17 @@ func (s *Store) ApplyHookTransition(instanceID string, gate HookGate, newState s
 // UserPromptSubmit (reportWorkingHeld). Either turn-start write invalidates
 // the pane baseline and any idle_screen candidate/display in its statement,
 // even when state stays working, without advancing permission_epoch. An
-// owned main-agent Claude UserPromptSubmit (gate.ClaudeTurnStart) advances
+// owned main-agent Claude or main-thread Codex UserPromptSubmit advances
 // spawns.turn_starts by one in the same statement as its applied or held
-// write (claudeTurnStartSet, claudeHeldTurnSQL); a write that does not apply
-// advances nothing.
+// write, under its provider and current-or-first session binding
+// (claudeTurnStartSet, claudeHeldTurnSQL, codexTurnSet, codexHeldTurnSQL);
+// a write that does not apply advances nothing. A held Codex start counts
+// only when its existing turn/idle/pane write applies; an absent or repeated
+// turn with nothing to clear remains a no-op (codexHeldTurnSQL). A new turn ID
+// still counts under a permission hold. A request recorded after Enter can
+// hold a start with no turn ID and nothing to clear, losing its count; if
+// Stop precedes the first successful activity observation, confirmation can
+// miss that turn (see reportWorkingHeld).
 //
 // A late Codex tool hook (b.x72; codexToolTurn): a PreToolUse or PostToolUse
 // whose turn is not the row's current, not-ended turn
@@ -685,9 +692,18 @@ func (s *Store) holdWorkingTransition(instanceID string, gate HookGate, triggeri
 // (readHookGateRow), and only a hook whose gate holds gets its one write,
 // idle_since cleared when it is set (clearIdleSinceSQL; activity clears idle
 // evidence, b.146 problem 3), with a main-thread Codex UserPromptSubmit's turn
-// recorded in the same statement (codexHeldTurnSQL; b.x72), so a read never
-// ends the turn before it. That turn write also invalidates the pane baseline
-// and idle_screen candidate/display without changing permission_epoch. An
+// recorded and its owned start counted in the same statement
+// (codexHeldTurnSQL; b.x72, b.jf1) only when that write already applies:
+// idle_since set, a different turn, or pane evidence to clear. A repeated or
+// absent turn with nothing to clear stays a no-op, with no count or version
+// advance. Every spawns update must advance row_version, so counting such a
+// no-op would change that behavior. Normal turn hooks carry a new turn ID,
+// which makes this write apply and preserves their count. A permission
+// request recorded after Enter can still hold the submitted start. With no
+// turn ID and nothing to clear, that start leaves no count; confirmation can
+// miss the turn if Stop lands before its first successful activity observation.
+// That turn write also invalidates the pane baseline and idle_screen
+// candidate/display without changing permission_epoch. An
 // owned main-agent Claude UserPromptSubmit's write (claudeHeldTurnSQL)
 // advances the Turn Start counter in that same statement, even when
 // idle_since is already NULL, so a turn started under a permission hold is
@@ -708,7 +724,7 @@ func (s *Store) reportWorkingHeld(instanceID string, gate HookGate, triggeringEv
 	switch {
 	case gate.CodexTurnStart:
 		turn := nullableStringArg(gate.CodexTurn)
-		q, args = codexHeldTurnSQL, append([]any{turn, instanceID, turn}, hookGateArgs(gate)...)
+		q, args = codexHeldTurnSQL, append([]any{gate.SessionID, turn, instanceID, turn}, hookGateArgs(gate)...)
 	case gate.ClaudeTurnStart:
 		evidence, evidenceArgs := claudeStartEvidenceSet("state_evidence = CASE WHEN json_valid(state_evidence) THEN state_evidence END", nil, gate)
 		q = strings.Replace(claudeHeldTurnSQL, "SET ", "SET "+evidence+", ", 1)

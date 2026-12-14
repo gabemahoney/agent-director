@@ -81,7 +81,7 @@ func loadForHome(root, home string) (_ Loaded, loadErr error) {
 		if b.Campaign.Kit.Files["readiness/"+name].SHA256 != hash || b.Kit.Files["readiness/"+name].SHA256 != hash {
 			return l, errors.New("profile does not match candidate kit assets")
 		}
-		if strings.HasPrefix(name, "pkg/") && b.Product.Files[name] != hash {
+		if (strings.HasPrefix(name, "pkg/") || strings.HasPrefix(name, "internal/")) && b.Product.Files[name] != hash {
 			return l, errors.New("profile does not match tested product source")
 		}
 	}

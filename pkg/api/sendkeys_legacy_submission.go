@@ -20,8 +20,19 @@ const (
 	claudeLegacySubmissionTimeout = 10 * time.Second
 )
 
-// Compatibility delivery on a pending Codex row, and on a Claude row read as
-// pending, checks hooks for the turn starting within the agent's allowance.
+// Compatibility delivery on a pending Codex row, ordinary fallback on a
+// waiting Codex row, and delivery on a Claude row read as pending check hooks
+// for the turn starting within the agent's allowance. Codex accepts an owned
+// TurnStarts increase even after a fast Stop. It also keeps state evidence:
+// older retained hook executables never count Codex starts, so requiring the
+// counter alone would restore b.np2's false unconfirmed later sends.
+// With those hooks, activity entirely between successful observations, or
+// before the first one, can still leave submission unconfirmed. The nominal
+// poll interval does not bound the gap between successful observations.
+// Current hooks can also leave no count when a permission request recorded
+// after Enter holds a start with no turn ID and nothing to clear
+// (store.codexHeldTurnSQL); Stop before the first activity observation can
+// then leave the same uncertainty.
 // For Claude this follows
 // waitTerminalRaw: the terminal takes raw input, SessionStart has made the same
 // launch waiting, and claudeSessionStartSettle has passed since this call first
@@ -64,10 +75,10 @@ func (r *sendKeysRun) confirmLegacySubmission(sent Spawn) error {
 		if cancelled() {
 			break
 		}
-		if r.freshClaude && row.SessionID != sent.SessionID {
+		if (r.freshClaude || sent.Agent == store.AgentCodex && sent.SessionID != "") && row.SessionID != sent.SessionID {
 			return legacySubmissionUnconfirmed(sent.InstanceID, agent, state, "the session changed after the keys were sent")
 		}
-		if r.freshClaude && row.TurnStarts > sent.TurnStarts && r.j.now().Before(deadline) {
+		if (r.freshClaude || sent.Agent == store.AgentCodex) && row.TurnStarts > sent.TurnStarts && r.j.now().Before(deadline) {
 			return nil
 		}
 		switch state {

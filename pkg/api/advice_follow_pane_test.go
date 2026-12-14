@@ -608,6 +608,10 @@ func TestAdviceFollow_E6_SendKeysWhileRelayedDecidedRequestRetryLater(t *testing
 			assertDialogMaybeOpen(t, send(), tok, row.State)
 			e.assertNoTmuxCall(t)
 			proveGone(t, e, r.ID, turnEnd()) // the agent's next Stop
+			e.onceAfter(t, tmux.CallSendEnter, "owned submit", func() (bool, string) {
+				a := storefix.ApplyAgentHook(t, e.st, r.ID, "UserPromptSubmit", "", storefix.HookAgent("codex"))
+				return a.Applied, a.Reason
+			})
 			if err := send(); err != nil {
 				t.Fatalf("send-keys retried later: %v; want delivery", err)
 			}
@@ -665,6 +669,12 @@ func TestAdviceFollow_E7_RelayFallenBackAnswerAtPaneOrRecord(t *testing.T) {
 				}
 				assertDialogMaybeOpen(t, p.sendKeys(p.plain("next")), tok, store.StateCheckPermission)
 				p.prove(t, turnEnd())
+				if p.isCodex() {
+					p.onceAfter(t, tmux.CallSendEnter, "owned submit", func() (bool, string) {
+						a := storefix.ApplyAgentHook(t, p.st, p.r.ID, "UserPromptSubmit", "", storefix.HookAgent("codex"))
+						return a.Applied, a.Reason
+					})
+				}
 				if err := p.sendKeys(p.plain("next")); err != nil {
 					t.Errorf("plain send-keys once the main agent's Stop proved it gone: %v; want it typed", err)
 				}
@@ -1084,6 +1094,14 @@ func TestAdviceFollow_E15_CodexFallbackLiteralSafety(t *testing.T) {
 			e := newSubmissionEnv(t)
 			r := e.seedRow(t, codexSpec(store.StateWaiting, agentAlive, false))
 			before := e.columns(t, r.ID)
+			// b.jf1: preserve pre-input immutability checks, then let an
+			// owned start change the row only after successful transport.
+			e.onceAfter(t, tmux.CallSendEnter, "owned submit", func() (bool, string) {
+				e.assertRowUnchanged(t, r.ID, before)
+				a := storefix.ApplyAgentHook(t, e.st, r.ID, "UserPromptSubmit", "", storefix.HookAgent("codex"))
+				before = e.columns(t, r.ID)
+				return a.Applied, a.Reason
+			})
 			err := e.send(api.SendKeysParams{InstanceID: r.ID, Text: tc.text})
 			text := strings.ReplaceAll(tc.text, "\r", "")
 			if tc.reason != "" {
@@ -1132,6 +1150,10 @@ func TestAdviceFollow_E16_CodexFallbackRequiresPasteCapability(t *testing.T) {
 	adviceAssertAdvice(t, err, api.ErrSubmissionUnconfirmed, "use a paste-capable adapter")
 	e.assertNoTmuxCall(t)
 	e.assertRowUnchanged(t, r.ID, before)
+	e.onceAfter(t, tmux.CallSendEnter, "owned submit", func() (bool, string) {
+		a := storefix.ApplyAgentHook(t, e.st, r.ID, "UserPromptSubmit", "", storefix.HookAgent("codex"))
+		return a.Applied, a.Reason
+	})
 	if err := e.send(p); err != nil {
 		t.Fatal(err)
 	}

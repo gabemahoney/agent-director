@@ -12,6 +12,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/inputdelivery"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
@@ -340,6 +341,16 @@ func TestSendKeysCodexPasteRowVersion(t *testing.T) {
 			if mode == "after paste" {
 				e.rec.AfterCall(tmux.CallSendText, func(tmuxfix.SocketCall, error) { inject() })
 			}
+			if mode == "omitted" || mode == "match" {
+				// b.jf1: success needs owned submission after transport. Keep
+				// the unchanged-row assertion about the preparation boundary.
+				e.onceAfter(t, tmux.CallSendEnter, "owned submit", func() (bool, string) {
+					e.assertRowUnchanged(t, r.ID, columns)
+					a := storefix.ApplyAgentHook(t, e.st, r.ID, "UserPromptSubmit", "", storefix.HookAgent("codex"))
+					columns = e.columns(t, r.ID)
+					return a.Applied, a.Reason
+				})
+			}
 			_, err := api.SendKeys(e.s, transport, e.env, params)
 			if !prepared || (mode == "before input" || mode == "after paste") && !injected {
 				t.Fatal("selected paste boundary was not reached")
@@ -478,6 +489,12 @@ func TestSendKeysCodexPasteRecordsManualIntentBeforeInput(t *testing.T) {
 					t.Fatal("paste preceded durable manual intent")
 				}
 			})
+			if !fail {
+				e.onceAfter(t, tmux.CallSendEnter, "owned submit", func() (bool, string) {
+					a := storefix.ApplyAgentHook(t, e.st, r.ID, "UserPromptSubmit", "", storefix.HookAgent("codex"))
+					return a.Applied, a.Reason
+				})
+			}
 			_, err = e.send(api.SendKeysParams{InstanceID: r.ID, Text: "first\tsecond"})
 			if fail {
 				assertDeliveryError(t, err, "not_started", 0, false)

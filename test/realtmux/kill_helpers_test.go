@@ -154,7 +154,7 @@ func (f *killFix) open(t testing.TB, wait time.Duration, tmuxCommand string, aft
 		apitest.TmuxInt(config.TmuxKillExitWaitMs, wait.Milliseconds()))
 	opts := api.Options{StorePath: f.DBPath, ConfigPath: cfg, TmuxCommand: tmuxCommand}
 	if len(afterEnter) != 0 {
-		opts.TmuxClient = cancelAfterEnterTmux{Client: tmux.New(tmuxCommand, clientTimeouts), cancel: afterEnter[0]}
+		opts.TmuxClient = afterEnterTmux{Client: tmux.New(tmuxCommand, clientTimeouts), afterEnter: afterEnter[0]}
 	}
 	c, err := api.New(opts)
 	if err != nil {

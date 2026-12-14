@@ -6,7 +6,7 @@
  */
 
 import { test, expect } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { MIN_BINARY_VERSION } from "../src/internal/constants.js";
@@ -23,7 +23,7 @@ const [major, minor, patch] = baseRelease.replace(/-.*$/, "").split(".").map(Num
 const upcoming = `${major}.${minor}.${patch + 1}`;
 const rc = `${upcoming}-rc.1`;
 
-// `make release-binaries` artifact suffix for this host; null skips the build test.
+// `make release-host-binary` artifact suffix for this host; null skips the build test.
 const releaseTarget = (() => {
   if (process.platform === "linux" && process.arch === "x64") return "linux-amd64";
   if (process.platform === "linux" && process.arch === "arm64") return "linux-arm64";
@@ -44,14 +44,16 @@ test.skipIf(releaseTarget === null)(
     try {
       // No tree-write lock (test/internal/treeWriteLock.ts): RELEASE_DIST_DIR
       // is a temp dir, so this build writes nothing inside the repo tree.
-      const build = Bun.spawnSync(["make", "-C", repoRoot, "release-binaries"], {
+      const build = Bun.spawnSync(["make", "-C", repoRoot, "release-host-binary"], {
         env: { ...process.env, AGENT_DIRECTOR_BUILD_VERSION: rc, RELEASE_DIST_DIR: dist },
         stdout: "pipe",
         stderr: "pipe",
       });
       if (build.exitCode !== 0) {
-        throw new Error(`make release-binaries failed (exit ${build.exitCode}):\n${build.stdout}\n${build.stderr}`);
+        throw new Error(`make release-host-binary failed (exit ${build.exitCode}):\n${build.stdout}\n${build.stderr}`);
       }
+      // b.z16: AC-REL-03 builds only this host's CLI, not the release matrix.
+      expect(readdirSync(dist)).toEqual([`agent-director-${releaseTarget}`]);
       await withTempHome(async (home) => {
         using client = await openClient(join(home, "state.db"), { _cliPath: join(dist, `agent-director-${releaseTarget}`) });
         expect(client.binaryVersion).toBe(rc);

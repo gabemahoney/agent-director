@@ -34,6 +34,13 @@ func TestSendKeysPlainLaunchRetainsEstablishedInput(t *testing.T) {
 						{InstanceID: r.ID, Text: "second prompt"},
 					} {
 						e.rec.Reset()
+						if agent == store.AgentCodex && state == store.StateWaiting && !p.NoEnter {
+							// b.jf1: fallback transport success still needs an owned start.
+							e.onceAfter(t, tmux.CallSendEnter, "owned submit", func() (bool, string) {
+								a := storefix.ApplyAgentHook(t, e.st, r.ID, "UserPromptSubmit", "", storefix.HookAgent("codex"))
+								return a.Applied, a.Reason
+							})
+						}
 						result, err := e.send(p)
 						if err != nil || result != (api.SendKeysResult{}) || jsonOf(t, result) != `{}` {
 							t.Fatalf("plain input result=%+v err=%v; want established delivery without native proof", result, err)
@@ -227,6 +234,10 @@ func TestSendKeysUnsupportedNativeCapabilityKeepsEstablishedInput(t *testing.T) 
 		return nil, nil
 	}
 	payload := strings.Repeat("界", 300)
+	e.onceAfter(t, tmux.CallSendEnter, "owned submit", func() (bool, string) {
+		a := storefix.ApplyAgentHook(t, e.st, r.ID, "UserPromptSubmit", "", storefix.HookAgent("codex"))
+		return a.Applied, a.Reason
+	})
 	result, err := e.send(api.SendKeysParams{InstanceID: r.ID, Text: payload})
 	if err != nil || result != (api.SendKeysResult{}) || e.b.current != nil {
 		t.Fatalf("unsupported native result=%+v err=%v attempt=%+v", result, err, e.b.current)

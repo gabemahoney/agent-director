@@ -38,7 +38,7 @@ func newLiveKitFixture(t *testing.T, native bool) *liveKitFixture {
 	p.marker = filepath.Join(p.base, "unexpected-execution")
 	p.env = []string{"HOME=" + filepath.Join(p.base, "home"), "TMPDIR=" + t.TempDir(), "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid"}
-	for _, name := range []string{"test/claude-live/prepare.sh", "test/claude-live/build-kit.sh", "test/claude-live/codexreadiness/startup-states-050aee2d.txt", "test/driver/platform-env.sh", "test/driver/sql.sh", "go.mod", "go.sum", "docs/caller-contract.md", "pkg/api/sendkeys.go", "pkg/api/sendkeys_trail.go", "pkg/api/sendkeys_legacy_submission.go", "pkg/api/input_admission.go", "internal/spawn/launch.go", "internal/store/spawns.go", "skills/install-agent-director/install.sh"} {
+	for _, name := range []string{"test/claude-live/prepare.sh", "test/claude-live/build-kit.sh", "test/claude-live/codexreadiness/startup-states-050aee2d.txt", "test/driver/platform-env.sh", "test/driver/sql.sh", "go.mod", "go.sum", "docs/caller-contract.md", "pkg/api/sendkeys.go", "pkg/api/sendkeys_trail.go", "pkg/api/sendkeys_legacy_submission.go", "pkg/api/input_admission.go", "internal/store/codex_turn.go", "internal/spawn/launch.go", "internal/store/spawns.go", "skills/install-agent-director/install.sh"} {
 		copyRepoFile(t, p.source, name)
 	}
 	entries, err := os.ReadDir(filepath.Join(repoRoot(t), "skills/install-agent-director/schedule"))
@@ -192,7 +192,7 @@ func (p *liveKitFixture) unpack(t *testing.T, out string) (string, runner.Kit) {
 		t.Fatal("inner/outer manifest differ")
 	}
 	// Readiness and provenance assets are indexed; kit.json is the only extra member.
-	if len(files) != 23 || len(k.Files) != 22 {
+	if len(files) != 24 || len(k.Files) != 23 {
 		t.Fatalf("unexpected archive membership: %d files, %d indexed", len(files), len(k.Files))
 	}
 	for _, component := range []string{"agent-director", "agent-director-admin"} {
@@ -249,7 +249,7 @@ func TestClaudeLiveKitPreparation(t *testing.T) {
 				t.Fatal(r)
 			}
 			root, k := p.unpack(t, out)
-			for _, name := range []string{"docs/caller-contract.md", "pkg/api/sendkeys.go", "pkg/api/sendkeys_trail.go", "pkg/api/sendkeys_legacy_submission.go", "pkg/api/input_admission.go"} {
+			for _, name := range []string{"docs/caller-contract.md", "pkg/api/sendkeys.go", "pkg/api/sendkeys_trail.go", "pkg/api/sendkeys_legacy_submission.go", "pkg/api/input_admission.go", "internal/store/codex_turn.go"} {
 				got := liveKitRead(t, filepath.Join(root, "readiness", name))
 				want := liveKitRead(t, filepath.Join(p.source, name))
 				if !bytes.Equal(got, want) || k.Files["readiness/"+name].SHA256 != sha256Hex(want) {

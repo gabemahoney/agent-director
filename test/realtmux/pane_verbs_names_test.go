@@ -43,33 +43,33 @@ type paneCall struct {
 	Err  error
 }
 
-// Cancel only after the real transport successfully sends Enter, including
-// the Enter inside a paste. Earlier cancellation would prevent admission.
-type cancelAfterEnterTmux struct {
+// Run a causal callback only after real transport successfully sends Enter,
+// including the Enter inside a paste. Cancellation before it prevents admission.
+type afterEnterTmux struct {
 	*tmux.Client
-	cancel context.CancelFunc
+	afterEnter func()
 }
 
-func (c cancelAfterEnterTmux) SendKeyPane(socket, pane, key string) error {
+func (c afterEnterTmux) SendKeyPane(socket, pane, key string) error {
 	err := c.Client.SendKeyPane(socket, pane, key)
 	if err == nil && key == "Enter" {
-		c.cancel()
+		c.afterEnter()
 	}
 	return err
 }
 
-func (c cancelAfterEnterTmux) PasteKeysPane(socket, pane, text string) error {
+func (c afterEnterTmux) PasteKeysPane(socket, pane, text string) error {
 	err := c.Client.PasteKeysPane(socket, pane, text)
 	if err == nil {
-		c.cancel()
+		c.afterEnter()
 	}
 	return err
 }
 
-func (c cancelAfterEnterTmux) PasteKeysPaneGuarded(socket, pane, text string, beforeWrite func(enter bool) error) error {
+func (c afterEnterTmux) PasteKeysPaneGuarded(socket, pane, text string, beforeWrite func(enter bool) error) error {
 	err := c.Client.PasteKeysPaneGuarded(socket, pane, text, beforeWrite)
 	if err == nil {
-		c.cancel()
+		c.afterEnter()
 	}
 	return err
 }

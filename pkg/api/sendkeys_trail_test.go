@@ -189,7 +189,8 @@ func TestSendKeysTrailCalledPerReturnPath(t *testing.T) {
 			outcome: "ErrDialogMaybeOpen", rowState: "check_permission", guard: "held"},
 		{name: "relay released", seed: sktRow(killRowSpec{State: store.StateCheckPermission, RelayOn: true}),
 			outcome: "ok", rowState: "check_permission", guard: "released"},
-		{name: "ours, live row", seed: sktRow(killRowSpec{}), outcome: "ok", rowState: "waiting"},
+		// b.jf1: waiting without a new hook is uncertain after transport.
+		{name: "ours, live row", seed: sktRow(killRowSpec{}), outcome: "ErrSubmissionUnconfirmed", rowState: "waiting"},
 		{name: "ours, pending row", seed: sktPending(pendingOurs), allow: true, outcome: "ErrSubmissionUnconfirmed", rowState: "pending"},
 		{name: "pending Codex submission unconfirmed", seed: sktRow(codexSpec(store.StatePending, agentAlive, false)),
 			allow: true, outcome: "ErrSubmissionUnconfirmed", rowState: "pending"},

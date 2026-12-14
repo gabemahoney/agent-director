@@ -55,6 +55,7 @@ func cxApply(t *testing.T, s *Store, id string, g HookGate, state string) (Upser
 func cxTurnHook(t *testing.T, s *Store, id, event, turn string) (UpsertOutcome, HookApplied) {
 	t.Helper()
 	g, state := cxTurnGate(event, turn)
+	g.SessionID = mustGetSpawn(t, s, id).SessionID
 	return cxApply(t, s, id, g, state)
 }
 
@@ -265,7 +266,8 @@ func TestCodexLateToolHookRacingTurnEnd(t *testing.T) {
 // UserPromptSubmit held by a permission request records its turn as the row's
 // current turn ("" as none) in the held report's one write, under the hook's
 // process check. The state is kept, idle_since cleared, and row_version
-// advances only when idle_since was set or the turn changes. Once the request
+// advances only when idle_since was set or the turn changes. b.jf1 counts
+// only those held writes, keeping the repeated-ID no-op. Once the request
 // is answered and the new turn's tool hook moves the row to working, a read
 // lists the new turn, so the older turn's task_complete cannot end it.
 func TestCodexHeldUserPromptSubmitRecordsTurn(t *testing.T) {
@@ -303,6 +305,7 @@ func TestCodexHeldUserPromptSubmitRecordsTurn(t *testing.T) {
 			}
 			before, mark := mustGetSpawn(t, s, id), TrailMark(t)
 			g, state := cxTurnGate("UserPromptSubmit", tc.turn)
+			g.SessionID = cxSession
 			if tc.foreign {
 				g.ParentPID++
 			}
@@ -313,6 +316,13 @@ func TestCodexHeldUserPromptSubmitRecordsTurn(t *testing.T) {
 				t.Errorf("UserPromptSubmit = %v, %+v; want %v, %+v", outcome, applied, UpsertNoChange, tc.wantApplied)
 			}
 			after := mustGetSpawn(t, s, id)
+			// b.jf1: count once only when the held write applies anyway.
+			if after.TurnStarts != before.TurnStarts+tc.wantBump {
+				t.Errorf("held TurnStarts = %d; want %d", after.TurnStarts, before.TurnStarts+tc.wantBump)
+			}
+			if tc.wantBump == 0 && after.ObservationVersion != before.ObservationVersion {
+				t.Errorf("no-op held ObservationVersion = %d; want %d", after.ObservationVersion, before.ObservationVersion)
+			}
 			if after.State != StateCheckPermission || after.RowVersion != before.RowVersion+tc.wantBump || (applied.Applied && after.IdleSince != "") {
 				t.Errorf("row = state %q, row_version %d, idle_since %q; want %q, %d, cleared when applied",
 					after.State, after.RowVersion, after.IdleSince, StateCheckPermission, before.RowVersion+tc.wantBump)

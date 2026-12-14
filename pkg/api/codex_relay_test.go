@@ -17,6 +17,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
+	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
@@ -34,6 +35,14 @@ func (p *paEnv) codexState(t *testing.T) string {
 // assertTyped fails unless a plain send-keys on p now types.
 func (p *paEnv) assertTyped(t *testing.T) {
 	t.Helper()
+	if p.isCodex() {
+		// b.jf1: a permission proof releases input; the subsequent send
+		// still requires its own submission evidence when the row is waiting.
+		p.onceAfter(t, tmux.CallSendEnter, "owned submit", func() (bool, string) {
+			a := storefix.ApplyAgentHook(t, p.st, p.r.ID, "UserPromptSubmit", "", storefix.HookAgent("codex"))
+			return a.Applied, a.Reason
+		})
+	}
 	run := p.sendKeysRun(p.plain("hi"))
 	if run.err != nil {
 		t.Fatalf("plain send-keys = %v, calls %v; want it typed", run.err, paKinds(run.calls))

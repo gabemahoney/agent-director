@@ -371,7 +371,9 @@ func TestSendKeysSubmissionApplicability(t *testing.T) {
 		{"fresh typed Claude empty", killRowSpec{State: store.StateWaiting, Opts: agentRowOpts("claude", apitest.WithBusySendCapabilities(nil))}, api.SendKeysParams{}, false, false},
 		{"fresh typed Claude hash", killRowSpec{State: store.StateWaiting, Opts: agentRowOpts("claude", apitest.WithBusySendCapabilities(nil))}, api.SendKeysParams{Text: "manual $", ExpectPaneSHA256: fmt.Sprintf("%x", sha256.Sum256(nil))}, false, false},
 		{"pending Cursor", killRowSpec{State: store.StatePending, Opts: agentRowOpts("cursor")}, api.SendKeysParams{Text: skpText}, false, false},
-		{"waiting Codex", codexSpec(store.StateWaiting, agentAlive, false), api.SendKeysParams{Text: skpText}, true, false},
+		// b.jf1: ordinary waiting input observes hooks; manual Enter stays transport-only.
+		{"waiting Codex", codexSpec(store.StateWaiting, agentAlive, false), api.SendKeysParams{Text: skpText}, true, true},
+		{"waiting Codex key Enter", codexSpec(store.StateWaiting, agentAlive, false), api.SendKeysParams{Key: "Enter"}, false, false},
 		{"working Codex", codexSpec(store.StateWorking, agentAlive, false), api.SendKeysParams{Text: skpText}, true, false},
 		{"pending Codex no_enter", codexSpec(store.StatePending, agentAlive, false), api.SendKeysParams{Text: "manual $", NoEnter: true}, false, false},
 		{"pending Codex named key", codexSpec(store.StatePending, agentAlive, false), api.SendKeysParams{Key: "Enter"}, false, false},
@@ -388,7 +390,7 @@ func TestSendKeysSubmissionApplicability(t *testing.T) {
 			p.InstanceID, p.AllowPending = r.ID, true
 			err := e.send(p)
 			if tc.hook {
-				assertSubmissionUnconfirmed(t, err, store.StatePending)
+				assertSubmissionUnconfirmed(t, err, tc.spec.State)
 				if e.s.reads != 200 || e.slept != 20*time.Second {
 					t.Errorf("hook reads/sleep=%d/%v; want 200/20s", e.s.reads, e.slept)
 				}

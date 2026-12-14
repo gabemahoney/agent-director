@@ -124,6 +124,7 @@ func TestUninstallRemovesAdminBinary(t *testing.T) {
 // uninstall.sh drops inject_help_hook in any letter case under a [defaults]
 // header spelled with blanks, a comment or in any letter case, and keeps it
 // under [defaults.x], [defaultsx] and [DEFAULTS.x], and keeps INJECT_HELP_HOOKS.
+// b.33h: defaults tables with no removed key keep their comments and blanks.
 func TestUninstallClearsInjectHelpHookOnlyUnderDefaults(t *testing.T) {
 	if os.Getenv(sandboxguard.EnvVar) != "1" {
 		t.Skipf("uninstall.sh runs only in the sandbox (%s=1)", sandboxguard.EnvVar)
@@ -135,8 +136,9 @@ func TestUninstallClearsInjectHelpHookOnlyUnderDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	near := "[defaults.x]\ninject_help_hook = true\n[defaultsx]\ninject_help_hook = true\n[DEFAULTS.x]\nINJECT_HELP_HOOK = true\n"
+	untouched := "[DeFaUlTs]\n# only a comment\n[DEFAULTS]\n \t\n"
 	config := near + "\t[ defaults ]  # mine\nrelay_mode = \"off\"\ninject_help_hook = true\n" +
-		"[Defaults]\nINJECT_HELP_HOOKS = true\nInject_Help_Hook = true\n"
+		"[Defaults]\nINJECT_HELP_HOOKS = true\nInject_Help_Hook = true\n" + untouched
 	if err := os.WriteFile(cfg, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -147,8 +149,41 @@ func TestUninstallClearsInjectHelpHookOnlyUnderDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := near + "\t[ defaults ]  # mine\nrelay_mode = \"off\"\n[Defaults]\nINJECT_HELP_HOOKS = true\n"; string(got) != want {
+	if want := near + "\t[ defaults ]  # mine\nrelay_mode = \"off\"\n[Defaults]\nINJECT_HELP_HOOKS = true\n" + untouched; string(got) != want {
 		t.Errorf("config.toml after uninstall.sh = %q; want %q", got, want)
+	}
+}
+
+// b.33h: when removing a key, terminate retained final records with CRLF.
+// Existing LF endings and a no-key file must remain byte-identical.
+func TestUninstallKeepsCRLFWithoutFinalNewline(t *testing.T) {
+	if os.Getenv(sandboxguard.EnvVar) != "1" {
+		t.Skipf("uninstall.sh runs only in the sandbox (%s=1)", sandboxguard.EnvVar)
+	}
+	cli2TrackInputs(t)
+	for _, tc := range []struct {
+		name, config, want string
+	}{
+		{"other-table", "[defaults]\r\ninject_help_hook = true\r\n[relay]\r\npoll_base_ms = 100",
+			"[relay]\r\npoll_base_ms = 100\r\n"},
+		{"body-comment", "\ufeff[defaults]\r\ninject_help_hook = true\r\n# mine",
+			"\ufeff[defaults]\r\n# mine\r\n"},
+		{"no-key", "[defaults]\r\n# mine", "[defaults]\r\n# mine"},
+		{"mixed-unrelated-final-lf", "[defaults]\r\ninject_help_hook = true\r\nrelay_mode = \"off\"\n",
+			"[defaults]\r\nrelay_mode = \"off\"\n"},
+		{"mixed-body-comment", "\ufeff[defaults]\r\ninject_help_hook = true\r\n# mine\n",
+			"\ufeff[defaults]\r\n# mine\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			cfg := filepath.Join(home, ".config", "agent-director", "config.toml")
+			writeMode(t, cfg, tc.config, 0600)
+			runUninstall(t, home, "")
+			got, err := os.ReadFile(cfg)
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("uninstalled config = %q, %v; want %q", got, err, tc.want)
+			}
+		})
 	}
 }
 
@@ -848,7 +883,7 @@ func TestUninstallRefusesUnwritableLink(t *testing.T) {
 			"[defaults]\nrelay_mode = \"off\"\n",
 			"inject_help_hook", "relay_mode",
 			"clear inject_help_hook from",
-			"inject_help_hook from [defaults], and the [defaults] header too when only blank lines and comments are left under it."},
+			"inject_help_hook from [defaults]; remove its header too only if it has no comment and only blank lines remain after removing the key."},
 	}
 	for _, f := range files {
 		for _, follow := range []string{"fix the link", "remove the entry"} {

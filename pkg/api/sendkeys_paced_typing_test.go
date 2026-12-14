@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
@@ -123,6 +124,13 @@ func sendPaced(t *testing.T, tc pacedSend) {
 	}
 	r := e.seedRow(t, spec)
 	e.env.Input = &capabilityDeliveryBackend{deliveryBackend: e.b, supported: false}
+	if tc.agent == store.AgentCodex && !tc.noEnter && tc.hash == "" {
+		// b.jf1: preserve transport assertions with owned submission evidence.
+		e.onceAfter(t, tmux.CallSendEnter, "owned submit", func() (bool, string) {
+			a := storefix.ApplyAgentHook(t, e.st, r.ID, "UserPromptSubmit", "", storefix.HookAgent("codex"))
+			return a.Applied, a.Reason
+		})
+	}
 	if freshClaude {
 		// b.7gi: these zero-turn waiting rows model the first send. Preserve
 		// the exact transport assertions and supply its owned submit hook.

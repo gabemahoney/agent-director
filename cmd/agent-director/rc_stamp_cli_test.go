@@ -32,13 +32,22 @@ func rcStampValue(t *testing.T, root string) string {
 func buildRCBinary(t *testing.T, root, value string) string {
 	t.Helper()
 	dist := t.TempDir()
-	cmd := exec.Command("make", "release-binaries")
+	cmd := exec.Command("make", "release-host-binary")
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "AGENT_DIRECTOR_BUILD_VERSION="+value, "RELEASE_DIST_DIR="+dist)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("make release-binaries (AGENT_DIRECTOR_BUILD_VERSION=%s): %v\n%s", value, err, out)
+		t.Fatalf("make release-host-binary (AGENT_DIRECTOR_BUILD_VERSION=%s): %v\n%s", value, err, out)
 	}
-	return filepath.Join(dist, "agent-director-"+runtime.GOOS+"-"+runtime.GOARCH)
+	name := "agent-director-" + runtime.GOOS + "-" + runtime.GOARCH
+	// b.z16: AC-REL-03 needs only this host's CLI, not the release matrix.
+	entries, err := os.ReadDir(dist)
+	if err != nil {
+		t.Fatalf("read RC build output: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != name || entries[0].IsDir() {
+		t.Fatalf("RC build output = %v; want only %s", entries, name)
+	}
+	return filepath.Join(dist, name)
 }
 
 // releaseTargets are the GOOS/GOARCH pairs `make release-binaries` builds.
@@ -60,7 +69,7 @@ func decodeVersion(t *testing.T, raw string) string {
 // build reports its X.Y.Z-rc.N value byte for byte through `version` and MCP.
 func TestRCStampReportedByVersionVerbAndMCPTool(t *testing.T) {
 	if testing.Short() {
-		t.Skip("slow: runs make release-binaries")
+		t.Skip("slow: runs make release-host-binary")
 	}
 	if host := runtime.GOOS + "/" + runtime.GOARCH; !slices.Contains(releaseTargets, host) {
 		t.Skipf("release-binaries builds %v only; host is %s", releaseTargets, host)
