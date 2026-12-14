@@ -8,7 +8,8 @@ import (
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
-const currentProfileID = "codex-0166-fallback-20s-v22"
+const currentProfileID = "codex-0166-fallback-20s-v23"
+const retainedV22ProfileID = "codex-0166-fallback-20s-v22"
 const retainedV21ProfileID = "codex-0166-fallback-20s-v21"
 const retainedV20ProfileID = "codex-0166-fallback-20s-v20"
 const retainedV19ProfileID = "codex-0166-fallback-20s-v19"
@@ -33,14 +34,32 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 
 // Setup uses only this reviewed profile. A changed input stops setup;
 // updating a hash requires re-reading its contract.
+// b.n9u, merged after b.jf1 (main c49c1684): Linux Claude fallback text over
+// 512 bytes through 32 KiB is paced. Re-read the caller contract and
+// sendkeys.go GoDoc: Codex behavior, including b.jf1's ordinary waiting
+// observation, its 20-second pending budget and ResultMatches are unchanged.
+// The legacy observation comment points to Claude's timeout headroom;
+// sendkeys_trail.go, input_admission.go and codex_turn.go are unchanged.
+// New setup uses v23; keep exact v22 through v1 maps for evidence loading
+// only. b.n9u's branch-only v22 recorded no evidence.
+var contractInputs = map[string]string{
+	"docs/caller-contract.md":               "f7181d5c5eacc44f870e1431719f2a79eb3ba57a002e596d923c42662b464005",
+	"pkg/api/sendkeys.go":                   "24384ecbdcabb0e3afc494cfb0d83a2f4d8bcbb465d37f08ac64950237cf18e4",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "2de8c62c91332a29d6af36b120b3e57556ea6eb980bab5e628d975bae5f1e968",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+	"internal/store/codex_turn.go":          "8637dbda99f7a5455f8e1548d99b584168ae30ddceaf9fafc81cebac12f6a672",
+}
+
+// Keep main c49c1684's exact v22 map (b.jf1), never for new setup.
 // b.jf1 extends ordinary waiting Codex fallback to the same 20-second
 // observation as pending input, accepting a counted fast start/Stop or live
 // state from an older hook. sendkeys.go, sendkeys_legacy_submission.go and
 // the caller contract change. The trail and admission inputs are unchanged.
 // Add codex_turn.go: its counter writer is
-// now part of fast-turn proof. New setup uses v22; v21 through v1 remain
+// now part of fast-turn proof. New setup used v22; v21 through v1 remain
 // unchanged for evidence loading only.
-var contractInputs = map[string]string{
+var retainedV22ContractInputs = map[string]string{
 	"docs/caller-contract.md":               "c2c69c2e66034fe1d59f0b035b453f60795d4d9d712303a3e94bb3df8a3a5b58",
 	"pkg/api/sendkeys.go":                   "82ba4cd54aedd57924e5dcf71fe638f513495c5c032f5b983808a5fc5f7a8d26",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
@@ -305,6 +324,8 @@ func (p Profile) Validate() error {
 	switch p.ID {
 	case currentProfileID:
 		inputs = contractInputs
+	case retainedV22ProfileID:
+		inputs = retainedV22ContractInputs
 	case retainedV21ProfileID:
 		inputs = retainedV21ContractInputs
 	case retainedV20ProfileID:
@@ -374,9 +395,9 @@ func (p Profile) ResultMatches(path, form string, c runner.Command, data []byte)
 	if c.ExitCode == 0 {
 		return len(result) == 0
 	}
-	// b.jf1: retained profiles described waiting transport success only.
+	// b.jf1: profiles before v22 described waiting transport success only.
 	// Manual input keeps its narrower result contract in every profile.
-	if form != "ordinary" || path == "waiting" && p.ID != currentProfileID {
+	if form != "ordinary" || path == "waiting" && p.ID != currentProfileID && p.ID != retainedV22ProfileID {
 		return false
 	}
 	var name string

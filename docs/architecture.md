@@ -12954,8 +12954,8 @@ native ordinary delivery through `internal/inputdelivery`, described below;
 `pkg/api/sendkeys_paste.go` handles ordinary Codex fallback paste;
 `pkg/api/sendkeys_terminal.go` handles pending and fresh waiting Claude fallback's
 [readiness wait](#ordinary-input-delivery);
-`pkg/api/sendkeys_paced.go` types a macOS Claude row's long fallback text in
-[paced pieces](#ordinary-input-delivery);
+`pkg/api/sendkeys_paced.go` types a Linux or macOS Claude row's bounded fallback
+text in [paced pieces](#ordinary-input-delivery);
 `pkg/api/sendkeys_cursor_gateway.go` reads a Cursor row's
 [gateway verdict](#cursor-gateway-verdict);
 `pkg/api/sendkeys_legacy_submission.go` checks pending Codex/Claude, ordinary
@@ -13241,8 +13241,7 @@ or acceptance from rendered terminal text, hook activity or an empty queue;
 never add automatic replay or a wake/editing-key fallback. When native
 capability is unavailable, ordinary Codex text uses the paste transport below;
 other agents use `keysRun.typeText`, with Cursor's
-[gateway verdict check](#cursor-gateway-verdict) and macOS Claude's paced
-typing below. Successful fallback returns an empty `SendKeysResult`, without
+[gateway verdict check](#cursor-gateway-verdict) and Claude's paced typing below. Successful fallback returns an empty `SendKeysResult`, without
 exact transcript confirmation. `confirmLegacySubmission`
 observes Codex fallback with Enter first read as `pending`, and ordinary
 fallback first read as `waiting`, for up to 20 s. Both first and later
@@ -13374,7 +13373,8 @@ path's text/Enter failure boundaries and `CallSendEnter` label; the guarded
 split path keeps `CallSendKey`. Both reuse `tmux.SendCSIuEnterPane` through
 the existing `SendKeyPane` surface, with no new required adapter method.
 tmux 3.2a/3.3a refuse packed commands above 16380 bytes; this bound leaves room
-for argv and pane ids, and real Claude submits 16000 bytes in one call.
+for argv and pane ids. Claude 2.1.332+ can submit a large literal burst while
+wrapping it as pasted content; the paced path below avoids that burst.
 Longer text uses `keysRun.pasteLongText` and `TypedPasteKeysTmux`: one guarded
 paste with named Enter, or its no-Enter variant. The base keys interfaces
 remain compatible; missing capability refuses long text `not_started` before any input, never
@@ -13403,33 +13403,39 @@ from possible paste delivery without changing tmux Call labels.
 This covers Claude fallback, Cursor, pane-only and manual typed input.
 Bracketed framing depends on the application's mode; a raw cat pane receives
 unframed bytes. Ordinary Codex paste retains its own refusal/uncertainty
-contract, native delivery retains its transport, and macOS Claude's paced
+contract, native delivery retains its transport, and Claude's paced
 path below takes precedence. Typed transport tests reuse Recorder and
 `watchPaneInput`; extend `typedPasteTmux` in the pane-input fixture for
 pre-paste failure injection and gate observations rather than another
 input-box or transport model.
 
-**Must use:** on macOS, a Claude row's fallback text longer than
-`inputdelivery.ChunkBytes` (512 bytes) goes through `sendKeysRun.typePaced` in
-`pkg/api/sendkeys_paced.go`, selected by `pacedText` wherever `typeText` would
-type it: with Enter or `no_enter`, with or without a pane hash, live or after
+**Must use:** a Claude row's fallback text longer than
+`inputdelivery.ChunkBytes` (512 bytes) goes through `sendKeysRun.typePaced` on
+Linux up to `pacedTextMaxBytes` (32 KiB), and on macOS within its size limit.
+`pacedText` in `pkg/api/sendkeys_paced.go` selects it wherever `typeText` would
+type the text: with Enter or `no_enter`, with or without a pane hash, live or after
 the pending/fresh readiness wait. A macOS Claude pane loses the start of a longer
 burst typed in one call, which reaches it in reads of about 1 KiB, so each
-piece must arrive in one read. The pieces come from `inputjournal.Split`, the
-shared 512-byte splitter below. Each piece is one
+piece must arrive in one read. On Linux, Claude 2.1.332+ treats a literal read
+over 800 characters as pasted content; pacing limits and spaces the writes. The
+pieces come from `inputdelivery.Split`, the shared 512-byte splitter below. Each piece is one
 `SendKeysPane` followed by 100 ms through `sleepInput` on `SendKeysEnv.Sleep`;
 with Enter, 500 ms more, then one CSI-u Enter through `sendTypedEnter`.
 The seam `claudePacedTyping` is
-`runtime.GOOS == "darwin"`; `SetClaudePacedTypingForTest` sets it, and
-`pkg/api`'s `TestMain` turns it off. Piece size and pauses are constants, not
-settings: the Mac check validated only these values. Paste was rejected
-because Claude records pasted text wrapped as pasted content, so the user
-record would no longer equal the text sent and the model would read it as
-quoted material.
+`runtime.GOOS == "darwin"`; `SetClaudePacedTypingForTest` forces that macOS
+policy when true. `pkg/api`'s `TestMain` clears the override, leaving Linux's
+bounded pacing on. Piece size and pauses are constants, not settings.
+At 32 KiB they add 6.9 s for ASCII, or about 7 s when UTF-8 boundaries need
+an extra piece, plus tmux and guard overhead; `no_enter` omits only the extra
+500 ms and Enter. These delays precede the fallback submission-observation
+window and follow startup readiness. Their full allowances can approach 29 s
+before other overhead; a 30 s caller deadline is not a completion guarantee.
 
-`run` refuses text over `pacedTextMaxBytes` (32 KiB) with `not_started` after
+On macOS, `run` refuses text over `pacedTextMaxBytes` with `not_started` after
 reconciliation, before the initial lookup, the pending wait, input admission,
-manual intent and any input. Paced typing then begins where `typeText` would,
+manual intent and any input. On Linux, longer text instead reaches
+`typeText`'s guarded paste, which Claude 2.1.332+ wraps in `<pasted_content>`.
+Paced typing then begins where `typeText` would,
 after input admission and manual intent (see reconciliation below for what
 manual intent records). The first piece follows a context check
 and `beforeWrite`. Each later piece (`no_enter` included) and the Enter follow
@@ -13784,7 +13790,7 @@ separate reads. CSI-u Enter is a distinct key token in that same read;
 `config` owns this Claude capability. It covers fresh, established and pending
 typed sends, pane-hash manual text, paced typing and pause's literal `/exit`.
 Text normalization, admission, failure labels, messages and timing stay the
-same. `no_enter`, Enter-only, explicit keys, the over-16000-byte guarded paste,
+same. `no_enter`, Enter-only, explicit keys, the guarded-paste transport,
 native/covered delivery and other agents keep their existing behavior.
 
 The short-text modes `ocsiu_path`, `omok_path` and `pxcsiu_path` submitted
@@ -13792,7 +13798,7 @@ The short-text modes `ocsiu_path`, `omok_path` and `pxcsiu_path` submitted
 including two tmux writes merged into one read
 (jobs `j20261214015830-4665e4`, `j20261214015654-8cab7e`,
 `j20261214015703-7894af`, respectively). Submission does not imply exact
-prompt preservation: long multiline literal input is wrapped as
+prompt preservation: a single literal read over 800 characters is wrapped as
 `<pasted_content>` on 2.1.332+ whatever Enter encoding follows, also observed
 at unfixed main in jobs `j20261214034503-149202` and
 `j20261214034514-31d0cd`. Rejected alternatives:
