@@ -2,15 +2,16 @@ package api_test
 
 // sendkeys_paced_typing_test.go (b.vr5): on macOS a Claude pane lost the
 // start of typed text longer than about 1 KiB, so send-keys typed a Claude
-// typed row's fallback text in paced pieces. b.ts6 keeps other typed text in
-// one literal call up to 16000 bytes, then one guarded bracketed paste.
-// api.SetClaudePacedTypingForTest sets
-// the selection for the whole test binary, so these tests are serial.
+// typed row's fallback text in paced pieces. b.n9u also paces Linux Claude
+// text over 512 bytes through 32 KiB. Other typed text retains b.ts6's
+// literal/paste boundary. The macOS policy override is process-wide, so
+// these tests are serial.
 
 import (
 	"context"
 	"fmt"
 	"io"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -25,12 +26,13 @@ import (
 )
 
 // pacedSend is one send-keys call of these tests: the row's agent, pending
-// (else waiting), the macOS selection, the text, no_enter, expect_pane_sha256,
+// (else fresh/established waiting), macOS override, text, no_enter, pane hash,
 // the refusal wanted (nil: success) and the input steps wanted (inputSteps).
 type pacedSend struct {
 	name          string
 	agent         string
 	pending       bool
+	established   bool
 	paced         bool
 	text          string
 	noEnter       bool
@@ -98,7 +100,7 @@ func recordInput(t *testing.T, e *nativeSubmissionEnv) *inputSteps {
 	return s
 }
 
-// sendPaced uses an unsupported native launch and tc's macOS selection. It fails
+// sendPaced uses an unsupported native launch and tc's macOS override. It fails
 // unless the call succeeds, or is refused with tc.refused and types nothing,
 // with tc.want's steps, every text call to the row's own pane, the text typed
 // exactly once, and one Enter unless no_enter. A pending row reports
@@ -112,7 +114,10 @@ func sendPaced(t *testing.T, tc pacedSend) {
 		state = store.StatePending
 	}
 	spec := killRowSpec{State: state, Opts: agentRowOpts(tc.agent, apitest.WithBusySendCapabilities(nil))}
-	freshClaude := tc.agent == store.AgentClaude && !tc.pending && !tc.noEnter && tc.hash == ""
+	if tc.established {
+		spec.Opts = append(spec.Opts, apitest.WithTurnStarts(1))
+	}
+	freshClaude := tc.agent == store.AgentClaude && !tc.pending && !tc.established && !tc.noEnter && tc.hash == ""
 	if freshClaude {
 		spec.SessionID = "paced-session"
 	}
@@ -163,6 +168,10 @@ func sendPaced(t *testing.T, tc pacedSend) {
 		text, enters = tc.text[:512], 0
 	} else if tc.refused != nil {
 		assertOneSentinel(t, err, tc.refused)
+		d := assertDeliveryError(t, err, "not_started", 0, false)
+		if d.Phase != "pre_input" || d.KeysSent {
+			t.Fatalf("oversize refusal dispatched input: %+v", d)
+		}
 		text, enters = "", 0
 	} else if err != nil {
 		t.Fatalf("SendKeys: %v", err)
@@ -175,11 +184,14 @@ func sendPaced(t *testing.T, tc pacedSend) {
 		t.Errorf("input steps = %q; want %q", in.steps, tc.want)
 	}
 	var typed string
+	if got := len(e.rec.SocketCallsOf(tmux.CallSendText)); got != len(in.texts) {
+		t.Errorf("text calls=%d; recorded %d before Enter: input was replayed", got, len(in.texts))
+	}
 	for _, c := range in.texts {
 		if !utf8.ValidString(c.Text) {
 			t.Errorf("text call split a UTF-8 rune")
 		}
-		if c.Socket != r.Socket || c.Target != r.Spawn.Identity.PaneID {
+		if c.Socket != r.Socket || c.Target != r.Spawn.Identity.PaneID || tc.agent == store.AgentClaude && c.PressEnter {
 			t.Errorf("text call to %s on %s; want the row's pane %s on %s", c.Target, c.Socket, r.Spawn.Identity.PaneID, r.Socket)
 		}
 		typed += c.Text
@@ -213,8 +225,8 @@ func sendPaced(t *testing.T, tc pacedSend) {
 		if tc.agent == store.AgentClaude && len(in.texts) > 0 && !in.texts[0].Paste {
 			wantBytes = tmux.CSIuEnter
 		}
-		if c.KeyBytes != wantBytes {
-			t.Errorf("Enter encoding=%q; want %q", c.KeyBytes, wantBytes)
+		if c.KeyBytes != wantBytes || c.Socket != r.Socket || c.Target != r.Spawn.Identity.PaneID {
+			t.Errorf("Enter=%+v; want encoding=%q at %s on %s", c, wantBytes, r.Spawn.Identity.PaneID, r.Socket)
 		}
 	}
 }
@@ -229,6 +241,111 @@ func oneCall(kind string, n int, enter bool) []string {
 	return steps
 }
 
+// pacedSteps describes ASCII input's specified 512-byte pieces and pauses.
+func pacedSteps(n int, enter bool) []string {
+	var steps []string
+	for n > 0 {
+		piece := min(n, 512)
+		n -= piece
+		pause := "pause 100ms"
+		if n == 0 && enter {
+			pause = "pause 600ms"
+		}
+		steps = append(steps, fmt.Sprintf("type %d", piece), pause)
+	}
+	if enter {
+		steps = append(steps, "Enter")
+	}
+	return steps
+}
+
+// b.n9u: false leaves Linux's bounded pacing enabled, including at both
+// length edges; fresh/pending readiness and established delivery share it.
+func TestSendKeysLinuxClaudePacedTyping(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux bounded Claude pacing; macOS policy is covered by the forced-policy tests")
+	}
+	for _, n := range []int{513, 1620, 16001, 32768} {
+		text := strings.Repeat("s", n)
+		if n == 1620 {
+			text = strings.Repeat("a", 539) + "\n" + strings.Repeat("b", 539) + "\n" + strings.Repeat("c", 540)
+		}
+		for _, mode := range []string{"fresh", "established", "pending", "no_enter"} {
+			t.Run(fmt.Sprintf("%d/%s", n, mode), func(t *testing.T) {
+				sendPaced(t, pacedSend{agent: store.AgentClaude, text: text,
+					pending: mode == "pending", established: mode == "established" || mode == "no_enter",
+					noEnter: mode == "no_enter", want: pacedSteps(n, mode != "no_enter")})
+			})
+		}
+	}
+	for _, noEnter := range []bool{false, true} {
+		for _, n := range []int{512, 32769} {
+			t.Run(fmt.Sprintf("boundary_%d/no_enter_%t", n, noEnter), func(t *testing.T) {
+				kind := "type"
+				if n == 32769 {
+					kind = "paste"
+				}
+				sendPaced(t, pacedSend{agent: store.AgentClaude, text: strings.Repeat("s", n),
+					established: true, noEnter: noEnter, want: oneCall(kind, n, !noEnter)})
+			})
+		}
+	}
+}
+
+// b.n9u: forcing the macOS policy preserves its oversize refusal on Linux too.
+func TestSendKeysPacedTypingMacOSOversize(t *testing.T) {
+	for _, noEnter := range []bool{false, true} {
+		t.Run(fmt.Sprintf("no_enter_%t", noEnter), func(t *testing.T) {
+			sendPaced(t, pacedSend{agent: store.AgentClaude, paced: true,
+				text: strings.Repeat("s", 32769), noEnter: noEnter, refused: api.ErrSubmissionUnconfirmed})
+		})
+	}
+}
+
+// b.n9u: a dialog after one Linux-selected piece stops all later input.
+// Following the refusal's read-pane advice inspects without replay or Enter.
+func TestSendKeysLinuxClaudePacedTypingLateDialog(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("late dialog on Linux's bounded Claude pacing selection")
+	}
+	t.Cleanup(api.SetClaudePacedTypingForTest(false))
+	e := newNativeSubmissionEnv(t)
+	r := e.seedRow(t, killRowSpec{State: store.StateWaiting, Opts: agentRowOpts(store.AgentClaude,
+		apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1))})
+	e.env.Input = noJournalDeliveryBackend{}
+	text := strings.Repeat("a", 512) + strings.Repeat("b", 1108)
+	in := watchPaneInput(e.killEnv, r.Spawn.Identity.PaneID, false)
+	steps := recordInput(t, e)
+	dialog := false
+	e.rec.AfterCall(tmux.CallSendText, func(tmuxfix.SocketCall, error) { dialog = true })
+	e.s.reread = func(row api.Spawn) (api.Spawn, error) {
+		if dialog {
+			row.State = store.StateAskUser
+		}
+		return row, nil
+	}
+	_, err := e.send(api.SendKeysParams{InstanceID: r.ID, Text: text})
+	d := assertDeliveryError(t, err, "partial_input_unconfirmed", 512, false)
+	if d.Phase != "text_attempted" || !d.KeysSent || d.RowState != store.StateAskUser {
+		t.Fatalf("late dialog lost partial-input facts: %+v", d)
+	}
+	steps.add("")
+	if !slices.Equal(steps.steps, []string{"type 512", "pause 100ms"}) {
+		t.Errorf("input steps=%q; want only the first piece and its pause", steps.steps)
+	}
+	adviceAssertAdvice(t, err, api.ErrSubmissionUnconfirmed, "read-pane before sending again, and do not resend the text blindly")
+	pane, readErr := e.readPaneClient(t, api.ReadPaneParams{InstanceID: r.ID})
+	if readErr != nil || pane.Pane != text[:512] {
+		t.Fatalf("inspection after partial input: bytes=%d err=%v; want first 512 bytes", len(pane.Pane), readErr)
+	}
+	calls := e.rec.SocketCallsOf(tmux.CallSendText)
+	if len(calls) != 1 || calls[0].Text != text[:512] || calls[0].Paste || calls[0].PressEnter ||
+		calls[0].Socket != r.Socket || calls[0].Target != r.Spawn.Identity.PaneID ||
+		len(ordinaryEnters(e.killEnv)) != 0 || len(in.submitted) != 0 || in.box != text[:512] {
+		t.Fatal("late dialog or its read-pane inspection typed more than the first piece or submitted input")
+	}
+}
+
 // TestSendKeysPacedTypingLeavesOtherSendsAlone (b.vr5): with the macOS
 // selection on, Codex and Cursor rows keep one text call with no pause:
 // Codex's paste, otherwise typed text, Enter after it unless no_enter. (Paced
@@ -236,10 +353,14 @@ func oneCall(kind string, n int, enter bool) []string {
 func TestSendKeysPacedTypingLeavesOtherSendsAlone(t *testing.T) {
 	// Serial: it sets the process-wide paced-typing selection with api.SetClaudePacedTypingForTest.
 	long := strings.Repeat("s", 1023)
+	defaultClaude := oneCall("type", 1023, true)
+	if runtime.GOOS == "linux" {
+		defaultClaude = pacedSteps(1023, true)
+	}
 	for _, tc := range []pacedSend{
 		{name: "typed Claude paced", agent: store.AgentClaude, paced: true, text: long, want: []string{"type 512", "pause 100ms", "type 511", "pause 600ms", "Enter"}},
 		{name: "typed Claude no_enter", agent: store.AgentClaude, paced: true, text: long, noEnter: true, want: []string{"type 512", "pause 100ms", "type 511", "pause 100ms"}},
-		{name: "typed Claude unpaced", agent: store.AgentClaude, text: long, want: oneCall("type", 1023, true)},
+		{name: "typed Claude default policy", agent: store.AgentClaude, text: long, want: defaultClaude},
 		{name: "typed Claude pending", agent: store.AgentClaude, pending: true, paced: true, text: long, want: []string{"type 512", "pause 100ms", "type 511", "pause 600ms", "Enter"}},
 		{name: "typed Claude partial", agent: store.AgentClaude, paced: true, text: long, stopAfterText: true, want: []string{"type 512", "pause 100ms"}},
 		{name: "codex", agent: store.AgentCodex, paced: true, text: long, want: oneCall("paste", 1023, true)},
@@ -306,8 +427,8 @@ func TestSendKeysPacedTypingRowVersion(t *testing.T) {
 	}
 }
 
-// b.ts6 v3: preserve the measured single-call range; larger typed input is
-// exactly one guarded paste, including no_enter and UTF-8 payloads.
+// b.ts6, b.n9u: preserve unpaced literal/paste thresholds and Linux Claude's
+// bounded paced range, including no_enter and oversized UTF-8 paste payloads.
 func TestSendKeysTypedTextTransport(t *testing.T) {
 	// Serial: it sets the process-wide paced-typing selection with api.SetClaudePacedTypingForTest.
 	for _, agent := range []string{store.AgentClaude, store.AgentCursor, store.AgentDroid} {
@@ -325,8 +446,12 @@ func TestSendKeysTypedTextTransport(t *testing.T) {
 		} {
 			for _, noEnter := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%s/no_enter_%t", agent, tc.name, noEnter), func(t *testing.T) {
-					sendPaced(t, pacedSend{agent: agent, text: tc.text, noEnter: noEnter,
-						want: oneCall(tc.kind, len(tc.text), !noEnter)})
+					want := oneCall(tc.kind, len(tc.text), !noEnter)
+					// b.n9u: only Linux Claude's bounded range changes transport.
+					if runtime.GOOS == "linux" && agent == store.AgentClaude && len(tc.text) > 512 && len(tc.text) <= 32768 {
+						want = pacedSteps(len(tc.text), !noEnter)
+					}
+					sendPaced(t, pacedSend{agent: agent, text: tc.text, noEnter: noEnter, want: want})
 				})
 			}
 		}

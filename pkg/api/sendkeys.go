@@ -358,10 +358,13 @@ type sendKeysGuard struct {
 //
 //   - Plain, text: `\r` (CR, 0x0D) bytes are STRIPPED (CR would submit the
 //     buffer mid-message); `\n` (LF, 0x0A) bytes are PRESERVED (Claude's
-//     input treats LF as a newline in the input box). The text is typed
+//     input treats LF as a newline in the input box). Unpaced text is typed
 //     literally in one call up to typedTextSingleCallBytes (16000 bytes),
-//     or as one guarded bracketed paste above that bound. A single Enter
-//     follows only successful text transport, unless no_enter.
+//     or as one guarded bracketed paste above that bound. Claude text over
+//     512 bytes uses paced typing on Linux up to 32 KiB and on macOS as below.
+//     Linux Claude text over 32 KiB keeps the guarded paste, which Claude
+//     2.1.332+ wraps as pasted content. A single Enter follows only successful
+//     text transport, unless no_enter.
 //     Claude's Enter after nonempty literal text is CSI-u (ESC[13u), so a
 //     coalesced terminal read still separates the key from the text. Empty
 //     input, paste and native delivery retain their existing Enter encoding.
@@ -408,16 +411,17 @@ type sendKeysGuard struct {
 // retain their existing classifications; attempted input is
 // never relabeled not_started. See [fresh Claude input] for timing and recovery.
 //
-// On a macOS host a Claude row's plain text that does not take native delivery
-// and is longer than inputdelivery.ChunkBytes is typed in paced pieces after
+// A Claude row's plain text that does not take native delivery and is longer
+// than inputdelivery.ChunkBytes is typed in paced pieces on Linux up to
+// pacedTextMaxBytes and on macOS (where longer text is refused). This follows
 // input admission and recordManualInput: with an input session, the full input
 // admission check runs before the first piece; before each later piece and the
 // Enter the row and relay guard (pacedRefusal) and, with an input session,
 // input authority (the launch, session, and pane and process identity, not the
 // row version or state) are rechecked; and the call's context and deadline are
 // checked before each later piece and the Enter (typePaced, pacedRefusal;
-// b.vr5). Longer than pacedTextMaxBytes it is refused not_started before any
-// input or durable input record.
+// b.vr5). On macOS, text longer than pacedTextMaxBytes is refused not_started
+// before any input or durable input record; Linux keeps guarded paste above it.
 // Pending Codex and Claude fallback input gets bounded hook observation.
 // Fresh waiting Claude text plus Enter requires an owned turn-start counter
 // increase on the same launch and session, even if Stop has returned the row
@@ -866,9 +870,11 @@ func (r *sendKeysRun) sendPrepared(plan sendKeysPlan, params SendKeysParams) err
 // SessionStart and its settle with its launch and guards revalidated within
 // the readiness budget (waitTerminalRaw), then input admission (admitInput).
 // Native ordinary delivery, a pane answer (paneAnswer), a key, fallback paste
-// or literal text follow; on macOS a Claude row's text longer than
-// inputdelivery.ChunkBytes is typed in paced pieces (typePaced). A hash is
-// compared again after admission and before the first write, never after this
+// or literal text follow; a Claude row's text longer than inputdelivery.ChunkBytes
+// is paced (typePaced) on Linux up to pacedTextMaxBytes and on macOS, which
+// refuses longer text before this phase. Linux uses guarded paste above that
+// limit. A hash is compared again after admission and before the first write,
+// never after this
 // call's own text. A Cursor row's text with Enter also reads its gateway's
 // verdict (typeCursorText).
 func (r *sendKeysRun) send(plan sendKeysPlan, params SendKeysParams) error {
@@ -1282,14 +1288,16 @@ func isInteractiveState(state string) bool {
 // A plain call types Text (CR bytes (0x0D) stripped to prevent premature
 // submission; LF bytes (0x0A) preserved as composed newlines in Claude's
 // input box) and then one Enter, unless NoEnter (empty text with Enter sends
-// that Enter only); or, with Key, that one key alone. On macOS a Claude row's
-// text longer than 512 bytes that does not take native delivery is typed in
-// pieces of at most 512 bytes, 100 ms apart, with Enter 500 ms after the last
-// pause; a reread of the row before each later piece and before the Enter can
+// that Enter only); or, with Key, that one key alone. A Claude row's text longer
+// than 512 bytes that does not take native delivery is paced on Linux up to
+// 32 KiB and on macOS: pieces of at most 512 bytes, 100 ms apart, with Enter
+// 500 ms after the last pause; a reread of the row before each later piece
+// and before the Enter can
 // stop it there, as can a change of input authority (launch, session, pane or
 // process), cancellation or the call's deadline. Cancellation or the deadline
-// before the first piece types nothing, and such text over 32 KiB is refused
-// before any input (b.vr5). Send such text to one row one call at a time: while
+// before the first piece types nothing. macOS refuses text over 32 KiB before
+// any input (b.vr5); Linux keeps guarded paste, which Claude 2.1.332+ wraps as
+// pasted content. Send paced text to one row one call at a time: while
 // one call holds the row's input writer another is refused (not_started), and
 // on a row with no launch token the pieces of concurrent calls can interleave.
 // With ExpectPaneSHA256 it first checks that the pane still has the hash the
@@ -1418,10 +1426,10 @@ func isInteractiveState(state string) bool {
 //     failed readiness or its preparation rechecks, was cancelled, reached
 //     its deadline or lacks [PaneTerminalTmux] (outcome not_started, before
 //     typing). Fresh readiness includes no_enter; see [SendKeys] and the
-//     caller contract linked there. A macOS Claude row's paced text was
+//     caller contract linked there. A Claude row's paced text was
 //     cancelled or reached the call's deadline before its first piece (outcome
 //     not_started: nothing was typed, though a manual-input record may already
-//     be written); a macOS Claude row's paced text timed out on its first
+//     be written); a Claude row's paced text timed out on its first
 //     piece, failed after it, or was stopped before a later piece or its
 //     Enter by the row and
 //     relay-guard reread, a change of input authority (launch, session, pane
@@ -1490,7 +1498,7 @@ func (c *Client) SendKeys(params SendKeysParams) (SendKeysResult, error) {
 
 // SendKeysContext carries cancellation and the context's deadline through
 // pending or fresh waiting Claude fallback's readiness wait (not_started with
-// nothing typed), input admission, intent commits and macOS paced Claude
+// nothing typed), input admission, intent commits and paced Claude
 // typing's pauses and between-piece checks (not_started before the first piece,
 // partial_input_unconfirmed after one), pending fallback hook observation and
 // fresh Claude text-plus-Enter turn-start observation (submission remains

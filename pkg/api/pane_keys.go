@@ -65,8 +65,11 @@ func (r *keysRun) checkPhysicalTarget() error {
 const lineClearKey = "C-u"
 
 // typedTextSingleCallBytes leaves argv and pane-id room below tmux
-// 3.2a/3.3a's 16380-byte packed-command limit. Real Claude accepts 16000
-// bytes in one literal call; larger text must arrive as one guarded paste.
+// 3.2a/3.3a's 16380-byte packed-command limit. Unpaced text uses one literal
+// call up to this bound, then guarded paste. send-keys paces Claude text over
+// 512 bytes on Linux up to 32 KiB and on macOS (which refuses over 32 KiB).
+// Longer Linux Claude text keeps guarded paste; Claude 2.1.332+ wraps it as
+// pasted content.
 const typedTextSingleCallBytes = 16000
 
 // TypedPasteKeysTmux is required for typed text above the single-call bound.
