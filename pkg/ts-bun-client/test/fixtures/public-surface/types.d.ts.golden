@@ -1399,9 +1399,10 @@ export interface PaneKeySentDetails {
     request_token: string;
 }
 /**
- * ErrSubmissionUnconfirmed's three-field errDetails for failed pending-Codex hook
- * observation; submission remains unknown despite keys_sent. Native and paste
- * outcomes use the generic errDetails record.
+ * ErrSubmissionUnconfirmed's three-field errDetails for failed fallback hook
+ * observation: pending Codex/Claude, ordinary waiting Codex (first and later sends),
+ * or fresh waiting Claude. Submission remains unknown despite keys_sent.
+ * Native and paste outcomes use the generic errDetails record.
  */
 export interface SubmissionUnconfirmedDetails {
     keys_sent: true;

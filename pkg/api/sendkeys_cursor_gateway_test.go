@@ -371,11 +371,11 @@ func TestSendKeysCursorPaneHashAfterAdmission(t *testing.T) {
 	}
 }
 
-// TestSendKeysCursorGatewayNotWatched (b.bqd): send-keys keeps success with no
-// wait, though the gateway records a refusal of the row's launch after the
+// TestSendKeysCursorGatewayNotWatched (b.bqd): send-keys ignores a gateway
+// refusal of the row's launch after the
 // input, when the row's transcript cannot be opened as a protected gateway
 // transcript, and for a send without Enter, a key, a pane answer and a Claude
-// or Codex row.
+// or Codex row. Codex still takes its own submission observation (b.jf1).
 func TestSendKeysCursorGatewayNotWatched(t *testing.T) {
 	t.Parallel()
 	cursor := store.AgentCursor
@@ -422,7 +422,16 @@ func TestSendKeysCursorGatewayNotWatched(t *testing.T) {
 			e := newCursorGatewayEnv(t, tc.agent, tc.jsonl)
 			e.atInput(t, e.record(cursortranscript.KindSubmissionRefused))
 
-			if err := e.send(tc.params(e.r)); err != nil || e.slept != 0 {
+			err := e.send(tc.params(e.r))
+			if tc.agent == store.AgentCodex {
+				// No owned start: the exact Codex envelope, never gateway_refused.
+				assertSubmissionUnconfirmed(t, err, store.StateWaiting)
+				if e.slept != 20*time.Second {
+					t.Fatalf("Codex waited %v; want its own 20s virtual window", e.slept)
+				}
+				return
+			}
+			if err != nil || e.slept != 0 {
 				t.Fatalf("send-keys = %v after waiting %v; want success with no wait", err, e.slept)
 			}
 		})
