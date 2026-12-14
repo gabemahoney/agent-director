@@ -207,7 +207,8 @@ Going back across an exempt schema conversion instead requires the
        build` builds both; install.sh also finds the admin binary
        there on its own). If you downloaded the two release assets
        yourself, point at both. Flags: `--binary <path>
-       --admin-binary <path>`.
+       --admin-binary <path>`. With no flags, the script also finds binaries
+       on PATH or at the installed paths; see the lookup table below.
      - **(c) Build from source now, then install.** Run `make build` in
        this checkout to produce fresh `./bin/agent-director` and
        `./bin/agent-director-admin`, then point install.sh at them. No
@@ -638,17 +639,18 @@ The exempt script:
       refused with exit 3, naming every path tried and the flags to
       pass:
       - agent-director not found: "install.sh: no source binary
-        found.", `Tried:` the checkout's `bin/agent-director` and
-        `command -v agent-director`, and "Pass --binary <path> to
-        override."
+        found.", `Tried:` the checkout's `bin/agent-director`,
+        `command -v agent-director` and the installed
+        `~/.config/agent-director/bin/agent-director`, and "Pass --binary
+        <path> to override."
       - agent-director-admin not found, with agent-director given as
-        `--binary` or found in the checkout: "install.sh: no
-        agent-director-admin source binary found.", `Tried:` the
+        `--binary`, found in the checkout or at its installed path:
+        "install.sh: no agent-director-admin source binary found.", `Tried:` the
         checkout's `bin/agent-director-admin` and
         `~/.config/agent-director/admin/agent-director-admin`, and "Pass
         --admin-binary <path> to override."
       - neither found: one combined refusal, "install.sh: no source
-        binaries found: ...", that names all four places it looked and
+        binaries found: ...", that names every place it looked and
         ends "Pass --binary <path> --admin-binary <path> (both from the
         same build) to override." An `agent-director` found only on
         PATH counts as not found here, since nothing is there to pair
@@ -659,17 +661,17 @@ The exempt script:
       `--from-release`, both come from the downloaded release assets.
       Otherwise each comes from the first of these it finds:
 
-      | Binary | 1st | 2nd | 3rd |
-      |---|---|---|---|
-      | `agent-director` | `--binary <path>` | `bin/agent-director` of the checkout the script sits in | `command -v agent-director` |
-      | `agent-director-admin` | `--admin-binary <path>` | `bin/agent-director-admin` of that checkout | the installed `~/.config/agent-director/admin/agent-director-admin` |
+      | Binary | 1st | 2nd | 3rd | 4th |
+      |---|---|---|---|---|
+      | `agent-director` | `--binary <path>` | `bin/agent-director` of the checkout the script sits in | `command -v agent-director` | the installed `~/.config/agent-director/bin/agent-director` |
+      | `agent-director-admin` | `--admin-binary <path>` | `bin/agent-director-admin` of that checkout | the installed `~/.config/agent-director/admin/agent-director-admin` | — |
 
       `agent-director-admin` is never looked up on PATH, where it is
       never installed. So a re-run of the installed skill, outside any
       checkout, with no flags, reinstalls the `agent-director` on PATH
-      with the installed `agent-director-admin`, and `--binary <path>`
-      alone pairs that binary with the installed one. Like any pair,
-      step 9 refuses them (exit 3) when their stamps differ.
+      or at its installed path with the installed `agent-director-admin`.
+      `--binary <path>` alone pairs that binary with the installed admin.
+      Step 9 refuses any pair (exit 3) when their stamps differ.
    7. **Architecture probe (SR-2.2)**, for `--binary` and
       `--admin-binary` alike. Runs `file(1)` against `BINARY_SRC` and
       `ADMIN_SRC` and pattern-matches against the host pair captured by
@@ -842,7 +844,8 @@ The exempt script:
    - `--binary <path>` if supplied, OR
    - `$(dirname $0)/../../bin/agent-director` (the in-repo build) if
      this skill was invoked from a checked-out tree, OR
-   - the currently-running `agent-director` resolved via `command -v`.
+   - `agent-director` resolved via `command -v`, OR
+   - the installed `~/.config/agent-director/bin/agent-director`.
 
    With `--from-release`, `--sha256 <hex>` and `--admin-sha256 <hex>`
    (both or neither) verify the two downloaded assets against their

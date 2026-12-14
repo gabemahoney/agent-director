@@ -72,6 +72,36 @@ func TestStagedExemptLayoutAfterSettlement(t *testing.T) {
 	}
 }
 
+// b.rdy: permanent entries can safely supply the same pair for republication,
+// without PATH, binary flags or redundant --keep-prior snapshots.
+func TestStagedInstalledSkillNotOnPath(t *testing.T) {
+	h := newMoveHome(t)
+	moveMustInstall(t, h)
+	script := filepath.Join(h.Home, ".claude/skills/install-agent-director/install.sh")
+	h.Copy(h.S.Install, script, 0755)
+	before := stagedSnapshot(t, h, filepath.Join(moveNewRel, "versions"), filepath.Join(moveNewRel, "bin"), filepath.Join(moveNewRel, "admin"))
+	for _, flags := range [][]string{nil, {"--keep-prior"}} {
+		r := h.Run(h.S.Bash, append([]string{script}, flags...)...)
+		if r.Code != 0 {
+			t.Fatalf("installed skill rerun %v: %+v", flags, r)
+		}
+		outcomeLines(t, r.Stdout, "  source  : "+filepath.Join(h.New, "bin/agent-director"), "  admin source: "+filepath.Join(h.New, "admin/agent-director-admin"), "  schema  : not inspected (file-only upgrade)")
+		if !strings.Contains(r.Stdout, "reused=true") {
+			t.Fatalf("same pair not reused: %s", r.Stdout)
+		}
+		if len(flags) != 0 {
+			outcomeLines(t, r.Stdout, "  prior   : --keep-prior unused; installed versions are retained automatically, with no .prior copy")
+		}
+		for _, rel := range []string{"bin/agent-director.prior", "admin/agent-director-admin.prior"} {
+			if _, err := os.Lstat(filepath.Join(h.New, rel)); !os.IsNotExist(err) {
+				t.Fatalf("unexpected prior %s: %v", rel, err)
+			}
+		}
+		before.Unchanged(t, h)
+		stagedLayout(t, h, moveVersion)
+	}
+}
+
 func TestStagedLayoutEvidenceNeverFallsBack(t *testing.T) {
 	for _, rel := range stagedEvidence {
 		for _, dangling := range []bool{false, true} {
