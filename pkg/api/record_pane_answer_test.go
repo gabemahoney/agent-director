@@ -16,6 +16,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
+	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/manifest"
 )
@@ -284,6 +285,10 @@ func TestRecordPaneAnswerClosesAPreV7Request(t *testing.T) {
 		t.Fatalf("the agent's next Stop proved %d; want the request", n)
 	}
 	p.rec.Reset()
+	p.onceAfter(t, tmux.CallSendEnter, "owned submit", func() (bool, string) {
+		a := storefix.ApplyAgentHook(t, p.st, r.ID, "UserPromptSubmit", "", storefix.HookAgent("codex"))
+		return a.Applied, a.Reason
+	})
 	if err := p.sendKeys(p.plain("hi")); err != nil {
 		t.Fatalf("plain send-keys after the Stop: %v; want it typed", err)
 	}

@@ -196,6 +196,7 @@ qualification/source-inventory.json
 qualification/launch.go
 qualification/spawns.go
 readiness/docs/caller-contract.md
+readiness/internal/store/codex_turn.go
 readiness/pkg/api/   (sendkeys.go, sendkeys_trail.go,
                      sendkeys_legacy_submission.go, input_admission.go)
 kit.json
@@ -944,10 +945,11 @@ immediate first read must be pending. With no immediate waiting-origin input,
 the separate planned input must first read waiting. Missing required path or
 exercise stays `not_completed`; an intervening wait rejects an immediate pass.
 `ad.send_keys.called.row_state` selects the source-bound result profile, not a
-later error's state or a base-build comparison. Waiting-origin successful
-typing returns `{}` without hook confirmation. Pending ordinary fallback uses
-the pinned 20-second observation contract: `{}` or its documented
+later error's state or a base-build comparison. Current waiting-origin ordinary
+fallback and pending fallback use the pinned 20-second observation contract:
+`{}` after turn-start proof or the documented
 `ErrSubmissionUnconfirmed`; whole-input/turn evidence is checked independently.
+Retained profiles through v21 keep their waiting transport-only `{}` rule.
 An uncertain send is observed without resubmission, never upgraded to transport
 success because a reply appeared.
 

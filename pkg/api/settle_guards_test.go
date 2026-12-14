@@ -72,6 +72,10 @@ func TestSettleGuardSendKeysState(t *testing.T) {
 	r := e.seedRow(t, killRowSpec{})
 	c := e.settleClient(t)
 	unsettle(t, c, e.dbPath, r.ID, store.StatePending, e.clock.Now())
+	e.onceAfter(t, tmux.CallSendEnter, "owned submit", func() (bool, string) {
+		a := storefix.ApplyAgentHook(t, e.st, r.ID, "UserPromptSubmit", "", storefix.HookAgent("codex"))
+		return a.Applied, a.Reason
+	})
 	if _, err := c.SendKeys(api.SendKeysParams{InstanceID: r.ID, Text: "1"}); err != nil {
 		t.Fatalf("SendKeys on a raw waiting row reading pending: %v; want delivered", err)
 	}

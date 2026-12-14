@@ -661,6 +661,177 @@ func TestHookGateClaudeTurnStart(t *testing.T) {
 	}
 }
 
+// b.jf1: an owned main-thread Codex prompt counts in an applied write, or a
+// held write with a changed turn or evidence to clear. Held no-ops count nothing.
+func TestHookGateCodexTurnStart(t *testing.T) {
+	f := newV5Store(t)
+	injected := errors.New("injected Codex COMMIT failure")
+	var fail atomic.Bool
+	store.ObserveDecisionBoundaryForTest(t, f.s, f.path, func(_ context.Context, q string) error {
+		if q == "COMMIT" && fail.CompareAndSwap(true, false) {
+			return injected
+		}
+		return nil
+	}, nil)
+	for _, tc := range []struct {
+		name, event, agent, session                                  string
+		working, held, race, noTurn, unmarked, claude, foreign, fail bool
+		idle, repeat                                                 bool
+		counts                                                       bool
+	}{
+		{name: "applied with turn", counts: true},
+		{name: "applied without turn", noTurn: true, counts: true},
+		{name: "already working", working: true, counts: true},
+		{name: "first session binding", session: "unbound", counts: true},
+		{name: "permission held", held: true, counts: true},
+		{name: "held without turn", held: true, noTurn: true, idle: true, counts: true},
+		{name: "held repeated turn no-op", held: true, repeat: true, counts: true},
+		{name: "held absent turn no-op", held: true, noTurn: true},
+		{name: "permission races working write", race: true, counts: true},
+		{name: "foreign parent", foreign: true},
+		{name: "foreign session", session: "other-session"},
+		{name: "foreign provider", agent: store.AgentClaude},
+		{name: "Claude marker on Codex", claude: true},
+		{name: "held foreign parent", held: true, foreign: true},
+		{name: "held foreign session", held: true, session: "other-session"},
+		{name: "held foreign provider", held: true, agent: store.AgentClaude},
+		{name: "held Claude marker on Codex", held: true, claude: true},
+		{name: "non-main-thread prompt", unmarked: true},
+		{name: "Stop", event: "Stop"},
+		{name: "tool", event: "PreToolUse"},
+		{name: "permission", event: "PermissionRequest"},
+		{name: "other hook", event: "Notification"},
+		{name: "applied commit fails", fail: true},
+		{name: "held commit fails", held: true, fail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent, session, state := tc.agent, hgHookSession, store.StateWaiting
+			if agent == "" {
+				agent = store.AgentCodex
+			}
+			if tc.session == "unbound" {
+				session = ""
+			} else if tc.session != "" {
+				session = tc.session
+			}
+			if tc.working {
+				state = store.StateWorking
+			}
+			if tc.held {
+				state = store.StateCheckPermission
+			}
+			opts := []apitest.SpawnOption{apitest.WithAgent(agent)}
+			if tc.idle {
+				opts = append(opts, apitest.WithIdleSince("2026-10-01 00:00:00"))
+			}
+			id := hgSeed(t, f, hgRow{state: state, session: session, opts: opts})
+			if tc.held {
+				if _, err := apitest.SeedPermissionRequest(f.path, id, "Bash"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			parent := hgAgentParent(t, f, id)
+			event := tc.event
+			if event == "" {
+				event = "UserPromptSubmit"
+			}
+			gate := hgGate(event, parent, hgHookSession)
+			gate.CodexTurnStart = event == "UserPromptSubmit" && !tc.unmarked && !tc.claude
+			gate.ClaudeTurnStart = tc.claude
+			if tc.foreign {
+				gate.ParentPID = storefix.ForeignHookParentPID(parent.pid)
+			}
+			raced := false
+			if tc.race {
+				t.Cleanup(func() { store.SetHookBeforeUpdateForTest(f.s, nil) })
+				store.SetHookBeforeUpdateForTest(f.s, func() {
+					store.SetHookBeforeUpdateForTest(f.s, nil)
+					raced = true
+					if _, err := apitest.SeedPermissionRequest(f.path, id, "Bash"); err != nil {
+						t.Fatal(err)
+					}
+					if a, err := f.s.ApplyHookTransition(id, hgGate("PermissionRequest", parent, hgHookSession), store.StateCheckPermission, false, "PermissionRequest", "", false); err != nil || !a.Applied {
+						t.Fatalf("racing PermissionRequest = %+v, %v", a, err)
+					}
+				})
+			}
+			for i, turn := range []string{"turn-one", "turn-two", "turn-three"} {
+				if tc.repeat || ((tc.held || tc.race) && i == 1) {
+					turn = "turn-one"
+				}
+				if tc.noTurn {
+					turn = ""
+				}
+				gate.CodexTurn = turn
+				target := store.StateWorking
+				if event == "Stop" {
+					target, gate.CodexTurnEnd = store.StateWaiting, true
+				}
+				if event == "PreToolUse" {
+					gate.CodexToolTurn = true
+				}
+				if event == "PermissionRequest" {
+					target = store.StateCheckPermission
+				}
+				before := hgRawRow(t, f, id)
+				fail.Store(tc.fail)
+				out, applied, err := f.s.ApplyHookTransitionResult(id, gate, target, false, event, "", false)
+				fail.Store(false)
+				if tc.fail {
+					if !errors.Is(err, injected) || out != store.UpsertError || !reflect.DeepEqual(hgRawRow(t, f, id), before) {
+						t.Fatalf("failed commit = %q, %v; want injected error and unchanged row", out, err)
+					}
+				} else if err != nil || applied.Applied == tc.foreign {
+					t.Fatalf("%s = %+v, %v; foreign=%t", event, applied, err, tc.foreign)
+				}
+				row, err := f.s.GetSpawn(id)
+				want := int64(0)
+				if tc.counts {
+					want = int64(i + 1)
+					if tc.held || tc.race {
+						if tc.noTurn || tc.repeat {
+							want = 1 // only the first prompt changes the turn or clears idle_since
+						} else if i > 0 {
+							want = int64(i) // the second prompt repeats an already-cleared turn
+						}
+					}
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if row.TurnStarts != want {
+					t.Errorf("prompt %d: GetSpawn.TurnStarts = %d; want %d", i+1, row.TurnStarts, want)
+				}
+				if tc.held || tc.race {
+					if row.State != store.StateCheckPermission {
+						t.Errorf("held state = %q", row.State)
+					}
+					noOp := (tc.noTurn && (!tc.idle || i > 0)) || i == 1 || (tc.repeat && i > 0)
+					if noOp && (row.RowVersion != before["row_version"].(int64) || row.ObservationVersion != before["observation_version"].(int64)) {
+						t.Errorf("no-op held prompt %d: row/observation versions = %d/%d; want %d/%d", i+1,
+							row.RowVersion, row.ObservationVersion, before["row_version"], before["observation_version"])
+					}
+				}
+				if !tc.counts {
+					break
+				}
+				// The second prompt arrives while already working; the third
+				// follows a completed turn. Neither may lose or double count it.
+				if i == 1 && !tc.held && !tc.race {
+					stop := hgGate("Stop", parent, hgHookSession)
+					stop.CodexTurnEnd, stop.CodexTurn = true, turn
+					if a, err := f.s.ApplyHookTransition(id, stop, store.StateWaiting, false, "Stop", "", false); err != nil || !a.Applied {
+						t.Fatalf("Stop = %+v, %v", a, err)
+					}
+				}
+			}
+			if tc.race && !raced {
+				t.Fatal("permission race seam did not run")
+			}
+		})
+	}
+}
+
 // b.iyw CR1: counted held starts must establish predecessor order even when
 // a legacy row has no state confirmation. The optional history is not one.
 func TestHookGateClaudeEndHeldLegacyEvidence(t *testing.T) {

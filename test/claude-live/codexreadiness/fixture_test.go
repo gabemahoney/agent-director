@@ -884,7 +884,7 @@ func readinessKit(t *testing.T) string {
 			t.Fatal(err)
 		}
 		extra["readiness/"+name] = b
-		if strings.HasPrefix(name, "pkg/") {
+		if strings.HasPrefix(name, "pkg/") || strings.HasPrefix(name, "internal/") {
 			product.Files[name] = runner.Digest(b)
 		}
 	}

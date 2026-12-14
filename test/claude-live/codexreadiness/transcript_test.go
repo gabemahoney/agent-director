@@ -393,15 +393,27 @@ func TestCodexReadinessFirstReadContract(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, reply, status string
 		exit                      int
+		current                   bool
 	}{
-		{"pending-uncertain-later-waiting", "pending", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"waiting"}}`, "pass", 1},
-		{"waiting-empty", "waiting", "{}", "pass", 0},
-		{"waiting-uncertain", "waiting", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"pending"}}`, "fail", 1},
-		{"pending-refused", "pending", `{"err_name":"ErrNotReady"}`, "fail", 1},
-		{"pending-fabricated-outcome", "pending", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"waiting","outcome":"ok"}}`, "fail", 1},
+		{"pending-uncertain-later-waiting", "pending", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"waiting"}}`, "pass", 1, false},
+		{"waiting-empty", "waiting", "{}", "pass", 0, false},
+		{"waiting-uncertain", "waiting", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"pending"}}`, "fail", 1, false},
+		{"pending-refused", "pending", `{"err_name":"ErrNotReady"}`, "fail", 1, false},
+		{"pending-fabricated-outcome", "pending", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"waiting","outcome":"ok"}}`, "fail", 1, false},
+		// b.jf1: v22 admits waiting ordinary uncertainty; v21 above must
+		// keep rejecting it. Later row_state still cannot select the route.
+		{"v22-waiting-uncertain", "waiting", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"waiting"}}`, "pass", 1, true},
+		{"v22-waiting-uncertain-later-pending", "waiting", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"pending"}}`, "pass", 1, true},
+		{"v22-waiting-refused", "waiting", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":false,"submission_confirmed":false,"row_state":"waiting"}}`, "fail", 1, true},
+		{"v22-waiting-fabricated-outcome", "waiting", `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"waiting","outcome":"ok"}}`, "fail", 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := specimenFor(t, "fresh-immediate")
+			profile := Profile{ID: retainedV21ProfileID, Inputs: retainedV21ContractInputs, PendingSeconds: 20}
+			if tc.current {
+				profile = Profile{ID: currentProfileID, Inputs: contractInputs, PendingSeconds: 20}
+			}
+			rebindSyntheticProfile(t, f, profile, "synthetic-first-read-profile")
 			c := &f.b.Cases[0]
 			c.Sends[0].ExitCode = tc.exit
 			ref := c.Sends[0].Stdout

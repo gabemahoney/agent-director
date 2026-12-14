@@ -472,9 +472,11 @@ export class ErrSpawnNotInteractive extends AgentDirectorError {}
 /** Mirrors ErrRowChanged (package: api): a stale if_row_version was refused; nothing was sent or killed. errDetails is RowChangedDetails, with the current row_version and raw state. */
 export class ErrRowChanged extends AgentDirectorError {}
 /**
- * tmux accepted the pending Codex row's keys and Enter, but submission could not be confirmed.
- * The keys were sent; do not repeat text or Enter automatically. Check hook-derived get
- * or status; if submission remains unknown, escalate to the caller or a human.
+ * Input readiness, delivery or submission could not be confirmed; inspect errDetails
+ * before acting. Pending Codex fallback with Enter and ordinary waiting Codex fallback
+ * observe turn-start evidence for up to 20 s, including later sends; missing proof has
+ * keys_sent:true and submission_confirmed:false. Never repeat text or Enter automatically.
+ * See docs/caller-contract.md, Ordinary text submission, for outcomes and recovery.
  */
 export class ErrSubmissionUnconfirmed extends AgentDirectorError {}
 /**

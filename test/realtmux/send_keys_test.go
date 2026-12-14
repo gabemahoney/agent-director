@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gabemahoney/agent-director/internal/probe"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
@@ -178,6 +179,8 @@ func TestSendKeysCodexFallbackPasteRealTmux(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ name, text, refusal string }{
+		// b.jf1: waiting fallback has the same exact transport and uncertainty.
+		{"waiting-no-hook", short + "\nNo turn hook follows this input.", ""},
 		{"short-single", short, ""},
 		{"short-multi", short + "\nThis second line is inert test data.", ""},
 		{"long-single", long, ""},
@@ -195,12 +198,16 @@ func TestSendKeysCodexFallbackPasteRealTmux(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newKillFix(t)
+			state := store.StatePending
+			if tc.name == "waiting-no-hook" {
+				state = store.StateWaiting
+			}
 			received := filepath.Join(t.TempDir(), "terminal-input")
 			ready := newInstanceID("paste-ready")
 			// A raw byte sink, not a second Codex stand-in. Raw mode avoids
 			// the terminal's canonical line limit and CR/LF translation.
 			r := f.liveRow(t, killRowSpec{
-				State:   store.StatePending,
+				State:   state,
 				Opts:    []apitest.SpawnOption{apitest.WithAgent("codex")},
 				Command: []string{"sh", "-c", `stty raw -echo; printf '\033[?2004h%s\r\n' "$2"; exec cat > "$1"`, "capture", received, ready},
 			})
@@ -230,7 +237,7 @@ func TestSendKeysCodexFallbackPasteRealTmux(t *testing.T) {
 				defer cancelRefusal()
 				firstCtx = refusalCtx
 			}
-			result, sendErr := c.SendKeysContext(firstCtx, api.SendKeysParams{InstanceID: r.InstanceID, Text: text, AllowPending: true})
+			result, sendErr := c.SendKeysContext(firstCtx, api.SendKeysParams{InstanceID: r.InstanceID, Text: text, AllowPending: state == store.StatePending})
 			if tc.refusal != "" {
 				if !errors.Is(sendErr, api.ErrSubmissionUnconfirmed) {
 					t.Errorf("unsafe literal input: result=%+v err=%v; want ErrSubmissionUnconfirmed", result, sendErr)
@@ -272,7 +279,7 @@ func TestSendKeysCodexFallbackPasteRealTmux(t *testing.T) {
 			if !errors.Is(sendErr, api.ErrSubmissionUnconfirmed) {
 				t.Fatalf("fallback without submission evidence: result=%+v err=%v", result, sendErr)
 			}
-			wantDetails := api.SubmissionUnconfirmedDetails{KeysSent: true, SubmissionConfirmed: false, RowState: store.StatePending}
+			wantDetails := api.SubmissionUnconfirmedDetails{KeysSent: true, SubmissionConfirmed: false, RowState: state}
 			if got := api.ErrDetails(sendErr); got != wantDetails || result.Outcome != "" || result.RecordID != "" {
 				t.Errorf("terminal delivery claimed submission evidence: result=%+v details=%+v", result, got)
 			}
@@ -281,7 +288,7 @@ func TestSendKeysCodexFallbackPasteRealTmux(t *testing.T) {
 			}
 			// Follow the existing uncertainty advice with inspection only.
 			row, getErr := c.Get(r.InstanceID)
-			if getErr != nil || row.State != store.StatePending {
+			if getErr != nil || row.State != state {
 				t.Errorf("inspection after unconfirmed input: state=%q err=%v", row.State, getErr)
 			}
 			var got []byte
@@ -294,15 +301,74 @@ func TestSendKeysCodexFallbackPasteRealTmux(t *testing.T) {
 				t.Errorf("terminal bytes lack one intact bracketed paste then one Enter: got bytes=%d sha256=%x; want bytes=%d sha256=%x",
 					len(got), sha256.Sum256(got), len(want), sha256.Sum256([]byte(want)))
 			}
-			enters := 0
+			enters, loads, pastes := 0, 0, 0
 			for _, call := range log.calls(t) {
+				for _, arg := range call.Args {
+					if arg == "load-buffer" {
+						loads++
+					}
+					if arg == "paste-buffer" {
+						pastes++
+					}
+				}
 				if len(call.Args) > 0 && call.Args[len(call.Args)-1] == "Enter" {
 					enters++
 				}
 			}
-			if enters != 1 {
-				t.Errorf("Enter attempts=%d; want exactly one, with no retry after uncertainty", enters)
+			if enters != 1 || loads != 1 || pastes != 1 {
+				t.Errorf("loads=%d pastes=%d Enter attempts=%d; want exactly one each, with no retry after uncertainty", loads, pastes, enters)
 			}
 		})
+	}
+}
+
+// b.jf1: complete both owned hooks before the sender can observe state. The
+// first and later waiting sends must still see each launch-local start.
+func TestSendKeysCodexFastTurnRealTmux(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real terminal regression launches owned hook processes")
+	}
+	p := newStandInPane(t)
+	p.fireOwn(t, "SessionStart", codexSessionStartFixture)
+	s, err := store.Open(p.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	transport, log := newRecordingClient(t)
+	// Reuse the after-Enter barrier: real hooks run from the recorded pane
+	// process, after transport and before any submission observation.
+	tm := afterEnterTmux{Client: transport, afterEnter: func() {
+		p.fireOwn(t, "UserPromptSubmit", "../../internal/hook/testdata/codex-hook-payloads/user-prompt-submit.json")
+		p.fireOwn(t, "Stop", "../../internal/hook/testdata/codex-hook-payloads/stop.json")
+	}}
+	for i, text := range []string{"first waiting input", "later waiting input"} {
+		before, err := s.GetSpawn(p.s.ID)
+		if err != nil || before.State != store.StateWaiting || before.TurnStarts != int64(i) {
+			t.Fatalf("before send %d: row=%+v err=%v", i+1, before, err)
+		}
+		result, err := api.SendKeys(s, tm, api.SendKeysEnv{Relay: api.RelayView{Procs: probe.NewProcChecker()}},
+			api.SendKeysParams{InstanceID: p.s.ID, Text: text})
+		if err != nil || result != (api.SendKeysResult{}) {
+			t.Fatalf("waiting send %d: result=%+v err=%v; want {} after owned fast turn", i+1, result, err)
+		}
+		after, err := s.GetSpawn(p.s.ID)
+		if err != nil || after.State != store.StateWaiting || after.TurnStarts != int64(i+1) || after.SessionID != before.SessionID || after.Identity.Token != before.Identity.Token {
+			t.Fatalf("after fast turn %d: row=%+v err=%v; want same waiting launch with one start", i+1, after, err)
+		}
+	}
+	enters, pastes := 0, 0
+	for _, call := range log.calls(t) {
+		for _, arg := range call.Args {
+			if arg == "paste-buffer" {
+				pastes++
+			}
+		}
+		if len(call.Args) > 0 && call.Args[len(call.Args)-1] == "Enter" {
+			enters++
+		}
+	}
+	if enters != 2 || pastes != 2 {
+		t.Errorf("two sends: Enter=%d paste=%d; want exactly two each", enters, pastes)
 	}
 }

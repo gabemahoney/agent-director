@@ -68,7 +68,7 @@ mkdir -p "$kit/readiness/base-050aee2d"
 cp "$source_dir/test/claude-live/codexreadiness/startup-states-050aee2d.txt" "$kit/readiness/base-050aee2d/usage.md"
 
 # Readiness profiles bind their semantics to these candidate source bytes.
-for name in docs/caller-contract.md pkg/api/sendkeys.go pkg/api/sendkeys_trail.go pkg/api/sendkeys_legacy_submission.go pkg/api/input_admission.go; do
+for name in docs/caller-contract.md pkg/api/sendkeys.go pkg/api/sendkeys_trail.go pkg/api/sendkeys_legacy_submission.go pkg/api/input_admission.go internal/store/codex_turn.go; do
     mkdir -p "$kit/readiness/$(dirname "$name")"
     cp "$source_dir/$name" "$kit/readiness/$name"
 done
