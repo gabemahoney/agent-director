@@ -50,6 +50,10 @@ type SocketCall struct {
 	// C-u before /exit (b.9o4); "" on every other call. A key send is
 	// recorded under its own call kind, never the text or Enter call's.
 	Key string
+	// KeyBytes records an explicit terminal encoding of the logical Key.
+	// Empty retains tmux's named-key encoding; CSI-u Enter keeps Key "Enter"
+	// so existing key scripts and hooks retain their logical selection.
+	KeyBytes string
 	// Repeat is how many times a repeated key send presses its Key
 	// (SendKeyPaneRepeat: send-keys -N <count>); 0 on a plain key send and
 	// on every other call.
@@ -280,7 +284,11 @@ func (r *Recorder) sendKeysPane(socket, paneID, text string, pressEnter, paste b
 // C-u before /exit, b.9o4), mirroring the production client. The pane must
 // be in socket's table.
 func (r *Recorder) SendKeyPane(socket, paneID, key string) error {
-	_, err := r.do(SocketCall{Call: tmux.CallSendKey, Socket: socket, Target: paneID, Key: key},
+	keyBytes := ""
+	if key == tmux.CSIuEnter {
+		key, keyBytes = "Enter", tmux.CSIuEnter
+	}
+	_, err := r.do(SocketCall{Call: tmux.CallSendKey, Socket: socket, Target: paneID, Key: key, KeyBytes: keyBytes},
 		sendEffect(paneID, tmux.CallSendKey))
 	return err
 }

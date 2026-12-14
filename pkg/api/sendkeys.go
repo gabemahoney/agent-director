@@ -65,8 +65,8 @@ type SendKeysTmux interface {
 	// then, only if that succeeded and pressEnter is set, sends Enter; the
 	// failed call is named on the *TmuxCallError (text send or Enter send).
 	SendKeysPane(socket, paneID, text string, pressEnter bool) error
-	// SendKeyPane sends one key, by its tmux key name and never typed
-	// literally, to the pane paneID on socket.
+	// SendKeyPane sends one key by its tmux key name to the pane paneID on
+	// socket. The CSI-u Enter encoding ("\x1b[13u") is sent literally instead.
 	SendKeyPane(socket, paneID, key string) error
 	// CapturePaneID returns the last nLines rows of the pane paneID on
 	// socket, counted up from the last row with content as
@@ -361,8 +361,11 @@ type sendKeysGuard struct {
 //     input treats LF as a newline in the input box). The text is typed
 //     literally in one call up to typedTextSingleCallBytes (16000 bytes),
 //     or as one guarded bracketed paste above that bound. A single Enter
-//     follows only successful text transport, unless no_enter. Bracketed
-//     framing applies only if the application enabled it. Empty text
+//     follows only successful text transport, unless no_enter.
+//     Claude's Enter after nonempty literal text is CSI-u (ESC[13u), so a
+//     coalesced terminal read still separates the key from the text. Empty
+//     input, paste and native delivery retain their existing Enter encoding.
+//     Bracketed framing applies only if the application enabled it. Empty text
 //     types nothing, so the call is an Enter-only send, on a pending row too
 //     with AllowPending: it submits a line already typed, such as a text a
 //     failed send-keys left unsubmitted, and on an empty Claude Code input it
@@ -542,8 +545,10 @@ type sendKeysGuard struct {
 // PaneKeySentDetails (key_sent true).
 //
 // Unpaced manual text up to typedTextSingleCallBytes uses the literal
-// text-call mapping below. Longer text requires TypedPasteKeysTmux; a missing
-// capability returns ErrSubmissionUnconfirmed/not_started before input.
+// text-call mapping below. The agent's typed-input capability chooses the
+// following Enter encoding (CSI-u for Claude), without changing the failure
+// mapping or admission boundaries. Longer text requires TypedPasteKeysTmux;
+// a missing capability returns ErrSubmissionUnconfirmed/not_started before input.
 // Mode/query/load errors map as text-call failures, with nothing typed.
 // After preparation, any unconsumed caller row guard is checked before paste.
 // A pre-paste guard refusal retains its original error and details, including

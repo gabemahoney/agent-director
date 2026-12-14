@@ -41,8 +41,8 @@ type TmuxClient interface {
 	KillSessionID(socket, sessionID string) error
 	// SendKeysPane types text into the pane paneID on socket, then Enter when pressEnter is set.
 	SendKeysPane(socket, paneID, text string, pressEnter bool) error
-	// SendKeyPane sends one key, by its tmux key name and never typed
-	// literally, to the pane paneID on socket (pause's C-u).
+	// SendKeyPane sends one key by its tmux key name to the pane paneID on
+	// socket. The CSI-u Enter encoding ("\x1b[13u") is sent literally instead.
 	SendKeyPane(socket, paneID, key string) error
 	// SendKeyPaneRepeat sends the key count times in one call (a Codex row's
 	// pause: 127 C-u).

@@ -90,6 +90,14 @@ func argvCases() []argvCase {
 			timeout: testTimeouts.Action,
 		},
 		{
+			// b.sk9: encode only the requested Enter as a literal CSI-u key.
+			name:    "CSI-u Enter",
+			script:  []tmux.RunResult{exitZero("")},
+			call:    func(c *tmux.Client) error { return tmux.SendCSIuEnterPane(c, testSocket, "%3") },
+			want:    [][]string{{"send-keys", "-t", "%3", "-l", "--", "\x1b[13u"}},
+			timeout: testTimeouts.Action,
+		},
+		{
 			// b.9o4: pause's line clear names the key, without -l, so tmux
 			// sends C-u rather than typing it.
 			name:    "key send",

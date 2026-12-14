@@ -3,6 +3,7 @@ package api_test
 // Uncovered Codex and typed Claude rows retain established pane input.
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
@@ -44,10 +46,97 @@ func TestSendKeysPlainLaunchRetainsEstablishedInput(t *testing.T) {
 							e.assertNoCalls(t, tmux.CallSendEnter, tmux.CallSendKey)
 						} else {
 							assertInputWrites(t, e.killEnv, r, strings.ReplaceAll(p.Text, "\r", ""))
+							// b.sk9: the logical Enter and its failure hooks stay the
+							// same; only Claude's typed submit bytes change.
+							wantBytes := ""
+							if agent == store.AgentClaude {
+								wantBytes = tmux.CSIuEnter
+							}
+							if got := ordinaryEnters(e.killEnv)[0].KeyBytes; got != wantBytes {
+								t.Fatalf("Enter encoding=%q; want %q", got, wantBytes)
+							}
 						}
 					}
 				})
 			}
+		})
+	}
+}
+
+// b.sk9: encoded Enter keeps the guarded key and compatibility combined-call
+// error labels, progress details and no-replay behavior.
+func TestSendKeysClaudeTypedEnterTimeout(t *testing.T) {
+	t.Parallel()
+	for _, compatibility := range []bool{false, true} {
+		t.Run(map[bool]string{false: "guarded", true: "compatibility"}[compatibility], func(t *testing.T) {
+			t.Parallel()
+			e := newNativeSubmissionEnv(t)
+			r := e.seedRow(t, killRowSpec{State: store.StateWaiting, Opts: agentRowOpts(store.AgentClaude,
+				apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1))})
+			e.env.Input = &capabilityDeliveryBackend{deliveryBackend: e.b, supported: false}
+			if compatibility {
+				e.env.Input = noJournalDeliveryBackend{}
+			}
+			e.rec.Script(r.Socket, tmuxfix.Script{Failure: tmux.FailTimeout, Times: 1}, tmuxfix.KeyCall("Enter"))
+			const text = "submit once"
+			_, err := e.send(api.SendKeysParams{InstanceID: r.ID, Text: text})
+			assertOneName(t, err, "ErrTmuxUnresponsive")
+			label := "key send"
+			if compatibility {
+				label = "Enter send"
+			}
+			adviceAssertPhrase(t, err, "tmux "+label+" failed: no answer within")
+			want := api.SubmissionUnconfirmedDetails{Outcome: "submission_unconfirmed", Phase: "enter_attempted",
+				BytesAttempted: len(text), EnterMayHaveBeenSent: true, KeysSent: true, RowState: store.StateWaiting,
+				Reason: "text was sent; following Enter failed"}
+			if got := api.ErrDetails(err); got != want {
+				t.Fatalf("details=%+v; want %+v", got, want)
+			}
+			assertInputWrites(t, e.killEnv, r, text)
+			if got := ordinaryEnters(e.killEnv)[0].KeyBytes; got != tmux.CSIuEnter {
+				t.Fatalf("Enter encoding=%q; want CSI-u", got)
+			}
+		})
+	}
+}
+
+// b.sk9 round 1: a compatibility adapter's ordinary Enter error cannot erase
+// known text/Enter progress, including pause's no-session /exit path.
+func TestSendKeysClaudeCompatibilityUntypedEnterFailure(t *testing.T) {
+	t.Parallel()
+	for _, verb := range []string{"send-keys", "pause"} {
+		t.Run(verb, func(t *testing.T) {
+			t.Parallel()
+			e := newNativeSubmissionEnv(t)
+			r := e.seedRow(t, killRowSpec{State: store.StateWaiting, Opts: agentRowOpts(store.AgentClaude,
+				apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1))})
+			e.env.Input = noJournalDeliveryBackend{}
+			ktrRestart(t, e.killEnv, &r) // Make the action observable in the shared trail.
+			e.rec.Script(r.Socket, tmuxfix.Script{Failure: tmux.FailUnrecognized, Times: 1}, tmuxfix.KeyCall("Enter"))
+			transport := untypedSubmissionTmux{e.rec}
+			text := "submit once"
+			var err error
+			if verb == "pause" {
+				text = "/exit"
+				_, err = api.Pause(context.Background(), e.store, transport,
+					api.PauseEnv{Input: e.env.Input, Relay: e.env.Relay}, 0, pauseParams(r))
+			} else {
+				_, err = api.SendKeys(e.s, transport, e.env, api.SendKeysParams{InstanceID: r.ID, Text: text})
+			}
+			assertOneName(t, err, "ErrTmuxUnresponsive")
+			want := api.SubmissionUnconfirmedDetails{Outcome: "submission_unconfirmed", Phase: "enter_attempted",
+				BytesAttempted: len(text), EnterMayHaveBeenSent: true, KeysSent: true, RowState: store.StateWaiting,
+				Reason: "text was sent; following Enter failed"}
+			if got := api.ErrDetails(err); got != want {
+				t.Errorf("details=%+v; want %+v", got, want)
+			}
+			if !strings.Contains(err.Error(), "the text may be typed but not submitted") ||
+				strings.Contains(err.Error(), "nothing was done") || strings.Contains(err.Error(), "nothing was sent") {
+				t.Errorf("successful text lost its consequence: %v", err)
+			}
+			assertInputWrites(t, e.killEnv, r, text)
+			assertKeysDisagrees(t, e.killEnv, pendTrail(t, "ad.provenance.disagree", r.ID), r, verb, apitest.OtherStoreID(e.storeID),
+				[]disagreeWant{{reason: "server_restarted", server: "restarted", verdict: "ours", action: "text_sent", ours: true}})
 		})
 	}
 }

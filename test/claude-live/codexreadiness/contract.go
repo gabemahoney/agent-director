@@ -8,7 +8,8 @@ import (
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
-const currentProfileID = "codex-0166-fallback-20s-v20"
+const currentProfileID = "codex-0166-fallback-20s-v21"
+const retainedV20ProfileID = "codex-0166-fallback-20s-v20"
 const retainedV19ProfileID = "codex-0166-fallback-20s-v19"
 const retainedV18ProfileID = "codex-0166-fallback-20s-v18"
 const retainedV17ProfileID = "codex-0166-fallback-20s-v17"
@@ -31,11 +32,22 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 
 // Setup uses only this reviewed profile. A changed input stops setup;
 // updating a hash requires re-reading its contract.
-// b.edd changes Claude pause's clear to C-c and its caller-contract description.
-// The four send/admission inputs, Codex readiness, ordinary fallback/refusals,
-// SR-4.1, SR-4.2, D7 and ResultMatches are unchanged. New setup uses v20;
-// v19 through v1 remain for evidence loading only.
+// b.sk9, merged after b.edd (main ca1f4850): Claude literal text+Enter is
+// CSI-u, and pause's /exit follows b.edd's C-c clear with that Enter. Re-read
+// the caller contract and sendkeys.go GoDoc: Codex behavior, its 20-second
+// pending budget and ResultMatches are unchanged; the other three inputs are
+// unchanged. New setup uses v21; main's v20 and v19 through v1 remain for
+// evidence loading only. b.sk9's branch-only v20 recorded no evidence.
 var contractInputs = map[string]string{
+	"docs/caller-contract.md":               "afd0202283e6ec318cfcb9bdf51de00b58c000d8da2c814cb3184cfb9f076718",
+	"pkg/api/sendkeys.go":                   "bb89f06a42ee9ad22a8f0b2cb98590bc389f89e98e90f6828da04332512ed181",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "16d566fbd93defea1fe6342fa2800ad80ee70f43e4546808bb8bcb0e084cd8f7",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+}
+
+// Keep main ca1f4850's exact v20 (b.edd), never for new setup.
+var retainedV20ContractInputs = map[string]string{
 	"docs/caller-contract.md":               "c411b0005cc87201bcd62b8faa7f270bba11593f0777b44e07b8ebae84a9f177",
 	"pkg/api/sendkeys.go":                   "4176a1bb09552a9c2402b63304681ca9242deba3ee19c180a124dc249d3c20cf",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
@@ -275,6 +287,8 @@ func (p Profile) Validate() error {
 	switch p.ID {
 	case currentProfileID:
 		inputs = contractInputs
+	case retainedV20ProfileID:
+		inputs = retainedV20ContractInputs
 	case retainedV19ProfileID:
 		inputs = retainedV19ContractInputs
 	case retainedV18ProfileID:
