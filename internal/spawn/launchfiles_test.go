@@ -8,13 +8,55 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/cwdfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"golang.org/x/sys/unix"
 )
+
+// b.maz: a required HOME path is a local refusal, not a tmux create failure.
+func TestBmazLaunchFilesNoHome(t *testing.T) {
+	// Serial: this table changes process HOME and cwd.
+	for _, home := range []string{"unset", "", "home-rel"} {
+		t.Run(home, func(t *testing.T) {
+			goodHome := t.TempDir()
+			t.Setenv("HOME", goodHome)
+			c := laneFiles(t, "token")
+			cwd := cwdfix.Temp(t)
+			if err := os.Mkdir(filepath.Join(cwd, "home-rel"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			before := runtimeHomeTree(t, cwd)
+			t.Setenv("HOME", home)
+			if home == "unset" {
+				if err := os.Unsetenv("HOME"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := PrepareLaunchFiles(c, "store", "token", nil)
+			if !errors.Is(err, layout.ErrNoHome) || errors.Is(err, tmux.ErrTmuxSessionCreate) {
+				t.Errorf("PrepareLaunchFiles = %v; want layout.ErrNoHome without ErrTmuxSessionCreate", err)
+			}
+			if err == nil || !strings.HasSuffix(err.Error(), "; nothing was launched or written to the store") {
+				t.Errorf("preparation lost its no-write consequence: %v", err)
+			}
+			if err != nil && strings.Contains(err.Error(), "home-rel") {
+				t.Errorf("preparation exposed the resolver's private HOME value: %v", err)
+			}
+			if after := runtimeHomeTree(t, cwd); !reflect.DeepEqual(after, before) {
+				t.Errorf("preparation changed cwd/bait: before=%v after=%v", before, after)
+			}
+			if entries, err := os.ReadDir(goodHome); err != nil || len(entries) != 0 {
+				t.Errorf("preparation wrote precomposed home: %v, %v", entries, err)
+			}
+		})
+	}
+}
 
 func laneFiles(t *testing.T, token string) ComposedLaunch {
 	t.Helper()

@@ -4,13 +4,51 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/layout"
+	"github.com/gabemahoney/agent-director/internal/testsupport/cwdfix"
 	"github.com/google/uuid"
 )
+
+// b.maz: the wake-path resolver must retain the unusable-HOME cause.
+func TestBmazBusySendWakePathNoHome(t *testing.T) {
+	// Serial: this table changes process HOME and cwd.
+	for _, home := range []string{"unset", "", "home-rel"} {
+		t.Run(home, func(t *testing.T) {
+			cwd := cwdfix.Temp(t)
+			bait := filepath.Join(cwd, "home-rel")
+			if err := os.Mkdir(bait, 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", home)
+			if home == "unset" {
+				if err := os.Unsetenv("HOME"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path, err := BusySendWakePath("0123456789abcdef", "fedcba9876543210")
+			if path != "" || !errors.Is(err, layout.ErrNoHome) {
+				t.Errorf("BusySendWakePath = %q, %v; want empty path and layout.ErrNoHome", path, err)
+			}
+			for _, root := range []string{cwd, bait} {
+				entries, err := os.ReadDir(root)
+				want := 0
+				if root == cwd {
+					want = 1
+				}
+				if err != nil || len(entries) != want {
+					t.Errorf("wake-path lookup changed %s: %v, %v", root, entries, err)
+				}
+			}
+		})
+	}
+}
 
 // These tests share the real-store/migration fixtures. SQL here seeds or
 // observes permanent core facts; lifecycle operations always use Store.

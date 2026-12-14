@@ -932,7 +932,7 @@ Each error's class is in the
 | Error | When it fires |
 |---|---|
 | `ErrConfigMalformed` | The binary cannot read or validate its configuration. |
-| `ErrStoreOpen` | The store cannot be opened, including an absent store with `createIfMissing: false`. |
+| `ErrStoreOpen` | The store cannot be opened, including an absent store with `createIfMissing: false`, or a required HOME-relative path cannot resolve; see the [caller contract](../../docs/caller-contract.md#caller-contract). |
 | `ErrSchemaMismatch` | The store schema, store id or input authority is incompatible. |
 | `ErrSchemaMigrationRequired` | The store needs an administrator-run migration. |
 | `ErrOldLayout` | The default store still uses the old directory layout. |

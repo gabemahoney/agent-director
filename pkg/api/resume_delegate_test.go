@@ -16,6 +16,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/resumedelegate"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/cwdfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/sqliteobserve"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/pkg/api"
@@ -284,6 +285,47 @@ func TestResumeDelegationDefaultConfigReferences(t *testing.T) {
 		t.Fatalf("captured HOME: %+v / %v", res, err)
 	}
 	check()
+}
+
+// b.maz: New may succeed with absolute paths while HOME is already unusable;
+// delegation must normalize that cached HOME error before discovery or launch.
+func TestBmazResumeDelegationCachedNoHome(t *testing.T) {
+	// Serial: it changes process HOME and cwd before constructing the Client.
+	for _, home := range []string{"unset", "", "home-rel"} {
+		t.Run(home, func(t *testing.T) {
+			e := newDelegateEnv(t)
+			e.covering(t)
+			cfg := filepath.Join(t.TempDir(), "config.toml")
+			writeConfig(t, cfg, "")
+			cwd := cwdfix.Temp(t)
+			writeConfig(t, filepath.Join(cwd, "home-rel", ".config", "agent-director", "bait"), "unchanged")
+			before := readReuseRowState(t, e.dbPath, e.row.ID)
+			facts := busyFacts(t, e.dbPath, e.row.ID)
+			cwdBefore, homeBefore := snapTree(t, cwd), snapTree(t, e.home)
+			bmazResumeBadHome(t, home)
+			c, err := api.New(api.Options{ConfigPath: cfg, StorePath: e.dbPath, TmuxClient: e.rec})
+			if err != nil {
+				t.Fatalf("absolute-path New with unusable HOME: %v", err)
+			}
+			t.Cleanup(func() { _ = c.Close() })
+			api.SetResumeDelegateRunnerForTest(c, func(context.Context, string, resumedelegate.Request, time.Duration) ([]byte, bool, error) {
+				t.Fatal("cached HOME refusal started a delegate")
+				return nil, false, nil
+			})
+			_, err = c.Resume(api.ResumeParams{InstanceID: e.row.ID})
+			assertRequiredHomeRefusal(t, err)
+			if !strings.Contains(err.Error(), "no delegate started: resolve home:") {
+				t.Errorf("expected cached delegation HOME refusal, got %v", err)
+			}
+			assertNoTmuxCalls(t, e.rec)
+			if !reflect.DeepEqual(readReuseRowState(t, e.dbPath, e.row.ID), before) || !reflect.DeepEqual(busyFacts(t, e.dbPath, e.row.ID), facts) {
+				t.Error("cached HOME refusal changed the row/history or busy-send facts")
+			}
+			if !reflect.DeepEqual(snapTree(t, cwd), cwdBefore) || !reflect.DeepEqual(snapTree(t, e.home), homeBefore) {
+				t.Error("cached HOME refusal changed cwd/bait or the retained runtime tree")
+			}
+		})
+	}
 }
 
 func TestResumeDelegationDiscoveryFailure(t *testing.T) {

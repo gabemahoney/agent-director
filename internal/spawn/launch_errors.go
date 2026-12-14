@@ -132,8 +132,9 @@ func (e *SocketDeniedError) Is(target error) bool {
 // which are successes. "duplicate session" (CreateDuplicate) is not a verb
 // error here: it becomes a *HeldNameError carrying req's instance id, name,
 // socket and token and launchStartMillis, the insert's launch start, for the
-// caller's held-name path. Every other error wraps exactly one catalogued
-// sentinel and ends with the row sentence; the launch timeout then ends with
+// caller's held-name path. A local HOME preparation refusal retains its cause
+// for the API boundary; every other error wraps exactly one catalogued
+// sentinel. Each ends with the row sentence; the launch timeout then ends with
 // its retry sentence, which minted picks: LaunchRetryRule for a minted id,
 // whose retry mints a new one, and for a caller-supplied id the same rule
 // followed by the opted-in retry (explicitIDTimeoutRetry, b.1qq). No
@@ -164,6 +165,9 @@ func plainSpawnCreateError(o CreateOutcome, req CreateRequest, launchStartMillis
 		return UnlabelledSessionError(o, req.Name, RowStaysPending)
 	}
 	// CreateFailed: every other launch failure (SR-2.5).
+	if o.PreparationErr != nil {
+		return fmt.Errorf("spawn: %w; %s", o.PreparationErr, RowStaysPending)
+	}
 	return CreateFailedError(o.Cause, req.Name, RowStaysPending)
 }
 

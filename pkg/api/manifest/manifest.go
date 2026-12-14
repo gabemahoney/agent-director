@@ -649,6 +649,7 @@ var Verbs = []VerbDef{
 			{Name: "dropped_args", Type: "[]string", Description: "Original resume arguments removed on a finished-agent switch, in argv order. Omitted when empty; starts fresh and resumes nothing.", Nullable: false, AllowEmpty: true, AllowedValues: nil},
 		},
 		ErrorNames: []string{
+			"ErrStoreOpen",
 			"ErrDeliveryUnsupported",
 			"ErrDeliveryMissing",
 			"ErrCwdMissing",
@@ -1332,6 +1333,7 @@ var Verbs = []VerbDef{
 			"ErrAgentCapabilityUnsupported",
 			"ErrSpawnNotFound",
 			"ErrSpawnNotResumable",
+			"ErrStoreOpen",
 			"ErrNoSessionId",
 			"ErrPermissionsUnsupported",
 			"ErrReservedEnvKey",
@@ -1506,6 +1508,7 @@ var Verbs = []VerbDef{
 			"ErrDeliveryMissing",
 			"ErrTemplateNameUnsafe",
 			"ErrTemplateExists",
+			"ErrStoreOpen",
 			"ErrTemplateMalformed",
 			"ErrTemplateAgentMissing",
 			"ErrSpawnDeniedFlag",
