@@ -79,20 +79,22 @@ func (w *killStore) PermissionRequestsForSpawn(id string) ([]api.PermissionRow, 
 // (errInjectedStore when nil).
 func (w *killStore) failPermissionRequests(err error) { w.permErr = orInjected(err) }
 
-// paneClearKey is the key pause sends to the agent's pane before typing
-// /exit (b.9o4): C-u, by name, which Claude Code binds to deleting from the
-// cursor to the start of the line.
+// paneClearKey is the Codex and Cursor clear before /exit (b.9o4, RN-19).
+// Claude instead cancels the whole draft with C-c (b.edd).
 const paneClearKey = "C-u"
 
-// callClearLine stands, in the call lists below, for a key send of paneClearKey.
+// callClearLine stands for either composer's clear in call inventories.
 const callClearLine = tmux.CallSendKey + " " + paneClearKey
 
 // callEnterKey selects the real separate key call; the recorder keeps CallSendKey.
 const callEnterKey = tmux.CallSendKey + " Enter"
 
-// recordedCall distinguishes C-u and Enter in exact inventories while the
-// recorder itself retains each real CallSendKey transport operation.
+// recordedCall groups both composer clears and distinguishes Enter in call
+// inventories; assertLineClearedTimes checks the actual key and repeat count.
 func recordedCall(c tmuxfix.SocketCall) tmux.Call {
+	if c.Key == "C-c" {
+		return callClearLine
+	}
 	if c.Key == paneClearKey || c.Key == "Enter" {
 		return tmuxfix.KeyCall(c.Key)
 	}
@@ -1122,9 +1124,8 @@ func (e *killEnv) assertExitTyped(t *testing.T, socket, paneID string) {
 	assertTextSent(t, e.rec, socket, paneID, exitText)
 }
 
-// assertLineCleared fails unless exactly one key send was made, paneClearKey
-// to paneID on socket, pressed as e's rows press it (once, or a Codex row's
-// codexClearPresses), and it came before every text call (b.9o4).
+// assertLineCleared checks one C-c on Claude, or codexClearPresses C-u on
+// Codex and Cursor, before every text call (b.9o4, b.edd).
 func (e *killEnv) assertLineCleared(t *testing.T, socket, paneID string) {
 	t.Helper()
 	presses := 1
@@ -1147,12 +1148,15 @@ func clearPresses(r killRow) int {
 	return 1
 }
 
-// assertLineClearedTimes fails unless exactly one key send was made, paneClearKey
-// to paneID on socket, pressing it presses times in that one call (a plain
-// send for one), and it came before every text call (b.9o4, RN-19). Never
-// another key (C-c quits an empty Codex).
+// assertLineClearedTimes checks one clear call before all text, to the owned
+// pane, with exactly presses presses: C-c for explicit Claude rows (b.edd),
+// otherwise C-u (C-c quits an empty Codex).
 func (e *killEnv) assertLineClearedTimes(t *testing.T, socket, paneID string, presses int) {
 	t.Helper()
+	wantKey := paneClearKey
+	if e.rowAgent == store.AgentClaude {
+		wantKey = "C-c"
+	}
 	var keys []tmuxfix.SocketCall
 	textFirst := false
 	for _, c := range e.rec.SocketCalls() {
@@ -1164,16 +1168,16 @@ func (e *killEnv) assertLineClearedTimes(t *testing.T, socket, paneID string, pr
 		}
 	}
 	if len(keys) != 1 {
-		t.Fatalf("key sends = %+v; want one, %s to %s on %s", keys, paneClearKey, paneID, socket)
+		t.Fatalf("key sends = %+v; want one, %s to %s on %s", keys, wantKey, paneID, socket)
 	}
-	if c := keys[0]; c.Key != paneClearKey || c.Socket != socket || c.Target != paneID {
-		t.Errorf("key send %q to %q on %s; want %s to %s on %s", c.Key, c.Target, c.Socket, paneClearKey, paneID, socket)
+	if c := keys[0]; c.Key != wantKey || c.Socket != socket || c.Target != paneID {
+		t.Errorf("key send %q to %q on %s; want %s to %s on %s", c.Key, c.Target, c.Socket, wantKey, paneID, socket)
 	}
 	if got := max(keys[0].Repeat, 1); got != presses {
 		t.Errorf("key send presses = %d (repeat %d); want %d in one call", got, keys[0].Repeat, presses)
 	}
 	if textFirst {
-		t.Errorf("a text call came before the line was cleared; want %s first", paneClearKey)
+		t.Errorf("a text call came before the composer was cleared; want %s first", wantKey)
 	}
 }
 
