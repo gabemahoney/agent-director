@@ -346,6 +346,10 @@ func hasControlChar(id string) bool {
 // CLI: agent-director spawn
 //
 // Errors:
+//   - ErrStoreOpen: a required HOME-relative path cannot resolve because HOME
+//     is unset, empty or relative; ErrDetails carries reason no_home. Early
+//     refusal writes no row; a native-input preparation refusal after insert
+//     leaves the fresh row pending, or attempts to restore a reused row.
 //   - ErrCwdMissing: params.CWD was not supplied.
 //   - ErrCwdNotAPath: CWD is not a valid filesystem path.
 //   - ErrCwdNotFound: CWD does not exist on disk, or cannot be accessed
@@ -547,7 +551,8 @@ func hasControlChar(id string) bool {
 //
 // Nondeterminism: .instance_id — a UUID4 is minted when
 // SpawnParams.InstanceID is empty; the value differs on every call.
-func (c *Client) Spawn(params SpawnParams) (SpawnResult, error) {
+func (c *Client) Spawn(params SpawnParams) (_ SpawnResult, err error) {
+	defer func() { err = normalizeHomeError(err) }()
 	if err := c.checkClosed(); err != nil {
 		return SpawnResult{}, err
 	}

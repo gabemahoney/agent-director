@@ -10,8 +10,8 @@ import (
 	"github.com/gabemahoney/agent-director/internal/tmux"
 )
 
-// errorName names a verb error as errnames.Classify would, for the trail
-// fields that carry an err_name: ad.resume.restored's and
+// errorName names a verb error as errnames.Classify would, preserving named
+// refusals at the HOME boundary and naming trail fields: ad.resume.restored's and
 // ad.spawn.reuse_restored's launch_error, ad.kill.called's outcome,
 // ad.send_keys.called's outcome (b.146 step 2b's and 2c's refusals included) and
 // ad.launch.name_held's outcome (SR-6.4, SR-7.4, SR-10.6, SR-14). pkg/api cannot import
@@ -29,6 +29,8 @@ func errorName(err error) string {
 		return named.ErrorName()
 	}
 	switch {
+	case errors.Is(err, store.ErrStoreOpen):
+		return "ErrStoreOpen"
 	case errors.Is(err, spawn.ErrCwdMissing):
 		return "ErrCwdMissing"
 	case errors.Is(err, spawn.ErrCwdNotAPath):
@@ -163,6 +165,8 @@ func errorName(err error) string {
 		return "ErrPaneAnswerInProgress"
 	case errors.Is(err, ErrInvalidFlags):
 		return "ErrInvalidFlags"
+	case errors.Is(err, ErrInvalidNotes):
+		return "ErrInvalidNotes"
 	case errors.Is(err, store.ErrNoOpenPermissionRequest):
 		return "ErrNoOpenPermissionRequest"
 	case errors.Is(err, store.ErrAlreadyDecided):

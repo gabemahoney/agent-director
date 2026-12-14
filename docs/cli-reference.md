@@ -53,6 +53,7 @@ Launch tmux; Claude needs delivery busy_send/typed via call/Template. Returns in
 
 ### Errors
 
+- `ErrStoreOpen`
 - `ErrDeliveryUnsupported`
 - `ErrDeliveryMissing`
 - `ErrCwdMissing`
@@ -526,6 +527,7 @@ Resume latest ended/missing: saved args/env/cwd/transcript; new tmux. Claude nee
 - `ErrAgentCapabilityUnsupported`
 - `ErrSpawnNotFound`
 - `ErrSpawnNotResumable`
+- `ErrStoreOpen`
 - `ErrNoSessionId`
 - `ErrPermissionsUnsupported`
 - `ErrReservedEnvKey`
@@ -639,6 +641,7 @@ Save ~/.config/agent-director/templates/NAME.toml. Refuse template/instance_id/t
 - `ErrDeliveryMissing`
 - `ErrTemplateNameUnsafe`
 - `ErrTemplateExists`
+- `ErrStoreOpen`
 - `ErrTemplateMalformed`
 - `ErrTemplateAgentMissing`
 - `ErrSpawnDeniedFlag`
