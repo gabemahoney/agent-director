@@ -829,7 +829,7 @@ func TestOwnedSettingsHooks(t *testing.T) {
 		h.Write(path, orig, 0o600)
 		res := h.Install()
 		moveWant{Code: 0, Stdout: []string{"hooks   : injected into " + path, "removed 2 hook entries that named the old directory's binary"}}.Check(t, h, res)
-		help := ownedCanonical(h) + " help"
+		help := moveHelpCommand(ownedCanonical(h))
 		old := filepath.Join(h.Old, "bin", "agent-director")
 		want := ownedParse(t, fmt.Sprintf(`{
   "model": "opus",
@@ -875,7 +875,8 @@ func TestOwnedSettingsHooks(t *testing.T) {
 		res := h.Install()
 		moveWant{Code: 0, Stdout: []string{"hooks   : injected into " + path}, NoStdout: []string{"removed", "old directory's binary"}}.Check(t, h, res)
 		got, _ := ownedFileBytes(t, path)
-		if !strings.Contains(got, "/usr/local/bin/my-start") || !strings.Contains(got, ownedCanonical(h)+" help") {
+		help, _ := json.Marshal(moveHelpCommand(ownedCanonical(h)))
+		if !strings.Contains(got, "/usr/local/bin/my-start") || !strings.Contains(got, string(help)) {
 			t.Errorf("settings.json lacks the kept entry or the new ones:\n%s", got)
 		}
 	})

@@ -649,11 +649,22 @@ expect_installed() {
     [[ -f "$home/.config/agent-director/state.db" ]] || bad "no state.db after install"
 }
 
+# expected_help_command <home>: independent oracle for b.dut shell text.
+# A plain path stays bare; otherwise POSIX single quotes preserve it literally.
+expected_help_command() {
+    local bin="$1/.config/agent-director/bin/agent-director" LC_ALL=C
+    if [[ "$bin" =~ ^[A-Za-z0-9_@%+=:,./-]+$ ]]; then
+        printf '%s help' "$bin"
+    else
+        printf "'%s' help" "${bin//\'/\'\\\'\'}"
+    fi
+}
+
 # hooks_injected <home>: home's settings.json is one JSON document holding both
 # `agent-director help` hooks, SessionStart and SessionEnd reason=compact, each
 # in an entry's hooks list (an entry that is null, or has no list, is passed over).
 hooks_injected() {
-    jq -se --arg c "$1/.config/agent-director/bin/agent-director help" 'length == 1 and (.[0]
+    jq -se --arg c "$(expected_help_command "$1")" 'length == 1 and (.[0]
         | any(.hooks.SessionStart[]; any(.hooks | arrays | .[]; .command == $c))
         and any(.hooks.SessionEnd[]; .matcher == "compact" and any(.hooks | arrays | .[]; .command == $c)))' \
         "$1/.claude/settings.json" >/dev/null 2>&1
@@ -1528,7 +1539,7 @@ j7_warned() {
     j7_schema_unreadable
     for line in "  hooks   : injected into $J7H/.claude/settings.json" \
         "  mcp     : could not read the registration from this directory as one this installer can re-point (it names the old directory's binary with other arguments or an environment, or its text was not as expected); it was left as it is. To re-point one that names the old directory (use the scope that 'mcp get agent-director' shows, and keep any arguments or environment you set):" \
-        "install.sh: done. Try: $J7H/.config/agent-director/bin/agent-director help"; do
+        "install.sh: done. Try: $(expected_help_command "$J7H")"; do
         grep -qxF "$line" "$OUT" || bad "no \"$line\" line: the install stopped at step 5: $(flat "$OUT")"
     done
     for line in "    claude mcp remove agent-director -s <scope>" \
@@ -3338,7 +3349,7 @@ test_J20_LinkUnwritableFixOrNoHooks() {
             fi
             [[ "$(head -n 1 "$ERR")" == "install.sh: cannot merge into $link through its symlink; refusing to install." ]] \
                 || bad "$file: first stderr line \"$(head -n 1 "$ERR")\""
-            expect_advice "link : $link target : $store/$file The target's directory, $store, cannot be written in (a read-only file system, say, such as home-manager's /nix/store). With hooks on, install.sh writes its merges into the file a symlinked settings.json or config.toml resolves to, keeping the link. Fix the link so it reaches a file in a directory you can write in. Or re-run this install with --no-hooks, which edits neither file, and add what the merges add where the files come from (your dotfiles or home-manager configuration, say): in settings.json, a SessionStart hook and a SessionEnd hook with matcher \"compact\", each a command hook running \"$h/.config/agent-director/bin/agent-director help\"; in config.toml, inject_help_hook = true under [defaults]. Nothing was installed or changed. Re-run this install after the change."
+            expect_advice "link : $link target : $store/$file The target's directory, $store, cannot be written in (a read-only file system, say, such as home-manager's /nix/store). With hooks on, install.sh writes its merges into the file a symlinked settings.json or config.toml resolves to, keeping the link. Fix the link so it reaches a file in a directory you can write in. Or re-run this install with --no-hooks, which edits neither file, and add what the merges add where the files come from (your dotfiles or home-manager configuration, say): in settings.json, a SessionStart hook and a SessionEnd hook with matcher \"compact\", each a command hook running \"$(expected_help_command "$h")\"; in config.toml, inject_help_hook = true under [defaults]. Nothing was installed or changed. Re-run this install after the change."
             [[ "$(j14_snap "$h")" == "$before" ]] || bad "$file: the refusal changed $h: $(diff <(echo "$before") <(j14_snap "$h"))"
             if [[ "$follow" == fix-link ]]; then
                 mkdir "$h/dotfiles" && cp "$store/$file" "$h/dotfiles/$file" && ln -sfn "$h/dotfiles/$file" "$link"
@@ -3363,7 +3374,7 @@ test_J20_LinkUnwritableFixOrNoHooks() {
             # nothing (settings.json compared as JSON, as the merge rewrites it).
             chmod 0755 "$store"
             if [[ "$file" == settings.json ]]; then
-                added="$(jq --arg c "$h/.config/agent-director/bin/agent-director help" '
+                added="$(jq --arg c "$(expected_help_command "$h")" '
                     .hooks.SessionStart += [{hooks: [{type: "command", command: $c}]}]
                     | .hooks.SessionEnd += [{matcher: "compact", hooks: [{type: "command", command: $c}]}]' "$store/$file")"
                 printf '%s\n' "$added" >"$store/$file"

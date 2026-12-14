@@ -403,6 +403,14 @@ func (h *moveHome) WrapTool(name, preamble string) string {
 // moveQuote single-quotes s for bash.
 func moveQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
+// moveHelpCommand is an independent b.dut oracle for installed help shell text.
+func moveHelpCommand(bin string) string {
+	if strings.Trim(bin, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_@%+=:,./-") != "" {
+		bin = moveQuote(bin)
+	}
+	return bin + " help"
+}
+
 // moveResult is a finished install.sh run.
 type moveResult struct {
 	Code           int

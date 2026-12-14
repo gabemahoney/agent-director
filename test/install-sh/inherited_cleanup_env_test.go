@@ -92,7 +92,7 @@ fi`)
 						t.Errorf("file-only upgrade = %+v; want exit 0", got)
 					}
 					outcomeLines(t, got.Stdout, "  schema  : not inspected (file-only upgrade)")
-					if !strings.HasSuffix(got.Stdout, "install.sh: done. Try: "+filepath.Join(h.New, "bin", "agent-director")+" help\n") {
+					if !strings.HasSuffix(got.Stdout, "install.sh: done. Try: "+moveHelpCommand(filepath.Join(h.New, "bin", "agent-director"))+"\n") {
 						t.Errorf("file-only upgrade did not finish: %q", got.Stdout)
 					}
 					if strings.Contains(got.Stderr, inherited) {
