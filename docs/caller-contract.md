@@ -2346,9 +2346,10 @@ If `pause`'s recheck fails after typing `/exit` but before Enter, it returns
 `phase: "text_attempted"`, `bytes_attempted: 5`, `keys_sent: true` and
 `enter_may_have_been_sent: false`. The pane may hold an unsubmitted `/exit`.
 Inspect `get` and `read-pane` before more input; never blindly replay text or
-Enter. If inspection supports retrying `pause`, its line clear (`C-u`)
-clears that one-line leftover before typing `/exit` again. State, relay and
-recorded-name guards run before it acquires input ownership.
+Enter. If inspection supports retrying `pause`, it clears the composer
+before typing `/exit` again: one `C-c` cancels the whole draft on Claude,
+including wrapped and multi-line text; Codex and Cursor use repeated `C-u`.
+State, relay and recorded-name guards run before it acquires input ownership.
 
 After Enter-only or pane-hash text sends with Enter to a `pending` Codex row,
 bounded hook observation can instead return `ErrSubmissionUnconfirmed` with

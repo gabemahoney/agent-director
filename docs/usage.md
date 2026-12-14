@@ -1024,6 +1024,9 @@ agent-director resume --instance-id "$id" --delivery busy_send \
 See [permission meaning and lifetime](permissions.md#the-three-arrays) and
 [input refusals](caller-contract.md#spawn-and-template-input-refusals).
 
+On a waiting Claude row using typed delivery, `pause` cancels the whole draft
+with one `C-c` before typing `/exit`, including wrapped and multi-line text.
+
 On a waiting Codex row `pause` clears a draft of up to 64 lines before it types
 `/exit`, and ends the row itself once the agent exits (see the
 [caller contract](caller-contract.md#when-a-codex-agent-exits), which also
