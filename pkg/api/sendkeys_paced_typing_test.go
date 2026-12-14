@@ -262,6 +262,7 @@ func pacedSteps(n int, enter bool) []string {
 // b.n9u: false leaves Linux's bounded pacing enabled, including at both
 // length edges; fresh/pending readiness and established delivery share it.
 func TestSendKeysLinuxClaudePacedTyping(t *testing.T) {
+	// Serial: it sets the process-wide paced-typing selection with api.SetClaudePacedTypingForTest.
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux bounded Claude pacing; macOS policy is covered by the forced-policy tests")
 	}
@@ -294,6 +295,7 @@ func TestSendKeysLinuxClaudePacedTyping(t *testing.T) {
 
 // b.n9u: forcing the macOS policy preserves its oversize refusal on Linux too.
 func TestSendKeysPacedTypingMacOSOversize(t *testing.T) {
+	// Serial: it sets the process-wide paced-typing selection with api.SetClaudePacedTypingForTest.
 	for _, noEnter := range []bool{false, true} {
 		t.Run(fmt.Sprintf("no_enter_%t", noEnter), func(t *testing.T) {
 			sendPaced(t, pacedSend{agent: store.AgentClaude, paced: true,
@@ -305,6 +307,7 @@ func TestSendKeysPacedTypingMacOSOversize(t *testing.T) {
 // b.n9u: a dialog after one Linux-selected piece stops all later input.
 // Following the refusal's read-pane advice inspects without replay or Enter.
 func TestSendKeysLinuxClaudePacedTypingLateDialog(t *testing.T) {
+	// Serial: it sets the process-wide paced-typing selection with api.SetClaudePacedTypingForTest.
 	if runtime.GOOS != "linux" {
 		t.Skip("late dialog on Linux's bounded Claude pacing selection")
 	}
