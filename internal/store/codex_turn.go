@@ -109,9 +109,15 @@ func migrateV14toV15(db *sql.DB) error {
 	return commitMigrationStep(tx)
 }
 
+// codexTurnStartSQL limits turn counting to the classified hook's provider and
+// current session, or its first session binding. The surrounding hook write
+// supplies the parent-process gate. A turn ID is not required for counting.
+const codexTurnStartSQL = `agent = 'codex' AND (COALESCE(session_id, '') = '' OR session_id = ?)`
+
 // codexTurnSet is the SET fragment, with its arguments, by which an applied
 // hook write records the row's turn (HookGate.CodexTurn): a UserPromptSubmit
-// sets codex_turn, NULL when it carried no turn; a Stop or Interrupt that
+// counts an owned start and sets codex_turn, NULL when it carried no turn;
+// a Stop or Interrupt that
 // carried one sets codex_turn_ended to it, and codex_turn too when the row
 // records no current turn, its current turn already ended, or the same turn.
 // So a stale codex_turn (a turn Codex started with no UserPromptSubmit after
@@ -126,7 +132,8 @@ func migrateV14toV15(db *sql.DB) error {
 func codexTurnSet(g HookGate) (string, []any) {
 	switch {
 	case g.CodexTurnStart:
-		return `codex_turn = ?, ` + invalidatePaneSet(`'working'`) + `, `, []any{nullableStringArg(g.CodexTurn)}
+		return `turn_starts = turn_starts + CASE WHEN ` + codexTurnStartSQL + ` THEN 1 ELSE 0 END,
+ codex_turn = ?, ` + invalidatePaneSet(`'working'`) + `, `, []any{g.SessionID, nullableStringArg(g.CodexTurn)}
 	case g.CodexTurnEnd && g.CodexTurn != "":
 		return `codex_turn = CASE WHEN codex_turn IS NULL OR codex_turn IS codex_turn_ended OR codex_turn IS ? THEN ? ELSE codex_turn END,
  codex_turn_ended = ?, `, []any{g.CodexTurn, g.CodexTurn, g.CodexTurn}
@@ -136,14 +143,24 @@ func codexTurnSet(g HookGate) (string, []any) {
 
 // codexHeldTurnSQL is the one write of a held working transition
 // (reportWorkingHeld) for a main-thread UserPromptSubmit: idle_since NULLed
-// and codex_turn recorded as an applied one records it (codexTurnSet), with
-// the version advance, only on a row whose gate holds and that has idle_since
-// set, another turn recorded or pane evidence to invalidate. It invalidates the pane evidence and any
+// and codex_turn recorded and turn_starts counted as an applied one records
+// them (codexTurnSet), with the version advance, only on a row whose gate
+// holds and that has idle_since set, another turn recorded or pane evidence
+// to invalidate. An absent or repeated ID with nothing to clear stays a no-op,
+// including its counter: every spawns update must advance row_version, so a
+// count cannot be written invisibly without changing that no-op behavior.
+// A new turn ID makes this write apply, so normal turn hooks still count.
+// A permission request can arrive after Enter and hold the submitted start.
+// If that start has no turn ID and nothing to clear, its count is lost;
+// submission confirmation can then miss the turn if Stop lands before its
+// first successful observation of activity.
+// The write invalidates the pane evidence and any
 // idle_screen candidate/display without advancing permission_epoch, even
-// when the held row is still working. Its placeholders take the turn
-// (nullableStringArg), the instance id, the turn again and hookGateArgs.
+// when the held row is still working. Its placeholders take the session,
+// turn (nullableStringArg), instance id, turn again, then hookGateArgs.
 var codexHeldTurnSQL = `UPDATE spawns
-    SET ` + idleClear + `, codex_turn = ?, ` + invalidatePaneSet(`state`) + `, ` + rowVersionAdvance + `
+    SET ` + idleClear + `, turn_starts = turn_starts + CASE WHEN ` + codexTurnStartSQL + ` THEN 1 ELSE 0 END,
+        codex_turn = ?, ` + invalidatePaneSet(`state`) + `, ` + rowVersionAdvance + `
   WHERE instance_id = ? AND (idle_since IS NOT NULL OR codex_turn IS NOT ? OR ` + paneEvidencePresentSQL + `) AND ` + hookGateSQL
 
 // codexToolTurn reports whether g is a Codex PreToolUse or PostToolUse from

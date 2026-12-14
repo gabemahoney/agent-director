@@ -398,6 +398,9 @@ manual input. CR is stripped and one Enter appended unless `no_enter`; empty
 text sends Enter only and `key` sends one key alone. Use `expect_pane_sha256` only after
 judging that exact `readPane` screen, with matching `n_lines`. Supported native
 Codex input returns receipt fields; fallback/manual success returns `{}`.
+Ordinary Codex fallback first read as `waiting` observes turn-start evidence
+for up to 20 s, for first and later sends; missing proof returns
+`ErrSubmissionUnconfirmed`. Waiting manual sends keep their transport-only result.
 Their `ErrSubmissionUnconfirmed` details require runtime value checks. See
 [Ordinary text submission](../../docs/caller-contract.md#ordinary-text-submission),
 [Manual input ownership](../../docs/caller-contract.md#manual-input-ownership)

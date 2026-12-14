@@ -148,7 +148,13 @@ func TestSendKeysCodexReadinessWaitingInput(t *testing.T) {
 			text := "first\n\t" + strings.Repeat("界", 300)
 			params := api.SendKeysParams{InstanceID: r.ID, Text: text, NoEnter: mode != "whole prompt"}
 			result, err := api.SendKeys(e.s, e.rec, e.env, params)
-			if err != nil || result != (api.SendKeysResult{}) {
+			if mode == "whole prompt" {
+				// b.jf1: readiness alone cannot confirm a whole prompt.
+				assertSubmissionUnconfirmed(t, err, "waiting")
+			} else if err != nil {
+				t.Fatalf("waiting manual send: %v", err)
+			}
+			if result != (api.SendKeysResult{}) {
 				t.Fatalf("waiting send=%+v %v", result, err)
 			}
 			if params.NoEnter {
@@ -162,8 +168,12 @@ func TestSendKeysCodexReadinessWaitingInput(t *testing.T) {
 					t.Fatalf("Enter send=%+v %v", result, err)
 				}
 			}
-			if e.waits != 0 || e.slept != 0 {
-				t.Fatalf("waiting send added hook wait: waits=%d slept=%v", e.waits, e.slept)
+			wantWait := time.Duration(0)
+			if mode == "whole prompt" {
+				wantWait = 20 * time.Second
+			}
+			if e.slept != wantWait || e.waits != int(wantWait/(100*time.Millisecond)) {
+				t.Fatalf("waiting send: waits=%d slept=%v; want %v", e.waits, e.slept, wantWait)
 			}
 			assertInputWrites(t, e.killEnv, r, text)
 			if calls := e.rec.SocketCallsOf(tmux.CallSendText); len(calls) != 1 || (mode == "whole prompt" && !calls[0].Paste) {

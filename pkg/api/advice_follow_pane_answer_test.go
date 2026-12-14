@@ -173,6 +173,12 @@ func TestAdviceFollow_E12_PaneAnswerNotRecordedRecordPaneAnswer(t *testing.T) {
 	}
 	assertDialogMaybeOpen(t, p.sendKeys(p.plain("next")), tok, store.StateCheckPermission)
 	p.prove(t, turnEnd())
+	if p.isCodex() {
+		p.onceAfter(t, tmux.CallSendEnter, "owned submit", func() (bool, string) {
+			a := storefix.ApplyAgentHook(t, p.st, p.r.ID, "UserPromptSubmit", "", storefix.HookAgent("codex"))
+			return a.Applied, a.Reason
+		})
+	}
 	if err := p.sendKeys(p.plain("next")); err != nil {
 		t.Errorf("plain send-keys once the main agent's turn end proved it gone: %v; want it typed", err)
 	}

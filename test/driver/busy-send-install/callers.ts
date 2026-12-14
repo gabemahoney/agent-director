@@ -2,8 +2,19 @@
 import {spawn, execFileSync, type ChildProcess} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {performance} from 'node:perf_hooks';
+import {randomUUID} from 'node:crypto';
 import {Client} from '/opt/cursor-pane-bun/consumer/node_modules/agent-director/dist/index.js';
-const [build, work, covered, uncovered, caller] = process.argv.slice(2);
+const [build, work, covered, uncovered, caller, codexSession, codexRollout] = process.argv.slice(2);
+const quote=(value:string)=>"'"+value.replaceAll("'", "'\\''")+"'";
+function uncoveredInput(name:string) {
+  // b.jf1: the shared stand-in executes this in its actual pane shell after
+  // Enter. Both hooks are direct children with the bound main-thread session.
+  const turn=randomUUID();
+  const hook=(event:string)=>`agent-director hook --agent codex <<< ${quote(JSON.stringify({
+    hook_event_name:event,session_id:codexSession,transcript_path:codexRollout,cwd:work,turn_id:turn
+  }))}`;
+  return `${hook('UserPromptSubmit')} && ${hook('Stop')} && printf '%s\\n' ${quote(name)} >> ${quote(work+'/uncovered')} && : > ${quote(work+'/fence-'+name)}`;
+}
 const children:{p:ChildProcess,ended:Promise<void>}[]=[];
 function stream(command:string,args:string[]) {
   const p=spawn(command,args,{stdio:['pipe','pipe','inherit']});
@@ -62,10 +73,16 @@ try {
     for(const surface of ['cli','mcp','go','ts']) {
       for(const target of ['covered','uncovered']) {
         const name=phase+'-'+surface;
-        const text=target==='covered' ? `${name}: ü 漢字 🙂\nwhole message` : `printf '%s\\n' '${name}' >> '${work}/uncovered'; : > '${work}/fence-${name}'`;
+        const text=target==='covered' ? `${name}: ü 漢字 🙂\nwhole message` : uncoveredInput(name);
         const p:any={instance_id:target==='covered'?covered:uncovered,text};
         if(target==='covered')Object.assign(p,{confirmed_delivery:true,caller_uuid:caller,delivery_request_id:name});
-        const start=performance.now(),result:any=await bounded(send(surface,p),'send exceeded unchanged 5s caller bound'),elapsed_ms=performance.now()-start;
+        const start=performance.now(),result:any=await bounded(send(surface,p),'send exceeded unchanged 5s caller bound');
+        if(target==='uncovered') {
+          // Wait for Stop before the next send, within the same original bound.
+          execFileSync('node',['/opt/driver/busy-send-install/wait.cjs','file',work+'/fence-'+name],
+            {timeout:Math.max(1,Math.floor(5000-(performance.now()-start)))});
+        }
+        const elapsed_ms=performance.now()-start;
         if(elapsed_ms>5000)throw Error('send exceeded unchanged 5s caller bound');
         if(target==='covered') {
           if(result.class!=='held'||result.final!==false||result.caller_uuid!==caller||result.request_id!==name)throw Error(JSON.stringify({surface,result}));

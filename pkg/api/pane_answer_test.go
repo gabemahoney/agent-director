@@ -294,6 +294,13 @@ func TestSendKeysNoEnterAndKey(t *testing.T) {
 						opts = append(opts, apitest.WithTurnStarts(1))
 					}
 					r := e.seedRow(t, killRowSpec{Opts: opts})
+					if agent == store.AgentCodex && tc.enter {
+						// b.jf1: keep this a transport test with an owned submitted turn.
+						e.onceAfter(t, tmux.CallSendEnter, "Codex transport start", func() (bool, string) {
+							codexSubmissionStart(t, e, r, "pane-transport")
+							return true, ""
+						})
+					}
 					p := tc.p
 					p.InstanceID = r.ID
 

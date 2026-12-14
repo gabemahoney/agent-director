@@ -115,7 +115,7 @@ func TestCodexReadinessEnvelopeAndPrerequisites(t *testing.T) {
 			}
 			if mode == "profile" || strings.HasPrefix(mode, "profile-") {
 				reason := "unqualified contract provenance"
-				if mode == "profile" {
+				if mode == "profile" || mode == "profile-current-with-retained-inputs" {
 					reason = "unknown send-result profile"
 				}
 				if row := result(t, r, "load/"+f.Root, "fail"); row.Reason != reason {
@@ -161,12 +161,32 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 		{ID: "codex-0166-fallback-20s-v19", Inputs: retainedV19ContractInputs, PendingSeconds: 20},
 		{ID: "codex-0166-fallback-20s-v20", Inputs: retainedV20ContractInputs, PendingSeconds: 20},
 		{ID: "codex-0166-fallback-20s-v21", Inputs: retainedV21ContractInputs, PendingSeconds: 20},
-		{ID: "codex-0166-fallback-20s-v22", Inputs: contractInputs, PendingSeconds: 20},
+		{ID: "codex-0166-fallback-20s-v22", Inputs: retainedV22ContractInputs, PendingSeconds: 20},
+		{ID: "codex-0166-fallback-20s-v23", Inputs: contractInputs, PendingSeconds: 20},
 	}
 	for _, original := range profiles {
 		t.Run(original.ID, func(t *testing.T) {
 			if err := original.Validate(); err != nil {
 				t.Fatal(err)
+			}
+			// b.jf1 introduced ordinary waiting uncertainty in v22; b.maz's
+			// v23 re-pin preserves it for both v22 and the current profile.
+			uncertain := []byte(`{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"waiting"}}`)
+			for _, tc := range []struct {
+				path, form string
+				want       bool
+			}{
+				{"pending", "ordinary", true},
+				{"waiting", "ordinary", original.ID == "codex-0166-fallback-20s-v22" || original.ID == "codex-0166-fallback-20s-v23"},
+				{"pending", "manual", false},
+				{"waiting", "manual", false},
+			} {
+				if got := original.ResultMatches(tc.path, tc.form, runner.Command{ExitCode: 1}, uncertain); got != tc.want {
+					t.Errorf("%s %s uncertainty=%v; want %v", tc.path, tc.form, got, tc.want)
+				}
+				if !original.ResultMatches(tc.path, tc.form, runner.Command{}, []byte(`{}`)) {
+					t.Errorf("%s %s empty success rejected", tc.path, tc.form)
+				}
 			}
 			for _, other := range profiles {
 				if other.ID == original.ID {
@@ -183,8 +203,10 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 					mixed := original
 					mixed.Inputs = maps.Clone(original.Inputs)
 					mixed.Inputs["docs/caller-contract.md"] = other.Inputs["docs/caller-contract.md"]
-					if mixed.Validate() == nil {
-						t.Fatalf("%s accepted a mixed profile with %s documentation", original.ID, other.ID)
+					// Distinct profiles may share unchanged documentation bytes.
+					unchanged := other.Inputs["docs/caller-contract.md"] == original.Inputs["docs/caller-contract.md"]
+					if got := mixed.Validate() == nil; got != unchanged {
+						t.Fatalf("%s with %s documentation: valid=%v; want %v", original.ID, other.ID, got, unchanged)
 					}
 				})
 			}
@@ -1087,7 +1109,7 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if c.Contract.ID != "codex-0166-fallback-20s-v22" || c.Contract.PendingSeconds != 20 || !reflect.DeepEqual(c.Contract.Inputs, contractInputs) || c.Contract.Validate() != nil {
+				if c.Contract.ID != "codex-0166-fallback-20s-v23" || c.Contract.PendingSeconds != 20 || !reflect.DeepEqual(c.Contract.Inputs, contractInputs) || c.Contract.Validate() != nil {
 					t.Fatalf("new setup did not use the current reviewed profile: %+v", c.Contract)
 				}
 				switch mode {
@@ -1116,6 +1138,7 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 						{ID: retainedV19ProfileID, Inputs: maps.Clone(retainedV19ContractInputs), PendingSeconds: 20},
 						{ID: retainedV20ProfileID, Inputs: maps.Clone(retainedV20ContractInputs), PendingSeconds: 20},
 						{ID: retainedV21ProfileID, Inputs: maps.Clone(retainedV21ContractInputs), PendingSeconds: 20},
+						{ID: retainedV22ProfileID, Inputs: maps.Clone(retainedV22ContractInputs), PendingSeconds: 20},
 					} {
 						t.Run(profile.ID, func(t *testing.T) {
 							if err := profile.Validate(); err != nil {

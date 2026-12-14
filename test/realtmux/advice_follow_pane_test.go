@@ -87,7 +87,7 @@ func advPaneOpen(t *testing.T, f *killFix, tmuxCommand string, afterEnter ...con
 	if len(afterEnter) != 0 {
 		timeouts := clientTimeouts
 		timeouts.Action = advPaneActionTimeout
-		opts.TmuxClient = cancelAfterEnterTmux{Client: tmux.New(tmuxCommand, timeouts), cancel: afterEnter[0]}
+		opts.TmuxClient = afterEnterTmux{Client: tmux.New(tmuxCommand, timeouts), afterEnter: afterEnter[0]}
 	}
 	c, err := api.New(opts)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
@@ -160,6 +161,10 @@ func TestSendKeysCodexTurnErroredNextStartAdmitsText(t *testing.T) {
 		t.Fatalf("append next task_started: write=%v close=%v", writeErr, closeErr)
 	}
 	e.rec.Reset()
+	e.onceAfter(t, tmux.CallSendEnter, "owned submit", func() (bool, string) {
+		a := storefix.ApplyAgentHook(t, e.st, r.ID, "UserPromptSubmit", "", storefix.HookAgent("codex"))
+		return a.Applied, a.Reason
+	})
 	if _, err := e.sendKeys(api.SendKeysParams{InstanceID: r.ID, Text: "2"}); err != nil {
 		t.Fatalf("ordinary send after next start: %v", err)
 	}

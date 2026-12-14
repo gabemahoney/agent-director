@@ -3858,8 +3858,8 @@ still the one it read, so it knows the row has not changed since. As built:
 - `InsertPending` starts a row at 0 (the column default). A path that writes
   nothing advances nothing. Examples are the non-Cursor `working`-transition hold path
   (a permission request holding the row, `holdsRowSQL`, at the hold's read
-  or at the move's own UPDATE; a row with no `idle_since` set, unless an owned
-  main-agent Claude `UserPromptSubmit` advances its Turn Start counter). Cursor
+  or at the move's own UPDATE; no `idle_since`, Codex turn/pane change or owned
+  main-agent Claude `UserPromptSubmit` requiring a write). Cursor
   instead performs a gated soft refresh after a rejected guarded working
   or waiting UPDATE; an applied refresh advances the version even with
   `idle_since` already NULL. Other examples are a write
@@ -4817,7 +4817,16 @@ advances it by one in the same statement as its applied write
 (`claudeTurnStartSet` in `gatedHookUpdate`) or its permission-held write
 (`claudeHeldTurnSQL`, which preserves the current state), on a Claude row whose
 recorded session is the hook's or that records none
-(`busy_send_turns.go`). Nothing else advances it; Codex turns are not counted.
+(`busy_send_turns.go`). An owned main-thread Codex `UserPromptSubmit`
+(`HookGate.CodexTurnStart`, set by `codexTurnGate`) also advances it on a
+Codex row with the current or first session binding, under the existing
+parent-process gate (`codexTurnStartSQL`). The applied write counts even
+with an absent/repeated turn ID or an already-working state (`codexTurnSet`).
+A permission-held start counts only when its existing turn/idle/pane write
+applies (`codexHeldTurnSQL`): a new turn ID, `idle_since` set, or pane evidence
+to invalidate. An absent/repeated ID with nothing to clear remains a no-op,
+with no counter or version advance; every spawns update must advance
+`row_version`. Nothing else advances the counter.
 A hand-over captures it, an ordinary issue commit refuses a changed one (a
 [force](#the-force-protocol) prompt records the current one instead), and the
 [Claude route](#the-claude-route) orders a startup prompt by it.
@@ -4830,7 +4839,9 @@ writes the prior Launch's counter back with its token: from
 `ResumePrior.TurnStarts`, which `resumePriorOf` (`pkg/api/resume.go`) fills
 from the row it read, or from `RawLife`. Full-row readers return it through
 `spawnColumns`; `SpawnStatusRow` omits it, so a partial `Spawn`'s zero is no
-recorded counter. A hand-over keeps its own captured copy.
+recorded counter. A hand-over keeps its own captured copy. Codex fallback
+submission observation also compares the admitted pre-input counter; see
+[Ordinary input delivery](#ordinary-input-delivery).
 
 **Schema versioning convention.** `schemaVersion` is 21. Fresh creation
 commits the [schema](../internal/store/schema.go), store id, store-bound
@@ -5835,19 +5846,20 @@ agent-director ships a single Go build path:
 | Path | Command | CGO | Output |
 | --- | --- | --- | --- |
 | Static CLI and operator tool (host) | `make build` | `CGO_ENABLED=0` | `bin/agent-director`, `bin/agent-director-admin` |
+| Host release CLI (RC-stamp tests) | `make release-host-binary` | `CGO_ENABLED=0` | `$(RELEASE_DIST_DIR)/agent-director-<os>-<arch>` from `go env GOOS`/`GOARCH` |
 | Release cross-compile (3 platforms, 6 binaries) | `make release-binaries` | `CGO_ENABLED=0` | `dist/agent-director-{linux-amd64,linux-arm64,darwin-arm64}`, `dist/agent-director-admin-{linux-amd64,linux-arm64,darwin-arm64}` |
 
 Both binaries of a build carry the same version stamp. `make build` stamps
-`0.0.0-dev`. `make release-binaries` stamps `.version` from
+`0.0.0-dev`. The two release targets stamp `.version` from
 `$(RELEASE_PKG_DIR)/package.json` (default `pkg/ts-bun-client`), read with
 jq. When it cannot read one version string (jq not on PATH,
 `package.json` missing or unreadable, `.version` missing, `null`, empty or
-more than one word), make stops with `release-binaries: cannot read the
-release version: …` and builds nothing, rather than stamping an empty
-version. `AGENT_DIRECTOR_BUILD_VERSION` overrides both, and then no jq runs.
-Only `release-binaries` runs jq to read the version, and make never runs
-jq while reading the Makefile (b.x7z; the Makefile comment on the
-`release-binaries:` assignments says why they must stay recursive).
+more than one word), make stops with the shared `release-binaries: cannot
+read the release version: …` error and builds nothing.
+`AGENT_DIRECTOR_BUILD_VERSION` overrides the stamp on every target, and then
+no jq runs. Only the two release targets read the version with jq, during
+recipe expansion. Both use `-trimpath` and `-s -w` with the same version and
+commit ldflags. `RELEASE_DIST_DIR` defaults to `dist/`.
 The CLI and the operator tool are statically linked everywhere (pure-Go
 SQLite via `modernc.org/sqlite`). Linux binaries pass an `ldd → "not a
 dynamic executable"` check in the release's
@@ -7281,7 +7293,8 @@ unique.
   `UserPromptSubmit` is `CodexTurnStart`, `Stop` and `Interrupt`
   `CodexTurnEnd`, `PreToolUse` and `PostToolUse` `CodexToolTurn`. The
   applied gated write records the turn in its own statement
-  (`codexTurnSet`): a turn start sets `codex_turn` (NULL with no turn id); a
+  (`codexTurnSet`): a turn start counts the owned start in `turn_starts` and
+  sets `codex_turn` (NULL with no turn id); a
   turn end with a turn id always sets `codex_turn_ended` to it, and sets
   `codex_turn` to it only when `codex_turn` is NULL, already ended, or that
   same turn. So a stale `codex_turn` (a turn Codex began with no
@@ -7290,8 +7303,9 @@ unique.
   turn's `UserPromptSubmit`, never replaces that running turn; the row
   still reads `waiting` until that turn's next tool hook moves it back to
   `working`. A held `UserPromptSubmit` records `codex_turn` in
-  `reportWorkingHeld`'s one write (`codexHeldTurnSQL`), so no read ends an
-  older turn while it runs. Both turn-start writes invalidate
+  `reportWorkingHeld`'s one write (`codexHeldTurnSQL`), and counts only when
+  that write applies (see "Turn Start counter" under [`internal/store`](#internalstore)).
+  Thus no read ends an older turn while it runs. Both turn-start writes invalidate
   [pane evidence](#displayed-state-reporting), including when the raw state
   stays `working`.
 - *Late tool hooks.* A `CodexToolTurn` move to `working` applies only while
@@ -12959,8 +12973,8 @@ native ordinary delivery through `internal/inputdelivery`, described below;
 [paced pieces](#ordinary-input-delivery);
 `pkg/api/sendkeys_cursor_gateway.go` reads a Cursor row's
 [gateway verdict](#cursor-gateway-verdict);
-`pkg/api/sendkeys_legacy_submission.go` checks pending Codex/Claude and fresh
-waiting Claude fallback input for bounded hook evidence.
+`pkg/api/sendkeys_legacy_submission.go` checks pending Codex/Claude, ordinary
+waiting Codex and fresh waiting Claude fallback input for bounded hook evidence.
 Delivery begins with a lookup
 (the session found by its `@ad_owner` label on the row's recorded socket)
 and, on Ours, one pane listing; journal-backed delivery then revalidates that
@@ -13158,7 +13172,7 @@ manual interference. Guarded manual delivery repeats captured-admission
 physical-target checks before dispatch steps; a single lookup/listing count
 does not bound its tmux phase. Each tmux operation retains its configured
 query/action and pipe-close limits. Native readiness, write/drain and proof
-budgets, pending/fresh Claude readiness and hook observation, pending Codex observation,
+budgets, pending/fresh Claude readiness and hook observation, Codex fallback observation,
 and the original-deadline admission rules are described under
 [Ordinary input delivery](#ordinary-input-delivery); Cursor's verdict window
 under [Cursor gateway verdict](#cursor-gateway-verdict).
@@ -13245,13 +13259,17 @@ other agents use `keysRun.typeText`, with Cursor's
 [gateway verdict check](#cursor-gateway-verdict) and macOS Claude's paced
 typing below. Successful fallback returns an empty `SendKeysResult`, without
 exact transcript confirmation. `confirmLegacySubmission`
-observes a pending Codex row for up to 20 s, or the pending Claude path below
-for up to 10 s, after a successful fallback send with Enter;
-only hook-derived `working`, `ask_user` or `check_permission` state satisfies
-that pending-row observation. Fresh waiting Claude text with Enter uses the
+observes Codex fallback with Enter first read as `pending`, and ordinary
+fallback first read as `waiting`, for up to 20 s. Both first and later
+waiting ordinary sends qualify. Codex proof is a `TurnStarts` increase above
+the admitted pre-input row's counter, including a fast start-then-Stop, or
+observed hook-derived `working`, `ask_user` or `check_permission` on the same
+life and launch token. A known session must stay unchanged; first binding
+is allowed. Pending Claude uses up to 10 s and accepts those active states.
+Fresh waiting Claude text with Enter uses the
 same 10 s allowance but requires `TurnStarts` to increase from the admitted row's
 counter, on the same life, launch token and session. A fast Stop back to
-`waiting` still qualifies; `working` alone does not. A changed launch or fresh-row
+`waiting` still qualifies; `working` alone does not. A changed launch or pinned
 session, a row finishing without proof, a read failure or timeout
 returns `ErrSubmissionUnconfirmed` with `KeysSent=true`,
 `SubmissionConfirmed=false` and `RowState`. Its JSON contains exactly
@@ -13260,6 +13278,15 @@ absent. Observation uses at most two hundred 100 ms sleeps for Codex, one hundre
 for Claude, capped by the caller's earlier context deadline or cancellation.
 A read completing at or after the deadline, or after cancellation, cannot
 confirm submission. Observation never resends text or Enter.
+
+Codex retains state evidence because children launched with an older retained
+hook executable do not count Codex starts. Their whole turn can still fall
+between successful observations, including before the first, and return
+unconfirmed until relaunched; the 100 ms sleep does not bound successful-read
+gaps. Current hooks have a narrower residual: a permission request recorded
+after Enter can hold a start with no turn ID and nothing to clear, so
+`codexHeldTurnSQL` stays a no-op. A Stop before the first successful activity
+observation can then leave no proof. A held start with a new ID counts normally.
 
 Codex's allowance follows 953 false-unconfirmed sends measured on 2026-11-18
 through 2026-11-25: estimated Enter-to-UserPromptSubmit p50 10.7 s and p95
@@ -13274,10 +13301,14 @@ in the [caller contract](caller-contract.md#ordinary-text-submission); the call
 itself never retries text or Enter.
 
 The send retains the path it first sampled: readiness `waiting` takes the
-existing waiting fallback with one paste, one Enter and empty success, without
-hook confirmation; a pending-origin `allow_pending` send racing readiness
+waiting fallback with one paste, one Enter and the ordinary observation above;
+a pending-origin `allow_pending` send racing readiness
 keeps the pending observation and result above. Manual `no_enter` followed by
 Enter-only or `key: Enter` also needs no `allow_pending` once waiting.
+Waiting Codex manual operations (`no_enter`, Enter-only, key, pane hash and
+permission answers) retain transport-only success. Pending Enter-only and
+pane-hash text with Enter retain their bounded hook observation; working-origin
+sends and Claude routing are unchanged.
 
 **Must use:** Claude fallback readiness goes through `sendKeysRun.waitTerminalRaw`
 in `pkg/api/sendkeys_terminal.go` and the optional `PaneTerminalTmux` capability.
@@ -13478,7 +13509,7 @@ retained and input is never replayed. Outside writers must remain excluded.
 Paste failures use `deliveryError` with conservative attempted-byte and Enter
 facts, without native request identity or proof. They bypass manual transport's
 Enter-retry advice. `sendKeysAction` records possible paste delivery as
-`text_sent`. Pending-Codex hook observation runs only after transport succeeds.
+`text_sent`. Codex fallback observation runs only after transport succeeds.
 
 `ComposeLaunch` sets `CreateRequest.OrdinaryInputSafe` from
 `inputdelivery.SafeArgs`; relaunches do not acquire a fresh-composer contract.
@@ -14718,7 +14749,12 @@ it rewrites an existing `inject_help_hook` line there, adds the key at
 the end of the table when it is missing, and appends a `[defaults]`
 header holding the key at the end of the file when the file has no
 `[defaults]` header. It edits no table set as a key (see "A `defaults`
-key before any header" below). Every other
+key before any header" below). A rewritten key keeps its leading blanks and
+spacing and trailing comment after a recognised scalar or quoted value;
+an uncertain value is replaced as a whole line. Rewritten and added lines use
+CRLF when the first line does, otherwise LF. An existing line ending on an
+unrelated line is kept; a missing final newline uses the first-line convention.
+Every other
 line is kept as written, a timestamped `.bak` is taken first, and a
 missing file is created holding just that table (0600). The `awk` merge
 runs under `LC_ALL=C` and takes a `[defaults]` header in every spacing
@@ -14744,15 +14780,20 @@ both reads as `[defaults]`, so the `awk` reads the file twice: the first
 pass notes whether any of those tables sets the key, and the second
 rewrites that line to `inject_help_hook = true` or, when none sets it,
 adds the key at the end of the first of them. A `[defaults]` header is
-appended only when the file has none in any letter case. A file that already sets the key
-under two spellings never reaches the merge: step 3's probe or step 4's
-open has stopped the install with `ErrConfigMalformed` (exit 5; see "The
-probe, and a refused config" below).
+appended only when the file has none in any letter case. On an exempt install,
+step 3's probe or step 4's open refuses a key set under two spellings or a
+non-boolean value with `ErrConfigMalformed` (exit 5; see "The probe, and a
+refused config" below). Later file-only installs skip that type-check, so
+the merge also recognises single-line quoted strings and numeric tokens;
+compound or uncertain values use the whole-line fallback.
 
 `uninstall.sh` reverses the merge: it drops `inject_help_hook`, in any
 letter case, from each `[defaults]` table, in any letter case, and that
-table's header too when the table is then left with only blank lines and
-comments. **Must use:** the merge and its reversal match the `[defaults]`
+table's header too only when that pass removed the key, only blank lines
+remain and the header has no comment. Body and header comments, and tables
+from which no key was removed, stay as written. Removing an EOF table also
+removes its preceding blank separator, including a CRLF separator.
+**Must use:** the merge and its reversal match the `[defaults]`
 header and the `inject_help_hook` key with the same patterns; a change to
 one changes the other, and adds its cases to `test/install-sh/retry.sh`'s
 config-merge table.
@@ -14939,7 +14980,8 @@ Each script uses it as follows.
   agent-director's entries where the file comes from: each SessionStart
   and SessionEnd entry holding a hook whose command starts with
   `<bin dir>/agent-director`, or `inject_help_hook` from `[defaults]` and
-  the header too when only blank lines and comments are left under it),
+  its header too only if it has no comment and only blank lines remain after
+  removing the key),
   and `Nothing was removed or changed. Re-run this uninstall after the change.`
   A `settings.json` uninstall.sh leaves alone while working out its edit
   (not valid JSON, not one document, the wrong outer shape, none of
@@ -22584,8 +22626,8 @@ adds it here.
   is replayed automatically. Re-issue the same delivery request to observe
   exact late transcript proof while the [ordinary-input guards](#ordinary-input-delivery) allow it;
   an unresolved owner blocks new native text and fallback resends. Fallback
-  pending Codex and Claude observation uses hook state without claiming exact
-  text proof.
+  submission observation uses bounded hook activity without claiming exact text
+  proof; see [Ordinary input delivery](#ordinary-input-delivery).
   Pane text and hook state do not prove native submission (see
   [Ordinary text submission](caller-contract.md#ordinary-text-submission)).
 - Cursor's `gateway_refused` establishes that the gateway discarded the text
@@ -24083,8 +24125,9 @@ versioning. For v1:
 Pre-release tags (e.g. `v0.1.0-rc1`) are **not supported in v1**.
 The release skill rejects them at the semver gate. Iterating
 toward a release happens on a branch; the tag lands once. A release
-candidate is a stamped build, never a tag: `make build` (or
-`make release-binaries`) with `AGENT_DIRECTOR_BUILD_VERSION=X.Y.Z-rc.N`
+candidate is a stamped build, never a tag: `make build`,
+`make release-host-binary` or `make release-binaries` with
+`AGENT_DIRECTOR_BUILD_VERSION=X.Y.Z-rc.N`
 stamps that version verbatim, and feature detection counts it as `X.Y.Z`
 (see [Reuse of a finished id](#reuse-of-a-finished-id)).
 
@@ -25464,6 +25507,8 @@ original a2–a4 timestamps, source paths and hashes, rebasing offsets to the
 constructor clock. Ownership/prompt context, reversed orders and missing a4
 tool events are explicitly synthetic. Force/Dialog/groups/text/Esc schedules
 and complete prerequisite producers are synthetic; no live provider executes.
+Replay prerequisites adapt the copied manifest platform to the host-built kit;
+the immutable recorded capture stays unchanged.
 `runner/qualification_prerequisite_test.go` builds whole force/typed/groups
 producers through the shared fixture adapter; replay prerequisites require
 sealed `LoadCapture` and fresh `AnalyzePhase` PASS. The
@@ -31713,10 +31758,14 @@ direction against pre-fix workflows.
 `releaseversion` copies the Makefile into a temp tree and puts a logging jq
 wrapper first on PATH. It checks that a dry run of a non-release target
 (`build`, `all`, `lint`, `list-test-docker-epics`), with no
-`pkg/ts-bun-client/package.json`, runs no jq, and that `release-binaries`
-stamps the `package.json` version, takes `AGENT_DIRECTOR_BUILD_VERSION`
+`pkg/ts-bun-client/package.json`, runs no jq, and that both release targets
+stamp the `package.json` version, take `AGENT_DIRECTOR_BUILD_VERSION`
 without running jq, and, with no jq, no `package.json`, no `.version` or an
-empty one, exits non-zero with the version error and creates no `dist/`.
+empty one, exit non-zero with the version error and create no `dist/`.
+The host target dry run checks one CLI build, host selection, release flags
+and the isolated output path. The Go and Bun RC-stamp checks each require
+only the host CLI in their output directory and verify the exact stamp
+through the version verb/MCP tool and `Client.create()`, respectively.
 
 `requiresandbox` copies the Makefile into a temp tree and puts logging
 fakes of go, bun and docker first on PATH, with neither sandbox variable

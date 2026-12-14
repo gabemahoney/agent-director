@@ -111,7 +111,7 @@ func rebindSyntheticProfile(t *testing.T, f *specimen, profile Profile, toolchai
 	for _, product := range []*qualification.ProductSource{&f.b.Product, &f.b.Campaign.Product} {
 		product.Toolchain = toolchain
 		for name, hash := range profile.Inputs {
-			if strings.HasPrefix(name, "pkg/") {
+			if strings.HasPrefix(name, "pkg/") || strings.HasPrefix(name, "internal/") {
 				product.Files[name] = hash
 			}
 		}
@@ -144,6 +144,7 @@ func TestCodexReadinessSyntheticProfileControls(t *testing.T) {
 		{ID: retainedV19ProfileID, Inputs: retainedV19ContractInputs, PendingSeconds: 20},
 		{ID: retainedV20ProfileID, Inputs: retainedV20ContractInputs, PendingSeconds: 20},
 		{ID: retainedV21ProfileID, Inputs: retainedV21ContractInputs, PendingSeconds: 20},
+		{ID: retainedV22ProfileID, Inputs: retainedV22ContractInputs, PendingSeconds: 20},
 		{ID: currentProfileID, Inputs: contractInputs, PendingSeconds: 20},
 	} {
 		t.Run(profile.ID, func(t *testing.T) {
@@ -158,6 +159,15 @@ func TestCodexReadinessSyntheticProfileControls(t *testing.T) {
 			requireStatus(t, r, "not_completed")
 			result(t, r, "fresh-ordinary/item1", "not_completed")
 			result(t, r, "fresh-ordinary/item2", "pass")
+			if profile.ID == currentProfileID || profile.ID == retainedV22ProfileID {
+				// b.jf1: copying the counter source into a kit is insufficient
+				// if the tested product was built from different writer bytes.
+				f.b.Product.Files["internal/store/codex_turn.go"] = strings.Repeat("0", 64)
+				f.save()
+				if _, err := Load(f.Root); err == nil || err.Error() != "profile does not match tested product source" {
+					t.Fatalf("counter writer provenance mismatch=%v", err)
+				}
+			}
 		})
 	}
 }

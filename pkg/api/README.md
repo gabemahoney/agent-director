@@ -515,6 +515,9 @@ native/manual paths. CR is stripped, LF preserved and one Enter appended unless
 `ExpectPaneSHA256`, with the inspected `ReadPane`'s `NLines`, guards that
 exact screen. A supported native Codex send returns `Outcome: "submitted"`
 and receipt fields; fallback and manual success return an empty result.
+Ordinary Codex fallback first read as `waiting` observes turn-start evidence
+for up to 20 s, for first and later sends; missing proof returns
+`ErrSubmissionUnconfirmed`. Waiting manual sends keep their transport-only result.
 Their errors include `ErrSubmissionUnconfirmed`, `ErrCodexTurnErrored`, state,
 relay and dialog refusals. See [Ordinary text submission](../../docs/caller-contract.md#ordinary-text-submission),
 [Manual input ownership](../../docs/caller-contract.md#manual-input-ownership)
