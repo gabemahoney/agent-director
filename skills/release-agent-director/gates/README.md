@@ -310,7 +310,7 @@ Shared holders overlap one another, so the docker epics keep their
 `flock` does not favour a waiting exclusive locker, so a writer can wait behind
 a run of children.
 
-No other test takes the lock. `rc-stamp.test.ts`'s `make release-binaries`
+No other test takes the lock. `rc-stamp.test.ts`'s `make release-host-binary`
 writes only to a temp `RELEASE_DIST_DIR`. No test writes a tracked file
 (helper-tag-replay mutates a copy of the Go module under a temp dir). Since
 b.9qj the source-of-truth tests run the gate in temp git repos, and
