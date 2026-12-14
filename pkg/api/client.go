@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -245,10 +244,7 @@ func (c *Client) settleRead() store.SettleRead {
 // Close explicitly on an early return path.
 func New(opts Options) (_ *Client, err error) {
 	defer func() {
-		var malformed *config.ConfigError
-		if errors.Is(err, layout.ErrNoHome) && !errors.As(err, &malformed) {
-			err = fmt.Errorf("%w: %w", store.ErrStoreOpen, err)
-		}
+		err = normalizeHomeError(err)
 	}()
 	// Step 1 — resolve ConfigPath default.
 	cfgPath := opts.ConfigPath

@@ -24,6 +24,34 @@ func withTempHome(t *testing.T) string {
 	return home
 }
 
+// b.maz: both public make-template entry points require the same HOME contract.
+func TestBmazMakeTemplateRequiredHome(t *testing.T) {
+	// Serial: newSpawnEnv and unusableHomeBait change process HOME and cwd.
+	for _, home := range []string{"unset", "", "relative-home"} {
+		for _, entry := range []string{"method", "function"} {
+			t.Run(home+"/"+entry, func(t *testing.T) {
+				e := newSpawnEnv(t)
+				makeTemplate := e.c.MakeTemplate
+				if entry == "function" {
+					makeTemplate = api.MakeTemplate
+				}
+				checkFiles := unusableHomeBait(t, home)
+				p := api.MakeTemplateParams{Name: "../unsafe", Agent: "claude", Delivery: ptr("busy_send")}
+				_, err := makeTemplate(p)
+				assertOneSentinel(t, err, config.ErrTemplateNameUnsafe)
+				p.Name, p.Overwrite = "home-check", true
+				_, err = makeTemplate(p)
+				assertRequiredHomeRefusal(t, err)
+				assertNoTmuxCalls(t, e.rec)
+				if ids := listIDs(t, e.c); len(ids) != 0 {
+					t.Errorf("make-template inserted rows: %v", ids)
+				}
+				checkFiles()
+			})
+		}
+	}
+}
+
 // seedTemplateBody is a valid template no test call writes, so a no-op write shows.
 var seedTemplateBody = apitest.TemplateBody(apitest.TemplateFields{Delivery: ptr("busy_send"), Agent: "claude", CWD: "/seed/dir", RelayMode: "on",
 	Labels: map[string]string{"origin": "seed"}})

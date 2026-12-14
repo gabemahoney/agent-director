@@ -8,7 +8,8 @@ import (
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
-const currentProfileID = "codex-0166-fallback-20s-v23"
+const currentProfileID = "codex-0166-fallback-20s-v24"
+const retainedV23ProfileID = "codex-0166-fallback-20s-v23"
 const retainedV22ProfileID = "codex-0166-fallback-20s-v22"
 const retainedV21ProfileID = "codex-0166-fallback-20s-v21"
 const retainedV20ProfileID = "codex-0166-fallback-20s-v20"
@@ -34,6 +35,22 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 
 // Setup uses only this reviewed profile. A changed input stops setup;
 // updating a hash requires re-reading its contract.
+// b.maz, merged after b.n9u (main 522fb717): the caller contract documents
+// verb-time HOME refusals as ErrStoreOpen/no_home, with their early/late row
+// consequences. Send behavior, the 20-second budget, ResultMatches and the
+// five source inputs are unchanged. New setup uses v24; keep exact v23
+// through v1 maps for evidence loading only. b.maz's branch-only v22 and
+// v23 recorded no evidence.
+var contractInputs = map[string]string{
+	"docs/caller-contract.md":               "05041cf24bd9fc0e2113ec74519ad981fc95e6aaf97e5d34242eab78f8cc10b7",
+	"pkg/api/sendkeys.go":                   "24384ecbdcabb0e3afc494cfb0d83a2f4d8bcbb465d37f08ac64950237cf18e4",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "2de8c62c91332a29d6af36b120b3e57556ea6eb980bab5e628d975bae5f1e968",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+	"internal/store/codex_turn.go":          "8637dbda99f7a5455f8e1548d99b584168ae30ddceaf9fafc81cebac12f6a672",
+}
+
+// Keep main 522fb717's exact v23 map (b.n9u), never for new setup.
 // b.n9u, merged after b.jf1 (main c49c1684): Linux Claude fallback text over
 // 512 bytes through 32 KiB is paced. Re-read the caller contract and
 // sendkeys.go GoDoc: Codex behavior, including b.jf1's ordinary waiting
@@ -42,7 +59,7 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 // sendkeys_trail.go, input_admission.go and codex_turn.go are unchanged.
 // New setup uses v23; keep exact v22 through v1 maps for evidence loading
 // only. b.n9u's branch-only v22 recorded no evidence.
-var contractInputs = map[string]string{
+var retainedV23ContractInputs = map[string]string{
 	"docs/caller-contract.md":               "f7181d5c5eacc44f870e1431719f2a79eb3ba57a002e596d923c42662b464005",
 	"pkg/api/sendkeys.go":                   "24384ecbdcabb0e3afc494cfb0d83a2f4d8bcbb465d37f08ac64950237cf18e4",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
@@ -324,6 +341,8 @@ func (p Profile) Validate() error {
 	switch p.ID {
 	case currentProfileID:
 		inputs = contractInputs
+	case retainedV23ProfileID:
+		inputs = retainedV23ContractInputs
 	case retainedV22ProfileID:
 		inputs = retainedV22ContractInputs
 	case retainedV21ProfileID:
@@ -397,7 +416,7 @@ func (p Profile) ResultMatches(path, form string, c runner.Command, data []byte)
 	}
 	// b.jf1: profiles before v22 described waiting transport success only.
 	// Manual input keeps its narrower result contract in every profile.
-	if form != "ordinary" || path == "waiting" && p.ID != currentProfileID && p.ID != retainedV22ProfileID {
+	if form != "ordinary" || path == "waiting" && p.ID != currentProfileID && p.ID != retainedV23ProfileID && p.ID != retainedV22ProfileID {
 		return false
 	}
 	var name string

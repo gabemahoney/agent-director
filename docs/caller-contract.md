@@ -92,6 +92,8 @@ error:
   `FileChanged` stderr stays empty. Set an absolute `HOME` or pass an absolute
   `--home`. Go library callers can use absolute `ConfigPath` and `StorePath`
   without usable HOME if no loaded path needs it; see the [Go API](../pkg/api/README.md#quick-start).
+  A later HOME-dependent call can return the same error; check its
+  [launch row consequences](#transcript-recovery) before retrying.
   A real-run admin `migrate-journal` instead returns
   `ErrJournalMigrationRefused`, `details.refusal.reason=invoking_home_unavailable`,
   `details.cutover=unknown` and no `steps_committed` when HOME is unusable.
@@ -2479,6 +2481,12 @@ of the old conversation, which cannot be resumed through agent-director
 afterwards. Same-agent reuse keeps inspectable history and records; a switch
 starts a new life, including when switching back.
 
+On `ErrStoreOpen` with `err_details.reason=no_home`, no tmux create was attempted.
+An early refusal leaves the row unchanged; a late fresh spawn leaves it
+`pending`. A late reuse attempts the conditional restore described below.
+Inspect `get` and the reported row outcome, then follow the
+[live-row/reuse procedure](#caller-contract) before retrying.
+
 After a resume moves the row to pending or a reuse resets it, a determinate
 create or label failure attempts a conditional restore; this includes a label
 failure whose newly created session was ended or may still be running.
@@ -3481,7 +3489,7 @@ supplies neither ACP approval authority nor proof.
 
 | Error | `err_details` |
 |---|---|
-| `ErrStoreOpen` | `reason: "no_home"` when a required HOME-relative path cannot resolve because HOME is unset, empty or relative. Admin client setup carries this object in `details`, without an `err_details` field. |
+| `ErrStoreOpen` | `reason: "no_home"` when a required HOME-relative path cannot resolve because HOME is unset, empty or relative; check the [launch row consequences](#transcript-recovery) before retrying. Admin client setup carries this object in `details`, without an `err_details` field. |
 | `ErrRelayFallenBack` | The request's `get-permission` fields; `state`; `open_requests`, the agent's other requests awaiting an answer, oldest first, each with `request_token`, `tool_name`, `requested_at`, `delivery`, `hook_alive` and `pane_answer` (`[]` for none, `null` when unreadable). |
 | `ErrDialogMaybeOpen` | The oldest request holding the dialog, with its `get-permission` fields; `state`; `unproven_requests`, the agent's other such requests, oldest first, with the same fields. |
 | `ErrPaneAnswerInProgress` | `request_token`, `pane_as`, `pane_intent_at`, `sender_alive` (`true`, or `null` when uncheckable) and `not_before`. |

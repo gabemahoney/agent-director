@@ -1,13 +1,76 @@
 package spawn
 
 import (
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/gabemahoney/agent-director/internal/inputdelivery"
+	"github.com/gabemahoney/agent-director/internal/layout"
+	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/cwdfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
+	"github.com/google/uuid"
 )
+
+// b.maz: native preparation must survive the create outcome and error mapper.
+func TestBmazNativeCreateNoHome(t *testing.T) {
+	// Serial: newLaunchEnv and this table change process HOME and cwd.
+	for _, home := range []string{"unset", "", "home-rel"} {
+		t.Run(home, func(t *testing.T) {
+			e := newLaunchEnv(t)
+			cwd := cwdfix.Temp(t)
+			if err := os.Mkdir(filepath.Join(cwd, "home-rel"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			id, token := uuid.NewString(), "fedcba9876543210"
+			req := CreateRequest{Input: e.s, Agent: store.AgentClaude, OrdinaryInputSafe: true,
+				ProgramVersion: &inputdelivery.ProgramVersion{Program: "/synthetic/claude", Output: "2.1.280 (Claude Code)"},
+				Socket:         e.socket, Name: "cd-" + id, CWD: cwd, Command: []string{"/synthetic/claude"},
+				Token: token, InstanceID: id, StoreID: e.s.StoreID()}
+			if err := e.s.InsertPending(store.Spawn{InstanceID: id, Agent: req.Agent, CWD: cwd,
+				TmuxSessionName: req.Name, RelayMode: "off", LaunchCoverage: store.BusySendNotCovered,
+				Identity: store.LaunchIdentity{Token: token, Socket: e.socket}}); err != nil {
+				t.Fatal(err)
+			}
+			beforeRow, beforeTree := e.row(id), runtimeHomeTree(t, cwd)
+			t.Setenv("HOME", home)
+			if home == "unset" {
+				if err := os.Unsetenv("HOME"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out := CreateAndLabel(e.rec, req)
+			if out.Kind != CreateFailed || !out.BeforeCreate {
+				t.Errorf("native refusal outcome = %+v; want CreateFailed before create", out)
+			}
+			err := plainSpawnCreateError(out, req, 1000, false, req.Agent)
+			if !errors.Is(err, layout.ErrNoHome) || errors.Is(err, tmux.ErrTmuxSessionCreate) {
+				t.Errorf("native create error = %v; want layout.ErrNoHome without ErrTmuxSessionCreate", err)
+			}
+			if err == nil || !strings.HasSuffix(err.Error(), "; "+RowStaysPending) {
+				t.Errorf("native refusal lost pending-row consequence: %v", err)
+			}
+			if calls := e.rec.SocketCalls(); len(calls) != 0 {
+				t.Errorf("native refusal called tmux: %+v", calls)
+			}
+			if after := e.row(id); !reflect.DeepEqual(after, beforeRow) {
+				t.Errorf("native refusal changed pending row: before=%+v after=%+v", beforeRow, after)
+			}
+			if launch, err := e.s.ReadInputLaunch(context.Background(), token); err != nil || launch != nil {
+				t.Errorf("native refusal persisted input launch: %+v, %v", launch, err)
+			}
+			if after := runtimeHomeTree(t, cwd); !reflect.DeepEqual(after, beforeTree) {
+				t.Errorf("native refusal changed cwd/bait: before=%v after=%v", beforeTree, after)
+			}
+		})
+	}
+}
 
 // TestLaunchTimeoutRetrySentence pins plain spawn's launch-timeout ending by
 // minted (b.1qq): a caller-supplied id's names the opted-in retry, a minted id's does not.

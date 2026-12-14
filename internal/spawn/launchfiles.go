@@ -303,6 +303,9 @@ func prepareLaunchFiles(c ComposedLaunch, storeID, token string, lg LaunchFileLo
 }
 
 func launchPreparationError(step string, cause error) error {
+	if errors.Is(cause, layout.ErrNoHome) {
+		return fmt.Errorf("prepare launch files: %w; nothing was launched or written to the store", launchFileFailure(step, cause))
+	}
 	return fmt.Errorf("%w: prepare launch files: %w; nothing was launched or written to the store", tmux.ErrTmuxSessionCreate, launchFileFailure(step, cause))
 }
 
