@@ -124,3 +124,31 @@ func TestAdviceFollow_J_InstallShScript(t *testing.T) {
 		t.Fatalf("bash advice_follow.sh: %v (%d of %d tests failed, above)", err, failed, ran)
 	}
 }
+
+// b.6mh: the probe really migrates a non-crossing S-1 store before its
+// version read fails. Supply the shell harness a genuine released store,
+// rather than relabelling a current store or undoing its permanent core.
+func TestAdviceFollow_J7_MigratedProbeReadRerun(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and installs v0.18.4 and the advice harness binaries")
+	}
+	r, err := releaseBuildOf("v0.18.4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newMoveHome(t)
+	h.InstallRelease(r)
+	db := filepath.Join(h.New, "state.db")
+	if v := moveUserVersion(t, h, db); v != "20" {
+		t.Fatalf("v0.18.4 made a store at v%s; want v20", v)
+	}
+	cli2TrackInputs(t)
+	cmd := exec.Command("bash", "advice_follow.sh")
+	cmd.Env = append(os.Environ(),
+		"ADVICE_FOLLOW_ONLY=^test_J7_MigratedProbeReadRerun$",
+		"ADVICE_FOLLOW_PRIOR_STORE="+db)
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "--- PASS: test_J7_MigratedProbeReadRerun\n") {
+		t.Fatalf("migrating-probe advice: %v\n%s", err, out)
+	}
+}
