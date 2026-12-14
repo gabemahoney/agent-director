@@ -23,11 +23,11 @@ RUN os_id=; os_version_id=; \
         exit 1; \
     fi
 
-# Pinned Claude Code version. Per SRD §15.2 the empirical behaviors the
-# harness leans on (env-var auth, settings merge, hook surface) were validated
-# against this version, so bumping it requires re-running the notes under
-# reference/*-research.md before merging. See docs/architecture.md.
-ARG CLAUDE_CODE_VERSION=2.1.120
+# Pin to README's minimum Claude Code version. Before merging a bump, run
+# harness-smoke and epic-05-stop: smoke-1 checks the exact version;
+# pause-5 exercises real-Claude settings and its SessionStart hook.
+# See docs/architecture.md "Pinned Claude Code version".
+ARG CLAUDE_CODE_VERSION=2.1.280
 
 # Go toolchain version. Used by the epic-13-release testplan, which
 # runs `make release-binaries` inside the container to verify the
