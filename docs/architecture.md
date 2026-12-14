@@ -25444,6 +25444,8 @@ original a2–a4 timestamps, source paths and hashes, rebasing offsets to the
 constructor clock. Ownership/prompt context, reversed orders and missing a4
 tool events are explicitly synthetic. Force/Dialog/groups/text/Esc schedules
 and complete prerequisite producers are synthetic; no live provider executes.
+Replay prerequisites adapt the copied manifest platform to the host-built kit;
+the immutable recorded capture stays unchanged.
 `runner/qualification_prerequisite_test.go` builds whole force/typed/groups
 producers through the shared fixture adapter; replay prerequisites require
 sealed `LoadCapture` and fresh `AnalyzePhase` PASS. The
