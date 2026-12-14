@@ -642,9 +642,10 @@ func assertErrorNames(t *testing.T, verb, method string, exact bool, want ...str
 // held-name case, and each tmux name reuse returns states its reuse opt-in
 // cases (SR-1.4, SR-10); and the five agent names, ErrTemplateAgentMissing
 // among them as spawn raises it from template load (SR-1.6); and ErrCantSend,
-// an Agent Default for an agent busy send does not cover (SR-9.2).
+// an Agent Default for an agent busy send does not cover (SR-9.2), and
+// ErrStoreOpen for a required HOME path (b.maz).
 func TestSpawnHasAllSRDErrorNames(t *testing.T) {
-	assertErrorNames(t, "spawn", "Spawn", false, "ErrCwdMissing", "ErrCwdNotAPath", "ErrCwdNotFound", "ErrCwdNotADirectory",
+	assertErrorNames(t, "spawn", "Spawn", false, "ErrStoreOpen", "ErrCwdMissing", "ErrCwdNotAPath", "ErrCwdNotFound", "ErrCwdNotADirectory",
 		"ErrRelayModeInvalid", "ErrSpawnDeniedFlag", "ErrReservedEnvKey", "ErrInvalidFlags", "ErrInstanceIdCollision",
 		"ErrTmuxSessionNameInvalid", "ErrTmuxNotAvailable", "ErrTmuxSessionCreate", "ErrTmuxUnresponsive", "ErrTmuxSessionConflict",
 		"ErrAgentMissing", "ErrAgentInvalid", "ErrAgentArgsMismatch", "ErrPermissionsUnsupported", "ErrTemplateAgentMissing", "ErrTemplateUnreadable",
@@ -728,10 +729,11 @@ func TestReadPaneHasInteractErrorNames(t *testing.T) {
 // Claude row's Template on record, as a spawn naming it gets them
 // (ErrTemplateMalformed, ErrTemplateUnreadable, ErrTemplateAgentMissing, ErrTemplateNameUnsafe;
 // b.7ff SR-3.4). No setting, no recorded Template or a deleted Template is
-// ErrDeliveryMissing, not ErrTemplateNotFound.
+// ErrDeliveryMissing, not ErrTemplateNotFound. A required HOME path returns
+// ErrStoreOpen (b.maz).
 func TestResumeHasSRDErrorNames(t *testing.T) {
 	assertErrorNames(t, "resume", "Resume", true, "ErrAgentCapabilityUnsupported", "ErrCwdNotADirectory", "ErrCwdNotFound", "ErrJsonlMissing", "ErrJsonlNeverWritten", "ErrNoSessionId",
-		"ErrReservedEnvKey", "ErrSpawnNotFound", "ErrSpawnNotResumable", "ErrTmuxNotAvailable", "ErrTmuxSessionConflict",
+		"ErrReservedEnvKey", "ErrSpawnNotFound", "ErrSpawnNotResumable", "ErrStoreOpen", "ErrTmuxNotAvailable", "ErrTmuxSessionConflict",
 		"ErrTmuxSessionCreate", "ErrTmuxUnresponsive", "ErrInvalidFlags", "ErrCantSend", "ErrPermissionsUnsupported", "ErrDeliveryUnsupported", "ErrDeliveryMissing",
 		"ErrTemplateMalformed", "ErrTemplateUnreadable", "ErrTemplateAgentMissing", "ErrTemplateNameUnsafe")
 }
@@ -742,9 +744,10 @@ func TestResumeHasSRDErrorNames(t *testing.T) {
 // ErrTemplateAgentMissing and ErrPermissionsUnsupported (SR-1.6), and
 // ErrCantSend for an Agent Default of an agent busy send does not cover (SR-9.2),
 // and ErrDeliveryUnsupported for delivery on a non-Claude Template, or
-// ErrDeliveryMissing for a named Claude Template without it (b.7ff).
+// ErrDeliveryMissing for a named Claude Template without it (b.7ff), and
+// ErrStoreOpen when the templates directory needs unusable HOME (b.maz).
 func TestMakeTemplateHasErrorNames(t *testing.T) {
-	assertErrorNames(t, "make-template", "MakeTemplate", true, "ErrExperimentalAgentDisabled", "ErrAgentCapabilityUnsupported", "ErrTemplateNameUnsafe", "ErrTemplateExists",
+	assertErrorNames(t, "make-template", "MakeTemplate", true, "ErrStoreOpen", "ErrExperimentalAgentDisabled", "ErrAgentCapabilityUnsupported", "ErrTemplateNameUnsafe", "ErrTemplateExists",
 		"ErrTemplateMalformed", "ErrReservedEnvKey", "ErrTemplateAgentMissing", "ErrPermissionsUnsupported", "ErrSpawnDeniedFlag", "ErrCantSend", "ErrDeliveryUnsupported", "ErrDeliveryMissing")
 }
 

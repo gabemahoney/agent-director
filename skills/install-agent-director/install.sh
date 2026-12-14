@@ -3740,7 +3740,7 @@ ad_show_unreadable_version() {
 }
 
 # ad_fail_unreadable_version <status> <output> <what the install could not
-# do> [<line>...] — finish a user_version read's failure report and exit 5
+# do> [--after-probe] [<line>...] — finish a user_version read's failure report and exit 5
 # (ErrVersionUnreadable).
 # <status> and <output> are the read's (ad_user_version or ad_store_state). It failed when
 # <status> is nonzero or it printed nothing, and otherwise printed <output>,
@@ -3759,8 +3759,12 @@ ad_show_unreadable_version() {
 # on PATH printed it for this state.db, so a re-run gets the same output
 # until one of the two changes (b.hk7).
 ad_fail_unreadable_version() {
-    local status="$1" output="$2" could_not="$3" failed=0 line
+    local status="$1" output="$2" could_not="$3" failed=0 after_probe=0 line
     shift 3
+    if [[ "${1:-}" == --after-probe ]]; then
+        after_probe=1
+        shift
+    fi
     if [[ "$status" -ne 0 || -z "$output" ]]; then
         failed=1
     fi
@@ -3782,6 +3786,14 @@ ad_fail_unreadable_version() {
     else
         echo "  sqlite3 on PATH: $(command -v sqlite3)" >&2 || ad_cutover_write_failed
         echo "  A re-run gets the same output unless that sqlite3 or ${state_db_name} changes." >&2 || ad_cutover_write_failed
+    fi
+    if [[ "$after_probe" -eq 1 ]]; then
+        echo "  A re-run reads the version again; a successful store open leaves" >&2 || ad_cutover_write_failed
+        echo "  ${state_db_name} at the version this agent-director expects. A re-run that" >&2 || ad_cutover_write_failed
+        echo "  finishes therefore leaves it at that version." >&2 || ad_cutover_write_failed
+        echo "  If this probe migrated ${state_db_name}, it consumed the sentinel." >&2 || ad_cutover_write_failed
+        echo "  A re-run cannot identify that migration: it reports" >&2 || ad_cutover_write_failed
+        echo '  "no migration authorization needed" and prints no "migration verified".' >&2 || ad_cutover_write_failed
     fi
     ad_exit_5 ErrVersionUnreadable
 }
@@ -7039,12 +7051,13 @@ else
         db_version_probed="$(ad_user_version "$state_db")" || db_version_probed_rc=$?
         if ! ad_got_version "$db_version_probed_rc" "$db_version_probed"; then
             # The probe may have migrated the store, so neither "no
-            # migration authorization needed" nor a skipped step 5 would
-            # be true: stop here, as step 2 does.
+            # migration authorization needed" nor "migration verified"
+            # is established for this run: stop here, as step 2 does.
             echo "install.sh: reading ${state_db_name}'s schema version FAILED" >&2 || ad_cutover_write_failed
             echo "  state.db: $state_db" >&2 || ad_cutover_write_failed
             ad_fail_unreadable_version "$db_version_probed_rc" "$db_version_probed" \
                 "tell whether the probe (agent-director list) ran a migration" \
+                --after-probe \
                 "A sentinel written before this install was beside ${state_db_name}, and it may" \
                 "have authorized one."
         fi

@@ -34,8 +34,8 @@ func BusySendWakePath(storeID, token string) (string, error) {
 		}
 	}
 	home, err := layout.HomeDir()
-	if err != nil || !filepath.IsAbs(home) {
-		return "", fmt.Errorf("store: launch files require an absolute home directory")
+	if err != nil {
+		return "", fmt.Errorf("store: launch files require an absolute home directory: %w", err)
 	}
 	return layout.Join(home, "launch", storeID, token, BusySendWakeFile), nil
 }

@@ -304,9 +304,9 @@ and change the copy; otherwise `-race` reports a data race.
 **What `TestMain` sets.** `HOME` (fixing the trail file), `TMUX` unset,
 `AGENT_DIRECTOR_INSTANCE_ID` unset, and one `TMUX_TMPDIR` for the whole test
 binary (`apiTmuxTmpdir`, with its per-user socket directory at mode 0700). It
-also turns macOS paced Claude typing off, so the tests behave on a Mac as on
-Linux. `newKillEnv` and `newResumeEnv` use these values and set nothing, so their
-tests can run in parallel. A fixture that needs one of these values in place
+also calls `SetClaudePacedTypingForTest(false)` to clear the macOS policy
+override; Linux's bounded Claude pacing stays on. `newKillEnv` and `newResumeEnv`
+use these values and set nothing, so their tests can run in parallel. A fixture that needs one of these values in place
 uses `setenvIfChanged` or `unsetenvIfSet`. They call `t.Setenv` only when the
 current value differs, which happens only in a test that is already serial.
 

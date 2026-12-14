@@ -43,9 +43,9 @@ var apiTmuxTmpdir string
 //   - Unsets TMUX and points TMUX_TMPDIR at a fresh temp directory
 //     (apiTmuxTmpdir), so a default socket resolves under this binary's own
 //     directory, never the caller's tmux or /tmp/tmux-<uid>.
-//   - Turns macOS paced Claude typing off (b.vr5), so the tests behave on a
-//     Mac as on Linux; a test that wants it sets it with
-//     api.SetClaudePacedTypingForTest.
+//   - Clears the macOS Claude pacing override (b.vr5, b.n9u). False leaves
+//     Linux's bounded policy enabled; true forces the macOS policy, including
+//     its oversize refusal, via api.SetClaudePacedTypingForTest.
 //
 // The trail singleton pins to HOME, so HOME MUST be set here (via os.Setenv)
 // before m.Run() — a per-test t.Setenv would be too late. The environment is

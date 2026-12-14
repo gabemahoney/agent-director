@@ -58,34 +58,68 @@ hook('SessionStart')
 (root / 'ready').write_text('ready')
 pending = b''
 csiu = b'\x1b[13u'
+# b.n9u: opt in to real pty read boundaries; older startup tests retain
+# their byte-at-a-time reader. Do not acknowledge individual text writes.
+record_reads = (root / 'record-reads').exists()
+reads, submissions = [], 0
+bracketed, control = False, b''
+def record_read(data):
+    global bracketed, control
+    literal = 0
+    for byte in data:
+        b = bytes([byte])
+        if control or b == b'\x1b':
+            control += b
+            if control == b'\x1b[200~':
+                bracketed, control = True, b''
+            elif control == b'\x1b[201~':
+                bracketed, control = False, b''
+            elif control == csiu:
+                control = b''
+            elif not any(seq.startswith(control) for seq in (b'\x1b[200~', b'\x1b[201~', csiu)):
+                raise RuntimeError('unexpected terminal control: ' + repr(control))
+        elif not bracketed and b != b'\r':
+            literal += 1
+    reads.append({'bytes': len(data), 'hex': data.hex(), 'literal': literal,
+                  'paste': literal > 800})
+    tmp = root / 'reads.tmp'
+    tmp.write_text(json.dumps(reads))
+    tmp.replace(root / 'reads')
 while True:
-    b = os.read(0, 1)
-    if not b:
+    data = os.read(0, 4096 if record_reads else 1)
+    if not data:
         break
-    if b != b'\r':
-        pending += b
-        os.write(1, b)
-        # b.sk9: Claude submits CSI-u Enter (ESC [ 1 3 u) as Enter.
-        if pending.endswith(csiu):
-            pending = pending[:-len(csiu)]
+    if record_reads:
+        record_read(data)
+    for byte in data:
+        b = bytes([byte])
+        if b != b'\r':
+            pending += b
+            os.write(1, b)
+            # b.sk9: Claude submits CSI-u Enter (ESC [ 1 3 u) as Enter.
+            if pending.endswith(csiu):
+                pending = pending[:-len(csiu)]
+            else:
+                if not record_reads:
+                    typed = root / 'typed.tmp'
+                    typed.write_bytes(pending)
+                    typed.replace(root / 'typed')
+                continue
+        age = int((root / 'clock').read_text())
+        submitted = age >= int(window)
+        text = pending.decode()
+        if submitted:
+            hook('UserPromptSubmit', text)
+            hook('Stop')
+            submissions += 1
+            pending = b''
         else:
-            typed = root / 'typed.tmp'
-            typed.write_bytes(pending)
-            typed.replace(root / 'typed')
-            continue
-    age = int((root / 'clock').read_text())
-    submitted = age >= int(window)
-    text = pending.decode()
-    if submitted:
-        hook('UserPromptSubmit', text)
-        hook('Stop')
-        pending = b''
-    else:
-        pending += b'\n'
-    os.write(1, b'\r\n')
-    tmp = root / 'receipt.tmp'
-    tmp.write_text(json.dumps({'submitted': submitted, 'text': text, 'pending': pending.decode(), 'age_ms': age}))
-    tmp.replace(root / 'receipt')
+            pending += b'\n'
+        os.write(1, b'\r\n')
+        tmp = root / 'receipt.tmp'
+        tmp.write_text(json.dumps({'submitted': submitted, 'text': text, 'pending': pending.decode(), 'age_ms': age,
+                                   'submissions': submissions}))
+        tmp.replace(root / 'receipt')
 `
 
 type freshClaudeTmux struct {

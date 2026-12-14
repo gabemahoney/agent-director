@@ -2071,11 +2071,14 @@ Which read it was:
   state.db, and it may have authorized one."): the probe's store open
   succeeded and may have migrated state.db, so step 3 printed no
   `schema  :` line and the install stopped before step 4. A re-run
-  reads the version again. If the probe did migrate state.db, it
-  consumed the sentinel, so the re-run finds state.db current (`no
-  migration authorization needed`) and its step-5 read only reports
-  the version: one that still gives no version is then the warning
-  below, not a failure.
+  reads the version again; its successful store open leaves state.db at
+  the version this agent-director expects, so a re-run that finishes
+  leaves it at that version. If the probe migrated state.db, it consumed
+  the sentinel. The re-run cannot identify that earlier migration: it
+  reports `no migration authorization needed` and prints no `migration
+  verified`. Its step-5 read only reports the version: one that still
+  gives no version is then the warning below, not a failure. The exit-5
+  advice states these limits for both failed and non-numeric reads.
 - **Step 5, a migration expected** (`schema migration verification
   FAILED`): the store open succeeded, and the install's `state.db:`
   status line shows `(schema <unreadable>)`.

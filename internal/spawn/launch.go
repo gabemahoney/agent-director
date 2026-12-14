@@ -97,7 +97,9 @@ func launchAgentError(agent string) error {
 // with a non-zero exit (the launch-timeout rule, followed for a
 // caller-supplied id, minted unset, by the opted-in retry),
 // ErrTmuxNotAvailable for tmux unavailable, ErrTmuxSessionCreate for a
-// session that could not be labelled and every other failure. "duplicate
+// session that could not be labelled and every other transport failure. A
+// local HOME preparation refusal retains its cause for the API boundary,
+// with the same pending-row consequence. "duplicate
 // session" is not mapped to a verb error: Launch
 // returns a *HeldNameError at once (no store write, file or network I/O,
 // further tmux call or log line after the create) carrying the instance id,

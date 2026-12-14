@@ -22,6 +22,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/cwdfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
@@ -143,6 +144,68 @@ func assertNoTmuxCalls(t *testing.T, rec *tmuxfix.Recorder) {
 	t.Helper()
 	if n, m := len(rec.Calls()), len(rec.SocketCalls()); n != 0 || m != 0 {
 		t.Errorf("tmux calls: %d name-based, %d socket; want none", n, m)
+	}
+}
+
+// assertRequiredHomeRefusal pins the Go sentinel and serialized contract,
+// including callers adding context with %w.
+func assertRequiredHomeRefusal(t *testing.T, err error) {
+	t.Helper()
+	for _, wrapped := range []error{err, fmt.Errorf("caller: %w", err)} {
+		assertOneSentinel(t, wrapped, store.ErrStoreOpen)
+		if name, _ := errnames.Classify(wrapped); name != "ErrStoreOpen" {
+			t.Errorf("Classify = %s (%v); want ErrStoreOpen", name, wrapped)
+		}
+		if got := jsonOf(t, api.ErrDetails(wrapped)); got != `{"reason":"no_home"}` {
+			t.Errorf("ErrDetails = %s; want exactly no_home", got)
+		}
+	}
+}
+
+// unusableHomeBait changes cwd and HOME after Client construction. Valid bait
+// templates in cwd and relative HOME make an accidental fallback observable.
+func unusableHomeBait(t *testing.T, home string) func() {
+	t.Helper()
+	cwd := cwdfix.Temp(t)
+	for _, root := range []string{cwd, filepath.Join(cwd, "relative-home")} {
+		if _, err := apitest.SeedTemplate(filepath.Join(adConfigDir(root), "templates"), "home-check",
+			apitest.TemplateBody(apitest.TemplateFields{Agent: "claude", Delivery: ptr("busy_send")})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	if home == "unset" {
+		unsetenvIfSet(t, "HOME")
+	}
+	before := snapshotTrees(t, []string{cwd})
+	return func() {
+		if diff := before.diff(snapshotTrees(t, []string{cwd})); len(diff) != 0 {
+			t.Errorf("HOME refusal changed cwd/bait tree: %v", diff)
+		}
+	}
+}
+
+// b.maz: public spawn must normalize required HOME failures after absolute-path New.
+func TestBmazSpawnRequiredHome(t *testing.T) {
+	// Serial: newSpawnEnv and unusableHomeBait change process HOME and cwd.
+	for _, home := range []string{"unset", "", "relative-home"} {
+		for _, path := range []string{"template", "busy-send"} {
+			t.Run(home+"/"+path, func(t *testing.T) {
+				e := newSpawnEnv(t)
+				p := api.SpawnParams{Agent: "claude", Delivery: ptr("busy_send"), CWD: t.TempDir(), NoPreTrust: true}
+				if path == "template" {
+					p.Template = "home-check"
+				}
+				checkFiles := unusableHomeBait(t, home)
+				_, err := e.c.Spawn(p)
+				assertRequiredHomeRefusal(t, err)
+				assertNoTmuxCalls(t, e.rec)
+				if ids := listIDs(t, e.c); len(ids) != 0 {
+					t.Errorf("early refusal inserted rows: %v", ids)
+				}
+				checkFiles()
+			})
+		}
 	}
 }
 
