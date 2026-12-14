@@ -15199,8 +15199,13 @@ untouched.
 Operational reads after installation remain distinct. `ad_user_version`,
 `ad_got_version` and the shared unreadable-version reporters retain whole-number
 and status validation. A missing file alone means a fresh install; an unreadable
-DB never does. The current ordinary probe refuses an old chain even with a
-preexisting sentinel.
+DB never does. A failed read advises retrying; non-numeric output advises
+changing sqlite3 or state.db first. Only the post-probe failure adds the
+re-run's limits: its successful open leaves the store at the binary's expected
+version, but it cannot identify a migration whose sentinel the earlier probe
+consumed. Step 2 and step 5 keep their own advice.
+The ordinary probe refuses a chain crossing the native-input cutover even
+with a preexisting sentinel; it can migrate an authorized post-cutover chain.
 
 **Must use:** `ad_store_state` is pre-flight's one reader of the store's
 version and native-input authority, both from one snapshot. It prints the
@@ -15687,6 +15692,17 @@ hop through the ordinary probe. The installer retains its successful-probe
 version recheck for older migration paths, but this cutover requires the
 administrator window before any hop. Current-version opens do not consume a
 stale sentinel; the installer refreshes authorization after a partial chain.
+
+If the successful probe's version recheck fails or prints a non-number,
+step 3 stops with exit 5, `ErrVersionUnreadable`, before printing a schema
+verdict. Its advice says that a re-run reads again and a successful store
+open leaves state.db at the version the binary expects, so a re-run that
+finishes leaves it at that version. If the probe migrated and consumed the
+sentinel, the re-run cannot identify that migration: it reports
+`no migration authorization needed` and prints no `migration verified`.
+`ad_fail_unreadable_version`'s `--after-probe` option adds this advice only
+at that call site. J7's migrating-probe test follows both failed-read and
+non-numeric variants using a genuine v20 store and an exact sentinel.
 
 **The v20→v21 hop** is an ordinary post-cutover hop in this flow, with no new
 entry point (`STORE_SCHEMA_VERSION` is 21). Unlike every later open of a v21
