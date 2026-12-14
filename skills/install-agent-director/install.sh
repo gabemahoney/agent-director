@@ -3927,6 +3927,7 @@ ad_help_hooks_unchanged() {
 # The config reader and merge check retain their supported TOML forms.
 # Recognize one effective true key under any accepted defaults header,
 # retaining its spelling, comments, BOM and line endings on a later install.
+# This accepts the suffix and CRLF emitted by the merge too (b.33h).
 ad_config_help_unchanged() {
     [[ "$LATER_INSTALL" -eq 1 && -f "$1" ]] || return 1
     LC_ALL=C awk '
@@ -7495,37 +7496,74 @@ if [[ "$NO_HOOKS" -eq 0 ]]; then
         # sets the key, and the second rewrites that line or, when none
         # does, adds the key at the end of the first of them. Adding it
         # there in one pass would set the key twice when a later one of
-        # them sets it. The store open (step 4) has already stopped the
-        # install on a file that sets the key twice.
-        merged=$(LC_ALL=C awk '
-            BEGIN { pass = 0; has_key = 0 }
-            FNR == 1 { pass++; in_defaults = 0; written = has_key }
+        # them sets it. An exempt install's store open (step 4) refuses
+        # duplicate keys and non-booleans; a later file-only install skips
+        # that open. Keep leading blanks and the suffix after a recognised
+        # scalar or quoted string, including escaped quotes and embedded #.
+        # Otherwise rewrite the whole line rather than guess its value end.
+        # Rewritten and added lines use the first line's CRLF/LF convention
+        # (b.33h); unrelated lines keep their own existing line endings.
+        # Command substitution strips a final LF, but retains any other
+        # last byte. tail -c 1 works with both BSD and GNU tail.
+        config_last_byte=$(tail -c 1 "$CONFIG_TOML")
+        config_unterminated=0
+        [[ -z "$config_last_byte" ]] || config_unterminated=1
+        merged=$(LC_ALL=C awk -v unterminated="$config_unterminated" '
+            # Awk supplies a newline even to an unterminated last record.
+            # Supply its CR too when the first line established CRLF.
+            function emit(text) {
+                if (unterminated && FNR == records && eol != "" && text !~ /\r$/) text = text eol
+                print text
+            }
+            BEGIN { pass = 0; has_key = 0; quote = sprintf("%c", 39) }
+            FNR == 1 {
+                pass++; in_defaults = 0; written = has_key
+                eol = ($0 ~ /\r$/) ? "\r" : ""
+            }
+            pass == 1 { records = FNR }
             { line = $0 }
             FNR == 1 { sub(/^\357\273\277/, "", line) }
             line ~ /^[[:blank:]]*\[/ {
                 if (pass == 2 && in_defaults && !written) {
-                    print "inject_help_hook = true"
+                    print "inject_help_hook = true" eol
                     written = 1
                 }
                 in_defaults = (line ~ /^[[:blank:]]*\[[[:blank:]]*[Dd][Ee][Ff][Aa][Uu][Ll][Tt][Ss][[:blank:]]*\][[:space:]]*(#.*)?$/) ? 1 : 0
-                if (pass == 2) print
+                if (pass == 2) emit($0)
                 next
             }
             in_defaults && /^[[:space:]]*[Ii][Nn][Jj][Ee][Cc][Tt]_[Hh][Ee][Ll][Pp]_[Hh][Oo][Oo][Kk][[:space:]]*=/ {
                 has_key = 1
-                if (pass == 2) print "inject_help_hook = true"
+                if (pass == 2) {
+                    value = line
+                    sub(/^[^=]*=[[:blank:]]*/, "", value)
+                    value_end = 0
+                    if (match(value, /^(true|false|[+-]?([0-9][0-9A-Za-z_.:+-]*|inf|nan))/) ||
+                        match(value, /^"([^"\\]|\\.)*"/) ||
+                        match(value, "^" quote "[^" quote "]*" quote)) {
+                        value_end = RLENGTH
+                    }
+                    suffix = substr(value, value_end + 1)
+                    if (value_end && suffix ~ /^[[:space:]]*(#.*)?$/) {
+                        match(line, /^[[:blank:]]*/)
+                        sub(/\r$/, "", suffix)
+                        print substr(line, 1, RLENGTH) "inject_help_hook = true" suffix eol
+                    } else {
+                        print "inject_help_hook = true" eol
+                    }
+                }
                 next
             }
-            pass == 2 { print }
+            pass == 2 { emit($0) }
             END {
                 if (in_defaults && !written) {
-                    print "inject_help_hook = true"
+                    print "inject_help_hook = true" eol
                     written = 1
                 }
                 if (!written) {
-                    print ""
-                    print "[defaults]"
-                    print "inject_help_hook = true"
+                    print eol
+                    print "[defaults]" eol
+                    print "inject_help_hook = true" eol
                 }
             }
         ' "$CONFIG_TOML" "$CONFIG_TOML")
