@@ -74,6 +74,25 @@ func TestQualificationSetupReplay(t *testing.T) {
 	}
 }
 
+// b.oo2: a synthetic prerequisite must match the host kit even when its
+// recorded capture came from the other supported Linux architecture.
+func TestQualificationPrerequisiteReplayAdaptsForeignPlatform(t *testing.T) {
+	s := newSetupReplay(t, replayUnitKit(t), replayCase{phase: "force-states"})
+	var ledger q.Ledger
+	replayDecode(t, s.ledger, &ledger)
+	f := qualificationfix.New(t, "force-states")
+	f.Manifest.Platform = "linux/amd64"
+	if s.kit.Platform == "linux/amd64" {
+		f.Manifest.Platform = "linux/arm64"
+	}
+	root := s.sealPrerequisite(f, "force-states", ledger)
+	var sealed runner.Manifest
+	replayDecode(t, filepath.Join(root, "manifest.json"), &sealed)
+	if sealed.Platform != s.kit.Platform {
+		t.Fatalf("sealed prerequisite platform = %q; want kit platform %q", sealed.Platform, s.kit.Platform)
+	}
+}
+
 type replayCase struct {
 	name, phase, schedule, fault, variant, receipt              string
 	dialogs                                                     []string
@@ -359,7 +378,14 @@ func newSetupReplay(t *testing.T, kit string, tc replayCase) *setupReplay {
 func (s *setupReplay) prerequisite(phase string, ledger q.Ledger) string {
 	s.t.Helper()
 	f := qualificationfix.New(s.t, phase)
+	return s.sealPrerequisite(f, phase, ledger)
+}
+
+func (s *setupReplay) sealPrerequisite(f *qualificationfix.Fixture, phase string, ledger q.Ledger) string {
+	s.t.Helper()
 	f.Manifest.Candidate, f.Manifest.KitSHA256, f.Manifest.ProviderVersion = ledger.Identity.Candidate, ledger.Identity.Kit, ledger.Identity.Provider
+	// The synthetic prerequisite uses the host kit, not the recording's platform.
+	f.Manifest.Platform = s.kit.Platform
 	f.Manifest.RecordingHook.SHA256 = s.kit.Files["bin/claude-live"].SHA256
 	ledger.Selected = []string{phase}
 	ledger.Charges = nil
