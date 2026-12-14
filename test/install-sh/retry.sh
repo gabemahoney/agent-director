@@ -1215,6 +1215,112 @@ report help-idempotent-steps-run-again \
     "$(tr '\n' ' ' <"$OUT" | grep -cF 'Its steps run again: the binaries are copied again (with --keep-prior, not snapshotted: any earlier .prior files are kept), config.toml and the templates are migrated only while the store is below the rename'"'"'s version (a re-run that crosses the rename again changes nothing already migrated and makes no new copy of it), the store is opened (a state.db already at its target version is not migrated) and, with hooks on, settings.json and config.toml are merged again (no hook is added twice), config.toml after a fresh timestamped .bak.')" "1"
 report help-already-installed "$(grep -c 'already installed' "$OUT")" "0"
 
+# b.dut: a literal install path survives both hook shells. Also pin the
+# raw-command upgrade, idempotence, uninstall symmetry and --no-hooks advice.
+# Keep these in the existing harness so they share its binaries and fixtures.
+fake bdut-marker <<'EOF'
+#!/bin/sh
+: > "$BDUT_MARKER"
+EOF
+bdut_help_entries() {
+    local phase="$1"
+    report "$name-$phase-commands" \
+        "$(jq -c '[
+            [.hooks.SessionStart[].hooks[].command | select(endswith(" help"))],
+            [.hooks.SessionEnd[].hooks[].command | select(endswith(" help"))],
+            [.hooks.SessionEnd[] | select(.matcher == "compact") | .hooks[].command | select(endswith(" help"))]
+        ]' "$sj")" "$(jq -cn --arg c "$quoted" '[[$c],[$c],[$c]]')"
+}
+HOOKS=1
+# read uses spaces as separators; whitespace is deliberately only in Go's
+# matrix, since install.sh refuses whitespace in an install path.
+while read -r -u 3 name leaf; do
+    name="help-quote-$name"
+    new_home "$name"
+    H="$H/$leaf"
+    mkdir -p "$H/.claude"
+    sj="$H/.claude/settings.json"
+    printf '%s\n' '{"theme":"dark","hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"printf user-start"}]}],"SessionEnd":[{"matcher":"logout","hooks":[{"type":"command","command":"printf user-end"}]}]}}' >"$sj"
+    raw="$H/.config/agent-director/bin/agent-director help"
+    if [[ "$name" == help-quote-plain ]]; then
+        quoted="$raw"
+    else
+        # Independent POSIX single-quote oracle, including embedded quotes.
+        quoted="'${H//\'/\'\\\'\'}/.config/agent-director/bin/agent-director' help"
+    fi
+    local_install
+    report "$name-install-exit-code" "$RC" "0"
+    [[ "$RC" -eq 0 ]] || continue
+    bdut_help_entries fresh
+    command_text="$(jq -r '[.hooks.SessionStart[].hooks[].command | select(endswith(" help"))][0]' "$sj")"
+    want_help="$ROOT/$name.help"
+    # env treats even an absolute path containing '=' as an assignment.
+    # Pass the literal binary path as a shell positional argument instead.
+    env -i HOME="$H" PATH="$FAKES:$PATH" TMPDIR="$ROOT/tmp" \
+        sh -c 'exec "$1" help' sh "$H/.config/agent-director/bin/agent-director" >"$want_help" 2>&1
+    report "$name-direct-help-exit-code" "$?" "0"
+    for shell in sh bash; do
+        marker="$ROOT/$name-$shell.injected"
+        got_help="$ROOT/$name-$shell.help"
+        (cd "$H" && env -i HOME="$H" PATH="$FAKES:$PATH" TMPDIR="$ROOT/tmp" \
+            BDUT_VALUE=expanded BDUT_MARKER="$marker" "$shell" -c "$command_text") >"$got_help" 2>&1
+        report "$name-$shell-exit-code" "$?" "0"
+        report "$name-$shell-output-is-help" "$(cmp -s "$got_help" "$want_help" && echo same || echo differs)" same
+        report "$name-$shell-no-injection" "$([[ -e "$marker" ]] && echo injected || echo absent)" absent
+    done
+    local_install
+    report "$name-reinstall-exit-code" "$RC" "0"
+    bdut_help_entries reinstall
+
+    # Model an older install's raw shell form without changing unrelated hooks.
+    jq --arg raw "$raw" '(.hooks[][].hooks[].command) |=
+        (if endswith(" help") then $raw else . end)' "$sj" >"$sj.new" && mv "$sj.new" "$sj"
+    local_install
+    report "$name-upgrade-raw-exit-code" "$RC" "0"
+    bdut_help_entries upgrade-raw
+
+    # Leave both spellings for uninstall, including when they differ. The
+    # quoted entries are seeded explicitly so cleanup is tested even on red.
+    jq --arg raw "$raw" --arg quoted "$quoted" '
+        (.hooks[][].hooks[].command) |= (if endswith(" help") then $quoted else . end)
+        | .hooks.SessionStart += [{hooks:[{type:"command",command:$raw}]}]
+        | .hooks.SessionEnd += [{matcher:"compact",hooks:[{type:"command",command:$raw}]}]
+    ' "$sj" >"$sj.new" && mv "$sj.new" "$sj"
+    env -i HOME="$H" PATH="$FAKES:$PATH" TMPDIR="$ROOT/tmp" \
+        INSTALL_SH_TEST_CRONTAB="$ROOT/no-such-crontab" INSTALL_SH_TEST_SYSTEMCTL="$ROOT/no-such-systemctl" \
+        bash "$UNINSTALL_SH" >"$OUT" 2>"$ERR"
+    report "$name-uninstall-exit-code" "$?" "0"
+    report "$name-uninstall-keeps-only-user-settings" \
+        "$(jq -c '[.theme,[.hooks.SessionStart[].hooks[].command],[.hooks.SessionEnd[] | [.matcher,.hooks[].command]]]' "$sj")" \
+        '["dark",["printf user-start"],[["logout","printf user-end"]]]'
+
+    # Trigger the symlink refusal and follow its --no-hooks alternative.
+    mv "$sj" "$sj.saved"
+    ln -s "$H/missing-dotfiles/settings.json" "$sj"
+    local_install
+    report "$name-advice-refusal-exit-code" "$RC" "4"
+    report "$name-advice-names-quoted-command" \
+        "$(grep -cxF "  \"$quoted\"; in config.toml," "$ERR")" "1"
+    local_install --no-hooks
+    report "$name-advice-no-hooks-exit-code" "$RC" "0"
+    report "$name-advice-keeps-settings-link" "$(readlink "$sj")" "$H/missing-dotfiles/settings.json"
+done 3<<'EOF'
+plain plain_@%+=:,-.
+dollar h$BDUT_VALUE
+single-quote h'q
+double-quote h"q
+backtick h`bdut-marker`
+semicolon h;bdut-marker;#
+ampersand h&bdut-marker;#
+pipe h|bdut-marker;#
+backslash h\q
+star h*q
+hash h#q
+bang h!q
+substitution h$(bdut-marker)
+EOF
+HOOKS=""
+
 echo "[b.kym install-sh retry] summary: $pass passed, $fail failed"
 
 if [[ "$fail" -ne 0 ]]; then
