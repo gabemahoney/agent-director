@@ -15,13 +15,23 @@ type SweepResult = FindMissingResult
 // it later finished, changed, disappeared or could not be checked. Its values
 // and evidence come from the shared checker.
 type SweepCheck struct {
-	InstanceID             string        `json:"instance_id"`
-	State                  string        `json:"state"`
-	DisplayedState         string        `json:"displayed_state,omitempty"`
-	FamilyState            string        `json:"family_state"`
-	IdleScreenAvailability string        `json:"idle_screen_availability"`
-	ProcessLiveness        string        `json:"process_liveness"`
-	Confirmations          Confirmations `json:"confirmations"`
+	// InstanceID identifies the agent from the fixed selection.
+	InstanceID string `json:"instance_id"`
+	// State is the lifecycle state reported by the shared checker.
+	State string `json:"state"`
+	// DisplayedState is the checker's display projection; omitted when empty.
+	DisplayedState string `json:"displayed_state,omitempty"`
+	// FamilyState is the checker's family activity state.
+	FamilyState string `json:"family_state"`
+	// IdleScreenAvailability reports whether idle_screen can apply to this
+	// agent.
+	IdleScreenAvailability string `json:"idle_screen_availability"`
+	// ProcessLiveness is alive, exited or unknown for the recorded agent
+	// process.
+	ProcessLiveness string `json:"process_liveness"`
+	// Confirmations holds the state, process_liveness and displayed_state
+	// evidence records.
+	Confirmations Confirmations `json:"confirmations"`
 	// Completion is complete when every eligible adapter was attempted or
 	// found inapplicable. It does not mean the fields are confirmed.
 	Completion string `json:"completion"`

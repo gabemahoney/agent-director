@@ -28,6 +28,26 @@ var dbFreeShapes = []struct {
 	{name: "-v", argv: []string{"-v"}},
 }
 
+// b.w84: the real CLI must create and reopen the explicit question-mark path,
+// without opening the filename cut at the question mark.
+func TestCLIStorePathQuestionMark(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	path := filepath.Join(root, "a?b", "state.db")
+	for _, create := range []string{"true", "false"} {
+		stdout, stderr, code := runCLIWithHome(t, home,
+			"--store-path", path, "--create-if-missing", create, "list")
+		if code != 0 || stderr != "" {
+			t.Errorf("list (create=%s): exit=%d stderr=%q stdout=%q", create, code, stderr, stdout)
+		}
+	}
+	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+		t.Errorf("database at exact path %q: %v (%v)", path, fi, err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "a")); !os.IsNotExist(err) {
+		t.Errorf("truncated filename exists or cannot be checked: %v", err)
+	}
+}
+
 // TestDBFreeVerbsProduceNoStore: each DB-free shape, bare or with a global
 // flag (parsed and stripped), exits 0 with a JSON envelope and empty stderr,
 // and creates nothing under HOME or at the flag's target. Each runs under a

@@ -468,6 +468,8 @@ type pauseExitEnd struct {
 	pauseExitStore
 }
 
+// MarkEndedIfSameLifeFrom delegates to the pause-specific same-life terminal
+// write.
 func (s pauseExitEnd) MarkEndedIfSameLifeFrom(id string, examined RowSnapshot, exit store.ProcessExit) (string, CondResult, bool, error) {
 	return s.MarkPauseEndedIfSameLifeFrom(id, examined, exit)
 }

@@ -62,7 +62,11 @@ func ErrDetails(err error) any {
 // NotResumableDetails is resume's refusal when no retained installed version
 // with the permanent core covers the conversation's recorded provider.
 type NotResumableDetails struct {
-	Cause    string `json:"cause"`
+	// Cause is covering_version_unavailable when no retained installed version
+	// covers the provider.
+	Cause string `json:"cause"`
+	// Provider is the conversation's recorded provider that needs a covering
+	// installed version.
 	Provider string `json:"provider"`
 }
 
@@ -83,8 +87,10 @@ type InvalidNotesDetails struct {
 // RowChangedDetails is ErrRowChanged's err_details: the row's current version
 // and raw lifecycle state. A stale guard sent no input and killed nothing.
 type RowChangedDetails struct {
-	RowVersion int64  `json:"row_version"`
-	State      string `json:"state"`
+	// RowVersion is the row's current opaque version.
+	RowVersion int64 `json:"row_version"`
+	// State is the row's current raw lifecycle state.
+	State string `json:"state"`
 }
 
 // CantSendDetails is ErrCantSend's err_details (SR-9.4): the refusal's class
@@ -116,6 +122,7 @@ type CantSendDetails struct {
 // the exact accepted Message Result, without a force outcome. Any force
 // stored before the failure retains its own authority and recovery.
 type SendAcceptedForceFailedDetails struct {
+	// Result is the exact accepted Message Result, without a force outcome.
 	Result DeliveryResult `json:"result"`
 }
 

@@ -726,7 +726,8 @@ An accepted Message has no age timeout. Read its Result's `wait`, or
 |---|---|
 | `turn_running`, `compaction` | Wait for the agent's next eligible boundary. |
 | `dialog` | Inspect the request; use [permission handling](permissions.md#answering-at-the-pane). Ordinary delivery never answers it. A [Claude pane denial](#claude-pane-denial-without-a-turn-end) can leave this wait indefinitely. |
-| `earlier_message`, `handover_in_progress`, `input_unresolved`, `awaiting_proof` | Observe the earlier hand-over; never resend. |
+| `earlier_message`, `input_unresolved`, `awaiting_proof` | Observe the earlier hand-over; never resend. |
+| `handover_in_progress` | Observe the earlier hand-over; never resend. For a permanently unsighted wake, use plain keyless `pause` then `resume`, or restart, as below. |
 | `agent_starting` | Wait for startup; `allow_pending` does not bypass it. |
 | `launch_ended` | Follow [Launch end, resume and reuse](#launch-end-resume-and-reuse). |
 | `route_unavailable` | Reconnect with keyless pause and resume. An existing Claude launch covered by migration has no delivery route until a new launch supplies one. |
@@ -754,8 +755,17 @@ while its Launch runs. Neither fact alone nor a parent `Stop` releases wake
 order. A wake agent-director never sights, including one hidden by the
 [sighting limits](#sighting-limits) or impossible to bind, keeps every later
 Message of its conversation, Steer Turn included, Held until
-[Launch End](#launch-end-resume-and-reuse). Elapsed time, reads, repeated
-Stops and a force cannot bypass that barrier.
+[Launch End](#launch-end-resume-and-reuse). For a permanently unsighted wake,
+use [plain keyless `pause`](#keyless-pause-of-a-covered-agent), omitting
+`only_if_waiting`, then `resume` after verified shutdown, or restart. Only
+Launch End releases this hold; the Held Messages carry to the new Launch.
+Elapsed time, reads, repeated Stops and a force cannot bypass that barrier.
+
+`get` cannot distinguish a permanently unsighted wake from a sighting still
+on its way: both can show `state: "waiting"`,
+`delivery.first_wait.reason: "handover_in_progress"` and
+`delivery.awaiting_turn_start` above 0. No field names the sighting limit
+that applied.
 
 Complete live output makes the wake's Result Final `sent_unconfirmed`
 and frees capacity without proving intake. A Final Result, zero
@@ -1006,9 +1016,14 @@ Claude Code took a prompt, forced or not:
 
 - `duplicate_text`: when two prompts awaiting a sighting render to the same
   text, a sighting binds to neither.
-- `unrecoverable_escaping`: Claude Code escapes reserved closing tags, and
-  text that only looks escaped reads the same, so a prompt holding either
-  gives no sighting. Nor does one whose wrapping changed.
+- `unrecoverable_escaping`: a wake whose Message contains raw
+  `</system-reminder>` or `</task-notification>`, or look-escaped
+  `&lt;/system-reminder>` or `<\/task-notification>`, always goes unsighted.
+  Claude Code escapes the raw tags, making them indistinguishable from the
+  look-escaped text. This covers any Wait Turn Message and a Steer Turn
+  Message handed over while idle or at turn end: every later Message stays
+  [Held until Launch End](#wait-turn-delivery-and-waits). A prompt whose
+  wrapping changed also gives no sighting.
 - `user_hook_after_sighting`: a later `UserPromptSubmit` hook of yours can
   block prompt processing or add `additionalContext`. agent-director cannot
   establish either effect on model intake. A sighting and secured order are
@@ -3505,7 +3520,8 @@ supplies neither ACP approval authority nor proof.
   process). Answer the request at the pane, or record that it was answered
   outside agent-director (see
   [Answer a request at the pane](usage.md#answer-a-request-at-the-pane)); the
-  refused verdict is kept as `attempted_decision`.
+  refused verdict is kept as `attempted_decision`. If Codex is working with
+  no dialog, follow [Abandoned Codex permission requests](#abandoned-codex-permission-requests).
 - `ErrStoreBusy`: the bound ran out before the verdict could commit.
   This can include store acquisition or SQL work; it does not establish
   that another process or call held the store. Retry only as a new,
@@ -3611,6 +3627,48 @@ ends the hook: the command does not run and no dialog follows, but the
 request falls back and stays open. Close it with `record-pane-answer --as deny`
 and an inspected read's hash once the hook has been gone 2 s.
 
+### Abandoned Codex permission requests
+
+A relay-on Codex model can abandon a main-agent permission request
+mid-turn, for example by terminating the code cell waiting on approval,
+then working on.
+No dialog follows and the command does not run. A `decide --decision allow`
+cannot be acknowledged and gets `ErrRelayFallenBack` once the hook is judged
+gone. An allow recorded before fallback can remain unacknowledged instead.
+The row stays `check_permission` while Codex works, until the turn ends.
+**The agent isn't blocked.** Plain `send-keys` is refused with
+`ErrRelayFallenBack`; after turn end, waiting-row `pause` is refused too.
+
+Read the pane. **Never send a key to a working Codex pane that shows no
+dialog: `Escape` interrupts the turn.** To let the agent finish, wait for
+turn end, then take a fresh inspected `read-pane` and close the fallen-back
+request without typing:
+
+```sh
+agent-director read-pane --instance-id <id>
+agent-director record-pane-answer --request-token <T> \
+    --as unknown --expect-pane-sha256 <H>
+```
+
+Use that read's `pane_sha256` for `H` and the same `--n-lines` for both
+calls. Use `--as deny` only if you saw a denial; otherwise keep `unknown`.
+Respect `ErrClaimTooSoon`'s `not_before`. While Codex is working, this call
+can get `ErrPaneChanged`; see the Known Codex limit below. Recording clears
+the request's fallback hold. If the request stays unproven, waiting `pause`
+and plain `send-keys` can still return `ErrDialogMaybeOpen`; follow
+[inspected input past a dialog hold](#inspected-input-past-a-dialog-hold).
+Other requests and guards still apply.
+
+To stop before turn end, use plain
+[`pause`](#keyless-pause-of-busy-uncovered-codex) without `only_if_waiting`.
+In `check_permission` this is keyless and bypasses the relay guard. A
+successful pause ends the agent and closes its requests; do not run
+`record-pane-answer` afterward, because it returns `ErrNoOpenPermissionRequest`.
+Use `resume` to continue the saved session. Follow the linked pause refusals
+if shutdown cannot be verified.
+
+### Other relay holds
+
 A decided request recorded before schema v7 with `proven_gone_how`
 `agent_gone` no longer holds plain `send-keys`, even when its reported
 `delivery` still reads `not_confirmed` or `fallen_back`. Recovery is
@@ -3712,16 +3770,22 @@ an inspected send fail with `ErrPaneChanged`. A qualified
 [`tool_batch_end` proof](permissions.md#the-dialog-hold) removes the dialog
 hold without a pane hash; before proof, the existing holds still apply.
 
-Known Codex limit: after a relay allow, the row usually continues working.
+Known Codex limit: a Codex row can keep working while a permission request
+remains unproven, including an
+[abandoned request](#abandoned-codex-permission-requests).
 A turn end can prove eligible main-agent requests gone under
 [The dialog hold](permissions.md#the-dialog-hold). A `waiting` state never
 substitutes for the request's proof, including
 [one recovered after an error](#a-codex-turn-that-ends-in-an-error).
-While a request remains unproven, plain `send-keys` gets `ErrDialogMaybeOpen`.
+After relay and fallback holds clear, an unproven request still holds plain
+`send-keys` with `ErrDialogMaybeOpen`.
 The inspected way through is unusable while Codex is working: its status
 line (`Working (Ns • esc to interrupt)`, with elapsed time and a spinner)
 changes every second. The hash is stale before a person or an LLM can send
-it, so the send gets `ErrPaneChanged`. For requests that remain unproven,
+it, so the send gets `ErrPaneChanged`. `record-pane-answer` uses the same
+byte-exact hash check and can get `ErrPaneChanged` on a working pane too;
+follow the [abandoned-request recovery](#abandoned-codex-permission-requests)
+for a fallen-back request with no dialog. For requests that remain unproven,
 including Native Subagent requests after a main turn ends, follow
 [inspected input past the hold](#inspected-input-past-a-dialog-hold).
 To stop a busy Codex agent without waiting for its turn, use
@@ -3854,7 +3918,8 @@ An undelivered request still reads `not_confirmed`
 until `confirm_by`, then `fallen_back`; `record-pane-answer` still accepts
 a claim only from 2 s past `confirm_by` (`ErrClaimTooSoon` before). Other requests can still
 hold input. Claude and Codex turn-end proof does not release their relay
-or fallback holds.
+or fallback holds. For Codex working without a dialog, follow
+[Abandoned Codex permission requests](#abandoned-codex-permission-requests).
 
 A waiting uncovered agent's `pause` is held like a plain `send-keys` without `--expect-pane-sha256`
 (`ErrSendKeysWhileRelayed`, `ErrRelayFallenBack`, `ErrDialogMaybeOpen`)

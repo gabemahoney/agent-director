@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"database/sql/driver"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +13,85 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/testsupport/sandboxguard"
 )
+
+// b.w84: filesystem names must remain literal through normal opens and the
+// observation pool's replacement/restoration, including relative store paths.
+func TestStorePathURICharacters(t *testing.T) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"absolute", "relative", "double-leading-slash"} {
+		t.Run(name, func(t *testing.T) {
+			for _, leaf := range []string{"ab", "a?b", "a#b", "a%b", "a%3Fb", "a?mode=ro"} {
+				t.Run(leaf, func(t *testing.T) {
+					root := t.TempDir()
+					path := filepath.Join(root, leaf, "state.db")
+					input := path
+					switch name {
+					case "relative":
+						input, err = filepath.Rel(cwd, path)
+						if err != nil {
+							t.Fatal(err)
+						}
+					case "double-leading-slash":
+						// Concatenate so filepath.Join cannot clean away the second /.
+						input = "/" + path
+					}
+					s, openErr := OpenOrInit(input)
+					if openErr != nil {
+						t.Errorf("OpenOrInit(%q): %v", input, openErr)
+					} else if err := s.Close(); err != nil {
+						t.Fatal(err)
+					}
+					if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+						t.Errorf("database at exact path %q: %v (%v)", path, fi, err)
+					}
+					entries, err := os.ReadDir(root)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(entries) != 1 || entries[0].Name() != leaf || !entries[0].IsDir() {
+						t.Errorf("unexpected entries beside %q (possible truncated or decoded filename): %v", leaf, entries)
+					}
+					if openErr != nil {
+						return
+					}
+					s, err = Open(input)
+					if err != nil {
+						t.Fatalf("Open(%q): %v", input, err)
+					}
+					defer s.Close()
+					check := func(stage string) {
+						t.Helper()
+						var id string
+						if err := s.db.QueryRow("SELECT value FROM store_meta WHERE key = 'store_id'").Scan(&id); err != nil {
+							t.Fatalf("%s: read store identity: %v", stage, err)
+						}
+						if id != s.storeID {
+							t.Fatalf("%s: store identity = %q, want %q", stage, id, s.storeID)
+						}
+					}
+					check("normal")
+					stop, err := ObserveSQLiteForTest(s, func(d driver.Driver) driver.Driver { return d })
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() {
+						if err := stop(context.Background()); err != nil {
+							t.Error(err)
+						}
+					}()
+					check("observed")
+					if err := stop(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+					check("restored")
+				})
+			}
+		})
+	}
+}
 
 // envFreshInitHelper is the env var that flips this test binary into
 // helper-process mode for TestConcurrentFreshInit_NoSqliteBusyRace. The

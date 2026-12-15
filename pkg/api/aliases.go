@@ -26,8 +26,12 @@ type Spawn = store.Spawn
 type BusySendCoverage = store.BusySendCoverage
 
 const (
+	// BusySendNotCovered is the stored coverage code for a Launch without busy
+	// send.
 	BusySendNotCovered = store.BusySendNotCovered
-	BusySendCovered    = store.BusySendCovered
+	// BusySendCovered is the stored coverage code for a Launch served by busy
+	// send.
+	BusySendCovered = store.BusySendCovered
 )
 
 // PermissionRow is re-exported from internal/store for the same reason.
