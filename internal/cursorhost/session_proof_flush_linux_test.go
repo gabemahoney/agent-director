@@ -608,3 +608,84 @@ func (s *ackBeforeReadStore) GetPermissionRequestWithin(id, token string, wait t
 	}
 	return row, err
 }
+
+// Count the raw wire: the runtime can be terminated before its frame trace drains.
+func rawSessionCancelCount(t *testing.T, c *cursorSession) int {
+	t.Helper()
+	raw, err := os.ReadFile(c.e.runtime.Raw)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return bytes.Count(raw, []byte(`"method":"session/cancel"`))
+}
+
+// b.t19: hold the exit's deferred-proof flush to keep the runtime alive, then
+// drain the cleanup's cancel decision through a FIFO sentinel before counting.
+func TestCursorExitDuringBusyTurnSendsOneCancelWithDeferredProof(t *testing.T) {
+	proofs, opener := openTurnProofBarrier(t, openTranscript)
+	var proto *protocol
+	sentinelSent := make(chan error, 1)
+	c := postBootstrapCursorSessionWithOptions(t, Options{
+		configureRequests: func(rc *requestController) { proto = rc.protocol },
+		afterIntentionalCancelDecision: func() {
+			sentinelSent <- proto.notify("_ad_test/b_t19_drain", map[string]any{})
+		},
+	}, "off", "", opener, terminalLoop)
+	c.wait(t, "confirmed ready", func() bool { return bytes.Contains(c.pane.bytes(), []byte("Cursor ready")) })
+	_, release := openTurnDeferredProof(t, c, proofs)
+	c.keys(t, "\x15/exit\r")
+	select {
+	case err := <-sentinelSent:
+		if err != nil {
+			t.Fatalf("cleanup drain sentinel failed: %v", err)
+		}
+	case <-time.After(testWaitBudget(5 * time.Second)):
+		t.Fatal("intentional cleanup did not enqueue the drain sentinel")
+	}
+	// FIFO transport and raw capture order put every cleanup cancel before this.
+	c.wait(t, "cleanup drain sentinel reached the runtime", func() bool {
+		raw, err := os.ReadFile(c.e.runtime.Raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bytes.Contains(raw, []byte(`"method":"_ad_test/b_t19_drain"`))
+	})
+	n := rawSessionCancelCount(t, c)
+	release()
+	select {
+	case err := <-c.done:
+		c.ended, c.endErr = true, err
+	case <-time.After(testWaitBudget(5 * time.Second)):
+		t.Fatal("exit timed out after the writer released")
+	}
+	if n != 1 {
+		t.Fatalf("intentional end during a busy turn sent %d session/cancel frames to the live runtime, want 1", n)
+	}
+}
+
+// b.t19: no deferred proof: a plain busy turn held open by the runtime, then /exit.
+func TestCursorExitDuringBusyTurnSendsOneCancelWithPermissionRequest(t *testing.T) {
+	c := postBootstrapCursorSession(t, "on", "")
+	permission, err := json.Marshal(frame{JSONRPC: "2.0", ID: json.RawMessage(`"exit-permission"`), Method: "session/request_permission", Params: cursorfix.Permission("synthetic-session-1", "exit-tool", "execute")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.e.runtime.Configure(t, cursorfix.Scenario{SessionID: "synthetic-session-1", Requests: []json.RawMessage{permission}, CompleteBeforeAnswers: true, WaitForRelease: true})
+	c.keys(t, "exit-turn\r")
+	c.wait(t, "request admitted", func() bool { return rotationRecordCount(c, t, "authorization_admitted") == 1 })
+	c.keys(t, "\x15/exit\r")
+	select {
+	case err := <-c.done:
+		c.ended, c.endErr = true, err
+	case <-time.After(testWaitBudget(10 * time.Second)):
+		t.Fatal("exit timed out")
+	}
+	if !bytes.Contains(c.pane.bytes(), []byte("Cancellation requested")) {
+		t.Fatal("intentional end during a busy turn did not request cancellation")
+	}
+	// Immediate SIGKILL can precede the runtime's read; t2.jf1.cr.11 allows
+	// no shutdown bytes or one cancel. The held-proof test requires exactly one.
+	if n := rawSessionCancelCount(t, c); n > 1 {
+		t.Fatalf("intentional end during a busy turn sent %d session/cancel frames to the runtime, want at most 1", n)
+	}
+}
