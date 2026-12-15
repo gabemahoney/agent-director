@@ -726,7 +726,8 @@ An accepted Message has no age timeout. Read its Result's `wait`, or
 |---|---|
 | `turn_running`, `compaction` | Wait for the agent's next eligible boundary. |
 | `dialog` | Inspect the request; use [permission handling](permissions.md#answering-at-the-pane). Ordinary delivery never answers it. A [Claude pane denial](#claude-pane-denial-without-a-turn-end) can leave this wait indefinitely. |
-| `earlier_message`, `handover_in_progress`, `input_unresolved`, `awaiting_proof` | Observe the earlier hand-over; never resend. |
+| `earlier_message`, `input_unresolved`, `awaiting_proof` | Observe the earlier hand-over; never resend. |
+| `handover_in_progress` | Observe the earlier hand-over; never resend. For a permanently unsighted wake, use plain keyless `pause` then `resume`, or restart, as below. |
 | `agent_starting` | Wait for startup; `allow_pending` does not bypass it. |
 | `launch_ended` | Follow [Launch end, resume and reuse](#launch-end-resume-and-reuse). |
 | `route_unavailable` | Reconnect with keyless pause and resume. An existing Claude launch covered by migration has no delivery route until a new launch supplies one. |
@@ -754,8 +755,17 @@ while its Launch runs. Neither fact alone nor a parent `Stop` releases wake
 order. A wake agent-director never sights, including one hidden by the
 [sighting limits](#sighting-limits) or impossible to bind, keeps every later
 Message of its conversation, Steer Turn included, Held until
-[Launch End](#launch-end-resume-and-reuse). Elapsed time, reads, repeated
-Stops and a force cannot bypass that barrier.
+[Launch End](#launch-end-resume-and-reuse). For a permanently unsighted wake,
+use [plain keyless `pause`](#keyless-pause-of-a-covered-agent), omitting
+`only_if_waiting`, then `resume` after verified shutdown, or restart. Only
+Launch End releases this hold; the Held Messages carry to the new Launch.
+Elapsed time, reads, repeated Stops and a force cannot bypass that barrier.
+
+`get` cannot distinguish a permanently unsighted wake from a sighting still
+on its way: both can show `state: "waiting"`,
+`delivery.first_wait.reason: "handover_in_progress"` and
+`delivery.awaiting_turn_start` above 0. No field names the sighting limit
+that applied.
 
 Complete live output makes the wake's Result Final `sent_unconfirmed`
 and frees capacity without proving intake. A Final Result, zero
@@ -1006,9 +1016,14 @@ Claude Code took a prompt, forced or not:
 
 - `duplicate_text`: when two prompts awaiting a sighting render to the same
   text, a sighting binds to neither.
-- `unrecoverable_escaping`: Claude Code escapes reserved closing tags, and
-  text that only looks escaped reads the same, so a prompt holding either
-  gives no sighting. Nor does one whose wrapping changed.
+- `unrecoverable_escaping`: a wake whose Message contains raw
+  `</system-reminder>` or `</task-notification>`, or look-escaped
+  `&lt;/system-reminder>` or `<\/task-notification>`, always goes unsighted.
+  Claude Code escapes the raw tags, making them indistinguishable from the
+  look-escaped text. This covers any Wait Turn Message and a Steer Turn
+  Message handed over while idle or at turn end: every later Message stays
+  [Held until Launch End](#wait-turn-delivery-and-waits). A prompt whose
+  wrapping changed also gives no sighting.
 - `user_hook_after_sighting`: a later `UserPromptSubmit` hook of yours can
   block prompt processing or add `additionalContext`. agent-director cannot
   establish either effect on model intake. A sighting and secured order are
