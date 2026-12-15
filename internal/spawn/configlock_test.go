@@ -29,6 +29,59 @@ func withFakeLockClock(t *testing.T, step time.Duration) *fakeLockClock {
 	return c
 }
 
+// b.sjh: PreTrust passes configured retry delays to lockConfig. The cap applies
+// to the base before jitter, including when first > max; the wait bounds sleep.
+func TestPreTrustConfiguredRetryDelays(t *testing.T) {
+	largest := config.MaxPreTrustLockRetryFirstDelayMs
+	for _, tc := range []struct {
+		name       string
+		first, max int
+		bases      []time.Duration
+	}{
+		{"configured", 80, 200, []time.Duration{80 * time.Millisecond, 160 * time.Millisecond, 200 * time.Millisecond, 200 * time.Millisecond}},
+		{"first_above_max", 200, 60, []time.Duration{60 * time.Millisecond, 60 * time.Millisecond, 60 * time.Millisecond}},
+		{"zero_defaults", 0, 0, []time.Duration{25 * time.Millisecond, 50 * time.Millisecond, 100 * time.Millisecond}},
+		{"largest_no_overflow", int(largest), int(largest), []time.Duration{time.Second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := withFakeLockClock(t, 0)
+			env, path := seedConfigDir(t)
+			holdLock(t, path, clock.now)
+			fakeSleep := configLockSleep
+			var sleeps []time.Duration
+			configLockSleep = func(d time.Duration) {
+				i := len(sleeps)
+				if i >= len(tc.bases) {
+					t.Fatalf("unexpected retry sleep %s after %v", d, sleeps)
+				}
+				left := time.Second - clock.slept
+				base := tc.bases[i]
+				if d <= 0 || d < min(base, left) || d > min(2*base, left) {
+					t.Fatalf("sleep[%d] = %s; want jittered base %s clipped to remaining %s", i, d, base, left)
+				}
+				sleeps = append(sleeps, d)
+				fakeSleep(d)
+				if len(sleeps) == len(tc.bases) {
+					if err := os.Remove(path + ".lock"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if got := PreTrust("/tmp/retry-cwd", env, false, config.PreTrust{LockWaitSeconds: 1,
+				LockRetryFirstDelayMs: tc.first, LockRetryMaxDelayMs: tc.max}); got != PreTrustOK {
+				t.Fatalf("PreTrust = %q; want ok", got)
+			}
+			if len(sleeps) != len(tc.bases) {
+				t.Errorf("sleeps = %v; want %d retries", sleeps, len(tc.bases))
+			}
+			if got := readClaudeJSON(t, path); !trusts(got, "/tmp/retry-cwd") || got["userID"] != "u" {
+				t.Errorf("claude.json = %v; want trust and existing userID", got)
+			}
+			assertNoStray(t, filepath.Dir(path))
+		})
+	}
+}
+
 // holdLock makes path's lock dir as another process holding it would, last
 // refreshed at mtime, and returns the dir as made.
 func holdLock(t *testing.T, path string, mtime time.Time) os.FileInfo {

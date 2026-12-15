@@ -76,6 +76,7 @@ func tmuxConfigFile(t *testing.T, settings ...tmuxSetting) string {
 // idle_screen_timeout_seconds (b.sp6), and [get_many] id_cap. "" leaves the key out.
 type rangeKeys struct {
 	days, relay, pause, idCap, preTrust, busyTimeout, settle, needsIntelligence, idleScreen string
+	preTrustFirst, preTrustMax                                                              string
 }
 
 // keysFile writes a config file setting k's keys, then a [tmux] table holding settings.
@@ -89,6 +90,8 @@ func keysFile(t *testing.T, k rangeKeys, settings ...tmuxSetting) string {
 		{"pause", "timeout_seconds", k.pause},
 		{"get_many", "id_cap", k.idCap},
 		{"pre_trust", "lock_wait_seconds", k.preTrust},
+		{"pre_trust", "lock_retry_first_delay_ms", k.preTrustFirst},
+		{"pre_trust", "lock_retry_max_delay_ms", k.preTrustMax},
 		{"store", "busy_timeout_ms", k.busyTimeout},
 		{"state", "settle_ms", k.settle},
 		{"state", "needs_intelligence_timeout_seconds", k.needsIntelligence},

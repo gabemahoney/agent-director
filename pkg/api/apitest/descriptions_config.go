@@ -10,7 +10,7 @@ import (
 // descriptions_config.go holds the shared description helper's case for a
 // config file refused for its [tmux] values (SR-4.1), its [defaults]
 // expire_retention_days (b.sgw), its [relay] or [pause] timeout_seconds
-// (b.8q2), its [pre_trust] lock_wait_seconds (b.kr4), its [store]
+// (b.8q2), its [pre_trust] wait and retry delays, its [store]
 // busy_timeout_ms (b.c7f) or its [state] settle_ms (b.3ie):
 // ErrConfigMalformed's description names the file and lists the refused
 // tables, states each refused value, then that a missing key, or 0, gives the
@@ -26,21 +26,24 @@ import (
 // refused [defaults] expire_retention_days Value, with RelayTimeout or
 // PauseTimeout set the refused [relay] or [pause] timeout_seconds Value
 // (b.8q2), with PreTrustLockWait set the refused [pre_trust]
-// lock_wait_seconds Value (b.kr4), with StoreBusyTimeout set the refused
+// lock_wait_seconds Value (b.kr4), with PreTrustLockRetryFirstDelay or
+// PreTrustLockRetryMaxDelay the corresponding refused retry delay, with StoreBusyTimeout set the refused
 // [store] busy_timeout_ms Value (b.c7f), and with StateSettle set the refused
 // [state] settle_ms Value (b.3ie); Key is then unused.
 type ConfigRefusal struct {
-	Key              config.TmuxKey
-	Value            int64
-	Minimum          int64
-	Derived          bool
-	Create, Pipe     int64
-	Retention        bool
-	RelayTimeout     bool
-	PauseTimeout     bool
-	PreTrustLockWait bool
-	StoreBusyTimeout bool
-	StateSettle      bool
+	Key                         config.TmuxKey
+	Value                       int64
+	Minimum                     int64
+	Derived                     bool
+	Create, Pipe                int64
+	Retention                   bool
+	RelayTimeout                bool
+	PauseTimeout                bool
+	PreTrustLockWait            bool
+	PreTrustLockRetryFirstDelay bool
+	PreTrustLockRetryMaxDelay   bool
+	StoreBusyTimeout            bool
+	StateSettle                 bool
 }
 
 // configTables are the tables a refusal description lists, in its order.
@@ -55,7 +58,7 @@ func (r ConfigRefusal) table() string {
 		return "[relay]"
 	case r.PauseTimeout:
 		return "[pause]"
-	case r.PreTrustLockWait:
+	case r.PreTrustLockWait || r.PreTrustLockRetryFirstDelay || r.PreTrustLockRetryMaxDelay:
 		return "[pre_trust]"
 	case r.StoreBusyTimeout:
 		return "[store]"
@@ -116,6 +119,12 @@ func DescConfigRefused(path string, refusals ...ConfigRefusal) DescCase {
 		case r.PreTrustLockWait:
 			msg = fmt.Sprintf("[pre_trust] lock_wait_seconds = %d, outside its range 1 to %d seconds",
 				r.Value, config.MaxPreTrustLockWaitSeconds)
+		case r.PreTrustLockRetryFirstDelay:
+			msg = fmt.Sprintf("[pre_trust] lock_retry_first_delay_ms = %d, outside its range 1 to %d milliseconds",
+				r.Value, config.MaxPreTrustLockRetryFirstDelayMs)
+		case r.PreTrustLockRetryMaxDelay:
+			msg = fmt.Sprintf("[pre_trust] lock_retry_max_delay_ms = %d, outside its range 1 to %d milliseconds",
+				r.Value, config.MaxPreTrustLockRetryMaxDelayMs)
 		case r.StoreBusyTimeout:
 			msg = fmt.Sprintf("[store] busy_timeout_ms = %d, outside its range 1 to %d milliseconds",
 				r.Value, config.MaxStoreBusyTimeoutMs)

@@ -15,10 +15,64 @@ package config_test
 // [get_many] id_cap defaults to 20 and has no timeout-derived maximum.
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/config"
 )
+
+// b.sjh: retry keys use the same default, range and refusal rules as the wait.
+func TestPreTrustRetryDelaysLoad(t *testing.T) {
+	for _, key := range []struct {
+		name     string
+		def, max int64
+		read     func(config.PreTrust) (int, int)
+	}{
+		{"lock_retry_first_delay_ms", 25, config.MaxPreTrustLockRetryFirstDelayMs,
+			func(p config.PreTrust) (int, int) { return p.LockRetryFirstDelayMs, p.EffectiveLockRetryFirstDelayMs() }},
+		{"lock_retry_max_delay_ms", 500, config.MaxPreTrustLockRetryMaxDelayMs,
+			func(p config.PreTrust) (int, int) { return p.LockRetryMaxDelayMs, p.EffectiveLockRetryMaxDelayMs() }},
+	} {
+		t.Run(key.name, func(t *testing.T) {
+			stored, effective := key.read(config.Default().PreTrust)
+			if int64(stored) != key.def || int64(effective) != key.def {
+				t.Errorf("Default = %d (effective %d); want %d", stored, effective, key.def)
+			}
+			for _, tc := range []struct {
+				value             string
+				stored, effective int64
+			}{
+				{"", key.def, key.def}, {"0", 0, key.def}, {"1", 1, 1},
+				{fmt.Sprint(key.def), key.def, key.def},
+				{fmt.Sprint(key.max), key.max, key.max},
+			} {
+				t.Run("load_"+tc.value, func(t *testing.T) {
+					text := "[pre_trust]\n"
+					if tc.value != "" {
+						text += key.name + " = " + tc.value + "\n"
+					}
+					cfg, err := config.Load(makeConfigFile(t, text))
+					if err != nil {
+						t.Fatal(err)
+					}
+					stored, effective := key.read(cfg.PreTrust)
+					if int64(stored) != tc.stored || int64(effective) != tc.effective {
+						t.Errorf("Load = %d (effective %d); want %d (effective %d)", stored, effective, tc.stored, tc.effective)
+					}
+				})
+			}
+			for _, value := range []string{"-1", fmt.Sprint(key.max + 1), "9223372036854775807"} {
+				t.Run("refuse_"+value, func(t *testing.T) {
+					got := refusalDescription(t, makeConfigFile(t, "[pre_trust]\n"+key.name+" = "+value+"\n"))
+					want := fmt.Sprintf("refused [pre_trust] values: [pre_trust] %s = %s, outside its range 1 to %d milliseconds%s", key.name, value, key.max, refusalTail)
+					if got != want {
+						t.Errorf("description = %q; want %q", got, want)
+					}
+				})
+			}
+		})
+	}
+}
 
 // The exact texts the refusal description tests share: the closing sentence
 // (refusalTail), kill_exit_wait_ms -1 (killNegative, the file's [tmux] table

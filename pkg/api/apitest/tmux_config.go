@@ -85,7 +85,7 @@ func WriteRetentionConfig(t testing.TB, path string, days int64, settings ...Tmu
 
 // ConfigKeys are the keys outside [tmux] with a range that WriteKeysConfig
 // sets: [defaults] expire_retention_days (b.sgw), [relay] timeout_seconds and
-// [pause] timeout_seconds (b.8q2), [pre_trust] lock_wait_seconds (b.kr4),
+// [pause] timeout_seconds (b.8q2), [pre_trust] lock_wait_seconds and retry delays,
 // [store] busy_timeout_ms (b.c7f), [state] settle_ms (b.3ie),
 // needs_intelligence_timeout_seconds and idle_screen_timeout_seconds
 // (b.ob8), and [launch] claude_path, codex_path and cursor_path (SR-5.0). A 0
@@ -97,6 +97,7 @@ func WriteRetentionConfig(t testing.TB, path string, days int64, settings ...Tmu
 // path, "~", "~user/x" or a blank one. An empty string leaves its key out
 // unless its WriteEmpty field is set (an empty value counts as unset).
 type ConfigKeys struct {
+	PreTrustLockRetryFirstDelayMs, PreTrustLockRetryMaxDelayMs                                           int64
 	RetentionDays, RelayTimeoutSeconds, PauseTimeoutSeconds, PreTrustLockWaitSeconds, StoreBusyTimeoutMs int64
 	StateSettleMs                                                                                        int64
 	NeedsIntelligenceTimeoutSeconds                                                                      int64
@@ -120,6 +121,8 @@ func WriteKeysConfig(t testing.TB, path string, keys ConfigKeys, settings ...Tmu
 		{"relay", "timeout_seconds", keys.RelayTimeoutSeconds},
 		{"pause", "timeout_seconds", keys.PauseTimeoutSeconds},
 		{"pre_trust", "lock_wait_seconds", keys.PreTrustLockWaitSeconds},
+		{"pre_trust", "lock_retry_first_delay_ms", keys.PreTrustLockRetryFirstDelayMs},
+		{"pre_trust", "lock_retry_max_delay_ms", keys.PreTrustLockRetryMaxDelayMs},
 		{"store", "busy_timeout_ms", keys.StoreBusyTimeoutMs},
 		{"state", "settle_ms", keys.StateSettleMs},
 		{"state", "needs_intelligence_timeout_seconds", keys.NeedsIntelligenceTimeoutSeconds},
