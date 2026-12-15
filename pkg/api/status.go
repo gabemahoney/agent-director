@@ -70,7 +70,9 @@ type StatusResult struct {
 	// published Agent Defaults and inbox facts (SR-5.6); omitted for an
 	// uncovered row and from the narrow readers' results.
 	AgentDefaults *AgentDefaults `json:"agent_defaults,omitempty"`
-	Delivery      *DeliveryFacts `json:"delivery,omitempty"`
+	// Delivery is the covered row's inbox facts; omitted for uncovered rows and
+	// narrow readers.
+	Delivery *DeliveryFacts `json:"delivery,omitempty"`
 }
 
 // statusReader reads the state and the launch start in one read (SR-16.1).

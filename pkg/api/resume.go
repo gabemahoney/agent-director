@@ -140,9 +140,13 @@ type ResumeParams struct {
 	// ConfirmFromTranscripts relies on agent internals with no published
 	// contract and may change without notice. Changes to this setting or
 	// its reports are not breaking changes.
-	SendMode               *string `json:"send_mode,omitempty"`
-	ConfirmedDelivery      *bool   `json:"confirmed_delivery,omitempty"`
-	ConfirmFromTranscripts *bool   `json:"confirm_from_transcripts,omitempty"`
+	SendMode *string `json:"send_mode,omitempty"`
+	// ConfirmedDelivery overrides the resumed Launch's confirmation default.
+	// Nil preserves the conversation's value only without a delivery switch.
+	ConfirmedDelivery *bool `json:"confirmed_delivery,omitempty"`
+	// ConfirmFromTranscripts overrides the resumed Launch's experimental setting.
+	// Nil preserves the conversation's value only without a delivery switch.
+	ConfirmFromTranscripts *bool `json:"confirm_from_transcripts,omitempty"`
 }
 
 // busySendResumeMover is resume's move to pending that also stages its Agent
@@ -260,6 +264,8 @@ type ResumeResult struct {
 	PreTrust string `json:"pre_trust"`
 }
 
+// MarshalJSON preserves a delegated result's JSON when present; otherwise it
+// encodes the fields.
 func (r ResumeResult) MarshalJSON() ([]byte, error) {
 	if r.delegatedJSON != "" {
 		return []byte(r.delegatedJSON), nil

@@ -149,10 +149,16 @@ type SendKeysParams struct {
 	// Agent: when the row's current Launch is recorded not_covered, a call
 	// naming any of them is refused with ErrCantSend, reason
 	// agent_not_covered (SR-9.2).
-	SendMode          *string `json:"send_mode,omitempty"`
-	ConfirmedDelivery *bool   `json:"confirmed_delivery,omitempty"`
-	CallerUUID        *string `json:"caller_uuid,omitempty"`
-	Force             *bool   `json:"force,omitempty"`
+	SendMode *string `json:"send_mode,omitempty"`
+	// ConfirmedDelivery overrides confirmation for a covered send; nil uses the
+	// Agent Default.
+	ConfirmedDelivery *bool `json:"confirmed_delivery,omitempty"`
+	// CallerUUID is a confirmed covered send's hyphenated hexadecimal Caller
+	// UUID.
+	CallerUUID *string `json:"caller_uuid,omitempty"`
+	// Force requests a force attempt beside the accepted covered Message when
+	// true.
+	Force *bool `json:"force,omitempty"`
 	// RawKeysSupplied names the raw-key parameters (no_enter, key,
 	// expect_pane_sha256, n_lines, request_token, as) a surface saw supplied,
 	// zero values included, since a Covered Agent's send refuses each one's
@@ -202,7 +208,9 @@ type SendKeysResult struct {
 	// callers: its Caller UUID ("" when unconfirmed) and class. Both are ""
 	// for every other send, so its JSON is unchanged.
 	CallerUUID string `json:"caller_uuid,omitempty"`
-	Class      string `json:"class,omitempty"`
+	// Class repeats a covered Message's Result class; empty for every other
+	// send.
+	Class string `json:"class,omitempty"`
 	// RequestID identifies the confirmed native request, or a covered
 	// Message's confirmed Message ID.
 	RequestID string `json:"request_id,omitempty"`
