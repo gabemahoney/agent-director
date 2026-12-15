@@ -21,6 +21,7 @@ type ForceDeliveryParams struct {
 // ForceDeliveryResult is force-delivery's result: the attempt's force_result,
 // which get-force reads again by its force_id.
 type ForceDeliveryResult struct {
+	// ForceResult is the attempt's outcome, readable again with get-force.
 	ForceResult ForceResult `json:"force_result"`
 }
 

@@ -97,8 +97,12 @@ type SpawnRow struct {
 	// AgentDefaults, Delivery and DeliveryCapabilities are a covered row's
 	// published Agent Defaults, inbox facts and offered limits (SR-5.6), read
 	// with the published conversation; omitted for an uncovered row.
-	AgentDefaults        *AgentDefaults        `json:"agent_defaults,omitempty"`
-	Delivery             *DeliveryFacts        `json:"delivery,omitempty"`
+	AgentDefaults *AgentDefaults `json:"agent_defaults,omitempty"`
+	// Delivery is the covered row's published inbox facts; omitted for an
+	// uncovered row.
+	Delivery *DeliveryFacts `json:"delivery,omitempty"`
+	// DeliveryCapabilities is the covered row's offered delivery limits and
+	// capabilities.
 	DeliveryCapabilities *DeliveryCapabilities `json:"delivery_capabilities,omitempty"`
 	// IntegrationMode identifies the fixed pane-only capability contract;
 	// omitted for agents with native integration.
