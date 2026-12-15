@@ -12,7 +12,8 @@ for (const p of ['/usr/local/bin/agent-director', '/opt/bin/agent-director-admin
 const build = '/tmp/busy-send-install-build-' + hash.digest('hex').slice(0,16);
 if (fs.existsSync(build+'/complete')) { console.log(build); process.exit(0); }
 fs.mkdirSync(build, {recursive:true});
-function run(args) { cp.execFileSync('go',args,{cwd:source,stdio:['ignore',2,2],env:{...process.env,CGO_ENABLED:'0',GOPROXY:'off',GOSUMDB:'off'}}); }
+// test/Dockerfile fills only /opt/mixed-version-modules; tester's default cache is empty.
+function run(args) { cp.execFileSync('go',args,{cwd:source,stdio:['ignore',2,2],env:{...process.env,CGO_ENABLED:'0',GOMODCACHE:'/opt/mixed-version-modules',GOPROXY:'off',GOSUMDB:'off'}}); }
 let adapter = fs.readFileSync(source+'/internal/adminapi/install_versions.go','utf8');
 const needle = 'return publishVersion(ctx, installversion.Engine{Root: root}, runtimeBinary, self)';
 if (adapter.split(needle).length !== 2) throw Error('PublishVersion signature/construction changed; update and review overlay');
@@ -20,7 +21,7 @@ adapter = adapter.replace(needle,'return publishVersion(ctx, installversion.Engi
 fs.writeFileSync(build+'/install_versions.go',adapter);
 fs.copyFileSync(driver+'/observe.go.in',build+'/observe.go');
 fs.writeFileSync(build+'/overlay.json',fs.readFileSync(driver+'/overlay.json','utf8').replaceAll('@SOURCE@',source).replaceAll('@BUILD@',build));
-const files=cp.execFileSync('go',['list','-overlay',build+'/overlay.json','-f','{{join .GoFiles "\\n"}}','./internal/adminapi'],{cwd:source,encoding:'utf8'});
+const files=cp.execFileSync('go',['list','-overlay',build+'/overlay.json','-f','{{join .GoFiles "\\n"}}','./internal/adminapi'],{cwd:source,encoding:'utf8',env:{...process.env,GOMODCACHE:'/opt/mixed-version-modules',GOPROXY:'off',GOSUMDB:'off'}});
 if (!files.split('\n').includes('install_test_observer.go')) throw Error('Go did not apply the observer overlay');
 let coverage = fs.readFileSync(source+'/internal/store/busy_send_coverage.go','utf8');
 const covered = 'var busySendCoveredAgents = [...]string{AgentClaude}';

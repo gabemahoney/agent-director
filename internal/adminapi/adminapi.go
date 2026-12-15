@@ -3,7 +3,8 @@
 // that the agent-director CLI, its MCP tools and the Go and TypeScript client
 // libraries expose exactly the same verbs and parameters, and the off-PATH
 // admin binary is the only way to run these actions. MigrateJournal and
-// SnapshotStore use typed store operations without a public Client.
+// SnapshotStore and ForgetPIDNamespace use typed store operations without a
+// public Client.
 //
 // pkg/api sets the hooks KillFinished and Delete in its init; any program
 // that imports pkg/api has them set. This package imports nothing from
@@ -95,7 +96,7 @@ const (
 
 // GlobalFlagsText introduces GlobalFlags in help and docs/admin-reference.md.
 const GlobalFlagsText = "For kill-finished and delete, use agent-director's store, home and tmux overrides. migrate-journal uses the configured store unless --store-path overrides it. " +
-	"snapshot-store requires an explicit --store-path and loads no config. Version installation commands accept only --home. Each global flag takes --flag value or --flag=value and counts only before the verb or at a flag position in that verb's grammar. A value-taking flag owns its next word whatever it spells; neither that word nor an inline =value is another flag. Globals stop at the first positional word, genuine --, unknown flag or malformed flag token. --create-if-missing always needs a value, exactly true or false."
+	"forget-pid-namespace uses the configured store unless --store-path overrides it and always requires an existing store. snapshot-store requires an explicit --store-path and loads no config. Version installation commands accept only --home. Each global flag takes --flag value or --flag=value and counts only before the verb or at a flag position in that verb's grammar. A value-taking flag owns its next word whatever it spells; neither that word nor an inline =value is another flag. Globals stop at the first positional word, genuine --, unknown flag or malformed flag token. --create-if-missing always needs a value, exactly true or false."
 
 // GlobalFlags are agent-director-admin's global flags, the ones agent-director
 // takes (internal/clisetup.ParseGlobalFlags and ParseVerbGlobalFlags parse
@@ -104,11 +105,24 @@ var GlobalFlags = []Flag{
 	{Name: "--store-path <path>", Description: "Use <path> instead of the configured store ([store] db_path in ~/.config/agent-director/config.toml, by default ~/.config/agent-director/state.db). Expansion and user-syntax validation follow docs/caller-contract.md CLI arguments; snapshot-store and migrate-journal retain their source-check error contracts. Required for snapshot-store, which reads the existing source without opening it through SQLite. With migrate-journal --check-only, enables the read-only holder inventory after argument checks; without it that mode checks arguments only."},
 	{Name: "--home <dir>", Description: "Use <dir> as HOME for this run; it must resolve to a nonempty absolute path. Bare ~ and leading ~/ expand against inherited nonempty absolute HOME. Relative values are ErrInvalidFlags before HOME changes. Client setup with unusable inherited HOME is ErrStoreOpen with details.reason=no_home, even with an absolute --store-path. See docs/caller-contract.md CLI arguments."},
 	{Name: "--tmux-command <path>", Description: "Run <path> as tmux instead of the tmux on PATH."},
-	{Name: "--create-if-missing <true|false>", Description: "For kill-finished and delete: false refuses a missing store (ErrStoreOpen); true or omitted creates its parent directories, file and schema. migrate-journal and snapshot-store require an existing source and never create it."},
+	{Name: "--create-if-missing <true|false>", Description: "For kill-finished and delete: false refuses a missing store (ErrStoreOpen); true or omitted creates its parent directories, file and schema. forget-pid-namespace, migrate-journal and snapshot-store require an existing source and never create it."},
 }
 
 // Verbs is agent-director-admin's verb list, in help order.
 var Verbs = []Verb{
+	{
+		Name:  "forget-pid-namespace",
+		Usage: "agent-director-admin forget-pid-namespace --pid-namespace 'pid:[N]' [--check-only]",
+		Description: "Clear the recorded pid namespace from all matching Launch process rows after a human establishes that namespace is gone. Run as the agents' user; attest that no other container or host shares the store. Snapshot the store first and keep the snapshot; this command makes no backup. See docs/operator-actions.md After a container or pod restart. " +
+			"Before store access it refuses its own namespace, an unreadable own namespace, any visible holder regardless of UID, or an unreadable same-user or unknown-owner process namespace unless that process is proven gone. Unreadable other-user entries are skipped and counted. Linux pid namespaces are required. " +
+			"Safety refusals are ErrPIDNamespaceForgetRefused with details.refusal.reason: unsupported_platform, own_namespace_unreadable, own_namespace, namespace_live, process_namespace_unreadable or inventory_unreadable. Malformed or missing namespaces are ErrInvalidFlags. Store and configuration failures retain their existing error names. " +
+			"The real run clears every role, including retained Launches, in one durable transaction and audits every admitted attempt, refused or completed. Repeating a completed repair succeeds with zero rows. With --check-only it counts from a disposable consistent snapshot and changes no source store, sidecar or trail. Help and malformed arguments write no audit. " + errorsText,
+		Flags: []Flag{
+			{Name: "--pid-namespace <namespace>", Description: "Recorded namespace, exactly pid:[<digits>] with ASCII digits. Required."},
+			{Name: "--check-only", Description: "Run every safety check and count matches from a private snapshot, removed afterwards; change no source store, sidecar or trail."},
+		},
+		Output: "{pid_namespace, check_only, matched_rows, cleared_rows, counts_by_role, instance_ids, skipped_other_users}: matched_rows and counts_by_role describe pre-update matches; cleared_rows is zero for check-only. instance_ids are sorted and distinct, including retained Launches whose spawn was deleted. Collections are never null.",
+	},
 	{
 		Name:        "version-facts",
 		Usage:       "agent-director-admin [--home <dir>] version-facts",

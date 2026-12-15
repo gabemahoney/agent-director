@@ -1007,6 +1007,7 @@ func resumeBusySendExit(d resumeDeps, id string) (*store.BusySendExitEvidence, e
 		return nil, fmt.Errorf("resume of instance %s: reading its busy-send exit scope failed, so nothing was written and nothing was launched: %v", id, err)
 	}
 	if refusal != nil {
+		emitBusySendExitRefusal(context.Background(), id, "resume", refusal)
 		return nil, fmt.Errorf("%w: spawn %s: %s, so the earlier Launch cannot be shown unable to deliver; nothing was written and nothing was launched; retry resume %s; for Claude, state delivery as busy_send or typed on the call or in the recorded Template",
 			ErrSpawnNotResumable, id, refusal.describe(), refusal.clears())
 	}
