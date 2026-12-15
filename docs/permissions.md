@@ -350,6 +350,15 @@ agent-director send-keys --instance-id <id> --request-token <T> \
 
 Use the [pane-answer rules](#answering-at-the-pane) below.
 
+Codex can abandon a relay-on request by terminating the code cell waiting
+on approval, then keep working with no dialog and without running the
+command. The agent isn't blocked even if the row stays `check_permission`.
+Never send a key to a working Codex pane that shows no dialog: `Escape`
+interrupts the turn. Follow
+[Abandoned Codex permission requests](caller-contract.md#abandoned-codex-permission-requests)
+for `ErrRelayFallenBack` and recovery by waiting for turn end and recording
+the answer, or by keyless pause and resume.
+
 #### Startup files that print
 
 Keep shell startup files silent, as
@@ -603,8 +612,9 @@ not an `ansi` read. agent-director compares the bytes, not the screen's
 meaning. `--as` is your claim. Cursor also checks that a sent claim
 matches the selected option before answering the runtime.
 
-For the known limit on inspected sends while Codex is working after a
-relay allow, follow [Permission relay](caller-contract.md#permission-relay).
+For the known limit on inspected sends and `record-pane-answer` while
+Codex is working, follow
+[Permission relay](caller-contract.md#inspected-input-past-a-dialog-hold).
 
 An attached Cursor menu choice is recorded automatically. For an eligible
 recorded request with a token whose outside answer has not been recorded,
