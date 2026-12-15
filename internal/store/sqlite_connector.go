@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	"net/url"
+	"path/filepath"
 	"sync/atomic"
 )
 
@@ -208,7 +210,10 @@ func (c sqliteConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	conn, err := c.driver.Open(c.path)
+	// Escape URI syntax in filesystem names. Relative paths omit the authority;
+	// absolute paths retain an empty authority even when they start with //.
+	dsn := url.URL{Scheme: "file", Path: c.path, OmitHost: !filepath.IsAbs(c.path)}
+	conn, err := c.driver.Open(dsn.String())
 	if err != nil {
 		return nil, err
 	}
