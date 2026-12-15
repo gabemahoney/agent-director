@@ -15,16 +15,24 @@ type VerbSummary struct {
 // VerbHelp is the static manifest metadata returned by HelpVerb.
 // Params is a fresh slice in manifest order, empty rather than nil.
 type VerbHelp struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	Params      []VerbHelpParam `json:"params"`
+	// Name is the canonical verb name from the manifest.
+	Name string `json:"name"`
+	// Description is the verb description from the manifest.
+	Description string `json:"description"`
+	// Params is a fresh parameter slice in manifest order; empty rather than
+	// nil.
+	Params []VerbHelpParam `json:"params"`
 }
 
 // VerbHelpParam describes a verb parameter without imposing CLI syntax.
 type VerbHelpParam struct {
-	Name        string `json:"name"`
-	Type        string `json:"type"`
-	Required    bool   `json:"required"`
+	// Name is the parameter name from the manifest.
+	Name string `json:"name"`
+	// Type is the parameter's manifest type.
+	Type string `json:"type"`
+	// Required reports whether the manifest marks the parameter required.
+	Required bool `json:"required"`
+	// Description is the parameter description from the manifest.
 	Description string `json:"description"`
 }
 

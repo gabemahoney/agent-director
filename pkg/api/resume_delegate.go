@@ -166,6 +166,8 @@ type cappedResumeOutput struct {
 	overflow bool
 }
 
+// Write retains up to MaxBytes, flags overflow and reports all input bytes
+// consumed.
 func (b *cappedResumeOutput) Write(p []byte) (int, error) {
 	n := len(p)
 	keep := min(n, resumedelegate.MaxBytes-b.Len())
@@ -230,8 +232,13 @@ func init() {
 
 type delegatedResumeError struct{ remote resumedelegate.Error }
 
-func (e *delegatedResumeError) Error() string     { return e.remote.Description }
+// Error returns the delegated error's description.
+func (e *delegatedResumeError) Error() string { return e.remote.Description }
+
+// ErrorName returns the delegated error's machine-readable name.
 func (e *delegatedResumeError) ErrorName() string { return e.remote.Name }
+
+// Is matches a target with the same error name, except ErrInternal.
 func (e *delegatedResumeError) Is(target error) bool {
 	name := errorName(target)
 	return name != "ErrInternal" && name == e.remote.Name

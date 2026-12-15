@@ -16,7 +16,9 @@ type GetForceParams struct {
 // attempt's current ForceResult, or unknown or retention_expired, with
 // ForceResult null.
 type GetForceResult struct {
-	Lookup      string       `json:"lookup"`
+	// Lookup is found, unknown or retention_expired.
+	Lookup string `json:"lookup"`
+	// ForceResult is the attempt's current result when found; null otherwise.
 	ForceResult *ForceResult `json:"force_result"`
 }
 

@@ -20,6 +20,7 @@ type SetNotesParams struct {
 
 // SetNotesResult identifies the row whose Notes write committed.
 type SetNotesResult struct {
+	// InstanceID identifies the row whose Notes write committed.
 	InstanceID string `json:"instance_id"`
 }
 
