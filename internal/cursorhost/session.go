@@ -70,6 +70,11 @@ type Options struct {
 	// selected deadline. Tests must return promptly; production leaves it nil.
 	afterRepeatedCancellationControl func(time.Time, time.Time, time.Time)
 
+	// afterIntentionalCancelDecision observes intentional cleanup's cancel decision
+	// before deferred-proof flushing. It runs on the session goroutine and must
+	// return promptly. Production leaves it nil.
+	afterIntentionalCancelDecision func()
+
 	// beforeInputSave observes each durable input save (held or admitted
 	// capture, held promotion, prompt start) with the record it will write. It
 	// runs in await's worker immediately before the store write, outside mailbox
@@ -2267,8 +2272,11 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 	if intentional {
 		requests.cancel()
 		admission.disable()
-		if busy {
+		if busy && !cancelled {
 			_ = protocol.notify("session/cancel", map[string]any{"sessionId": session})
+		}
+		if options.afterIntentionalCancelDecision != nil {
+			options.afterIntentionalCancelDecision()
 		}
 		// Termination retires the deferred proofs' runtime authority. Not
 		// through await: its cancellation deadline would drop a proof that can
