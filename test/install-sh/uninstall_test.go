@@ -1216,6 +1216,7 @@ func TestUninstallNeverMovedLayout(t *testing.T) {
 // bin/agent-director beside the new ones, keeping every other hook, with the
 // symlink rules as for the new ones: an old-path entry alone counts, so a link
 // it cannot write through is refused, not left alone.
+// b.dut: quoted old/current commands under a special HOME are removed too.
 func TestUninstallRemovesOldDirectoryHookEntries(t *testing.T) {
 	if os.Getenv(sandboxguard.EnvVar) != "1" {
 		t.Skipf("uninstall.sh runs only in the sandbox (%s=1)", sandboxguard.EnvVar)
@@ -1224,11 +1225,14 @@ func TestUninstallRemovesOldDirectoryHookEntries(t *testing.T) {
 	const (
 		oldHelp   = `{"hooks":[{"type":"command","command":"{oldbin} help"}]}`
 		newHelp   = `{"hooks":[{"type":"command","command":"{bin} help"}]}`
+		quotedOld = `{"hooks":[{"type":"command","command":{quoted-old-command}}]}`
+		quotedNew = `{"hooks":[{"type":"command","command":{quoted-new-command}}]}`
 		user      = `{"hooks":[{"type":"command","command":"/usr/bin/true"}]}`
 		lookalike = `{"hooks":[{"type":"command","command":"{home}/.agent-director-other/bin/agent-director help"}]}`
 	)
 	cases := []struct {
 		name, settings, want string
+		homeLeaf             string
 		link                 string // "" a plain file, or "writable" or "unwritable": a link to a file in a directory uninstall.sh can or cannot write in
 	}{
 		{name: "new and old entries beside others",
@@ -1238,6 +1242,10 @@ func TestUninstallRemovesOldDirectoryHookEntries(t *testing.T) {
 		{name: "old entries only",
 			settings: `{"hooks":{"SessionStart":[` + oldHelp + `],"SessionEnd":[` + oldHelp + `]}}`,
 			want:     `{"hooks":{"SessionStart":[],"SessionEnd":[]}}`},
+		{name: "quoted old and current entries beside raw and user entries", homeLeaf: `h'"q`,
+			settings: `{"theme":"dark","hooks":{"SessionStart":[` + quotedOld + `,` + oldHelp + `,` + quotedNew + `,` + newHelp + `,` + user + `,` + lookalike + `],` +
+				`"SessionEnd":[` + quotedOld + `,` + quotedNew + `,` + oldHelp + `,` + newHelp + `,` + user + `]}}`,
+			want: `{"theme":"dark","hooks":{"SessionStart":[` + user + `,` + lookalike + `],"SessionEnd":[` + user + `]}}`},
 		{name: "old entry only, writable link", link: "writable",
 			settings: `{"hooks":{"SessionStart":[` + oldHelp + `,` + user + `],"SessionEnd":[]}}`,
 			want:     `{"hooks":{"SessionStart":[` + user + `],"SessionEnd":[]}}`},
@@ -1250,10 +1258,22 @@ func TestUninstallRemovesOldDirectoryHookEntries(t *testing.T) {
 				t.Skip("root can write in the 0555 directory that stands in for a read-only one")
 			}
 			home := t.TempDir()
+			if tc.homeLeaf != "" {
+				home = filepath.Join(home, tc.homeLeaf)
+			}
 			bin := filepath.Join(home, ".config", "agent-director", "bin", "agent-director")
 			oldBin := filepath.Join(home, ".agent-director", "bin", "agent-director")
 			settings := filepath.Join(home, ".claude", "settings.json")
-			fill := strings.NewReplacer("{bin}", bin, "{oldbin}", oldBin, "{home}", home).Replace
+			// Paths can themselves hold JSON quotes. Encode both the shell-form
+			// commands and the path fragments before filling the JSON templates.
+			jsonContents := func(s string) string {
+				b, _ := json.Marshal(s)
+				return string(b[1 : len(b)-1])
+			}
+			oldCommand, _ := json.Marshal(moveHelpCommand(oldBin))
+			newCommand, _ := json.Marshal(moveHelpCommand(bin))
+			fill := strings.NewReplacer("{bin}", jsonContents(bin), "{oldbin}", jsonContents(oldBin), "{home}", jsonContents(home),
+				"{quoted-old-command}", string(oldCommand), "{quoted-new-command}", string(newCommand)).Replace
 			writeMode(t, bin, "binary", 0o755)
 			target := settings
 			switch tc.link {

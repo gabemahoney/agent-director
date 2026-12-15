@@ -1250,7 +1250,11 @@ while read -r -u 3 name leaf; do
     fi
     local_install
     report "$name-install-exit-code" "$RC" "0"
-    [[ "$RC" -eq 0 ]] || continue
+    if [[ "$RC" -ne 0 ]]; then
+        printf '%s\n' "$name: install refused; stderr follows:" >&2
+        cat "$ERR" >&2
+        exit 1
+    fi
     bdut_help_entries fresh
     command_text="$(jq -r '[.hooks.SessionStart[].hooks[].command | select(endswith(" help"))][0]' "$sj")"
     want_help="$ROOT/$name.help"
@@ -1318,7 +1322,73 @@ star h*q
 hash h#q
 bang h!q
 substitution h$(bdut-marker)
+question h?q
+bracket h[q]
+tilde ~h
+less-than h<q
+greater-than h>q
 EOF
+
+# b.dut: coalesce mixed raw/quoted spellings within and across groups without
+# dropping sibling hooks, retained options, or a non-compact SessionEnd group.
+name=help-quote-mixed-upgrade
+new_home "$name"
+H="$H/h'q"
+mkdir -p "$H"
+local_install
+report "$name-first-install-exit-code" "$RC" "0"
+sj="$H/.claude/settings.json"
+raw="$H/.config/agent-director/bin/agent-director help"
+quoted="'${H//\'/\'\\\'\'}/.config/agent-director/bin/agent-director' help"
+jq -n --arg raw "$raw" --arg quoted "$quoted" '{
+    theme:"mixed-upgrade", permissions:{allow:["Bash(ls:*)"]},
+    hooks:{
+        SessionStart:[
+            {matcher:"startup", label:"keep-start", hooks:[
+                {type:"command",command:$raw,timeout:37,async:true},
+                {type:"command",command:"printf start-user",timeout:11},
+                {type:"command",command:$quoted,timeout:99}]},
+            {label:"duplicate-start", hooks:[{type:"command",command:$quoted}]},
+            {label:"keep-later-start", hooks:[
+                {type:"command",command:$raw},
+                {type:"command",command:"printf later-start-user",timeout:13}]}],
+        SessionEnd:[
+            {matcher:"logout", label:"untouched", hooks:[
+                {type:"command",command:$raw,timeout:23},
+                {type:"command",command:$quoted,timeout:29},
+                {type:"command",command:"printf logout-user"}]},
+            {matcher:"compact", label:"keep-end", hooks:[
+                {type:"command",command:$raw,timeout:41,async:false},
+                {type:"command",command:"printf end-user",timeout:17},
+                {type:"command",command:$quoted,timeout:101}]},
+            {matcher:"compact", label:"duplicate-end", hooks:[{type:"command",command:$raw}]},
+            {matcher:"compact", label:"keep-later-end", hooks:[
+                {type:"command",command:$quoted},
+                {type:"command",command:"printf later-end-user",timeout:19}]}]
+    }
+}' >"$sj"
+local_install
+report "$name-reinstall-exit-code" "$RC" "0"
+report "$name-whole-settings" "$(jq -cS . "$sj")" \
+    "$(jq -cnS --arg raw "$raw" --arg quoted "$quoted" '{
+        theme:"mixed-upgrade", permissions:{allow:["Bash(ls:*)"]},
+        hooks:{
+            SessionStart:[
+                {matcher:"startup", label:"keep-start", hooks:[
+                    {type:"command",command:$quoted,timeout:37,async:true},
+                    {type:"command",command:"printf start-user",timeout:11}]},
+                {label:"keep-later-start", hooks:[{type:"command",command:"printf later-start-user",timeout:13}]}],
+            SessionEnd:[
+                {matcher:"logout", label:"untouched", hooks:[
+                    {type:"command",command:$raw,timeout:23},
+                    {type:"command",command:$quoted,timeout:29},
+                    {type:"command",command:"printf logout-user"}]},
+                {matcher:"compact", label:"keep-end", hooks:[
+                    {type:"command",command:$quoted,timeout:41,async:false},
+                    {type:"command",command:"printf end-user",timeout:17}]},
+                {matcher:"compact", label:"keep-later-end", hooks:[{type:"command",command:"printf later-end-user",timeout:19}]}]
+        }
+    }')"
 HOOKS=""
 
 echo "[b.kym install-sh retry] summary: $pass passed, $fail failed"

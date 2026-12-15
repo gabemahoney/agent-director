@@ -296,14 +296,19 @@ type moveHome struct {
 }
 
 // newMoveHome makes a case's HOME (empty) and its tools dir and TMPDIR.
-func newMoveHome(t *testing.T) *moveHome {
+// An optional leaf exercises special HOME characters without moving the tools.
+func newMoveHome(t *testing.T, homeLeaf ...string) *moveHome {
 	t.Helper()
 	s := moveFixture(t)
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &moveHome{t: t, S: s, Root: root, Home: filepath.Join(root, "home"), Tools: filepath.Join(root, "tools"),
+	leaf := "home"
+	if len(homeLeaf) > 0 {
+		leaf = homeLeaf[0]
+	}
+	h := &moveHome{t: t, S: s, Root: root, Home: filepath.Join(root, leaf), Tools: filepath.Join(root, "tools"),
 		Tmp: filepath.Join(root, "tmp"), Pair: s.Current, Flags: []string{"--no-hooks", "--no-symlink"}, Env: map[string]string{}, Vars: map[string]string{}}
 	for _, d := range []string{h.Home, h.Tools, h.Tmp} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
