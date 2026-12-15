@@ -79,7 +79,9 @@ func TestBoundedWriterPendingCapacityFIFOAndDrain(t *testing.T) {
 		t.Errorf("closed admission: %v", err)
 	}
 	release()
-	if err := w.Close(watch); err == nil || errors.Is(err, ErrPending) {
+	if err := w.Close(watch); errors.Is(err, ErrPending) {
+		t.Fatalf("trail drain stalled until watchdog expired: %v", err)
+	} else if err == nil {
 		t.Errorf("drain must expose rejected events: %v", err)
 	}
 	rows := readLines(t, path)
