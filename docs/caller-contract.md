@@ -1151,6 +1151,11 @@ Retry once the condition the error names clears, such as that process having
 exited (an agent-director hook or delivery job ends on its own within its job
 budget); on these finished rows `kill` and `sweep` end nothing.
 
+After a container or pod restart, a human may follow
+[After a container or pod restart](operator-actions.md#after-a-container-or-pod-restart)
+for a dead recorded pid namespace. Agents must not run that administrator
+verb. This handoff changes neither `err_name` nor `err_details`.
+
 Every `resume` continues the agent's own conversation: the same instance ID,
 cwd, session and transcript, with no startup prompt replayed. A Claude resume
 switches delivery when its call's or recorded Template's current

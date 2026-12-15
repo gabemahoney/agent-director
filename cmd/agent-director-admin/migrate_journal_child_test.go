@@ -46,6 +46,34 @@ func TestMigrateJournalAdminChild(t *testing.T) {
 	} else {
 		args = flag.Args()
 	}
+	// b.fcp: namespace repair uses the same real-admin child runner. The
+	// Go function readers cannot be inherited by the once-built binary.
+	if strings.HasPrefix(seams, "pidns-") {
+		adminapi.SetPIDNamespaceReadersForTest(func() (string, bool) {
+			if seams == "pidns-syntax" {
+				os.Exit(95)
+			}
+			if seams == "pidns-own-unreadable" {
+				return "", false
+			}
+			if seams == "pidns-own" {
+				return "pid:[4026535767]", true
+			}
+			return "pid:[99]", true
+		}, func(context.Context, string) (adminapi.PIDNamespaceScan, error) {
+			switch seams {
+			case "pidns-live":
+				return adminapi.PIDNamespaceScan{LivePIDs: []int{41}}, nil
+			case "pidns-unreadable":
+				return adminapi.PIDNamespaceScan{UnverifiablePIDs: []int{42}}, nil
+			case "pidns-inventory":
+				return adminapi.PIDNamespaceScan{}, os.ErrPermission
+			default:
+				return adminapi.PIDNamespaceScan{SkippedOtherUsers: 2}, nil
+			}
+		})
+		os.Exit(run(args))
+	}
 	var toParent, fromParent *os.File
 	if seams == "signal-after-fifo" {
 		var err error

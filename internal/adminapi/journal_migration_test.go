@@ -36,6 +36,14 @@ func TestMain(m *testing.M) {
 		os.Exit(journalFixedHelperChild(os.Args[2:]))
 	}
 	sandboxguard.Require()
+	// b.fcp: reuse TestMain's helper-process dispatch for the WAL holder.
+	if len(os.Args) == 3 && os.Args[1] == "--pid-namespace-wal-writer" {
+		if err := pidNamespaceWALWriterChild(os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	os.Exit(m.Run())
 }
 

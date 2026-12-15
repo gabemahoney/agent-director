@@ -8,7 +8,8 @@ import (
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
-const currentProfileID = "codex-0166-fallback-20s-v26"
+const currentProfileID = "codex-0166-fallback-20s-v27"
+const retainedV26ProfileID = "codex-0166-fallback-20s-v26"
 const retainedV25ProfileID = "codex-0166-fallback-20s-v25"
 const retainedV24ProfileID = "codex-0166-fallback-20s-v24"
 const retainedV23ProfileID = "codex-0166-fallback-20s-v23"
@@ -37,11 +38,23 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 
 // Setup uses only this reviewed profile. A changed input stops setup;
 // updating a hash requires re-reading its contract.
-// b.e19 documents abandoned Codex permission requests and their recovery.
-// Re-read the caller contract: send behavior, the 20-second budget,
-// ResultMatches and the five source inputs are unchanged. New setup uses
-// v26; keep exact v25 through v1 maps for evidence loading only.
+// b.fcp adds a human handoff for a dead recorded pid namespace. Re-read the
+// caller contract: send behavior, the 20-second budget, ResultMatches and
+// the five source inputs are unchanged. New setup uses v27; keep exact v26
+// through v1 maps for evidence loading only.
 var contractInputs = map[string]string{
+	"docs/caller-contract.md":               "46558f68d7190df2b37b1f26e22f700b9576da2dfcfba7f7d26a1f978d9dd59a",
+	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "2de8c62c91332a29d6af36b120b3e57556ea6eb980bab5e628d975bae5f1e968",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+	"internal/store/codex_turn.go":          "8637dbda99f7a5455f8e1548d99b584168ae30ddceaf9fafc81cebac12f6a672",
+}
+
+// Keep main 545455a1's exact v26 map (b.e19), never for new setup.
+// Its caller contract documents abandoned Codex permission requests and
+// recovery; send behavior and the five source inputs are unchanged in v27.
+var retainedV26ContractInputs = map[string]string{
 	"docs/caller-contract.md":               "36e125e62e53c28b55a41164f18ee1287005773c76f5cddc7450d463de23a159",
 	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
@@ -373,6 +386,8 @@ func (p Profile) Validate() error {
 	switch p.ID {
 	case currentProfileID:
 		inputs = contractInputs
+	case retainedV26ProfileID:
+		inputs = retainedV26ContractInputs
 	case retainedV25ProfileID:
 		inputs = retainedV25ContractInputs
 	case retainedV24ProfileID:
@@ -452,7 +467,7 @@ func (p Profile) ResultMatches(path, form string, c runner.Command, data []byte)
 	}
 	// b.jf1: profiles before v22 described waiting transport success only.
 	// Manual input keeps its narrower result contract in every profile.
-	if form != "ordinary" || path == "waiting" && p.ID != currentProfileID && p.ID != retainedV25ProfileID && p.ID != retainedV24ProfileID && p.ID != retainedV23ProfileID && p.ID != retainedV22ProfileID {
+	if form != "ordinary" || path == "waiting" && p.ID != currentProfileID && p.ID != retainedV26ProfileID && p.ID != retainedV25ProfileID && p.ID != retainedV24ProfileID && p.ID != retainedV23ProfileID && p.ID != retainedV22ProfileID {
 		return false
 	}
 	var name string

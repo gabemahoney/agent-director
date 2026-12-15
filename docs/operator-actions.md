@@ -3,7 +3,7 @@
 Human-only procedures. Automated callers (programs, scripts, agents, MCP
 clients) must not perform them.
 
-`kill-finished`, `delete`, `migrate-journal`, `snapshot-store`, `version-facts`,
+`kill-finished`, `delete`, `forget-pid-namespace`, `migrate-journal`, `snapshot-store`, `version-facts`,
 `publish-version`, `rollback-version` and `list-versions` are verbs of `agent-director-admin`
 (`~/.config/agent-director/admin/agent-director-admin`, never on PATH). Run it by that
 full path, only with a human's explicit approval for that run.
@@ -36,6 +36,82 @@ the store folder unchanged; with another `db_path`, use that file:
 ```
 
 If it fails, run it again.
+
+## After a container or pod restart
+
+Use this procedure when `resume`, reuse, `pause` or `delete` refuses because
+an owned helper cannot be checked gone after a container or pod restart.
+An agent must hand this procedure to a human. Each administrator command
+below requires a human's explicit approval for that specific run.
+
+1. Identify the recorded namespace. Use the refusal's instance id and pid
+   to find its `ad.launch.exit_refused` trail record:
+
+   ```sh
+   jq -c 'select(.event == "ad.launch.exit_refused" and .instance_id == "<id>") | {verb, cause, role, pid, recorded_pid_namespace, reader_pid_namespace}' ~/.config/agent-director/ad-trail.jsonl
+   readlink /proc/self/ns/pid
+   ```
+
+   `recorded_pid_namespace` is the candidate to forget; `readlink` prints
+   this box's own namespace. Copy the recorded `pid:[<digits>]` exactly.
+   A null value, an unknown reader or a namespace equal to this box's does
+   not qualify. A missing pid alone does not establish that its namespace died.
+2. Establish that the old container or pod and its namespace are gone.
+   Attest that you are running as the agents' user, the store is private to
+   this deployment, and no other container or host shares it. The scan proves
+   only **no visible holder**, not global absence: sibling containers may be
+   invisible. If you cannot make that attestation, stop for the deployment's
+   operator; do not clear the namespace.
+3. Snapshot the actual configured store first (`[store] db_path` when set).
+   Choose a new private backup directory outside the install directory:
+
+   ```sh
+   mkdir -m 700 /absolute/new-namespace-snapshot
+   ~/.config/agent-director/admin/agent-director-admin --store-path /absolute/actual-state.db snapshot-store --directory /absolute/new-namespace-snapshot
+   ```
+
+   Continue only after success. Keep this snapshot for recovery; the repair
+   command makes no backup.
+4. Substitute the recorded namespace for `pid:[N]` and run the check:
+
+   ```sh
+   ~/.config/agent-director/admin/agent-director-admin --store-path /absolute/actual-state.db forget-pid-namespace --pid-namespace 'pid:[N]' --check-only
+   ```
+
+   Check `matched_rows`, `counts_by_role` and `instance_ids`. Check-only runs
+   every safety check and counts from a disposable private snapshot; it
+   changes no source store, sidecar or trail. `cleared_rows` is zero.
+5. With explicit human approval for this real run, repeat without check-only:
+
+   ```sh
+   ~/.config/agent-director/admin/agent-director-admin --store-path /absolute/actual-state.db forget-pid-namespace --pid-namespace 'pid:[N]'
+   ```
+
+   It clears the recorded namespace on every matching process role, including
+   retained launches, and reports `cleared_rows`. It is idempotent: a repeat
+   succeeds with zero matches. Every admitted real attempt writes
+   `ad.admin.forget_pid_namespace`, including a refusal or failure.
+6. Retry the original `resume` with the same options, including Claude's
+   delivery selection. Process identities are checked again; this procedure
+   does not establish their exit or authorize ignoring another refusal.
+
+Safety refusals are `ErrPIDNamespaceForgetRefused`, with
+`details.refusal.reason`:
+
+| Reason | Meaning and action |
+|--------|--------------------|
+| `unsupported_platform` | Linux pid namespaces are required. Stop; use an operator environment that supports them and satisfies the attestation above. |
+| `own_namespace_unreadable` | This process's namespace could not be read. Restore `/proc` access as the agents' user, then check again. |
+| `own_namespace` | The argument names this box's namespace. Do not forget it; recheck the recorded namespace and restart evidence. |
+| `namespace_live` | A visible process holds that namespace, regardless of its user. Do not clear it; resolve the surviving container or process first. |
+| `process_namespace_unreadable` | A same-user or unknown-owner process could not be checked and was not proven gone. Restore visibility or resolve that process, then check again. |
+| `inventory_unreadable` | The `/proc` inventory could not complete. Restore access, then check again. |
+
+Unreadable other-user entries are skipped and counted in
+`skipped_other_users`; they do not strengthen the visibility claim.
+A missing or malformed `--pid-namespace` is `ErrInvalidFlags`. Store and
+configuration failures keep their existing error names: fix the named failure
+and rerun the check before approving another real attempt.
 
 ## Inspect and end a session by hand
 
@@ -331,7 +407,9 @@ On a live row, end the agent with `agent-director kill --instance-id <id>`
 instead), run `agent-director sweep`, then run `delete` again, following the
 [live-row sequence and pending grace](caller-contract.md) and each error's class. On a finished
 row, where `kill` ends nothing, run `delete` again once its processes have
-exited. A hook or delivery job that outlives the agent keeps the refusal until
+exited. For a dead recorded namespace, follow
+[After a container or pod restart](#after-a-container-or-pod-restart).
+A hook or delivery job that outlives the agent keeps the refusal until
 it exits. Once deleted, the row's Held Messages end `not_started` with reason
 `record_deleted` ([caller contract](caller-contract.md#launch-end-resume-and-reuse)).
 A row of an agent busy send does not cover is deleted as before.

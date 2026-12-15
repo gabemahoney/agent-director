@@ -190,6 +190,9 @@ func (k *killRun) recordExit() error {
 		return fmt.Errorf("instance %s: the agent process is gone but recording its busy-send Launch End failed (%v); a later sweep records it", k.id, err)
 	}
 	ev, refusal, err := busySendExitForLaunch(context.Background(), st, k.pc, k.id, k.row.Identity.Token, store.DefaultLockWait)
+	if refusal != nil {
+		emitBusySendExitRefusal(context.Background(), k.id, "kill", refusal)
+	}
 	if err != nil || refusal != nil || ev == nil {
 		return nil
 	}

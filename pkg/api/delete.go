@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 
 	"github.com/gabemahoney/agent-director/internal/adminapi"
@@ -121,6 +122,7 @@ func deleteCovered(s deleteStore, covered coveredDeleteStore, pc ProcChecker, id
 	}
 	ev, refusal := judgeBusySendExit(pc, scope)
 	if refusal != nil {
+		emitBusySendExitRefusal(context.Background(), id, "delete", refusal)
 		return deleteResultNotDeletable, true
 	}
 	res, err := covered.DeleteBusySendCovered(id, row.Snapshot, ev)

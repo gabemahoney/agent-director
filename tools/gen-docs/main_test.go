@@ -156,6 +156,11 @@ func TestGenerate_AdminReference(t *testing.T) {
 	for _, path := range []string{filepath.Join(generateDocs(t, nil), "admin-reference.md"), filepath.Join("..", "..", "docs", "admin-reference.md")} {
 		t.Run(path, func(t *testing.T) {
 			raw := readDoc(t, path)
+			// b.fcp: pin the new operator procedure independently of metadata,
+			// so dropping the verb from both metadata and docs cannot pass.
+			mustContain(t, path, raw, "\n## forget-pid-namespace\n")
+			mustContain(t, path, raw, "--pid-namespace")
+			mustContain(t, path, raw, "--check-only")
 			lines := strings.Split(raw, "\n")
 			if lines[0] != genHeader {
 				t.Errorf("%s: first line = %q; want the do-not-edit header", path, lines[0])
