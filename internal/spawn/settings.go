@@ -155,9 +155,10 @@ const sessionStartHookTimeoutSeconds = 600
 // program path, not shell text, so it is never quoted (a quoted path would
 // name a file that does not exist).
 //
-// The inject_help_hook SessionStart entry is unchanged and stays in shell
-// form ("command":"<install path> help", through quoteIfWhitespace): it
-// writes nothing, so its parent process does not matter.
+// The inject_help_hook SessionStart entry stays in shell form
+// ("command":"<quoted install path> help", through quoteHelpHookPath): it
+// writes nothing, so its parent process does not matter. Shell specials in
+// the path are single-quoted; exec-form paths above remain verbatim.
 //
 // A covered Claude Launch (r.BusySendCovered; SR-3.4) also gets the owned
 // FileChanged entry, in exec form with "asyncRewake": true and no timeout
@@ -257,7 +258,7 @@ func synthesizeSettings(r Resolved, cfg config.Config) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("resolve help-hook binary path: %w", err)
 		}
-		bin = quoteIfWhitespace(bin)
+		bin = quoteHelpHookPath(bin)
 		helpEntry := map[string]any{
 			"hooks": []any{
 				map[string]any{"type": "command", "command": bin + " help"},
@@ -346,32 +347,16 @@ var helpHookBinPath = func() (string, error) {
 	return layout.Join(home, layout.BinDir, layout.BinaryName), nil
 }
 
-// quoteIfWhitespace defensively double-quotes a path that contains
-// whitespace. It is used ONLY for the shell-form inject_help_hook entry,
-// whose `command` is shell text; the exec-form agent-director hooks carry
-// the path verbatim and are never quoted (SR-22.9). The install skill
-// rejects whitespace install destinations (SRD §4.3) so this branch is
-// unreachable in production; the quoting is here so a hand-edited install
-// of the binary under (e.g.) "/Users/some name/bin/agent-director" cannot
-// trigger a split-on-space bug in the shell Claude Code runs that entry
-// under.
-func quoteIfWhitespace(p string) string {
-	if !strings.ContainsAny(p, " \t\n") {
-		return p
-	}
-	// Wrap in double quotes and escape any internal quotes / backslashes.
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range p {
-		switch r {
-		case '\\':
-			b.WriteString(`\\`)
-		case '"':
-			b.WriteString(`\"`)
-		default:
-			b.WriteRune(r)
+// quoteHelpHookPath uses the installer's POSIX shell rule: paths containing
+// only [A-Za-z0-9_@%+=:,./-] stay bare; all others are single-quoted, with
+// embedded apostrophes escaped outside the quotes. Only the shell-form help
+// hook uses it; exec-form hook paths stay verbatim (SR-22.9).
+func quoteHelpHookPath(p string) string {
+	for _, c := range p {
+		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.ContainsRune("_@%+=:,./-", c) {
+			continue
 		}
+		return "'" + strings.ReplaceAll(p, "'", "'\\''") + "'"
 	}
-	b.WriteByte('"')
-	return b.String()
+	return p
 }

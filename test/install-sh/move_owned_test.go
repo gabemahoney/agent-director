@@ -754,22 +754,24 @@ func TestOwnedMCPNotInPreflight(t *testing.T) {
 // old directory's binary beside entries that are not AD's.
 func ownedSettings(h *moveHome) string {
 	old := filepath.Join(h.Old, "bin", "agent-director")
+	help, _ := json.Marshal(moveHelpCommand(old))
+	wrapper, _ := json.Marshal("/opt/wrapper " + old + " help")
 	return fmt.Sprintf(`{
   "model": "opus",
   "hooks": {
     "SessionStart": [
-      {"hooks": [{"type": "command", "command": "%[1]s help"}]},
+      {"hooks": [{"type": "command", "command": %[1]s}]},
       {"matcher": "startup", "hooks": [{"type": "command", "command": "/usr/local/bin/my-start"}]},
-      {"hooks": [{"type": "command", "command": "/opt/wrapper %[1]s help"}]}
+      {"hooks": [{"type": "command", "command": %[2]s}]}
     ],
     "SessionEnd": [
-      {"matcher": "compact", "hooks": [{"type": "command", "command": "%[1]s help"}]},
+      {"matcher": "compact", "hooks": [{"type": "command", "command": %[1]s}]},
       {"hooks": [{"type": "command", "command": "/usr/local/bin/my-end"}]}
     ]
   },
   "permissions": {"allow": ["Bash(ls:*)"]}
 }
-`, old)
+`, help, wrapper)
 }
 
 func ownedParse(t *testing.T, s string) any {
@@ -811,11 +813,12 @@ func ownedDirNames(t *testing.T, dir string) []string {
 // TestOwnedSettingsHooks: after the move, hooks on drop the entries naming the
 // old directory's binary and add the new ones, keeping every other entry and
 // the file's mode, with no backup (b.f3n); --no-hooks leaves the file byte for
-// byte and prints the fix.
+// byte and prints the fix. b.dut covers quoted old-directory paths and follows
+// the exact quoted replacement advice by rerunning without --no-hooks.
 func TestOwnedSettingsHooks(t *testing.T) {
-	setup := func(t *testing.T, flags []string) (*moveHome, string) {
+	setup := func(t *testing.T, flags []string, leaf ...string) (*moveHome, string) {
 		t.Helper()
-		h := newMoveHome(t)
+		h := newMoveHome(t, leaf...)
 		ownedClaude(t, h, "", "none-found-many-others")
 		ownedWorkDir(t, h)
 		h.Flags = flags
@@ -823,51 +826,47 @@ func TestOwnedSettingsHooks(t *testing.T) {
 		return h, filepath.Join(h.Home, ".claude", "settings.json")
 	}
 
-	t.Run("hooks-on-replace-the-old-entries", func(t *testing.T) {
-		h, path := setup(t, []string{"--no-symlink"})
-		orig := ownedSettings(h)
-		h.Write(path, orig, 0o600)
-		res := h.Install()
-		moveWant{Code: 0, Stdout: []string{"hooks   : injected into " + path, "removed 2 hook entries that named the old directory's binary"}}.Check(t, h, res)
-		help := ownedCanonical(h) + " help"
+	checkMoved := func(t *testing.T, h *moveHome, path string, wantMode os.FileMode) {
+		t.Helper()
+		help := moveHelpCommand(ownedCanonical(h))
 		old := filepath.Join(h.Old, "bin", "agent-director")
+		wrapper, _ := json.Marshal("/opt/wrapper " + old + " help")
+		helpJSON, _ := json.Marshal(help)
 		want := ownedParse(t, fmt.Sprintf(`{
   "model": "opus",
   "hooks": {
     "SessionStart": [
       {"matcher": "startup", "hooks": [{"type": "command", "command": "/usr/local/bin/my-start"}]},
-      {"hooks": [{"type": "command", "command": "/opt/wrapper %s help"}]},
-      {"hooks": [{"type": "command", "command": %q}]}
+      {"hooks": [{"type": "command", "command": %s}]},
+      {"hooks": [{"type": "command", "command": %s}]}
     ],
     "SessionEnd": [
       {"hooks": [{"type": "command", "command": "/usr/local/bin/my-end"}]},
-      {"matcher": "compact", "hooks": [{"type": "command", "command": %q}]}
+      {"matcher": "compact", "hooks": [{"type": "command", "command": %s}]}
     ]
   },
   "permissions": {"allow": ["Bash(ls:*)"]}
-}`, old, help, help))
+}`, wrapper, helpJSON, helpJSON))
 		got, mode := ownedFileBytes(t, path)
 		if !reflect.DeepEqual(ownedParse(t, got), want) {
 			t.Errorf("settings.json after the install:\n%s\nwant (as JSON):\n%v", got, want)
 		}
-		if mode != 0o600 {
-			t.Errorf("settings.json mode = %v, want 0600", mode)
-		}
-		// No command that starts with the old binary's path is left (the entry
-		// whose command only holds it after another program is not AD's).
-		var left []string
-		for _, m := range regexp.MustCompile(`"command":\s*"([^"]*)"`).FindAllStringSubmatch(got, -1) {
-			if strings.HasPrefix(m[1], old) {
-				left = append(left, m[1])
-			}
-		}
-		if len(left) > 0 {
-			t.Errorf("settings.json still has commands starting with %s: %v", old, left)
+		if mode != wantMode {
+			t.Errorf("settings.json mode = %v, want %v", mode, wantMode)
 		}
 		if names := ownedDirNames(t, filepath.Dir(path)); !reflect.DeepEqual(names, []string{"settings.json"}) {
 			t.Errorf("~/.claude holds %v, want settings.json alone (no backup, no temp file)", names)
 		}
-	})
+	}
+	for _, leaf := range []string{"home", `h'"q`} {
+		t.Run("hooks-on-replace-the-old-entries/"+leaf, func(t *testing.T) {
+			h, path := setup(t, []string{"--no-symlink"}, leaf)
+			h.Write(path, ownedSettings(h), 0o600)
+			res := h.Install()
+			moveWant{Code: 0, Stdout: []string{"hooks   : injected into " + path, "removed 2 hook entries that named the old directory's binary"}}.Check(t, h, res)
+			checkMoved(t, h, path, 0o600)
+		})
+	}
 
 	t.Run("hooks-on-with-no-old-entries-print-no-removal", func(t *testing.T) {
 		h, path := setup(t, []string{"--no-symlink"})
@@ -875,36 +874,61 @@ func TestOwnedSettingsHooks(t *testing.T) {
 		res := h.Install()
 		moveWant{Code: 0, Stdout: []string{"hooks   : injected into " + path}, NoStdout: []string{"removed", "old directory's binary"}}.Check(t, h, res)
 		got, _ := ownedFileBytes(t, path)
-		if !strings.Contains(got, "/usr/local/bin/my-start") || !strings.Contains(got, ownedCanonical(h)+" help") {
+		help, _ := json.Marshal(moveHelpCommand(ownedCanonical(h)))
+		if !strings.Contains(got, "/usr/local/bin/my-start") || !strings.Contains(got, string(help)) {
 			t.Errorf("settings.json lacks the kept entry or the new ones:\n%s", got)
 		}
 	})
 
-	t.Run("no-hooks-leaves-the-file-and-prints-the-fix", func(t *testing.T) {
-		h, path := setup(t, []string{"--no-hooks", "--no-symlink"})
-		orig := ownedSettings(h)
-		h.Write(path, orig, 0o640)
-		res := h.Install()
-		old := filepath.Join(h.Old, "bin", "agent-director")
-		moveWant{Code: 0,
-			Stdout: []string{
-				"hooks   : skipped (--no-hooks)",
-				"holds hook entries that name the old directory's binary",
-				"    SessionStart: " + old + " help",
-				"    SessionEnd: " + old + " help",
-				"Fix: re-run this install without --no-hooks",
-				ownedCanonical(h),
-			},
-			NoStdout: []string{"/opt/wrapper", "my-start", "my-end"},
-		}.Check(t, h, res)
-		got, mode := ownedFileBytes(t, path)
-		if got != orig || mode != 0o640 {
-			t.Errorf("settings.json changed (mode %v):\n%s", mode, got)
-		}
-		if names := ownedDirNames(t, filepath.Dir(path)); !reflect.DeepEqual(names, []string{"settings.json"}) {
-			t.Errorf("~/.claude holds %v, want settings.json alone (no backup, no temp file)", names)
-		}
-	})
+	for _, leaf := range []string{"home", `h'"q`} {
+		t.Run("no-hooks-leaves-the-file-and-prints-the-fix/"+leaf, func(t *testing.T) {
+			h, path := setup(t, []string{"--no-hooks", "--no-symlink"}, leaf)
+			orig := ownedSettings(h)
+			h.Write(path, orig, 0o640)
+			res := h.Install()
+			old := filepath.Join(h.Old, "bin", "agent-director")
+			oldHelp := moveHelpCommand(old)
+			const fixPrefix = "    Fix: re-run this install without --no-hooks (it removes them and adds the new ones), or edit each command to start with "
+			const fixSuffix = " (or delete the entry)."
+			advice := fixPrefix + strings.TrimSuffix(moveHelpCommand(ownedCanonical(h)), " help") + fixSuffix
+			report := "  hooks   : " + path + " holds hook entries that name the old directory's binary (" + old + "), which this upgrade replaced; they were left as they are:\n" +
+				"    SessionStart: " + oldHelp + "\n    SessionEnd: " + oldHelp + "\n" + advice + "\n"
+			moveWant{Code: 0,
+				Stdout: []string{
+					"hooks   : skipped (--no-hooks)",
+					report,
+				},
+				NoStdout: []string{"/opt/wrapper", "my-start", "my-end"},
+			}.Check(t, h, res)
+			got, mode := ownedFileBytes(t, path)
+			if got != orig || mode != 0o640 {
+				t.Errorf("settings.json changed (mode %v):\n%s", mode, got)
+			}
+			if names := ownedDirNames(t, filepath.Dir(path)); !reflect.DeepEqual(names, []string{"settings.json"}) {
+				t.Errorf("~/.claude holds %v, want settings.json alone (no backup, no temp file)", names)
+			}
+			// Run the replacement path from the actual advice, with the help
+			// argument retained as a caller editing the old command would do.
+			for _, line := range strings.Split(res.Stdout, "\n") {
+				if strings.HasPrefix(line, fixPrefix) && strings.HasSuffix(line, fixSuffix) {
+					replacement := strings.TrimSuffix(strings.TrimPrefix(line, fixPrefix), fixSuffix)
+					direct := h.Run(ownedCanonical(h), "help")
+					moveWant{Code: 0}.Check(t, h, direct)
+					for _, shell := range []string{"sh", "bash"} {
+						run := h.Run(shell, "-c", replacement+" help")
+						if run.Code != 0 || run.Stdout != direct.Stdout || run.Stderr != direct.Stderr {
+							t.Errorf("%s running the advised replacement = %+v; want installed help %+v", shell, run, direct)
+						}
+					}
+				}
+			}
+			// Follow the reported option literally, retaining the other install flags.
+			h.Flags = []string{"--no-symlink"}
+			follow := h.Install()
+			moveWant{Code: 0, Stdout: []string{"removed 2 hook entries that named the old directory's binary"}}.Check(t, h, follow)
+			checkMoved(t, h, path, 0o640)
+		})
+	}
 
 	t.Run("no-hooks-with-no-old-entries-prints-nothing-about-hooks", func(t *testing.T) {
 		h, path := setup(t, []string{"--no-hooks", "--no-symlink"})
