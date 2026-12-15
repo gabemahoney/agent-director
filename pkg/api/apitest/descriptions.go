@@ -38,9 +38,11 @@ import (
 
 // DescCase is one SR-1.4 description case: Name (shown in every failure),
 // the phrases the description must contain, the case's own must-not phrases
-// (case-insensitive, whole words where they are words) and values it must
-// never carry (exact substrings, such as the id itself). Only an
-// ErrTmuxKillFailed case (DescKillWaitExpired, DescKillUncheckable,
+// (case-insensitive, whole words where they are words) and values it must never
+// carry (exact substrings, such as the id itself). Must-not phrases without a
+// UUID-shaped value ignore UUIDs in the text; phrases containing one match the
+// original text, preserving explicit session-name exclusions.
+// Only an ErrTmuxKillFailed case (DescKillWaitExpired, DescKillUncheckable,
 // DescKillNoPane) allows "retry kill later". An unanswered case
 // (DescCallTimeout, DescUnrecognisedReply, DescHeldAmbiguous) is an
 // ErrTmuxUnresponsive whose retry guidance AfterHeldName replaces.
@@ -144,6 +146,9 @@ var (
 // description may carry (SR-1.4).
 var labelValue = regexp.MustCompile(`\bad1 [0-9a-f]{16}\b`)
 
+// descriptionUUID matches UUID-shaped values, whose hex groups are not prose.
+var descriptionUUID = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+
 func concatForms(lists ...[]form) []form {
 	var out []form
 	for _, l := range lists {
@@ -197,7 +202,9 @@ func AssertAgentTextCase(t testing.TB, what, text string, c DescCase) {
 }
 
 // checkPhrases checks text for c's required phrases, must-not phrases and
-// forbid values (c.Forbid and forbid). label names the text in failures.
+// forbid values (c.Forbid and forbid). Must-not phrases without a UUID-shaped
+// value match text with UUIDs masked; phrases containing one and all other
+// checks use the original text. label names the text in failures.
 func checkPhrases(t testing.TB, label, text string, c DescCase, forbid ...string) {
 	t.Helper()
 	for _, p := range c.Require {
@@ -210,11 +217,16 @@ func checkPhrases(t testing.TB, label, text string, c DescCase, forbid ...string
 			t.Errorf("%s: missing required phrase %q (any case) in %q", label, p, text)
 		}
 	}
+	prose := descriptionUUID.ReplaceAllString(text, "\x00")
 	for _, p := range c.MustNot {
 		if p == "" {
 			continue
 		}
-		if m := mustNotPattern(p).FindString(text); m != "" {
+		matchText := prose
+		if descriptionUUID.MatchString(p) {
+			matchText = text
+		}
+		if m := mustNotPattern(p).FindString(matchText); m != "" {
 			t.Errorf("%s: contains must-not phrase %q (%q) in %q", label, p, m, text)
 		}
 	}
