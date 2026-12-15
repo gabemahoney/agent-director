@@ -84,8 +84,11 @@ type MakeTemplateParams struct {
 	// ConfirmFromTranscripts relies on agent internals with no published
 	// contract and may change without notice. Changes to this setting or
 	// its reports are not breaking changes.
-	SendMode               *string
-	ConfirmedDelivery      *bool
+	SendMode *string
+	// ConfirmedDelivery is the Agent Default to store; nil stores no key.
+	ConfirmedDelivery *bool
+	// ConfirmFromTranscripts is the experimental setting to store; nil stores
+	// no key.
 	ConfirmFromTranscripts *bool
 }
 

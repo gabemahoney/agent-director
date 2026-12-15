@@ -84,6 +84,8 @@ type signalPauseEnd struct {
 	row Spawn
 }
 
+// MarkEndedIfSameLifeFrom runs the bounded terminal write for the signalled
+// Launch.
 func (s signalPauseEnd) MarkEndedIfSameLifeFrom(_ string, _ RowSnapshot, exit store.ProcessExit) (string, CondResult, bool, error) {
 	prior, res, err := s.st.MarkSignalPauseEndedWithin(s.b.ctx, s.row, exit, s.b.wait())
 	return prior, res, err == nil && res == store.CondApplied, err

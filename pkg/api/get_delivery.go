@@ -23,7 +23,9 @@ type GetDeliveryParams struct {
 // the Message's current Result, or unknown or retention_expired, with Result
 // null.
 type GetDeliveryResult struct {
-	Lookup string          `json:"lookup"`
+	// Lookup is found, unknown or retention_expired.
+	Lookup string `json:"lookup"`
+	// Result is the Message's current Result when found; null otherwise.
 	Result *DeliveryResult `json:"result"`
 }
 

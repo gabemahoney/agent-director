@@ -37,12 +37,14 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 // Setup uses only this reviewed profile. A changed input stops setup;
 // updating a hash requires re-reading its contract.
 // b.ajo clarifies Claude's permanently unsighted wake and Launch End recovery.
-// Re-read the caller contract: send behavior, the 20-second budget,
-// ResultMatches and the five source inputs are unchanged. New setup uses v25;
-// keep exact v24 through v1 maps for evidence loading only.
+// Re-read the caller contract: send behavior, the 20-second budget and
+// ResultMatches are unchanged. b.a44 (main 6dcf1ab3) changed only doc
+// comments in pkg/api/sendkeys.go, so v25 records its new hash; the other
+// four source inputs are unchanged. New setup uses v25; keep exact v24
+// through v1 maps for evidence loading only.
 var contractInputs = map[string]string{
 	"docs/caller-contract.md":               "050bfd02e47548897238134185fda347027ca05ae024e70f9559f1aebb0179c1",
-	"pkg/api/sendkeys.go":                   "24384ecbdcabb0e3afc494cfb0d83a2f4d8bcbb465d37f08ac64950237cf18e4",
+	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
 	"pkg/api/sendkeys_legacy_submission.go": "2de8c62c91332a29d6af36b120b3e57556ea6eb980bab5e628d975bae5f1e968",
 	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",

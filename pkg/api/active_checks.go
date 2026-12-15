@@ -1122,6 +1122,8 @@ func (r *activeReadStore) finish() error {
 	return first
 }
 
+// GetSpawn returns the selected row or its projection error; an unknown id is
+// ErrSpawnNotFound.
 func (r *activeReadStore) GetSpawn(id string) (Spawn, error) {
 	if r.projectionErr != nil {
 		return Spawn{}, r.projectionErr
@@ -1138,16 +1140,24 @@ func (r *activeReadStore) GetSpawn(id string) (Spawn, error) {
 	}
 	return Spawn{}, fmt.Errorf("%w: %s", store.ErrSpawnNotFound, id)
 }
+
+// GetSpawnState returns the selected row's state through GetSpawn.
 func (r *activeReadStore) GetSpawnState(id string) (string, error) {
 	row, err := r.GetSpawn(id)
 	return row.State, err
 }
+
+// GetSpawnSettled returns GetSpawn's projection without another settle read.
 func (r *activeReadStore) GetSpawnSettled(id string, _ store.SettleRead) (Spawn, error) {
 	return r.GetSpawn(id)
 }
+
+// SpawnStatusRow returns GetSpawn's projection without another settle read.
 func (r *activeReadStore) SpawnStatusRow(id string, _ store.SettleRead) (Spawn, error) {
 	return r.GetSpawn(id)
 }
+
+// ListSpawns returns the fixed selection, ignoring the supplied filters.
 func (r *activeReadStore) ListSpawns(_ ListFilters) ([]Spawn, error) {
 	if r.projectionErr != nil {
 		return nil, r.projectionErr
@@ -1158,6 +1168,9 @@ func (r *activeReadStore) ListSpawns(_ ListFilters) ([]Spawn, error) {
 	}
 	return out, nil
 }
+
+// PermissionRequestsForSpawn returns checked requests, falling back to the
+// source reader.
 func (r *activeReadStore) PermissionRequestsForSpawn(id string) ([]PermissionRow, error) {
 	checked := r.byID[id]
 	if checked == nil {
@@ -1195,9 +1208,15 @@ func activePermissionReader(source any) func(string) ([]PermissionRow, error) {
 	}
 	return nil
 }
+
+// PermissionRequestsForSpawnWithin delegates to PermissionRequestsForSpawn,
+// ignoring the wait.
 func (r *activeReadStore) PermissionRequestsForSpawnWithin(id string, _ time.Duration) ([]PermissionRow, error) {
 	return r.PermissionRequestsForSpawn(id)
 }
+
+// OpenPermissionRequestsForSpawn returns only requests that still await an
+// answer.
 func (r *activeReadStore) OpenPermissionRequestsForSpawn(id string) ([]PermissionRow, error) {
 	rows, err := r.PermissionRequestsForSpawn(id)
 	var out []PermissionRow
@@ -1220,6 +1239,8 @@ func (r *activeReadStore) captureSessionHistory(checked *activeCheckedRow) {
 	}
 }
 
+// ListSessionHistory reuses matching captured history or reads it from the
+// source.
 func (r *activeReadStore) ListSessionHistory(id string, life int64) ([]SessionHistoryEntry, error) {
 	if checked := r.byID[id]; checked != nil && checked.row.LifeNumber == life {
 		if history := checked.history; history != nil {
@@ -1242,9 +1263,13 @@ func readActiveSessionHistory(source any, id string, life int64) ([]SessionHisto
 	}
 	return source.(GetStore).ListSessionHistory(id, life)
 }
+
+// ObserveNeedsIntelligence returns the selected row's captured display detail.
 func (r *activeReadStore) ObserveNeedsIntelligence(row Spawn, _ []store.PermissionSample, _ time.Time, _ store.SettleRead) (store.DisplayDetail, map[string]string, error) {
 	return r.byID[row.InstanceID].display, nil, nil
 }
+
+// ObserveIdleScreen returns the selected row's captured display detail.
 func (r *activeReadStore) ObserveIdleScreen(row Spawn, _ store.PaneSample, _ time.Time, _ time.Duration, _ store.SettleRead) (store.DisplayDetail, map[string]string, error) {
 	return r.byID[row.InstanceID].display, nil, nil
 }
