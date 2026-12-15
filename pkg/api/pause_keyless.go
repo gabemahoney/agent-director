@@ -575,6 +575,7 @@ func (r *pauseRun) awaitLaunchExit(b keylessBudget, st keylessPauseStore, row Sp
 	var running *busySendExitRefusal
 	changed := false
 	stillRunning := func(ref *busySendExitRefusal) error {
+		emitBusySendExitRefusal(b.ctx, instanceID, "pause", ref)
 		return notPausable(instanceID, "the agent exited but "+ref.describe()+", so its keyless shutdown is not established; inspect with get, and retry pause "+ref.clears(),
 			ref.cause, &sent)
 	}
@@ -602,11 +603,13 @@ func (r *pauseRun) awaitLaunchExit(b keylessBudget, st keylessPauseStore, row Sp
 		running = nil
 		switch {
 		case refusal != nil && refusal.cause == exitCauseLaunchChanged:
+			emitBusySendExitRefusal(b.ctx, instanceID, "pause", refusal)
 			return notPausable(instanceID, "the agent exited but its Launch was replaced before its keyless shutdown was established; nothing more was recorded; inspect with get",
 				pauseCauseLaunchChanged, &sent)
 		case refusal != nil && refusal.cause == exitCauseProcessRunning:
 			running = refusal
 		case refusal != nil:
+			emitBusySendExitRefusal(b.ctx, instanceID, "pause", refusal)
 			// The agent is gone and the row may be finished already, where kill
 			// is a no-op and sweep ends no process, so the advice names the
 			// condition that clears the refusal (decision 16).

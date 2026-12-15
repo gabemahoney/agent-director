@@ -322,6 +322,7 @@ func reuseChangeAndLaunch(d reuseDeps, r spawn.Resolved, ex reuseExamined) (Spaw
 		return SpawnResult{}, reuseChangeError(id, err)
 	}
 	if refusal != nil {
+		emitBusySendExitRefusal(context.Background(), id, "spawn", refusal)
 		return SpawnResult{}, reuseExitError(id, refusal.describe(), refusal.clears())
 	}
 

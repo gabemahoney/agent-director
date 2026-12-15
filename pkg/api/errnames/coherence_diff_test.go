@@ -101,17 +101,18 @@ func computeCoherenceDiff(
 	//                         binaries write them outside any verb handler, so
 	//                         no callable verb lists them (b.cm7).
 	check3Exceptions := map[string]struct{}{
-		"ErrInternal":                {},
-		"ErrInvalidFlags":            {},
-		"ErrConfigMalformed":         {},
-		"ErrSchemaMismatch":          {},
-		"ErrSchemaMigrationRequired": {},
-		"ErrOldLayout":               {},
-		"ErrJournalMigrationRefused": {},
-		"ErrVersionInstallRefused":   {},
-		"ErrUnknownVerb":             {},
-		"ErrJSONMarshal":             {},
-		"ErrTrailWrite":              {},
+		"ErrInternal":                  {},
+		"ErrInvalidFlags":              {},
+		"ErrConfigMalformed":           {},
+		"ErrSchemaMismatch":            {},
+		"ErrSchemaMigrationRequired":   {},
+		"ErrOldLayout":                 {},
+		"ErrJournalMigrationRefused":   {},
+		"ErrPIDNamespaceForgetRefused": {}, // b.fcp: operator-only, no callable Client verb.
+		"ErrVersionInstallRefused":     {},
+		"ErrUnknownVerb":               {},
+		"ErrJSONMarshal":               {},
+		"ErrTrailWrite":                {},
 	}
 	for _, name := range catalogNames {
 		if _, excepted := check3Exceptions[name]; excepted {

@@ -291,3 +291,28 @@ func TestClassifyJournalRefusalAdministratorOnly(t *testing.T) {
 		t.Fatal("administrator refusal gained a public API sentinel")
 	}
 }
+
+// b.fcp: the repair's typed refusal is catalogued for admin JSON envelopes,
+// without becoming a public lifecycle error or manifest capability.
+func TestClassifyPIDNamespaceForgetRefusalAdministratorOnly(t *testing.T) {
+	const name = "ErrPIDNamespaceForgetRefused"
+	refusal := &adminapi.PIDNamespaceForgetRefusal{Reason: "namespace_live"}
+	for _, err := range []error{refusal, fmt.Errorf("administrator: %w", refusal)} {
+		got, description := errnames.Classify(err)
+		if got != name || description != err.Error() {
+			t.Errorf("Classify(%v) = (%q, %q); want %q with original detail", err, got, description, name)
+		}
+	}
+	for _, verb := range manifest.CallableVerbs() {
+		if verb.Name == "forget-pid-namespace" || slices.Contains(verb.ErrorNames, name) {
+			t.Errorf("namespace repair leaked into callable verb %s", verb.Name)
+		}
+	}
+	exported, err := errnames.ScanExportedSentinels("../")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(exported, name) {
+		t.Fatal("admin refusal gained a public API sentinel")
+	}
+}

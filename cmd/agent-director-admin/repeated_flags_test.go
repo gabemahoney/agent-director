@@ -33,8 +33,9 @@ func TestB51hAdminRepeatedFlag(t *testing.T) {
 				t.Run(fs.Name()+"/"+f.Name+"/"+form, func(t *testing.T) {
 					home, base := t.TempDir(), t.TempDir()
 					values := map[string]string{
-						"instance-id": "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",
-						"backup-dir":  filepath.Join(base, "backup"), "directory": filepath.Join(base, "snapshot"),
+						"pid-namespace": "pid:[4026535767]", // b.fcp: otherwise-valid repair arguments.
+						"instance-id":   "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",
+						"backup-dir":    filepath.Join(base, "backup"), "directory": filepath.Join(base, "snapshot"),
 						"busy-timeout-ms": "1", "binary": filepath.Join(base, "candidate"), "version": "0.0.0",
 					}
 					value := func(name string) string {
