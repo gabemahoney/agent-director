@@ -12,6 +12,7 @@ func FlagSetsForTest() []*flag.FlagSet {
 		versionFlagSet(), killFinishedFlagSet(new(string)), deleteFlagSet(new([]string)),
 		migrateJournalFlagSet(new(adminapi.JournalMigrationOptions), new(bool)),
 		snapshotStoreFlagSet(new(string), new(int)), versionFactsFlagSet(),
+		forgetPIDNamespaceFlagSet(new(adminapi.ForgetPIDNamespaceOptions)),
 		publishVersionFlagSet(new(string)), rollbackVersionFlagSet(new(string)), listVersionsFlagSet(),
 	}
 }

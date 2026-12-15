@@ -2801,6 +2801,40 @@ EOF
     expect_store "$h" "$db" "after both moves" migrated
 }
 
+# J14 (b.a9g): quoted and case-variant first parts need the line's literal
+# prefix in the move advice. Each row has its own config to avoid duplicate
+# keys; following the advice must migrate the custom store in place.
+test_J14_QuotedDottedKeysMoveInTurn() {
+    local table line advice h cfg db before
+    while IFS='|' read -r table line advice <&3; do
+        h="$(new_home)" cfg="$h/.config/agent-director/config.toml" db="$h/custom/s.db"
+        mkdir -p "$h/.config/agent-director"
+        printf '%s\n' "$line" >"$cfg"
+        if [[ "$table" == defaults ]]; then
+            printf '%s\n' '[store]' 'db_path = "~/custom/s.db"' >>"$cfg"
+        fi
+        run "$h" "$BIN" list
+        expect_rc 0 "agent-director list under the refused config: $line" || continue
+        [[ -f "$db" ]] || { bad "under the refused config agent-director made no store at $db"; continue; }
+        keep_older "$db"
+        before="$(j14_snap "$h")"
+        run_journal "$h" "${J7ARGV[@]}"
+        expect_exit5 ErrConfigMalformed "config line 1 \"$line\"" || continue
+        expect_advice "line 1 : $line"
+        expect_advice "$advice"
+        [[ "$(j14_snap "$h")" == "$before" ]] || bad "\"$line\": the refusal changed $h: $(diff <(echo "$before") <(j14_snap "$h"))"
+        j14_move_line "$cfg" || continue
+        run_journal "$h" "${J7ARGV[@]}"
+        expect_rc 0 "re-run after moving $line, config: $(flat "$cfg")" || continue
+        expect_store "$h" "$db" "after moving $line" migrated
+    done 3<<'EOF'
+defaults|"defaults".relay_mode = "on"|Before any header, a dotted key a.b = value sets b under [a]. Move this line, without the "defaults". prefix, to under the file's [defaults] header, adding that header at the end of the file if the file has none. Add no header in this line's place: the lines below it, up to the next header, would fall under that header too.
+defaults|'defaults'.relay_mode = "on"|Before any header, a dotted key a.b = value sets b under [a]. Move this line, without the 'defaults'. prefix, to under the file's [defaults] header, adding that header at the end of the file if the file has none. Add no header in this line's place: the lines below it, up to the next header, would fall under that header too.
+store|STORE.db_path = "~/custom/s.db"|This sets a store key as a dotted key (store.db_path = ..., say) rather than under a [store] header. Move this line, without the STORE. prefix, to under the file's [store] header, adding that header at the end of the file if the file has none. Add no header in this line's place: the lines below it, up to the next header, would fall under that header too.
+store|"store".db_path = "~/custom/s.db"|This sets a store key as a dotted key (store.db_path = ..., say) rather than under a [store] header. Move this line, without the "store". prefix, to under the file's [store] header, adding that header at the end of the file if the file has none. Add no header in this line's place: the lines below it, up to the next header, would fall under that header too.
+EOF
+}
+
 # ---- J15: no temp file for the migration sentinel (b.2io) -------------------------
 
 # J15: "Fix what mktemp's error names (a directory you cannot write, say, or a

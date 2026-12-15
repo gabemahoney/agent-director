@@ -165,7 +165,8 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 		{ID: "codex-0166-fallback-20s-v23", Inputs: retainedV23ContractInputs, PendingSeconds: 20},
 		{ID: "codex-0166-fallback-20s-v24", Inputs: retainedV24ContractInputs, PendingSeconds: 20},
 		{ID: "codex-0166-fallback-20s-v25", Inputs: retainedV25ContractInputs, PendingSeconds: 20},
-		{ID: "codex-0166-fallback-20s-v26", Inputs: contractInputs, PendingSeconds: 20},
+		{ID: "codex-0166-fallback-20s-v26", Inputs: retainedV26ContractInputs, PendingSeconds: 20},
+		{ID: "codex-0166-fallback-20s-v27", Inputs: contractInputs, PendingSeconds: 20},
 	}
 	for _, original := range profiles {
 		t.Run(original.ID, func(t *testing.T) {
@@ -179,7 +180,7 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 				want       bool
 			}{
 				{"pending", "ordinary", true},
-				{"waiting", "ordinary", original.ID == "codex-0166-fallback-20s-v22" || original.ID == "codex-0166-fallback-20s-v23" || original.ID == "codex-0166-fallback-20s-v24" || original.ID == "codex-0166-fallback-20s-v25" || original.ID == "codex-0166-fallback-20s-v26"},
+				{"waiting", "ordinary", original.ID == "codex-0166-fallback-20s-v22" || original.ID == "codex-0166-fallback-20s-v23" || original.ID == "codex-0166-fallback-20s-v24" || original.ID == "codex-0166-fallback-20s-v25" || original.ID == "codex-0166-fallback-20s-v26" || original.ID == "codex-0166-fallback-20s-v27"},
 				{"pending", "manual", false},
 				{"waiting", "manual", false},
 			} {
@@ -1111,7 +1112,7 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if c.Contract.ID != "codex-0166-fallback-20s-v26" || c.Contract.PendingSeconds != 20 || !reflect.DeepEqual(c.Contract.Inputs, contractInputs) || c.Contract.Validate() != nil {
+				if c.Contract.ID != "codex-0166-fallback-20s-v27" || c.Contract.PendingSeconds != 20 || !reflect.DeepEqual(c.Contract.Inputs, contractInputs) || c.Contract.Validate() != nil {
 					t.Fatalf("new setup did not use the current reviewed profile: %+v", c.Contract)
 				}
 				switch mode {
@@ -1144,6 +1145,7 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 						{ID: retainedV23ProfileID, Inputs: maps.Clone(retainedV23ContractInputs), PendingSeconds: 20},
 						{ID: retainedV24ProfileID, Inputs: maps.Clone(retainedV24ContractInputs), PendingSeconds: 20},
 						{ID: retainedV25ProfileID, Inputs: maps.Clone(retainedV25ContractInputs), PendingSeconds: 20},
+						{ID: retainedV26ProfileID, Inputs: maps.Clone(retainedV26ContractInputs), PendingSeconds: 20},
 					} {
 						t.Run(profile.ID, func(t *testing.T) {
 							if err := profile.Validate(); err != nil {

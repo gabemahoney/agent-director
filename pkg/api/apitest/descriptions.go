@@ -97,11 +97,20 @@ type form struct {
 // agent-facing text may carry (SR-6.8, b.vqr): kill's former finished-row
 // opt-in in any spelling (--include-finished, include_finished,
 // IncludeFinished, ...), and the off-PATH operator tool agent-director-admin
-// and its kill-finished verb. optInForms checks it in descriptions and agent
-// texts; tests of whole agent-facing outputs (help, tools/list, the manifest,
+// and its kill-finished and forget-pid-namespace verbs. optInForms checks
+// it in descriptions and agent texts; tests of whole agent-facing outputs
+// (help, tools/list, the manifest,
 // surface.json, generated agent docs) match it directly, so every check
 // shares this one pattern.
-var OperatorActionNames = regexp.MustCompile(`(?i)include.?finished|kill.?finished|agent-director-admin`)
+var OperatorActionNames = regexp.MustCompile(`(?i)include.?finished|kill.?finished|forget.?pid.?namespace|agent-director-admin`)
+
+// Only an owned-process exit refusal may include this exact human pointer
+// (b.fcp). Strip that one clause for the description scan, never for help,
+// manifests or MCP tool text. Other occurrences and operator commands remain
+// forbidden, including every spelling of kill-finished and delete advice.
+const pidNamespaceRepairPointer = `; if its recorded pid namespace is gone, as after a container or pod restart, a human can clear it with agent-director-admin forget-pid-namespace (docs/operator-actions.md "After a container or pod restart")`
+
+var namespaceProcessRefusal = regexp.MustCompile(`an owned (agent|app_server|tui|helper) process \(pid [0-9]+\) of the agent's Launch cannot be checked`)
 
 // tmuxEndingForms, tmuxAttachForms and optInForms are forbidden in every
 // agent-facing text; commandForms (kill or pause named as a command to run)
@@ -152,7 +161,8 @@ func concatForms(lists ...[]form) []form {
 // required phrase present; none of c's must-not phrases, no session-ending
 // command form (SR-1.4; "retry kill later" excepted for an ErrTmuxKillFailed
 // case only), no tmux attach command (attach-session, tmux attach), no
-// opt-in spelling (SR-6.8), no label raw value, and none of the caller's
+// opt-in spelling (SR-6.8; except the exact namespace-repair human pointer
+// on an owned-process exit refusal), no label raw value, and none of the caller's
 // forbid values (another row's id, session-environment values, a token, a
 // store id, a label value; empty values are ignored).
 func AssertDescription(t testing.TB, desc string, c DescCase, forbid ...string) {
@@ -161,6 +171,12 @@ func AssertDescription(t testing.TB, desc string, c DescCase, forbid ...string) 
 	checkPhrases(t, label, desc, c, forbid...)
 	if c.allowRetryKill {
 		desc = strings.ReplaceAll(desc, retryKillLater, "")
+	}
+	if namespaceProcessRefusal.MatchString(desc) &&
+		(strings.Contains(desc, "retry resume once that process can be checked gone"+pidNamespaceRepairPointer) ||
+			strings.Contains(desc, "spawn again once that process can be checked gone"+pidNamespaceRepairPointer) ||
+			strings.Contains(desc, "retry pause once that process can be checked gone"+pidNamespaceRepairPointer)) {
+		desc = strings.Replace(desc, pidNamespaceRepairPointer, "", 1)
 	}
 	checkForms(t, label, desc, descriptionForms)
 }

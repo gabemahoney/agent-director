@@ -60,6 +60,12 @@ func parseVerbGlobalFlags(verb string, g clisetup.GlobalFlags, args []string) (c
 			fs.SetOutput(io.Discard)
 			return fs.Parse(tail)
 		})
+	case "forget-pid-namespace":
+		fs := forgetPIDNamespaceFlagSet(new(adminapi.ForgetPIDNamespaceOptions))
+		return clisetup.ParseVerbGlobalFlags(fs, g, args, func(tail []string) error {
+			fs.SetOutput(io.Discard)
+			return fs.Parse(tail)
+		})
 	case "snapshot-store":
 		fs := snapshotStoreFlagSet(new(string), new(int))
 		return clisetup.ParseVerbGlobalFlags(fs, g, args, func(tail []string) error {

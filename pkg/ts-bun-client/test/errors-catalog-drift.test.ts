@@ -33,25 +33,25 @@ test("TS subclasses equal shared err_name catalog", () => {
   expect(catalogOnly.length + tsOnly.length, report).toBe(0);
 });
 
-// The canonical Go catalog includes this existing administrator-only category;
-// it does not gain a TS class, public export, or Client/MCP verb error.
-test("journal refusal remains catalogued only as an administrator category", () => {
-  expect(Object.hasOwn(errors, "ErrJournalMigrationRefused")).toBe(false);
-  expect(Object.hasOwn(publicExports, "ErrJournalMigrationRefused")).toBe(false);
-  expect(errorMap.has("ErrJournalMigrationRefused")).toBe(false);
-  const envelope = { err_name: "ErrJournalMigrationRefused", err_description: "administrator refusal" };
+// b.fcp: administrator-only catalog entries gain no TS class, public export,
+// envelope mapping, or Client/MCP verb error.
+test.each(["ErrJournalMigrationRefused", "ErrPIDNamespaceForgetRefused"])("%s remains catalogued only as an administrator category", (name) => {
+  expect(Object.hasOwn(errors, name)).toBe(false);
+  expect(Object.hasOwn(publicExports, name)).toBe(false);
+  expect(errorMap.has(name)).toBe(false);
+  const envelope = { err_name: name, err_description: "administrator refusal" };
   const unknown = thrownBy(() => throwFromEnvelope("send-keys", envelope)) as errors.ErrUnknownErrorName;
   expect(unknown).toBeInstanceOf(errors.ErrUnknownErrorName);
   expect(unknown.unknownName).toBe(envelope.err_name);
   expect(unknown.envelope).toEqual(envelope);
   const apiDir = path.resolve(import.meta.dir, "../../../pkg/api");
   const catalog = JSON.parse(fs.readFileSync(path.join(apiDir, "errnames/catalog.json"), "utf-8")) as Array<{ name: string; package: string }>;
-  expect(catalog.filter((entry) => entry.name === "ErrJournalMigrationRefused").map((entry) => entry.package)).toEqual(["adminapi"]);
+  expect(catalog.filter((entry) => entry.name === name).map((entry) => entry.package)).toEqual(["adminapi"]);
   const surface = JSON.parse(fs.readFileSync(path.join(apiDir, "manifest/surface.json"), "utf-8")) as {
     verbs: Array<{ name: string; callable: boolean; error_names: string[] }>;
   };
   expect(surface.verbs.length).toBeGreaterThan(0);
   for (const verb of surface.verbs.filter((verb) => verb.callable)) {
-    expect(verb.error_names, verb.name).not.toContain("ErrJournalMigrationRefused");
+    expect(verb.error_names, verb.name).not.toContain(name);
   }
 });

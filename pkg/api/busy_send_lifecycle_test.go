@@ -49,9 +49,14 @@ type lcEnv struct {
 }
 
 // newLifecycleEnv seeds spec's row (seedResumableRow) as lcEnv describes,
-// with lcHelper in the process fake as helper.
-func newLifecycleEnv(t *testing.T, spec killRowSpec, helper procfix.Process) *lcEnv {
+// with lcHelper in the process fake as helper. An optional issuer overrides
+// lcHelper, for a helper recorded in a previous pid namespace (b.fcp).
+func newLifecycleEnv(t *testing.T, spec killRowSpec, helper procfix.Process, issuers ...store.BusySendIssuer) *lcEnv {
 	t.Helper()
+	issuer := lcHelper
+	if len(issuers) != 0 {
+		issuer = issuers[0]
+	}
 	l := &lcEnv{killEnv: newKillEnv(t)}
 	l.r = l.seedResumableRow(t, spec)
 	seedBusyCovered(t, l.killEnv, l.r.ID)
@@ -59,8 +64,8 @@ func newLifecycleEnv(t *testing.T, spec killRowSpec, helper procfix.Process) *lc
 	l.c, _ = l.client(t)
 	busyAdmit(t, l.c, api.SendKeysParams{InstanceID: l.r.ID, Text: "msg-body-issued ✓\n", ConfirmedDelivery: ptr(true),
 		CallerUUID: ptr(busyCaller), DeliveryRequestID: "lc-0"})
-	l.ref = l.busyIssue(t, l.r.killRow, &lcHelper)
-	l.pc.Set(lcHelper.PID, helper)
+	l.ref = l.busyIssue(t, l.r.killRow, &issuer)
+	l.pc.Set(issuer.PID, helper)
 	busyAdmit(t, l.c, api.SendKeysParams{InstanceID: l.r.ID, Text: "  msg-body-held\té"})
 	busyAdmit(t, l.c, api.SendKeysParams{InstanceID: l.r.ID, Text: "msg-body-pair <tag/>\n", ConfirmedDelivery: ptr(true),
 		CallerUUID: ptr(busyCaller), DeliveryRequestID: "lc-2"})

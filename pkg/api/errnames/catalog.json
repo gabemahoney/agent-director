@@ -375,6 +375,11 @@
     "description": ""
   },
   {
+    "name": "ErrPIDNamespaceForgetRefused",
+    "package": "adminapi",
+    "description": ""
+  },
+  {
     "name": "ErrUnknownVerb",
     "package": "clisetup",
     "description": ""

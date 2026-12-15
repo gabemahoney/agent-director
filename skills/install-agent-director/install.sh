@@ -1155,7 +1155,7 @@ ad_store_db_path() (
     local config="$1" home="$2" base="$3" want_store=1 want_log=0 want_launch=0 n=0 line table=""
     local about_launch=0 seen_store=0 seen_log=0 seen_launch=0 have_value=0 have_log_value=0
     local have_claude=0 have_codex=0 have_cursor=0 claude_value="" codex_value="" cursor_value=""
-    local value="" log_value="" key rest resolved name t k which parsed seen arg
+    local value="" log_value="" key rest resolved name prefix t k which parsed seen arg
     local -a tables=(store)
     shift 3
     for arg in "$@"; do
@@ -1185,7 +1185,7 @@ ad_store_db_path() (
     local re_cntrl='[[:cntrl:]]'
     # Only to word a refusal: the line forms the reader refuses, as TOML
     # writes them. A key or table-name part is a bare name, a "..." holding no
-    # backslash, or a '...' (first part in BASH_REMATCH[1]).
+    # backslash, or a '...' (first part in BASH_REMATCH[1], except re_key_two).
     local re_part='([A-Za-z0-9_-]+|"[^"\\]*"|'"'[^']*'"')'
     local re_dot='[[:blank:]]*\.[[:blank:]]*'
     local re_end='[[:blank:]]*(#.*)?$'
@@ -1195,7 +1195,9 @@ ad_store_db_path() (
     local re_header_one='^[[:blank:]]*\[[[:blank:]]*'"$re_part"'[[:blank:]]*\]'"$re_end"
     local re_header_dotted='^[[:blank:]]*\[[[:blank:]]*'"$re_part"'('"$re_dot$re_part"')+[[:blank:]]*\]'"$re_end"
     local re_key_one='^[[:blank:]]*'"$re_part"'[[:blank:]]*='
-    local re_key_two='^[[:blank:]]*'"$re_part$re_dot$re_part"'[[:blank:]]*='
+    # Keep the line's own prefix for advice a caller can follow literally.
+    # Capture 1 includes the dot; capture 2 is re_part's first name.
+    local re_key_two='^[[:blank:]]*('"$re_part"'[[:blank:]]*\.)[[:blank:]]*'"$re_part"'[[:blank:]]*='
     local re_key_dotted='^[[:blank:]]*'"$re_part"'('"$re_dot$re_part"')+[[:blank:]]*='
     # Ends the advice for a line before any header that belongs under one. The
     # line goes under its table's header, or under one added at the end of the
@@ -1428,7 +1430,8 @@ ad_store_db_path() (
                 # Before any header, a.b = value sets b under [a]; under one, a
                 # dotted key sets a key in a table within that table.
                 if [[ -z "$table" && "$line" =~ $re_key_two ]]; then
-                    name="$(ad_toml_name "${BASH_REMATCH[1]}")"
+                    prefix="${BASH_REMATCH[1]}"
+                    name="$(ad_toml_name "${BASH_REMATCH[2]}")"
                     for t in "${tables[@]}"; do
                         key_of "$t"
                         if is_table "$name" "$t"; then
@@ -1436,7 +1439,7 @@ ad_store_db_path() (
                             ad_db_path_refuse "$config" "$n" "$line" \
                                 "This sets a $t key as a dotted key ($t.$k = ..., say)" \
                                 "rather than under a [$t] header. Move this line, without the" \
-                                "$t. prefix, to under the file's [$t] header, adding that header" \
+                                "$prefix prefix, to under the file's [$t] header, adding that header" \
                                 "at the end of the file if the file has none." \
                                 "${not_here[@]}"
                         fi
@@ -1444,7 +1447,7 @@ ad_store_db_path() (
                     if [[ "$name" =~ $re_bare ]]; then
                         ad_db_path_refuse "$config" "$n" "$line" \
                             "Before any header, a dotted key a.b = value sets b under [a]. Move this" \
-                            "line, without the $name. prefix, to under the file's [$name] header," \
+                            "line, without the $prefix prefix, to under the file's [$name] header," \
                             "adding that header at the end of the file if the file has none." \
                             "${not_here[@]}"
                     fi

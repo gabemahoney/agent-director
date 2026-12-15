@@ -1,8 +1,8 @@
 // Command agent-director-admin is agent-director's operator tool (b.vqr). It
 // runs the operator-only actions that the agent-facing agent-director
 // CLI, its MCP tools and the Go and TypeScript client libraries do not offer:
-// kill-finished (kill's finished-row opt-in), delete, migrate-journal and
-// snapshot-store.
+// kill-finished (kill's finished-row opt-in), delete, forget-pid-namespace,
+// migrate-journal, snapshot-store and version installation.
 // install.sh installs
 // it at ~/.config/agent-director/admin/agent-director-admin and never on PATH.
 //
@@ -13,7 +13,7 @@
 // calls through internal/adminapi. Each verb shares its FlagSet builder
 // between global scanning and its handler (b.t1b).
 // kill-finished and delete open the pkg/api Client with clisetup.Open;
-// migrate-journal and snapshot-store intentionally bypass Client initialization.
+// forget-pid-namespace, migrate-journal and snapshot-store bypass Client initialization.
 // It prints the result as
 // JSON on stdout, or one {err_name, err_description} envelope on stderr with
 // exit code 1. help, --help, -h, version, --version, -v, the no-verb run and
@@ -81,20 +81,21 @@ var errDispatch = errors.New("dispatch error")
 // first argument after the global flags.
 func handlers(o clisetup.Overrides) map[string]func([]string) error {
 	return map[string]func([]string) error{
-		"help":             helpHandler,
-		"--help":           helpHandler,
-		"-h":               helpHandler,
-		"version":          versionHandler,
-		"--version":        versionHandler,
-		"-v":               versionHandler,
-		"kill-finished":    func(args []string) error { return killFinishedHandler(o, args) },
-		"delete":           func(args []string) error { return deleteHandler(o, args) },
-		"migrate-journal":  func(args []string) error { return migrateJournalHandler(o, args) },
-		"snapshot-store":   func(args []string) error { return snapshotStoreHandler(o, args) },
-		"version-facts":    versionFactsHandler,
-		"publish-version":  publishVersionHandler,
-		"rollback-version": rollbackVersionHandler,
-		"list-versions":    listVersionsHandler,
+		"help":                 helpHandler,
+		"--help":               helpHandler,
+		"-h":                   helpHandler,
+		"version":              versionHandler,
+		"--version":            versionHandler,
+		"-v":                   versionHandler,
+		"kill-finished":        func(args []string) error { return killFinishedHandler(o, args) },
+		"delete":               func(args []string) error { return deleteHandler(o, args) },
+		"forget-pid-namespace": func(args []string) error { return forgetPIDNamespaceHandler(o, args) },
+		"migrate-journal":      func(args []string) error { return migrateJournalHandler(o, args) },
+		"snapshot-store":       func(args []string) error { return snapshotStoreHandler(o, args) },
+		"version-facts":        versionFactsHandler,
+		"publish-version":      publishVersionHandler,
+		"rollback-version":     rollbackVersionHandler,
+		"list-versions":        listVersionsHandler,
 	}
 }
 

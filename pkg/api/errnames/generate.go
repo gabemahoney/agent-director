@@ -142,8 +142,9 @@ var packageOf = map[string]string{
 	"ErrSchemaMigrationRequired": "clisetup",
 	"ErrOldLayout":               "clisetup",
 	// The separate administrator tool's existing typed refusal.
-	"ErrJournalMigrationRefused": "adminapi",
-	"ErrVersionInstallRefused":   "adminapi",
+	"ErrJournalMigrationRefused":   "adminapi",
+	"ErrVersionInstallRefused":     "adminapi",
+	"ErrPIDNamespaceForgetRefused": "adminapi",
 	// internal/clisetup (b.cm7): written by the command binaries themselves,
 	// outside any verb handler.
 	"ErrUnknownVerb": "clisetup",

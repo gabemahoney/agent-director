@@ -41,9 +41,42 @@ const (
 // busySendExitRefusal is why an exit judgement did not establish exclusion:
 // its cause, and the process concerned (zero for a route cause).
 type busySendExitRefusal struct {
-	cause string
-	role  store.BusySendProcessRole
-	pid   int
+	cause                string
+	role                 store.BusySendProcessRole
+	pid                  int
+	recordedNamespace    string
+	readerNamespace      string
+	readerNamespaceKnown bool
+}
+
+// emitBusySendExitRefusal records the final judgement, never transient pause
+// polls or claim replays. Pause shares its original bounded reporting context;
+// other lifecycle calls retain synchronous reporting. Emission is fail-soft.
+func emitBusySendExitRefusal(ctx context.Context, instanceID, verb string, refusal *busySendExitRefusal) {
+	var role, pid, recorded, reader any
+	if refusal.pid > 0 {
+		role, pid = refusal.role, refusal.pid
+		if refusal.recordedNamespace != "" {
+			recorded = refusal.recordedNamespace
+		}
+		if refusal.readerNamespaceKnown && refusal.readerNamespace != "" {
+			reader = refusal.readerNamespace
+		}
+	}
+	emit := trailEmit(legacyTrail)
+	if verb == "pause" {
+		emit = recoveryTrail(ctx)
+	}
+	_ = emit("ad.launch.exit_refused", map[string]any{
+		"source":                 "ad_busy_send_exit",
+		"instance_id":            instanceID,
+		"verb":                   verb,
+		"cause":                  refusal.cause,
+		"role":                   role,
+		"pid":                    pid,
+		"recorded_pid_namespace": recorded,
+		"reader_pid_namespace":   reader,
+	})
 }
 
 // describe is the refusal's English part, naming the process by role and pid.
@@ -79,6 +112,9 @@ func (r *busySendExitRefusal) clears() string {
 	case exitCauseProcessUnverifiable:
 		if r.pid == 0 {
 			return "once its agent's exit can be checked"
+		}
+		if r.recordedNamespace != "" && r.readerNamespaceKnown && r.recordedNamespace != r.readerNamespace {
+			return "once that process can be checked gone; if its recorded pid namespace is gone, as after a container or pod restart, a human can clear it with agent-director-admin forget-pid-namespace (docs/operator-actions.md \"After a container or pod restart\")"
 		}
 	}
 	return "once that process can be checked gone"
@@ -125,14 +161,17 @@ func judgeBusySendExit(pc ProcChecker, scope store.BusySendExitScope) (store.Bus
 		for _, p := range l.Processes {
 			agent = agent || p.Role == store.BusySendProcessAgent
 			if p.PIDNamespace != "" && (!nsKnown || p.PIDNamespace != ns) {
-				return store.BusySendExitEvidence{}, &busySendExitRefusal{cause: exitCauseProcessUnverifiable, role: p.Role, pid: p.PID}
+				return store.BusySendExitEvidence{}, &busySendExitRefusal{cause: exitCauseProcessUnverifiable, role: p.Role, pid: p.PID,
+					recordedNamespace: p.PIDNamespace, readerNamespace: ns, readerNamespaceKnown: nsKnown}
 			}
 			switch tmux.JudgeProcess(pc, tmux.ProcIdentity{PID: p.PID, Starttime: p.StartTime}) {
 			case tmux.ProcGone:
 			case tmux.ProcAlive:
-				return store.BusySendExitEvidence{}, &busySendExitRefusal{cause: exitCauseProcessRunning, role: p.Role, pid: p.PID}
+				return store.BusySendExitEvidence{}, &busySendExitRefusal{cause: exitCauseProcessRunning, role: p.Role, pid: p.PID,
+					recordedNamespace: p.PIDNamespace, readerNamespace: ns, readerNamespaceKnown: nsKnown}
 			default:
-				return store.BusySendExitEvidence{}, &busySendExitRefusal{cause: exitCauseProcessUnverifiable, role: p.Role, pid: p.PID}
+				return store.BusySendExitEvidence{}, &busySendExitRefusal{cause: exitCauseProcessUnverifiable, role: p.Role, pid: p.PID,
+					recordedNamespace: p.PIDNamespace, readerNamespace: ns, readerNamespaceKnown: nsKnown}
 			}
 		}
 		if l.Current && !agent && (l.Issued || len(l.Processes) > 0) {
