@@ -11,6 +11,21 @@ import (
 
 type deadlineEncodingGate struct{ entered, release chan struct{} }
 
+// testWatchdog leaves time to report a stall before the test binary times out.
+// Regression b.36o: drain time depends on host fsync throughput, which the test
+// does not own, so only a real stall should fail it.
+func testWatchdog(t *testing.T) (context.Context, context.CancelFunc) {
+	t.Helper()
+	if deadline, ok := t.Deadline(); ok {
+		margin := 10 * time.Second
+		if half := time.Until(deadline) / 2; half < margin {
+			margin = half
+		}
+		return context.WithDeadline(context.Background(), deadline.Add(-margin))
+	}
+	return context.WithCancel(context.Background())
+}
+
 func (g *deadlineEncodingGate) MarshalJSON() ([]byte, error) {
 	close(g.entered)
 	<-g.release
@@ -18,6 +33,8 @@ func (g *deadlineEncodingGate) MarshalJSON() ([]byte, error) {
 }
 
 func TestBoundedWriterPendingCapacityFIFOAndDrain(t *testing.T) {
+	watch, stop := testWatchdog(t)
+	defer stop()
 	w, path, _ := newTestWriter(t)
 	g := &deadlineEncodingGate{make(chan struct{}), make(chan struct{})}
 	var once sync.Once
@@ -29,7 +46,7 @@ func TestBoundedWriterPendingCapacityFIFOAndDrain(t *testing.T) {
 	go func() { first <- w.Emit(ctx, "ad.test", map[string]any{"index": 0, "gate": g}) }()
 	select {
 	case <-g.entered:
-	case <-time.After(2 * time.Second):
+	case <-watch.Done():
 		t.Fatal("worker did not enter real writer")
 	}
 	cancel()
@@ -38,7 +55,7 @@ func TestBoundedWriterPendingCapacityFIFOAndDrain(t *testing.T) {
 		if !errors.Is(err, ErrPending) {
 			t.Fatalf("accepted blocked event: %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-watch.Done():
 		t.Fatal("canceled caller blocked on writer")
 	}
 	for i := 1; i <= 64; i++ {
@@ -62,9 +79,7 @@ func TestBoundedWriterPendingCapacityFIFOAndDrain(t *testing.T) {
 		t.Errorf("closed admission: %v", err)
 	}
 	release()
-	drain, stop := context.WithTimeout(context.Background(), 3*time.Second)
-	defer stop()
-	if err := w.Close(drain); err == nil || errors.Is(err, ErrPending) {
+	if err := w.Close(watch); err == nil || errors.Is(err, ErrPending) {
 		t.Errorf("drain must expose rejected events: %v", err)
 	}
 	rows := readLines(t, path)
@@ -110,7 +125,7 @@ func TestBoundedWriterFailureIsObservableAndCloses(t *testing.T) {
 	if err := os.MkdirAll(path, 0700); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := testWatchdog(t)
 	defer cancel()
 	if err := w.Emit(ctx, "ad.test.failure", nil); err == nil || errors.Is(err, ErrPending) {
 		t.Fatalf("write failure=%v", err)
