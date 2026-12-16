@@ -208,6 +208,8 @@ func TestLoadMalformedReturnsTypedError(t *testing.T) {
 		// error wins and no value is checked (SR-4.1).
 		{"refused_tmux_value_then_syntax_error", "[tmux]\nstarting_session_seconds = -1\nkey = [unclosed\n"},
 		{"refused_tmux_value_duplicated", "[tmux]\nkill_exit_wait_ms = -1\nkill_exit_wait_ms = -2\n"},
+		// b.4op: a syntax error must still win over duplicate spellings.
+		{"case_variants_then_syntax_error", "[store]\nDB_PATH = 1\ndb_path = true\nkey = [unclosed\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -287,6 +289,55 @@ func TestLoadRefusesCaseVariantKeys(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestLoadRefusesCaseVariantKeysWithWrongTypes: b.4op requires the same
+// case-variant refusal on every load even when both spellings have wrong types.
+func TestLoadRefusesCaseVariantKeysWithWrongTypes(t *testing.T) {
+	// Serial: it sets HOME with t.Setenv.
+	t.Setenv("HOME", t.TempDir())
+	for _, tc := range []struct{ name, content, group string }{
+		{"both_wrong", "[store]\nDB_PATH = 1\ndb_path = true\n", "[store] DB_PATH and [store] db_path"},
+		{"one_wrong", "store = { db_path = 1, DB_PATH = '/valid.db' }\n", "[store] db_path and [store] DB_PATH"},
+		{"table_value", "[store]\ndb_path = { value = 1 }\nDB_PATH = true\n", "[store] db_path and [store] DB_PATH"},
+		{"table_wrong_types", "store = 1\nStore = true\n", "store and Store"},
+		{"table_array_wrong_types", "store = [{ db_path = 1 }]\nStore = [{ db_path = true }]\n", "store and Store"},
+		{"unicode_table", "[\"ſtore\"]\ndb_path = 1\n[store]\ndb_path = true\n", `["ſtore"] db_path and [store] db_path`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := makeConfigFile(t, tc.content)
+			want := "config " + path + ": " + caseVariantText(tc.group)
+			for i := range 50 {
+				if got := loadConfigError(t, path).Error(); got != want {
+					t.Fatalf("load %d: err = %q\nwant       %q", i+1, got, want)
+				}
+			}
+		})
+	}
+}
+
+// b.4op: the failed-decode scan must ignore unknown and skipped fields and
+// leave an ordinary type error unchanged when no field has two spellings.
+func TestLoadPreservesDecodeErrors(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, content := range []string{
+		"[store]\ndb_path = 1\n",
+		"unknown = 1\nUNKNOWN = true\n[store]\ndb_path = 1\n",
+		"[store]\nDbPathSet = 1\nDBPATHSET = true\ndb_path = 1\n",
+		"[[store.db_path]]\nvalue = 1\n[[store.db_path]]\nvalue = 2\n",
+		"[[store]]\nDB_PATH = 1\ndb_path = true\n",
+		"store = [{ DB_PATH = 1, db_path = true }]\n",
+		"store = { db_path = { VALUE = 1, value = true } }\n",
+	} {
+		var cfg config.Config
+		_, want := toml.Decode(content, &cfg)
+		if want == nil {
+			t.Fatal("fixture must fail typed decoding")
+		}
+		if got := loadConfigError(t, makeConfigFile(t, content)).Err; got.Error() != want.Error() {
+			t.Fatalf("err = %v; want original decode error %v", got, want)
+		}
 	}
 }
 
