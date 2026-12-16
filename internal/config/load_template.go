@@ -18,7 +18,9 @@ import (
 //   - Missing file → ErrTemplateNotFound.
 //   - Other file read failure → ErrTemplateUnreadable, naming the Template
 //     and retaining the OS error text.
-//   - Decode failure → ErrTemplateMalformed.
+//   - Decode failure → ErrTemplateMalformed, with the duplicate-spelling
+//     refusal below taking precedence over a type error. Without a duplicate,
+//     the original decode error is kept; syntax errors always keep theirs.
 //   - One key set under two or more names differing only in letter case
 //     (RELAY_MODE and relay_mode, or allow under both [permissions] and
 //     [Permissions]) → ErrTemplateMalformed naming them all
@@ -27,7 +29,9 @@ import (
 //     random on each load. The names of keys in [extra_env] and [labels]
 //     are kept as written, so FOO and foo there are two keys and load
 //     (templateMapTables). A single spelling (RELAY_MODE alone) loads as
-//     relay_mode. This check comes first after the decode, so neither
+//     relay_mode. This check comes first after a successful decode, and
+//     uses a map reparse and the destination's TOML fields after a failed
+//     decode, so either spelling's wrong type still gets this refusal. Neither
 //     its text nor whether a later check refuses depends on which value
 //     the decoder kept.
 //   - An old key (claude_args, in any letter case) → ErrTemplateMalformed
@@ -67,6 +71,9 @@ func LoadTemplate(name string) (TemplateFile, error) {
 	var tf TemplateFile
 	meta, err := toml.Decode(string(data), &tf)
 	if err != nil {
+		if refusal := caseVariantDecodeRefusal(string(data), tf, templateMapTables...); refusal != nil {
+			return TemplateFile{}, fmt.Errorf("%w: %s: %v", ErrTemplateMalformed, name, refusal)
+		}
 		return TemplateFile{}, fmt.Errorf("%w: %s: %v", ErrTemplateMalformed, name, err)
 	}
 
