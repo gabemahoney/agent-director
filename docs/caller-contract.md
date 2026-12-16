@@ -1151,7 +1151,12 @@ Retry once the condition the error names clears, such as that process having
 exited (an agent-director hook or delivery job ends on its own within its job
 budget); on these finished rows `kill` and `sweep` end nothing.
 
-After a container or pod restart, a human may follow
+After a container or pod restart, valid released or tombstoned helper leases
+establish exit automatically across pid namespaces. Resume, reuse, covered
+delete and verified pause proceed once every earlier helper is proven gone
+and the other exit checks pass. Held, absent or unknown lease evidence keeps
+the same refusal, cause and advice; unknown is never gone.
+Without usable lease evidence, a human may follow
 [After a container or pod restart](operator-actions.md#after-a-container-or-pod-restart)
 for a dead recorded pid namespace. Agents must not run that administrator
 verb. This handoff changes neither `err_name` nor `err_details`.

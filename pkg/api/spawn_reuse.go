@@ -314,7 +314,7 @@ func reuseChangeAndLaunch(d reuseDeps, r spawn.Resolved, ex reuseExamined) (Spaw
 	id := r.InstanceID
 	socket := ex.pre.Socket
 
-	exit, refusal, err := busySendExitFor(d.rs, d.pc, id)
+	exit, refusal, err := busySendExitFor(context.Background(), d.rs, d.pc, id)
 	if errors.Is(err, store.ErrSpawnNotFound) {
 		return SpawnResult{}, reuseLostRaceError(id)
 	}

@@ -30,7 +30,13 @@ func emptyPIDNamespaceCounts() BusySendPIDNamespaceCounts {
 func (s *Store) ForgetBusySendPIDNamespace(ctx context.Context, namespace string) (BusySendPIDNamespaceCounts, error) {
 	var out BusySendPIDNamespaceCounts
 	err := s.durableWriteWithin(ctx, DefaultLockWait, func(ctx context.Context, conn *sql.Conn) error {
-		var err error
+		held, err := busySendPIDNamespaceLeaseHeld(ctx, conn, s.Path(), s.StoreID(), namespace)
+		if err != nil {
+			return err
+		}
+		if held {
+			return ErrBusySendPIDNamespaceLeaseHeld
+		}
 		out, err = readPIDNamespaceCounts(ctx, conn, s.StoreID(), namespace)
 		if err != nil {
 			return err
@@ -104,6 +110,13 @@ func CountBusySendPIDNamespaceSnapshot(ctx context.Context, source, namespace st
 		return out, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, conn.Close()) }()
+	held, err := busySendPIDNamespaceLeaseHeld(ctx, conn, source, storeID, namespace)
+	if err != nil {
+		return out, err
+	}
+	if held {
+		return out, ErrBusySendPIDNamespaceLeaseHeld
+	}
 	return readPIDNamespaceCounts(ctx, conn, storeID, namespace)
 }
 

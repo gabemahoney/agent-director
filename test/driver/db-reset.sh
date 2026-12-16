@@ -10,7 +10,8 @@
 #      every session on it whatever its name, then wait for the processes of
 #      their panes to exit (killing any still running after a 5 s grace).
 #      See below.
-#   2. Remove ~/.config/agent-director/state.db and its WAL/SHM siblings if present.
+#   2. Remove ~/.config/agent-director/state.db, its WAL/SHM siblings and its
+#      .busy-send-leases/state.db directory if present.
 #   3. Re-create the DB by calling `agent-director list`, which exercises
 #      setupStore() in cmd/agent-director/main.go and rebuilds the schema.
 #      (`help`/`version`/no-args are DB-free verbs as of b.93m Part D and no
@@ -127,8 +128,22 @@ for pid in "${pane_pids[@]}"; do
     done
 done
 
-# 2. Drop the DB and its WAL/SHM sidecars.
+# 2. Drop the DB and its WAL/SHM sidecars, then its leases. Process teardown
+# above must finish before any evidence is removed. Keep other stores' leases
+# and never traverse a linked lease parent or follow a final/child lease link.
 rm -f "$STATE_DB" "${STATE_DB}-wal" "${STATE_DB}-shm"
+if [[ -d "$CD_DIR" ]]; then
+    (
+        cd -P -- "$CD_DIR"
+        lease_parent="$PWD/.busy-send-leases"
+        if [[ ! -L .busy-send-leases && -d .busy-send-leases ]]; then
+            cd -P -- ./.busy-send-leases
+            [[ "$PWD" == "$lease_parent" ]] || exit 1
+            rm -rf -- state.db
+            rmdir -- "$lease_parent" 2>/dev/null || true
+        fi
+    )
+fi
 
 # 3. Rebuild the DB. `agent-director list` runs setupStore() which creates the
 # dir at 0700 and the DB at 0600 with the current schema stamped — Epic 1
