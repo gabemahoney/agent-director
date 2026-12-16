@@ -79,6 +79,11 @@
 #                        [store] db_path and its -wal, -shm, -journal and
 #                        .initlock files, the cleaned path's
 #                        .input-migration.lock, and migrate-authorized.
+#                        Also remove its .busy-send-leases/<db basename>/
+#                        directory beside the physical database, and the
+#                        .busy-send-leases parent only when then empty.
+#                        Lease-directory links are unlinked, never followed;
+#                        a linked .busy-send-leases parent is left alone.
 #                        Inventory physical parent directories before
 #                        the prompt, keeping each final link as a link.
 #                        List store files not covered by the physical AD
@@ -1244,6 +1249,52 @@ if [[ "$settings_edit" -eq 1 ]] && ! ad_link_write_check "$DEFAULT_SETTINGS_PATH
         "with $hook_prefix or $old_hook_prefix."
 fi
 
+# Locate this store's lease directory without treating a directory spelling
+# as a database. Resolve DB links and physical parents, but never traverse a
+# lease-parent link. A removed DB can still leave leases beside its real parent.
+ad_store_lease_path() (
+    local db="$1" base parent physical link hops=0
+    case "${db##*/}" in ""|.|..) return 1 ;; esac
+    [[ ! -d "$db" ]] || return 1
+    # Keep newlines in link targets too; the generic config-write resolver
+    # strips trailing newlines, which could select another store's leases.
+    while [[ -L "$db" ]]; do
+        [[ "$hops" -lt 40 ]] || return 1
+        hops=$((hops + 1))
+        link="$(readlink "$db" 2>/dev/null && printf .)" || return 1
+        link="${link%.}"
+        link="${link%$'\n'}"
+        case "$link" in
+            /*) db="$link" ;;
+            *) db="${db%/*}/$link" ;;
+        esac
+    done
+    base="${db##*/}"
+    case "$base" in ""|.|..) return 1 ;; esac
+    [[ ! -e "$db" || -f "$db" ]] || return 1
+    parent="${db%/*}"
+    physical="$(cd -P -- "${parent:-/}" 2>/dev/null && pwd -P && printf .)" || return 1
+    physical="${physical%.}"
+    physical="${physical%$'\n'}"
+    parent="${physical%/}/.busy-send-leases"
+    [[ ! -L "$parent" && -d "$parent" ]] || return 1
+    [[ -L "$parent/$base" || -d "$parent/$base" ]] || return 1
+    printf '%s/%s\n' "$parent" "$base"
+)
+
+# Recheck the inventoried parent and operate inside it: a replaced parent
+# link cannot redirect recursive removal. rm never follows the final or child
+# links, and rmdir preserves a parent that another store still uses.
+ad_purge_store_leases() (
+    local parent="${1%/*}" base="${1##*/}"
+    [[ ! -L "$parent" && -d "$parent" ]] || return 1
+    cd -P -- "$parent" || return 1
+    [[ "$PWD" == "$parent" ]] || return 1
+    rm -rf -- "$base" || return 1
+    [[ ! -e "$base" && ! -L "$base" ]] || return 1
+    rmdir -- "$parent" 2>/dev/null || true
+)
+
 # Resolve a purged store before the prompt and the config edit, reading
 # through a config.toml link even if the later edit cannot write through it.
 # A symlinked AD root is only unlinked: leave its target's store alone too.
@@ -1254,13 +1305,14 @@ fi
 # link. Preserve trailing newlines in captured physical directory names.
 # Drop duplicates and paths equal to or under the physical root or a real
 # purge_extras directory; linked extras do not cover their retained targets.
-# Inventory uncovered directories separately to leave them. Other files
-# are not ours to remove.
+# Inventory uncovered directories separately to leave them, except the
+# explicitly derived lease directory. Other files are not ours to remove.
 # A reader refusal leaves every external store path alone.
 purge_store_files=()
 purge_store_left=()
 purge_store_prompt=""
 purge_store_sentinel=""
+purge_store_lease=""
 # Link copies need the same coverage even when the root is a link or the
 # store reader refuses the config. Only real directory purges cover files.
 purge_covered_dirs=()
@@ -1279,13 +1331,19 @@ if [[ "$PURGE" -eq 1 && "$ROOT_IS_LINK" -eq 0 ]]; then
         purge_store_db="$purge_store_out"
         purge_store_clean="$(ad_clean_path "$purge_store_db")"
         purge_store_sentinel="$(ad_sentinel_path "$purge_store_db")"
+        if purge_store_lease="$(ad_store_lease_path "$purge_store_db" && printf .)"; then
+            purge_store_lease="${purge_store_lease%.}"
+            purge_store_lease="${purge_store_lease%$'\n'}"
+        else
+            purge_store_lease=""
+        fi
         purge_store_seen=()
         purge_store_remove_names=""
         purge_store_left_names=""
         for f in "$purge_store_db" "${purge_store_db}-wal" \
             "${purge_store_db}-shm" "${purge_store_db}-journal" \
             "${purge_store_db}.initlock" "${purge_store_clean}.input-migration.lock" \
-            "$purge_store_sentinel"; do
+            "$purge_store_sentinel" "$purge_store_lease"; do
             [[ -e "$f" || -L "$f" ]] || continue
             purge_store_phys="$f"
             purge_store_base="${f##*/}"
@@ -1320,7 +1378,7 @@ if [[ "$PURGE" -eq 1 && "$ROOT_IS_LINK" -eq 0 ]]; then
             done
             [[ "$purge_store_duplicate" -eq 0 ]] || continue
             purge_store_seen+=("$purge_store_phys")
-            if [[ ! -L "$purge_store_phys" && -d "$purge_store_phys" ]]; then
+            if [[ "$purge_store_phys" != "$purge_store_lease" && ! -L "$purge_store_phys" && -d "$purge_store_phys" ]]; then
                 purge_store_left+=("$purge_store_phys")
                 purge_store_left_names="${purge_store_left_names:+$purge_store_left_names, }$purge_store_phys"
             else
@@ -1897,7 +1955,8 @@ fi
 # outside directory purges without following final links, so earlier teardown of
 # path components cannot hide files. Remove those files individually before
 # the root, keeping their directories; defer their stdout lines until after
-# the root's existing "purged" line. Inventoried directories are left alone.
+# the root's existing "purged" line. Inventoried directories are left alone,
+# except the configured store's explicitly named lease directory.
 # A failed store-file removal is reported and never changes the exit status.
 # --------------------------------------------------------------------
 
@@ -1927,7 +1986,13 @@ if [[ "$PURGE" -eq 1 ]]; then
     purge_store_removed=""
     for f in ${purge_store_files[@]+"${purge_store_files[@]}"}; do
         [[ -e "$f" || -L "$f" ]] || continue
-        if [[ ! -L "$f" && -d "$f" ]]; then
+        if [[ "$f" == "$purge_store_lease" ]]; then
+            if ad_purge_store_leases "$f"; then
+                purge_store_removed="${purge_store_removed:+$purge_store_removed, }$f"
+            else
+                echo "uninstall.sh: could not remove store lease directory $f; delete it yourself if it is not needed" >&2
+            fi
+        elif [[ ! -L "$f" && -d "$f" ]]; then
             purge_store_left+=("$f")
         elif rm -f -- "$f"; then
             purge_store_removed="${purge_store_removed:+$purge_store_removed, }$f"

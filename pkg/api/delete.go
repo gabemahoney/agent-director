@@ -120,7 +120,8 @@ func deleteCovered(s deleteStore, covered coveredDeleteStore, pc ProcChecker, id
 	if pc == nil {
 		return deleteResultNotDeletable, true
 	}
-	ev, refusal := judgeBusySendExit(pc, scope)
+	leases, _ := s.(busySendHelperLeaseStore)
+	ev, refusal := judgeBusySendExit(context.Background(), pc, scope, leases)
 	if refusal != nil {
 		emitBusySendExitRefusal(context.Background(), id, "delete", refusal)
 		return deleteResultNotDeletable, true

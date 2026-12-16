@@ -2,14 +2,38 @@
 
 Reusable test fixtures and their required use.
 
+Run these tests serially and restore process-wide overrides with `t.Cleanup`.
+Child helpers set their own lease-directory override when one is needed.
+
+## Busy-send helper lease fixtures (reusable real-process fixture)
+
+**Must use:** reuse these fixtures and seams rather than duplicating them.
+
+| Fixture or seam | Source | Reuse purpose and safety |
+|---|---|---|
+| `startLeaseChild` | `internal/store/busy_send_leases_linux_test.go` | Real-process lease, publication and GC tests through `HoldBusySendHelperLeaseForTest`; parent kills/reaps the taker and owns optional exec-child pipes. |
+| `holdNamespaceLease` | `internal/adminapi/forget_pid_namespace_leases_test.go` | Real/check-only repair tests with `namespaceRepairRows`, `namespaceProcessRows`, `treeState` and namespace readers; holds a production lease without opening SQLite. |
+| `holdExitLease` | `pkg/api/busy_send_exit_lease_test.go` | API lifecycle held/released tests via `holdBusyResource`'s `helper-lease` kind; uses real locks and causal child release/reaping. |
+| `unknownExitLease` | `pkg/api/busy_send_exit_lease_test.go` | API lifecycle unknown-evidence guards; creates malformed final evidence for the exact helper identity and verifies unknown through the real probe. |
+| `leaseIssueObserver` | `internal/hook/busy_send_claude_lease_linux_test.go` | Hook acquisition-order tests with `newWakeEnv`; probes the exact helper lease before delegating its real issue commit. |
+| `kpLeaseStore`, `keylessLeaseHelpers` | `pkg/api/busy_send_exit_lease_budget_test.go` | Extend `kpEnv` for pause lease tests, preserving real scope/tombstone calls and two gone helpers across Launches. |
+| `AssertBusySendLeaseMaintenanceForTest` | `internal/store/busy_send_leases_maintenance_linux_test.go` | Linux `TrailMark`/`trailEventsSince` bridge without an `instance_id` filter; asserts silence or one fixed-field maintenance event. |
+| `SetBusySendLeaseDirectoryForTest` | `internal/store/busy_send_leases.go` | Isolated lease I/O; path/alias and source-store snapshot tests instead use physical routing under isolated stores so the override cannot mask the path. |
+| `SetBusySendLeaseGCBeforeIdentityCheckForTest` | `internal/store/busy_send_leases.go` | Deterministic GC races after exclusive flock and before the inode check. |
+| `BusySendHelperLeaseTempPathForTest` | `internal/store/busy_send_leases.go` | Reserved temporary names for GC tests, without creating files. |
+| `SetBusySendLeaseBeforePublishForTest` | `internal/store/busy_send_leases.go` | Observe take/tombstone publication before temporary-file creation for cancellation and competing-entry tests. Install it after acquisition to observe only tombstones. Tombstones skipped for an existing final entry or a deadline never reach it. |
+
+Do not add timing races or another subprocess launcher.
+
 ## Namespace repair seams (reusable test fixtures)
 
-**Must use:** namespace-repair boundary tests use
-`adminapi.SetPIDNamespaceReadersForTest` for the own-namespace reader and
-inventory. Scanner tests use `SetPIDNamespaceProcRootForTest` with a fabricated
-proc tree and `SetPIDNamespaceSelfUIDForTest` for other-user cases without
-`chown`. These seams are in `internal/adminapi/pid_namespace_scan.go`;
-production keeps their defaults. Each is process-wide: tests stay serial and
-restore it through `t.Cleanup`. Do not invent another process inventory seam.
+**Must use:** reuse these seams; production keeps their defaults.
+
+| Seam | Source | Reuse purpose and safety |
+|---|---|---|
+| `adminapi.SetPIDNamespaceReadersForTest` | `internal/adminapi/pid_namespace_scan.go` | Namespace-repair boundary tests' own-namespace reader and inventory; do not invent another process inventory seam. |
+| `SetPIDNamespaceProcRootForTest` | `internal/adminapi/pid_namespace_scan.go` | Scanner tests with a fabricated proc tree. |
+| `SetPIDNamespaceSelfUIDForTest` | `internal/adminapi/pid_namespace_scan.go` | Other-user scanner cases without `chown`. |
+
 Check-only snapshot tests hold no source descriptor in the capture process;
 use a child administrator when the parent retains a source connection.

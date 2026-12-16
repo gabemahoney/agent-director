@@ -75,18 +75,21 @@ func newLifecycleEnv(t *testing.T, spec killRowSpec, helper procfix.Process, iss
 
 // busyIssue claims r's Held Messages at turn end and issues the first prompt,
 // recording issuer as the Launch's process (nil: none), through the
-// coordinator's store writes (r needs a route, busyWake). It returns the
-// prompt as the issuing job holds it; the caller puts issuer in the fake.
+// coordinator's store writes (r needs a route, busyWake). It reads the full
+// current destination, including a resumed Launch's route identity (b.tdz).
+// It returns the prompt as the issuing job holds it; the caller puts issuer
+// in the fake.
 func (e *killEnv) busyIssue(t *testing.T, r killRow, issuer *store.BusySendIssuer) store.BusySendPromptRef {
 	t.Helper()
 	ctx := context.Background()
-	pub, err := e.st.GetBusySendPublishedLaunch(r.ID)
+	facts, err := e.st.ReadBusySendRouteFacts(ctx, r.ID, store.HookGate{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	dest := store.BusySendDestination{LaunchID: pub.LaunchID, LaunchToken: pub.LaunchToken, Provider: pub.Provider,
-		SessionID: r.Spawn.SessionID, RouteKind: store.BusySendRouteClaudeHooks}
-	claim, err := e.st.ClaimBusySendHandover(ctx, store.BusySendClaimRequest{InstanceID: r.ID, Destination: dest,
+	if facts.Destination.SessionID != r.Spawn.SessionID || facts.Destination.RouteKind != store.BusySendRouteClaudeHooks {
+		t.Fatal("issue fixture requires the row's current session on its Claude hook route")
+	}
+	claim, err := e.st.ClaimBusySendHandover(ctx, store.BusySendClaimRequest{InstanceID: r.ID, Destination: facts.Destination,
 		Boundary: store.BusySendBoundaryTurnEnd, IssueBudget: time.Hour, JobBudget: 2 * time.Hour})
 	if err != nil || claim.Outcome != store.BusySendClaimMade {
 		t.Fatalf("claim = %+v, %v; want a hand-over", claim, err)

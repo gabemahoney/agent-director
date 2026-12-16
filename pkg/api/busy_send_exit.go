@@ -124,6 +124,13 @@ func (r *busySendExitRefusal) clears() string {
 // judgement compares a recorded issuer's namespace with (probe's contract).
 var busySendExitNamespace = probe.SelfPIDNamespace
 
+// busySendHelperLeaseStore keeps lease filesystem routing inside the store:
+// exit scopes carry identities but do not carry the store's path or id.
+type busySendHelperLeaseStore interface {
+	ProbeBusySendHelperLease(string, store.BusySendLaunchProcess) store.BusySendLeaseState
+	TombstoneBusySendHelperLease(context.Context, string, store.BusySendLaunchProcess)
+}
+
 // judgeBusySendExit judges scope (store.ReadBusySendExitScope) with the
 // start-time reader pc: every owned process of every Launch must be gone by
 // its identity (tmux.JudgeProcess: gone, or its pid alive with another start
@@ -133,7 +140,9 @@ var busySendExitNamespace = probe.SelfPIDNamespace
 // fenced once the Launch's processes are gone: its prompts are written only
 // by the Launch's own hook processes to its own agent, and every job step
 // compares the captured Launch, session and connection generation. Anything
-// else is a refusal; unknown is never gone. It writes nothing.
+// else is a refusal; unknown is never gone. Released helper leases can supply
+// cross-namespace proof; same-namespace process proof may publish a best-effort
+// tombstone. Neither operation writes store rows or changes held/unknown advice.
 //
 // A current Launch with no recorded agent identity (its creation failed or it
 // never reported in) counts as exited only when it never persisted intent
@@ -149,7 +158,7 @@ var busySendExitNamespace = probe.SelfPIDNamespace
 // verified exit) judges only while that Launch is still the published current
 // one (busySendExitForLaunch), so a Launch that became current later, with no
 // identity yet, is never judged exited on its behalf.
-func judgeBusySendExit(pc ProcChecker, scope store.BusySendExitScope) (store.BusySendExitEvidence, *busySendExitRefusal) {
+func judgeBusySendExit(ctx context.Context, pc ProcChecker, scope store.BusySendExitScope, leases busySendHelperLeaseStore) (store.BusySendExitEvidence, *busySendExitRefusal) {
 	ns, nsKnown := busySendExitNamespace()
 	for _, l := range scope.Launches {
 		for _, route := range l.Routes {
@@ -161,11 +170,24 @@ func judgeBusySendExit(pc ProcChecker, scope store.BusySendExitScope) (store.Bus
 		for _, p := range l.Processes {
 			agent = agent || p.Role == store.BusySendProcessAgent
 			if p.PIDNamespace != "" && (!nsKnown || p.PIDNamespace != ns) {
+				if p.Role == store.BusySendProcessHelper && leases != nil &&
+					leases.ProbeBusySendHelperLease(l.LaunchID, p) == store.BusySendLeaseReleased {
+					continue
+				}
 				return store.BusySendExitEvidence{}, &busySendExitRefusal{cause: exitCauseProcessUnverifiable, role: p.Role, pid: p.PID,
 					recordedNamespace: p.PIDNamespace, readerNamespace: ns, readerNamespaceKnown: nsKnown}
 			}
 			switch tmux.JudgeProcess(pc, tmux.ProcIdentity{PID: p.PID, Starttime: p.StartTime}) {
 			case tmux.ProcGone:
+				if p.Role == store.BusySendProcessHelper && leases != nil && nsKnown &&
+					p.PIDNamespace != "" && p.PIDNamespace == ns && p.StartTime != "" && ctx.Err() == nil {
+					// Use pause's clock as well as its context: a test clock can
+					// spend the shared budget before the context timer fires.
+					deadline, bounded := ctx.Deadline()
+					if !bounded || pauseNow().Before(deadline) {
+						leases.TombstoneBusySendHelperLease(ctx, l.LaunchID, p)
+					}
+				}
 			case tmux.ProcAlive:
 				return store.BusySendExitEvidence{}, &busySendExitRefusal{cause: exitCauseProcessRunning, role: p.Role, pid: p.PID,
 					recordedNamespace: p.PIDNamespace, readerNamespace: ns, readerNamespaceKnown: nsKnown}
@@ -194,7 +216,7 @@ type busySendExitReader interface {
 // to the Launches judged. An uncovered published conversation needs no
 // evidence (nil, nil, nil). A store that cannot read the scope gives none. A
 // covered one gives its evidence, or the refusal.
-func busySendExitFor(s any, pc ProcChecker, instanceID string) (*store.BusySendExitEvidence, *busySendExitRefusal, error) {
+func busySendExitFor(ctx context.Context, s any, pc ProcChecker, instanceID string) (*store.BusySendExitEvidence, *busySendExitRefusal, error) {
 	reader, ok := s.(busySendExitReader)
 	if !ok {
 		return nil, nil, nil
@@ -203,7 +225,7 @@ func busySendExitFor(s any, pc ProcChecker, instanceID string) (*store.BusySendE
 	if err != nil {
 		return nil, nil, err
 	}
-	return judgeCoveredExit(pc, scope)
+	return judgeCoveredExit(ctx, s, pc, scope)
 }
 
 // busySendLaunchExitReader reads an exit scope bound to the Launch its caller
@@ -233,16 +255,17 @@ func busySendExitForLaunch(ctx context.Context, s any, pc ProcChecker, instanceI
 	if !current {
 		return nil, &busySendExitRefusal{cause: exitCauseLaunchChanged}, nil
 	}
-	return judgeCoveredExit(pc, scope)
+	return judgeCoveredExit(ctx, s, pc, scope)
 }
 
 // judgeCoveredExit is judgeBusySendExit for a covered scope; an uncovered one
 // needs no evidence (nil, nil, nil).
-func judgeCoveredExit(pc ProcChecker, scope store.BusySendExitScope) (*store.BusySendExitEvidence, *busySendExitRefusal, error) {
+func judgeCoveredExit(ctx context.Context, s any, pc ProcChecker, scope store.BusySendExitScope) (*store.BusySendExitEvidence, *busySendExitRefusal, error) {
 	if scope.Coverage != store.BusySendCovered {
 		return nil, nil, nil
 	}
-	ev, refusal := judgeBusySendExit(pc, scope)
+	leases, _ := s.(busySendHelperLeaseStore)
+	ev, refusal := judgeBusySendExit(ctx, pc, scope, leases)
 	if refusal != nil {
 		return nil, refusal, nil
 	}

@@ -412,6 +412,9 @@ func (s *Store) CommitBusySendIssue(ctx context.Context, req BusySendIssueReques
 	if err != nil {
 		return BusySendIssue{}, err
 	}
+	// Housekeeping never reverses a committed issue or starts independent work.
+	// Its own short, zero-lock-wait transaction shares the caller's deadline.
+	reportBusySendLeaseMaintenance(ctx, "issue_gc", s.GCBusySendHelperLeases(ctx))
 	return out, nil
 }
 
