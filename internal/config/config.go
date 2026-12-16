@@ -22,7 +22,9 @@
 // [pause] timeout_seconds (b.8q2), with DefaultRelayTimeoutSeconds and
 // MaxRelayTimeoutSeconds, and DefaultPauseTimeoutSeconds and
 // MaxPauseTimeoutSeconds; [pre_trust] lock_wait_seconds (b.kr4), with
-// DefaultPreTrustLockWaitSeconds and MaxPreTrustLockWaitSeconds; and [store]
+// DefaultPreTrustLockWaitSeconds and MaxPreTrustLockWaitSeconds, plus the
+// lock_retry_first_delay_ms and lock_retry_max_delay_ms backoff settings with
+// their DefaultPreTrustLockRetry*Ms and MaxPreTrustLockRetry*Ms constants; and [store]
 // busy_timeout_ms (b.c7f), with DefaultStoreBusyTimeoutMs and
 // MaxStoreBusyTimeoutMs. [get_many] id_cap defaults to 20 for a missing key
 // or 0; Load refuses a negative value, with no maximum.
@@ -288,6 +290,18 @@ const DefaultPreTrustLockWaitSeconds = 12
 // MaxPauseTimeoutSeconds is: the value does not fit a 32-bit int.
 const MaxPreTrustLockWaitSeconds = math.MaxInt64 / int64(time.Second)
 
+// DefaultPreTrustLockRetryFirstDelayMs and DefaultPreTrustLockRetryMaxDelayMs
+// are the initial and maximum retry bases in milliseconds, before jitter.
+const DefaultPreTrustLockRetryFirstDelayMs = 25
+const DefaultPreTrustLockRetryMaxDelayMs = 500
+
+// MaxPreTrustLockRetryFirstDelayMs and MaxPreTrustLockRetryMaxDelayMs are the
+// largest whole millisecond counts a time.Duration holds. Load refuses larger
+// values before conversion. Like MaxPreTrustLockWaitSeconds, these int64
+// constants need not fit a 32-bit int.
+const MaxPreTrustLockRetryFirstDelayMs = math.MaxInt64 / int64(time.Millisecond)
+const MaxPreTrustLockRetryMaxDelayMs = math.MaxInt64 / int64(time.Millisecond)
+
 // PreTrust holds the settings of the folder-trust pre-trust every launch runs
 // (spawn.PreTrust).
 type PreTrust struct {
@@ -298,6 +312,30 @@ type PreTrust struct {
 	// EffectiveLockWaitSeconds, which gives the default for 0. Load refuses a
 	// negative value and one above MaxPreTrustLockWaitSeconds (b.kr4).
 	LockWaitSeconds int `toml:"lock_wait_seconds"`
+	// LockRetryFirstDelayMs and LockRetryMaxDelayMs are retry bases before
+	// jitter. The max caps the first delay too. Read only through their
+	// Effective accessors; Load refuses negatives and values above their Max
+	// constants. Missing keys and 0 give their Default constants.
+	LockRetryFirstDelayMs int `toml:"lock_retry_first_delay_ms"`
+	LockRetryMaxDelayMs   int `toml:"lock_retry_max_delay_ms"`
+}
+
+// EffectiveLockRetryFirstDelayMs returns the configured positive initial retry
+// base in milliseconds, else 25. Load enforces its maximum.
+func (p PreTrust) EffectiveLockRetryFirstDelayMs() int {
+	if p.LockRetryFirstDelayMs > 0 {
+		return p.LockRetryFirstDelayMs
+	}
+	return DefaultPreTrustLockRetryFirstDelayMs
+}
+
+// EffectiveLockRetryMaxDelayMs returns the configured positive retry base cap
+// in milliseconds, else 500. Load enforces its maximum.
+func (p PreTrust) EffectiveLockRetryMaxDelayMs() int {
+	if p.LockRetryMaxDelayMs > 0 {
+		return p.LockRetryMaxDelayMs
+	}
+	return DefaultPreTrustLockRetryMaxDelayMs
 }
 
 // EffectiveLockWaitSeconds returns pre-trust's wait for a held lock in whole
@@ -314,16 +352,27 @@ func (p PreTrust) EffectiveLockWaitSeconds() int {
 }
 
 // refusals returns the description of each refused [pre_trust] value, in
-// table order, or nil when every value loads. Only lock_wait_seconds is
-// checked: a negative value and one above MaxPreTrustLockWaitSeconds are
-// refused, never replaced by the default or capped; 0 gives the default
-// (b.kr4).
+// table order, or nil when every value loads. Negative values and values above
+// each key's Max constant are refused; 0 gives the default.
 func (p PreTrust) refusals() []string {
+	var out []string
 	if v := p.LockWaitSeconds; v < 0 || int64(v) > MaxPreTrustLockWaitSeconds {
-		return []string{fmt.Sprintf("[pre_trust] lock_wait_seconds = %d, outside its range 1 to %d seconds",
-			v, MaxPreTrustLockWaitSeconds)}
+		out = append(out, fmt.Sprintf("[pre_trust] lock_wait_seconds = %d, outside its range 1 to %d seconds",
+			v, MaxPreTrustLockWaitSeconds))
 	}
-	return nil
+	for _, k := range []struct {
+		name  string
+		value int
+		max   int64
+	}{
+		{"lock_retry_first_delay_ms", p.LockRetryFirstDelayMs, MaxPreTrustLockRetryFirstDelayMs},
+		{"lock_retry_max_delay_ms", p.LockRetryMaxDelayMs, MaxPreTrustLockRetryMaxDelayMs},
+	} {
+		if k.value < 0 || int64(k.value) > k.max {
+			out = append(out, fmt.Sprintf("[pre_trust] %s = %d, outside its range 1 to %d milliseconds", k.name, k.value, k.max))
+		}
+	}
+	return out
 }
 
 // Store holds the store database's settings.
@@ -649,7 +698,9 @@ func Default() Config {
 			IdCap: DefaultGetManyIdCap,
 		},
 		PreTrust: PreTrust{
-			LockWaitSeconds: DefaultPreTrustLockWaitSeconds,
+			LockWaitSeconds:       DefaultPreTrustLockWaitSeconds,
+			LockRetryFirstDelayMs: DefaultPreTrustLockRetryFirstDelayMs,
+			LockRetryMaxDelayMs:   DefaultPreTrustLockRetryMaxDelayMs,
 		},
 		Store: Store{
 			DbPath:        DefaultDbPath,
@@ -730,10 +781,12 @@ func (e *ConfigError) Unwrap() error {
 // STOPPING_WINDOW_SECONDS, b.g7h), as the decoder reads it in any. It validates
 // [defaults] expire_retention_days the same way (b.sgw), [relay]
 // timeout_seconds and [pause] timeout_seconds too (b.8q2), [pre_trust]
-// lock_wait_seconds (b.kr4), [store] busy_timeout_ms (b.c7f) and [state]
+// lock_wait_seconds and lock_retry_first_delay_ms/lock_retry_max_delay_ms,
+// [store] busy_timeout_ms (b.c7f) and [state]
 // settle_ms (b.3ie): a negative value and one above the key's maximum
 // (MaxExpireRetentionDays, MaxRelayTimeoutSeconds, MaxPauseTimeoutSeconds,
-// MaxPreTrustLockWaitSeconds, MaxStoreBusyTimeoutMs, MaxStateSettleMs) are
+// MaxPreTrustLockWaitSeconds, MaxPreTrustLockRetryFirstDelayMs,
+// MaxPreTrustLockRetryMaxDelayMs, MaxStoreBusyTimeoutMs, MaxStateSettleMs) are
 // refused, never replaced by the default or capped. [get_many] id_cap is
 // refused only when negative; it has no maximum. A refusal behaves exactly
 // like a malformed file: Load returns a

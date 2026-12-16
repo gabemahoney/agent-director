@@ -117,7 +117,9 @@ var preTrustWarn io.Writer = os.Stderr
 // [pre_trust] table: its effective lock_wait_seconds
 // (cfg.EffectiveLockWaitSeconds, 12 s by default; b.kr4) bounds the wait for
 // Claude Code's lock on the file while another process holds it, so a launch
-// that finds the lock held takes at most that much longer.
+// that finds the lock held takes at most that much longer. Its effective
+// lock_retry_first_delay_ms and lock_retry_max_delay_ms set the retry bases
+// before jitter (25 ms and 500 ms by default).
 //
 // When off is true it attempts nothing, opens and creates no file, prints
 // nothing and returns PreTrustSkipped. Otherwise it runs preTrustCwd for cwd,
@@ -135,9 +137,7 @@ func PreTrust(cwd string, extraEnv map[string]string, off bool, cfg config.PreTr
 	if off {
 		return PreTrustSkipped
 	}
-	// Load has refused a value too large for a time.Duration
-	// (config.MaxPreTrustLockWaitSeconds), so the conversion cannot wrap.
-	err := preTrustCwd(cwd, extraEnv, time.Duration(cfg.EffectiveLockWaitSeconds())*time.Second)
+	err := preTrustCwd(cwd, extraEnv, cfg)
 	if err == nil {
 		return PreTrustOK
 	}
@@ -255,8 +255,9 @@ var ErrClaudeJSONMissing = errors.New("ErrClaudeJSONMissing")
 //     the same file under that lock and re-reads it under the lock before
 //     each save, so neither side's update is lost to the other, and
 //     concurrent agent-director pre-trusts of one file run one at a time.
-//     The wait for a held lock is bounded by lockWait (PreTrust passes the
-//     effective pre_trust.lock_wait_seconds, b.kr4); when it runs out, or
+//     The wait is bounded by cfg's effective lock_wait_seconds, with retries
+//     shaped by lock_retry_first_delay_ms and lock_retry_max_delay_ms.
+//     When the wait runs out, or
 //     the lock cannot be taken at all, nothing is written and the error
 //     makes PreTrust report failed. The same holds when, just before the
 //     write, lock.checkHold finds the lock held too long or taken over
@@ -282,7 +283,7 @@ var ErrClaudeJSONMissing = errors.New("ErrClaudeJSONMissing")
 // The function preserves unknown top-level keys and unknown per-project
 // keys verbatim via the json.RawMessage typed map. A future Claude Code
 // release adding a new key under .projects.<path> will round-trip safely.
-func preTrustCwd(cwd string, extraEnv map[string]string, lockWait time.Duration) error {
+func preTrustCwd(cwd string, extraEnv map[string]string, cfg config.PreTrust) error {
 	path, err := claudeJSONFor(extraEnv)
 	if err != nil {
 		return fmt.Errorf("pre-trust: %w", err)
@@ -291,7 +292,10 @@ func preTrustCwd(cwd string, extraEnv map[string]string, lockWait time.Duration)
 	if _, err := os.Stat(path); err != nil {
 		return claudeJSONReadError(path, err)
 	}
-	lock, err := lockConfig(path, lockWait)
+	// Load refuses counts above their Max constants before these conversions.
+	lock, err := lockConfig(path, time.Duration(cfg.EffectiveLockWaitSeconds())*time.Second,
+		time.Duration(cfg.EffectiveLockRetryFirstDelayMs())*time.Millisecond,
+		time.Duration(cfg.EffectiveLockRetryMaxDelayMs())*time.Millisecond)
 	if err != nil {
 		return fmt.Errorf("pre-trust: %w", err)
 	}

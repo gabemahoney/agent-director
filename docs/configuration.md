@@ -30,6 +30,8 @@ id_cap = 20
 
 [pre_trust]
 lock_wait_seconds = 12
+lock_retry_first_delay_ms = 25
+lock_retry_max_delay_ms = 500
 
 [store]
 db_path = "~/.config/agent-director/state.db"
@@ -80,6 +82,8 @@ Whole numbers unless stated; 0 gives the default (not for `[relay] poll_*`).
 | `[pause] timeout_seconds` | 1 to 9223372036 | 30 | How long `pause` waits for the agent to exit. |
 | `[get_many] id_cap` | 1 or more | 20 | Maximum IDs in one `get-many` call; a larger value allows longer calls and larger results. |
 | `[pre_trust] lock_wait_seconds` | 1 to 9223372036 | 12 | How long `spawn` and `resume` of a Claude agent wait for Claude Code's lock on `.claude.json`. On timeout the launch goes ahead with `pre_trust` `failed`. Codex pre-trust takes no lock, so a Codex launch never waits and ignores this key. |
+| `[pre_trust] lock_retry_first_delay_ms` | 1 to 9223372036854 | 25 | Initial retry base in milliseconds while a Claude launch waits for the config lock. Doubles on each retry, capped by `lock_retry_max_delay_ms` even on the first retry, then multiplied by a random factor in [1, 2). Each sleep is limited to the remaining `lock_wait_seconds` budget. |
+| `[pre_trust] lock_retry_max_delay_ms` | 1 to 9223372036854 | 500 | Maximum retry base in milliseconds, before jitter. These retry settings apply to Claude spawn, reuse and resume; other agents ignore them. |
 | `[store] db_path` | path | `~/.config/agent-director/state.db` | Where the store lives (owner-only `0600`; holds the `--extra-env` values `resume` restores); a relative path is joined onto `~/.config/agent-director`. Keep it and `busy_timeout_ms` on one line each: `install.sh` refuses anything else. |
 | `[store] busy_timeout_ms` | 1 to 2147483647 | 10000 | A call's locked-store wait, and each Cursor tool proof's fixed window from its first persistence attempt. Retries do not renew that window; [Cursor operation boundaries](caller-contract.md#cursor-operation-boundaries) define control and exit precedence. Above about 15 s a busy store can get a launch's SessionStart hook killed, leaving the row `pending` (noted `unreported`). |
 | `[state] settle_ms` | 0 to 60000 | 0 | 0 is off. Hold time for a new `state`, raw family aggregate or observed display candidate; it creates no confirmation evidence (see [Settle time](#settle-time-state)). |
