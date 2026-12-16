@@ -47,6 +47,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -753,7 +754,7 @@ func (e *ConfigError) Unwrap() error {
 // HOME-dependent paths refuse unset, empty or relative HOME through layout.HomeDir;
 // absolute paths do not require HOME.
 //
-// After a successful parse, Load refuses a file that sets an old key
+// After a successful typed decode, Load refuses a file that sets an old key
 // ([defaults] disable_askuserquestion, in any letter case and form: oldKeyRefusal,
 // SR-4.3), naming the key that replaced it. It then refuses a file that sets one key under two
 // or more names differing only in letter case, such as db_path under both
@@ -761,7 +762,11 @@ func (e *ConfigError) Unwrap() error {
 // regardless of letter case, and which of the values it keeps changes from
 // one load to the next. A single spelling ([Store] alone), and two spellings
 // of a table setting different keys, load as before. This refusal comes
-// first, alone, so its text never depends on which value the decoder kept.
+// alone, before value validation. If typed decoding fails, Load reparses
+// into a map and checks the destination's TOML field names for the same
+// duplicates: the refusal wins even when either spelling has the wrong type.
+// Without a duplicate, the original decode error is kept, including syntax
+// errors, so the refusal text never depends on which value the decoder visited.
 //
 // Load also refuses a [launch] claude_path, codex_path or cursor_path that is neither
 // empty, an absolute path nor "~/..." with absolute HOME (launchRefusal, SR-5.0),
@@ -845,6 +850,9 @@ func load(path string, skipStoreDefault, skipLogDefault bool) (Config, error) {
 	case err == nil:
 		meta, err = toml.Decode(string(data), &cfg)
 		if err != nil {
+			if refusal := caseVariantDecodeRefusal(string(data), cfg); refusal != nil {
+				return failure(refusal)
+			}
 			return failure(err)
 		}
 		if err := oldKeyRefusal(meta); err != nil {
@@ -954,12 +962,93 @@ func caseVariantRefusal(meta toml.MetaData, maps ...string) error {
 	for _, k := range meta.Undecoded() {
 		undecoded[k.String()] = true
 	}
+	return caseVariantRefusalMatching(meta, func(k toml.Key) bool {
+		// Tables are containers after a successful typed decode.
+		t := meta.Type(k...)
+		return !undecoded[k.String()] && t != "Hash" && t != "ArrayHash"
+	}, maps...)
+}
+
+// caseVariantDecodeRefusal is the failed typed decode's duplicate check.
+// Load and LoadTemplate must use it before returning a decode error. A map
+// reparse supplies complete metadata even when decoding stopped at a type
+// error; the destination's fields and parsed input limit the check to keys
+// the decoder can reach.
+// Syntax errors and files without such duplicates keep their original error.
+func caseVariantDecodeRefusal(data string, destination any, maps ...string) error {
+	var values map[string]any
+	meta, err := toml.Decode(data, &values)
+	if err != nil {
+		return nil
+	}
+	typ := reflect.TypeOf(destination)
+	seen := make(map[string]bool)
+	return caseVariantRefusalMatching(meta, func(k toml.Key) bool {
+		// Array-of-table entries can repeat one path without introducing
+		// another spelling of it.
+		if seen[k.String()] {
+			return false
+		}
+		seen[k.String()] = true
+		return decoderReadsKey(typ, values, k)
+	}, maps...)
+}
+
+// decoderReadsKey follows Config and TemplateFile's named TOML fields,
+// including pointer fields, alongside the parsed input. It descends only
+// through tables consumed by struct/map fields, prefers exact field names
+// then case-insensitive matches, and ignores skipped/unexported fields.
+// A mismatched value itself still counts; its unreachable children do not.
+func decoderReadsKey(typ reflect.Type, value any, key toml.Key) bool {
+	for typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	table, isTable := value.(map[string]any)
+	if len(key) == 0 {
+		return !isTable || (typ.Kind() != reflect.Struct && typ.Kind() != reflect.Map)
+	}
+	if !isTable {
+		return false
+	}
+	child, exists := table[key[0]]
+	if !exists {
+		return false
+	}
+	if typ.Kind() == reflect.Map {
+		return decoderReadsKey(typ.Elem(), child, key[1:])
+	}
+	if typ.Kind() != reflect.Struct {
+		return false
+	}
+	var fieldType reflect.Type
+	for i := range typ.NumField() {
+		field := typ.Field(i)
+		name, _, _ := strings.Cut(field.Tag.Get("toml"), ",")
+		if !field.IsExported() || name == "-" {
+			continue
+		}
+		if name == "" {
+			name = field.Name
+		}
+		if name == key[0] {
+			fieldType = field.Type
+			break
+		}
+		if fieldType == nil && strings.EqualFold(name, key[0]) {
+			fieldType = field.Type
+		}
+	}
+	return fieldType != nil && decoderReadsKey(fieldType, child, key[1:])
+}
+
+// caseVariantRefusalMatching shares the refusal's ordering and text between
+// successful decodes (metadata says which keys were read) and failed ones
+// (the destination type says which keys would be read).
+func caseVariantRefusalMatching(meta toml.MetaData, reads func(toml.Key) bool, maps ...string) error {
 	var order []string                 // each key, by decoderKey, in the order of its first name
 	names := make(map[string][]string) // each such key's names, in file order
 	for _, k := range meta.Keys() {
-		// MetaData.Type names a table, inline or not, "Hash", and an array
-		// of tables "ArrayHash".
-		if t := meta.Type(k...); undecoded[k.String()] || t == "Hash" || t == "ArrayHash" {
+		if !reads(k) {
 			continue
 		}
 		f := decoderKey(k, maps)

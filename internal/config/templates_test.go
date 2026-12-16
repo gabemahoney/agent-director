@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BurntSushi/toml"
+
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
@@ -436,6 +438,57 @@ func TestLoadTemplateRefusesCaseVariantKeys(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestLoadTemplateRefusesCaseVariantKeysWithWrongTypes: b.4op requires the same
+// case-variant refusal on every load even when both spellings have wrong types.
+func TestLoadTemplateRefusesCaseVariantKeysWithWrongTypes(t *testing.T) {
+	// Serial: templatesDir sets HOME with t.Setenv.
+	for _, tc := range []struct{ name, body, group string }{
+		{"wrong_types", apitest.TemplateBody(apitest.TemplateFields{RawKeys: []string{"RELAY_MODE = 1", "relay_mode = true"}}), "RELAY_MODE and relay_mode"},
+		{"pointer_field", "[Permissions]\nallow = 1\n[permissions]\nALLOW = true\n", "[Permissions] allow and [permissions] ALLOW"},
+		{"map_field", "[extra_env]\nFOO = 1\n[EXTRA_ENV]\nFOO = true\n", "[extra_env] FOO and [EXTRA_ENV] FOO"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeTemplate(t, templatesDir(t), tc.name, tc.body)
+			want := templateCaseVariantText(tc.name, tc.group)
+			for i := range 50 {
+				_, err := config.LoadTemplate(tc.name)
+				if !errors.Is(err, config.ErrTemplateMalformed) || err.Error() != want {
+					t.Fatalf("load %d: err = %v\nwant       %s", i+1, err, want)
+				}
+			}
+		})
+	}
+}
+
+// b.4op: map entries keep their case, unknown fields do not participate,
+// and neither ordinary type errors nor syntax errors become duplicate refusals.
+func TestLoadTemplatePreservesDecodeErrors(t *testing.T) {
+	for _, body := range []string{
+		apitest.TemplateBody(apitest.TemplateFields{RawKeys: []string{"relay_mode = 1"}}),
+		apitest.TemplateBody(apitest.TemplateFields{RawKeys: []string{"unknown = 1", "UNKNOWN = true", "relay_mode = 1"}}),
+		"relay_mode = 1\n[extra_env]\nFOO = 'a'\nfoo = 'b'\n[labels]\nTeam = 'x'\nteam = 'y'\n",
+		"relay_mode = 1\n[[extra_env]]\nFOO = 'a'\n[[extra_env]]\nFOO = 'b'\n",
+		apitest.TemplateBody(apitest.TemplateFields{RawKeys: []string{"RELAY_MODE = 1", "relay_mode = true", "key = [unclosed"}}),
+		"[[permissions]]\nallow = 1\nALLOW = true\n",
+		"permissions = [{ allow = 1, ALLOW = true }]\n",
+		"relay_mode = 1\n[[extra_env]]\nFOO = 'a'\n[EXTRA_ENV]\nFOO = 'b'\n",
+		"relay_mode = 1\nextra_env = [{ FOO = 'a' }]\nEXTRA_ENV = { FOO = 'b' }\n",
+		"relay_mode = 1\nextra_env = 1\nEXTRA_ENV = { FOO = 'b' }\n",
+	} {
+		const name = "decode_error"
+		writeTemplate(t, templatesDir(t), name, body)
+		var tf config.TemplateFile
+		_, cause := toml.Decode(body, &tf)
+		if cause == nil {
+			t.Fatal("fixture must fail typed decoding")
+		}
+		want := config.ErrTemplateMalformed.Error() + ": " + name + ": " + cause.Error()
+		if _, err := config.LoadTemplate(name); !errors.Is(err, config.ErrTemplateMalformed) || err.Error() != want {
+			t.Fatalf("err = %v; want original decode error %s", err, want)
+		}
 	}
 }
 
