@@ -356,8 +356,7 @@ command. The agent isn't blocked even if the row stays `check_permission`.
 Never send a key to a working Codex pane that shows no dialog: `Escape`
 interrupts the turn. Follow
 [Abandoned Codex permission requests](caller-contract.md#abandoned-codex-permission-requests)
-for `ErrRelayFallenBack` and recovery by waiting for turn end and recording
-the answer, or by keyless pause and resume.
+for `ErrRelayFallenBack` recovery.
 
 #### Startup files that print
 
