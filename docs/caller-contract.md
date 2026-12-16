@@ -3664,6 +3664,9 @@ and plain `send-keys` can still return `ErrDialogMaybeOpen`; follow
 [inspected input past a dialog hold](#inspected-input-past-a-dialog-hold).
 Other requests and guards still apply.
 
+After turn end, if `record-pane-answer` can't be run, end the row and
+resume its saved session using the [live-row sequence](#caller-contract).
+
 To stop before turn end, use plain
 [`pause`](#keyless-pause-of-busy-uncovered-codex) without `only_if_waiting`.
 In `check_permission` this is keyless and bypasses the relay guard. A
