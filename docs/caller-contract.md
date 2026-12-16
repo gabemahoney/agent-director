@@ -411,6 +411,9 @@ results and errors. Earlier confirmed Messages remain readable under
 Typed text reaches Claude Code as typed input. Claude Code interprets a leading
 `!` as its shell mode and a leading `/` as a slash command, just as when a
 person types them. These commands run in the agent's environment.
+While a `!` command runs, and often during the reply Claude Code takes after
+it, the row reads `waiting`. Text sent then is queued by Claude Code and runs
+after the command.
 A shell or slash command can execute without agent-director recording a turn start,
 even when Claude Code replies. On a row with no recorded turn start in its current launch, follow
 [Fresh Claude input](#fresh-claude-input) for confirmation and recovery.
