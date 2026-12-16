@@ -6476,8 +6476,9 @@ timeout as its inner `timeout` (see "Emitted per-hook relay timeout"
 below). The CLI never writes the bare token
 `agent-director`, never writes a PATH-relative path, and never writes
 `$0` / `${0}` / `$(command -v agent-director)`. The optional `help`
-SessionStart entry (`inject_help_hook`) stays in shell form (`"<install
-path> help"`): it writes nothing, so its parent process does not matter.
+SessionStart entry (`inject_help_hook`) stays in shell form, using
+[the help-path quoting rule](#opt-in-dynamic-help-hook-injection): it
+writes nothing, so its parent process does not matter.
 
 A Codex launch carries its entries on its command line as shell text,
 because Codex runs a hook command through a shell: each state-tracking
@@ -12887,8 +12888,11 @@ owner above, without an extra user message or session.
 
 When `defaults.inject_help_hook = true` is set in `config.toml`,
 stage 4 also appends an additional `SessionStart` entry to the synthesized
-`--settings`: a single `command` of
-`~/.config/agent-director/bin/agent-director help` (post `~` expansion).
+`--settings`: a single shell-form `command` of the absolute installed
+binary path followed by ` help`. **Must use:** `quoteHelpHookPath` leaves
+paths containing only `[A-Za-z0-9_@%+=:,./-]` bare; otherwise it POSIX
+single-quotes the path, escaping each `'` as `'\''`. Keep this rule in
+sync with `ad_quote_help_hook_path` in both install scripts.
 This mirrors the static hook `install.sh` writes into
 `~/.claude/settings.json`, but routes through `--settings` instead of
 disk so a Spawn whose `CLAUDE_CONFIG_DIR` is fresh (or otherwise
@@ -14601,6 +14605,15 @@ so install.sh first counts the file's documents
   and advice to make the file one JSON object and re-run. Without the
   count, each document would be merged and written back.
 
+The command uses [the help-path quoting rule](#opt-in-dynamic-help-hook-injection).
+Raw and quoted commands both count as matches. For paths needing quoting,
+the merge upgrades the first match and removes later matches per event
+(`SessionEnd` only for matcher `compact`), preserving sibling user hooks,
+group metadata and the retained hook's options. Groups emptied by this
+pass are dropped; originally empty groups stay. Its traversal guards
+malformed values, leaving them to the validation below. Old-directory
+removal recognizes both raw and quoted prefixes.
+
 Every exit 4 here leaves the file as it was, byte for byte, with nothing
 written beside it, and comes after the binaries are installed (step 6).
 The filter's "already there" test reads only lists (`arrays`), where
@@ -15037,7 +15050,8 @@ Each script uses it as follows.
   with `--no-hooks`, which edits neither file, and add what the merges add
   where the files come from (the dotfiles or home-manager source): in
   `settings.json` a SessionStart hook and a SessionEnd hook with matcher
-  `compact`, each a command hook running `<bin dir>/agent-director help`,
+  `compact`, each a command hook running the quoted help command
+  [defined above](#opt-in-dynamic-help-hook-injection),
   and in `config.toml` `inject_help_hook = true` under `[defaults]`. The
   check never reads the file, so a hooks-on install over such a link is
   refused even when the file already holds those entries.
@@ -16541,8 +16555,9 @@ Inside the event lists the filter takes any value. **Must use:**
 uninstall.sh's `hook_ours_jq` defines `ours`, the one test of an
 agent-director entry, shared by the count and the filter: an object
 whose `hooks` is a list holding an object whose
-`command` is a string starting with `<bin dir>/agent-director`. Every
-other value (a string, a number, an entry whose `hooks` is not a list, a
+`command` is a string starting with the raw or shell-quoted absolute
+`bin/agent-director` path in either the current or old install directory.
+Every other value (a string, a number, an entry whose `hooks` is not a list, a
 `command` that is not a string) is kept verbatim, never indexed or read
 as a string, and agent-director's entries beside it are still removed.
 `TestUninstallLeavesSettingsWithoutOneDocument` (empty, whitespace, two
