@@ -88,9 +88,7 @@ func TestClaudeWakeHelperLeaseBeforeIssue(t *testing.T) {
 	if entries != 1 || len(seam.commits) != 1 || seam.commits[0] != nil || len(seam.issued) != 1 {
 		t.Fatalf("issue entries=%d, commits=%v, issued=%v; want one successful real issue", entries, seam.commits, seam.issued)
 	}
-	if r := e.result(t, "m1"); r.Final || r.Class != store.BusySendClassSentUnconfirmed {
-		t.Errorf("issued Result = %+v; want non-Final sent_unconfirmed", r)
-	}
+	e.assertRaced(t, "m1")
 	if o := e.observe(t); o.AwaitingTurnStart != 1 || o.HeldCount != 0 {
 		t.Errorf("after issue: awaiting=%d, Held=%d; want 1 and 0", o.AwaitingTurnStart, o.HeldCount)
 	}
