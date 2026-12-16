@@ -160,7 +160,7 @@ func TestPreTrustCwdWritesEntry(t *testing.T) {
 			}
 			entry["hasTrustDialogAccepted"] = true
 
-			if err := preTrustCwd(cwd, env, defaultLockWait); err != nil {
+			if err := preTrustCwd(cwd, env, config.PreTrust{}); err != nil {
 				t.Fatalf("preTrustCwd: %v", err)
 			}
 			if got := readClaudeJSON(t, target); !reflect.DeepEqual(got, want) {
@@ -188,7 +188,7 @@ func TestPreTrustConcurrentSpawnsDoNotCorrupt(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs[i] = preTrustCwd(fmt.Sprintf("/tmp/concurrent/%d", i), env, defaultLockWait)
+			errs[i] = preTrustCwd(fmt.Sprintf("/tmp/concurrent/%d", i), env, config.PreTrust{})
 		}()
 	}
 	wg.Wait()
@@ -498,10 +498,6 @@ func seedConfigDir(t *testing.T) (map[string]string, string) {
 	seedFile(t, path, lockTestSeed)
 	return map[string]string{"CLAUDE_CONFIG_DIR": dir}, path
 }
-
-// defaultLockWait is pre-trust's wait for a held lock when lock_wait_seconds is
-// missing (b.kr4).
-var defaultLockWait = time.Duration(config.DefaultPreTrustLockWaitSeconds) * time.Second
 
 // lockTestSeed is the .claude.json seedConfigDir writes.
 const lockTestSeed = `{"projects":{},"userID":"u"}`

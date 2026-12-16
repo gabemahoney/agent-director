@@ -33,17 +33,13 @@ const (
 	// protocol (configLockStale), so it is a fixed constant and not a
 	// setting.
 	configLockMaxHold = configLockStale / 2
-	// configLockFirstDelay and configLockMaxDelay shape the wait between
-	// attempts on a held lock: doubling from the first, capped at the max,
-	// each stretched by a random factor in [1, 2) as Claude Code's retries are.
-	configLockFirstDelay = 25 * time.Millisecond
-	configLockMaxDelay   = 500 * time.Millisecond
 )
 
 // configLockNow and configLockSleep are the lock's clock and its sleep
 // between attempts. Held as vars so tests can drive the clock. The total wait
 // for a held lock is not here: it is the launch's configured
-// pre_trust.lock_wait_seconds, passed to lockConfig through PreTrust (b.kr4).
+// pre_trust.lock_wait_seconds, passed to lockConfig through PreTrust, along
+// with the effective lock_retry_first_delay_ms and lock_retry_max_delay_ms.
 var (
 	configLockNow   = time.Now
 	configLockSleep = time.Sleep
@@ -79,10 +75,12 @@ type configLock struct {
 // goes stale and is broken within the wait. A wait at or below
 // configLockStale can give up on such a lock before it goes stale. A wait of
 // 0 or less makes one attempt and gives up on a held lock without sleeping.
-func lockConfig(path string, wait time.Duration) (*configLock, error) {
+// firstDelay and maxDelay are the configured positive retry bases. The cap
+// applies before jitter, including to the first retry if firstDelay is larger.
+func lockConfig(path string, wait, firstDelay, maxDelay time.Duration) (*configLock, error) {
 	dir := path + ".lock"
 	deadline := configLockNow().Add(wait)
-	delay := configLockFirstDelay
+	delay := min(firstDelay, maxDelay)
 	for {
 		l, err := tryLockConfig(dir)
 		if !errors.Is(err, errConfigLockHeld) {
@@ -92,8 +90,17 @@ func lockConfig(path string, wait time.Duration) (*configLock, error) {
 		if left <= 0 {
 			return nil, fmt.Errorf("lock %s %w; gave up after waiting %s", dir, err, wait)
 		}
-		configLockSleep(min(time.Duration(float64(delay)*(1+rand.Float64())), left))
-		delay = min(2*delay, configLockMaxDelay)
+		// Clip before converting: a valid base can fit in Duration while its
+		// jittered value exceeds it. Keeping left as a Duration also avoids
+		// converting a float rounded up at MaxInt64 into a negative Duration.
+		jittered := float64(delay) * (1 + rand.Float64())
+		sleep := left
+		if jittered < float64(left) {
+			sleep = time.Duration(jittered)
+		}
+		configLockSleep(sleep)
+		// Add only the room left below the cap, so doubling cannot overflow.
+		delay += min(delay, maxDelay-delay)
 	}
 }
 

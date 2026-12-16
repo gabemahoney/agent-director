@@ -58,6 +58,19 @@ func configRefusals() []configRefusal {
 	raisedGraceMin := config.PendingGraceMinimumSeconds(raisedCreate, 0)
 
 	return []configRefusal{
+		// b.sjh: every config-loading surface must reject invalid retry delays.
+		{
+			name:    "pre_trust_retry_negative",
+			keys:    apitest.ConfigKeys{PreTrustLockRetryFirstDelayMs: -1, PreTrustLockRetryMaxDelayMs: -1},
+			refused: []apitest.ConfigRefusal{{PreTrustLockRetryFirstDelay: true, Value: -1}, {PreTrustLockRetryMaxDelay: true, Value: -1}},
+		},
+		{
+			name: "pre_trust_retry_above_largest",
+			keys: apitest.ConfigKeys{PreTrustLockRetryFirstDelayMs: config.MaxPreTrustLockRetryFirstDelayMs + 1,
+				PreTrustLockRetryMaxDelayMs: config.MaxPreTrustLockRetryMaxDelayMs + 1},
+			refused: []apitest.ConfigRefusal{{PreTrustLockRetryFirstDelay: true, Value: config.MaxPreTrustLockRetryFirstDelayMs + 1},
+				{PreTrustLockRetryMaxDelay: true, Value: config.MaxPreTrustLockRetryMaxDelayMs + 1}},
+		},
 		{
 			// A relative and a "~user" path: no [launch] path loads unless absolute or "~/".
 			name: "launch_paths_not_absolute",
