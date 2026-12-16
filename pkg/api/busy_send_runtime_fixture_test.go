@@ -218,6 +218,8 @@ func TestBusySendResourceHolderProcess(t *testing.T) {
 		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 			t.Fatal(err)
 		}
+	} else if kind == "helper-lease" {
+		holdExitLeaseResource(t, path)
 	} else {
 		t.Fatal(fmt.Errorf("unknown holder %q", kind))
 	}

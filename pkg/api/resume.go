@@ -999,7 +999,7 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 // evidence, so the move reports it as it reports any removed row (SR-8.6);
 // any other failed scope read is the store's error.
 func resumeBusySendExit(d resumeDeps, id string) (*store.BusySendExitEvidence, error) {
-	exit, refusal, err := busySendExitFor(d.s, d.pc, id)
+	exit, refusal, err := busySendExitFor(context.Background(), d.s, d.pc, id)
 	if errors.Is(err, store.ErrSpawnNotFound) {
 		return nil, nil
 	}

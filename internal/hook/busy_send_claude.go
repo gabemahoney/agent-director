@@ -536,6 +536,13 @@ func newClaudeRoute(st claudeRouteStore, hc HandleConfig, instanceID string, gat
 	if self := hc.self(); self.PID > 0 && self.Starttime != "" {
 		r.issuer = &store.BusySendIssuer{Role: store.BusySendProcessHelper, PID: self.PID, StartTime: self.Starttime,
 			PIDNamespace: self.PIDNamespace}
+		if leases, ok := st.(interface {
+			TakeBusySendHelperLease(string, store.BusySendIssuer) error
+		}); ok && self.PIDNamespace != "" {
+			if err := leases.TakeBusySendHelperLease(f.Destination.LaunchID, *r.issuer); err != nil {
+				logf(logger, "hook: busy-send helper lease unavailable (instance=%s): %v", instanceID, err)
+			}
+		}
 	}
 	return r
 }

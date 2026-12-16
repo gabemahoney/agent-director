@@ -148,6 +148,9 @@ func ForgetPIDNamespace(ctx context.Context, dbPath string, options ForgetPIDNam
 			err = errors.Join(err, st.Close())
 		}
 	}
+	if errors.Is(err, store.ErrBusySendPIDNamespaceLeaseHeld) {
+		return refuse("namespace_live")
+	}
 	if counts.CountsByRole != nil {
 		result.MatchedRows, result.ClearedRows = counts.MatchedRows, counts.ClearedRows
 		result.CountsByRole, result.InstanceIDs = counts.CountsByRole, counts.InstanceIDs

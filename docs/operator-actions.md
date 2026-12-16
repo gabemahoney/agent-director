@@ -40,7 +40,11 @@ If it fails, run it again.
 ## After a container or pod restart
 
 Use this procedure when `resume`, reuse, `pause` or `delete` refuses because
-an owned helper cannot be checked gone after a container or pod restart.
+an owned helper has absent or unknown lease evidence and cannot be checked
+gone after a container or pod restart. Helpers recorded without a lease, or whose lease
+could not be taken, can still need this repair. Released or tombstoned leases
+allow automatic recovery as described in the
+[caller contract](caller-contract.md#launch-end-resume-and-reuse).
 An agent must hand this procedure to a human. Each administrator command
 below requires a human's explicit approval for that specific run.
 
@@ -81,6 +85,9 @@ below requires a human's explicit approval for that specific run.
    Check `matched_rows`, `counts_by_role` and `instance_ids`. Check-only runs
    every safety check and counts from a disposable private snapshot; it
    changes no source store, sidecar or trail. `cleared_rows` is zero.
+   Both check-only and the real run also check the original store's helper
+   leases: a held lease refuses `namespace_live`, even for an invisible sibling
+   container. Absent or unknown lease evidence adds no refusal.
 5. With explicit human approval for this real run, repeat without check-only:
 
    ```sh
@@ -103,7 +110,7 @@ Safety refusals are `ErrPIDNamespaceForgetRefused`, with
 | `unsupported_platform` | Linux pid namespaces are required. Stop; use an operator environment that supports them and satisfies the attestation above. |
 | `own_namespace_unreadable` | This process's namespace could not be read. Restore `/proc` access as the agents' user, then check again. |
 | `own_namespace` | The argument names this box's namespace. Do not forget it; recheck the recorded namespace and restart evidence. |
-| `namespace_live` | A visible process holds that namespace, regardless of its user. Do not clear it; resolve the surviving container or process first. |
+| `namespace_live` | A visible process holds that namespace, regardless of its user, or a matched helper's lease is held. Do not clear it; resolve the surviving container or process first. |
 | `process_namespace_unreadable` | A same-user or unknown-owner process could not be checked and was not proven gone. Restore visibility or resolve that process, then check again. |
 | `inventory_unreadable` | The `/proc` inventory could not complete. Restore access, then check again. |
 
@@ -112,6 +119,9 @@ Unreadable other-user entries are skipped and counted in
 A missing or malformed `--pid-namespace` is `ErrInvalidFlags`. Store and
 configuration failures keep their existing error names: fix the named failure
 and rerun the check before approving another real attempt.
+
+Lease files need no backup. Copied lease files cannot establish exit; a
+same-filesystem rename that preserves their original inodes keeps them valid.
 
 ## Inspect and end a session by hand
 
