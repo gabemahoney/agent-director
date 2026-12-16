@@ -413,8 +413,7 @@ cat >"$SQLITE_SHIM" <<EOF
 if [[ "\${!#}" != *"\${FAKE_SQLITE3_MATCH:-user_version}"* ]]; then exec "$SQLITE" "\$@"; fi
 # Runtime version faults must reach the actual before/after-open connection,
 # while the gate case explicitly selects its private snapshot query, named by
-# the copy's path (opened read-write, b.x9o F1). b.zsj's -readonly move-time
-# reads of the original are in neither phase.
+# the copy's path. Move-time source reads also use private snapshots.
 if [[ "\${FAKE_SQLITE3_MATCH:-user_version}" == user_version ]]; then
     phase=runtime
     for arg in "\$@"; do [[ "\$arg" == -readonly ]] && phase=original; done

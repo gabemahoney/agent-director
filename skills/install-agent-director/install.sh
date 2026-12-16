@@ -3494,8 +3494,8 @@ ad_publish_version() {
 #
 # The version is read through a private locked snapshot (ad_store_state),
 # including committed WAL frames. Even sqlite3 -readonly can create source
-# WAL/SHM files, so no preflight SQLite connection opens the original; only
-# the private copy is opened, read-write (ad_snapshot_sqlite says why). The
+# WAL/SHM files, so preflight and move SQLite connections open only the
+# private copy, read-write (ad_snapshot_sqlite says why). The
 # candidate binaries are resolved and validated first to provide the snapshot
 # helper, with the configured busy timeout. A store whose version cannot be
 # read stops the install here, with exit 5 and ErrVersionUnreadable, before
@@ -3512,8 +3512,8 @@ ad_readonly_query() {
 }
 
 # ad_with_store_snapshot <db> <reader> [args...] — the one snapshot
-# implementation behind ad_readonly_query and ad_store_state: copy <db> into
-# a private 0700 directory with the candidate's snapshot-store, run
+# implementation behind preflight reads and ad_move_backup_store: copy <db>
+# into a private 0700 directory with the candidate's snapshot-store, run
 # `<reader> <copy> [args...]` on the copy, and remove the directory. A
 # failed snapshot prints its output and returns its status.
 #
@@ -3543,8 +3543,7 @@ ad_with_store_snapshot() (
 #
 # The copy is opened through a read-write connection: a WAL-mode store's
 # snapshot has no -shm. With no -wal either, Apple's sqlite3 3.51.0 cannot
-# open it read-only (error 14), as ad_move_backup_store's comment explains
-# for its own copy (b.up4); with a copied -wal the same failure is likely
+# open it read-only (error 14); with a copied -wal the same failure is likely
 # but unconfirmed, so every snapshot read uses the read-write connection.
 # Only the copy is touched:
 #   - the connection opens a copied -wal, creates only the -shm and any -wal
@@ -5906,10 +5905,10 @@ ad_prepare_source_binaries
 #      commands that run on GNU and BSD systems, a link copied as the same
 #      link. Anything that is not a file, directory or link (a fifo, a
 #      socket, a device) fails the move, named.
-#   5. The store inside the old directory is copied with SQLite's backup,
-#      from the original opened with sqlite3 -readonly, its -wal and -shm
-#      never copied as files; the copy, read through a read-write connection
-#      (b.up4), must have the same user_version and .sha3sum --schema.
+#   5. One private locked snapshot of the store and any -wal supplies SQLite's
+#      backup and the source verification reads; SQLite never opens the
+#      original. The snapshot and destination are opened read-write, and
+#      must have the same user_version and .sha3sum --schema.
 #   6. Every other copied file is checked byte for byte.
 #   7. The path keys in the new config.toml are rewritten (SR-11.7 "Path
 #      keys"); only the new copy is changed.
@@ -6200,51 +6199,61 @@ ad_move_walk() {
 }
 
 # ad_move_backup_store <source> <destination> — copy the store with SQLite's
-# backup, from <source> opened read-only, to <destination> (through a temp
-# name beside the new directory's top, then a rename), give the copy the
+# backup, from one private snapshot of <source>, to <destination> (through
+# a temp name beside the new directory's top, then a rename), give the copy the
 # original's mode, and check that it has the same user_version and
 # .sha3sum --schema. Sets MOVE_CAUSE and fails when it cannot.
 #
-# <source> is only ever opened with sqlite3 -readonly (SR-11.7). The copy is
-# read through a read-write connection instead (b.up4): it is the installer's
-# own new file, and the reads change none of its content. A WAL-mode store's
-# backup is a WAL-mode file with no -wal or -shm, which a read-only
-# connection on some SQLite builds, Apple's 3.51.0 among them, cannot open
-# ("unable to open database file (14)"); a read-write connection makes them
-# on a copy its owner can write (it has the original's mode by then).
+# ad_with_store_snapshot reads <source> only through locked O_RDONLY
+# descriptors, keeping its sidecars and directory untouched. SQLite opens
+# only the snapshot and destination, read-write: Apple's sqlite3 3.51.0
+# cannot open a WAL-mode file with no -wal or -shm read-only (error 14).
+# The snapshot's sidecars stay in its private 0700 directory, removed by
+# ad_with_store_snapshot's EXIT trap on success or failure.
 ad_move_backup_store() {
-    local src="$1" dst="$2" tmp="${DEFAULT_INSTALL_ROOT}/.state-backup.$$" out v_src v_dst h_src h_dst
+    local out
+    out="$(umask 077; ad_with_store_snapshot "$1" ad_move_backup_snapshot "$1" "$2")" || {
+        MOVE_CAUSE="${out:-cannot capture a private snapshot of the store $1}"
+        return 1
+    }
+}
+
+# ad_move_backup_snapshot <snapshot> <source> <destination> — the move's
+# snapshot reader. Print the failure cause for ad_move_backup_store to keep
+# across ad_with_store_snapshot's subshell boundary.
+ad_move_backup_snapshot() {
+    local copy="$1" src="$2" dst="$3" tmp="${DEFAULT_INSTALL_ROOT}/.state-backup.$$" out v_src v_dst h_src h_dst
     if [[ "$tmp" == *[\"\\]* ]]; then
-        MOVE_CAUSE="the path $tmp holds a quote or a backslash, which SQLite's backup command cannot take"
+        printf '%s\n' "the path $tmp holds a quote or a backslash, which SQLite's backup command cannot take"
         return 1
     fi
     rm -f -- "$tmp"
-    out="$(umask 077; sqlite3 -readonly -batch -init /dev/null -cmd ".timeout ${store_busy_timeout_ms}" "$src" ".backup \"${tmp}\"" 2>&1)" || {
-        MOVE_CAUSE="SQLite's backup of the store $src failed: $out"
+    out="$(ad_snapshot_sqlite "$copy" ".backup \"${tmp}\"")" || {
+        printf '%s\n' "SQLite's backup of the store $src failed: $out"
         return 1
     }
     mkdir -p -- "$(dirname "$dst")" || {
-        MOVE_CAUSE="cannot make the directory for the store's copy $dst"
+        printf '%s\n' "cannot make the directory for the store's copy $dst"
         return 1
     }
     mv -f -- "$tmp" "$dst" || {
-        MOVE_CAUSE="cannot move the store's copy to $dst"
+        printf '%s\n' "cannot move the store's copy to $dst"
         return 1
     }
     chmod "$(ad_mode_of "$src")" "$dst" || {
-        MOVE_CAUSE="cannot set the mode of the store's copy $dst"
+        printf '%s\n' "cannot set the mode of the store's copy $dst"
         return 1
     }
-    v_src="$(sqlite3 -readonly -batch -init /dev/null -cmd ".timeout ${store_busy_timeout_ms}" "$src" "PRAGMA user_version;" 2>&1)" || true
+    v_src="$(ad_snapshot_sqlite "$copy" "PRAGMA user_version;")" || true
     v_dst="$(sqlite3 -batch -init /dev/null -cmd ".timeout ${store_busy_timeout_ms}" "$dst" "PRAGMA user_version;" 2>&1)" || true
     if [[ ! "$v_src" =~ ^[0-9]+$ || "$v_src" != "$v_dst" ]]; then
-        MOVE_CAUSE="the copy $dst of the store has user_version '${v_dst}', the original's is '${v_src}'"
+        printf '%s\n' "the copy $dst of the store has user_version '${v_dst}', the original's is '${v_src}'"
         return 1
     fi
-    h_src="$(sqlite3 -readonly -batch -init /dev/null -cmd ".timeout ${store_busy_timeout_ms}" "$src" ".sha3sum --schema" 2>&1)" || true
+    h_src="$(ad_snapshot_sqlite "$copy" ".sha3sum --schema")" || true
     h_dst="$(sqlite3 -batch -init /dev/null -cmd ".timeout ${store_busy_timeout_ms}" "$dst" ".sha3sum --schema" 2>&1)" || true
     if [[ ! "$h_src" =~ ^[0-9a-f]{40,}$ || "$h_src" != "$h_dst" ]]; then
-        MOVE_CAUSE="the schema of the copy $dst of the store could not be shown to match the original's (.sha3sum --schema gave '${h_dst}' for the copy and '${h_src}' for the original)"
+        printf '%s\n' "the schema of the copy $dst of the store could not be shown to match the original's (.sha3sum --schema gave '${h_dst}' for the copy and '${h_src}' for the original)"
         return 1
     fi
 }
