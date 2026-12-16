@@ -183,7 +183,7 @@ func TestHookExecFormSettings(t *testing.T) {
 		{name: "help entry shell form", exe: "/opt/ad/bin/agent-director", injectHelp: true,
 			helpBin: "/home/op/.config/agent-director/bin/agent-director", wantHelp: "/home/op/.config/agent-director/bin/agent-director help"},
 		{name: "help entry quoted, hooks verbatim", exe: "/opt/with space/agent-director", injectHelp: true,
-			helpBin: "/opt/help dir/agent-director", wantHelp: `"/opt/help dir/agent-director" help`},
+			helpBin: "/opt/help dir/agent-director", wantHelp: `'/opt/help dir/agent-director' help`},
 		{name: "covered Launch adds the owned wake and steer", exe: "/opt/with space/agent-director", injectHelp: true, covered: true,
 			helpBin: "/opt/help/agent-director", wantHelp: "/opt/help/agent-director help"},
 	}
