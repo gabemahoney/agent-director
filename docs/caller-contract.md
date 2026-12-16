@@ -3899,14 +3899,15 @@ while its main-agent idle-prompt Notification still applies, otherwise to
 `working`. `SubagentStart` and `SubagentStop` leave that notification in
 effect; any other applied hook ends it. A Codex row always goes to `working`.
 
-A Cursor row can stay `check_permission` across working reports while a
-genuine unanswered, unproven request holds it; readiness requires the hold to
-resolve. Late matching Cursor execution proof resolves only that request's
-hold; it does not immediately write `waiting` or replay a prior turn-end
-report. A matching proof of an allowed request that arrives while the prompt
-turn is still open, with no rotation under way, also moves a row no other
-request holds from `check_permission` to `working`; a late one does not (see
-"The row after the last answer" in [permissions.md](permissions.md#delivery)).
+For Cursor's state after a delivered allow or deny and the timing of
+execution proof, see "The row after the last answer" in
+[Permissions: Delivery](permissions.md#delivery). Poll `get` or `get-many`
+even while the row stays `check_permission`: a later request leaves the
+state unchanged, but `row_version` advances and `permission_requests`
+becomes non-empty again, listing the new unanswered request. Earlier
+delivered-but-unproven requests remain in `unproven_requests`. Select the
+new request by its content and `request_token`; do not wait for another
+state change to discover it.
 
 An unanswered request retired at a Cursor turn's end (see "A turn's end" in
 [Cursor spawns](permissions.md#cursor-spawns)) still reads as awaiting an
