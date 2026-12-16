@@ -236,8 +236,7 @@ func TestMoveSuccessful(t *testing.T) {
 		{name: "keep-prior", args: []string{"--keep-prior"}, prior: true},
 		// b.up4, b.x9o F1: SQLite's backup of a WAL-mode store (no -wal) and
 		// the pre-flight snapshot of one with -wal pages (-wal only) have no
-		// -shm, which Apple's sqlite3 cannot open read-only. The original keeps
-		// both, which b.zsj's -readonly move-time reads of it need.
+		// -shm, which Apple's sqlite3 cannot open read-only.
 		{name: "apple-sqlite3", sqlite3: moveAppleSQLite},
 	}
 	for _, row := range rows {
@@ -289,6 +288,39 @@ func TestMoveSuccessful(t *testing.T) {
 			newV, keptV, current := moveUserVersion(t, h, filepath.Join(h.New, "state.db")), moveUserVersion(t, h, filepath.Join(kept, "state.db")), moveCurrentVersion(t, h)
 			if newV != current || keptV == current {
 				t.Errorf("user_version: new store %s, kept store %s, current schema %s; want new = current != kept", newV, keptV, current)
+			}
+			moveListHas(t, h, "ended-1", "ended-2", "missing-1", "ended-3")
+		})
+	}
+}
+
+// TestMoveCleanClosedStore (b.zsj): a due move must preserve a cleanly closed
+// WAL store, including leaving its kept original physically untouched.
+func TestMoveCleanClosedStore(t *testing.T) {
+	for _, name := range []string{"system-sqlite3", "apple-sqlite3"} {
+		t.Run(name, func(t *testing.T) {
+			h := newMoveHome(t)
+			moveRichOld(t, h)
+			db := filepath.Join(h.Old, "state.db")
+			h.Sqlite(db, "PRAGMA user_version;") // checkpoint and close the last connection
+			if b, err := os.ReadFile(db); err != nil || len(b) < 20 || b[18] != 2 || b[19] != 2 {
+				t.Fatalf("the old store has no WAL-mode header: %v", err)
+			}
+			for _, sidecar := range []string{"-wal", "-shm"} {
+				if _, err := os.Lstat(db + sidecar); !os.IsNotExist(err) {
+					t.Fatalf("state.db%s after a clean close: %v, want absent", sidecar, err)
+				}
+			}
+			if name == "apple-sqlite3" {
+				h.WrapTool("sqlite3", moveAppleSQLite)
+			}
+			// Snapshot's SQL reads can themselves create sidecars. Compare raw
+			// files before any helper opens the kept store, so this catches that
+			// side effect of the move's original reads on Linux too.
+			before := moveUnder(h.PhysicalSnapshot(), moveOldRel)
+			moveMustInstall(t, h)
+			if d := moveDiff(before, moveUnder(h.PhysicalSnapshot(), moveKeptDir(t, h))); d != "" {
+				t.Errorf("the kept directory is not physically the original:\n%s", d)
 			}
 			moveListHas(t, h, "ended-1", "ended-2", "missing-1", "ended-3")
 		})

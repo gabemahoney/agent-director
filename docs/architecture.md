@@ -15359,7 +15359,7 @@ files and private snapshots use literal `/tmp` templates. Move staging validates
 physical and lexical old/new-root containment before allocating under the
 selected `TMPDIR`; it does not repair mtimes after an unsafe allocation.
 
-**Must use for untouched preflight:** `store.ReadSnapshot` and the
+**Must use for untouched preflight and move reads:** `store.ReadSnapshot` and the
 operator-only `adminapi.SnapshotStore`/`snapshot-store` wrapper. They run in
 a process holding no other descriptor or SQLite connection of the source
 database (a separate process without Client/config initialization, or
@@ -15373,11 +15373,12 @@ SQLite opens only the copy. The caller owns/removes it after queries. This uses
 the existing Unix dependency on Linux/macOS, adds no authority or persistent
 dependency, and does not alter the original files, sidecars or directory.
 
-`ad_with_store_snapshot` is the one preflight snapshot implementation,
+`ad_with_store_snapshot` is the shared preflight and move snapshot implementation,
 passing the resolved DB and configured busy timeout to that helper and
 running a reader on the copy. Over it, `ad_readonly_query` runs the
 table-info and live-row SQL, and `ad_store_state` reads the version and
-authority (below). Each opens the copy read-write, since the copy never has a `-shm`: a read-only
+authority (below). The move's backup and source verification share one snapshot.
+Each opens the copy read-write, since the copy never has a `-shm`: a read-only
 connection on Apple's `sqlite3` 3.51.0 cannot open it with no `-wal` either
 ([Moving agent-director's directory](#moving-agent-directors-directory) step 5),
 and likely not with a copied one. The connection's sidecars stay in the private
@@ -16208,14 +16209,13 @@ installed (also with `--from-release`). Then:
    copied, each file and directory owner-only (umask 077) and then given the
    original's mode, never with `cp -p` or `cp -a`; a link stays a link
    (`ad_move_walk copy`). A fifo, socket or device refuses the move.
-5. The store is copied by SQLite's backup from the original opened
-   `-readonly`, its `-wal` and `-shm` never copied as files, and the copy is
-   checked for the same `user_version` and `.sha3sum --schema`
-   (`ad_move_backup_store`). The copy, the installer's own new file, is read
-   through a read-write connection (b.up4): a WAL-mode store's copy is a
-   WAL-mode file with no `-wal` or `-shm`, which a read-only connection on
-   some builds, Apple's `sqlite3` 3.51.0 among them, cannot open; a
-   read-write one makes them on a copy its owner can write.
+5. `ad_move_backup_store` takes one private locked snapshot of the store and
+   any `-wal` through `ad_with_store_snapshot`; SQLite never opens the
+   original. SQLite's backup copies that snapshot to the destination, which
+   must match its `user_version` and `.sha3sum --schema`. Both are opened
+   read-write: Apple's `sqlite3` 3.51.0 cannot open a WAL-mode file with no
+   `-wal` or `-shm` read-only. The snapshot and its sidecars stay in a private
+   0700 directory outside both install directories, removed on every exit.
 6. Every other copied file is compared byte for byte
    (`ad_move_walk verify`).
 7. The path keys in the new `config.toml` are rewritten (below).
