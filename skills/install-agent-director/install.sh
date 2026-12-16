@@ -4477,7 +4477,7 @@ ad_read_live_rows() {
 # again as the move's first step.
 PROC_CHECK_NOTED=0
 ad_agents_live_check() {
-    local rows_failed=0 proc_ran=0 found=0 l
+    local rows_failed=0 proc_ran=0 found=0 l recovery_dir
     if ! ad_read_live_rows "$state_db"; then
         rows_failed=1
     fi
@@ -4516,8 +4516,36 @@ ad_agents_live_check() {
     fi
     if [[ "$found" -eq 1 ]]; then
         echo "  Stop whatever starts agents (a scheduler, a loop, a caller), then every agent, every serve and every caller, and re-run this install from a shell AD did not start." >&2
-        echo "  A row whose agent is already gone is cleared by the old binary's find-missing, which a still-running agent never matches:" >&2
+        echo "  Establish that every agent, serve and caller has stopped. Run recovery as the agents' user in their tmux environment, and keep them stopped until this install finishes." >&2
+        if [[ "$PREFLIGHT_STORE_VERSION" == 1 || "$PREFLIGHT_STORE_VERSION" == 2 ]]; then
+            # These schemas' releases can refuse an empty process probe even
+            # when every agent is gone. The bridge keeps the old directory;
+            # only its own installer may authorize its schema upgrade, after
+            # the operator has established quiescence. Never probe the old
+            # binary's version here: those CLIs can open the store for it.
+            case "${uname_s}/${uname_m}" in
+                Linux/x86_64|Darwin/arm64)
+                    # v0.11.1 skills/install-agent-director/install.sh:260-276
+                    # requires claude on PATH even when --no-hooks is set.
+                    echo "  v0.11.1's installer requires claude on PATH even with --no-hooks." >&2
+                    recovery_dir="${HOME}/agent-director-recovery-$(ad_ts)"
+                    echo "  The old store is schema v${PREFLIGHT_STORE_VERSION}; its find-missing may leave stopped agents' rows live. First back up the store and install v0.11.1 with its own installer (stop if any command fails):" >&2
+                    printf '    mkdir -m 700 -- %q\n' "$recovery_dir" >&2
+                    printf '    bash -c %q bash %q %q %q\n' \
+                        'cd "$1" || exit; sqlite3 -batch -init /dev/null -cmd "$2" "$3" ".backup state.db"' \
+                        "$recovery_dir" ".timeout ${store_busy_timeout_ms}" "$state_db" >&2
+                    printf '    curl -fsSL https://raw.githubusercontent.com/gabemahoney/agent-director/v0.11.1/skills/install-agent-director/install.sh -o %q\n' "$recovery_dir/install.sh" >&2
+                    printf '    bash %q --from-release v0.11.1 --no-hooks --no-symlink\n' "$recovery_dir/install.sh" >&2
+                    ;;
+                *)
+                    echo "  v0.11.1's installer does not run on this host (it supports Linux/x86_64 and Darwin/arm64); leave this install refused." >&2
+                    ;;
+            esac
+        fi
+        echo "  Reconcile rows only after establishing their agents have exited:" >&2
         printf '    %q find-missing\n' "${OLD_BIN_DIR}/agent-director" >&2
+        echo "  Check the rows left live; do not upgrade while any remain. A missing row is not proof of process exit:" >&2
+        printf '    %q list --state pending,waiting,working,check_permission,ask_user\n' "${OLD_BIN_DIR}/agent-director" >&2
     fi
     echo "  Nothing was installed or changed. Re-run this install after the change." >&2
     echo "  (operator-actions.md, \"\`install.sh\` refuses with \`ErrAgentsLive\`\")" >&2

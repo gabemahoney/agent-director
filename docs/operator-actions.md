@@ -1329,14 +1329,33 @@ Fix:
 1. Stop whatever starts agents (a scheduler, a loop, a caller), then every
    agent, every `serve` and every caller, as "Stopping a set of agents before a
    binary change" says.
-2. A row whose agent is already gone stays live until the old binary clears
-   it. The message prints the command, with the old binary's path:
+2. Establish that every agent, `serve` and caller has exited. Run recovery as
+   the agents' user in their tmux environment; keep them stopped until the
+   upgrade finishes.
+
+   For schema 1 or 2, the v0.11.1 bridge runs only on Linux/x86_64 and
+   Darwin/arm64. Its installer requires `claude` on PATH even with `--no-hooks`.
+   On any other host, the message says the installer does not run there:
+   leave this install refused, with the old store unchanged.
+
+   On a supported bridge host, the message prints commands to create a private
+   recovery directory, back up the store there with SQLite, fetch v0.11.1's own
+   installer and run it with `--from-release v0.11.1 --no-hooks --no-symlink`.
+   Follow those commands, stopping if any fails. That installer upgrades the
+   store while keeping `~/.agent-director`. Keep the backup. Passing
+   `--from-release v0.11.1` to the current installer does not replace this step.
+
+   Then follow the printed reconciliation and inspection commands. For newer
+   old stores, start here:
 
    ```sh
    ~/.agent-director/bin/agent-director find-missing
+   ~/.agent-director/bin/agent-director list --state pending,waiting,working,check_permission,ask_user
    ```
 
-   A row whose agent still runs is never cleared by it: end that agent first.
+   Do not upgrade while any rows remain live. A `missing` row is a judgement
+   on available evidence, not proof that its agent exited. If recovery cannot
+   establish that the agents stopped, leave the install refused and investigate.
 3. Run `install.sh` again from a shell agent-director did not start (not from
    inside an agent's session).
 
