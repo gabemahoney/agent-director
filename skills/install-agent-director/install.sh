@@ -8898,7 +8898,7 @@ ad_sched_warn() {
             echo "    ${SCHEDULE_DIR}/"
             echo "    (agent-director.cron, agent-director-find-missing.service and .timer, agent-director-expire.service and .timer)"
             if [[ "$SCHED_FETCHED" -eq 1 ]]; then
-                echo "  This script was not run from a file, so it fetched them from the repository at ${SCHED_REF}"
+                echo "  The schedule files are not beside this script, so it fetched them from the repository at ${SCHED_REF}"
                 echo "  (skills/install-agent-director/schedule/ at ${SCHEDULE_RAW_BASE}/${SCHED_REF}/) and kept the copy there.${SCHED_FETCH_NOTE:+ (${SCHED_FETCH_NOTE})}"
             fi
             echo "  Copy the rendered cron lines above. For a unit, fill its placeholders and use ${SCHED_VERB} as the"
