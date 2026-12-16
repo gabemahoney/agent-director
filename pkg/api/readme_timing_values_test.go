@@ -373,6 +373,8 @@ func docConfigKeys() []docKey {
 		{"pause.timeout_seconds", itoa(int64(c.Pause.TimeoutSeconds)), rng(int64(config.MaxPauseTimeoutSeconds)), false},
 		{"get_many.id_cap", itoa(int64(c.GetMany.IdCap)), "", false},
 		{"pre_trust.lock_wait_seconds", itoa(int64(c.PreTrust.LockWaitSeconds)), rng(int64(config.MaxPreTrustLockWaitSeconds)), false},
+		{"pre_trust.lock_retry_first_delay_ms", itoa(int64(c.PreTrust.LockRetryFirstDelayMs)), rng(int64(config.MaxPreTrustLockRetryFirstDelayMs)), false},
+		{"pre_trust.lock_retry_max_delay_ms", itoa(int64(c.PreTrust.LockRetryMaxDelayMs)), rng(int64(config.MaxPreTrustLockRetryMaxDelayMs)), false},
 		{"store.db_path", c.Store.DbPath, "", false},
 		{"store.busy_timeout_ms", itoa(int64(c.Store.BusyTimeoutMs)), rng(int64(config.MaxStoreBusyTimeoutMs)), false},
 		{"state.settle_ms", itoa(int64(c.State.SettleMs)), "", false},
