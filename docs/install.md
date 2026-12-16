@@ -630,14 +630,18 @@ unit names whether the recovery command is `sweep` or `find-missing`.
 `--purge` removes the AD directory and store files physically outside it.
 Before the prompt, it inventories existing files at `<db>`, `<db>-wal`,
 `<db>-shm`, `<db>-journal`, `<db>.initlock`,
-`<clean-db>.input-migration.lock` and `<dir>/migrate-authorized`, in that order.
+`<clean-db>.input-migration.lock`, `<dir>/migrate-authorized` and the lease
+directory `<physical-db-dir>/.busy-send-leases/<db-basename>/`, in that order.
 Here `<db>` is the configured store path, `<clean-db>` is that path with
 redundant separators and `.`/`..` components cleaned before resolving links,
-and `<dir>` is the cleaned directory portion of `<db>`. The prompt lists the
-exact physical paths to remove and any directories left at those names;
-output uses those physical paths too. The store's directory stays; links are
-removed as links. A symlinked AD directory keeps its target and store. The
-external-store cleanup leaves backups chosen with `--backup-dir` /
+and `<dir>` is the cleaned directory portion of `<db>`. The lease directory
+follows the resolved physical database, including its basename. The prompt
+lists the exact physical paths to remove and any directories left at those names;
+output uses those physical paths too. Purge removes this store's lease
+directory without following lease links and prunes `.busy-send-leases` only
+when empty, preserving other stores' leases. The store's directory stays;
+links are removed as links. A symlinked AD directory keeps its target and store.
+The external-store cleanup leaves backups chosen with `--backup-dir` /
 `--journal-backup` alone.
 For unreadable config, directories at store-file names or failed removals,
 see [retained outside-store files](operator-actions.md#uninstallsh-leaves-outside-store-files).

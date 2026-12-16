@@ -11,6 +11,109 @@ import (
 	"github.com/gabemahoney/agent-director/internal/testsupport/sandboxguard"
 )
 
+// b.tdz: a confirmed custom-store purge includes only that store's physical
+// lease directory; links never grant permission to remove their targets.
+func TestUninstallPurgeConfiguredStoreLeases(t *testing.T) {
+	if os.Getenv(sandboxguard.EnvVar) != "1" {
+		t.Skipf("uninstall.sh runs only in the sandbox (%s=1)", sandboxguard.EnvVar)
+	}
+	cli2TrackInputs(t)
+	for _, kind := range []string{"confirmed", "declined", "shared_without_db", "physical_parent", "lease_link", "parent_link", "directory_db", "non_purge"} {
+		t.Run(kind, func(t *testing.T) {
+			home, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := filepath.Join(home, ".config", "agent-director")
+			db := filepath.Join(home, "custom", "agents.db")
+			configuredDB := db
+			if kind == "physical_parent" {
+				symlink(t, filepath.Dir(db), filepath.Join(home, "alias"))
+				configuredDB = filepath.Join(home, "alias", filepath.Base(db))
+			}
+			writeMode(t, filepath.Join(root, "bin", "agent-director"), "binary", 0o755)
+			writeMode(t, filepath.Join(root, "config.toml"), "[store]\ndb_path = \""+configuredDB+"\"\n", 0o600)
+			if kind == "directory_db" {
+				writeMode(t, filepath.Join(db, "keep"), "arbitrary directory\n", 0o600)
+			} else if kind != "shared_without_db" {
+				writeMode(t, db, "database\n", 0o600)
+			}
+			leaseRoot := filepath.Join(filepath.Dir(db), ".busy-send-leases")
+			leaseDir := filepath.Join(leaseRoot, filepath.Base(db))
+			protected := filepath.Join(home, "protected")
+			writeMode(t, filepath.Join(protected, "keep"), "unrelated target\n", 0o600)
+			switch kind {
+			case "lease_link":
+				symlink(t, protected, leaseDir)
+			case "parent_link":
+				writeMode(t, filepath.Join(protected, filepath.Base(db), "keep.lease"), "target evidence\n", 0o600)
+				symlink(t, protected, leaseRoot)
+			default:
+				writeMode(t, filepath.Join(leaseDir, "old.lease"), "inert lease specimen\n", 0o600)
+				symlink(t, protected, filepath.Join(leaseDir, "linked-evidence"))
+			}
+			otherLease := filepath.Join(leaseRoot, "other.db", "keep.lease")
+			if kind == "shared_without_db" {
+				writeMode(t, otherLease, "other store\n", 0o600)
+			}
+			protectedBefore := treeSnap(t, protected)
+			leasesBefore := treeSnap(t, leaseRoot)
+			var directoryBefore map[string]string
+			if kind == "directory_db" {
+				directoryBefore = treeSnap(t, db)
+			}
+			input := "y\n"
+			if kind == "declined" {
+				input = "n\n"
+			}
+			args := []string{"--purge"}
+			if kind == "non_purge" {
+				args = nil
+				input = ""
+			}
+
+			stdout, stderr, code := uninstallMCPRun(t, home, filepath.Join(home, "no-tools"), input, nil, args...)
+
+			if code != 0 || stderr != "" {
+				t.Fatalf("uninstall.sh exit %d, stdout %q, stderr %q; want success", code, stdout, stderr)
+			}
+			inventoried := kind != "parent_link" && kind != "directory_db" && kind != "non_purge"
+			if kind != "non_purge" {
+				prompt, _, found := strings.Cut(stdout, " — proceed? [y/N] ")
+				if !found || strings.Count(stdout, "proceed? [y/N]") != 1 {
+					t.Errorf("want one purge confirmation, got %q", stdout)
+				}
+				if strings.Contains(prompt, leaseDir) != inventoried {
+					t.Errorf("purge prompt %q contains lease directory = %v; want %v", prompt, strings.Contains(prompt, leaseDir), inventoried)
+				}
+			}
+			removed := inventoried && kind != "declined"
+			if removed {
+				if _, err := os.Lstat(leaseDir); !os.IsNotExist(err) {
+					t.Errorf("lease directory after confirmed purge: %v; want absent", err)
+				}
+				if kind == "shared_without_db" {
+					if got, err := os.ReadFile(otherLease); err != nil || string(got) != "other store\n" {
+						t.Errorf("other store's lease = %q, %v; want preserved", got, err)
+					}
+				} else if _, err := os.Lstat(leaseRoot); !os.IsNotExist(err) {
+					t.Errorf("empty lease parent after purge: %v; want absent", err)
+				}
+			} else if after := treeSnap(t, leaseRoot); !maps.Equal(after, leasesBefore) {
+				t.Errorf("unconfirmed or protected leases changed:\nbefore %v\nafter %v", leasesBefore, after)
+			}
+			if after := treeSnap(t, protected); !maps.Equal(after, protectedBefore) {
+				t.Errorf("symlink target changed:\nbefore %v\nafter %v", protectedBefore, after)
+			}
+			if kind == "directory_db" {
+				if after := treeSnap(t, db); !maps.Equal(after, directoryBefore) {
+					t.Errorf("arbitrary database-directory spelling changed:\nbefore %v\nafter %v", directoryBefore, after)
+				}
+			}
+		})
+	}
+}
+
 // TestUninstallPurgeConfiguredStore (b.ijr): purge resolves a moved store before
 // deleting config.toml, names its files, and removes only confirmed store files.
 func TestUninstallPurgeConfiguredStore(t *testing.T) {

@@ -6301,7 +6301,10 @@ hidden or CLI-only flag, and none of them can run these operator actions.
   `Store.ForgetBusySendPIDNamespace` (`internal/store/busy_send_pid_namespace.go`)
   counts then clears `pid_namespace` to NULL under one `durableWriteWithin`
   transaction, selecting this store and the exact namespace, every role and
-  every retained Launch, including deleted spawns. It checks the update count
+  every retained Launch, including deleted spawns. Under that lock it probes
+  every matched helper's lease; held evidence refuses `namespace_live` through
+  `ErrBusySendPIDNamespaceLeaseHeld`. Absent or unknown evidence adds no refusal.
+  It checks the update count
   against the matched count before commit. Other identity facts remain intact
   for the next exit judgement. There is no schema or permanent-core change;
   existing rows and retained compatible runtimes use the same NULL semantics.
@@ -6311,7 +6314,8 @@ hidden or CLI-only flag, and none of them can run these operator actions.
   `CountBusySendPIDNamespaceSnapshot` reuses `ReadSnapshot` in a private
   process-temp directory, checks schema/authority/core on the copy opened
   read-only, and removes it and its sidecars afterwards. Check-only uses this
-  path and the same safety checks, with no source-store, sidecar or trail
+  path and the same safety checks, probing leases in the original source
+  directory with the snapshot's store id, with no source-store, sidecar or trail
   writes. As with `ReadSnapshot`, the process must hold no other source
   descriptors. Results distinguish matched from cleared rows, with counts by
   role and sorted distinct original instance ids from permanent Launch
@@ -11387,7 +11391,9 @@ Launch), judges it with `judgeBusySendExit` through `busySendExitFor`
   identity that earlier evidence kept.
 - **Judgement:** every owned process gone by `tmux.JudgeProcess` (gone, or
   its pid alive with another start time), with any recorded pid namespace
-  equal to this process's own known one (`probe.SelfPIDNamespace`); every
+  equal to this process's own known one (`probe.SelfPIDNamespace`), or a
+  helper's valid released [lifetime lease](#helper-lifetime-leases) when its
+  recorded namespace differs or the reader's namespace is unknown; every
   open hand-over on Claude's hook route, whose captured destination is
   fenced once its processes are gone; and an agent identity on the current
   Launch, except that a current Launch that never persisted intent and owns
@@ -11476,6 +11482,76 @@ published Launch: `agent_starting` while the row is `pending`,
 `route_unavailable` while it records no route, else `readiness_unknown`;
 later Messages wait `earlier_message`. No lifecycle write delivers; only a
 route's own events do ([The inbox coordinator](#the-inbox-coordinator)).
+
+#### Helper lifetime leases
+
+**Must use:** hook routes attempt `Store.TakeBusySendHelperLease` before an
+issue commit registers their helper identity. The shared exit judgement uses
+`ProbeBusySendHelperLease` and `TombstoneBusySendHelperLease`; do not introduce
+another lease format, path calculation or exit probe.
+
+On Linux, the hook takes an exclusive process-lifetime `flock` before
+publishing the lease. A package-level registry retains the `*os.File` even
+after `Store.Close`, preventing finalizers from releasing it. `O_CLOEXEC`
+prevents an exec child retaining it. No daemon or extra process holds the
+lease. Acquisition failure leaves normal issue and registration unchanged,
+without supplying cross-namespace evidence. Other platforms acquire nothing
+and probe unknown, retaining their process-identity judgement.
+
+`internal/store/busy_send_leases.go` resolves the database through symlinks to
+`<physical-db-dir>/.busy-send-leases/<db-basename>/`. Both directory levels
+are owner-private 0700; regular files are 0600. SHA-256 names derive from the
+format version, store, Launch, role, pid, start time and recorded namespace;
+names expose none of those identities. Unresolved paths yield unknown.
+Directory/file opens do not follow lease links.
+
+Each file contains only a 24-byte versioned self-inode record: magic, device
+and inode, with no pid, namespace, path, token or Message content. Publication
+locks a unique temporary inode, writes and fsyncs its record, then links it
+to the final name without replacement. The probe creates nothing and first
+validates type, owner, mode and the record against the opened inode. A copy
+has a different inode and is unknown; a same-filesystem rename preserves
+validity. All store sharers must use the same kernel and filesystem inodes:
+SQLite WAL already requires one host. Network filesystems with weak locking
+semantics are unsupported, as for the store itself.
+
+- **Released:** a valid record and successful shared nonblocking flock prove
+  the helper gone, allowing the namespace mismatch to pass.
+- **Held:** the valid record's lock is held; exit remains unestablished.
+- **Absent:** the file or directory is missing.
+- **Unknown:** invalid, copied or unreadable evidence, or an unavailable path.
+
+Held, absent and unknown preserve the existing refusal, cause and advice
+byte for byte. Same-namespace pid/start-time judgement stays authoritative.
+After it proves a helper gone in its recorded, known namespace, it may
+publish a released tombstone to preserve that proof for a later reader in
+another namespace. Tombstoning is best-effort: cancelled or spent calls skip
+it, and any context with a deadline skips all tombstone filesystem work,
+including an in-budget keyless pause. Resume, reuse, covered delete and kill
+pass `context.Background()` and can still publish. The original context
+flows through the shared judgement, with cancellation and the pause clock's
+deadline checked before each attempt and cancellation checked between
+publication phases. These limits change neither the current same-namespace
+verdict nor consumption of existing cross-namespace evidence.
+
+Before staging, a directory-relative `Fstatat` with `AT_SYMLINK_NOFOLLOW`
+preserves any existing final entry, including a directory or dangling link,
+without a temporary file, write or fsync. `Linkat` remains the no-replace race
+guard if another entry appears after that check. No store row is changed by
+probing or tombstoning.
+
+`GCBusySendHelperLeases` runs synchronously after successful issue commits
+and retention passes only, never as a daemon. A short, context-bounded write
+transaction reads all retained helper rows and excludes registration during
+cleanup. GC removes only unreferenced regular files with recognised final or
+temporary names, holding an exclusive nonblocking flock through unlink and
+checking that fd and pathname still identify the same inode. It preserves
+links, unrelated entries, held files and every referenced historical proof.
+The bound is one small referenced file per retained helper row, plus live
+unreferenced holders and orphan/temp files awaiting a successful cleanup
+event. Cleanup failure never reverses a committed issue or retention pass.
+Unexpected tombstone and production GC failures use the bounded, audit-only
+maintenance event in the [trail inventory](#ad-event-namespace).
 
 ### Launch identity
 
@@ -15887,6 +15963,8 @@ agent-director with one script.
 ├── state.db                       (mode 0600)
 ├── state.db-wal                   (when WAL is active)
 ├── state.db-shm
+├── .busy-send-leases/              (mode 0700; store sidecar)
+│   └── state.db/                  (mode 0700; helper lease files 0600)
 ├── migrate-authorized             (mode 0600; transient — present only
 │                                    between an install's sentinel write
 │                                    and the store open that consumes it)
@@ -15934,8 +16012,9 @@ establishment, exempt/legacy entries are regular binaries and may have
 `--keep-prior` `.prior` copies; later publication creates no new ones.
 
 With `[store] db_path` set, `state.db` (with its `-wal` and `-shm`) is at
-that path instead, and `migrate-authorized` beside it (see
-[Schema migration at install-time](#schema-migration-at-install-time)).
+that path instead, its [helper leases](#helper-lifetime-leases) follow the
+physical database directory and basename, and `migrate-authorized` is beside
+it (see [Schema migration at install-time](#schema-migration-at-install-time)).
 
 The `.pre-agent-rename.<time>` copies are written only by an install that
 migrates the file (see [Config and template migration at
@@ -16640,7 +16719,11 @@ newlines, and containment excludes a candidate from both lists when its own
 physical path equals or lies under the resolved physical root or a resolved
 real-directory purge extra. Unresolved directories and symlink extras cover no
 candidates. Duplicate paths are dropped; directories are collected separately
-from removal paths.
+from removal paths, except the explicitly derived helper lease directory.
+`ad_store_lease_path` resolves the physical database before inventory;
+`ad_purge_store_leases` removes only its lease leaf without following lease
+links, then prunes the parent only if empty. Reuse these helpers for lease
+cleanup; arbitrary store-file directories and sibling lease leaves stay.
 The prompt lists exact removal paths and retained directories from that
 inventory; output uses the same paths. Store files are removed before the
 root. Stdout remains ordered: the root's `purged` line, retained-directory
@@ -20007,6 +20090,7 @@ agent-aware hook classifier](#the-agent-aware-hook-classifier)) calls.
 
 | Event | Source | Description |
 |-------|--------|-------------|
+| `ad.busy_send.lease_maintenance_failed` | `ad_store` | Audit-only, fail-soft diagnostic for unexpected helper lease maintenance failures; never changes the caller result. Carries only fixed-text `source`, `operation` (`tombstone`, `issue_gc`, `retention_gc`) and `error_class` (`permission`, `no_space`, `read_only`, `io`, `unexpected`) in addition to the standard envelope; no raw error, path, identity or token. Reporting shares the caller context and is capped by the 1 s immediate-work budget. Ordinary contention, cancellation, deadlines, absent directories and existing final names stay quiet. |
 | `ad.admin.forget_pid_namespace` | `ad_admin` | One per admitted non-check-only namespace-repair attempt, including refusal or failure; none for help, malformed arguments or check-only. Fail-soft. Carries `pid_namespace`, `outcome` (`cleared`, `refused`, `failed`), `reason` (empty on success, the safety refusal reason, or `store_failed`), `matched_rows`, `cleared_rows`, `counts_by_role`, `instance_ids` (sorted distinct original ids, non-null), `skipped_other_users` and AD-collected `caller_process`, `pid`, `hostname`, `user`, plus `source`. No `check_only` field. |
 | `ad.launch.exit_refused` | `ad_busy_send_exit` | Final exit judgement refusal for `resume`, `spawn` (reuse), covered `delete`, keyless `pause` and `kill`; kill is informational and pause emits once at its final refusal under its shutdown budget. No transient pause polls or claim replays. Fail-soft. Carries `instance_id`, `verb`, `cause`, `role`, `pid`, `recorded_pid_namespace`, `reader_pid_namespace` and `source`. Process fields are null when no process is identified; namespaces are null when absent or unknown. Reader namespace is the judgement's captured value. No caller fields. |
 | `ad.hook.fired` | `ad_hook` | One per `agent-director hook` invocation — records the hook payload and caller identity (SR-A-2.1, Epic 1) |
@@ -20040,7 +20124,7 @@ The `source` field identifies which emitter wrote the line:
 | `ad_busy_send_exit` | `pkg/api/busy_send_exit.go` — final exit refusals (`emitBusySendExitRefusal`), called by resume, reuse, covered delete, keyless pause and kill. |
 | `ad_hook` | `internal/hook/handler.go` — the hook ingestion handler (`ad.hook.fired`); `internal/hook/gate.go` — `ad.hook.ignored` on the hook path (`emitIgnored`) and `ad.hook.pane_is_grandparent` (`emitPaneIsGrandparent`); `internal/hook/noexec.go` — `ad.hook.ignored` `no_exec_form` (`emitNoExecForm`), called from the no-verb run in `cmd/agent-director/noverb.go` |
 | `ad_spawn_store` | `internal/store/cursor_permission.go` — authenticated Cursor admission and a tool proof's move to `working` (`ad.spawn.state_transition`); `internal/store/codex_turn.go` — the sampled Codex turn end (`ad.spawn.state_transition`, `EndCodexTurnSample`); `internal/store/claude_turn.go` — the sampled Claude turn end (`ad.spawn.state_transition`, `EndClaudeTurnSample`); `internal/store/codex_readiness.go` — the sampled readiness move (`ad.spawn.state_transition`, `MarkCodexReadySample`); `internal/store/hook_writes.go` — the gated hook writes (`ad.spawn.state_transition`, and SessionStart's `ad.session.archived` / `ad.session.archive_failed`); `internal/store/session_history.go` — `ad.session.jsonl_healed` (for Claude active checks and Claude/Codex hook heals) |
-| `ad_store` | `internal/store/permission.go` — shared permission mutation emitter and writer constants; `internal/store/cursor_permission.go` — gateway admission, timeout, native and proof mutations |
+| `ad_store` | `internal/store/permission.go` — shared permission mutation emitter and writer constants; `internal/store/cursor_permission.go` — gateway admission, timeout, native and proof mutations; `internal/store/busy_send_leases.go` — fixed-class lease maintenance diagnostics (`reportBusySendLeaseMaintenance`), also called after issue and retention GC |
 | `ad_decide` | `pkg/api/decide.go` and `cmd/agent-director/spawn_cmd.go` — decide verb |
 | `ad_find_missing` | Shared active recovery: `pkg/api/find_missing_writes.go` — sweep/find-missing mark, Codex-move and note ticks (`markMissingSameLife`, `markEndedSameLife`, `writeLivenessNote`, `writeUnreportedNote`); `internal/store/find_missing_writes.go` — sweep/find-missing `permission_orphan_closeout` ticks of the requests its mark or Codex move closed (`MarkMissingIfSameLife`, `MarkEndedIfSameLife`, after its commit, through `emitOrphanCloseoutTick` in `internal/store/recovery.go`); `pkg/api/find_missing_lookup.go` — the `ad.launch.name_held` record through `emitNameHeld` (`emitRowNameHeld`); `pkg/api/find_missing.go` — the `ad.provenance.disagree` records through `pkg/api/provenance_disagree.go` (`emitDisagree`) |
 | `ad_recovery` | Read- and pause-made `ad.find_missing.tick` records, including orphan-closeout ticks; source selection follows [Shared active checks](#shared-active-checks). |
@@ -24510,7 +24594,9 @@ before anything is installed.
      whatever still runs, naming each such pane on stderr. A real Claude
      Code left by an earlier case cannot rewrite `~/.claude.json` under the
      next one;
-   - removes `~/.config/agent-director/state.db` + WAL/SHM;
+   - removes `~/.config/agent-director/state.db` + WAL/SHM, then that database's
+     lease directory without following lease links, pruning its parent only
+     when empty and preserving sibling stores' leases;
    - calls `agent-director list` to rebuild the store at the binary's
      current schema version (a fresh DB is created directly at that
      version, not migrated up from v1). It exits 1 if that fails.
@@ -30076,6 +30162,9 @@ deadline cases rather than adding another selector or seeding authority.
 `holdBusyResource` supply package-local real
 runtime/wake-only and external SQLite-lock qualification; reuse those builds
 and causal lock barriers for that work.
+For held/released helper leases, `holdBusyResource` also accepts `helper-lease`
+through `holdExitLease`; reuse the
+[helper lease fixtures](architecture-test-harness.md#busy-send-helper-lease-fixtures-reusable-real-process-fixture).
 
 `pkg/api/resume_fixture_test.go` (package `api_test`, no tests) is the
 shared fixture for `resume` tests in `pkg/api`. Its doc comments carry the

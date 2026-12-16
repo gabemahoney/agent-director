@@ -132,6 +132,11 @@ func (s *Store) ExpireBusySendRetention(cutoff, expiredAt time.Time) error {
 			return fmt.Errorf("%s: %s: %w", errPrefix, t.name, err)
 		}
 	}
+	// Retention keeps process rows, so their referenced lease proofs stay too.
+	// A cleanup failure does not change the completed retention pass's result.
+	ctx, cancel := s.operationContext(0)
+	defer cancel()
+	reportBusySendLeaseMaintenance(ctx, "retention_gc", s.GCBusySendHelperLeases(ctx))
 	return nil
 }
 

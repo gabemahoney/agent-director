@@ -8,7 +8,8 @@ import (
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
-const currentProfileID = "codex-0166-fallback-20s-v28"
+const currentProfileID = "codex-0166-fallback-20s-v29"
+const retainedV28ProfileID = "codex-0166-fallback-20s-v28"
 const retainedV27ProfileID = "codex-0166-fallback-20s-v27"
 const retainedV26ProfileID = "codex-0166-fallback-20s-v26"
 const retainedV25ProfileID = "codex-0166-fallback-20s-v25"
@@ -39,11 +40,24 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 
 // Setup uses only this reviewed profile. A changed input stops setup;
 // updating a hash requires re-reading its contract.
-// b.sh3 documents the after-turn-end fallback for abandoned Codex requests.
-// Re-read the caller contract: docs only; send behavior, the 20-second
-// budget, ResultMatches and the five source inputs are unchanged. New setup
-// uses v28; keep exact v27 through v1 maps for evidence loading only.
+// b.tdz lets resume, reuse, covered delete and verified pause proceed by
+// themselves once every earlier helper's lease proves it gone. Re-read the
+// caller contract: send behavior, the 20-second budget, ResultMatches and
+// the five source inputs are unchanged. New setup uses v29; keep exact v28
+// through v1 maps for evidence loading only.
 var contractInputs = map[string]string{
+	"docs/caller-contract.md":               "1a0ec4927dcc9c74a55a50f09b0548fc4de5e34c8c3fc0102f2ab084f1fb8656",
+	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "2de8c62c91332a29d6af36b120b3e57556ea6eb980bab5e628d975bae5f1e968",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+	"internal/store/codex_turn.go":          "8637dbda99f7a5455f8e1548d99b584168ae30ddceaf9fafc81cebac12f6a672",
+}
+
+// Keep main 564a30e6's exact v28 map (b.sh3), never for new setup.
+// Its caller contract documents the after-turn-end fallback for abandoned
+// Codex requests.
+var retainedV28ContractInputs = map[string]string{
 	"docs/caller-contract.md":               "115ee47a5c7579918d64aa330e87645c5e86fcaafa815fa971c7a6374e69df0c",
 	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
@@ -398,6 +412,8 @@ func (p Profile) Validate() error {
 	switch p.ID {
 	case currentProfileID:
 		inputs = contractInputs
+	case retainedV28ProfileID:
+		inputs = retainedV28ContractInputs
 	case retainedV27ProfileID:
 		inputs = retainedV27ContractInputs
 	case retainedV26ProfileID:
@@ -481,7 +497,7 @@ func (p Profile) ResultMatches(path, form string, c runner.Command, data []byte)
 	}
 	// b.jf1: profiles before v22 described waiting transport success only.
 	// Manual input keeps its narrower result contract in every profile.
-	if form != "ordinary" || path == "waiting" && p.ID != currentProfileID && p.ID != retainedV27ProfileID && p.ID != retainedV26ProfileID && p.ID != retainedV25ProfileID && p.ID != retainedV24ProfileID && p.ID != retainedV23ProfileID && p.ID != retainedV22ProfileID {
+	if form != "ordinary" || path == "waiting" && p.ID != currentProfileID && p.ID != retainedV28ProfileID && p.ID != retainedV27ProfileID && p.ID != retainedV26ProfileID && p.ID != retainedV25ProfileID && p.ID != retainedV24ProfileID && p.ID != retainedV23ProfileID && p.ID != retainedV22ProfileID {
 		return false
 	}
 	var name string
