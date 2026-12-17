@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"sort"
 
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
-const currentProfileID = "codex-0166-fallback-20s-v33"
+const currentProfileID = "codex-0166-fallback-20s-v34"
+const retainedV33ProfileID = "codex-0166-fallback-20s-v33"
 const retainedV32ProfileID = "codex-0166-fallback-20s-v32"
 const retainedV31ProfileID = "codex-0166-fallback-20s-v31"
 const retainedV30ProfileID = "codex-0166-fallback-20s-v30"
@@ -44,13 +46,23 @@ const retainedV3ProfileID = "codex-0166-fallback-20s-v3"
 const retainedV2ProfileID = "codex-0166-fallback-20s-v2"
 const retainedProfileID = "codex-0166-fallback-20s-v1"
 
-// Setup uses only this reviewed profile. Updating a hash requires re-reading
-// its contract. v33 adds the editor pin note; send semantics are unchanged.
-// Keep v32 and older inputs exact for evidence loading only.
-var callerContractPin = reviewedContractPin("16be00d24c720d7fa278fd13110115b8f7665591abae7d5fbae8c01f2337f3bb")
+// v34 reviews selected caller-contract sections; the recorded Inputs still bind
+// whole kit assets. Re-read dependent sections before updating this section pin.
+// Retain v33 and older whole-file maps exactly for historical evidence.
+var callerContractPin = reviewedContractPin("c7795d07619c004a22b8a694938c6b5d3741661ebc349328d885adf25d47ca22")
 
+// Source inputs remain pinned whole, separately from the document section pin.
 var contractInputs = map[string]string{
-	"docs/caller-contract.md":               callerContractPin.SHA256,
+	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "2de8c62c91332a29d6af36b120b3e57556ea6eb980bab5e628d975bae5f1e968",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+	"internal/store/codex_turn.go":          "8637dbda99f7a5455f8e1548d99b584168ae30ddceaf9fafc81cebac12f6a672",
+}
+
+// Keep the exact v33 whole-file map for evidence loading only.
+var retainedV33ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "16be00d24c720d7fa278fd13110115b8f7665591abae7d5fbae8c01f2337f3bb",
 	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
 	"pkg/api/sendkeys_legacy_submission.go": "2de8c62c91332a29d6af36b120b3e57556ea6eb980bab5e628d975bae5f1e968",
@@ -450,31 +462,80 @@ type Profile struct {
 	ID             string            `json:"id"`
 	Inputs         map[string]string `json:"inputs"`
 	PendingSeconds int               `json:"pending_seconds"`
+
+	// Only section-pinned profiles retain the original document for offline review.
+	CallerContract []byte `json:"caller_contract,omitempty"`
+}
+
+// contractInputPaths includes the whole document even though only its selected
+// sections have a fixed current pin. Fixtures must retain the same actual assets.
+func contractInputPaths() []string {
+	paths := []string{callerContractPath}
+	for path := range contractInputs {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	return paths
 }
 
 func LoadProfile(kit string) (Profile, error) {
 	p := Profile{ID: currentProfileID, PendingSeconds: 20, Inputs: map[string]string{}}
-	for path, expected := range contractInputs {
+	for _, path := range contractInputPaths() {
 		b, err := runner.Read(kit, "readiness/"+path)
 		if err != nil {
 			return p, err
 		}
 		p.Inputs[path] = runner.Digest(b)
-		if p.Inputs[path] != expected {
-			if path == "docs/caller-contract.md" {
-				return p, fmt.Errorf("unsupported send contract: %s changed; profile %s; pin %s; actual sha256 %s; re-read the contract before updating the pin", path, p.ID, callerContractPin.Location, p.Inputs[path])
+		if path == callerContractPath {
+			p.CallerContract = b
+			if err := p.validateCallerContract(); err != nil {
+				return p, err
 			}
+		} else if p.Inputs[path] != contractInputs[path] {
 			return p, fmt.Errorf("unsupported send contract: %s changed", path)
 		}
 	}
-	return p, nil
+	return p, p.Validate()
+}
+
+// Recompute both digests from retained bytes. A claimed section digest alone
+// would not bind the reviewed sections to the document in the kit manifests.
+func (p Profile) validateCallerContract() error {
+	if len(p.CallerContract) == 0 {
+		return errors.New("missing caller contract bytes for section-pinned profile")
+	}
+	fullHash := runner.Digest(p.CallerContract)
+	if p.Inputs[callerContractPath] != fullHash {
+		return errors.New("caller contract bytes do not match whole-file provenance")
+	}
+	selected, err := callerContractSectionsV34(p.CallerContract)
+	sectionHash := runner.Digest(selected)
+	if err != nil || sectionHash != callerContractPin.SHA256 {
+		diagnostic := fmt.Sprintf("unsupported send contract: %s changed; profile %s; pin %s; actual sha256 %s", callerContractPath, p.ID, callerContractPin.Location, fullHash)
+		if err != nil {
+			return fmt.Errorf("%s; section selection failed: %w; re-read the contract before updating the pin", diagnostic, err)
+		}
+		return fmt.Errorf("%s; actual section sha256 %s; re-read the contract before updating the pin", diagnostic, sectionHash)
+	}
+	return nil
 }
 
 func (p Profile) Validate() error {
+	if p.ID == currentProfileID {
+		if p.PendingSeconds != 20 || len(p.Inputs) != len(contractInputs)+1 {
+			return errors.New("unknown send-result profile")
+		}
+		for name, hash := range contractInputs {
+			if p.Inputs[name] != hash {
+				return errors.New("unqualified contract provenance")
+			}
+		}
+		return p.validateCallerContract()
+	}
 	var inputs map[string]string
 	switch p.ID {
-	case currentProfileID:
-		inputs = contractInputs
+	case retainedV33ProfileID:
+		inputs = retainedV33ContractInputs
 	case retainedV32ProfileID:
 		inputs = retainedV32ContractInputs
 	case retainedV31ProfileID:
@@ -542,12 +603,26 @@ func (p Profile) Validate() error {
 	default:
 		return errors.New("unknown send-result profile")
 	}
+	if len(p.CallerContract) != 0 {
+		return errors.New("unexpected caller contract bytes for whole-file profile")
+	}
 	if p.PendingSeconds != 20 || len(p.Inputs) != len(inputs) {
 		return errors.New("unknown send-result profile")
 	}
 	for name, hash := range inputs {
 		if p.Inputs[name] != hash {
 			return errors.New("unqualified contract provenance")
+		}
+	}
+	return nil
+}
+
+// Check exact campaign assets before installing or dispatching a new phase.
+// A matching section pin does not permit switching whole-document provenance.
+func (p Profile) validateKitInputs(k runner.Kit) error {
+	for name, hash := range p.Inputs {
+		if k.Files["readiness/"+name].SHA256 != hash {
+			return errors.New("profile does not match candidate kit assets")
 		}
 	}
 	return nil
@@ -568,7 +643,7 @@ func (p Profile) ResultMatches(path, form string, c runner.Command, data []byte)
 	}
 	// b.jf1: profiles before v22 described waiting transport success only.
 	// Manual input keeps its narrower result contract in every profile.
-	if form != "ordinary" || path == "waiting" && p.ID != currentProfileID && p.ID != retainedV32ProfileID && p.ID != retainedV31ProfileID && p.ID != retainedV30ProfileID && p.ID != retainedV29ProfileID && p.ID != retainedV28ProfileID && p.ID != retainedV27ProfileID && p.ID != retainedV26ProfileID && p.ID != retainedV25ProfileID && p.ID != retainedV24ProfileID && p.ID != retainedV23ProfileID && p.ID != retainedV22ProfileID {
+	if form != "ordinary" || path == "waiting" && p.ID != currentProfileID && p.ID != retainedV33ProfileID && p.ID != retainedV32ProfileID && p.ID != retainedV31ProfileID && p.ID != retainedV30ProfileID && p.ID != retainedV29ProfileID && p.ID != retainedV28ProfileID && p.ID != retainedV27ProfileID && p.ID != retainedV26ProfileID && p.ID != retainedV25ProfileID && p.ID != retainedV24ProfileID && p.ID != retainedV23ProfileID && p.ID != retainedV22ProfileID {
 		return false
 	}
 	var name string
