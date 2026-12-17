@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -519,6 +520,86 @@ func TestPauseCodexWaitWithoutEndReport(t *testing.T) {
 	assertMoveRecords(t, mark, r.ID, moveWant{source: "ad_recovery", prior: store.StateWaiting, now: store.StateEnded,
 		denyReason: store.DecisionReasonEnded, reason: "proc_absent", tokens: tokens})
 	pcxAssertNoCallEvent(t, mark, r.ID)
+}
+
+// b.88n: recovery may observe the exit after Enter but before pause's next
+// poll. Only its same-launch process-based missing mark permits completion.
+func TestPauseCodexWaitRecoveryMissing(t *testing.T) {
+	t.Parallel()
+	for _, processMissing := range []bool{true, false} {
+		t.Run(fmt.Sprintf("process_missing=%t", processMissing), func(t *testing.T) {
+			t.Parallel()
+			e := newKillEnv(t)
+			r := e.seedRow(t, codexSpec(store.StateWaiting, agentAlive, false))
+			tokens := pcxSeedRequests(t, e, r.ID, 1)
+			var recovered store.Spawn
+			mark := trailMark(t)
+			e.onceAfter(t, callEnterKey, "Codex exit, then recovery before pause's poll", func() (bool, string) {
+				e.pc.Set(r.AgentPID, procfix.Gone())
+				if processMissing {
+					if _, err := runFindMissing(t, e.st, e.pc, fmSweep{tmux: e.rec, now: e.clock.Now}); err != nil {
+						return false, "find-missing: " + err.Error()
+					}
+				} else {
+					row, err := e.st.GetSpawn(r.ID)
+					if err != nil {
+						return false, err.Error()
+					}
+					// Even a recorded process exit cannot turn a tmux-based mark
+					// into evidence that recovery ended this launch's process.
+					exit := store.ProcessExit{PID: r.AgentPID, Start: row.Identity.PaneStarttime, AtMillis: e.clock.Now().UnixMilli()}
+					if _, res, _, err := e.st.RecoveryWrites(row).MarkMissingIfSameLifeFrom(r.ID, row.Snapshot, store.EvidenceTmux, exit); err != nil || res != store.CondApplied {
+						return false, fmt.Sprintf("tmux missing = %v, %v", res, err)
+					}
+				}
+				var err error
+				recovered, err = e.st.GetSpawn(r.ID)
+				if err != nil || recovered.State != store.StateMissing {
+					return false, fmt.Sprintf("recovery row = %+v, %v; want missing", recovered, err)
+				}
+				if processMissing {
+					assertMoveRecords(t, mark, r.ID, moveWant{prior: store.StateWaiting, now: store.StateMissing,
+						denyReason: store.DecisionReasonFindMissing, reason: "proc_absent", tokens: tokens})
+				}
+				drainTrail(t)
+				mark = trailMark(t)
+				return true, ""
+			})
+
+			_, err := e.pauseWithin(context.Background(), 0, pauseParams(r))
+
+			e.assertExitDeliveredTimes(t, r.Socket, r.Spawn.Identity.PaneID, codexClearPresses)
+			row, readErr := e.st.GetSpawn(r.ID)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if !processMissing {
+				assertOneName(t, err, "ErrPauseTimeout")
+				if !reflect.DeepEqual(row, recovered) {
+					t.Errorf("non-process missing row changed: before %+v; after %+v", recovered, row)
+				}
+				drainTrail(t)
+				assertNoTrailSince(t, mark, r.ID)
+				return
+			}
+			if err != nil {
+				t.Fatalf("Pause: %v; want ended after recovery observed the same launch's exit", err)
+			}
+			if row.State != store.StateEnded || row.SessionID != r.Spawn.SessionID || row.EndReportedAtMillis != 0 || row.RowVersion != recovered.RowVersion+1 {
+				t.Fatalf("row = %+v; want ended, retained session, no end report and one version advance", row)
+			}
+			if value, confirmation := row.ProcessConfirmation(); value != store.ProcessExited || confirmation.Status != store.ConfirmationConfirmed {
+				t.Errorf("process = %s, %+v; want confirmed exited", value, confirmation)
+			}
+			assertMoveRecords(t, mark, r.ID, moveWant{source: "ad_recovery", prior: store.StateMissing, now: store.StateEnded,
+				denyReason: store.DecisionReasonEnded, reason: "proc_absent"})
+			request, err := e.st.GetPermissionRequest(r.ID, tokens[0])
+			if err != nil || request.Decision != "deny" || request.DecisionReason != store.DecisionReasonFindMissing || request.ClosedAt.IsZero() {
+				t.Errorf("request = %+v, %v; want recovery's earlier deny and close retained", request, err)
+			}
+			pcxAssertNoCallEvent(t, mark, r.ID)
+		})
+	}
 }
 
 // A store without the optional report-free writer keeps the end-report
