@@ -951,6 +951,10 @@ picker and does not control the agent's own picker; its resume guarantee applies
 to launches it manages. See [Transcript recovery](caller-contract.md#transcript-recovery)
 for refusals and recovery.
 
+The agent's own picker (`/resume`) can leave two rows recording one session.
+Don't resume the other row while one is live; see
+[Transcript recovery](caller-contract.md#transcript-recovery).
+
 For Cursor, resume keeps the saved arguments, environment, cwd, group labels,
 session and protected transcript, using the current configured `cursor_path`.
 Retaining those values does not establish account or group isolation. Loading
