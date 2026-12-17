@@ -49,6 +49,29 @@ fast-forwards `main`, and deletes the remote release branch.
 
 ---
 
+## Box kits
+
+Package an unpublished candidate for a box from inside the repository:
+
+```sh
+bash skills/release-agent-director/prepare-box-kit.sh <full-candidate-commit> <stamped-binaries-dir> <candidate.tgz> <new-kit-dir>
+```
+
+The binaries directory must contain all six release binaries. The tool copies
+those bytes and the supplied tarball without rebuilding or executing them. It
+takes `install.sh` and all five `schedule/` files from the candidate commit with
+`git archive`, placing them beside each other in the new kit directory. Missing
+inputs or an existing output path are refused before a kit is published.
+
+`SHA256SUMS` covers every payload file, including the installer and schedule
+files. Before installing, run `sha256sum -c SHA256SUMS` in the kit directory
+(or `shasum -a 256 -c SHA256SUMS` on macOS). Run the kit's installer as a file
+so it uses the local schedule without fetching. Verify the supplied binaries'
+version and commit in the isolated release checks; the assembler reads files
+and Git objects only and may run on the host.
+
+---
+
 ## Preflight gates
 
 All 12 gates run before any mutation. Each gate exits 0 on pass (silent) or
