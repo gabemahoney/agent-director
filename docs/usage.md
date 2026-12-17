@@ -476,6 +476,10 @@ To learn whether the state changed since a time of your own, compare that
 time with `state_changed_at` from `get` or `list` (see
 [State change time](caller-contract.md#state-change-time)).
 
+This state-only loop does not discover later Cursor permission requests
+while the row stays `check_permission`. Follow the
+[permission polling rules](caller-contract.md#permission-relay) as well.
+
 ## Read an agent's subagent records
 
 `list-subagents` returns the subagents of an agent's current life, one record
