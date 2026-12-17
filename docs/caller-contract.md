@@ -2470,6 +2470,11 @@ failure or when no path is recorded, recomputes the current session's path
 from the row's cwd and config directory. Codex tries only its current recorded
 path. The refusals write and launch nothing.
 
+The agent's own picker (`/resume`) can leave two rows recording one session.
+Resuming the other row then reopens that session beside any live launch, with
+two agent processes on one transcript and no error or warning. Callers must
+not resume the other row while one is live.
+
 A fresh Codex Start terminated before First Input without an end report can
 become `missing` with no session and give `ErrNoSessionId`. Readiness alone
 supplies no conversation to resume. After checking exit and survivors as in
