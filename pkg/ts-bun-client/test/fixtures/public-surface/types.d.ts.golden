@@ -95,7 +95,7 @@ export interface ClientOptions {
     /** Optional logger for client-side warnings (e.g., non-fatal close errors). */
     logger?: Logger;
     /**
-     * Per-call timeout for the subprocess Client, in milliseconds. Default: 30000 (30 s).
+     * Per-call timeout for the subprocess Client, in milliseconds. Default: 60000 (60 s).
      * Cursor launch returns before ACP readiness; initialize and session creation/load
      * have separate 45 s bounds. Generation or an unanswered dialog is not the launch call.
      *

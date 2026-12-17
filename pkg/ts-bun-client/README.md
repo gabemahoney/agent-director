@@ -60,7 +60,7 @@ use the binary's configuration and defaults. The `using` form calls
 - `createIfMissing`: defaults to true; create the store on its first use.
   False leaves an absent store uncreated and returns `ErrStoreOpen`.
   Calls such as `version` that do not open the store are unaffected.
-- `callTimeoutMs`: defaults to 30,000 ms per subprocess call. Allow enough
+- `callTimeoutMs`: defaults to 60,000 ms per subprocess call. Allow enough
   time for configured pause waits, input delivery and reply overhead.
 
 Paths are forwarded verbatim. In `storePath`, the binary expands bare `~`

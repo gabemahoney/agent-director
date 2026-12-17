@@ -53,9 +53,9 @@ rl_resume() {
  started=$(date +%s%N)
  rl_public "$surface" resume > "$case_dir/resume.json"
  elapsed=$(( ($(date +%s%N)-started)/1000000 ))
- check resume.whole-call-default-bound test "$elapsed" -lt 30000
+ check resume.whole-call-latency-bound test "$elapsed" -lt 30000
  check resume.result jq -e --arg id "$id" '.instance_id==$id and .pre_trust=="skipped"' "$case_dir/resume.json" >/dev/null
- jq -cn --arg surface "$surface" --argjson elapsed "$elapsed" '{surface:$surface,whole_call_ms:$elapsed,client_timeout_ms:30000,timeout_override:false}' > "$case_dir/public.json"
+ jq -cn --arg surface "$surface" --argjson elapsed "$elapsed" '{surface:$surface,whole_call_ms:$elapsed,client_timeout_ms:60000,timeout_override:false}' > "$case_dir/public.json"
  check resume.latest-load wait_until rl_load_seen
  check resume.no-new rl_no_new
  resumed_gateway=$(sql "SELECT pane_pid FROM spawns WHERE instance_id='$id';")

@@ -26,7 +26,7 @@ import (
 const settleMax = int64(config.MaxStateSettleMs)
 
 // settleReadBudget bounds one status, get or list call: no read waits for a
-// state to settle (the TS client's call deadline is 30 s).
+// state to settle (the TS client's default call deadline is 60 s).
 const settleReadBudget = 5 * time.Second
 
 // settleClientFor is a Client on dbPath with [state] settle_ms = ms (0
