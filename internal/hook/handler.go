@@ -190,7 +190,8 @@ type HandleConfig struct {
 	// returns no legacy watch path. Settings-declared watches need no prepare.
 	PrepareBusySendWake func(storeID, token string) (string, error)
 	// TouchBusySendWake hints once after SessionStart's write when Messages
-	// are Held. Nil uses store.TouchBusySendWake on the wall clock.
+	// are Held. Nil uses store.TouchBusySendWake on the wall clock. The store
+	// calls it under its writer lock; adapters must not reenter that Store.
 	TouchBusySendWake func(string) error
 	// ClaudeStartupPrompt reports whether Claude agent arguments carry a
 	// startup prompt, which goes first in a fresh or reused Launch's order

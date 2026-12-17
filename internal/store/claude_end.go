@@ -212,7 +212,7 @@ func (s *Store) ResignalClaudeEndWake(ctx context.Context, id string, g HookGate
 			}
 		}
 		s.beforeClaudeEndEffect(g, "wake_touch_locked")
-		return TouchBusySendWake(f.wakePath)
+		return notifyBusySendOrdinary(ctx, conn, id, f.wakePath, nil)
 	})
 }
 

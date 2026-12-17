@@ -168,7 +168,9 @@ func writeClaudeCompaction(ctx context.Context, q busySendLaunchSQL, id string, 
 	if err != nil {
 		return err
 	}
-	return refreshBusySendHeldWaits(ctx, q, p.conversation, BusySendWaitReadinessUnknown, now)
+	// On clear, resolve the former compaction cause from current facts. In
+	// particular, an auto-compact or later submit can leave a real turn running.
+	return refreshBusySendHeldWaits(ctx, q, p.conversation, BusySendWaitCompaction, now)
 }
 
 func setClaudeCompactionHold(ctx context.Context, q busySendLaunchSQL, id string, gate HookGate, now int64) (bool, error) {

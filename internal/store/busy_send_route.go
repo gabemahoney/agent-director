@@ -55,6 +55,38 @@ func TouchBusySendWake(path string) error {
 	return os.Chtimes(path, now, now)
 }
 
+// NotifyBusySendOrdinary revalidates an ordinary hint's recorded endpoint and
+// compaction hold, then touches while holding the writer lock. The caller
+// supplies its own event's eligibility; an endpoint returned by an earlier
+// transaction is only advisory. Explicit force notifications do not use this.
+// A nonnil touch retains the caller's existing filesystem adapter; it runs
+// under the lock and must not reenter this Store. Nil uses TouchBusySendWake.
+func (s *Store) NotifyBusySendOrdinary(ctx context.Context, instanceID, wakePath string, touch func(string) error) error {
+	if wakePath == "" {
+		return nil
+	}
+	return s.inWriteTxContext(ctx, DefaultLockWait, func(ctx context.Context, conn *sql.Conn) error {
+		return notifyBusySendOrdinary(ctx, conn, instanceID, wakePath, touch)
+	})
+}
+
+func notifyBusySendOrdinary(ctx context.Context, conn *sql.Conn, instanceID, wakePath string, touch func(string) error) error {
+	p, err := readBusySendPublished(ctx, conn, instanceID)
+	if errors.Is(err, ErrSpawnNotFound) || errors.Is(err, ErrBusySendNoBinding) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if wakePath == "" || p.wakePath != wakePath || p.compacting {
+		return nil
+	}
+	if touch == nil {
+		touch = TouchBusySendWake
+	}
+	return touch(wakePath)
+}
+
 // ClaudeStaticWakePathSafe reports whether Claude's FileChanged matcher can
 // name this literal path without splitting or trimming it. Settings synthesis
 // and SessionStart use the same predicate; no separate route state is stored.

@@ -237,13 +237,23 @@ func resignalClaudeCompactionWake(ctx context.Context, st HookStore, hc HandleCo
 		}
 		return
 	}
-	touch := hc.TouchBusySendWake
+	if err := notifyClaudeOrdinaryWake(ctx, st, instanceID, f.WakePath, hc.TouchBusySendWake); err != nil {
+		logf(logger, "hook: compaction completion wake (instance=%s): %v", instanceID, err)
+	}
+}
+
+// The caller selects its event's hint eligibility. The store revalidates the
+// endpoint and hold at the actual touch, including after a racing PreCompact.
+func notifyClaudeOrdinaryWake(ctx context.Context, st HookStore, instanceID, wakePath string, touch func(string) error) error {
+	if guarded, ok := st.(interface {
+		NotifyBusySendOrdinary(context.Context, string, string, func(string) error) error
+	}); ok {
+		return guarded.NotifyBusySendOrdinary(ctx, instanceID, wakePath, touch)
+	}
 	if touch == nil {
 		touch = store.TouchBusySendWake
 	}
-	if err := touch(f.WakePath); err != nil {
-		logf(logger, "hook: compaction completion wake (instance=%s): %v", instanceID, err)
-	}
+	return touch(wakePath)
 }
 
 // busySendTurnEnder is the store's turn-end take evidence: its entry read
@@ -342,11 +352,7 @@ func resignalClaudeWake(ctx context.Context, st HookStore, hc HandleConfig, inst
 		if f.Held <= 0 {
 			return
 		}
-		touch := hc.TouchBusySendWake
-		if touch == nil {
-			touch = store.TouchBusySendWake
-		}
-		if err := touch(f.WakePath); err != nil {
+		if err := notifyClaudeOrdinaryWake(ctx, st, instanceID, f.WakePath, hc.TouchBusySendWake); err != nil {
 			logf(logger, "hook: busy-send SessionStart wake (instance=%s): %v", instanceID, err)
 		}
 		return
@@ -364,7 +370,7 @@ func resignalClaudeWake(ctx context.Context, st HookStore, hc HandleConfig, inst
 		}
 		return
 	}
-	store.TouchBusySendWake(f.WakePath)
+	_ = notifyClaudeOrdinaryWake(ctx, st, instanceID, f.WakePath, nil)
 }
 
 // abandonedForceReleaser is the store's abandoned-force release
@@ -397,7 +403,7 @@ func recoverClaudeAbandonedForce(ctx context.Context, st HookStore, hc HandleCon
 		return
 	}
 	if touchReturned && rel.Returned > 0 && rel.WakePath != "" {
-		store.TouchBusySendWake(rel.WakePath)
+		_ = notifyClaudeOrdinaryWake(ctx, st, instanceID, rel.WakePath, nil)
 	}
 }
 
