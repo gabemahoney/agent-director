@@ -72,7 +72,7 @@ func (s *Store) NotifyBusySendOrdinary(ctx context.Context, instanceID, wakePath
 
 func notifyBusySendOrdinary(ctx context.Context, conn *sql.Conn, instanceID, wakePath string, touch func(string) error) error {
 	p, err := readBusySendPublished(ctx, conn, instanceID)
-	if errors.Is(err, ErrSpawnNotFound) || errors.Is(err, ErrBusySendNoBinding) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
