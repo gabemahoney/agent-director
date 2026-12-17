@@ -25816,12 +25816,14 @@ anything to `<out-dir>`. It writes `release-check-kit.tar.gz`,
 `release-check-kit.tar.gz.sha256` and `INSTRUCTIONS.txt`, generic steps for any
 native linux/arm64 engine.
 
-The kit carries that tree's own `install.sh`, `platform-env.sh` with its
-`sql.sh` (see [Environment Record](#environment-record-platform-envsh-reusable-driver-helper)),
+The kit carries that tree's own `install.sh` with its adjacent `schedule/`,
+`platform-env.sh` with its `sql.sh` (see [Environment Record](#environment-record-platform-envsh-reusable-driver-helper)),
 `pane-hook.sh` and both stand-ins (see [Docker hook
 pattern](#docker-hook-pattern-the-stand-in-claude-and-pane-hooksh)). Its
 `Dockerfile` puts the stand-ins first on PATH; `check.sh install` installs the
-pair during the image build, and `check.sh run` checks it in a fresh container.
+pair during the image build from a verified private installer copy with the
+schedule files beside it, avoiding a schedule fetch. `check.sh run` checks the
+pair in a fresh container.
 
 The [`check.sh`](../test/release-check/check.sh) header owns the kit layout,
 `release.env` and the output lines. The `INSTRUCTIONS.txt` that `prepare.sh`

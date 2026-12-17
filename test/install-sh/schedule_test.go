@@ -1383,7 +1383,7 @@ func TestSchedulePiped(t *testing.T) {
 		wantLines(t, "stderr", res.Stderr, schedWarnHead,
 			"  These crontab lines (crontab -e, as that user) run this install's binary:", "    "+lines[0], "    "+lines[1],
 			"    "+schedFetchedDir(h)+"/",
-			"  This script was not run from a file, so it fetched them from the repository at "+moveCommit,
+			"  The schedule files are not beside this script, so it fetched them from the repository at "+moveCommit,
 			"  (skills/install-agent-director/schedule/ at "+schedRawBase+moveCommit+"/) and kept the copy there.",
 			"    run the same install command again with --schedule added")
 		if stub.CronWrites() != 0 {
@@ -1407,6 +1407,23 @@ func TestSchedulePiped(t *testing.T) {
 			t.Errorf("exit = %d, curl asked for %v; want 0 and the five files", res.Code, stub.CurlURLs())
 		}
 		wantLines(t, "stdout", res.Stdout, fetched+schedFetchedDir(h), schedCronAdded)
+	})
+
+	// b.gow: a file on disk can also need the fetch; explain its actual cause.
+	t.Run("file-without-local-schedule-warning", func(t *testing.T) {
+		t.Parallel()
+		h := newMoveHome(t)
+		stub := schedStub{h}
+		stub.Cron("")
+		stub.Curl()
+		res := schedRun(t, h, schedScript(t, h, false), false)
+		if res.Code != 0 {
+			t.Fatalf("install: %+v", res)
+		}
+		wantLines(t, "stderr", res.Stderr, "  The schedule files are not beside this script, so it fetched them from the repository at "+moveCommit)
+		if strings.Contains(res.Stderr, "was not run from a file") {
+			t.Error("warning misidentifies a script file as piped input")
+		}
 	})
 
 	t.Run("files-beside-the-script-fetch-nothing", func(t *testing.T) {
@@ -1625,7 +1642,7 @@ func TestScheduleFetchRef(t *testing.T) {
 		}
 		wantLines(t, "stderr", res.Stderr, schedWarnHead,
 			"    "+schedFetchedDir(h)+"/",
-			"  This script was not run from a file, so it fetched them from the repository at main",
+			"  The schedule files are not beside this script, so it fetched them from the repository at main",
 			"  (skills/install-agent-director/schedule/ at "+schedRawBase+"main/) and kept the copy there. ("+tagNote+")")
 		if stub.CronWrites() != 0 {
 			t.Errorf("an install without --schedule wrote the crontab")
