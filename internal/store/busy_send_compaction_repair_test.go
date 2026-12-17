@@ -2,8 +2,10 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,5 +107,57 @@ func TestBusySendCompactionHookClearRunningWait(t *testing.T) {
 	}
 	if got := obs.FirstWait.Reason; got != store.BusySendWaitTurnRunning {
 		t.Errorf("completion first_wait = %q; want turn_running", got)
+	}
+}
+
+// b.syg R2-S1: an advisory wake can outlive its row or published binding;
+// disappearance is a no-op, but a failing published-row query is still an error.
+func TestBusySendOrdinaryNotifyMissingBinding(t *testing.T) {
+	for _, change := range []string{"live", "deleted row", "missing binding", "database read error"} {
+		t.Run(change, func(t *testing.T) {
+			in := newBusySendInbox(t)
+			facts, err := in.s.ReadBusySendRouteFacts(context.Background(), in.id, compactionGate(t, in, "FileChanged"))
+			if err != nil || facts.WakePath == "" {
+				t.Fatalf("recorded wake before change = %+v, %v", facts, err)
+			}
+			injected := errors.New("injected published-row query failure")
+			readFailed := false
+			switch change {
+			case "deleted row":
+				deleteCoveredForTest(t, in.s, in.id)
+			case "missing binding":
+				setBusySendFact(t, in.path, `UPDATE spawns SET busy_conversation_id=NULL WHERE instance_id=?`, in.id)
+			case "database read error":
+				store.ObserveDecisionBoundaryForTest(t, in.s, in.path, func(_ context.Context, query string) error {
+					if strings.Contains(query, "FROM spawns s JOIN busy_conversations c") {
+						readFailed = true
+						return injected
+					}
+					return nil
+				}, nil)
+			}
+			touches := 0
+			err = in.s.NotifyBusySendOrdinary(context.Background(), in.id, facts.WakePath, func(path string) error {
+				touches++
+				if path != facts.WakePath {
+					t.Errorf("touch path = %q; want recorded endpoint %q", path, facts.WakePath)
+				}
+				return nil
+			})
+			if change == "database read error" {
+				if !readFailed || !errors.Is(err, injected) {
+					t.Errorf("notification query failure = %v, injected=%t; want original database-read error", err, readFailed)
+				}
+			} else if err != nil {
+				t.Errorf("ordinary notification after %s = %v; want nil", change, err)
+			}
+			wantTouches := 0
+			if change == "live" {
+				wantTouches = 1
+			}
+			if touches != wantTouches {
+				t.Errorf("ordinary notification touches = %d; want %d", touches, wantTouches)
+			}
+		})
 	}
 }
