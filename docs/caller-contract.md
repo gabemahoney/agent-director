@@ -1132,11 +1132,8 @@ plain `ErrInternal` without `err_details` means the outcome is unknown: a
 Launch may exist. Check `get` and do not automatically retry. The original
 process never falls back locally or tries another delegate.
 
-`ErrSessionInUse` is a STATE refusal: another live row records the session.
-No row changed and no agent launched. Keep both rows and retry after that
-condition clears; do not reuse or spawn in response. The
-[session guard and its limits](#transcript-recovery) apply to the runtime
-executing the resume; an older delegate keeps its own guards.
+`resume` returns `ErrSessionInUse` when another live row records the session;
+see [Transcript recovery](#transcript-recovery) for recovery and guard limits.
 
 When a Covered Agent becomes `ended` or `missing` (after `pause`, `kill`,
 `sweep` or a crash), or its row is deleted, agent-director records launch end
@@ -2477,7 +2474,7 @@ from the row's cwd and config directory. Codex tries only its current recorded
 path. These session/transcript refusals write and launch nothing.
 
 The agent's own picker (`/resume`) can leave two rows recording one session.
-For every agent, `resume` refuses with `ErrSessionInUse` (STATE) when another
+For every agent, `resume` refuses with `ErrSessionInUse` when another
 row in the same store currently records that session in raw state `pending`,
 `waiting`, `working`, `ask_user` or `check_permission`. The target itself,
 `ended`/`missing` rows and `prior_sessions` do not count. `missing` remains

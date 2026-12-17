@@ -50,7 +50,7 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 // source inputs are unchanged. New setup uses v33; keep exact v32 through
 // v1 maps for evidence loading only.
 var contractInputs = map[string]string{
-	"docs/caller-contract.md":               "7666277d5db302dd754631a6ed055f5f7b274aff00cea75d3342c4618814de72",
+	"docs/caller-contract.md":               "6c7c772a5ca2a50003f9e1d9cf28c310f819f8490fc3b12ebbc79868b05760e2",
 	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
 	"pkg/api/sendkeys_legacy_submission.go": "2de8c62c91332a29d6af36b120b3e57556ea6eb980bab5e628d975bae5f1e968",

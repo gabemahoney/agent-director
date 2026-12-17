@@ -26,7 +26,7 @@ import (
 )
 
 // b.rdy: a SessionStart rotation on B must prevent resuming A's old copy
-// of that conversation. These assertions deliberately compile before the fix.
+// of that conversation.
 func TestResumeSessionInUseRotation(t *testing.T) {
 	t.Parallel()
 	for _, agent := range []string{store.AgentClaude, store.AgentCodex, store.AgentCursor} {

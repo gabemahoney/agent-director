@@ -41,13 +41,13 @@ func findLiveSessionHolder(ctx context.Context, conn *sql.Conn, instanceID, sess
 	if sessionID == "" {
 		return nil, nil
 	}
-	const query = `SELECT instance_id, state FROM spawns
+	query := `SELECT instance_id, state FROM spawns
 		WHERE session_id = ? AND instance_id != ?
-		AND state IN (?, ?, ?, ?, ?)
+		AND ` + liveStateGuardSQL + `
 		ORDER BY instance_id LIMIT 1`
+	args := append([]any{sessionID, instanceID}, liveStateGuardArgs()...)
 	var holder LiveSessionHolder
-	err := conn.QueryRowContext(ctx, query, sessionID, instanceID,
-		StatePending, StateWaiting, StateWorking, StateAskUser, StateCheckPermission).
+	err := conn.QueryRowContext(ctx, query, args...).
 		Scan(&holder.InstanceID, &holder.State)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
