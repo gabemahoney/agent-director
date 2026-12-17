@@ -20387,6 +20387,11 @@ pre-trust leaves that entry written, harmlessly:
    conversation. A row with a session id (typically a resume's launch,
    though a spawn's `pending` row can gain one while still `pending`)
    gets no such step; once `missing`, it can be resumed.
+
+   This guard checks only the target row; it does not check whether another
+   row records the same session. See
+   [Transcript recovery](caller-contract.md#transcript-recovery) for the caller
+   restriction.
 3. `session_id` populated → otherwise `ErrNoSessionId`. A
    Spawn killed before its first SessionStart hook fired has no
    rotated session id to point `--resume` at, nor does a spawn's or
