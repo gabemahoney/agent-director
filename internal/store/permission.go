@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"modernc.org/sqlite"
@@ -361,15 +362,20 @@ func (r PermissionRow) AwaitsAnswer() bool {
 // waiting, the idle-prompt Notification's move
 // out of check_permission, a Cursor tool proof's move out of check_permission
 // and find-missing's repair) and Cursor rotation's choice of state read
-// holdsRowSQL instead, which also leaves out a request proven gone (b.omt).
+// holdsRowSQL instead, which also excludes proven-gone requests and obsolete
+// Claude/Codex owners with a recorded session.
 const awaitingAnswerSQL = `pr.closed_at IS NULL AND pr.pane_answer IN ('none', 'intent')
     AND CASE WHEN pr.settled_at IS NULL THEN pr.decision IS NULL
              ELSE pr.delivered_at IS NULL END`
 
 // holdsRowSQL is the WHERE fragment, on a permission_requests row named pr,
-// that holds while the request holds its Spawn's row (b.omt): it still awaits
-// an answer (awaitingAnswerSQL) and Claude Code has not proven its dialog gone
-// (proven_gone_at NULL; b.146 step 2c). Its readers: the working hold
+// that holds while the request holds its Spawn's row: it still awaits an
+// answer and is not proven gone. A Claude/Codex request with a nonempty owner
+// session also needs the same launch, life and session (b.5td). Epoch changes
+// alone never release this hold. Unknown owner sessions and other agents,
+// including Cursor, keep the answer/proof rule. EXISTS/NOT EXISTS keep unknown
+// agents and sessions from turning this condition into SQL NULL.
+// Its readers: the working hold
 // (holdWorkingTransition, through its read holdingRequestSQL, which picks the
 // branch for a non-Cursor hook, and in a NOT EXISTS of the move's own UPDATE,
 // applyWorkingWrite, so a request recorded after the read still holds the
@@ -380,18 +386,21 @@ const awaitingAnswerSQL = `pr.closed_at IS NULL AND pr.pane_answer IN ('none', '
 // check_permission to working (proveCursorTool) and find-missing's repair of
 // a stale check_permission row (repairCheckPermissionSQL); and Cursor
 // rotation's read (RotateCursorSession), which picks check_permission or
-// waiting for the state its transaction writes. All but holdingRequestSQL and
-// the repair read it through noRequestHoldsRowSQL. A request proven gone
-// holds none of them,
-// whatever agent-director's own records say of it: a person's answer at the
-// pane, which nothing records, leaves it awaiting an answer, and the main
-// agent's Stop, idle-prompt Notification or (Codex) Interrupt after it then
-// proves its dialog gone (turn_end), so it no longer keeps the row in check_permission. Every
-// other reader of a request that awaits an answer (get and list, decide,
-// send-keys and its pane answers, the closes, the cap eviction) reads
-// awaitingAnswerSQL alone. It has no placeholders.
-const holdsRowSQL = awaitingAnswerSQL + `
-    AND pr.proven_gone_at IS NULL`
+// waiting for the state its transaction writes. Busy-send's issue facts also
+// read it directly for the permission hold. All other readers above except
+// holdingRequestSQL and the repair use noRequestHoldsRowSQL.
+// Excluding an obsolete owner supplies no proof, closure or response authority;
+// awaitingAnswerSQL and HoldsDialog retain their separate history/dialog rules.
+// It has no placeholders and needs no outer spawns alias. Only the fixed
+// request qualifier is adapted from the shared identity definition.
+var holdsRowSQL = awaitingAnswerSQL + `
+    AND pr.proven_gone_at IS NULL
+    AND (NOT EXISTS (SELECT 1 FROM spawns AS owner
+          WHERE owner.instance_id = pr.instance_id
+          AND owner.agent IN ('claude', 'codex')
+          AND NULLIF(pr.owner_session_id, '') IS NOT NULL)
+         OR EXISTS (SELECT 1 FROM spawns AS owner
+          WHERE ` + strings.ReplaceAll(permissionOwnerIdentitySQL, "permission_requests.", "pr.") + `))`
 
 // permissionColumns is the one column list every read returning a
 // PermissionRow selects from a permission_requests row named pr, in
@@ -673,7 +682,8 @@ func (s *Store) GetPermissionRequestByToken(requestToken string) (PermissionRow,
 // observations and fallback writes, and the ErrAmbiguousRequest guard in
 // DecidePermissionRequest. It lists a request proven gone too, as
 // long as it awaits an answer; ApplyHookTransitionResult's working hold does
-// not read it, but holdsRowSQL, which leaves such a request out (b.omt).
+// not read it, but holdsRowSQL, which excludes proven-gone requests and
+// obsolete Claude/Codex owners with a recorded session.
 func (s *Store) OpenPermissionRequestsForSpawn(instanceID string) ([]PermissionRow, error) {
 	const q = `SELECT ` + permissionColumns + `
 		  FROM permission_requests pr

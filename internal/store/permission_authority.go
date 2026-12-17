@@ -28,6 +28,15 @@ const (
 	ResponseNativeIssued  = "native_issued"
 )
 
+// permissionOwnerIdentitySQL is the shared launch/life/session identity for
+// response authority and row holds. Reuse it rather than copying these terms.
+// State, epoch and Cursor connection checks belong to response authority only.
+// The owner alias is local; holdsRowSQL adapts the request table name to pr.
+const permissionOwnerIdentitySQL = `owner.instance_id = permission_requests.instance_id
+ AND owner.launch_token IS permission_requests.owner_launch_token
+ AND owner.life_number = permission_requests.owner_life_number
+ AND owner.session_id IS permission_requests.owner_session_id`
+
 // permissionOwnerSQL matches the immutable admission to the current owner.
 // The existing launch/epoch columns alone cannot distinguish a conversation
 // or connection replaced within a launch. Historical unknown owners fail
@@ -42,16 +51,13 @@ const (
 // exact claim, closure, proof, generation and deadline checks.
 // This fragment uses the table's full name, including in UPDATE statements.
 const permissionOwnerSQL = `EXISTS (SELECT 1 FROM spawns AS owner
- WHERE owner.instance_id = permission_requests.instance_id
+ WHERE ` + permissionOwnerIdentitySQL + `
  AND owner.state NOT IN ('pending', 'ended', 'missing')
- AND owner.launch_token IS permission_requests.owner_launch_token
  AND (owner.permission_epoch = permission_requests.owner_permission_epoch
       OR (owner.agent IN ('claude', 'codex')
           AND NULLIF(permission_requests.agent_id, '') IS NOT NULL
           AND owner.permission_epoch > permission_requests.owner_permission_epoch)
       OR (owner.agent = 'cursor' AND permission_requests.response_state IN ('relay_claimed', 'native_claimed')))
- AND owner.life_number = permission_requests.owner_life_number
- AND owner.session_id IS permission_requests.owner_session_id
  AND (owner.agent IS NOT 'cursor' OR EXISTS (SELECT 1 FROM cursor_runtimes AS runtime
      WHERE runtime.bound_instance_id = owner.instance_id
      AND runtime.bound_connection_id = permission_requests.owner_cursor_connection
