@@ -315,7 +315,11 @@ func TestFreshClaudeRealTmux(t *testing.T) {
 			start := now
 			env := api.SendKeysEnv{Relay: api.RelayView{Procs: probe.NewProcChecker(), Now: func() time.Time { return now }},
 				Sleep: func(d time.Duration) { now = now.Add(d); write("clock", fmt.Sprint(now.Sub(start).Milliseconds())) }}
-			const text = "Fresh Claude inert input: reply only OK."
+			text := "Fresh Claude inert input: reply only OK."
+			if tc.name == "settled_success_fast_stop" {
+				// b.4im: the synthetic TUI records these inert bytes; it does not run a shell command.
+				text = "!printf AD_BANG_OK"
+			}
 			res, sendErr := api.SendKeys(s, cl, env, api.SendKeysParams{InstanceID: iid, Text: text, NoEnter: tc.twoCall})
 			if tc.twoCall {
 				// b.7gi A1: CSCB types without Enter, then sends key Enter
