@@ -175,14 +175,31 @@ func claudeCallbackSession(res ClassifyResult, session string) bool {
 // by its call, without granting force authority.
 func writeClaudeWatchPath(ctx context.Context, stdout io.Writer, st HookStore, hc HandleConfig,
 	instanceID string, gate store.HookGate, res ClassifyResult, logger *log.Logger) {
+	writeClaudeWatchPathHint(ctx, stdout, st, hc, instanceID, gate, res, true, logger)
+}
+
+func writeClaudeCompactWatchPath(ctx context.Context, stdout io.Writer, st HookStore, hc HandleConfig,
+	instanceID string, gate store.HookGate, res ClassifyResult, cleared bool, logger *log.Logger) {
+	legacy := gate.ClaudeCompaction == nil || gate.ClaudeCompaction.Generation == 0
+	writeClaudeWatchPathHint(ctx, stdout, st, hc, instanceID, gate, res, legacy, logger)
+	if cleared {
+		resignalClaudeCompactionWake(ctx, st, hc, instanceID, gate, res, logger)
+	}
+}
+
+func writeClaudeWatchPathHint(ctx context.Context, stdout io.Writer, st HookStore, hc HandleConfig,
+	instanceID string, gate store.HookGate, res ClassifyResult, hint bool, logger *log.Logger) {
 	f, ok := claudeRouteFacts(ctx, st, instanceID, gate, res, logger)
 	if !ok {
 		return
 	}
-	recoverClaudeAbandonedForce(ctx, st, hc, instanceID, f, !store.ClaudeStaticWakePathSafe(f.WakePath), logger)
+	hint = hint && !f.Compacting
+	recoverClaudeAbandonedForce(ctx, st, hc, instanceID, f, hint && !store.ClaudeStaticWakePathSafe(f.WakePath), logger)
 	if store.ClaudeStaticWakePathSafe(f.WakePath) {
 		// Re-read after force recovery and this SessionStart's durable write.
-		resignalClaudeWake(ctx, st, hc, instanceID, gate, res, logger)
+		if hint {
+			resignalClaudeWake(ctx, st, hc, instanceID, gate, res, logger)
+		}
 		return
 	}
 	id, ok := st.(interface{ StoreID() string })
@@ -202,6 +219,30 @@ func writeClaudeWatchPath(ctx context.Context, stdout io.Writer, st HookStore, h
 	if err != nil {
 		logf(logger, "hook: busy-send watch path (instance=%s): %v", instanceID, err)
 		return
+	}
+}
+
+// Only the first matching completion hints, and only after manual idle
+// compaction. Completing an auto-compact does not end its running turn.
+func resignalClaudeCompactionWake(ctx context.Context, st HookStore, hc HandleConfig, instanceID string, gate store.HookGate, res ClassifyResult, logger *log.Logger) {
+	f, ok := claudeRouteFacts(ctx, st, instanceID, gate, res, logger)
+	if !ok || f.Compacting || f.State != store.StateWaiting || f.PermissionHold || f.Held == 0 || f.Awaiting > 0 || claudeForceCallRunning(f, hc.clock()()) {
+		return
+	}
+	if guarded, ok := st.(interface {
+		ResignalClaudeEndWake(context.Context, string, store.HookGate, time.Time) error
+	}); ok {
+		if err := guarded.ResignalClaudeEndWake(ctx, instanceID, gate, hc.clock()()); err != nil {
+			logf(logger, "hook: compaction completion wake (instance=%s): %v", instanceID, err)
+		}
+		return
+	}
+	touch := hc.TouchBusySendWake
+	if touch == nil {
+		touch = store.TouchBusySendWake
+	}
+	if err := touch(f.WakePath); err != nil {
+		logf(logger, "hook: compaction completion wake (instance=%s): %v", instanceID, err)
 	}
 }
 
@@ -292,7 +333,7 @@ func resignalClaudeWake(ctx context.Context, st HookStore, hc HandleConfig, inst
 		return
 	}
 	f, ok := claudeRouteFacts(ctx, st, instanceID, gate, res, logger)
-	if !ok {
+	if !ok || f.Compacting {
 		return
 	}
 	// SessionStart hints iff fresh Held > 0, even when input is Awaiting;
@@ -355,7 +396,7 @@ func recoverClaudeAbandonedForce(ctx context.Context, st HookStore, hc HandleCon
 		logf(logger, "hook: busy-send abandoned force (instance=%s): %v", instanceID, err)
 		return
 	}
-	if touchReturned && rel.Returned > 0 {
+	if touchReturned && rel.Returned > 0 && rel.WakePath != "" {
 		store.TouchBusySendWake(rel.WakePath)
 	}
 }
@@ -653,6 +694,8 @@ func (r *claudeRoute) wait(f store.BusySendRouteFacts) store.BusySendWaitReason 
 	switch {
 	case f.PermissionHold || f.State == store.StateCheckPermission || f.State == store.StateAskUser:
 		return store.BusySendWaitDialog
+	case f.Compacting:
+		return store.BusySendWaitCompaction
 	case r.steer:
 		return ""
 	case f.State == store.StateWorking:

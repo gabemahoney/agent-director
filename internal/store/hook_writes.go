@@ -786,7 +786,8 @@ type sessionStartPrior struct {
 // (SessionStart is proof of life, SR-8.2), launch_started_at and end_reported_at
 // (a Codex row's SessionEnd report, which a later SessionStart from the agent
 // supersedes; SR-6.5), clears claude_capacity, writes codex_startup under its admission
-// rule, and advances row_version by exactly one (SR-5.2). A move to waiting
+// rule, and advances row_version (SR-5.2). Clearing compaction in the same
+// transaction advances it again for that independent metadata write. A move to waiting
 // also clears idle_since; preserving state keeps that evidence for a later
 // permission repair (b.146 problem 3).
 //
@@ -921,6 +922,16 @@ func (s *Store) RecordSessionStartIdentity(instanceID string, gate HookGate, jso
 	if err := publishBusySendReportedLaunch(context.Background(), tx, instanceID); err != nil {
 		_ = tx.Rollback()
 		return HookApplied{}, false, fmt.Errorf("%s: publish Launch: %w", errPrefix, err)
+	}
+	if historyRotation && !gate.SessionStartSoftRefresh {
+		if _, err := tx.Exec(`UPDATE spawns SET state_evidence=CASE WHEN json_valid(state_evidence) THEN json_remove(state_evidence,'$.claude_compaction') END WHERE instance_id=?`, instanceID); err != nil {
+			_ = tx.Rollback()
+			return HookApplied{}, false, fmt.Errorf("%s: clear compaction binding: %w", errPrefix, err)
+		}
+	}
+	if err := applyClaudeCompactionHook(context.Background(), tx, instanceID, gate); err != nil {
+		_ = tx.Rollback()
+		return HookApplied{}, false, fmt.Errorf("%s: compaction: %w", errPrefix, err)
 	}
 
 	outgoing := gate.Examined.SessionID

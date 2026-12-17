@@ -88,6 +88,8 @@ type BusySendRouteFacts struct {
 	WakePath string
 	// State is the row's raw lifecycle state, never the settle display.
 	State string
+	// Compacting is the private, bound hold, never a lifecycle state.
+	Compacting bool
 	// TurnStarts is the row's Turn Start counter for its current Launch.
 	TurnStarts int64
 	// AgentArgs are the row's recorded agent arguments, whose startup prompt,
@@ -155,6 +157,7 @@ func (s *Store) ReadBusySendRouteFacts(ctx context.Context, instanceID string, g
 			out.Capabilities = *caps
 		}
 		out.Ended, out.Kind, out.WakePath, out.State = f.launchEnded, BusySendLaunchKind(kind), f.wakePath, f.state
+		out.Compacting = f.compacting
 		out.TurnStarts, out.PermissionHold = f.turnStarts, f.permissionHold
 		out.Destination = BusySendDestination{LaunchID: f.launch, LaunchToken: f.token, Provider: f.provider, SessionID: f.sessionID,
 			RouteKind: BusySendRouteKind(f.routeKind), RouteID: f.routeID, ConnectionGeneration: f.connectionGeneration}

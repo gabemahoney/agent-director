@@ -623,6 +623,28 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 		res.EventName == "SessionStart" && res.SoftRefresh
 	codexTurnGate(&gate, res)
 	claudeTurnGate(&gate, res)
+	// A manual compact has no turn start. Sample its separate generation at
+	// callback entry, before any lifecycle write or write-lock wait.
+	compactionCleared := false
+	if res.Agent == store.AgentClaude && res.AgentID == "" && claudeCallbackSession(res, res.SessionID) {
+		gate.ClaudeCompactionAt = start.UnixMilli()
+		gate.ClaudeCompactionStart = res.EventName == EventNamePreCompact
+		clearing := res.EventName == EventNamePostCompact || res.EventName == EventNameStop ||
+			res.EventName == EventNameStopFailure || res.EventName == "UserPromptSubmit" ||
+			res.EventName == "SessionStart" && res.SessionStartSource == "compact"
+		if clearing {
+			if sampler, ok := st.(interface {
+				SampleClaudeCompaction(string) (*store.ClaudeCompactionSample, error)
+			}); ok {
+				gate.ClaudeCompaction, err = sampler.SampleClaudeCompaction(instanceID)
+				if err != nil {
+					failClosed(fmt.Sprintf("sample Claude compaction (instance=%s): %v", instanceID, err))
+					return nil
+				}
+				gate.ClaudeCompactionCleared = &compactionCleared
+			}
+		}
+	}
 	// Sample before the steer entry read and any end effect. Each writer
 	// rechecks this generation and positive predecessor order under its lock.
 	if res.Agent == store.AgentClaude && res.TurnEnded() {
@@ -750,9 +772,14 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 				if handleClaudeRewake(ctx, hc.Stderr, st, hc, instanceID, gate, res, claudeStartupRewakeSource(res), startupLaunchToken, logger) {
 					return ErrRewake
 				}
-			} else {
+			} else if res.SessionStartSource != "compact" {
 				// SR-3.4: hint Held work, or return the legacy wake watch path.
 				writeClaudeWatchPath(ctx, stdout, st, hc, instanceID, gate, res, logger)
+			} else {
+				// Preserve watch setup/recovery, but only the first completion
+				// can hint after a hold. Legacy (pre-compaction-hook) launches
+				// retain their existing compact SessionStart hint.
+				writeClaudeCompactWatchPath(ctx, stdout, st, hc, instanceID, gate, res, compactionCleared, logger)
 			}
 		}
 	case relayActive && res.EventName == EventNamePermissionRequest:
@@ -830,6 +857,9 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 			recoverClaudeInputForce(ctx, st, hc, instanceID, gate, res, logger)
 			recordClaudeTurnEnd(ctx, st, turnEnd, logger)
 			resignalClaudeWake(ctx, st, hc, instanceID, gate, res, logger)
+			if res.EventName == EventNamePostCompact && compactionCleared {
+				resignalClaudeCompactionWake(ctx, st, hc, instanceID, gate, res, logger)
+			}
 		}
 	}
 

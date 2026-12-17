@@ -70,9 +70,13 @@ func refreshBusySendHeldWaits(ctx context.Context, q busySendLaunchSQL, conversa
 	if owner.Valid {
 		return setBusySendWaits(ctx, q, BusySendWaitHandoverInProgress, now, held, conversation)
 	}
+	var err error
+	if first, err = currentBusySendHeldWait(ctx, q, conversation, first); err != nil {
+		return err
+	}
 	var firstID string
 	var firstSeq int64
-	err := q.QueryRowContext(ctx, `SELECT message_id, accepted_seq FROM busy_send_messages WHERE `+held+`
+	err = q.QueryRowContext(ctx, `SELECT message_id, accepted_seq FROM busy_send_messages WHERE `+held+`
 	    ORDER BY accepted_seq LIMIT 1`, conversation).Scan(&firstID, &firstSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -148,7 +152,10 @@ func (s *Store) RecordBusySendWait(ctx context.Context, req BusySendWaitRequest)
 		if err != nil {
 			return err
 		}
-		reason := req.Reason
+		reason, err := currentBusySendHeldWait(ctx, conn, p.conversation, req.Reason)
+		if err != nil {
+			return err
+		}
 		if p.ownerHandover != "" {
 			reason = BusySendWaitHandoverInProgress
 		}
@@ -164,4 +171,54 @@ func (s *Store) RecordBusySendWait(ctx context.Context, req BusySendWaitRequest)
 		return err
 	})
 	return changed, err
+}
+
+// currentBusySendHeldWait revalidates the current hold on every Held-wait
+// writer's connection, including a late coordinator, release or force cleanup.
+// Preserve unrelated route-specific causes; stale compaction is never kept.
+func currentBusySendHeldWait(ctx context.Context, q busySendLaunchSQL, conversation string, fallback BusySendWaitReason) (BusySendWaitReason, error) {
+	var id string
+	err := q.QueryRowContext(ctx, `SELECT s.instance_id FROM spawns s
+ JOIN busy_conversations c ON c.conversation_id=s.busy_conversation_id
+ WHERE c.conversation_id=? AND c.publication='published'`, conversation).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fallback, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	p, err := readBusySendPublished(ctx, q, id)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case p.state == StatePending:
+		return BusySendWaitAgentStarting, nil
+	case p.launchEnded || p.state == StateEnded || p.state == StateMissing:
+		return BusySendWaitLaunchEnded, nil
+	case p.routeKind == "" || p.wakePath == "":
+		return BusySendWaitRouteUnavailable, nil
+	case p.ownerHandover != "":
+		return BusySendWaitHandoverInProgress, nil
+	}
+	// A permission may hold independently of the raw lifecycle value.
+	var dialog bool
+	if err := q.QueryRowContext(ctx, `SELECT state IN ('check_permission','ask_user') OR EXISTS(
+ SELECT 1 FROM permission_requests pr WHERE pr.instance_id=spawns.instance_id AND `+holdsRowSQL+`)
+ FROM spawns WHERE instance_id=?`, id).Scan(&dialog); err != nil {
+		return "", err
+	}
+	if dialog {
+		return BusySendWaitDialog, nil
+	}
+	if p.compacting {
+		return BusySendWaitCompaction, nil
+	}
+	if fallback == BusySendWaitCompaction {
+		if p.state == StateWorking {
+			return BusySendWaitTurnRunning, nil
+		}
+		return BusySendWaitReadinessUnknown, nil
+	}
+	return fallback, nil
 }

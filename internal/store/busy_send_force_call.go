@@ -536,7 +536,7 @@ func (s *Store) EndBusySendForceCall(ctx context.Context, ref BusySendForceRef, 
 			return err
 		}
 		p, err := readExaminedBusySendLaunch(ctx, conn, f.InstanceID)
-		if err == nil && p.launch == f.LaunchID {
+		if err == nil && p.launch == f.LaunchID && !p.compacting {
 			out.WakePath = p.wakePath
 		}
 		if errors.Is(err, ErrSpawnNotFound) || errors.Is(err, ErrBusySendNoBinding) {
@@ -587,7 +587,9 @@ func (s *Store) ReleaseAbandonedBusySendForce(ctx context.Context, instanceID st
 		if out, err = releaseAbandonedBusySendForce(ctx, conn, s.StoreID(), p.conversation, busySendAt(at)); err != nil {
 			return err
 		}
-		out.WakePath = p.wakePath
+		if !p.compacting {
+			out.WakePath = p.wakePath
+		}
 		return nil
 	})
 	if err != nil {
