@@ -29,6 +29,16 @@ const ToolAskUserQuestion = "AskUserQuestion"
 // elicitation_dialog, ...) is a soft refresh.
 const NotificationTypeIdlePrompt = "idle_prompt"
 
+// b.syg stub: implemented in the fix round
+// EventNamePreCompact names the future covered Claude compaction-start hook.
+// It deliberately remains an unknown soft refresh until the fix round.
+const EventNamePreCompact = "PreCompact"
+
+// b.syg stub: implemented in the fix round
+// EventNamePostCompact names the future covered Claude compaction-end hook.
+// It deliberately remains an unknown soft refresh until the fix round.
+const EventNamePostCompact = "PostCompact"
+
 // terminalSessionEndReasons enumerates the SessionEnd reason / matcher
 // values that indicate the Claude Code session truly exited. Everything
 // else — including missing-reason, "clear", "compact", auto-compaction —

@@ -62,6 +62,14 @@ const hookFileChanged hookEventName = "FileChanged"
 // covered parent's stdout may also return one Steer Turn prompt as additionalContext.
 const hookPostToolBatch hookEventName = "PostToolBatch"
 
+// b.syg stub: implemented in the fix round
+// hookPreCompact is reserved for covered Claude launches, not registered yet.
+const hookPreCompact hookEventName = "PreCompact"
+
+// b.syg stub: implemented in the fix round
+// hookPostCompact is reserved for covered Claude launches, not registered yet.
+const hookPostCompact hookEventName = "PostCompact"
+
 var matcherFields = map[hookEventName]bool{
 	hookPreToolUse:        true,
 	hookPermissionRequest: true,
