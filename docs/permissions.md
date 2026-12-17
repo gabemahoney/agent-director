@@ -78,8 +78,9 @@ no new verdict can be recorded. For delivery history and input rules, see
 the [caller contract](caller-contract.md#permission-relay).
 
 Matching execution evidence can prove one request gone with
-`proven_gone_how` `tool_ran`. Shell proof requires a completed or failed
-update for the exact invocation, an integer exit code, and non-null string
+`proven_gone_how` `tool_ran`. Shell proof arrives only after the command
+finishes: it requires a completed or failed `tool_call_update` for the
+exact invocation, an integer exit code, and non-null string
 stdout/stderr. MCP proof requires a completed update whose `rawOutput`
 contains exactly `{"success":true}` or `{"error":"Tool execution error"}`.
 The exact failed MCP invocation proves only dialog closure, not execution
@@ -433,10 +434,19 @@ known token with `get-permission`.
 
 **The row after the last answer.** An unanswered, unproven request blocks
 a move to `working`. Once none holds, a later agent report moves the row.
-For Cursor, matching proof of an allowed invocation can move it to `working`
-only while the prompt turn is open and no rotation is under way. Late
-proof does not replay a turn-end report. State and recovery details are
-in the [caller contract](caller-contract.md#permission-relay).
+For Cursor with relay on, a delivered verdict alone leaves the row in
+`check_permission`, with `permission_requests` empty once no request awaits
+an answer. After a delivered deny, no execution proof follows, so the row
+waits for the turn's Stop unless a later allowed invocation supplies proof.
+For an allowed tool invocation that supplies [execution proof](#cursor-spawns),
+a mid-turn move to `working` waits for completion and matching proof, and
+requires an open prompt turn, no rotation and no other request holding the
+row. Turn completion can instead settle the row as `waiting` without
+execution proof, including after plan acceptance. Late proof
+resolves only its request's hold; it does not write `waiting` or replay a
+turn-end report. For detecting later requests without a state change and
+for recovery, see the
+[caller contract](caller-contract.md#permission-relay).
 
 Retained requests remain readable after closure. Request retention settings
 are in [Configuration](configuration.md#keys).
