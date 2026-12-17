@@ -7,7 +7,7 @@ package installsh_test
 // needs a previous release's own binaries, or an install made by them, builds
 // them with releaseBuildOf or genuineRelease, never a second builder; stores
 // laid from a release's SQL keep their own fixtures. The one bash builder
-// left is advice_follow.sh's v0.11.1 tag build (need_old_release), because
+// left is advice_follow.sh's declared-tag builder (need_old_release), because
 // that suite runs outside go test's process and cannot share this one.
 //
 //   - genuineRelease(t, tag) builds tag once per package run and skips the

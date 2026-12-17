@@ -51,6 +51,7 @@ LAYOUT_PATHS=(
     test/driver/stand-in-claude
     test/driver/stand-in-codex
     "$INSTALL_SH"
+    skills/install-agent-director/schedule
 )
 readonly LAYOUT_PATHS
 readonly ARCHIVE=release-check-kit.tar.gz

@@ -600,7 +600,10 @@ func (f *upgradeFollow) step2Lines() (findMissing, list string) {
 	t := f.t
 	t.Helper()
 	s := docSection(t, upgradeSkill, "2. Sweep")
-	s.Pin("From the same shell, run the installed release's `find-missing`, then list again:",
+	s.Pin("For an old-directory store still at schema 1 or 2, stop this skill and have the operator run the chosen release's installer and follow its printed",
+		"including the backup and v0.11.1 bridge. That installer runs only on Linux/x86_64 and Darwin/arm64 and requires `claude` on PATH even with `--no-hooks`. On any other host, leave the install refused. Do not loop on the guarded sweep.",
+		"Resume this step after the operator finishes the bridge, keeping step 1's original schema result and recorded parents and all agents and callers stopped.",
+		"From the same shell, run the installed release's `find-missing`, then list again:",
 		"`find-missing`'s `ids` names the rows it marked `missing`; a row `kill` ended stays live until then. Repeat both about 5 s apart, at most three times, until `list` prints `"+upgradeNoRows+"`. Go to step 3 only then.",
 		"A row still live goes back to step 1: either its agent still runs (step 1 stops it, the operator confirming), or the sweep ran in the wrong place (step 1's checks find it; then sweep from the agents' environment). Never mark, delete or edit rows by hand.")
 	lines := strings.Split(s.Block("find-missing"), "\n")
@@ -842,7 +845,7 @@ func (f *upgradeFollow) step5(res moveResult, before moveTree) int {
 	}
 	s.Pin("`install.sh`'s last stderr line names the cause, `install.sh: err_name=<Name>`; `agent-director-admin`'s JSON envelope names it as `err_name`. The envelope gives `details.refusal.reason` and `action`. Find that reason's row in",
 		"Show the operator the output (the envelope, when there is one) and that row: the operator performs its fix, up to its re-run of the install or its verification, which stay yours. Then resume at that step: step 3 to re-run the install, or step 4 for the verification, under that step's rules.",
-		"For `agents_live` or `ErrAgentsLive`, instead, the row's stops are step 1's and its `find-missing` is step 2's: do those steps, with step 1's checks and the operator's confirmation, then step 3.",
+		"For `agents_live`, instead, the row's stops are step 1's and its `find-missing` is step 2's: do those steps, with step 1's checks and the operator's confirmation, then step 3.",
 		"On exit 6, the install finished but the MCP registration did not: tell the operator so, hand them its stderr to register by hand, as",
 		"says, then go on with step 4 and step 6.",
 		"For a row that leads to neither step, or an `err_name` or reason with no row, stop and hand the operator the output.")
