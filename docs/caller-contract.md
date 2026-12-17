@@ -408,6 +408,16 @@ or `pause` with `only_if_waiting: true`. Its sends use the existing uncovered
 results and errors. Earlier confirmed Messages remain readable under
 [durable lookups](#durable-lookups).
 
+Typed text reaches Claude Code as typed input. Claude Code interprets a leading
+`!` as its shell mode and a leading `/` as a slash command, just as when a
+person types them. These commands run in the agent's environment.
+While a `!` command runs, and often during the reply Claude Code takes after
+it, the row reads `waiting`. Text sent then is queued by Claude Code and runs
+after the command.
+A shell or slash command can execute without agent-director recording a turn start,
+even when Claude Code replies. On a row with no recorded turn start in its current launch, follow
+[Fresh Claude input](#fresh-claude-input) for confirmation and recovery.
+
 It keeps lifecycle and state tracking, pane reads, permission relay,
 caller-requested text, raw keys and pane answers. Plain waiting `pause` types
 `/exit` and Enter. Existing readiness, permission and Dialog guards still
