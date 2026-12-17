@@ -131,6 +131,8 @@ var Catalog = []Entry{
 	// failures when serve cannot open its MCP Client. OpenError.Is matches
 	// the sentinel its Name names. The schema and old-layout sentinels are
 	// the store's own, so a direct api.New refusal classifies identically.
+	// A direct api.New config refusal carries ErrorName instead of matching
+	// clisetup's sentinel; executable setup retains its own explicit category.
 	{Name: "ErrConfigMalformed", Err: clisetup.ErrConfigMalformed},
 	{Name: "ErrStoreOpen", Err: clisetup.ErrStoreOpen},
 	{Name: "ErrSchemaMismatch", Err: clisetup.ErrSchemaMismatch},
@@ -163,8 +165,12 @@ var Catalog = []Entry{
 }
 
 // Classify returns the canonical err_name and err_description for an error
-// returned by a verb handler. It walks Catalog using errors.Is, returning
-// the first matching entry's Name along with err.Error() as the description.
+// returned by a verb handler or api.New. An explicit OpenError category
+// takes precedence over a named cause; an outer delegated name is retained.
+// It traverses single and joined wrappers in errors.As order, honoring explicit
+// setup categories shielding named causes and ErrorName() string, including
+// config refusals, then walks Catalog using errors.Is. It returns the first match's name and
+// err.Error() as the description.
 // Unrecognized errors collapse to "ErrInternal", which Catalog lists with a
 // sentinel no error wraps. Production paths do reach this fallback on
 // purpose: an error that wraps no catalogued sentinel, such as spawn's
@@ -178,9 +184,8 @@ func Classify(err error) (name, description string) {
 	}
 	// A retained newer version can return a name this binary predates. Keep
 	// that structured outcome intact instead of classifying it as internal.
-	var named interface{ ErrorName() string }
-	if errors.As(err, &named) {
-		return named.ErrorName(), err.Error()
+	if name, ok := explicitName(err); ok {
+		return name, err.Error()
 	}
 	for _, ec := range Catalog {
 		if errors.Is(err, ec.Err) {
@@ -188,6 +193,36 @@ func Classify(err error) (name, description string) {
 		}
 	}
 	return "ErrInternal", err.Error()
+}
+
+// explicitName follows errors.As traversal order so setup categories and named
+// outcomes have the same precedence through single and multi-error wrappers.
+// A setup category only overrides its own named cause; plain setup errors
+// remain eligible for the catalog fallback after all forwarded names.
+func explicitName(err error) (string, bool) {
+	var named interface{ ErrorName() string }
+	// Search a setup error's cause once: a named cause keeps the outer category,
+	// and a miss lets the next joined branch and the catalog fallback decide.
+	if open, ok := err.(*clisetup.OpenError); ok {
+		return open.Name, errors.As(open.Err, &named)
+	}
+	if n, ok := err.(interface{ ErrorName() string }); ok {
+		return n.ErrorName(), true
+	}
+	if as, ok := err.(interface{ As(any) bool }); ok && as.As(&named) {
+		return named.ErrorName(), true
+	}
+	switch e := err.(type) {
+	case interface{ Unwrap() error }:
+		return explicitName(e.Unwrap())
+	case interface{ Unwrap() []error }:
+		for _, cause := range e.Unwrap() {
+			if name, ok := explicitName(cause); ok {
+				return name, true
+			}
+		}
+	}
+	return "", false
 }
 
 // TrimNamePrefix strips the redundant "ErrName: " prefix from description

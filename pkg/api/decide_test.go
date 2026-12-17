@@ -1,12 +1,14 @@
 package api_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"math"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,6 +20,87 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// b.j8z: direct duration windows retain precision but cannot overflow the
+// deliverability cutoff, stored-decision guard or synthesized settlement time.
+func TestRelayDirectWindowBounds(t *testing.T) {
+	t.Parallel()
+	const maximum = 2147483 * time.Second
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name            string
+		window, bounded time.Duration
+	}{
+		{"zero", 0, 0},
+		{"negative", -time.Second, 0},
+		{"minimum duration", time.Duration(math.MinInt64), 0},
+		{"fractional", 1250 * time.Millisecond, 1250 * time.Millisecond},
+		{"maximum", maximum, maximum},
+		{"above maximum", maximum + time.Nanosecond, maximum},
+		{"maximum duration", time.Duration(math.MaxInt64), maximum},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := now.Add(time.Second - tc.bounded)
+			if got := api.RelayDeliverabilityCutoff(now, tc.window); !got.Equal(want) {
+				t.Errorf("cutoff = %v; want %v", got, want)
+			}
+			if !api.RelayRequestUndeliverable(want, tc.window, now) || api.RelayRequestUndeliverable(want.Add(time.Nanosecond), tc.window, now) {
+				t.Error("undeliverability must include the exact cutoff and exclude the next nanosecond")
+			}
+		})
+	}
+	for _, window := range []time.Duration{maximum + time.Second, time.Duration(math.MaxInt64)} {
+		t.Run(fmt.Sprintf("legacy request %d", window), func(t *testing.T) {
+			s, _ := apitest.SeedDecideFixture(t, "on")
+			apitest.SeedPermissionRow(t, s, "id-d-1")
+			pr := rowA(t, s)
+			if !pr.PreV7() {
+				t.Fatal("fixture must be a request without a stored settlement deadline")
+			}
+			settled := pr.CreatedAt.Add(maximum + 2*time.Second)
+			view := api.RelayView{Window: window, Now: func() time.Time { return settled }}
+			row, err := api.Get(s, view, "id-d-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(row.PermissionRequests) != 1 || !row.PermissionRequests[0].ConfirmBy.Equal(settled) {
+				t.Errorf("get permission requests = %+v; want one confirm_by=%v", row.PermissionRequests, settled)
+			}
+			slept, err := decideA(s, window, settled, "allow", "")
+			if !errors.Is(err, api.ErrRelayFallenBack) || slept != 0 {
+				t.Errorf("decide = %v, slept %s; want ErrRelayFallenBack without waiting", err, slept)
+			}
+			if got := rowA(t, s).Decision; got != "" {
+				t.Errorf("expired request decision = %q; want no decision", got)
+			}
+		})
+		for _, before := range []bool{true, false} {
+			t.Run(fmt.Sprintf("pane guards %d before=%t", window, before), func(t *testing.T) {
+				p := newPreV7IdlePAEnv(t, storefix.TestRequestTokenA)
+				pr := p.request(t, storefix.TestRequestTokenA)
+				p.now = pr.CreatedAt.Add(maximum + 2*time.Second)
+				want := api.ErrDialogMaybeOpen
+				if before {
+					p.now = p.now.Add(-time.Nanosecond)
+					want = api.ErrSendKeysWhileRelayed
+				}
+				view := p.view()
+				view.Window = window
+				_, skErr := api.SendKeys(p.sks, p.rec, api.SendKeysEnv{Relay: view,
+					Self: func() api.ProcessIdentity { return p.self }, IntentHold: p.hold}, p.plain("hi"))
+				if !errors.Is(skErr, want) {
+					t.Errorf("send-keys guard = %v; want %v", skErr, want)
+				}
+				_, pauseErr := api.Pause(context.Background(), p.store, p.rec,
+					api.PauseEnv{Relay: view}, 1, pauseParams(p.r))
+				if !errors.Is(pauseErr, want) {
+					t.Errorf("pause guard = %v; want %v", pauseErr, want)
+				}
+				p.assertNoTmuxCall(t)
+			})
+		}
+	}
+}
 
 // decideA decides request A of id-d-1 with decision and reason at now under
 // window; it returns how long decide waited for the relay hook (b.pzy).

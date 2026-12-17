@@ -168,26 +168,111 @@ func TestClassifyOldLayout(t *testing.T) {
 	}
 }
 
-// TestClassifyOpenError: a clisetup.OpenError classifies as its Name, with its
-// cause's text (b.vma, b.cm7).
+// TestClassifyOpenError: setup names shield named causes through single and
+// joined wrappers without preempting unrelated names (b.vma, b.cm7, b.j8z).
 func TestClassifyOpenError(t *testing.T) {
+	// b.j8z: a real reload failure has its own direct Go name, while setup
+	// owns the outer category and a retained delegated outcome owns its name.
+	path := filepath.Join(t.TempDir(), "config.toml")
+	apitest.WriteKeysConfig(t, path, apitest.ConfigKeys{RelayTimeoutSeconds: -1})
+	client, reloadErr := api.New(api.Options{ConfigPath: path, StorePath: filepath.Join(t.TempDir(), "absent.db")})
+	if client != nil {
+		_ = client.Close()
+		t.Fatal("refused config returned a Client")
+	}
+	for _, err := range []error{reloadErr, fmt.Errorf("caller: %w", reloadErr)} {
+		if name, desc := errnames.Classify(err); name != "ErrConfigMalformed" || desc != err.Error() {
+			t.Fatalf("config refusal = (%q, %q); want (ErrConfigMalformed, %q)", name, desc, err.Error())
+		}
+	}
 	for _, tc := range []struct {
-		want  string
-		cause error
+		want string
+		open error
 	}{
-		{"ErrConfigMalformed", errors.New("the cause")},
-		{"ErrStoreOpen", errors.New("the cause")},
-		{"ErrSchemaMismatch", fmt.Errorf("%w: found user_version=99, want 7", store.ErrSchemaMismatch)},
-		{"ErrSchemaMigrationRequired", fmt.Errorf("%w: state.db is schema v1", store.ErrSchemaMigrationRequired)},
-		{"ErrOldLayout", fmt.Errorf("%w: ~/.agent-director is present, ~/.config/agent-director is not", store.ErrOldLayout)},
+		{"ErrConfigMalformed", &clisetup.OpenError{Name: "ErrConfigMalformed", Err: errors.New("the cause")}},
+		{"ErrStoreOpen", &clisetup.OpenError{Name: "ErrStoreOpen", Err: errors.New("the cause")}},
+		{"ErrStoreOpen", clisetup.NewOpenError(reloadErr)},
+		{"ErrSchemaMismatch", clisetup.NewOpenError(fmt.Errorf("%w: found user_version=99, want 7", store.ErrSchemaMismatch))},
+		{"ErrSchemaMigrationRequired", clisetup.NewOpenError(fmt.Errorf("%w: state.db is schema v1", store.ErrSchemaMigrationRequired))},
+		{"ErrOldLayout", clisetup.NewOpenError(fmt.Errorf("%w: ~/.agent-director is present, ~/.config/agent-director is not", store.ErrOldLayout))},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
-			name, desc := errnames.Classify(&clisetup.OpenError{Name: tc.want, Err: tc.cause})
-			if name != tc.want || desc != tc.cause.Error() {
-				t.Errorf("Classify = (%q, %q), want (%q, %q)", name, desc, tc.want, tc.cause.Error())
+			for _, wrapped := range []error{tc.open, fmt.Errorf("caller: %w", tc.open), errors.Join(tc.open, nil), errors.Join(errors.New("other failure"), tc.open)} {
+				name, desc := errnames.Classify(wrapped)
+				if name != tc.want || desc != wrapped.Error() {
+					t.Errorf("Classify = (%q, %q), want (%q, %q)", name, desc, tc.want, wrapped.Error())
+				}
+				retained := retainedSetupError{wrapped}
+				if name, desc := errnames.Classify(retained); name != retained.ErrorName() || desc != retained.Error() {
+					t.Errorf("delegated outcome = (%q, %q); want (%q, %q)", name, desc, retained.ErrorName(), retained.Error())
+				}
 			}
 		})
 	}
+	// Joins visit each branch in order; a later setup error must not override
+	// an earlier config or delegated name.
+	open := clisetup.NewOpenError(reloadErr)
+	for _, cause := range []error{reloadErr, retainedSetupError{open}} {
+		joined := errors.Join(cause, open)
+		want, _ := errnames.Classify(cause)
+		if name, desc := errnames.Classify(joined); name != want || desc != joined.Error() {
+			t.Errorf("joined outcome = (%q, %q); want (%q, %q)", name, desc, want, joined.Error())
+		}
+	}
+	// Plain setup errors must not preempt independent forwarded names or
+	// change the catalog's ordering when no branch supplies a name.
+	plainOpen := clisetup.NewOpenError(errors.New("disk"))
+	for _, tc := range []struct {
+		label string
+		err   error
+		name  string
+		desc  string
+	}{
+		{"forwarded name", errors.Join(plainOpen, retainedSetupError{errors.New("remote")}), "ErrRetainedOutcome", "disk\nremote"},
+		{"custom As name", errors.Join(plainOpen, retainedSetupAsError{errors.New("remote")}), "ErrRetainedOutcome", "disk\nremote"},
+		{"catalog ordering", errors.Join(api.ErrInvalidFlags, plainOpen), "ErrInvalidFlags", "ErrInvalidFlags\ndisk"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			if name, desc := errnames.Classify(tc.err); name != tc.name || desc != tc.desc {
+				t.Errorf("Classify = (%q, %q); want (%q, %q)", name, desc, tc.name, tc.desc)
+			}
+		})
+	}
+	// A setup error's cause is searched for a name once, like errors.As does,
+	// before the next joined branch gets its turn.
+	probe := &nameProbe{error: errors.New("probe")}
+	joined := errors.Join(clisetup.NewOpenError(probe), retainedSetupError{errors.New("remote")})
+	if name, _ := errnames.Classify(joined); name != "ErrRetainedOutcome" || probe.nameAsks != 1 {
+		t.Errorf("Classify = %q after %d name lookups in the setup cause; want ErrRetainedOutcome after 1", name, probe.nameAsks)
+	}
+}
+
+// nameProbe counts how often a name lookup reaches it and supplies none.
+type nameProbe struct {
+	error
+	nameAsks int
+}
+
+func (p *nameProbe) As(target any) bool {
+	if _, ok := target.(*interface{ ErrorName() string }); ok {
+		p.nameAsks++
+	}
+	return false
+}
+
+type retainedSetupError struct{ error }
+
+func (retainedSetupError) ErrorName() string { return "ErrRetainedOutcome" }
+func (e retainedSetupError) Unwrap() error   { return e.error }
+
+type retainedSetupAsError struct{ error }
+
+func (e retainedSetupAsError) As(target any) bool {
+	if named, ok := target.(*interface{ ErrorName() string }); ok {
+		*named = retainedSetupError{e.error}
+		return true
+	}
+	return false
 }
 
 // TestClassifyNil verifies that Classify(nil) returns empty strings.

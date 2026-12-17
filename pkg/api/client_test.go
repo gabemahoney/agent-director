@@ -23,7 +23,8 @@ import (
 )
 
 // b.maz: a malformed launch selector retains its ConfigError and HOME cause
-// through New, without adding the public StoreOpen sentinel.
+// through New, without adding the public StoreOpen sentinel. b.j8z also
+// checks that this HOME-related config refusal retains its public error name.
 func TestBmazNewLaunchTildeKeepsConfigError(t *testing.T) {
 	// Serial: this table changes process HOME and cwd.
 	for _, home := range []string{"unset", "", "relative-home"} {
@@ -40,6 +41,9 @@ func TestBmazNewLaunchTildeKeepsConfigError(t *testing.T) {
 				t.Fatal("malformed launch selector returned a client")
 			}
 			for _, wrapped := range []error{err, fmt.Errorf("caller: %w", err)} {
+				if name, _ := errnames.Classify(wrapped); name != "ErrConfigMalformed" {
+					t.Errorf("malformed launch selector classified as %q; want ErrConfigMalformed", name)
+				}
 				var ce *config.ConfigError
 				if !errors.As(wrapped, &ce) || ce.Path != cfg || !errors.Is(wrapped, layout.ErrNoHome) || errors.Is(wrapped, store.ErrStoreOpen) {
 					t.Errorf("New lost ConfigError or its HOME cause, or added ErrStoreOpen: %v", wrapped)
@@ -364,6 +368,21 @@ func TestNewRefusesConfig(t *testing.T) {
 			var ce *config.ConfigError
 			if c != nil || !errors.As(err, &ce) || ce.Path != cfgPath || ce.Err == nil {
 				t.Fatalf("New = %v, %v; want no Client and a *config.ConfigError for %s", c, err, cfgPath)
+			}
+			// b.j8z: direct and wrapped Go construction refusals retain their
+			// exact constructor prefix and classify without an internal type.
+			wantDescription := "api: load config: " + ce.Error()
+			if err.Error() != wantDescription {
+				t.Errorf("constructor error = %q; want %q", err.Error(), wantDescription)
+			}
+			for _, prefix := range []string{"", "caller: "} {
+				wrapped := err
+				if prefix != "" {
+					wrapped = fmt.Errorf("caller: %w", err)
+				}
+				if name, description := errnames.Classify(wrapped); name != "ErrConfigMalformed" || description != prefix+wantDescription {
+					t.Errorf("Classify = (%q, %q); want (%q, %q)", name, description, "ErrConfigMalformed", prefix+wantDescription)
+				}
 			}
 			if tc.namesKey && !strings.Contains(ce.Err.Error(), tc.key.Name()) {
 				t.Errorf("description %q does not name %s", ce.Err, tc.key.Name())

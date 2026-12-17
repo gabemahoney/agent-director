@@ -515,7 +515,7 @@ func hookRelayHookGone(relay config.Relay) func(store.PermissionRow) bool {
 		Procs:        probe.NewProcChecker(),
 		PIDNamespace: probe.SelfPIDNamespace,
 		Now:          time.Now,
-		Window:       time.Duration(relay.EffectiveTimeoutSeconds()) * time.Second,
+		Window:       config.BoundedSeconds(int64(relay.EffectiveTimeoutSeconds()), config.MaxRelayTimeoutSeconds),
 	}
 	return func(pr store.PermissionRow) bool { return pkgapi.RelayHookGone(view, pr) }
 }

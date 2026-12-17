@@ -18,12 +18,14 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
@@ -60,6 +62,53 @@ func pauSleeps(t *testing.T, interval time.Duration, sleep bool, at func(n int))
 		}
 	})
 	return &slept
+}
+
+// b.j8z: direct Pause seconds must not wrap into an immediate or positive wait.
+func TestPauseDirectTimeoutBounds(t *testing.T) {
+	// Serial: pauSleeps replaces the process-wide pause sleeper.
+	type timeoutCase struct {
+		name    string
+		seconds int64
+		wait    bool
+	}
+	cases := []timeoutCase{
+		{"zero", 0, false},
+		{"negative", -1, false},
+		{"ordinary", 30, true},
+	}
+	if strconv.IntSize == 64 {
+		cases = append(cases,
+			timeoutCase{"above maximum", config.MaxPauseTimeoutSeconds + 1, true},
+			timeoutCase{"negative wraps positive", -9223372037, false})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newKillEnv(t)
+			e.rowAgent = store.AgentClaude
+			r := e.seedRow(t, killRowSpec{Opts: []apitest.SpawnOption{apitest.WithBusySendCapabilities(nil)}})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			slept := pauSleeps(t, time.Millisecond, false, func(n int) {
+				if !tc.wait || n > 1 {
+					cancel() // A wrong positive conversion must not hang the red run.
+					return
+				}
+				if applied := apitest.ApplyAgentHook(t, e.dbPath, r.ID, "SessionEnd", r.Spawn.SessionID); !applied.Applied {
+					t.Fatalf("SessionEnd: %+v", applied)
+				}
+			})
+			_, err := e.pauseWithin(ctx, int(tc.seconds), pauseParams(r))
+			if tc.wait {
+				if err != nil || len(*slept) != 1 {
+					t.Fatalf("Pause(%d) = %v, sleeps=%v; want ended after one injected sleep", tc.seconds, err, *slept)
+				}
+			} else if !errors.Is(err, api.ErrPauseTimeout) || len(*slept) != 0 {
+				t.Fatalf("Pause(%d) = %v, sleeps=%v; want first-check ErrPauseTimeout without sleep", tc.seconds, err, *slept)
+			}
+			e.assertExitDelivered(t, r.Socket, r.Spawn.Identity.PaneID)
+		})
+	}
 }
 
 // TestPauseGuards: an unknown id, a finished row and a non-waiting row are

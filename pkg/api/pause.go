@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/tmux"
@@ -146,6 +147,10 @@ var pauseSleep = time.Sleep
 // on Codex and Cursor rows, clearing up to 64 lines on Codex), by pane id,
 // then type `/exit` and Enter and wait up to timeoutSeconds for
 // the row to reach `ended` (SRD SR-7.2, SR-7.3, SR-3.6, SR-3.7, SR-13.2; b.9o4).
+// timeoutSeconds is capped at 9223372036 seconds for every path, with no
+// default applied. Nonpositive values exhaust the budget immediately; signal
+// paths may refuse with ErrSpawnNotPausable before signalling. The post-key
+// wait checks state before reporting ErrPauseTimeout.
 // Behavior:
 //
 //   - Unknown id: ErrSpawnNotFound from the store.
@@ -303,10 +308,11 @@ var pauseSleep = time.Sleep
 // elapse on the real clock (ErrPauseTimeout with PauseTimeoutDetails requiring
 // session inspection before further input); ctx.Done() during the wait
 // returns ctx.Err() so the caller's cancel-on-signal handler can cut a long
-// wait short. timeoutSeconds is used as given, with no default applied: 0 or
-// less times out at the first state check that does not find `ended`. On a
-// Codex row a SessionEnd only records an end report and leaves the state, so
-// each poll that does not find `ended` also reads the row again and checks
+// wait short. A nonpositive timeout reaches ErrPauseTimeout at the first
+// post-key state check that does not find `ended`. On a Codex row a
+// SessionEnd only records an end report and leaves
+// the state, so each poll that does not find `ended` also reads the row again
+// and checks
 // its process exit (MC-4): the move applies only to the launch
 // pause sent its keys to (the row's launch identity read before the keys), in
 // a live state, with a gone agent process; no end report is needed after
@@ -679,7 +685,7 @@ func onlyIfWaitingGate(row Spawn) error {
 // waiting; an error is returned. nil (a Claude row) makes no check and no
 // write.
 func waitEnded(ctx context.Context, s PauseStore, timeoutSeconds int, instanceID string, gone func() (bool, error)) error {
-	timeout := time.Duration(timeoutSeconds) * time.Second
+	timeout := config.BoundedSeconds(int64(timeoutSeconds), config.MaxPauseTimeoutSeconds)
 	deadline := time.Now().Add(timeout)
 
 	for {
