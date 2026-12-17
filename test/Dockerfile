@@ -87,7 +87,36 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # keep transferring. File output prevents duplicated bytes on a partial retry.
 ARG CURL_FETCH_FLAGS="-fsSL --retry 5 --retry-delay 2 --retry-all-errors --retry-max-time 120 --connect-timeout 15 --speed-limit 1024 --speed-time 30"
 
-RUN apt-get update \
+# Retry whole apt operations: mirror sync errors require a fresh update.
+RUN retry_apt() { \
+        label=$1; \
+        shift; \
+        attempt=1; \
+        max_attempts=4; \
+        first_wait=10; \
+        second_wait=30; \
+        third_wait=60; \
+        while :; do \
+            printf 'apt: %s attempt %s/%s\n' "$label" "$attempt" "$max_attempts" >&2; \
+            if "$@"; then \
+                return 0; \
+            else \
+                rc=$?; \
+            fi; \
+            printf 'apt: %s attempt %s/%s failed rc=%s\n' "$label" "$attempt" "$max_attempts" "$rc" >&2; \
+            if [ "$attempt" -ge "$max_attempts" ]; then \
+                return "$rc"; \
+            fi; \
+            case "$attempt" in \
+                1) wait_seconds=$first_wait ;; \
+                2) wait_seconds=$second_wait ;; \
+                3) wait_seconds=$third_wait ;; \
+            esac; \
+            sleep "$wait_seconds" || return "$?"; \
+            attempt=$((attempt + 1)); \
+        done; \
+    } \
+ && retry_apt base sh -c 'apt-get update \
  && apt-get install -y --no-install-recommends \
         binutils \
         build-essential \
@@ -101,19 +130,28 @@ RUN apt-get update \
         procps \
         sqlite3 \
         tmux \
-        unzip \
+        unzip' \
  && curl ${CURL_FETCH_FLAGS} -o /tmp/nodesource-setup.sh https://deb.nodesource.com/setup_20.x \
- && bash /tmp/nodesource-setup.sh \
+ # NodeSource setup can report success after an internal apt failure. \
+ # Debian bookworm nodejs is v18, so require the intended major after install. \
+ && retry_apt nodesource sh -c 'apt-get update \
+        && bash /tmp/nodesource-setup.sh \
+        && apt-get update \
+        && apt-get install -y --no-install-recommends nodejs \
+        && node_version=$(node --version) \
+        && case "$node_version" in \
+            v20.*) ;; \
+            *) echo "ERROR: expected Node.js v20, got $node_version" >&2; exit 1 ;; \
+        esac' \
  && rm /tmp/nodesource-setup.sh \
- && apt-get install -y --no-install-recommends nodejs \
  && mkdir -p -m 755 /etc/apt/keyrings \
  && curl ${CURL_FETCH_FLAGS} -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
         https://cli.github.com/packages/githubcli-archive-keyring.gpg \
  && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
         > /etc/apt/sources.list.d/github-cli.list \
- && apt-get update \
- && apt-get install -y --no-install-recommends gh \
+ && retry_apt github-cli sh -c 'apt-get update \
+        && apt-get install -y --no-install-recommends gh' \
  && rm -rf /var/lib/apt/lists/* \
  && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
  && curl ${CURL_FETCH_FLAGS} -o /tmp/bun-install.sh https://bun.sh/install \
