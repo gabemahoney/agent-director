@@ -308,6 +308,16 @@ For 0.3.0–0.11.1, `get`, `pause` and `kill` take `--claude-instance-id` instea
 
 ## 2. Sweep
 
+For an old-directory store still at schema 1 or 2, stop this skill and have the
+operator run the chosen release's installer and follow its printed
+[`ErrAgentsLive` recovery](https://github.com/gabemahoney/agent-director/blob/main/docs/operator-actions.md#installsh-refuses-with-erragentslive),
+including the backup and v0.11.1 bridge. That installer runs only on
+Linux/x86_64 and Darwin/arm64 and requires `claude` on PATH even with
+`--no-hooks`. On any other host, leave the install refused. Do not loop on the
+guarded sweep.
+Resume this step after the operator finishes the bridge, keeping step 1's
+original schema result and recorded parents and all agents and callers stopped.
+
 From the same shell, run the installed release's `find-missing`, then list
 again:
 
@@ -402,7 +412,7 @@ up to its re-run of the install or its verification, which stay yours. Then
 resume at that step: step 3 to re-run the install, or step 4 for the
 verification, under that step's rules.
 
-For `agents_live` or `ErrAgentsLive`, instead, the row's stops are step 1's
+For `agents_live`, instead, the row's stops are step 1's
 and its `find-missing` is step 2's: do those steps, with step 1's checks and
 the operator's confirmation, then step 3.
 
