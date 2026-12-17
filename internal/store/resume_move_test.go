@@ -16,6 +16,87 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
+// b.rdy: every move entry point shares the decisive session guard. On a
+// refusal the target UPDATE, permission closeout, busy-send preparation and
+// subagent closeout are one rolled-back transaction.
+func TestMoveToPendingSessionInUseRollback(t *testing.T) {
+	for _, method := range []string{"plain", "exit", "launch"} {
+		t.Run(method, func(t *testing.T) {
+			f := newV5Store(t)
+			r := seedMoveRow(t, f, moveSpec{})
+			mix := f.seedCloseMix(r.id)
+			token := seedRequest(t, f, r.id)
+			permission, err := f.s.GetPermissionRequest(r.id, token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			beforeBusy, err := apitest.ReadBusySendFacts(f.path, r.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.seed(store.StateWorking, moveSessionID, apitest.WithAgent(store.AgentClaude))
+			var result store.CondResult
+			var version int64
+			switch method {
+			case "plain":
+				result, version, err = f.s.MoveToPending(r.id, r.examined.Snapshot, moveLaunchMillis, moveToken, moveSocket, "", store.LaunchOwner{})
+			case "exit":
+				result, version, err = f.move(r, "")
+			case "launch":
+				result, version, err = f.s.MoveToPendingWithLaunch(r.id, r.examined.Snapshot, moveLaunchMillis, moveToken, moveSocket, "", store.LaunchOwner{}, store.BusySendResumeLaunch{}, storefix.ExitEvidence(t, f.s, r.id))
+			}
+			if err == nil || result != 0 || version != 0 {
+				t.Errorf("occupied-session move=%v, %d, %v; want refusal and zero result", result, version, err)
+			}
+			if after := f.rawColumns(r.id); !reflect.DeepEqual(after, r.before) {
+				t.Errorf("refusal changed target:\n before=%+v\n after=%+v", r.before, after)
+			}
+			if !reflect.DeepEqual(f.historyAllLives(r.id), r.history) {
+				t.Error("refusal changed history")
+			}
+			f.assertMixUnchanged(mix)
+			afterPermission, err := f.s.GetPermissionRequest(r.id, token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(permission, afterPermission) {
+				t.Errorf("refusal closed permission: %+v", afterPermission)
+			}
+			afterBusy, err := apitest.ReadBusySendFacts(f.path, r.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(beforeBusy, afterBusy) {
+				t.Errorf("refusal changed busy-send facts: before=%+v after=%+v", beforeBusy, afterBusy)
+			}
+		})
+	}
+}
+
+// b.rdy: the existing target CAS wins over an occupied-session refusal.
+func TestMoveToPendingSessionInUseCASPrecedence(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(map[bool]string{false: "stale_snapshot", true: "absent_target"}[missing], func(t *testing.T) {
+			f := newV5Store(t)
+			r := seedMoveRow(t, f, moveSpec{})
+			f.seed(store.StateWaiting, moveSessionID)
+			id, snapshot, want := r.id, r.examined.Snapshot, store.CondChanged
+			if missing {
+				id, want = "absent-target", store.CondAbsent
+			} else {
+				snapshot.RowVersion--
+			}
+			result, version, err := f.s.MoveToPendingWithExit(id, snapshot, moveLaunchMillis, moveToken, moveSocket, "", store.LaunchOwner{}, store.BusySendDefaultsChoice{}, storefix.ExitEvidence(t, f.s, id))
+			if err != nil || result != want || version != 0 {
+				t.Errorf("move=%v, %d, %v; want %v, 0, nil", result, version, err, want)
+			}
+			if after := f.rawColumns(r.id); !reflect.DeepEqual(after, r.before) {
+				t.Error("CAS refusal changed target")
+			}
+		})
+	}
+}
+
 // The launch the move records, unlike every seeded value.
 const (
 	moveLaunchMillis int64 = 1790000000123

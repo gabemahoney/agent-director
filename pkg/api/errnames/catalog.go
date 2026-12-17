@@ -102,6 +102,7 @@ var Catalog = []Entry{
 	{Name: "ErrTemplateAgentMissing", Err: config.ErrTemplateAgentMissing},
 	{Name: "ErrProbeUnsupported", Err: probe.ErrProbeUnsupported},
 	{Name: "ErrSpawnNotResumable", Err: api.ErrSpawnNotResumable},
+	{Name: "ErrSessionInUse", Err: api.ErrSessionInUse},
 	{Name: "ErrNoSessionId", Err: api.ErrNoSessionId},
 	{Name: "ErrJsonlMissing", Err: api.ErrJsonlMissing},
 	{Name: "ErrJsonlNeverWritten", Err: api.ErrJsonlNeverWritten},

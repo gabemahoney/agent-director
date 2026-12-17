@@ -383,6 +383,10 @@ export declare class ErrProbeUnsupported extends AgentDirectorError {
  * that covers it and retry resume. Nothing was changed or launched. */
 export declare class ErrSpawnNotResumable extends AgentDirectorError {
 }
+/** Resume refused: another live row records this session. No row changed or
+ * agent launched; `SessionInUseDetails` identifies one observed holder. */
+export declare class ErrSessionInUse extends AgentDirectorError {
+}
 /** Mirrors ErrNoSessionId (package: api) */
 export declare class ErrNoSessionId extends AgentDirectorError {
 }

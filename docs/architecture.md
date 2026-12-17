@@ -3955,6 +3955,16 @@ still the one it read, so it knows the row has not changed since. As built:
   whose restore applied leaves its own owner on the restored `ended` or
   `missing` row; that is harmless, since the owner is read only on a
   `pending` row and the next launch overwrites it.
+- **Must use:** `FindLiveSessionHolder` and its connection-local
+  `findLiveSessionHolder` (`internal/store/session_holder.go`) share resume's
+  holder predicate. They read another row's exact current `spawns.session_id`
+  in raw state `pending`, `waiting`, `working`, `ask_user` or `check_permission`,
+  with no agent, cwd, account or tmux filter. History and finished rows do not
+  count. Bound parameters and `ORDER BY instance_id LIMIT 1` return one
+  deterministic witness (`LiveSessionHolder`), not a lease or liveness proof.
+  Future holder checks must reuse this predicate. The public read is an early
+  check; only the transaction-local read serializes claims. Read failures
+  abort, never mean no holder. No schema, index or migration changes.
 - Resume's writes (SR-8.3, SR-8.5; `internal/store/resume_writes.go`;
   called only by `resume`, see [Resume](#resume)). `MoveToPendingWithLaunch`
   (also reached through `MoveToPending` and its defaults/exit wrappers) moves
@@ -3962,7 +3972,11 @@ still the one it read, so it knows the row has not changed since. As built:
   examined one to `pending`: it sets the launch start, `launch_token`, `tmux_socket`, `parent_id`, `subagent_tracking` (by the row's agent: 1 for `claude`, 0 for other agents, `subagentTrackedColumnSQL`), `turn_starts` 0 and the launch owner (its `owner` parameter, the resuming process), and clears `pid`,
   `proc_starttime`, `ended_at`, the liveness columns, `end_reported_at` and the
   six identity columns. In the same `BEGIN IMMEDIATE` transaction (`inImmediateTx`),
-  when the move applied, it closes every request of the row that still
+  immediately after the target CAS matches, the holder query above runs on
+  that connection. A holder returns `SessionInUseError`, rolling back the
+  entire claim before launch staging or closeouts. A failed CAS keeps its
+  existing absent/stale-target outcome. With no holder, it closes every request
+  of the row that still
   awaits an answer (`closeOrphanedRequests`, reason `ended`; b.146 rule
   12), a backstop for a request left open on a row that finished before
   the ended close existed, and, on a non-Cursor row, proves every request
@@ -20360,7 +20374,7 @@ may emit `ad.provenance.disagree`; qualified Codex preparation also reads
 the launch server's environment. Step 9 prepares generated launch files
 with rollback. A refusal before
 pre-trust (step 10) writes no trust entry; a move that loses its race after
-pre-trust leaves that entry written, harmlessly:
+pre-trust, including a session-holder refusal, leaves that entry written, harmlessly:
 
 1. The dispatch reads above have established the target and local path.
 2. State must be `ended` or `missing` → otherwise
@@ -20388,10 +20402,8 @@ pre-trust leaves that entry written, harmlessly:
    though a spawn's `pending` row can gain one while still `pending`)
    gets no such step; once `missing`, it can be resumed.
 
-   This guard checks only the target row; it does not check whether another
-   row records the same session. See
-   [Transcript recovery](caller-contract.md#transcript-recovery) for the caller
-   restriction.
+   This state guard checks the target; the session-holder guards below
+   check other rows.
 3. `session_id` populated → otherwise `ErrNoSessionId`. A
    Spawn killed before its first SessionStart hook fired has no
    rotated session id to point `--resume` at, nor does a spawn's or
@@ -20484,6 +20496,11 @@ pre-trust leaves that entry written, harmlessly:
    `TestResumeRemovedCwdIsCwdNotFound`, `TestSpawnUnenterableCwdIsCwdNotFound`
    and `TestResumeUnenterableCwdIsCwdNotFound`
    (`test/realtmux/unenterable_cwd_test.go`).
+   Next, `resumeImpl` uses the optional `resumeSessionHolderReader` to refuse
+   an observed holder with `ErrSessionInUse`, before transcript/tmux work,
+   launch-file preparation or pre-trust. Production `*store.Store` implements
+   this interface; wrappers may omit only this optimization. The decisive
+   check remains step 11. Query failures fail closed as `ErrInternal`.
    Then, for Cursor, `cursortranscript.VerifyAppend(row.JSONLPath)` checks only the
    existing latest protected file without creating or writing it. Failure gives
    `ErrJsonlMissing` with unique-id fresh recovery; no native DB or history is
@@ -20639,7 +20656,18 @@ pre-trust leaves that entry written, harmlessly:
     [The liveness close of subagent entries](#the-liveness-close-of-subagent-entries)). This is resume's only parent-id write.
     Before the move, resume builds the `store.ResumePrior` (state, `ended_at` text, pid,
     start time, liveness note, launch identity) from the row as read.
-    Outcomes of the move: the row changed → `ErrSpawnNotResumable` ("the
+    The [store holder check](#internalstore) runs after the target CAS in the
+    same `BEGIN IMMEDIATE`. Concurrent resumes sharing a session serialize:
+    the first pending claim retains the session and blocks the next claim.
+    `resumeMoveError` maps `SessionInUseError` to `ErrSessionInUse` with
+    `session_id`, `holder_instance_id` and `holder_state`; rollback leaves no
+    row change or moved-to-pending publication. SessionStart still records
+    actual native switches, including a switch after this claim commits.
+    An older delegated runtime applies its own guards, and spawn is unchanged;
+    this is resume admission, not continuous session exclusivity.
+
+    Outcomes of the move: another live holder → `ErrSessionInUse`; the row
+    changed → `ErrSpawnNotResumable` ("the
     row changed after resume examined it"), as do owned processes changed
     since step 8 judged them; the row is gone →
     `ErrSpawnNotFound`; a store error → `ErrInternal`. In each case

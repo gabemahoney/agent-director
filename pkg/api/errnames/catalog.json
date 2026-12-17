@@ -240,6 +240,11 @@
     "description": ""
   },
   {
+    "name": "ErrSessionInUse",
+    "package": "api",
+    "description": ""
+  },
+  {
     "name": "ErrNoSessionId",
     "package": "api",
     "description": ""

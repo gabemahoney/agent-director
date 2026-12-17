@@ -173,6 +173,13 @@ var ErrPauseTimeout = errors.New("ErrPauseTimeout")
 // retry. That refusal changes nothing and launches nothing.
 var ErrSpawnNotResumable = errors.New("ErrSpawnNotResumable")
 
+// ErrSessionInUse is returned by resume when another row in the same store
+// currently records the session in pending, waiting, working, ask_user or
+// check_permission. SessionInUseDetails identifies one observed holder.
+// No row changed and no agent launched. Keep both rows; retry resume after
+// the other row no longer records this session as live.
+var ErrSessionInUse = errors.New("ErrSessionInUse")
+
 // ErrNoSessionId is returned by resume when the row's current session_id
 // is empty, typically when a launch never reported SessionStart. It takes
 // precedence over transcript lookup even if older sessions are listed.
