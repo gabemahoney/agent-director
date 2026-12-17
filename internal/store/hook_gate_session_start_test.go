@@ -378,7 +378,8 @@ func TestHookGateRaceWithNewLaunch(t *testing.T) {
 	for _, r := range races {
 		for _, write := range []string{"SessionEnd", "SessionStart"} {
 			t.Run(r.name+"/"+write, func(t *testing.T) {
-				id := hgSeed(t, f, hgRow{state: store.StateEnded, session: "sess-old"})
+				// Earlier cases leave pending rows in this shared store.
+				id := hgSeed(t, f, hgRow{state: store.StateEnded, session: "sess-old-" + t.Name()})
 				p, examined := hgAgentParent(t, f, id), hgExamine(t, f, id) // the hook's reads
 				r.race(t, f, id, examined)
 				var before apitest.SpawnColumns
