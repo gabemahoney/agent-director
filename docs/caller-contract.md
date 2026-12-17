@@ -417,6 +417,8 @@ after the command.
 A shell or slash command can execute without agent-director recording a turn start,
 even when Claude Code replies. On a row with no recorded turn start in its current launch, follow
 [Fresh Claude input](#fresh-claude-input) for confirmation and recovery.
+For a person typing at a busy-send pane, see
+[Slash commands at a covered Claude pane](#slash-commands-at-a-covered-claude-pane).
 
 It keeps lifecycle and state tracking, pane reads, permission relay,
 caller-requested text, raw keys and pane answers. Plain waiting `pause` types
@@ -639,7 +641,7 @@ in the table's order.
 | `retention_expired` | `expire` removed the pair's Result; the pair stays owned. | `false`, `none`: never reuse the pair. |
 | `id_conflict` | The pair names a retained Message with another target or text. | `true`, `new_send`: send it under a new `delivery_request_id`. |
 | `agent_not_covered` | Busy send does not cover the launch. | `true`, `new_send`: the same call without busy-send options. |
-| `agent_command` | The text's first non-whitespace character is `/` or `!`. | `false`, `none` |
+| `agent_command` | The text's first non-whitespace character is `/` or `!`; see [pane slash commands](#slash-commands-at-a-covered-claude-pane). | `false`, `none` |
 | `steer_unsupported` | The agent does not offer the resolved `send_mode`. | `true`, `new_send`: use `wait_turn`. |
 | `text_kind` | The text holds a control character below U+0020 (NUL and CR included) other than TAB and LF. | `false`, `none` |
 | `text_bytes` | The text is over `message_bytes`. | `false`, `none` |
@@ -712,7 +714,8 @@ Claude receives whole Message bodies in accepted order, grouped into the fewest
 prompts that fit its [limits](#busy-send-refusals), each body introduced by
 `[agent-director: message N of M]`. When several prompts are needed, one goes
 per wake and each remaining prompt goes at the next eligible turn end. No
-other agent-director input goes between them; a person's typing can. This adds
+other agent-director input goes between them; a person's typing can
+([pane slash commands](#slash-commands-at-a-covered-claude-pane)). This adds
 latency and exposure to `wait_turn_raced` between prompts.
 
 Covered Wait Turn input reaches Claude as Claude Code's Stop-hook feedback.
@@ -734,7 +737,7 @@ An accepted Message has no age timeout. Read its Result's `wait`, or
 
 | Wait reason | Next step |
 |---|---|
-| `turn_running`, `compaction` | Wait for the agent's next eligible boundary. |
+| `turn_running`, `compaction` | Wait for the agent's next eligible boundary; see [Covered Claude compaction](#covered-claude-compaction) for compaction completion and limits. |
 | `dialog` | Inspect the request; use [permission handling](permissions.md#answering-at-the-pane). Ordinary delivery never answers it. A [Claude pane denial](#claude-pane-denial-without-a-turn-end) can leave this wait indefinitely. |
 | `earlier_message`, `input_unresolved`, `awaiting_proof` | Observe the earlier hand-over; never resend. |
 | `handover_in_progress` | Observe the earlier hand-over; never resend. For a permanently unsighted wake, use plain keyless `pause` then `resume`, or restart, as below. |
@@ -788,6 +791,70 @@ sighting does not itself deliver ordinary input.
 Message-caused screen changes reset the ordinary `idle_screen` clock. No
 length of waiting alone becomes `needs_intelligence`.
 
+### Covered Claude compaction
+
+An owned main-agent `PreCompact` starts a compaction hold on covered Claude.
+Ordinary Wait Turn and Steer Turn delivery and their wake hints hold while
+it applies, even if `state` reads `waiting`. The first Held Message's Result
+`wait.reason` and `delivery.first_wait.reason` report `compaction`, subject
+to lifecycle, dialog and earlier hand-over precedence; later Messages keep
+`earlier_message`. Compaction starts no recorded turn and adds no row state.
+[Force](#stored-force-attempts) still bypasses this hold.
+
+The hold clears on an owned compact `SessionStart`, `PostCompact`, a
+[current main-agent `Stop` or `StopFailure`](#lost-end-of-turn-reports),
+a later main-agent `UserPromptSubmit`, or launch end. A real `/clear` session
+change also drops it. A callback already in progress before a newer
+compaction starts cannot clear that newer hold. `SubagentStop` does not
+clear it. The first completion rechecks eligibility and hints once if
+ordinary delivery can proceed; completion during a running turn leaves Wait
+Turn Messages waiting `turn_running` until that turn ends.
+
+These hooks apply only to covered Claude. An existing launch keeps its
+installed hooks until relaunch or resume; typed Claude, Codex and Cursor do
+not acquire this hold.
+
+Limits:
+
+- Claude Code 2.1.280–2.1.322 cannot distinguish a subagent's compaction
+  callbacks from the parent's. A subagent's callbacks can set or clear the
+  parent's hold.
+- A completion of one compaction first arriving after the next compaction
+  starts cannot be distinguished from that next compaction's completion.
+  Correct holding depends on Claude not overlapping compactions this way.
+- An older agent-director binary sharing the store can drop the hold and
+  reopen ordinary delivery during that compaction.
+- Automatic and aborted compaction are unmeasured. If no completion signal
+  arrives, the hold has no timeout: it remains until one of the clears above.
+  Inspect the pane; if necessary use
+  [plain keyless `pause`](#keyless-pause-of-a-covered-agent), then `resume`
+  after verified shutdown.
+
+### Slash commands at a covered Claude pane
+
+A person can type `/compact` or `/clear` directly at a covered Claude pane.
+Covered `send-keys` refuses slash commands as `agent_command` and refuses
+raw keys; these commands are not busy-send Messages. Neither command by
+itself proves a turn start or that Claude took an earlier Message.
+
+- **Still Held, including sends during the command:** Messages stay in the
+  busy-send conversation and retain their order. `/compact` applies the
+  [compaction hold](#covered-claude-compaction). A real `/clear` records the
+  new session and reports `waiting`; it does not replace the busy-send
+  conversation. Eligible Held Messages can therefore reach the cleared
+  context. Later sends join that same queue.
+- **Already handed over:** the command neither retracts input nor changes a
+  final Result, and supplies no delivery proof. `/clear` does not release an
+  unsighted prompt's order hold or reset `awaiting_turn_start`. Follow the
+  original Result and the [hand-over rules](#wait-turn-delivery-and-waits);
+  never resend it automatically.
+
+Coordinate pane commands with outstanding Messages before clearing context.
+Observe original Results afterward; `waiting` alone proves neither that a
+command finished nor that delivery is eligible. Conditional pause likewise
+cannot promise to detect pane commands; see
+[Pause only if waiting](#pause-only-if-waiting).
+
 ### Steer Turn delivery
 
 A working Claude agent takes Steer Turn Messages inside its running turn, at
@@ -803,8 +870,8 @@ background agent's tool boundary delivers nothing. An idle agent takes Steer
 Turn Messages through the same wake as Wait Turn.
 
 A steer never interrupts or cancels the turn and answers no Dialog. An open
-Dialog, a spawn's startup prompt not yet taken and an earlier hand-over still
-unresolved hold it; earlier steered input still counted in
+Dialog, [compaction](#covered-claude-compaction), a spawn's startup prompt not
+yet taken and an earlier hand-over still unresolved hold it; earlier steered input still counted in
 [`awaiting_turn_start`](#busy-send-coverage) does not. Tool boundaries in the
 startup prompt's own turn are eligible once that prompt is taken.
 An earlier wake holds a steer until its
@@ -3068,6 +3135,8 @@ Limits:
 
 - A turn the agent starts itself in the instant before it exits, such as
   from input typed at its terminal, cannot be detected or prevented.
+  [Pane slash commands](#slash-commands-at-a-covered-claude-pane) may record
+  no turn start even while they run.
 - A Claude turn interrupted with Esc ends with no main-agent turn end, so the
   row stays `working` or, after a permission dialog, `check_permission`.
   Input handed into that turn stays counted in
@@ -3857,8 +3926,9 @@ main `UserPromptSubmit`. The confirmation has
 `turn_end` proof, prompt sighting or steer admission evidence.
 
 After a confirmed recovery, the check touches the current covered-Claude wake
-file once only when Held > 0, Awaiting = 0, and no dialog, active force or pause
-hold applies. Only the owned `FileChanged` callback delivers; the touch grants
+file once only when Held > 0, Awaiting = 0, and no dialog, active force, pause
+or [compaction hold](#covered-claude-compaction) applies.
+Only the owned `FileChanged` callback delivers; the touch grants
 no delivery authority. This hint is best effort, not durable: a lost touch
 leaves Messages Held until a later eligible event. Repeated reads do not
 retry the touch for the recovered turn.
