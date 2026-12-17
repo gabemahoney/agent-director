@@ -535,11 +535,16 @@ func TestPauseCodexWaitRecoveryMissing(t *testing.T) {
 			var recovered store.Spawn
 			mark := trailMark(t)
 			e.onceAfter(t, callEnterKey, "Codex exit, then recovery before pause's poll", func() (bool, string) {
+				// The sweep shares pause's recorder. Check each phase before clearing it.
+				e.assertExitDeliveredTimes(t, r.Socket, r.Spawn.Identity.PaneID, codexClearPresses)
+				e.rec.Reset()
 				e.pc.Set(r.AgentPID, procfix.Gone())
 				if processMissing {
 					if _, err := runFindMissing(t, e.st, e.pc, fmSweep{tmux: e.rec, now: e.clock.Now}); err != nil {
 						return false, "find-missing: " + err.Error()
 					}
+					assertReportLookupsOnly(t, e.rec, r.Socket)
+					e.rec.Reset()
 				} else {
 					row, err := e.st.GetSpawn(r.ID)
 					if err != nil {
@@ -568,7 +573,7 @@ func TestPauseCodexWaitRecoveryMissing(t *testing.T) {
 
 			_, err := e.pauseWithin(context.Background(), 0, pauseParams(r))
 
-			e.assertExitDeliveredTimes(t, r.Socket, r.Spawn.Identity.PaneID, codexClearPresses)
+			e.assertNoTmuxCall(t)
 			row, readErr := e.st.GetSpawn(r.ID)
 			if readErr != nil {
 				t.Fatal(readErr)
