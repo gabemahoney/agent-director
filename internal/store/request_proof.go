@@ -37,8 +37,9 @@ type RequestProof struct {
 	AgentID string
 	// RecordedBefore is, for ProvenGoneTurnEnd, the instant the hook started
 	// (the hook package's HandleConfig.Start, read first thing in the hook
-	// process): the proof covers only requests whose created_at is strictly
-	// before its whole second (b.omt). It is required for ProvenGoneTurnEnd
+	// process): precise admissions must precede its millisecond; requests
+	// without admission time retain the whole-second created_at cut.
+	// It is required for ProvenGoneTurnEnd
 	// (ProveRequestsGone returns errTurnEndNoStart when it is zero) and
 	// unused for ProvenGoneToolRan.
 	RecordedBefore time.Time
@@ -61,15 +62,10 @@ var errTurnEndNoStart = errors.New("store: prove requests gone: turn_end proof w
 // that selects the requests p proves gone, with its arguments; ok is false
 // when p proves nothing (a tool_ran proof with no tool_use_id).
 //
-// A turn_end proof's fragment carries the cut pr.created_at < ?, its argument
-// p.RecordedBefore in the store's CURRENT_TIMESTAMP text (storeTimestamp: UTC,
-// truncated to the whole second), the form every permission_requests insert
-// leaves in created_at (its DEFAULT CURRENT_TIMESTAMP), so the text
-// comparison is a time comparison. A request created in the second the hook
-// started, or later, is not covered: one recorded just before the hook in
-// that second stays unproven until a later proof (the safe direction). A
-// subagent's turn end (p.AgentID) matches that agent's requests instead of
-// the main agent's eligible ones: a subagent's request is never eligible.
+// A turn_end proof uses the precise admitted_at written by each insert, with
+// the legacy created_at fallback only for NULL admissions (turnEndCut). A
+// subagent's turn end (p.AgentID) matches that agent's requests instead of the
+// main agent's eligible ones: a subagent's request is never eligible.
 func (p RequestProof) match() (frag string, args []any, ok bool, err error) {
 	switch p.How {
 	case ProvenGoneToolRan:
@@ -78,7 +74,7 @@ func (p RequestProof) match() (frag string, args []any, ok bool, err error) {
 		}
 		return `pr.tool_use_id = ?`, []any{p.ToolUseID}, true, nil
 	case ProvenGoneTurnEnd:
-		cut, cutArgs, err := p.turnEndCut("pr.created_at")
+		cut, cutArgs, err := p.turnEndCut("pr.created_at", "pr.admitted_at")
 		if err != nil {
 			return "", nil, false, err
 		}
@@ -90,16 +86,23 @@ func (p RequestProof) match() (frag string, args []any, ok bool, err error) {
 	return "", nil, false, fmt.Errorf("%w %q", errUnknownProof, p.How)
 }
 
-// turnEndCut owns the whole-second cut for both relay request proof and
-// relay-off deletion. Both sources MUST reuse it with their created_at column,
-// then retain the fragment in both the pre-write read and the guarded write.
-// Column names are internal SQL, never hook input; eligibility stays with each
-// source. A zero start is an error, never an unbounded proof.
-func (p RequestProof) turnEndCut(createdAtColumn string) (string, []any, error) {
+// turnEndCut owns the time cut for relay request proof and relay-off deletion.
+// Both sources MUST reuse it and retain the fragment in the pre-write read
+// and guarded write. insertMsSQL supplies integer epoch milliseconds, or NULL
+// when precision is absent; only NULL falls back to the UTC whole-second
+// created_at cut. Equal milliseconds remain unproven (b.n2z).
+//
+// Ordering assumes a common nondecreasing wall clock across hook processes
+// and SQLite: a backwards step can make a later insert appear earlier. The
+// hook's start, never the later proof clock, is the bound. SQL expressions are
+// internal, never hook input; eligibility stays with each source. A zero start
+// is an error, never an unbounded proof.
+func (p RequestProof) turnEndCut(createdAtColumn, insertMsSQL string) (string, []any, error) {
 	if p.RecordedBefore.IsZero() {
 		return "", nil, errTurnEndNoStart
 	}
-	return createdAtColumn + ` < ?`, []any{storeTimestamp(p.RecordedBefore)}, nil
+	return `COALESCE(` + insertMsSQL + ` < ?, ` + createdAtColumn + ` < ?)`,
+		[]any{p.RecordedBefore.UnixMilli(), storeTimestamp(p.RecordedBefore)}, nil
 }
 
 // readProofIDCut owns the second cut for both proof sources. It MUST run before
@@ -145,8 +148,9 @@ func readProofIDCut(ctx context.Context, q contextExecer, from, idColumn, where 
 //
 // "Written before this hook started" is two cuts, both in the read and in
 // the write. The first is the hook's start (proof.RecordedBefore): only a
-// request whose created_at is strictly before the second the hook started
-// is covered (match; b.omt). A hook can run late: an idle-prompt
+// precise admission before the hook's start millisecond is covered; NULL
+// admissions retain the whole-second created_at cut (turnEndCut). A hook can
+// run late: an idle-prompt
 // Notification whose read lands after the next turn's PermissionRequest
 // would otherwise prove that request gone while its dialog is up, and, as a
 // request proven gone holds no working transition (holdsRowSQL), a

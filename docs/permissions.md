@@ -544,7 +544,7 @@ Proof comes from the agent, not from the caller's answer record:
   takes effect, see [Hooks](hooks.md#claude-tool-batch-proof).
 - `turn_end`: eligible main-agent requests recorded before the main turn's
   end, or a Claude subagent's requests recorded before its `SubagentStop`,
-  subject to the [whole-second cutoff](caller-contract.md#permission-relay).
+  subject to the [hook-start cutoff](caller-contract.md#lost-end-of-turn-reports).
   A missing child ID alone never establishes main-turn eligibility.
   For Cursor's turn-end proof and tool-proof exceptions, see
   [Cursor spawns](#cursor-spawns).

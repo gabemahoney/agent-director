@@ -154,10 +154,11 @@ type HandleConfig struct {
 	// relay hook's kill instant is Start plus RelayTimeout (b.146 rule 4),
 	// and the main agent's Stop, Claude StopFailure, idle-prompt Notification or (Codex) Interrupt
 	// proves gone only
-	// the requests recorded before the second of Start (the turn_end proof's
-	// cut, store.RequestProof.RecordedBefore; b.omt), so Start must be the
-	// wall clock the store's created_at is written on. The zero time reads
-	// Now at Handle's entry.
+	// the requests recorded before Start's millisecond when their insert time
+	// is precise, otherwise before its whole second (the turn_end proof's cut,
+	// store.RequestProof.RecordedBefore). Keep Start's precision on the common
+	// nondecreasing wall clock used by SQLite. The zero time reads Now at
+	// Handle's entry.
 	Start time.Time
 	// RelayTimeout is the per-hook timeout spawn wrote for the relay hook in
 	// the agent's settings, its --timeout argument (b.146 rule 4): Claude Code
@@ -1006,8 +1007,9 @@ func closeToolRan(st HookStore, hc HandleConfig, instanceID string, gate store.H
 // agent_id, or a verified Cursor main Stop/Interrupt (TurnEnded; child/unknown
 // events prove nothing), proves every durably eligible request recorded
 // before start, the hook's start (Handle's, from HandleConfig.Start),
-// turn_end: one whose created_at is strictly before start's whole second
-// (store.RequestProof.RecordedBefore; b.omt). A Claude subagent's
+// turn_end: a precise admission must precede start's millisecond; absent
+// precision retains the whole-second created_at cut (store.RequestProof).
+// A Claude subagent's
 // SubagentStop (SubagentStopped; b.wbs) proves that subagent's requests
 // recorded before start gone the same way, turn_end, whatever their verdict
 // (store.RequestProof.AgentID); a Codex SubagentStop proves nothing. The cut

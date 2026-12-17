@@ -3,7 +3,7 @@ package store
 // request_proof_test.go — a hook's proof that permission requests' dialogs
 // are gone (b.146 step 2c; ProveRequestsGone): which requests a PostToolUse's
 // tool_ran and a main-agent end of turn's turn_end cover, the hook gate,
-// "written before the hook" decided by the hook's start second and by the read
+// "written before the hook" decided by its start time and by the read
 // before the write, and what a proof releases: a request proven gone no
 // longer holds its row (b.omt); of ApplyHookTransitionResult's hook moves, an
 // unproven one holds only the move to working, not ask_user or a Stop's
@@ -236,26 +236,33 @@ func setCreatedAt(t *testing.T, path, token, createdAt string) {
 	})
 }
 
-// TestTurnEndCutsAtTheHookStart (b.omt): turn_end, the main agent's or, for a
-// subagent's request, that subagent's (b.wbs), covers only a request created
-// before the whole second its hook started (RecordedBefore, read in UTC): one
-// created in that second or later stays unproven. With no start it is
-// errTurnEndNoStart and proves nothing; tool_ran ignores RecordedBefore.
+// b.n2z: precise admissions use a strict millisecond cut for both Stop and
+// SubagentStop (b.wbs). NULL admissions retain b.omt's whole-second cut.
+// No start proves nothing; tool_ran ignores RecordedBefore.
 func TestTurnEndCutsAtTheHookStart(t *testing.T) {
-	start := time.Date(2026, 10, 9, 12, 0, 0, 900_000_000, time.FixedZone("UTC+2", 2*3600)) // 10:00:00.9 UTC
+	start := time.Date(2026, 10, 9, 12, 0, 0, 200_000_000, time.FixedZone("UTC+2", 2*3600)) // 10:00:00.2 UTC
 	turnEnd := RequestProof{How: ProvenGoneTurnEnd, RecordedBefore: start, At: proofAt}
+	sameMillisecond := turnEnd
+	sameMillisecond.RecordedBefore = start.Add(900 * time.Microsecond)
 	cases := []struct {
-		name    string
-		created string // A's created_at
-		proof   RequestProof
-		wantErr error
-		want    string
+		name     string
+		created  string    // A's created_at
+		admitted time.Time // zero: legacy NULL precision
+		proof    RequestProof
+		wantErr  error
+		want     string
 	}{
-		{"created the second before the hook's", "2026-10-09 09:59:59", turnEnd, nil, ProvenGoneTurnEnd},
-		{"created in the hook's start second", "2026-10-09 10:00:00", turnEnd, nil, ""},
-		{"created after the hook started", "2026-10-09 10:00:01", turnEnd, nil, ""},
-		{"no hook start", "2026-10-09 09:00:00", RequestProof{How: ProvenGoneTurnEnd, At: proofAt}, errTurnEndNoStart, ""},
-		{"tool_ran, created after RecordedBefore", "2026-10-09 10:00:01",
+		{"precise before in same second", "2026-10-09 10:00:00", start.Add(-100 * time.Millisecond), turnEnd, nil, ProvenGoneTurnEnd},
+		{"precise equal millisecond", "2026-10-09 10:00:00", start, turnEnd, nil, ""},
+		{"precise later in same second", "2026-10-09 10:00:00", start.Add(100 * time.Millisecond), turnEnd, nil, ""},
+		{"precise equal overrides older created_at", "2026-10-09 09:59:59", start, turnEnd, nil, ""},
+		{"precise later overrides older created_at", "2026-10-09 09:59:59", start.Add(100 * time.Millisecond), turnEnd, nil, ""},
+		{"precise same millisecond with fractional start", "2026-10-09 10:00:00", start, sameMillisecond, nil, ""},
+		{"legacy previous second", "2026-10-09 09:59:59", time.Time{}, turnEnd, nil, ProvenGoneTurnEnd},
+		{"legacy same second", "2026-10-09 10:00:00", time.Time{}, turnEnd, nil, ""},
+		{"legacy later second", "2026-10-09 10:00:01", time.Time{}, turnEnd, nil, ""},
+		{"no hook start", "2026-10-09 09:00:00", start.Add(-time.Hour), RequestProof{How: ProvenGoneTurnEnd, At: proofAt}, errTurnEndNoStart, ""},
+		{"tool_ran, created after RecordedBefore", "2026-10-09 10:00:01", start.Add(time.Second),
 			RequestProof{How: ProvenGoneToolRan, ToolUseID: "toolu_" + tokenA[:8], RecordedBefore: start, At: proofAt}, nil, ProvenGoneToolRan},
 	}
 	origins := []struct {
@@ -272,12 +279,26 @@ func TestTurnEndCutsAtTheHookStart(t *testing.T) {
 			}
 			t.Run(o.name+"/"+tc.name, func(t *testing.T) {
 				s, path := newRelayRow(t, "on", StateWorking)
-				insertRelay(t, s, o.req)
+				beforeEachExec(t, s, path, func(string) {}, &tc.admitted)
+				req := o.req
+				if tc.proof.How == ProvenGoneTurnEnd {
+					req.ToolUseID = "" // b.n2z: no tool-run proof can discharge this request
+				}
+				insertRelay(t, s, req)
 				setCreatedAt(t, path, tokenA, tc.created)
+				if tc.admitted.IsZero() {
+					mustExec(t, s.db, `UPDATE permission_requests SET admitted_at = NULL WHERE request_token = ?`, tokenA)
+				} else if got := mustRequest(t, s, tokenA).AdmittedAt; !got.Equal(tc.admitted) {
+					t.Fatalf("admitted_at = %v; want injected %v", got, tc.admitted)
+				}
 				proof := tc.proof
 				proof.AgentID = o.req.AgentID
+				event := "Stop"
+				if proof.AgentID != "" {
+					event = "SubagentStop"
+				}
 
-				n, err := s.ProveRequestsGone(relayID, agentGate("Stop", ""), proof)
+				n, err := s.ProveRequestsGone(relayID, agentGate(event, ""), proof)
 
 				if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil) != (err == nil) {
 					t.Fatalf("err = %v; want %v", err, tc.wantErr)
@@ -291,6 +312,9 @@ func TestTurnEndCutsAtTheHookStart(t *testing.T) {
 				}
 				if got := proven(t, s, tokenA)[tokenA]; got != tc.want {
 					t.Errorf("A proven_gone_how = %q; want %q", got, tc.want)
+				}
+				if tc.want != "" && !mustRequest(t, s, tokenA).ProvenGoneAt.Equal(proofAt) {
+					t.Error("proof did not retain its exact timestamp")
 				}
 			})
 		}
@@ -416,11 +440,16 @@ func TestUnprovenRequestDoesNotHoldAskUserOrStop(t *testing.T) {
 // beforeEachExec replaces s's connection with one to path on which every Exec
 // runs hook(query) first, on the caller's goroutine, before the statement
 // reaches SQLite: another process's write lands between s's reads and its
-// next write.
-func beforeEachExec(t *testing.T, s *Store, path string, hook func(query string)) {
+// next write. The optional clock replaces only nowMsSQL, leaving real SQLite
+// reads, writes and locking intact (b.n2z's deterministic insert times).
+func beforeEachExec(t *testing.T, s *Store, path string, hook func(query string), now ...*time.Time) {
 	t.Helper()
 	dsn := fmt.Sprintf("%s?_pragma=busy_timeout(%d)&_pragma=foreign_keys(1)", path, DefaultBusyTimeoutMs)
-	db := sql.OpenDB(execHookConnector{drv: s.db.Driver(), dsn: dsn, hook: hook})
+	c := execHookConnector{drv: s.db.Driver(), dsn: dsn, hook: hook}
+	if len(now) != 0 {
+		c.now = now[0]
+	}
+	db := sql.OpenDB(c)
 	db.SetMaxOpenConns(1)
 	_ = s.db.Close()
 	s.db = db
@@ -433,6 +462,7 @@ type execHookConnector struct {
 	drv  driver.Driver
 	dsn  string
 	hook func(query string)
+	now  *time.Time
 }
 
 func (c execHookConnector) Connect(context.Context) (driver.Conn, error) {
@@ -440,7 +470,7 @@ func (c execHookConnector) Connect(context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return execHookConn{Conn: conn, hook: c.hook}, nil
+	return execHookConn{Conn: conn, hook: c.hook, now: c.now}, nil
 }
 
 func (c execHookConnector) Driver() driver.Driver { return c.drv }
@@ -449,15 +479,23 @@ func (c execHookConnector) Driver() driver.Driver { return c.drv }
 type execHookConn struct {
 	driver.Conn
 	hook func(query string)
+	now  *time.Time
 }
 
 func (c execHookConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	c.hook(query)
-	return c.Conn.(driver.ExecerContext).ExecContext(ctx, query, args)
+	return c.Conn.(driver.ExecerContext).ExecContext(ctx, c.clockQuery(query), args)
 }
 
 func (c execHookConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	return c.Conn.(driver.QueryerContext).QueryContext(ctx, query, args)
+	return c.Conn.(driver.QueryerContext).QueryContext(ctx, c.clockQuery(query), args)
+}
+
+func (c execHookConn) clockQuery(query string) string {
+	if c.now != nil && !c.now.IsZero() {
+		return strings.ReplaceAll(query, nowMsSQL, fmt.Sprint(c.now.UnixMilli()))
+	}
+	return query
 }
 
 // b.5to: independent attribution, whole-second and NULL-safe launch oracles.
@@ -497,6 +535,8 @@ func TestRelayOffStoreProofSupersededBeforeDelete(t *testing.T) {
 	wantOffRecords(t, s, relayID, record)
 }
 
+// b.n2z: retain attribution/launch checks with precise insert times: the
+// in-second survivor is exactly at the cut, rather than implicitly legacy.
 func TestRelayOffStoreProof(t *testing.T) {
 	start := time.Date(2026, 10, 9, 12, 0, 0, 900_000_000, time.FixedZone("UTC+2", 2*3600))
 	for _, tc := range []struct {
@@ -514,6 +554,8 @@ func TestRelayOffStoreProof(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, path := newRelayRow(t, "off", StateWorking)
+			insertAt := start.Add(-time.Second)
+			beforeEachExec(t, s, path, func(string) {}, &insertAt)
 			if tc.agent == AgentCodex {
 				makeRelayRowCodex(t, s, false)
 			}
@@ -521,14 +563,15 @@ func TestRelayOffStoreProof(t *testing.T) {
 				mustExec(t, s.db, `UPDATE spawns SET launch_token = NULL WHERE instance_id = ?`, relayID)
 			}
 			for i, child := range []string{"", "child", "another", tc.child, tc.child, tc.child} {
-				r := recordOff(t, s, relayID, child)
 				at := start.Add(-time.Second)
 				if i == 3 {
-					at = start // same second, before the fractional hook instant
+					at = start // equal millisecond stays unproven
 				}
 				if i == 4 {
 					at = start.Add(time.Second)
 				}
+				insertAt = at
+				r := recordOff(t, s, relayID, child)
 				ageOff(t, s, r.id, at)
 			}
 			// The last, old-launch record is otherwise eligible. Both NULL and
@@ -636,14 +679,24 @@ func TestRelayOffStoreProofRaces(t *testing.T) {
 // b.5to R1-1: keep a real record transaction uncommitted through the proof's
 // pre-write read and native SQLite busy callback, then commit and finish the
 // same DELETE. The callback is observed, never replaced by a synthetic retry.
+// b.n2z: inject the SQL admission clock too, so the ID case's pending row
+// remains time-eligible after precise relay-off inserts are introduced.
 func TestRelayOffStoreProofWaitsForWriter(t *testing.T) {
 	start := time.Date(2026, 10, 9, 12, 0, 0, 900_000_000, time.UTC)
 	for _, cut := range []string{"id", "same-second", "later"} {
 		t.Run(cut, func(t *testing.T) {
 			s, path := newRelayRow(t, "off", StateWorking)
+			insertAt := start.Add(-time.Second)
+			beforeEachExec(t, s, path, func(string) {}, &insertAt)
 			var before, survivors []offRecord
 			pendingTime := start.Add(-time.Second).Truncate(time.Second)
 			if cut != "id" {
+				// B is at the precise cut (or later), while its display timestamp
+				// stays at whole seconds as it did before b.n2z.
+				insertAt = start
+				if cut == "later" {
+					insertAt = start.Add(time.Second)
+				}
 				b := recordOff(t, s, relayID, "")
 				pendingTime = start.Truncate(time.Second)
 				if cut == "later" {
@@ -655,6 +708,7 @@ func TestRelayOffStoreProofWaitsForWriter(t *testing.T) {
 			}
 			// A's higher ID puts B below the captured ceiling: only the time
 			// cut protects B when the contended DELETE eventually executes.
+			insertAt = start.Add(-time.Second)
 			a := recordOff(t, s, relayID, "")
 			ageOff(t, s, a.id, start.Add(-time.Second))
 			a.created = start.Add(-time.Second).Truncate(time.Second)
@@ -675,6 +729,7 @@ func TestRelayOffStoreProofWaitsForWriter(t *testing.T) {
 			}
 			defer writer.Close()
 			boundary := installDeadlineBoundary(t, writer, path)
+			boundary.now = &pendingTime
 			park, commit, ready := nativeBarrier(t)
 			defer commit()
 			committed := make(chan struct{})

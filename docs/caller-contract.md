@@ -3887,12 +3887,20 @@ dialog proof or other lost-hook effects. Relay delivery is derived when a
 request is read; it does not wait for a sweep.
 
 Claude's main end reports must pass the current-turn checks above to supply
-`turn_end` proof. Every turn-end proof covers only requests recorded before
-the whole second its hook started. This time cut holds for a main-turn end (Claude's `Stop`,
-`StopFailure` or idle-prompt Notification, Codex's `Stop` or `Interrupt`) and for a Claude
-subagent's `SubagentStop`, which covers only that subagent's requests. A
-request recorded in that second, even just before the turn ended, stays
-unproven and holds until a later proof.
+`turn_end` proof. With a precise insert time, a request is covered only when
+it was recorded strictly before the hook's start millisecond. An earlier
+millisecond in the same second qualifies; an equal millisecond does not.
+Without a precise insert time, the request must have been recorded before
+the whole second the hook started. Requests outside that cut stay unproven
+until a later applicable proof.
+
+This cut applies to eligible main-agent requests at Claude's `Stop`,
+`StopFailure` or idle-prompt Notification, Codex's `Stop` or `Interrupt`, and
+verified Cursor main `Stop` or `Interrupt`. A Claude subagent's
+`SubagentStop` uses the same cut for only that subagent's requests. Cursor
+gateway turn completion has its separate [proof rules](permissions.md#cursor-spawns).
+The time comparison assumes a nondecreasing host wall clock. A backward
+step can make a later request appear earlier than the hook and be covered.
 
 Tokenless Claude/Codex relay-off prompts follow the [hook proof rules](hooks.md#hooks-that-prove-a-requests-dialog-gone)
 too, but their records add no input hold. A lost proof can leave an open

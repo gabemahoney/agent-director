@@ -121,11 +121,13 @@ func TestChildRelayAcrossEpochs(t *testing.T) {
 }
 
 // b.o7x: forward epochs grant no authority across any other admission boundary.
+// b.n2z: the unproven main request is exactly at the millisecond cut, rather
+// than relying on a whole-second cut for a request with precise admission.
 func TestChildRelayAdvancedEpochRefusals(t *testing.T) {
 	for _, agent := range []string{AgentClaude, AgentCodex} {
 		for _, writer := range []string{"decide", "ack", "timeout"} {
 			for _, loss := range []struct{ name, sql string }{
-				{"main same-second cutoff", ""},
+				{"main equal-ms cutoff", ""},
 				{"launch", "UPDATE spawns SET launch_token='2222222222222222'"},
 				{"life", "UPDATE spawns SET life_number=life_number+1"},
 				{"session", "UPDATE spawns SET session_id='replacement'"},
@@ -147,16 +149,22 @@ func TestChildRelayAdvancedEpochRefusals(t *testing.T) {
 				{"unsupported agent", "UPDATE spawns SET agent='future-agent'"},
 			} {
 				t.Run(agent+"/"+writer+"/"+loss.name, func(t *testing.T) {
-					s, path := epochRelay(t, agent, loss.name != "main same-second cutoff")
+					s, path := epochRelay(t, agent, loss.name != "main equal-ms cutoff")
 					if writer == "ack" {
 						if ok, err := s.DecideRelayRequest(relayID, tokenA, "allow", "", WriterProcessDecide, time.Time{}, DefaultLockWait); err != nil || !ok {
 							t.Fatalf("setup verdict: %v %v", ok, err)
 						}
 					}
-					if loss.name == "main same-second cutoff" {
+					if loss.name == "main equal-ms cutoff" {
 						pr := mustRequest(t, s, tokenA)
-						if n, err := s.ProveRequestsGone(relayID, agentGate("Stop", ""), RequestProof{How: ProvenGoneTurnEnd, RecordedBefore: pr.CreatedAt.Add(time.Millisecond)}); err != nil || n != 0 {
-							t.Fatalf("same-second main request should remain unproven: %d %v", n, err)
+						if pr.AdmittedAt.IsZero() {
+							t.Fatal("main request has no precise admission time")
+						}
+						if n, err := s.ProveRequestsGone(relayID, agentGate("Stop", ""), RequestProof{How: ProvenGoneTurnEnd, RecordedBefore: pr.AdmittedAt}); err != nil || n != 0 {
+							t.Fatalf("equal-ms main request should remain unproven: %d %v", n, err)
+						}
+						if got := proven(t, s, tokenA)[tokenA]; got != "" {
+							t.Fatalf("equal-ms main proof = %q; want unproven", got)
 						}
 					}
 					advanceRelayEpoch(t, s, 3)
