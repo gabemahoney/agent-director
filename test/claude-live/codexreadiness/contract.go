@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"runtime"
 
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
-const currentProfileID = "codex-0166-fallback-20s-v32"
+const currentProfileID = "codex-0166-fallback-20s-v33"
+const retainedV32ProfileID = "codex-0166-fallback-20s-v32"
 const retainedV31ProfileID = "codex-0166-fallback-20s-v31"
 const retainedV30ProfileID = "codex-0166-fallback-20s-v30"
 const retainedV29ProfileID = "codex-0166-fallback-20s-v29"
@@ -41,13 +44,22 @@ const retainedV3ProfileID = "codex-0166-fallback-20s-v3"
 const retainedV2ProfileID = "codex-0166-fallback-20s-v2"
 const retainedProfileID = "codex-0166-fallback-20s-v1"
 
-// Setup uses only this reviewed profile. A changed input stops setup;
-// updating a hash requires re-reading its contract.
-// b.4im documents typed Claude shell/slash commands, state and queueing.
-// Re-read the merged caller contract: send behavior, the 20-second budget,
-// ResultMatches and the five source inputs are unchanged. New setup uses
-// v32; keep exact v31 through v1 maps for evidence loading only.
+// Setup uses only this reviewed profile. Updating a hash requires re-reading
+// its contract. v33 adds the editor pin note; send semantics are unchanged.
+// Keep v32 and older inputs exact for evidence loading only.
+var callerContractPin = reviewedContractPin("16be00d24c720d7fa278fd13110115b8f7665591abae7d5fbae8c01f2337f3bb")
+
 var contractInputs = map[string]string{
+	"docs/caller-contract.md":               callerContractPin.SHA256,
+	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "2de8c62c91332a29d6af36b120b3e57556ea6eb980bab5e628d975bae5f1e968",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+	"internal/store/codex_turn.go":          "8637dbda99f7a5455f8e1548d99b584168ae30ddceaf9fafc81cebac12f6a672",
+}
+
+// Keep the exact v32 map for evidence loading, never for new setup.
+var retainedV32ContractInputs = map[string]string{
 	"docs/caller-contract.md":               "982267d7a9063bf118fab944c36415ba7e417765fe1c8a7f31a3131bfa6c7c7e",
 	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
@@ -423,6 +435,17 @@ var retainedContractInputs = map[string]string{
 	"pkg/api/input_admission.go":            "c50c7f5affa4582ec35cc6b5eb95e7962263e545319e9ec7c1d86ee241736ff3",
 }
 
+type contractPin struct {
+	SHA256   string
+	Location string
+}
+
+// Capture the declaration line, so retaining another profile cannot stale it.
+func reviewedContractPin(hash string) contractPin {
+	_, file, line, _ := runtime.Caller(1)
+	return contractPin{SHA256: hash, Location: fmt.Sprintf("test/claude-live/codexreadiness/%s:%d", filepath.Base(file), line)}
+}
+
 type Profile struct {
 	ID             string            `json:"id"`
 	Inputs         map[string]string `json:"inputs"`
@@ -438,6 +461,9 @@ func LoadProfile(kit string) (Profile, error) {
 		}
 		p.Inputs[path] = runner.Digest(b)
 		if p.Inputs[path] != expected {
+			if path == "docs/caller-contract.md" {
+				return p, fmt.Errorf("unsupported send contract: %s changed; profile %s; pin %s; actual sha256 %s; re-read the contract before updating the pin", path, p.ID, callerContractPin.Location, p.Inputs[path])
+			}
 			return p, fmt.Errorf("unsupported send contract: %s changed", path)
 		}
 	}
@@ -449,6 +475,8 @@ func (p Profile) Validate() error {
 	switch p.ID {
 	case currentProfileID:
 		inputs = contractInputs
+	case retainedV32ProfileID:
+		inputs = retainedV32ContractInputs
 	case retainedV31ProfileID:
 		inputs = retainedV31ContractInputs
 	case retainedV30ProfileID:
@@ -540,7 +568,7 @@ func (p Profile) ResultMatches(path, form string, c runner.Command, data []byte)
 	}
 	// b.jf1: profiles before v22 described waiting transport success only.
 	// Manual input keeps its narrower result contract in every profile.
-	if form != "ordinary" || path == "waiting" && p.ID != currentProfileID && p.ID != retainedV31ProfileID && p.ID != retainedV30ProfileID && p.ID != retainedV29ProfileID && p.ID != retainedV28ProfileID && p.ID != retainedV27ProfileID && p.ID != retainedV26ProfileID && p.ID != retainedV25ProfileID && p.ID != retainedV24ProfileID && p.ID != retainedV23ProfileID && p.ID != retainedV22ProfileID {
+	if form != "ordinary" || path == "waiting" && p.ID != currentProfileID && p.ID != retainedV32ProfileID && p.ID != retainedV31ProfileID && p.ID != retainedV30ProfileID && p.ID != retainedV29ProfileID && p.ID != retainedV28ProfileID && p.ID != retainedV27ProfileID && p.ID != retainedV26ProfileID && p.ID != retainedV25ProfileID && p.ID != retainedV24ProfileID && p.ID != retainedV23ProfileID && p.ID != retainedV22ProfileID {
 		return false
 	}
 	var name string
