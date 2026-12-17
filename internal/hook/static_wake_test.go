@@ -343,12 +343,19 @@ func countStaticTouches(t *testing.T, hc *hook.HandleConfig, e *wakeEnv) *int {
 		t.Error("option C requires HandleConfig.TouchBusySendWake for exact one-touch observation")
 		return calls
 	}
+	// b.syg: touches run under the notifier's writer lock. A separate WAL
+	// reader observes the committed SessionStart without reentering its Store.
+	reader, err := store.Open(e.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
 	field.Set(reflect.ValueOf(func(path string) error {
 		*calls++
 		if path != e.endpoint {
 			t.Errorf("touch path = %q; want %q", path, e.endpoint)
 		}
-		row := mustGetSpawn(t, e.st, e.id)
+		row := mustGetSpawn(t, reader, e.id)
 		if row.State == store.StatePending || row.SessionID != wakeSession {
 			t.Errorf("touch preceded SessionStart's own durable write: %+v", row)
 		}
