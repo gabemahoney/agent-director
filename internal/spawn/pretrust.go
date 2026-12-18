@@ -292,8 +292,8 @@ func preTrustCwd(cwd string, extraEnv map[string]string, cfg config.PreTrust) er
 	if _, err := os.Stat(path); err != nil {
 		return claudeJSONReadError(path, err)
 	}
-	// Load refuses counts above their Max constants before these conversions.
-	lock, err := lockConfig(path, time.Duration(cfg.EffectiveLockWaitSeconds())*time.Second,
+	// Bound Go-built seconds too; Load already refuses values above the maxima.
+	lock, err := lockConfig(path, config.BoundedSeconds(int64(cfg.EffectiveLockWaitSeconds()), config.MaxPreTrustLockWaitSeconds),
 		time.Duration(cfg.EffectiveLockRetryFirstDelayMs())*time.Millisecond,
 		time.Duration(cfg.EffectiveLockRetryMaxDelayMs())*time.Millisecond)
 	if err != nil {

@@ -171,7 +171,7 @@ func (c *requestController) admit(f frame, session string) error {
 		return e
 	}
 	now := c.clock.Now()
-	settle := time.UnixMilli(now.Add(time.Duration(c.rep.cfg.Relay.EffectiveTimeoutSeconds())*time.Second + requestReserve).UnixMilli())
+	settle := time.UnixMilli(now.Add(config.BoundedSeconds(int64(c.rep.cfg.Relay.EffectiveTimeoutSeconds()), config.MaxRelayTimeoutSeconds) + requestReserve).UnixMilli())
 	relay := row.RelayMode == "on"
 	if !relay {
 		settle = time.UnixMilli(now.Add(-time.Millisecond).UnixMilli())
