@@ -38,6 +38,22 @@ Do not add timing races or another subprocess launcher.
 Check-only snapshot tests hold no source descriptor in the capture process;
 use a child administrator when the parent retains a source connection.
 
+## Historical store and relay-off fixtures (reusable test fixtures)
+
+**Must reuse:** `historicalStoreDriver` in `internal/store/notes_test.go`
+builds a pinned revision with selected test-only overlays, or uses the named
+driver override. `notesHistoricalDriver` retains its Notes revision and
+overlay; relay-off tests use the same builder with the common
+`busy_send_mixed_version_test.go` protocol and `relay_off_mixed_driver_test.go`
+extension. The protocol checks the exact historical commit. Keep feature
+operations in their overlay so older baselines need no unsupported API.
+
+Relay-off record checks must reuse `wantOffRecords` in
+`internal/store/relay_off_prompts_test.go`: it checks source records and
+globally rejects orphan precision companions. `wantOffAbsent` checks both
+feature tables are absent. Reuse these oracles for proof, terminal,
+earlier-launch and spawn-deletion coverage rather than adding cleanup SQL.
+
 ## Store lifecycle fixtures (reusable test fixtures)
 
 **Must use:** reuse these seeders for their stated synthetic cases.

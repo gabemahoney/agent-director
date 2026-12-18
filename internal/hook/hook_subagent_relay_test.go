@@ -9,7 +9,9 @@ package hook_test
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +23,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/hook"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/sqliteobserve"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
@@ -502,22 +505,95 @@ func TestRelayOffPromptLifecycle(t *testing.T) {
 	}
 }
 
-// b.5to: the receipt time, not the later clock read, bounds a delayed proof.
-func TestRelayOffProofUsesHookStart(t *testing.T) {
-	st, path := seedAgentRow(t, "off-start-cut", store.StateWorking)
-	hc := hookConfig(envHook("off-start-cut", ""), agentParent(t, st, "off-start-cut"))
-	ssgHandleWith(t, st, hc, string(readPayloadFixture(t, "permission-request.json")), newSilentLogger())
-	records := readOffPrompts(t, path, "off-start-cut")
-	if len(records) != 1 {
-		t.Fatalf("recorded prompts = %d; want 1", len(records))
+// promptClockDriver changes only the SQL clock at the real driver boundary.
+// It retains sqliteobserve's context-aware delegation and production writes.
+// This test-local adapter needs no knowledge of the prompt timestamp's schema.
+type promptClockDriver struct {
+	driver.Driver
+	rewrite *strings.Replacer
+}
+
+func (d promptClockDriver) Open(path string) (driver.Conn, error) {
+	conn, err := d.Driver.Open(path)
+	if err != nil {
+		return nil, err
 	}
-	hc.Start = records[0].Created.Add(999 * time.Millisecond)
-	hookClock(t, hc).Advance(records[0].Created.Add(time.Hour).Sub(hc.Now()))
-	ssgHandleWith(t, st, hc, string(readPayloadFixture(t, "stop.json")), newSilentLogger())
-	assertOffPrompts(t, path, "off-start-cut", records)
-	hc.Start = records[0].Created.Add(time.Second)
-	ssgHandleWith(t, st, hc, string(notificationPayload(t, "idle_prompt", "")), newSilentLogger())
-	assertOffPrompts(t, path, "off-start-cut", nil)
+	return promptClockConn{Conn: sqliteobserve.WrapConn(conn, sqliteobserve.Hooks{}), rewrite: d.rewrite}, nil
+}
+
+type promptClockConn struct {
+	*sqliteobserve.Conn
+	rewrite *strings.Replacer
+}
+
+func (c promptClockConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	return c.Conn.ExecContext(ctx, c.rewrite.Replace(query), args)
+}
+
+func (c promptClockConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	return c.Conn.QueryContext(ctx, c.rewrite.Replace(query), args)
+}
+
+// b.n2z (b.5to's delayed-proof guard): precisely timed earlier prompts are
+// cleared within the same second; equality and later admission survive late Now.
+func TestRelayOffProofUsesHookStart(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		startMS int
+		cleared bool
+	}{
+		{"earlier admission", 999, true},
+		{"equal admission", 100, false},
+		{"later admission despite late Now", 50, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const id = "off-start-cut"
+			st, path := seedAgentRow(t, id, store.StateWorking)
+			base := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+			insertAt := base.Add(100 * time.Millisecond)
+			// Inject store's shared nowMsSQL expression and the legacy second
+			// clock, like beforeEachExec in the store proof tests. Handle must
+			// create and populate whatever precise timestamp storage it uses.
+			rewrite := strings.NewReplacer(
+				"CAST(ROUND(unixepoch('subsec') * 1000) AS INTEGER)", fmt.Sprint(insertAt.UnixMilli()),
+				"CURRENT_TIMESTAMP", "'"+base.Format("2006-01-02 15:04:05")+"'",
+			)
+			stop, err := store.ObserveSQLiteForTest(st, func(d driver.Driver) driver.Driver {
+				return promptClockDriver{Driver: d, rewrite: rewrite}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := stop(ctx); err != nil {
+					t.Errorf("restore SQL clock: %v", err)
+				}
+			})
+			hc := hookConfig(envHook(id, ""), agentParent(t, st, id))
+			hookClock(t, hc).Advance(insertAt.Sub(hc.Now()))
+			ssgHandleWith(t, st, hc, string(readPayloadFixture(t, "permission-request.json")), newSilentLogger())
+			records := readOffPrompts(t, path, id)
+			if len(records) != 1 {
+				t.Fatalf("recorded prompts = %d; want 1", len(records))
+			}
+			if !records[0].Created.Equal(base) {
+				t.Fatalf("prompt created_at = %v; want injected second %v", records[0].Created, base)
+			}
+			hc.Start = base.Add(time.Duration(tc.startMS) * time.Millisecond)
+			hookClock(t, hc).Advance(base.Add(time.Hour).Sub(hc.Now()))
+			ssgHandleWith(t, st, hc, string(readPayloadFixture(t, "stop.json")), newSilentLogger())
+			if tc.cleared {
+				assertOffPrompts(t, path, id, nil)
+			} else {
+				assertOffPrompts(t, path, id, records)
+			}
+			hc.Start = base.Add(time.Second)
+			ssgHandleWith(t, st, hc, string(notificationPayload(t, "idle_prompt", "")), newSilentLogger())
+			assertOffPrompts(t, path, id, nil)
+		})
+	}
 }
 
 type offProofStore struct {

@@ -17,6 +17,10 @@ import (
 	"github.com/gabemahoney/agent-director/internal/version"
 )
 
+// Optional test-only operations live in a separate overlay, so this protocol
+// still builds by itself on pre-feature revisions (the Notes harness).
+var mixedVersionStoreExtension func(*testing.T, *Store, string, string, time.Time) (any, error, bool)
+
 // TestMixedVersionStoreDriver is only a subprocess entry, not a second test
 // matrix. The owning test/mixed-version package supplies cases and expectations.
 // Reuse the existing full-record seed instead of copying its SQL to a program.
@@ -55,6 +59,7 @@ func TestMixedVersionStoreDriver(t *testing.T) {
 				Set                    map[string]any
 				Capabilities           *BusySendLaunchCapabilities
 				Kind, Token, Coverage  string
+				At                     time.Time
 			}
 		}
 		if err := in.Decode(&req); err == io.EOF {
@@ -189,7 +194,13 @@ func TestMixedVersionStoreDriver(t *testing.T) {
 			}
 			value = p.ID
 		default:
-			t.Fatalf("unknown helper role %q", req.Op)
+			var handled bool
+			if mixedVersionStoreExtension != nil {
+				value, err, handled = mixedVersionStoreExtension(t, s, req.Op, p.ID, p.At)
+			}
+			if !handled {
+				t.Fatalf("unknown helper role %q", req.Op)
+			}
 		}
 		reply := map[string]any{"result": value}
 		if err != nil {

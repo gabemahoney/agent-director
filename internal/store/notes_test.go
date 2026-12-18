@@ -528,14 +528,22 @@ const notesBaseCommit = "e559f0c7f17c28829f0f7efc05f571af2854df87"
 // a missing revision, failed build or missing supplied driver is a failure.
 func notesHistoricalDriver(t *testing.T) string {
 	t.Helper()
-	if path := os.Getenv("AD_NOTES_BASE_DRIVER"); path != "" {
+	return historicalStoreDriver(t, "AD_NOTES_BASE_DRIVER", notesBaseCommit, "busy_send_mixed_version_test.go")
+}
+
+// historicalStoreDriver builds an actual pinned production revision with only
+// the named test protocol overlays, or uses the scheduler's prebuilt driver.
+// Historical-store compatibility tests MUST reuse this builder.
+func historicalStoreDriver(t *testing.T, envName, revision string, overlays ...string) string {
+	t.Helper()
+	if path := os.Getenv(envName); path != "" {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatal(err)
 		}
 		return path
 	}
 	if os.Getenv("AGENT_DIRECTOR_TEST_SANDBOX") != "1" {
-		t.Fatal("historical Notes driver requires sandbox")
+		t.Fatal("historical store driver requires sandbox")
 	}
 	root, err := filepath.Abs("../..")
 	if err != nil {
@@ -548,28 +556,30 @@ func notesHistoricalDriver(t *testing.T) string {
 	}
 	archive := filepath.Join(dir, "base.tar")
 	for _, args := range [][]string{
-		{"git", "-C", root, "archive", notesBaseCommit, "-o", archive},
+		{"git", "-C", root, "archive", revision, "-o", archive},
 		{"tar", "-xf", archive, "-C", base},
 	} {
 		if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
 			t.Fatalf("historical source: %v\n%s", err, out)
 		}
 	}
-	protocol, err := os.ReadFile(filepath.Join(root, "internal/store/busy_send_mixed_version_test.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(base, "internal/store/busy_send_mixed_version_test.go"), protocol, 0600); err != nil {
-		t.Fatal(err)
+	for _, name := range overlays {
+		protocol, err := os.ReadFile(filepath.Join(root, "internal/store", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(base, "internal/store", name), protocol, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	binary := filepath.Join(dir, "store-driver")
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "-C", base, "test", "-c", "-ldflags=-X github.com/gabemahoney/agent-director/internal/version.Commit="+notesBaseCommit, "-o", binary, "./internal/store/")
+	cmd := exec.CommandContext(ctx, "go", "-C", base, "test", "-c", "-ldflags=-X github.com/gabemahoney/agent-director/internal/version.Commit="+revision, "-o", binary, "./internal/store/")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("required historical driver build: %v\n%s", err, out)
 	}
-	t.Logf("historical production driver built from %s; only test protocol overlaid", notesBaseCommit)
+	t.Logf("historical production driver built from %s; only test protocol overlaid: %v", revision, overlays)
 	return binary
 }
 

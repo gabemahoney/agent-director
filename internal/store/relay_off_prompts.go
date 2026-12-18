@@ -12,9 +12,13 @@ import (
 // Readers (including both Family Read forms) and terminal/proof writers MUST
 // reuse relayOffPromptsAbsent and never create it. Records count only when
 // their launch_token IS the owning row's current token, preserving raw NULLs.
+// The optional times companion is created only by a new prompt write, never
+// backfilled. Older writers' inserts have no companion and retain the legacy
+// time cut; their deletes cascade through it without knowing it exists.
 const (
 	relayOffPromptsTable         = "relay_off_prompts"
 	relayOffPromptsInstanceIndex = "relay_off_prompts_instance_id"
+	relayOffPromptTimesTable     = "relay_off_prompt_times"
 	relayOffPromptsDDL           = `CREATE TABLE IF NOT EXISTS ` + relayOffPromptsTable + ` (
  record_id INTEGER PRIMARY KEY AUTOINCREMENT,
  instance_id TEXT NOT NULL REFERENCES spawns(instance_id) ON DELETE CASCADE,
@@ -26,6 +30,10 @@ const (
  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS ` + relayOffPromptsInstanceIndex + ` ON ` + relayOffPromptsTable + `(instance_id);`
+	relayOffPromptTimesDDL = `CREATE TABLE IF NOT EXISTS ` + relayOffPromptTimesTable + ` (
+ record_id INTEGER PRIMARY KEY REFERENCES ` + relayOffPromptsTable + `(record_id) ON DELETE CASCADE,
+ created_ms INTEGER NOT NULL CHECK(typeof(created_ms) = 'integer' AND created_ms >= 0)
+);`
 )
 
 // RelayOffPrompt is the payload recorded with an ordinary PermissionRequest.
@@ -42,8 +50,16 @@ type RelayOffPrompt struct {
 // transaction owns the store's connection. Errors and wrong object kinds are
 // not absence. The feature never drops its table.
 func relayOffPromptsAbsent(ctx context.Context, q contextExecer) (bool, error) {
+	return relayOffTableAbsent(ctx, q, relayOffPromptsTable)
+}
+
+// relayOffTableAbsent is shared by the prompt and optional precision readers.
+// Only actual absence permits the legacy fallback; all other errors propagate.
+// Relay-off source and precision readers MUST reuse this absence check;
+// only sql.ErrNoRows means absent.
+func relayOffTableAbsent(ctx context.Context, q contextExecer, table string) (bool, error) {
 	var kind string
-	err := q.QueryRowContext(ctx, `SELECT type FROM sqlite_master WHERE name = ? COLLATE NOCASE`, relayOffPromptsTable).Scan(&kind)
+	err := q.QueryRowContext(ctx, `SELECT type FROM sqlite_master WHERE name = ? COLLATE NOCASE`, table).Scan(&kind)
 	if errors.Is(err, sql.ErrNoRows) {
 		return true, nil
 	}
@@ -51,7 +67,7 @@ func relayOffPromptsAbsent(ctx context.Context, q contextExecer) (bool, error) {
 		return false, err
 	}
 	if kind != "table" {
-		return false, fmt.Errorf("store: %s is a %s, not a table", relayOffPromptsTable, kind)
+		return false, fmt.Errorf("store: %s is a %s, not a table", table, kind)
 	}
 	return false, nil
 }
@@ -83,14 +99,28 @@ func insertRelayOffPrompt(ctx context.Context, conn *sql.Conn, instanceID string
 	if _, err := conn.ExecContext(ctx, relayOffPromptsDDL); err != nil {
 		return err
 	}
-	eligible := (RelayRequest{AgentID: prompt.AgentID}).mainTurnEndEligible(agent)
-	if _, err := conn.ExecContext(ctx, `INSERT INTO `+relayOffPromptsTable+`
- (instance_id, launch_token, tool_name, tool_input, agent_id, main_turn_end_eligible)
- SELECT instance_id, launch_token, ?, ?, ?, ? FROM spawns WHERE instance_id = ?`,
-		prompt.ToolName, prompt.ToolInput, nullableStringArg(prompt.AgentID), eligible, instanceID); err != nil {
+	if _, err := conn.ExecContext(ctx, relayOffPromptTimesDDL); err != nil {
 		return err
 	}
-	_, err := conn.ExecContext(ctx, `DELETE FROM `+relayOffPromptsTable+`
+	eligible := (RelayRequest{AgentID: prompt.AgentID}).mainTurnEndEligible(agent)
+	inserted, err := conn.ExecContext(ctx, `INSERT INTO `+relayOffPromptsTable+`
+ (instance_id, launch_token, tool_name, tool_input, agent_id, main_turn_end_eligible)
+ SELECT instance_id, launch_token, ?, ?, ?, ? FROM spawns WHERE instance_id = ?`,
+		prompt.ToolName, prompt.ToolInput, nullableStringArg(prompt.AgentID), eligible, instanceID)
+	if err != nil {
+		return err
+	}
+	id, err := inserted.LastInsertId()
+	if err != nil {
+		return err
+	}
+	// The companion clock is sampled under the same write lock as the prompt,
+	// not before admission waits. Either both rows commit or neither does.
+	if _, err := conn.ExecContext(ctx, `INSERT INTO `+relayOffPromptTimesTable+`
+ (record_id, created_ms) VALUES (?, `+nowMsSQL+`)`, id); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, `DELETE FROM `+relayOffPromptsTable+`
  WHERE instance_id = ? AND launch_token IS NOT (SELECT launch_token FROM spawns WHERE instance_id = ?)`, instanceID, instanceID)
 	return err
 }
@@ -126,7 +156,7 @@ func (s *Store) ProveRelayOffPromptsGone(instanceID string, gate HookGate, proof
 	if proof.How != ProvenGoneTurnEnd {
 		return 0, fmt.Errorf("%w %q", errUnknownProof, proof.How)
 	}
-	cut, args, err := proof.turnEndCut("pr.created_at")
+	cut, args, err := proof.turnEndCut("pr.created_at", "NULL")
 	if err != nil {
 		return 0, err
 	}
@@ -137,6 +167,18 @@ func (s *Store) ProveRelayOffPromptsGone(instanceID string, gate HookGate, proof
 	}
 	if absent {
 		return 0, nil
+	}
+	timesAbsent, err := relayOffTableAbsent(ctx, s.db, relayOffPromptTimesTable)
+	if err != nil {
+		return 0, fmt.Errorf("%s: read: %w", errPrefix, err)
+	}
+	if !timesAbsent {
+		// A correlated primary-key lookup retains precision in the guarded
+		// DELETE as well as the read. No companion row means legacy precision.
+		cut, args, err = proof.turnEndCut("pr.created_at", `(SELECT created_ms FROM `+relayOffPromptTimesTable+` WHERE record_id = pr.record_id)`)
+		if err != nil {
+			return 0, err
+		}
 	}
 	match := `pr.main_turn_end_eligible = 1 AND pr.agent_id IS NULL`
 	owner := `COALESCE(agent, '') IN ('', 'claude', 'codex')`

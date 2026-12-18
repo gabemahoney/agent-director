@@ -22,7 +22,7 @@ import (
 )
 
 // familySeedOffPrompt uses Task A's gated writer and observes its identity;
-// only the timestamp is aged, as in A's record fixture. Session owners must
+// both creation clocks are aged together. Session owners must
 // already be installed before a reported subagent is recorded.
 func familySeedOffPrompt(t *testing.T, s *store.Store, path, owner, tool, input, subagent string, at time.Time) api.OutstandingPrompt {
 	t.Helper()
@@ -47,6 +47,15 @@ func familySeedOffPrompt(t *testing.T, s *store.Store, path, owner, tool, input,
 	}
 	if _, err := raw.Exec(`UPDATE relay_off_prompts SET created_at = ? WHERE record_id = ?`, at.UTC().Format("2006-01-02 15:04:05"), id); err != nil {
 		t.Fatal(err)
+	}
+	// b.n2z: turn-end proof uses the precise insert time, so it must agree
+	// with the fake creation time used by this fixture's proving hooks.
+	result, err := raw.Exec(`UPDATE relay_off_prompt_times SET created_ms = ? WHERE record_id = ?`, at.UnixMilli(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("age relay-off prompt %d: updated %d precise timestamps, %v; want 1", id, n, err)
 	}
 	var child *string
 	if subagent != "" {
