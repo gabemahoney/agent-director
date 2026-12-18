@@ -231,7 +231,7 @@ func runForceCall(s forceDeliveryStore, a *forceAction, instanceID string, launc
 	}
 	if claim.Handover == nil {
 		if claim.Returned > 0 {
-			env.notify(claim.WakePath)
+			notifyBusySendOrdinary(a.call, s, instanceID, claim.WakePath, env.touch)
 		}
 		return claim.Force, nil
 	}
@@ -260,7 +260,7 @@ func runForceCall(s forceDeliveryStore, a *forceAction, instanceID string, launc
 		return claim.Force, forceEndError(instanceID, claim.Ref.ForceID, err)
 	}
 	if end.HeldMembers > 0 {
-		env.notify(end.WakePath)
+		notifyBusySendOrdinary(a.call, s, instanceID, end.WakePath, env.touch)
 	}
 	return end.Force, nil
 }

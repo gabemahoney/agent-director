@@ -207,6 +207,21 @@ result() {
     agent-director get-delivery --caller-uuid "$caller" --delivery-request-id "$1" | jq -c '.result | [.class, .final, .reason]'
 }
 
+# b.syg: compaction_held NAME checks a single Message through both public
+# readers: compaction is a wait, with no issue or invented turn start.
+compaction_held() {
+    local out
+    out="$(agent-director get-delivery --caller-uuid "$caller" --delivery-request-id "$1")" \
+        || fail "get-delivery $1 exited non-zero"
+    jq -e '.lookup == "found" and
+        ([.result | .class, .final, .reason, .wait.reason] == ["held", false, "compaction", "compaction"])' \
+        <<<"$out" >/dev/null || fail "b.syg: $1 is [$out]; want Held with wait compaction"
+    out="$(agent-director get --instance-id "$id")" || fail "get exited non-zero"
+    jq -e '.state == "waiting" and
+        ([.delivery | .held_count, .handover_count, .awaiting_turn_start, .first_wait.reason] == [1, 0, 0, "compaction"])' \
+        <<<"$out" >/dev/null || fail "b.syg: row is [$out]; want waiting, one Held compaction, no hand-over or pending turn"
+}
+
 # unconfirmed: each unconfirmed Message's Result class, finality and reason,
 # in accepted order, one line each (an unconfirmed Message has no Lookup).
 unconfirmed() {

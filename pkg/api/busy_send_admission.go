@@ -27,6 +27,25 @@ var _ busySendAdmitter = (*store.Store)(nil)
 // busySendTouchWake is the send call's single content-free hint.
 var busySendTouchWake = store.TouchBusySendWake
 
+// notifyBusySendOrdinary preserves each caller's eligibility while closing
+// the interval between its endpoint read and its filesystem touch. Lightweight
+// stores without compaction support retain their existing touch adapter.
+func notifyBusySendOrdinary(ctx context.Context, s any, instanceID, wakePath string, touch func(string) error) {
+	if wakePath == "" {
+		return
+	}
+	if notifier, ok := s.(interface {
+		NotifyBusySendOrdinary(context.Context, string, string, func(string) error) error
+	}); ok {
+		_ = notifier.NotifyBusySendOrdinary(ctx, instanceID, wakePath, touch)
+		return
+	}
+	if touch == nil {
+		touch = store.TouchBusySendWake
+	}
+	_ = touch(wakePath)
+}
+
 // sendKeysRawKeys are send-keys' raw-key parameters, which a Covered Agent's
 // send takes none of (SR-1.5), in manifest order.
 var sendKeysRawKeys = []string{"no_enter", "key", "expect_pane_sha256", "n_lines", "request_token", "as"}
@@ -170,9 +189,7 @@ func (r *sendKeysRun) sendCovered(row *Spawn, params SendKeysParams, callerUUID 
 			wake = rel.WakePath
 		}
 	}
-	if wake != "" {
-		busySendTouchWake(wake)
-	}
+	notifyBusySendOrdinary(r.forceEnv().context(), r.s, params.InstanceID, wake, busySendTouchWake)
 	return nil
 }
 
@@ -216,7 +233,7 @@ func (r *sendKeysRun) forceAfterSend(row *Spawn, req store.BusySendAdmissionRequ
 	if adm.Outcome == store.BusySendAdmitted {
 		defer func() {
 			if force.HandoverID == "" {
-				busySendTouchWake(adm.WakePath)
+				notifyBusySendOrdinary(r.forceEnv().context(), r.s, req.InstanceID, adm.WakePath, busySendTouchWake)
 			}
 		}()
 	}

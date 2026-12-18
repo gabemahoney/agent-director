@@ -55,6 +55,38 @@ func TouchBusySendWake(path string) error {
 	return os.Chtimes(path, now, now)
 }
 
+// NotifyBusySendOrdinary rechecks compaction, then touches the caller's
+// selected endpoint while holding the writer lock. The caller retains its
+// existing event eligibility and endpoint selection; a changed endpoint alone
+// does not suppress its hint. Explicit force notifications do not use this.
+// A nonnil touch retains the caller's existing filesystem adapter; it runs
+// under the lock and must not reenter this Store. Nil uses TouchBusySendWake.
+func (s *Store) NotifyBusySendOrdinary(ctx context.Context, instanceID, wakePath string, touch func(string) error) error {
+	if wakePath == "" {
+		return nil
+	}
+	return s.inWriteTxContext(ctx, DefaultLockWait, func(ctx context.Context, conn *sql.Conn) error {
+		return notifyBusySendOrdinary(ctx, conn, instanceID, wakePath, touch)
+	})
+}
+
+func notifyBusySendOrdinary(ctx context.Context, conn *sql.Conn, instanceID, wakePath string, touch func(string) error) error {
+	p, err := readBusySendPublished(ctx, conn, instanceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if wakePath == "" || p.compacting {
+		return nil
+	}
+	if touch == nil {
+		touch = TouchBusySendWake
+	}
+	return touch(wakePath)
+}
+
 // ClaudeStaticWakePathSafe reports whether Claude's FileChanged matcher can
 // name this literal path without splitting or trimming it. Settings synthesis
 // and SessionStart use the same predicate; no separate route state is stored.
@@ -88,6 +120,8 @@ type BusySendRouteFacts struct {
 	WakePath string
 	// State is the row's raw lifecycle state, never the settle display.
 	State string
+	// Compacting is the private, bound hold, never a lifecycle state.
+	Compacting bool
 	// TurnStarts is the row's Turn Start counter for its current Launch.
 	TurnStarts int64
 	// AgentArgs are the row's recorded agent arguments, whose startup prompt,
@@ -155,6 +189,7 @@ func (s *Store) ReadBusySendRouteFacts(ctx context.Context, instanceID string, g
 			out.Capabilities = *caps
 		}
 		out.Ended, out.Kind, out.WakePath, out.State = f.launchEnded, BusySendLaunchKind(kind), f.wakePath, f.state
+		out.Compacting = f.compacting
 		out.TurnStarts, out.PermissionHold = f.turnStarts, f.permissionHold
 		out.Destination = BusySendDestination{LaunchID: f.launch, LaunchToken: f.token, Provider: f.provider, SessionID: f.sessionID,
 			RouteKind: BusySendRouteKind(f.routeKind), RouteID: f.routeID, ConnectionGeneration: f.connectionGeneration}

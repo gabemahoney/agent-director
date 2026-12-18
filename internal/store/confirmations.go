@@ -457,7 +457,7 @@ func currentStateEvidenceSet(value, src string) (string, []any) {
  AND ` + claudeTurnRecordSQL + ` IS NOT NULL THEN json_set(` + expr + `, '$.claude_turn', json(` + claudeTurnRecordSQL + `)) ELSE ` + expr + ` END`
 		args = append(args, args...)
 	}
-	return claudeEndEvidenceSet(set), args
+	return claudeCompactionEvidenceSet(claudeEndEvidenceSet(set), value), args
 }
 
 // cursorStateEvidenceSet updates failure metadata in the same expression as
@@ -512,7 +512,7 @@ func (sp Spawn) failureReason(raw string) string {
 // applied to prior. Its placeholders are the record and prior.
 func restoredStateEvidenceSet(record, prior string) (string, []any) {
 	return `state_evidence = CASE WHEN ? IS NULL THEN NULL
-        ELSE json_set(?, '$.epoch', permission_epoch + CASE WHEN state = ? THEN 0 ELSE 1 END) END`,
+        ELSE json_remove(json_set(?, '$.epoch', permission_epoch + CASE WHEN state = ? THEN 0 ELSE 1 END), '$.claude_compaction') END`,
 		[]any{nullableStringArg(record), nullableStringArg(record), prior}
 }
 

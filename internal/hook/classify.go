@@ -29,6 +29,12 @@ const ToolAskUserQuestion = "AskUserQuestion"
 // elicitation_dialog, ...) is a soft refresh.
 const NotificationTypeIdlePrompt = "idle_prompt"
 
+// EventNamePreCompact names the covered Claude compaction-start hook.
+const EventNamePreCompact = "PreCompact"
+
+// EventNamePostCompact names the covered Claude compaction-end hook.
+const EventNamePostCompact = "PostCompact"
+
 // terminalSessionEndReasons enumerates the SessionEnd reason / matcher
 // values that indicate the Claude Code session truly exited. Everything
 // else — including missing-reason, "clear", "compact", auto-compaction —
@@ -514,6 +520,9 @@ func classifyClaude(p payload) ClassifyResult {
 	}
 
 	switch res.EventName {
+	case EventNamePreCompact, EventNamePostCompact:
+		// Compaction is a delivery hold, never a lifecycle state or turn.
+		res.SoftRefresh = true
 	case "SessionStart":
 		res.SessionStartSource = p.Source
 		if p.Source == "compact" {

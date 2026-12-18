@@ -19,6 +19,13 @@ func TestClaudeStaticWakeSend(t *testing.T) {
 	seedBusyCovered(t, e, r.ID)
 	wake, touched := busyWake(t, e, r.ID)
 	c, _ := e.client(t)
+	// b.syg: the notification holds the intercepted Store's writer lock.
+	// Inspect durable admission through an independent reader on the same DB.
+	reader, err := store.Open(e.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
 	calls := 0
 	var realTouch func(string) error
 	realTouch = api.SetBusySendTouchForTest(func(path string) error {
@@ -26,7 +33,7 @@ func TestClaudeStaticWakeSend(t *testing.T) {
 		if path != wake {
 			t.Errorf("send touched %q; want %q", path, wake)
 		}
-		if o, err := e.st.ReadBusySendObservation(r.ID, time.Second); err != nil || o == nil || o.HeldCount != 1 {
+		if o, err := reader.ReadBusySendObservation(r.ID, time.Second); err != nil || o == nil || o.HeldCount != 1 {
 			t.Errorf("touch before durable admission: %+v, %v", o, err)
 		}
 		return realTouch(path)

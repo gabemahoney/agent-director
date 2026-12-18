@@ -48,7 +48,7 @@ const (
 	BusySendGuardLaunch BusySendGuardFailure = "launch_changed"
 	// The provider session, route identity or connection generation changed.
 	BusySendGuardDestination BusySendGuardFailure = "destination_changed"
-	// A turn started since the claim (the Turn Start counter moved).
+	// Turn readiness changed: a real turn started, or compaction holds input.
 	BusySendGuardTurn BusySendGuardFailure = "turn_changed"
 	// The permission epoch moved, or an authoritative permission hold stands.
 	BusySendGuardPermission BusySendGuardFailure = "permission_changed"
@@ -187,10 +187,12 @@ func checkBusySendJob(ctx context.Context, conn *sql.Conn, storeID string, ref B
 		return h, f, busySendGuard(BusySendGuardLaunch, f.launchWait(), "the captured Launch is not running")
 	case !f.destinationMatches(h.Destination):
 		return h, f, busySendGuard(BusySendGuardDestination, BusySendWaitReadinessUnknown, "the captured session, route or connection changed")
-	case !forced && f.turnStarts != h.ExpectedTurnStarts:
+	case !forced && !f.compacting && f.turnStarts != h.ExpectedTurnStarts:
 		return h, f, busySendGuard(BusySendGuardTurn, BusySendWaitTurnRunning, "a turn started since the claim")
-	case !forced && f.permissionHold:
+	case !forced && (f.permissionHold || f.compacting && (f.state == StateCheckPermission || f.state == StateAskUser)):
 		return h, f, busySendGuard(BusySendGuardPermission, BusySendWaitDialog, "an open permission request holds the agent")
+	case !forced && f.compacting:
+		return h, f, busySendGuard(BusySendGuardTurn, BusySendWaitCompaction, "the agent is compacting")
 	case !forced && f.permissionEpoch != h.PermissionEpoch:
 		return h, f, busySendGuard(BusySendGuardPermission, BusySendWaitReadinessUnknown, "the permission epoch changed since the claim")
 	case f.pauseFence:

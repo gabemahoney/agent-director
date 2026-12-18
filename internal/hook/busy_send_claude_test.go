@@ -1413,11 +1413,14 @@ func TestClaudeForcedWake(t *testing.T) {
 	for _, tc := range []struct {
 		name, state string
 		dialog      bool
+		compaction  bool
 	}{
 		{name: "idle", state: store.StateWaiting},
 		{name: "a running turn", state: store.StateWorking},
 		{name: "a permission Dialog", state: store.StateCheckPermission, dialog: true},
 		{name: "a question", state: store.StateAskUser},
+		// b.syg: force bypasses a genuine owned-hook hold; ordinary wakes do not.
+		{name: "compaction", state: store.StateWaiting, compaction: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newWakeEnv(t, tc.state)
@@ -1426,7 +1429,17 @@ func TestClaudeForcedWake(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if tc.compaction {
+				e.fire(t, e.compactionPayload(t, hook.EventNamePreCompact, "manual", nil))
+				e.requireCompactionHold(t)
+			}
 			e.admit(t, "m1", "hello")
+			if tc.compaction {
+				e.assertCompactionWait(t, "m1")
+				if got := e.wake(t); got != "" {
+					t.Fatalf("ordinary wake during compaction = %q; want nothing before force", got)
+				}
+			}
 			c := e.force(t)
 			if o := e.observe(t); o.HeldCount != 0 {
 				t.Fatalf("Held %d after the force's claim; want 0", o.HeldCount)
@@ -1455,6 +1468,16 @@ func TestClaudeForcedWake(t *testing.T) {
 			}
 			if got := e.wake(t); got != "" {
 				t.Errorf("a later callback before the sighting wrote %q; want nothing", got)
+			}
+			if tc.compaction {
+				e.requireCompactionHold(t)
+				e.admit(t, "ordinary", "outside the force cutoff")
+				if got := e.wake(t); got != "" {
+					t.Errorf("ordinary follower during compaction = %q; want nothing", got)
+				}
+				if r := e.result(t, "ordinary"); r.Class != store.BusySendClassHeld || r.Final || r.Forced {
+					t.Errorf("ordinary follower result = %+v; want non-Final unforced Held", r)
+				}
 			}
 			assertRowUnchanged(t, e.st, e.id, row)
 			if after, err := e.st.OpenPermissionRequestsForSpawn(e.id); err != nil || !reflect.DeepEqual(after, requests) {

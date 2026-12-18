@@ -17,7 +17,7 @@ A Go binary (plus an off-PATH operator tool, `agent-director-admin`) that:
   list.
 - **Internal Cursor gateway** — `agent-director cursor-host`, the direct pane process for a fresh, reused or resumed Cursor row; CLI-only launch plumbing, excluded from MCP discovery and dispatch.
 - **Internal tool Guard** — `agent-director tool-guard`, a CLI-only PreToolUse policy hook dispatched before ordinary startup; see [Guard decision boundary](#guard-decision-boundary-reusable-component).
-- **Hook entrypoint** — the same binary invoked by the agent on hook events (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure, Stop, StopFailure, Notification, SessionEnd, PermissionRequest, SubagentStart, SubagentStop), plus a covered Claude Launch's owned `FileChanged` wake and a covered or relay-on Claude Launch's `PostToolBatch` proof and covered steer ([The Claude route](#the-claude-route)).
+- **Hook entrypoint** — the same binary invoked by the agent on hook events (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure, Stop, StopFailure, Notification, SessionEnd, PermissionRequest, SubagentStart, SubagentStop), plus a covered Claude Launch's compaction hooks and owned `FileChanged` wake and a covered or relay-on Claude Launch's `PostToolBatch` proof and covered steer ([The Claude route](#the-claude-route)).
 - **Stdio MCP server** — same binary invoked as `agent-director serve --stdio`. Stdio transport, lifetime scoped to a single agent session.
 - **Operator tool** — a second binary, `agent-director-admin`, for
   `kill-finished`, `delete`, `forget-pid-namespace`, `migrate-journal`, `snapshot-store`, and the
@@ -7032,6 +7032,7 @@ its own table, in [The agent-aware hook classifier](#the-agent-aware-hook-classi
 | `SubagentStart`, `SubagentStop` | — | soft refresh — no state change; bumps `last_seen_at`; `idle_since` and the settle columns are untouched (`ApplySubagentLifecycle`). With relay on, a `SubagentStop` with an `agent_id` is preceded by the proof of that subagent's requests recorded before the hook started (`turn_end`; b.wbs). With an `agent_id` the soft refresh and the subagent's entry writes are one `BEGIN IMMEDIATE` transaction, the entry writes only when the row write applied (a `SubagentStop`'s are the stop, then its `background_tasks` listing's confirm, move and fill); no `agent_id`: the soft refresh alone, no entry (a session id is then recorded by today's rule). `ad.hook.fired` `upsert_outcome` is `updated` (committed), `no_change` (the gate did not hold; nothing written) or `error` (rolled back, row and entries as they were). One `ad.spawn.state_transition` (`soft_refresh` true) after the commit; the entry writes emit none |
 | `FileChanged` | registered only on a covered Launch | unchanged: no row write and, whatever the gate, no `ad.hook.ignored` (`upsert_outcome` `no_change`); the owned wake ([The Claude route](#the-claude-route)) |
 | `PostToolBatch` | registered on covered or relay-on Claude Launches | unchanged: no row write or `ad.hook.ignored` (`upsert_outcome` `no_change`); with relay on, qualified main-agent [batch proof](#claude-batch-proof-reusable-component) runs before covered steer ([The Claude route](#the-claude-route)) |
+| `PreCompact`, `PostCompact` | registered only on covered Claude Launches | known soft refresh; owned main-agent callbacks set or clear the [compaction hold](#claude-compaction-hold) in the lifecycle write's transaction |
 | unknown event | — | soft refresh + info-level log entry |
 | any state-tracking event (not `FileChanged` or `PostToolBatch`) | the gate does not apply (the hook's parent is not the row's recorded pane process, or the row records no pane) | unchanged; one `ad.hook.ignored` (for a `pending` row's SessionStart whose parent is the pane process's child, also one `ad.hook.pane_is_grandparent`; see "Pane is the hook's grandparent" in [Hooks move a row only for its own agent](#hooks-move-a-row-only-for-its-own-agent)) |
 | `SessionStart`, `SessionEnd` | the payload carries a non-empty `agent_id` (a subagent or in-process teammate), any reason or source | unchanged, decided before the gate; one `ad.hook.ignored` `subagent_event` (none when no row has the id) |
@@ -7362,9 +7363,11 @@ It uses structured transcript records, never error prose or pane content.
 - *Wake hint.* The committing transaction selects the current covered-Claude
   wake path only with Held > 0, Awaiting = 0, no request holding the row
   (`holdsRowSQL`; see the [row-hold rule](caller-contract.md#permission-row-holds)),
-  and no active force or pause hold. Only a confirmed commit returns the hint;
-  the checker touches it once, and only the owned `FileChanged` callback can
-  deliver. Failed or ambiguous commits grant no hint. A lost touch is not retried by later reads of that ended
+  and no active force, pause or [compaction hold](#claude-compaction-hold).
+  Only a confirmed commit returns the hint; the checker uses the guarded
+  ordinary notification once, and only the owned `FileChanged` callback can
+  deliver. Failed or ambiguous commits grant no hint. A lost touch is not
+  retried by later reads of that ended
   turn; Held work waits for another eligible event. This is the one read-side
   signalling exception, not a durable wake obligation. Same-context
   [predecessor history](#claude-end-report-correlation) survives recovery.
@@ -11042,6 +11045,10 @@ as the twelve state-tracking entries.
 `Resolved.BusySendCovered || Resolved.RelayMode == "on"` adds one synchronous
 exec-form `PostToolBatch` entry with no matcher or timeout. It serves
 [batch proof](#claude-batch-proof-reusable-component) and covered steer.
+Covered Claude also receives synchronous exec-form `PreCompact` and
+`PostCompact` entries, with no matcher, timeout or async option; they use the
+same captured executable. Their classification is a soft refresh, never a
+turn start or lifecycle transition. See [Claude compaction hold](#claude-compaction-hold).
 Typed relay-off Launches receive none of these extra entries. Existing running
 Launches acquire these registrations only on relaunch or resume. Claude starts
 its settings watch during process setup, before SessionStart. **Must use:** settings and
@@ -11068,8 +11075,10 @@ Launch whose token or home names no wake path fails composition before file
 preparation or row writes.
 
 **Authority.** Every callback first passes `claudeRouteFacts`: a main-agent
-hook (no `agent_id`, which alone tells it apart, since a subagent's or
-background agent's callback reports the parent's session and transcript)
+hook (no `agent_id`; a subagent's or background agent's callback otherwise
+reports the parent's session and transcript, with the
+[compaction attribution limit](caller-contract.md#covered-claude-compaction)
+on Claude Code 2.1.280–2.1.322)
 whose gate holds, on a covered, unended current Launch
 with route `claude_hooks` and a wake path, from that Launch's recorded session
 (`claudeCallbackSession`: the transcript-path session equals it, and a payload
@@ -11104,7 +11113,8 @@ touches no file; complete stderr output alone gives exit 2.
 After its own durable write applies, the synchronous SessionStart recovers an
 abandoned force. For a settings-safe path, `writeClaudeWatchPath` then emits
 no `watchPaths` and calls `resignalClaudeWake`, which reads fresh gated facts
-and touches once only for eligible Held Messages. It suppresses a separate
+and uses the [guarded ordinary notification](#claude-compaction-hold) once
+only for eligible Held Messages. It suppresses a separate
 touch from force recovery on this route. An empty inbox touches nothing;
 a failed touch is logged and leaves custody unchanged. A send commits before
 its own single touch. These hints serve admissions after the async claim;
@@ -11120,8 +11130,8 @@ another hook restarting the watcher, after the one-shot async claim, are the
 [caller-contract gaps](caller-contract.md#wake-delivery-gaps).
 
 A main `Stop`, `StopFailure` or idle-prompt `Notification` whose write applied
-also touches while Messages are Held and the awaiting count is 0, or while
-a force abandoned by its call still claims them (`resignalClaudeWake`,
+also hints outside a compaction hold while Messages are Held and the awaiting
+count is 0, or while a force abandoned by its call still claims them (`resignalClaudeWake`,
 `claudeForceAbandoned`: past its recorded call deadline with no call end,
 compared in milliseconds as the release compares it). The wake can then
 finish that force before ordinary delivery. A touch claims and emits nothing
@@ -11197,20 +11207,23 @@ The route's steps:
   its Results can carry the sticky `wait_turn_raced`. A steer's is not: it
   goes into the running turn, so a complete steer ends
   `handed_over_not_proven`, or `confirmation_off` unconfirmed. For a wake only
-  `waiting` is eligible. `working` waits `turn_running`; a request that
+  `waiting` is eligible. A request that
   [holds the row](caller-contract.md#permission-row-holds), `check_permission`
-  or `ask_user` waits `dialog`; `pending` waits
+  or `ask_user` waits `dialog`. An applicable [compaction hold](#claude-compaction-hold)
+  waits `compaction` after lifecycle/dialog guards and before running-turn
+  readiness or the steer early return. `working` waits `turn_running`; `pending` waits
   `agent_starting`, as does a spawn or reuse whose arguments carry a startup
   prompt until the Turn Start counter reaches 1, so that prompt goes first. An
   awaiting obligation or any other state waits `readiness_unknown`; an ended
   Launch or row waits `launch_ended`; a lost gate, coverage or route waits
   `route_unavailable`. A forced wake keeps only the Launch's own waits
   (`launchWait`: route authority, lifecycle and the startup prompt first) and
-  skips the readiness ones (Dialog, running turn, awaiting, not `waiting`);
+  skips the readiness ones (Dialog, compaction, running turn, awaiting,
+  not `waiting`);
   the force issue guard judges order, owner, revision, destination and the
   call and pause fences, and records each prompt's current turn and
-  permission facts. A steer keeps the Launch's own waits and `dialog`, and
-  skips the running turn, an awaiting obligation (such as an earlier
+  permission facts. A steer keeps the Launch's own waits, `dialog` and
+  `compaction`, and skips the running turn, an awaiting obligation (such as an earlier
   complete steer still lacking take evidence) and every other state; the
   store's guards still judge order, transport, turn, helper and pause fence.
 - `Authorize` re-reads the facts and refuses (`readiness_unknown`) when the
@@ -11304,6 +11317,75 @@ Replacement on verified
 exit alone is not offered, since a live Launch's unresolved prompt still owns
 its conversation. Fencing and exit evidence are
 [lifecycle custody](#lifecycle-custody-and-exit-evidence)'s.
+
+### Claude compaction hold
+
+The hold is an optional private member of `state_evidence`, independent of
+lifecycle confirmation. It adds no schema, public field, state, wait value,
+result class or error. It binds to the covered current unended `claude_hooks`
+Launch's token, life, session and parent PID/start identity. `Handle` excludes
+callbacks carrying `agent_id` and requires consistent payload/path sessions;
+the store repeats the existing HookGate ownership and route checks.
+
+**Must reuse** `SampleClaudeCompaction` and the gated set/clear operations in
+`internal/store/claude_compaction.go`. An owned `PreCompact` increments a
+generation and sets the hold in the lifecycle transaction. Every clearing
+callback samples that generation at entry, before lifecycle writes or
+writer-lock waits, and clears only the same active generation and binding
+under its committing lock. An absent hold supplies a bound generation-zero
+sample; an inactive record retains its generation, so an older clear cannot
+erase a newer hold. No provider `prompt_id` is treated as
+a compaction operation ID. Main `Stop`/`StopFailure` clears also retain their
+independent [current-end guard](#claude-end-report-correlation).
+
+Clears are owned `PostCompact`, compact `SessionStart`, current main
+`Stop`/`StopFailure`, later main `UserPromptSubmit`, and Launch end or
+replacement. Compact SessionStart preserves an active turn and can carry
+the binding across its session update; a real noncompact session rotation
+drops it. `SubagentStop` never clears. Both completion orders are idempotent:
+only the first successful clear can hint, after checking idle eligibility,
+Held work, no awaiting input or request [holding the row](caller-contract.md#permission-row-holds),
+and no pause fence or running force. Completion
+does not invent a turn end. The measured manual provider order is in
+[Hooks](hooks.md#busy-send-delivery-to-a-covered-claude-launch).
+
+Setting or clearing and refreshing Held waits share one transaction. Every
+Held-wait writer, including coordinator no-issue writes, claim release,
+completion/order and force settlement, rederives from current facts under
+its writer lock. Lifecycle, request/state `dialog`, owner `handover_in_progress` and follower
+`earlier_message` precedence remains; an unchanged cause keeps `since`.
+Route eligibility, claim and issue, and Held-wait refresh put a request row
+hold or raw `check_permission`/`ask_user` before compaction. Initial admission
+checks only those raw states, so it may first record `compaction` while a
+request holds the row, until refresh; either wait bars delivery. On clear,
+a still-working Wait Turn becomes `turn_running`. Claim and pre-output issue
+transactions independently recheck compaction; steer cannot bypass it.
+Explicit force retains its existing bypass.
+
+**Must reuse** `Store.NotifyBusySendOrdinary` for ordinary wake hints. It
+rechecks compaction and synchronously touches the caller-selected endpoint
+under the writer lock, closing the snapshot-to-touch interval. An empty
+endpoint, missing published binding or active compaction hold is a quiet
+no-op. A changed endpoint alone does not suppress the hint. Other read and
+touch errors retain the caller's best-effort hint policy. The touch adapter
+must not reenter the same Store. End/completion writers reuse the
+connection-level helper under their existing lock and event-specific guards.
+Admission, SessionStart, idle/end hints, transcript recovery and abandoned
+or ended-force cleanup use this guard. Only explicit live-force notification
+bypasses it; a hint grants no input authority.
+
+Non-clearing evidence rebuilds preserve the independently bound member,
+including tool/child activity, permissions, transcript recovery and the
+separate stale-permission repair builder. Hold writes change no lifecycle
+confirmation, state timestamp or turn-start count. Pending/terminal writes,
+noncompact session rotation and failed resume/reuse restoration drop it;
+a new launch never inherits or revives it. There is no timer or timeout.
+The [caller-visible limits](caller-contract.md#covered-claude-compaction)
+cover missing completion, old shared-store writers, indistinguishable child
+callbacks on Claude Code 2.1.280–2.1.322, and a completion first arriving after
+the next compaction starts. Generation fencing covers callbacks already in
+progress, not that last provider-order ambiguity. Automatic and aborted
+compaction remain unmeasured.
 
 ### Claude signal qualification
 
@@ -20138,7 +20220,7 @@ agent-aware hook classifier](#the-agent-aware-hook-classifier)) calls.
 | `ad.busy_send.lease_maintenance_failed` | `ad_store` | Audit-only, fail-soft diagnostic for unexpected helper lease maintenance failures; never changes the caller result. Carries only fixed-text `source`, `operation` (`tombstone`, `issue_gc`, `retention_gc`) and `error_class` (`permission`, `no_space`, `read_only`, `io`, `unexpected`) in addition to the standard envelope; no raw error, path, identity or token. Reporting shares the caller context and is capped by the 1 s immediate-work budget. Ordinary contention, cancellation, deadlines, absent directories and existing final names stay quiet. |
 | `ad.admin.forget_pid_namespace` | `ad_admin` | One per admitted non-check-only namespace-repair attempt, including refusal or failure; none for help, malformed arguments or check-only. Fail-soft. Carries `pid_namespace`, `outcome` (`cleared`, `refused`, `failed`), `reason` (empty on success, the safety refusal reason, or `store_failed`), `matched_rows`, `cleared_rows`, `counts_by_role`, `instance_ids` (sorted distinct original ids, non-null), `skipped_other_users` and AD-collected `caller_process`, `pid`, `hostname`, `user`, plus `source`. No `check_only` field. |
 | `ad.launch.exit_refused` | `ad_busy_send_exit` | Final exit judgement refusal for `resume`, `spawn` (reuse), covered `delete`, keyless `pause` and `kill`; kill is informational and pause emits once at its final refusal under its shutdown budget. No transient pause polls or claim replays. Fail-soft. Carries `instance_id`, `verb`, `cause`, `role`, `pid`, `recorded_pid_namespace`, `reader_pid_namespace` and `source`. Process fields are null when no process is identified; namespaces are null when absent or unknown. Reader namespace is the judgement's captured value. No caller fields. |
-| `ad.hook.fired` | `ad_hook` | One per `agent-director hook` invocation — records the hook payload and caller identity (SR-A-2.1, Epic 1) |
+| `ad.hook.fired` | `ad_hook` | One per `agent-director hook` invocation — records selected hook metadata and caller identity, not the payload. SessionStart's payload `source` (`startup`, `resume`, `clear` or `compact`) is absent; the record's `source: "ad_hook"` names its emitter. |
 | `ad.hook.ignored` | `ad_hook` | Exactly one per state-tracking hook SR-22.9 did not apply (see [Hooks move a row only for its own agent](#hooks-move-a-row-only-for-its-own-agent)); never for the owned `FileChanged` or `PostToolBatch` ([The Claude route](#the-claude-route)). Fail-open: a trail-write failure changes nothing and the hook still exits 0. Emitted by `emitIgnored` (`internal/hook/gate.go`) on the hook path and by `emitNoExecForm` (`internal/hook/noexec.go`, called from `cmd/agent-director`'s no-verb run through `hook.HandleNoExecForm`); both build the fields with `ignoredFields`. Carries `instance_id`, `hook_event`, `reason` (one of four: `pid_mismatch`: the hook's parent process, with its start time, is not the row's recorded pane process; `no_pane_recorded`: the row records no pane, for a SessionStart only after its bounded wait for the launch's identity write; `subagent_event`: a SessionStart or SessionEnd whose payload carries a non-empty `agent_id`, decided before any write; `no_exec_form`: a no-verb run given a hook payload on stdin, from a Claude Code that does not run exec-form hooks, written with no store access, so `row_session_id` and `row_pane_pid` are always null and `instance_id` is null when the environment has none or an invalid one), `parent_pid`, `parent_command` (the parent's command name from `probe.CommandNameReader`, read only for this record; null when unreadable), `hook_session_id` (null when the payload gives none), `row_session_id` and `row_pane_pid` (from one read of the row; null when the row records none or the read fails). On the hook path, not written for a hook whose id has no row (`subagent_event` included), or for a SessionStart that lost to a changed row twice; `no_exec_form` reads no row and is always written. No `ad.hook.fired` accompanies a `no_exec_form` record. Never another row's id or any session-environment content (SR-14, SR-15) |
 | `ad.hook.pane_is_grandparent` | `ad_hook` | One per SessionStart refused with `pid_mismatch` on a `pending` row whose pane process is the hook's grandparent (b.9n6, b.zde; see "Pane is the hook's grandparent" in [Hooks move a row only for its own agent](#hooks-move-a-row-only-for-its-own-agent)), written by `emitPaneIsGrandparent` (`internal/hook/gate.go`) right after that hook's `ad.hook.ignored`; not once-only. Carries `instance_id`, `pane_pid` (the row's pane process), `pane_command` (its command name; null when unreadable), `parent_pid` and `parent_command` (the `ad.hook.ignored` record's values), `advice` and `source`. The event name is the contract and claims only that structure; `advice` is supplementary English naming both causes (a launcher that does not exec, a hook run through a shell), chosen by the row's agent: a Claude row's also names `[launch] claude_path`, a Codex row's names the `codex` program, the launcher case and `[launch] codex_path`. Fail-open; it changes nothing else. Never another row's id or any session-environment content (SR-14, SR-15) |
 | `ad.spawn.state_transition` | `ad_spawn_store` | One per applied hook write, including same-state and soft-refresh writes, per authenticated `InsertCursorRequest` admission after COMMIT (prior state to `check_permission`, `PermissionRequest`, `soft_refresh=false`), per Cursor tool proof that moves its row after COMMIT (`CommitCursorProof` through `proveCursorTool`, only while a prompt turn is open and no rotation is under way, and never for a request whose retained decision is deny: `check_permission` to `working`, `PostToolUse`, or `PostToolUseFailure` for validated failed MCP invocation (`Ran=false`), `soft_refresh=false`; no `ad.hook.fired` accompanies it), per sampled Codex turn end after COMMIT (`EndCodexTurnSample`, from a selected read or `find-missing`: `working` to `waiting`, `task_complete`, `soft_refresh=false`, plus `cause` `codex_rollout_task_complete`; see "The Codex turn" under [The agent-aware hook classifier](#the-agent-aware-hook-classifier)), and per confirmed Codex readiness commit (`MarkCodexReadySample`: `pending` to `waiting`, `triggering_event_name=codex_ready`, `cause=codex_tui_readiness_marker`, `soft_refresh=false`, no hook event; see [Shared active checks](#shared-active-checks)). A sampled Claude turn end also emits one after confirmed COMMIT (`EndClaudeTurnSample`: `working` to `waiting`, `claude_terminal_error`, `soft_refresh=false`, `cause` `claude_transcript_terminal_error`; see "The Claude turn" above). Ignored hooks, failed admissions and unconfirmed readiness commits emit none. Ack/timeout writes do not change state. Spawn insert, terminal liveness moves, resume and reuse keep their own event contracts. |
@@ -26578,6 +26660,7 @@ backfill and at COMMIT), `dumpBeforeV21` (an older hop's dump without the
 core), `reapplyHops` (rerun the registered hops to the current version),
 `rewriteTableDDL` and `dbDump`'s omitted columns. `assertV21Backfill` checks
 complete covered snapshots and their absence on uncovered Launches.
+For legacy terminal-evidence setup, see [Legacy ended evidence](architecture-test-harness.md#legacy-ended-evidence).
 Input-import fixtures stay at genuine v15 rather than current-minus-one. Request factories,
 `SeedDecideFixtureAgent` optional RelayRequest seeds and `newPAEnvAgent`
 optional origin control provide reusable request-origin setup. Cursor reporter
@@ -26621,6 +26704,8 @@ attempts, so a refusal can show it stored nothing. Tests MUST use these rather
 than inline SQL. These helpers are fixture setup only; schema and migration
 tests own the tables. A test of a Held Message admits it through production
 (`AdmitBusySend` or `send-keys`), never a seed.
+
+For raw lifecycle snapshots, see the [test-harness fixtures](architecture-test-harness.md#raw-lifecycle-snapshots).
 
 `SeedBusySendPauseClaim` inserts one raw standing pause claim on the current
 Launch, skipping the claim's checks. Use it only for explicitly synthetic
@@ -28821,6 +28906,8 @@ reservations, so a held limit is reached without that many sends;
 `SeedBusySendCandidateProcess` seeds historical saved
 pane identity on an uncertain candidate without publishing it. Consumers use
 these helpers rather than inline SQL.
+
+For store inbox assembly, see [Store busy-send inbox fixtures](architecture-test-harness.md#store-busy-send-inbox-fixtures-reusable-test-fixtures).
 
 **Must use: conditional pause surface fixture.**
 [`pkg/api/apitest/busy_send_pause.go`](../pkg/api/apitest/busy_send_pause.go):
