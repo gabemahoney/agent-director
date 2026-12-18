@@ -4423,14 +4423,18 @@ still the one it read, so it knows the row has not changed since. As built:
   - `MarkPauseEndedIfSameLifeFrom(instanceID, examined, exit)` is the
     waiting-keys pause's deliberate-end writer after delivered `/exit` and
     verified same-launch process exit. It reuses `markEndedSetSQL` and
-    `terminalMarkIfSameLife`, keeping the live-state, Codex-agent and snapshot
-    guards, process evidence and atomic cleanup above. Instead of an end
-    report it requires complete exited-process evidence (positive pid and
+    `terminalMarkIfSameLife`, keeping the Codex-agent and snapshot guards,
+    process evidence and atomic cleanup above. It accepts a live row or a
+    `missing` row whose state and exited-process records prove the same
+    launch's process exit, checked under the write lock with keyless pause's
+    `keylessProcessMissing` guard. Instead of an end report it requires
+    complete exited-process evidence (positive pid and
     time, nonempty start identity) matching a recorded SessionStart or pane
     process. Missing evidence or a failed guard is `CondChanged`; it never
-    creates an end report or changes a terminal row. Waiting-keys pause without
-    an end report must use this writer through `markEndedSameLife`;
-    report-present pause and ordinary recovery keep their report-gated writer.
+    creates an end report or changes any other terminal row. Waiting-keys pause
+    without an end report or correcting `missing` must use this writer through
+    `markEndedSameLife`; other report-present pause and ordinary recovery keep
+    their report-gated writer.
   - `SetLivenessNoteIfSameLife(instanceID, examined, note)`: overwrites
     `liveness_note`, keeps `liveness_unverified_since` when set and sets it
     to `CURRENT_TIMESTAMP` when NULL. It writes even when `note` equals the
@@ -21852,8 +21856,9 @@ a verified deliberate exit without an end report. The recovery path is:
   Its wait starts only after `/exit` and Enter were delivered, rechecks the
   launch token and life, and accepts a verified recorded-process exit without
   a report through the private optional `pauseExitStore` capability
-  (`MarkPauseEndedIfSameLifeFrom`). A store without it keeps waiting for
-  `ended` or an end report until the timeout. Both paths share
+  (`MarkPauseEndedIfSameLifeFrom`), including when recovery already marked
+  that launch `missing` from the same process exit. A store without it keeps
+  waiting for `ended` or an end report until the timeout. Both paths share
   `markEndedSameLife` for cleanup reporting. [Busy signal pause](#busy-uncovered-codex-pause)
   has its own bounded completion without an end report.
 
@@ -24007,12 +24012,13 @@ for process exit and `decide` for relay delivery or legacy settlement:
    than the one the keys went to alone (a resume or a reuse rewrote the
    launch token or the life number; an adoption write that fills in the
    server or pane identity on the same launch does not count), and otherwise
-   verifies the recorded agent process is `ProcGone`. An end report uses
-   step 1's writer; without one, pause type-asserts the private optional
+   verifies the recorded agent process is `ProcGone`. A live row with an end
+   report uses step 1's writer; otherwise, pause type-asserts the private optional
    `pauseExitStore`. When present, `pauseExitEnd` routes the shared
    `markEndedSameLife` outcome through its `MarkPauseEndedIfSameLifeFrom`,
-   which requires complete exit evidence and the unchanged live Codex
-   snapshot. Without that capability, no move is attempted and the wait
+   which requires complete exit evidence and the unchanged Codex snapshot,
+   either live or marked `missing` from that launch's process exit.
+   Without that capability, no move is attempted and the wait
    continues under the end-report requirement.
    An applied move is success, a store error is `pause`'s error, and a nil
    process reader makes no move. `ctx.Done()` short-circuits the loop with

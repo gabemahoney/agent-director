@@ -160,7 +160,7 @@ func (s *Store) MarkMissingIfSameLife(instanceID string, examined RowSnapshot) (
 	args = append(args, liveStateGuardArgs()...)
 	args = append(args, snapshotMatchArgs(examined)...)
 	return s.terminalMarkIfSameLife("store: mark missing if same life", markMissingIfSameLifeSQL, args,
-		instanceID, DecisionReasonFindMissing, nil)
+		instanceID, DecisionReasonFindMissing, nil, nil)
 }
 
 // markEndedIfSameLifeSQL is MarkEndedIfSameLife's one statement: the mark's
@@ -241,7 +241,7 @@ var markEndedIfSameLifeSQL = markEndedSetSQL + `
 func (s *Store) MarkEndedIfSameLife(instanceID string, examined RowSnapshot) (priorState string, res CondResult, err error) {
 	args := endedIfSameLifeArgs(instanceID, examined, ProcessExit{})
 	return s.terminalMarkIfSameLife("store: mark ended if same life", markEndedIfSameLifeSQL, args,
-		instanceID, DecisionReasonEnded, nil)
+		instanceID, DecisionReasonEnded, nil, nil)
 }
 
 // MarkEndedIfSameLifeFrom is MarkEndedIfSameLife recording, in the move's own
@@ -253,14 +253,16 @@ func (s *Store) MarkEndedIfSameLife(instanceID string, examined RowSnapshot) (pr
 func (s *Store) MarkEndedIfSameLifeFrom(instanceID string, examined RowSnapshot, exit ProcessExit) (priorState string, res CondResult, recorded bool, err error) {
 	args := endedIfSameLifeArgs(instanceID, examined, exit)
 	priorState, res, err = s.terminalMarkIfSameLife("store: mark ended if same life", markEndedIfSameLifeSQL, args,
-		instanceID, DecisionReasonEnded, &recorded)
+		instanceID, DecisionReasonEnded, &recorded, nil)
 	return priorState, res, recorded && err == nil && res == CondApplied, err
 }
 
 // MarkPauseEndedIfSameLifeFrom records a waiting-keys pause's deliberate end
 // without requiring SessionEnd. Its caller must have delivered /exit and
-// verified the recorded agent's exit on the same Launch. The live Codex row
-// must still hold examined and record exit's complete pid/start identity.
+// verified the recorded agent's exit on the same Launch. The Codex row must
+// still hold examined and record exit's complete pid/start identity. A missing
+// row is eligible only with keyless pause's same-Launch process-exit evidence;
+// other terminal rows are unchanged.
 // Missing exit evidence or a failed guard is CondChanged, with nothing written.
 // Reuse this transaction and markEndedSameLife's outcome reporting for this
 // pause path: the state, process evidence and terminal cleanup commit together.
@@ -270,14 +272,19 @@ func (s *Store) MarkPauseEndedIfSameLifeFrom(instanceID string, examined RowSnap
 		return "", CondChanged, false, nil
 	}
 	statement := markEndedSetSQL + `
-  WHERE instance_id = ? AND ` + liveStateGuardSQL + ` AND ` + snapshotMatchSQL + `
+  WHERE instance_id = ? AND (` + liveStateGuardSQL + ` OR state = ?) AND ` + snapshotMatchSQL + `
     AND agent = '` + AgentCodex + `'
     AND ((COALESCE(pid, 0) = ? AND COALESCE(proc_starttime, '') = ?)
       OR (COALESCE(pane_pid, 0) = ? AND COALESCE(pane_starttime, '') = ?))`
-	args := endedIfSameLifeArgs(instanceID, examined, exit)
+	args := append(markEndedArgs(exit), instanceID)
+	args = append(args, liveStateGuardArgs()...)
+	args = append(args, StateMissing)
+	args = append(args, snapshotMatchArgs(examined)...)
 	args = append(args, exit.PID, exit.Start, exit.PID, exit.Start)
 	priorState, res, err = s.terminalMarkIfSameLife("store: end keys pause if same life", statement, args,
-		instanceID, DecisionReasonEnded, &recorded)
+		instanceID, DecisionReasonEnded, &recorded, func(row Spawn) bool {
+			return IsLiveState(row.State) || keylessProcessMissing(row, exit)
+		})
 	return priorState, res, recorded && err == nil && res == CondApplied, err
 }
 
@@ -314,8 +321,10 @@ func (s *Store) WithTerminalReportingContext(ctx context.Context) *Store {
 // statement stmt with args, and, when it applied, the close of the row's
 // requests with reason and of its subagent records at one instant, the commit
 // and the post-commit emits (writer find_missing). Their docs state each step.
-// recorded is terminalMarkOnConn's.
-func (s *Store) terminalMarkIfSameLife(errPrefix, stmt string, args []any, instanceID, reason string, recorded *bool) (priorState string, res CondResult, err error) {
+// recorded is terminalMarkOnConn's. An optional guard checks the fresh row
+// under the write lock, before any writes: process evidence has no version
+// advance, so a guard that reads it must share the terminal transaction.
+func (s *Store) terminalMarkIfSameLife(errPrefix, stmt string, args []any, instanceID, reason string, recorded *bool, guard func(Spawn) bool) (priorState string, res CondResult, err error) {
 	// The pool has one connection: everything below runs on conn, never
 	// through s.db, which would wait for it.
 	ctx := context.Background()
@@ -333,6 +342,19 @@ func (s *Store) terminalMarkIfSameLife(errPrefix, stmt string, args []any, insta
 			rollbackConn(ctx, conn)
 		}
 	}()
+
+	if guard != nil {
+		row, err := scanSpawn(conn.QueryRowContext(ctx, getSpawnSQL, instanceID), getSpawnErrs)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", CondAbsent, nil
+		}
+		if err != nil {
+			return "", 0, fmt.Errorf("%s: guard: %w", errPrefix, err)
+		}
+		if !guard(row) {
+			return "", CondChanged, nil
+		}
+	}
 
 	prior, res, closed, err := terminalMarkOnConn(ctx, conn, s.StoreID(), errPrefix, stmt, args, instanceID, reason, recorded)
 	if err != nil || res != CondApplied {
