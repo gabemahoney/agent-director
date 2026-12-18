@@ -62,6 +62,12 @@ const hookFileChanged hookEventName = "FileChanged"
 // covered parent's stdout may also return one Steer Turn prompt as additionalContext.
 const hookPostToolBatch hookEventName = "PostToolBatch"
 
+// hookPreCompact records a covered Claude launch's private compaction hold.
+const hookPreCompact hookEventName = "PreCompact"
+
+// hookPostCompact ends a covered Claude launch's matching compaction hold.
+const hookPostCompact hookEventName = "PostCompact"
+
 var matcherFields = map[hookEventName]bool{
 	hookPreToolUse:        true,
 	hookPermissionRequest: true,
@@ -222,6 +228,11 @@ func synthesizeSettings(r Resolved, cfg config.Config) (string, error) {
 		hooks[string(evt)] = []any{entry}
 	}
 	if r.BusySendCovered {
+		for _, event := range []hookEventName{hookPreCompact, hookPostCompact} {
+			hooks[string(event)] = []any{map[string]any{"hooks": []any{
+				map[string]any{"type": "command", "command": exe, "args": []string{"hook"}},
+			}}}
+		}
 		// b.ar9: this hook claims startup custody without a file notification.
 		// Both composers use these settings; unsafe matcher paths need it too.
 		// Like FileChanged, asyncRewake uses the provider's default timeout.

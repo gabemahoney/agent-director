@@ -249,7 +249,11 @@ func admitBusySend(ctx context.Context, conn *sql.Conn, storeID string, req Busy
 	if err != nil {
 		return BusySendAdmission{}, err
 	}
-	return BusySendAdmission{Outcome: BusySendAdmitted, Result: result, WakePath: p.wakePath}, nil
+	wake := p.wakePath
+	if p.compacting {
+		wake = ""
+	}
+	return BusySendAdmission{Outcome: BusySendAdmitted, Result: result, WakePath: wake}, nil
 }
 
 // busySendEligible is new-send eligibility after pair arbitration, in order:
@@ -357,6 +361,11 @@ func initialBusySendWait(ctx context.Context, conn *sql.Conn, p busySendPublishe
 	switch p.state {
 	case StateCheckPermission, StateAskUser:
 		return busySendInitialWait{reason: BusySendWaitDialog}, nil
+	}
+	if p.compacting {
+		return busySendInitialWait{reason: BusySendWaitCompaction}, nil
+	}
+	switch p.state {
 	case StateWorking:
 		return busySendInitialWait{reason: BusySendWaitTurnRunning}, nil
 	}

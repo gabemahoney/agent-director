@@ -809,6 +809,7 @@ func TestCoordinatorIssueCommitBoundary(t *testing.T) {
 // forbids output. At eligibility nothing is claimed; at the route's final
 // authority the claim is released. Either way the Message stays Held waiting
 // that exact cause, and the next eligible event delivers it.
+// b.syg: a compaction wait needs a real owned hold, cleared before the next event.
 func TestCoordinatorHonorsRouteWaits(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -832,9 +833,30 @@ func TestCoordinatorHonorsRouteWaits(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			e := newCoordEnv(t)
+			var opts []apitest.SpawnOption
+			var owner store.LaunchIdentity
+			if tc.wait == store.BusySendWaitCompaction {
+				owner = store.LaunchIdentity{Token: strings.ReplaceAll(uuid.NewString(), "-", "")[:16], Socket: apitest.TestSocket,
+					PaneID: apitest.TestPaneID, PanePID: apitest.TestPanePID, PaneStarttime: storefix.SeedPaneStarttime}
+				opts = append(opts, apitest.WithLaunchIdentity(owner))
+			}
+			e := newCoordEnv(t, opts...)
 			e.admit(t, "m1", "hello")
+			gate := store.HookGate{Event: "PreCompact", ParentPID: owner.PanePID, ParentStart: owner.PaneStarttime, SessionID: e.dest.SessionID}
+			if tc.wait == store.BusySendWaitCompaction {
+				if ok, err := e.st.SetClaudeCompactionHold(context.Background(), e.id, gate, e.clock.Now()); err != nil || !ok {
+					t.Fatalf("owned compaction hold = %v, %v; want true", ok, err)
+				}
+			}
 			tc.arrange(t, e)
+			var claims atomic.Int32
+			if tc.wait == store.BusySendWaitCompaction {
+				e.seam.observe = func(name string, _ context.Context) {
+					if name == "claim" {
+						claims.Add(1)
+					}
+				}
+			}
 			out, err := e.deliver(context.Background())
 			if err != nil || out.Kind != busysend.OutcomeNoIssue || out.Wait != tc.wait || (out.HandoverID != "") != tc.released ||
 				len(e.route.prepared()) != 0 {
@@ -843,9 +865,27 @@ func TestCoordinatorHonorsRouteWaits(t *testing.T) {
 			if r, got := e.result(t, "m1"), e.places(t); r.Wait == nil || r.Wait.Reason != tc.wait || !slices.Equal(got, []string{"held"}) {
 				t.Errorf("Result %+v, custody %v; want Held, waiting %s", r, got, tc.wait)
 			}
+			if tc.wait == store.BusySendWaitCompaction {
+				if got := claims.Load(); got != 0 {
+					t.Errorf("eligibility-wait Deliver made %d claim calls; want zero", got)
+				}
+				entry, err := e.st.SampleClaudeCompaction(e.id)
+				if err != nil || entry == nil || !entry.Active {
+					t.Fatalf("compaction completion entry = %+v, %v; want active hold", entry, err)
+				}
+				gate.Event = "PostCompact"
+				if ok, err := e.st.ClearClaudeCompactionHold(context.Background(), e.id, gate, entry, e.clock.Now()); err != nil || !ok {
+					t.Fatalf("owned compaction completion = %v, %v; want true", ok, err)
+				}
+			}
 			e.route.elig.Wait, e.route.authorize = "", nil
 			if out, err := e.deliver(context.Background()); err != nil || out.Kind != busysend.OutcomeIssued || len(e.route.prepared()) != 1 {
 				t.Errorf("next eligible event = %+v, %v; want the Message issued", out, err)
+			}
+			if tc.wait == store.BusySendWaitCompaction {
+				if got := claims.Load(); got != 1 {
+					t.Errorf("eligible Deliver after clear left %d claim calls; want one observed claim", got)
+				}
 			}
 		})
 	}

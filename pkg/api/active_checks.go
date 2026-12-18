@@ -817,7 +817,7 @@ func (r *activeReadStore) checkClaudeTurn(checked *activeCheckedRow) bool {
 		if wake != "" {
 			// Like a genuine hook's hint, a lost touch leaves Held work for
 			// a later eligible event. It is never delivery authority.
-			_ = store.TouchBusySendWake(wake)
+			notifyBusySendOrdinary(r.ctx, r.source, row.InstanceID, wake, nil)
 		}
 		return r.refreshRow(checked)
 	}

@@ -37,3 +37,36 @@ Do not add timing races or another subprocess launcher.
 
 Check-only snapshot tests hold no source descriptor in the capture process;
 use a child administrator when the parent retains a source connection.
+
+## Store lifecycle fixtures (reusable test fixtures)
+
+**Must use:** reuse these seeders for their stated synthetic cases.
+
+### Legacy ended evidence
+
+`seedLegacyEndedStateEvidence` (`internal/store/migration_fixtures_test.go`)
+models a historical terminal writer retaining optional evidence from real
+APIs: it changes only the raw state and confirmation value to `ended`.
+It never synthesizes a compaction member; restore tests establish the hold
+first and check that the prior lifecycle evidence is applicable.
+
+### Raw lifecycle snapshots
+
+`SeedRawLifecycleState` (`internal/testsupport/storefix/lifecycle.go`) changes
+only a fixture row's raw lifecycle state, without a hook, evidence rebuild,
+launch-end cleanup or Held-wait refresh. Use it for deliberately inconsistent
+lifecycle snapshots retaining independently established delivery metadata;
+tests of real lifecycle effects use the guarded writers instead.
+
+## Store busy-send inbox fixtures (reusable test fixtures)
+
+**Must use:** reuse this assembly for store-test inboxes.
+
+Store tests assemble inboxes through `newBusySendInbox` /
+`newBusySendInboxWithCapabilities` in `internal/store/busy_send_claim_test.go`.
+Their shared `newBusySendInboxSeeded` forwards `SpawnOption` values through
+`admissionAgentSeeded` in `busy_send_admission_test.go` to `apitest.SeedSpawn`;
+nil options retain the ordinary NULL pane-start default. `newCompactionInbox`
+in `busy_send_compaction_test.go` supplies `WithLaunchIdentity` for direct
+hold APIs, and `compactionGate` asserts the recorded PID/start/token/session
+without repairing the row.

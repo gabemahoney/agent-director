@@ -50,12 +50,20 @@ func newBusySendInbox(t *testing.T, texts ...string) *busySendInbox {
 // A nonnil snapshot arranges a different covering release at creation.
 func newBusySendInboxWithCapabilities(t *testing.T, capabilities *store.BusySendLaunchCapabilities, texts ...string) *busySendInbox {
 	t.Helper()
+	return newBusySendInboxSeeded(t, capabilities, nil, texts...)
+}
+
+// newBusySendInboxSeeded passes options to admissionAgentSeeded's SeedSpawn.
+// Existing inbox callers retain NULL pane starts through the nil-options path;
+// direct-hook fixtures may supply WithLaunchIdentity before any admission.
+func newBusySendInboxSeeded(t *testing.T, capabilities *store.BusySendLaunchCapabilities, options []apitest.SpawnOption, texts ...string) *busySendInbox {
+	t.Helper()
 	var snapshots []*store.BusySendLaunchCapabilities
 	if capabilities != nil {
 		snapshots = append(snapshots, capabilities)
 	}
 	s, path := storefix.OpenTempStore(t)
-	in := &busySendInbox{s: s, path: path, id: admissionAgent(t, path, filepath.Join(t.TempDir(), "wake"), snapshots...),
+	in := &busySendInbox{s: s, path: path, id: admissionAgentSeeded(t, path, filepath.Join(t.TempDir(), "wake"), options, snapshots...),
 		pair: store.BusySendPair{CallerUUID: uuid.NewString(), DeliveryRequestID: "req-1"}}
 	confirmed := true
 	for i, text := range texts {
