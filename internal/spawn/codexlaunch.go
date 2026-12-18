@@ -120,8 +120,8 @@ func composeCodexCommand(r Resolved, preTrust PreTrustOutcome, cfg config.Config
 //
 //	<codex> resume <session id> [replayed options] <settings block>
 //
-// Nothing of agent-director's stands before `resume` (Codex ignores settings
-// there) and `-i` of the replayed arguments comes only after the id. The
+// Replayed options and agent-director's settings use Codex's supported
+// placement after `resume <session id>`, including `-i` after the id. The
 // block is last before any `--`, so agent-director's question-tool setting
 // wins over stored arguments that turn the tool on. ComposeRelaunch first
 // extracts parsed session selectors and their owned values and drops the
