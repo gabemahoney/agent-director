@@ -878,7 +878,7 @@ func readinessKit(t *testing.T) string {
 		SourceArchive: runner.Digest([]byte("synthetic source")), InventorySHA256: runner.Digest([]byte("synthetic inventory")),
 		Files: map[string]string{},
 	}
-	for name := range contractInputs {
+	for _, name := range contractInputPaths() {
 		b, err := os.ReadFile(filepath.Join(source, name))
 		if err != nil {
 			t.Fatal(err)

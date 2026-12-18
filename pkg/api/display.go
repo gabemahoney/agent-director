@@ -410,7 +410,7 @@ func (read permissionRead) notePaneSample(row Spawn, sample store.PaneSample, at
 // idleScreenTimeout is shared by pane judgment and final reader projection.
 func idleScreenTimeout(view RelayView, row Spawn) time.Duration {
 	if row.IdleScreenTimeoutSeconds > 0 {
-		return time.Duration(row.IdleScreenTimeoutSeconds) * time.Second
+		return config.BoundedSeconds(int64(row.IdleScreenTimeoutSeconds), config.MaxIdleScreenTimeoutSeconds)
 	}
 	if view.idleScreenTimeout > 0 {
 		return view.idleScreenTimeout

@@ -53,6 +53,7 @@ type RelayView struct {
 	// Window is the effective relay window (relay.timeout_seconds), by which
 	// a request recorded before schema v7, with no settle instant on record,
 	// falls back.
+	// It is clamped as in RelayDeliverabilityCutoff, without applying a default.
 	Window time.Duration
 	// Deprecated: has no effect; a permission request never shows needs_intelligence.
 	NeedsIntelligenceTimeout time.Duration
@@ -185,6 +186,7 @@ type relayJudge struct {
 
 // newRelayJudge reads the caller's pid namespace through v once.
 func newRelayJudge(v RelayView) relayJudge {
+	v.Window = boundedRelayWindow(v.Window)
 	j := relayJudge{view: v}
 	if v.PIDNamespace != nil {
 		j.ns, j.nsKnown = v.PIDNamespace()

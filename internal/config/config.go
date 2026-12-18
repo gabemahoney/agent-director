@@ -170,15 +170,15 @@ type Relay struct {
 // EffectiveTimeoutSeconds returns the relay window that the hook poll loop's
 // deadline, decide's window, the send-keys guard window and the synthesized
 // per-hook `timeout` must all use: the configured TimeoutSeconds when
-// positive, and DefaultRelayTimeoutSeconds (86400) otherwise. It is the single
+// positive, capped at MaxRelayTimeoutSeconds, and DefaultRelayTimeoutSeconds
+// (86400) otherwise. It is the single
 // source of truth for the window so those boundaries can never disagree
 // (SR-1.3), and it never returns a zero or negative window (b.p48). It
-// performs no maximum check; Load refuses a negative value and one above
-// MaxRelayTimeoutSeconds (b.8q2), so a loaded config's window is always
-// between 1 and MaxRelayTimeoutSeconds.
+// caps Go-built values too; Load still refuses a negative value and one above
+// MaxRelayTimeoutSeconds rather than clamping file input.
 func (r Relay) EffectiveTimeoutSeconds() int {
 	if r.TimeoutSeconds > 0 {
-		return r.TimeoutSeconds
+		return min(r.TimeoutSeconds, MaxRelayTimeoutSeconds)
 	}
 	return DefaultRelayTimeoutSeconds
 }
@@ -402,8 +402,8 @@ type Store struct {
 	// fit in the 60 s between internal/hook's sessionStartWaitCap (540 s) and
 	// Claude Code's 600 s hook timeout: that holds at the default (at most
 	// 40 s) but not from about 15 s, when Claude Code can kill the hook. And
-	// the TS client ends a call after its callTimeoutMs (30 s by default), so
-	// a verb whose statements wait that long in total, one at 30 s or more
+	// the TS client ends a call after its callTimeoutMs (60 s by default), so
+	// a verb whose statements wait that long in total, one at 60 s or more
 	// or several shorter ones, is cut off before SQLite gives up. The
 	// Cursor gateway retries a busy tool-proof write for this long, but an
 	// interrupt, rotation, /exit or pause waits a fixed 3 s for it
@@ -730,7 +730,8 @@ func Default() Config {
 }
 
 // ConfigError wraps a config file read or parse failure with the path that
-// produced it. Callers can recover both via errors.As.
+// produced it. Callers in this module can recover both via errors.As;
+// external callers can recognize the outcome through ErrorName.
 type ConfigError struct {
 	Path string
 	Err  error
@@ -740,6 +741,9 @@ type ConfigError struct {
 func (e *ConfigError) Error() string {
 	return fmt.Sprintf("config %s: %v", e.Path, e.Err)
 }
+
+// ErrorName identifies a refused config without exposing its concrete type.
+func (*ConfigError) ErrorName() string { return "ErrConfigMalformed" }
 
 // Unwrap exposes the underlying error for errors.Is / errors.As.
 func (e *ConfigError) Unwrap() error {

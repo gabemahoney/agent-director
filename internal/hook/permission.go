@@ -10,6 +10,7 @@ import (
 	"math/rand"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/trail"
 	"github.com/google/uuid"
@@ -71,13 +72,14 @@ type relayClock struct {
 // newRelayClock is the relay hook's timing from hc: the kill instant is start
 // plus hc.RelayTimeout, or plus cfg's effective relay window (the value spawn
 // writes as the hook's timeout) when hc.RelayTimeout is not positive.
+// Both paths cap the window at config.MaxRelayTimeoutSeconds, including
+// Go-built config; valid fractional overrides retain their precision.
 func newRelayClock(hc HandleConfig, start time.Time) relayClock {
 	timeout := hc.RelayTimeout
 	if timeout <= 0 {
-		// A loaded config's window is at most config.MaxRelayTimeoutSeconds
-		// (b.8q2), so the conversion does not overflow.
-		timeout = time.Duration(hc.Cfg.EffectiveTimeoutSeconds()) * time.Second
+		timeout = config.BoundedSeconds(int64(hc.Cfg.EffectiveTimeoutSeconds()), config.MaxRelayTimeoutSeconds)
 	}
+	timeout = min(timeout, config.BoundedSeconds(config.MaxRelayTimeoutSeconds, config.MaxRelayTimeoutSeconds))
 	return relayClock{now: hc.clock(), killAt: start.Add(timeout)}
 }
 

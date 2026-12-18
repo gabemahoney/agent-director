@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/probe"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/tmux"
@@ -98,7 +99,7 @@ func (r *pauseRun) newKeylessBudget() (keylessBudget, context.CancelFunc) {
 	if parent == nil {
 		parent = context.Background()
 	}
-	deadline := pauseNow().Add(time.Duration(r.timeoutSeconds) * time.Second)
+	deadline := pauseNow().Add(config.BoundedSeconds(int64(r.timeoutSeconds), config.MaxPauseTimeoutSeconds))
 	ctx, cancel := context.WithDeadline(parent, deadline)
 	return keylessBudget{ctx: ctx, deadline: deadline}, cancel
 }

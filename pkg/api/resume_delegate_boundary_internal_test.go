@@ -4,14 +4,32 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/installversion"
 	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/resumedelegate"
 )
+
+// b.j8z: the saturating sum must receive a bounded, positive pre-trust wait.
+func TestResumeDelegateBudgetGoLockWaitBounds(t *testing.T) {
+	t.Parallel()
+	if strconv.IntSize < 64 {
+		t.Skip("an int cannot reach the whole-second duration maximum")
+	}
+	for _, seconds := range []int64{config.MaxPreTrustLockWaitSeconds, config.MaxPreTrustLockWaitSeconds + 1, math.MaxInt64} {
+		cfg := config.Default()
+		cfg.PreTrust.LockWaitSeconds = int(seconds)
+		if got := resumeDelegateBudget(cfg); got != time.Duration(math.MaxInt64) {
+			t.Errorf("resume budget with %d pre-trust seconds = %s; want saturated duration", seconds, got)
+		}
+	}
+}
 
 // CR4: the sender drains the whole producer stream but retains at most the
 // same full-wire MaxBytes the encoder and decoder accept, across write chunks.

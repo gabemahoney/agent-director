@@ -235,7 +235,9 @@ func TestSynthesizeSettingsRelayTimeout(t *testing.T) {
 	const exe = "/opt/ad/bin/agent-director"
 	withStubExe(t, exe)
 	for _, tc := range []struct{ configured, want int }{
-		{config.DefaultRelayTimeoutSeconds, 86400}, {3600, 3600}, {config.MaxRelayTimeoutSeconds, 2147483}, {0, 86400}, {-5, 86400},
+		{config.DefaultRelayTimeoutSeconds, 86400}, {3600, 3600}, {config.MaxRelayTimeoutSeconds, 2147483},
+		{config.MaxRelayTimeoutSeconds + 1, 2147483}, // b.j8z: Go-built provider timeout is capped too.
+		{0, 86400}, {-5, 86400},
 	} {
 		cfg := config.Default()
 		cfg.Relay.TimeoutSeconds = tc.configured

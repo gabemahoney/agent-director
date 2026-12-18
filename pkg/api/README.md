@@ -80,6 +80,10 @@ func main() {
 `Version` reads build metadata without store or tmux access. Use `List` to
 check store access.
 
+`New` config refusals classify as `ErrConfigMalformed` through
+`pkg/api/errnames.Classify`, including after wrapping with `%w`. There is no
+public sentinel for this outcome.
+
 `New` can use absolute `Options.ConfigPath` and `Options.StorePath` with
 HOME unset, empty or relative. Only paths that need HOME require it:
 the default config path, `~/` values, relative config `db_path` or
@@ -804,6 +808,13 @@ The exported functions `api.Decide`, `api.Status`, `api.Get`, `api.List` and
 `api.GetPermission` take a `RelayView`, and `api.SendKeys`,
 `api.RecordPaneAnswer` and `api.Pause` (`PauseEnv`) an env holding one (the
 `Client` methods pass their own); `DecideResult` embeds `RequestDelivery`.
+Direct relay windows, including the cutoff helpers, clamp to 0 through
+2147483 seconds and preserve valid subsecond values. Direct `api.Pause`
+timeouts cap at 9223372036 seconds without applying a default. After exit
+keys, a nonpositive timeout times out at the first unsuccessful state check.
+Signal paths may instead refuse with `ErrSpawnNotPausable` and
+`budget_exhausted` before signalling. Config files still refuse values
+outside their documented ranges.
 
 ---
 

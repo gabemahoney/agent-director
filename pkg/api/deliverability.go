@@ -2,6 +2,8 @@ package api
 
 import (
 	"time"
+
+	"github.com/gabemahoney/agent-director/internal/config"
 )
 
 // This file holds the relay's time-based boundaries: the deliverability,
@@ -31,6 +33,12 @@ import (
 // shrinking a 24h (or even a 600s) window.
 const RelayKillSafetyMargin = 1 * time.Second
 
+// boundedRelayWindow preserves duration precision while applying the same
+// ceiling as the config's whole-second conversion, before margin arithmetic.
+func boundedRelayWindow(window time.Duration) time.Duration {
+	return max(0, min(window, config.BoundedSeconds(config.MaxRelayTimeoutSeconds, config.MaxRelayTimeoutSeconds)))
+}
+
 // RelayDeliverabilityCutoff returns the created_at cutoff instant that
 // separates deliverable from undeliverable permission requests at time now: a
 // row is deliverable iff its created_at is strictly after this cutoff. The
@@ -43,12 +51,11 @@ const RelayKillSafetyMargin = 1 * time.Second
 // obtain the cutoff from this function and pass it in as a parameter, so the
 // boundary + safety-margin logic is never restated in SQL or anywhere else.
 //
-// effectiveWindow is the already-resolved relay window; callers MUST obtain it
-// from config.Relay.EffectiveTimeoutSeconds (Epic 1's accessor) — this function
-// deliberately takes the resolved value rather than the config type so it
-// stays free of internal-package references and never restates the
-// non-positive → DefaultRelayTimeoutSeconds fallback rule.
+// effectiveWindow is clamped to [0, 2147483 seconds] before arithmetic.
+// Values within that range retain their subsecond precision; no default is
+// applied. Client methods resolve the configured default before calling.
 func RelayDeliverabilityCutoff(now time.Time, effectiveWindow time.Duration) time.Time {
+	effectiveWindow = boundedRelayWindow(effectiveWindow)
 	return now.Add(-(effectiveWindow - RelayKillSafetyMargin))
 }
 
@@ -56,7 +63,7 @@ func RelayDeliverabilityCutoff(now time.Time, effectiveWindow time.Duration) tim
 // permission-request row, whether the relay window that would deliver its
 // decision has elapsed. It is a pure function of stored row state plus config
 // plus an injected clock (SR-2.3): the row's created_at, the effective relay
-// window (resolved via Epic 1's accessor by the caller), and the
+// window (clamped as in RelayDeliverabilityCutoff), and the
 // caller-supplied now. The verdict is computable without the dead hook ever
 // writing anything (SR-2.2).
 //
@@ -166,7 +173,7 @@ func RelayRequestUndeliverable(createdAt time.Time, effectiveWindow time.Duratio
 // (relayHookSettledAt), so the arithmetic is stated once and the two cannot
 // drift apart.
 func relayGuardHold(effectiveWindow time.Duration) time.Duration {
-	return effectiveWindow + RelayKillSafetyMargin + createdAtResolution
+	return boundedRelayWindow(effectiveWindow) + RelayKillSafetyMargin + createdAtResolution
 }
 
 // createdAtResolution is the storage resolution of a permission request's

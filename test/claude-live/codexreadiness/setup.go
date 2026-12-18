@@ -207,6 +207,9 @@ func Setup(ctx context.Context, r *runner.Run, o Options) (c Campaign, err error
 	if c.Contract, err = LoadProfile(r.Kit); err != nil {
 		return c, err
 	}
+	if err = c.Contract.validateKitInputs(c.Kit); err != nil {
+		return c, err
+	}
 	if err = readJSON(r.Kit, "qualification/source.json", &c.Product); err != nil {
 		return c, err
 	}
@@ -419,6 +422,9 @@ func verifyCampaign(ctx context.Context, r *runner.Run, c Campaign, o Options) e
 	}
 	k, err := r.VerifyCandidate(ctx, true)
 	if err != nil {
+		return err
+	}
+	if err := c.Contract.validateKitInputs(k); err != nil {
 		return err
 	}
 	p, err := qualification.LoadProductSource(r.Kit, "qualification/source.json")
