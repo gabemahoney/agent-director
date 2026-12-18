@@ -1422,6 +1422,12 @@ export interface NotResumableDetails {
     cause: "covering_version_unavailable";
     provider: string;
 }
+/** ErrSessionInUse's errDetails: one observed holder in this store, not a lease. */
+export interface SessionInUseDetails {
+    session_id: string;
+    holder_instance_id: string;
+    holder_state: "pending" | "waiting" | "working" | "ask_user" | "check_permission";
+}
 /** Parameters for relaunching the latest session. */
 export interface ResumeParams extends AgentDefaultParams {
     /** Delivery for this Claude launch only; omission reads its recorded Template. Neither states busy_send or typed: ErrDeliveryMissing. Other agents leave delivery out. */

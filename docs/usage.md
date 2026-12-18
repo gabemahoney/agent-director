@@ -948,12 +948,11 @@ in `get`'s `prior_sessions`, but agent-director never resumes them, even when
 their transcript files exist. Same-agent reuse starts a fresh conversation;
 its next `resume` continues that new session. Agent-director adds no in-session
 picker and does not control the agent's own picker; its resume guarantee applies
-to launches it manages. See [Transcript recovery](caller-contract.md#transcript-recovery)
-for refusals and recovery.
+to launches it manages.
 
-The agent's own picker (`/resume`) can leave two rows recording one session.
-Don't resume the other row while one is live; see
-[Transcript recovery](caller-contract.md#transcript-recovery).
+If another live row records the session, `resume` returns `ErrSessionInUse`.
+See [Transcript recovery](caller-contract.md#transcript-recovery) for recovery
+and the guard's limits.
 
 For Cursor, resume keeps the saved arguments, environment, cwd, group labels,
 session and protected transcript, using the current configured `cursor_path`.
