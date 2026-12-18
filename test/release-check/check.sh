@@ -18,6 +18,7 @@
 #   test/driver/platform-env.sh, test/driver/sql.sh, test/driver/pane-hook.sh
 #   test/driver/stand-in-claude/claude, test/driver/stand-in-codex/codex
 #   skills/install-agent-director/install.sh
+#   skills/install-agent-director/schedule/   the five sweep schedule files
 #   payload/agent-director-linux-arm64          candidate mode only
 #   payload/agent-director-admin-linux-arm64    candidate mode only
 #
@@ -40,7 +41,7 @@
 #
 # install validates release.env and checks install.sh (and, in candidate
 # mode, both payload files) against it before it executes anything. Then it
-# feeds the checked install.sh to `bash -s` on stdin:
+# runs the checked install.sh as a file with schedule/ beside it:
 #
 #   published  -- --from-release $RELEASE_TAG --sha256 $AD_SHA256 --admin-sha256 $ADMIN_SHA256
 #   candidate  -- --binary <kit>/payload/agent-director-linux-arm64
@@ -235,18 +236,21 @@ install_verify() {
 }
 
 cmd_install() {
-    local kit script rc=0
+    local kit script install_tmp rc=0
     local args=()
     kit="$(kit_dir "$1")" || install_refuse "no kit directory at $1"
     load_release_env "$kit" || install_refuse "$env_error"
 
     # The installer runs from a private copy, so the bytes checked are the
     # bytes executed.
-    script="$(mktemp)" || install_refuse "no temporary file for $INSTALL_SH"
-    trap 'rm -f "$script"' EXIT
+    install_tmp="$(mktemp -d)" || install_refuse "no temporary directory for $INSTALL_SH"
+    trap 'rm -rf -- "$install_tmp"' EXIT
+    script="$install_tmp/install.sh"
     [[ -f "$kit/$INSTALL_SH" ]] || install_refuse "$INSTALL_SH is missing"
     cp -- "$kit/$INSTALL_SH" "$script" || install_refuse "$INSTALL_SH could not be copied"
     install_verify "$script" "$INSTALL_SH" "$INSTALL_SH_SHA256"
+    cp -R -- "$kit/skills/install-agent-director/schedule" "$install_tmp/schedule" ||
+        install_refuse "skills/install-agent-director/schedule could not be copied"
 
     if [[ "$RELEASE_CHECK_MODE" == published ]]; then
         args=(--from-release "$RELEASE_TAG" --sha256 "$AD_SHA256" --admin-sha256 "$ADMIN_SHA256")
@@ -256,7 +260,7 @@ cmd_install() {
         args=(--binary "$kit/payload/$AD_ASSET" --admin-binary "$kit/payload/$ADMIN_ASSET")
     fi
 
-    bash -s -- "${args[@]}" <"$script" || rc=$?
+    bash "$script" "${args[@]}" || rc=$?
     printf 'install: exit %d\n' "$rc"
     exit "$rc"
 }

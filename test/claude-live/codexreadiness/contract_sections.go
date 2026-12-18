@@ -9,12 +9,12 @@ import (
 
 const callerContractPath = "docs/caller-contract.md"
 
-// This classification belongs to the v34 oracle. Retaining a future scoped
+// This classification belongs to the v37 oracle. Retaining a future scoped
 // profile must retain its selector and classification if their semantics change.
 // New readiness cases and prose moved into excluded sections require review of
 // this table against phase.go, validate.go, startup.go and ResultMatches.
 // Keep whole sections, including shared-agent rules, rather than Codex sentences.
-var contractSectionsV34 = []struct {
+var contractSectionsV37 = []struct {
 	Heading string
 	Include bool
 	Reason  string
@@ -47,19 +47,19 @@ var contractSectionsV34 = []struct {
 	{"Permission relay", true, "Input and pane-inspection guards (phase.go)."},
 }
 
-// callerContractSectionsV34 selects exact bytes, in document order. Classify
+// callerContractSectionsV37 selects exact bytes, in document order. Classify
 // every top-level section so a new section cannot silently escape review.
 // The preamble is included because it owns shared retry/cleanup/input rules.
-func callerContractSectionsV34(doc []byte) ([]byte, error) {
+func callerContractSectionsV37(doc []byte) ([]byte, error) {
 	if !utf8.Valid(doc) || !bytes.HasPrefix(doc, []byte("# Caller contract\n")) {
 		return nil, fmt.Errorf("invalid caller contract title or encoding")
 	}
-	rules := make(map[string]bool, len(contractSectionsV34))
-	for _, section := range contractSectionsV34 {
+	rules := make(map[string]bool, len(contractSectionsV37))
+	for _, section := range contractSectionsV37 {
 		rules[section.Heading] = section.Include
 	}
 	seen := make(map[string]bool, len(rules))
-	selected := []byte("codex-readiness-caller-contract-sections-v34\n")
+	selected := []byte("codex-readiness-caller-contract-sections-v37\n")
 	include := true
 	var fence byte
 	fenceSize := 0
@@ -107,7 +107,7 @@ func callerContractSectionsV34(doc []byte) ([]byte, error) {
 	if fence != 0 {
 		return nil, fmt.Errorf("unterminated caller contract fence")
 	}
-	for _, section := range contractSectionsV34 {
+	for _, section := range contractSectionsV37 {
 		if !seen[section.Heading] {
 			return nil, fmt.Errorf("missing caller contract section %q", section.Heading)
 		}

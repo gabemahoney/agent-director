@@ -10,7 +10,7 @@ import (
 const (
 	// Codex startup hooks lag accepted input: 953 false-unconfirmed sends on
 	// 2026-11-18 through 2026-11-25 had p50 10.7s and p95 16s. Allow 20s,
-	// leaving nominal transport headroom under the TS client's 30s default.
+	// leaving nominal transport headroom under the TS client's 60s default.
 	codexLegacySubmissionTimeout = 20 * time.Second
 	// Claude's first UserPromptSubmit waits for the user's SessionStart hooks.
 	// Host trails on 2026-12-09..10 showed up to 7.85s from Enter to turn start;

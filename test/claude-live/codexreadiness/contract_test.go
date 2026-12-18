@@ -26,7 +26,7 @@ func TestCodexReadinessContractDiagnostic(t *testing.T) {
 	doc = []byte(strings.Replace(string(doc), "## Ordinary text submission\n", "## Ordinary text submission\n\nChanged send contract.\n", 1))
 	putTestFile(t, path, doc)
 	_, err = LoadProfile(kit)
-	selected, selectErr := callerContractSectionsV34(doc)
+	selected, selectErr := callerContractSectionsV37(doc)
 	if selectErr != nil {
 		t.Fatal(selectErr)
 	}
@@ -160,7 +160,7 @@ func TestCodexReadinessSectionBoundaries(t *testing.T) {
 				p.Inputs = maps.Clone(base.Inputs)
 				p.CallerContract = bytes.Replace(base.CallerContract, heading, []byte("## Notes\n\n"+fence+"\n"), 1)
 				p.Inputs[callerContractPath] = runner.Digest(p.CallerContract)
-				_, err := callerContractSectionsV34(p.CallerContract)
+				_, err := callerContractSectionsV37(p.CallerContract)
 				if err == nil || err.Error() != "unterminated caller contract fence" {
 					t.Fatalf("unterminated fence selection: %v", err)
 				}
@@ -178,8 +178,8 @@ func TestCodexReadinessSectionBoundaries(t *testing.T) {
 			}
 			block := "\n" + fence + "markdown\n## Ordinary text submission\n" + fence + "\n"
 			doc := bytes.Replace(base.CallerContract, heading, append(append([]byte{}, heading...), []byte(block)...), 1)
-			selected, err := callerContractSectionsV34(doc)
-			original, originalErr := callerContractSectionsV34(base.CallerContract)
+			selected, err := callerContractSectionsV37(doc)
+			original, originalErr := callerContractSectionsV37(base.CallerContract)
 			if err != nil || originalErr != nil || !bytes.Equal(selected, original) {
 				t.Fatalf("fenced heading changed section boundaries: %v %v", err, originalErr)
 			}
@@ -191,7 +191,7 @@ func TestCodexReadinessSectionBoundaries(t *testing.T) {
 			}
 			block = "\n" + fence + "markdown\n## Notes\nretained fenced content\n" + fence + "\n"
 			doc = bytes.Replace(base.CallerContract, heading, append(append([]byte{}, heading...), []byte(block)...), 1)
-			selected, err = callerContractSectionsV34(doc)
+			selected, err = callerContractSectionsV37(doc)
 			if err != nil || !bytes.Contains(selected, []byte(block)) || bytes.Equal(selected, original) {
 				t.Fatalf("fence hid depended-on bytes: %v", err)
 			}
@@ -265,8 +265,8 @@ func TestCodexReadinessSectionProfileFormats(t *testing.T) {
 		})
 	}
 	// New payloads cannot reinterpret a historical whole-file profile, even
-	// when v33 and v34 happen to have the same original full-document bytes.
-	old := Profile{ID: retainedV33ProfileID, Inputs: maps.Clone(retainedV33ContractInputs), PendingSeconds: 20, CallerContract: base.CallerContract}
+	// when v36 and v37 happen to have the same original full-document bytes.
+	old := Profile{ID: retainedV36ProfileID, Inputs: maps.Clone(retainedV36ContractInputs), PendingSeconds: 20, CallerContract: base.CallerContract}
 	if err := old.Validate(); err == nil || err.Error() != "unexpected caller contract bytes for whole-file profile" {
 		t.Fatalf("mixed retained format: %v", err)
 	}

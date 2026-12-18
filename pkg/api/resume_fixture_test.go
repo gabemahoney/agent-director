@@ -396,6 +396,7 @@ type resumableRow struct {
 	Life                                       int64
 	HistorySessionID, HistoryJSONLPath         string
 	Before                                     apitest.SpawnColumns
+	HistoryBefore                              []apitest.HistoryEntry
 }
 
 // Values seedRow stores in the columns resume's move clears or keeps.
@@ -464,6 +465,11 @@ func (e *resumeEnv) seedRow(t *testing.T, spec resumableSpec) resumableRow {
 		t.Fatalf("SeedSpawn(%s): %v", r.ID, err)
 	}
 	r.Before = e.columns(t, r.ID)
+	var err error
+	r.HistoryBefore, err = apitest.ReadSessionHistoryAllLives(e.dbPath, r.ID)
+	if err != nil {
+		t.Fatalf("ReadSessionHistoryAllLives(%s): %v", r.ID, err)
+	}
 	return r
 }
 

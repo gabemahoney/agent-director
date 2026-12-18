@@ -1,7 +1,36 @@
 # The existing project snapshot tool supplies source.tar and source-identity.json.
 # Build only on the scheduler; runtime has no network and never starts Claude.
 FROM golang:1.27.3-bookworm
-RUN apt-get update && apt-get install -y --no-install-recommends jq tini && rm -rf /var/lib/apt/lists/* \
+# Retry whole apt operations: mirror sync errors require a fresh update.
+RUN retry_apt() { \
+        label=$1; \
+        shift; \
+        attempt=1; \
+        max_attempts=4; \
+        first_wait=10; \
+        second_wait=30; \
+        third_wait=60; \
+        while :; do \
+            printf 'apt: %s attempt %s/%s\n' "$label" "$attempt" "$max_attempts" >&2; \
+            if "$@"; then \
+                return 0; \
+            else \
+                rc=$?; \
+            fi; \
+            printf 'apt: %s attempt %s/%s failed rc=%s\n' "$label" "$attempt" "$max_attempts" "$rc" >&2; \
+            if [ "$attempt" -ge "$max_attempts" ]; then \
+                return "$rc"; \
+            fi; \
+            case "$attempt" in \
+                1) wait_seconds=$first_wait ;; \
+                2) wait_seconds=$second_wait ;; \
+                3) wait_seconds=$third_wait ;; \
+            esac; \
+            sleep "$wait_seconds" || return "$?"; \
+            attempt=$((attempt + 1)); \
+        done; \
+    } \
+ && retry_apt base sh -c 'apt-get update && apt-get install -y --no-install-recommends jq tini' && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --shell /bin/bash builder
 COPY source.tar /opt/snapshot/source.tar
 COPY source-identity.json /opt/snapshot/source-identity.json

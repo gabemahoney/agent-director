@@ -44,18 +44,15 @@ var launchPathVerbs = []struct {
 		if _, err := c.Resume(api.ResumeParams{InstanceID: r.ID, Delivery: ptr("busy_send")}); err != nil {
 			t.Fatalf("Resume(%s): %v", r.ID, err)
 		}
-		return onlyCreateArgv(t, e), []string{"--resume", launchPathSession}
+		return onlyCreateArgv(t, e), []string{"--resume", r.Spawn.SessionID}
 	}},
 }
 
-// launchPathSession is the session id the resumable rows of these tests record.
-const launchPathSession = "sess-launchpath"
-
-// seedLaunchPathResumable seeds an ended Claude row, its agent gone, recording launchPathSession.
+// seedLaunchPathResumable seeds an ended Claude row with its own session so
+// earlier launches in the same store do not block its resume.
 func seedLaunchPathResumable(t *testing.T, e *killEnv) resumeRow {
 	t.Helper()
 	spec := e.resumableSpec(rlkSettled(e), agentGone)
-	spec.SessionID = launchPathSession
 	return e.seedResumableRow(t, spec)
 }
 
@@ -142,6 +139,6 @@ func TestLaunchClaudePathReadAtEachLaunch(t *testing.T) {
 		if want == "" {
 			want = "claude"
 		}
-		assertLaunchArgv(t, creates[before].Command, want, []string{"--resume", launchPathSession})
+		assertLaunchArgv(t, creates[before].Command, want, []string{"--resume", r.Spawn.SessionID})
 	}
 }

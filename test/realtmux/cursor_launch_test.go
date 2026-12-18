@@ -154,7 +154,7 @@ const c = await Client.create(options);
 const started = performance.now();
 const result = await c.spawn({agent:"cursor", instance_id:%q, cwd:%q, no_pre_trust:true, extra_env:%s, agent_args:["HOLD"]});
 const elapsed = performance.now()-started;
-if (!(elapsed < 30000)) throw new Error("default launch timeout exceeded");
+if (!(elapsed < 30000)) throw new Error("30 s launch latency bound exceeded");
 await c.close();
 const recreated = await Client.create(options);
 await recreated.get({instance_id:result.instance_id});

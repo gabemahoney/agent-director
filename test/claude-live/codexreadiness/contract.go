@@ -11,7 +11,10 @@ import (
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
-const currentProfileID = "codex-0166-fallback-20s-v34"
+const currentProfileID = "codex-0166-fallback-20s-v37"
+const retainedV36ProfileID = "codex-0166-fallback-20s-v36"
+const retainedV35ProfileID = "codex-0166-fallback-20s-v35"
+const retainedV34ProfileID = "codex-0166-fallback-20s-v34"
 const retainedV33ProfileID = "codex-0166-fallback-20s-v33"
 const retainedV32ProfileID = "codex-0166-fallback-20s-v32"
 const retainedV31ProfileID = "codex-0166-fallback-20s-v31"
@@ -46,23 +49,58 @@ const retainedV3ProfileID = "codex-0166-fallback-20s-v3"
 const retainedV2ProfileID = "codex-0166-fallback-20s-v2"
 const retainedProfileID = "codex-0166-fallback-20s-v1"
 
-// v34 reviews selected caller-contract sections; the recorded Inputs still bind
+// v37 reviews selected caller-contract sections; recorded Inputs still bind
 // whole kit assets. Re-read dependent sections before updating this section pin.
-// Retain v33 and older whole-file maps exactly for historical evidence.
-var callerContractPin = reviewedContractPin("c7795d07619c004a22b8a694938c6b5d3741661ebc349328d885adf25d47ca22")
+// Re-read the merged caller contract, including guarded resume (Transcript
+// recovery and Busy-send options), owner-qualified Permission row holds and
+// the legacy-submission timeout comment. Codex send behavior, the 20-second
+// pending budget and ResultMatches are unchanged. phase.go stops on a refused
+// resume without retry or fresh reuse; validate.go still requires prior exit,
+// the retained resume session/transcript and fresh reuse lifecycle evidence.
+// New setup uses v37; keep exact v36 through v1 whole-file maps for evidence.
+var callerContractPin = reviewedContractPin("b69b160198f918d8a29bc1014524f7d1e2ce4dccd0469c34b551ee5438667c3e")
 
 // Source inputs remain pinned whole, separately from the document section pin.
 var contractInputs = map[string]string{
 	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
-	"pkg/api/sendkeys_legacy_submission.go": "2de8c62c91332a29d6af36b120b3e57556ea6eb980bab5e628d975bae5f1e968",
+	"pkg/api/sendkeys_legacy_submission.go": "3aab97f33d3a47f7db983e0a557ee8a431bd86245805688872b7369d5eecbbe4",
 	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
 	"internal/store/codex_turn.go":          "8637dbda99f7a5455f8e1548d99b584168ae30ddceaf9fafc81cebac12f6a672",
 }
 
-// Keep the exact v33 whole-file map for evidence loading only.
-var retainedV33ContractInputs = map[string]string{
-	"docs/caller-contract.md":               "16be00d24c720d7fa278fd13110115b8f7665591abae7d5fbae8c01f2337f3bb",
+// Keep the reviewed v36 whole-file profile (b.gop) for evidence loading only.
+var retainedV36ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "ff502fbd64162eb3a6c8c847530bfca3c3c3b7e70c264e5a54ae15e2a3e9acb9",
+	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "3aab97f33d3a47f7db983e0a557ee8a431bd86245805688872b7369d5eecbbe4",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+	"internal/store/codex_turn.go":          "8637dbda99f7a5455f8e1548d99b584168ae30ddceaf9fafc81cebac12f6a672",
+}
+
+// Keep main 185e1317's exact v35 map (b.yxj), never for new setup.
+// Setup uses only this reviewed profile. A changed input stops setup;
+// updating a hash requires re-reading its contract.
+// b.yxj raises the TypeScript client's default timeout to 60 seconds.
+// Re-read the merged caller contract, including b.rdy's guarded resume and
+// b.5td's owner-qualified permission row holds, and the legacy-submission
+// comment. Codex send behavior, the 20-second pending budget and ResultMatches
+// are unchanged. New setup uses v35; keep exact v34 through v1 maps for
+// evidence loading only.
+var retainedV35ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "77a6d97ef31ad1edce4f4c660d793a509b98f49a5867705a1a081071efd8249b",
+	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "3aab97f33d3a47f7db983e0a557ee8a431bd86245805688872b7369d5eecbbe4",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+	"internal/store/codex_turn.go":          "8637dbda99f7a5455f8e1548d99b584168ae30ddceaf9fafc81cebac12f6a672",
+}
+
+// Keep main 4c3ee1c9's exact v34 map (b.rdy), never for new setup.
+// Its caller contract documents guarded resume refusal.
+var retainedV34ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "533d115a2101e971fec18635593b46b2359b0e2746e31ad169ae9e85ee5721c8",
 	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
 	"pkg/api/sendkeys_legacy_submission.go": "2de8c62c91332a29d6af36b120b3e57556ea6eb980bab5e628d975bae5f1e968",
@@ -70,7 +108,20 @@ var retainedV33ContractInputs = map[string]string{
 	"internal/store/codex_turn.go":          "8637dbda99f7a5455f8e1548d99b584168ae30ddceaf9fafc81cebac12f6a672",
 }
 
-// Keep the exact v32 map for evidence loading, never for new setup.
+// Keep main 2f35716c's exact v33 map (b.5td), never for new setup.
+// Its caller contract documents owner-qualified permission row holds.
+var retainedV33ContractInputs = map[string]string{
+	"docs/caller-contract.md":               "275ddda75d7e6473642f3daa38e41810d215e05b7305878237626165d8a46134",
+	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "2de8c62c91332a29d6af36b120b3e57556ea6eb980bab5e628d975bae5f1e968",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+	"internal/store/codex_turn.go":          "8637dbda99f7a5455f8e1548d99b584168ae30ddceaf9fafc81cebac12f6a672",
+}
+
+// Keep main ec34579f's exact v32 map (b.4im), never for new setup.
+// Its caller contract documents typed Claude shell/slash commands, state
+// and queueing.
 var retainedV32ContractInputs = map[string]string{
 	"docs/caller-contract.md":               "982267d7a9063bf118fab944c36415ba7e417765fe1c8a7f31a3131bfa6c7c7e",
 	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
@@ -508,7 +559,7 @@ func (p Profile) validateCallerContract() error {
 	if p.Inputs[callerContractPath] != fullHash {
 		return errors.New("caller contract bytes do not match whole-file provenance")
 	}
-	selected, err := callerContractSectionsV34(p.CallerContract)
+	selected, err := callerContractSectionsV37(p.CallerContract)
 	sectionHash := runner.Digest(selected)
 	if err != nil || sectionHash != callerContractPin.SHA256 {
 		diagnostic := fmt.Sprintf("unsupported send contract: %s changed; profile %s; pin %s; actual sha256 %s", callerContractPath, p.ID, callerContractPin.Location, fullHash)
@@ -534,6 +585,12 @@ func (p Profile) Validate() error {
 	}
 	var inputs map[string]string
 	switch p.ID {
+	case retainedV36ProfileID:
+		inputs = retainedV36ContractInputs
+	case retainedV35ProfileID:
+		inputs = retainedV35ContractInputs
+	case retainedV34ProfileID:
+		inputs = retainedV34ContractInputs
 	case retainedV33ProfileID:
 		inputs = retainedV33ContractInputs
 	case retainedV32ProfileID:
@@ -643,7 +700,7 @@ func (p Profile) ResultMatches(path, form string, c runner.Command, data []byte)
 	}
 	// b.jf1: profiles before v22 described waiting transport success only.
 	// Manual input keeps its narrower result contract in every profile.
-	if form != "ordinary" || path == "waiting" && p.ID != currentProfileID && p.ID != retainedV33ProfileID && p.ID != retainedV32ProfileID && p.ID != retainedV31ProfileID && p.ID != retainedV30ProfileID && p.ID != retainedV29ProfileID && p.ID != retainedV28ProfileID && p.ID != retainedV27ProfileID && p.ID != retainedV26ProfileID && p.ID != retainedV25ProfileID && p.ID != retainedV24ProfileID && p.ID != retainedV23ProfileID && p.ID != retainedV22ProfileID {
+	if form != "ordinary" || path == "waiting" && p.ID != currentProfileID && p.ID != retainedV36ProfileID && p.ID != retainedV35ProfileID && p.ID != retainedV34ProfileID && p.ID != retainedV33ProfileID && p.ID != retainedV32ProfileID && p.ID != retainedV31ProfileID && p.ID != retainedV30ProfileID && p.ID != retainedV29ProfileID && p.ID != retainedV28ProfileID && p.ID != retainedV27ProfileID && p.ID != retainedV26ProfileID && p.ID != retainedV25ProfileID && p.ID != retainedV24ProfileID && p.ID != retainedV23ProfileID && p.ID != retainedV22ProfileID {
 		return false
 	}
 	var name string
