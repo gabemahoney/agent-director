@@ -13,8 +13,8 @@ import (
 // hook's ack, a pane answer, record-pane-answer) say what agent-director did,
 // not what the agent shows; only the agent's own hooks, or the end of its
 // agent, prove the dialog gone. Until then the request holds plain send-keys
-// to its Spawn, and, while it awaits an answer, its Spawn's row
-// (the writes and reads holdsRowSQL lists; b.omt). The third proof,
+// to its Spawn, and, while it awaits an answer and meets holdsRowSQL's owner
+// rule, its Spawn's row (the writes and reads holdsRowSQL lists). The third proof,
 // agent_gone, is written by the close of a Spawn's requests
 // (closeOrphanedRequests).
 
