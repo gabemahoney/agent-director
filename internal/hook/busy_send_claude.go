@@ -242,8 +242,8 @@ func resignalClaudeCompactionWake(ctx context.Context, st HookStore, hc HandleCo
 	}
 }
 
-// The caller selects its event's hint eligibility. The store revalidates the
-// endpoint and hold at the actual touch, including after a racing PreCompact.
+// The caller selects its event's hint eligibility and endpoint. The store
+// rechecks the hold at the actual touch, including after a racing PreCompact.
 func notifyClaudeOrdinaryWake(ctx context.Context, st HookStore, instanceID, wakePath string, touch func(string) error) error {
 	if guarded, ok := st.(interface {
 		NotifyBusySendOrdinary(context.Context, string, string, func(string) error) error

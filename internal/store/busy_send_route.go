@@ -55,10 +55,10 @@ func TouchBusySendWake(path string) error {
 	return os.Chtimes(path, now, now)
 }
 
-// NotifyBusySendOrdinary revalidates an ordinary hint's recorded endpoint and
-// compaction hold, then touches while holding the writer lock. The caller
-// supplies its own event's eligibility; an endpoint returned by an earlier
-// transaction is only advisory. Explicit force notifications do not use this.
+// NotifyBusySendOrdinary rechecks compaction, then touches the caller's
+// selected endpoint while holding the writer lock. The caller retains its
+// existing event eligibility and endpoint selection; a changed endpoint alone
+// does not suppress its hint. Explicit force notifications do not use this.
 // A nonnil touch retains the caller's existing filesystem adapter; it runs
 // under the lock and must not reenter this Store. Nil uses TouchBusySendWake.
 func (s *Store) NotifyBusySendOrdinary(ctx context.Context, instanceID, wakePath string, touch func(string) error) error {
@@ -78,7 +78,7 @@ func notifyBusySendOrdinary(ctx context.Context, conn *sql.Conn, instanceID, wak
 	if err != nil {
 		return err
 	}
-	if wakePath == "" || p.wakePath != wakePath || p.compacting {
+	if wakePath == "" || p.compacting {
 		return nil
 	}
 	if touch == nil {

@@ -175,7 +175,8 @@ func (s *Store) RecordBusySendWait(ctx context.Context, req BusySendWaitRequest)
 
 // currentBusySendHeldWait revalidates the current hold on every Held-wait
 // writer's connection, including a late coordinator, release or force cleanup.
-// Preserve unrelated route-specific causes; stale compaction is never kept.
+// Only an active hold or a former compaction cause permits rederivation;
+// unrelated writers retain their own causes, including after Launch End.
 func currentBusySendHeldWait(ctx context.Context, q busySendLaunchSQL, conversation string, fallback BusySendWaitReason) (BusySendWaitReason, error) {
 	var id string
 	err := q.QueryRowContext(ctx, `SELECT s.instance_id FROM spawns s
@@ -190,6 +191,9 @@ func currentBusySendHeldWait(ctx context.Context, q busySendLaunchSQL, conversat
 	p, err := readBusySendPublished(ctx, q, id)
 	if err != nil {
 		return "", err
+	}
+	if !p.compacting && fallback != BusySendWaitCompaction {
+		return fallback, nil
 	}
 	switch {
 	case p.state == StatePending:
