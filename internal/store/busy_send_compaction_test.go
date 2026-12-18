@@ -14,12 +14,31 @@ import (
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 )
 
-// compactionGate captures the existing inbox fixture's owned pane/session.
+// compactionGate first records the inbox fixture's otherwise NULL pane start,
+// then captures its owned pane/session for direct hold API calls.
 func compactionGate(t *testing.T, in *busySendInbox, event string) store.HookGate {
 	t.Helper()
 	pid, start, err := storefix.AgentHookParent(in.s, in.id)
 	if err != nil {
 		t.Fatal(err)
+	}
+	row, err := in.s.GetSpawn(in.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.Identity.PaneStarttime == "" {
+		// b.syg: the inbox seeder leaves this NULL. Direct hold APIs need
+		// the recorded start that a real PreCompact handler first binds.
+		setBusySendFact(t, in.path, `UPDATE spawns SET pane_starttime=? WHERE instance_id=?`, start, in.id)
+		row, err = in.s.GetSpawn(in.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if pid <= 0 || start == "" || row.Identity.PanePID != pid || row.Identity.PaneStarttime != start ||
+		row.Identity.Token == "" || row.Identity.Token != in.dest.LaunchToken || row.SessionID != in.dest.SessionID {
+		t.Fatalf("compaction gate setup identity = %+v, session=%q; want recorded parent %d/%q, published token %q and session %q",
+			row.Identity, row.SessionID, pid, start, in.dest.LaunchToken, in.dest.SessionID)
 	}
 	return store.HookGate{Event: event, ParentPID: pid, ParentStart: start, SessionID: in.dest.SessionID}
 }

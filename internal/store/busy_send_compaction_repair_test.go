@@ -34,6 +34,10 @@ func TestBusySendCompactionPermissionRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := store.HookGate{Event: "PreCompact", ParentPID: pid, ParentStart: start, SessionID: session}
+	bound, err := s.GetSpawn(id)
+	if err != nil || pid <= 0 || start == "" || bound.Identity.PanePID != pid || bound.Identity.PaneStarttime != start || bound.SessionID != session {
+		t.Fatalf("permission fixture did not bind owned parent %d/%q and session %q: row=%+v err=%v", pid, start, session, bound, err)
+	}
 	if ok, err := s.SetClaudeCompactionHold(context.Background(), id, g, now); err != nil || !ok {
 		t.Fatalf("set owned hold = %v, %v; want true", ok, err)
 	}

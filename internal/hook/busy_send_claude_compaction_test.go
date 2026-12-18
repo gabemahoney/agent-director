@@ -14,6 +14,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/hook"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/sqliteobserve"
+	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 )
 
 // compactionPayload reuses the route's session fixtures with the measured
@@ -202,7 +203,9 @@ func TestClaudeAutoCompactionKeepsRunningTurn(t *testing.T) {
 func TestClaudeCompactionHookAuthority(t *testing.T) {
 	for _, kind := range []string{"child", "wrong_parent", "wrong_start", "foreign_session", "replaced_launch"} {
 		t.Run(kind, func(t *testing.T) {
-			e := newWakeEnv(t, store.StateWaiting)
+			// b.syg: a different start is foreign only after the pane's
+			// start is recorded; NULL would let the first hook bind it.
+			e := newWakeEnv(t, store.StateWaiting, gatePane(storefix.SeedPaneStarttime))
 			e.tick(0)
 			p := e.parent
 			fields := map[string]any{}
@@ -218,6 +221,10 @@ func TestClaudeCompactionHookAuthority(t *testing.T) {
 			case "replaced_launch":
 				e.fire(t, e.payload(t, "session-end-prompt-input-exit.json", nil))
 				e.resume(t, ssgNewPane, nil)
+			}
+			if row := mustGetSpawn(t, e.st, e.id); row.Identity.PaneStarttime == "" || row.Identity.PaneStarttime != e.parent.Start ||
+				row.Identity.Token != e.token {
+				t.Fatalf("authority setup identity = %+v; want recorded parent start %q and published token %q", row.Identity, e.parent.Start, e.token)
 			}
 			fireFrom := func(event string) {
 				t.Helper()
