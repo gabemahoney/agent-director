@@ -83,8 +83,8 @@ so a failing run is greppable.
 5. **`pack`** — `bun pm pack` of umbrella; install-verify the tarball into a
    temp HOME; tarball-coherence check (no inline version constants, etc.).
 
-6. **`notes`** — Generate `dist/release-notes.md` from
-   `git log <prev-tag>..HEAD` grouped by Idea or Bug ID.
+6. **`notes`** — Generate `dist/release-notes.md` as described in
+   [Release notes phase](../../docs/release-skill.md#release-notes-phase).
 
 7. **`publish`** — `npm publish` + `git tag -a v<X.Y.Z> && git push origin
    v<X.Y.Z>` + `gh release create` + fast-forward main + delete remote
