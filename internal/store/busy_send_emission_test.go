@@ -36,6 +36,62 @@ var busySendTwoPrompts = func() []string {
 	return []string{strings.Repeat("a", n), strings.Repeat("b", n)}
 }()
 
+// b.5td: issue revalidation accepts an otherwise-current S2 hand-over with an
+// obsolete S1 child, but still refuses current requests and S1 hand-overs.
+func TestBusySendIssueOldSessionPermission(t *testing.T) {
+	for _, scenario := range []string{"obsolete request", "current request", "stale destination"} {
+		t.Run(scenario, func(t *testing.T) {
+			in := newBusySendInbox(t, "only")
+			setBusySendFact(t, in.path, `UPDATE spawns SET relay_mode='on' WHERE instance_id=?`, in.id)
+			in.session(t, "S1")
+			var h *store.BusySendHandover
+			var owner store.PermissionRow
+			switch scenario {
+			case "obsolete request":
+				owner = in.childPermission(t, storefix.TestRequestTokenA)
+				in.session(t, "S2")
+				h = in.claim(t, time.Time{}, false)
+			case "current request":
+				in.session(t, "S2")
+				h = in.claim(t, time.Time{}, false)
+				owner = in.childPermission(t, storefix.TestRequestTokenA)
+			case "stale destination":
+				h = in.claim(t, time.Time{}, false)
+				owner = in.childPermission(t, storefix.TestRequestTokenA)
+				in.session(t, "S2")
+			}
+			requests, err := in.s.PermissionRequestsForSpawn(in.id)
+			if err != nil || len(requests) != 1 || requests[0] != owner {
+				t.Fatalf("live request fixture: %+v %v", requests, err)
+			}
+			before := readBusySendTables(t, in.path)
+			issue, err := in.commit(context.Background(), h, 0, h.Revision)
+			if scenario == "obsolete request" {
+				if err != nil || issue.Revision != h.Revision+1 || issue.IssuedAt.IsZero() {
+					t.Errorf("S2 issue = %+v %v; want committed issue", issue, err)
+				}
+				wantBusySendCustody(t, in.path, in.id, "issued sent_unconfirmed handover_in_progress reserved member")
+			} else {
+				failure, wait := store.BusySendGuardPermission, store.BusySendWaitDialog
+				if scenario == "stale destination" {
+					failure, wait = store.BusySendGuardDestination, store.BusySendWaitReadinessUnknown
+				}
+				var guard *store.BusySendGuardError
+				if !errors.As(err, &guard) || guard.Failure != failure || guard.Wait != wait || issue != (store.BusySendIssue{}) {
+					t.Errorf("issue = %+v %v; want %s waiting %s", issue, err, failure, wait)
+				}
+				if !reflect.DeepEqual(before, readBusySendTables(t, in.path)) {
+					t.Error("refused issue changed custody")
+				}
+			}
+			after, err := in.s.PermissionRequestsForSpawn(in.id)
+			if err != nil || !reflect.DeepEqual(requests, after) {
+				t.Errorf("issue changed request owners, response or proof: %+v %v; want %+v", after, err, requests)
+			}
+		})
+	}
+}
+
 // TestBusySendIssueCommitsIntentFirst (M2 P-C4.3, SR-2.4): the issue commit
 // makes its connection WAL synchronous=FULL before BEGIN IMMEDIATE and
 // commits everything before it returns authority: the prompt's emission

@@ -4,6 +4,8 @@ package hook_test
 // including a verdict committed before the bump and the hook's timeout deny.
 
 import (
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -262,5 +264,143 @@ func TestSubagentEpochIdleNotificationAfterDelivery(t *testing.T) {
 	pr := onlyRequest(t, st, id)
 	if row.State != store.StateWaiting || row.PermissionEpoch != admitted.OwnerPermissionEpoch+2 || pr.ProvenGone() || pr.OwnerPermissionEpoch != admitted.OwnerPermissionEpoch {
 		t.Fatalf("idle Notification changed child proof/owner or did not bump state: row=%+v request=%+v", row, pr)
+	}
+}
+
+// b.5td: an obsolete S1 request cannot answer or hold S2's working hooks;
+// a child still owned by S1 remains answerable after its parent's Stop.
+func TestPermissionRowHoldAcrossSessionChange(t *testing.T) {
+	for _, agent := range []string{store.AgentClaude, store.AgentCodex} {
+		for _, tc := range []struct {
+			name, payload string
+			child, change bool
+		}{
+			{"child session replaced", epochChildPermission, true, true},
+			{"main session replaced", relayPayload, false, true},
+			{"child same session control", epochChildPermission, true, false},
+		} {
+			t.Run(agent+"/"+tc.name, func(t *testing.T) {
+				const id, s1, s2 = "session-hold", "s1-before-clear", "s2-after-clear"
+				st, path := ssgSeed(t, id, store.StateWorking, s1, apitest.WithAgent(agent), apitest.WithRelayMode("on"))
+				hc := relayHC(id, cxRelayParent(t, st, id, agent), 10*time.Second)
+				clock := hookClock(t, hc)
+				start := hc.Now()
+				// epochView knows only the relay's PID. Using it for Get would
+				// mark the seeded agent missing and vacuously release the hold.
+				view := api.RelayView{Now: hc.Now, Window: time.Hour}
+				var admitted store.PermissionRow
+				checkState := func(step, state, session string) {
+					t.Helper()
+					row := mustGetSpawn(t, st, id)
+					got, err := api.Get(st, view, id)
+					if err != nil {
+						t.Fatalf("%s: Get: %v", step, err)
+					}
+					pr := onlyRequest(t, st, id)
+					if row.State == store.StateMissing || got.State == store.StateMissing || mustGetSpawn(t, st, id).State == store.StateMissing ||
+						pr.DecisionReason == "find_missing" || !pr.ClosedAt.IsZero() {
+						t.Fatalf("%s: fixture lost its live row: state=%s/%s request=%+v", step, row.State, got.State, pr)
+					}
+					if row.SessionID != session || row.State != state || got.State != state {
+						t.Errorf("%s: session=%s store/Get=%s/%s; want %s %s/%s", step, row.SessionID, row.State, got.State, session, state, state)
+					}
+					if tc.child && (len(got.UnprovenRequests) != 1 || got.UnprovenRequests[0].RequestToken != admitted.RequestToken) {
+						t.Errorf("%s: lost unproven child history: %+v", step, got.UnprovenRequests)
+					}
+				}
+				checkRequest := func(delivered bool, proof string) {
+					t.Helper()
+					pr := onlyRequest(t, st, id)
+					if pr.OwnerSessionID != s1 || pr.OwnerLaunchToken != admitted.OwnerLaunchToken ||
+						pr.OwnerLifeNumber != admitted.OwnerLifeNumber || pr.OwnerPermissionEpoch != admitted.OwnerPermissionEpoch {
+						t.Errorf("request owner rebased: before=%+v after=%+v", admitted, pr)
+					}
+					if !pr.ClosedAt.IsZero() || pr.ProvenGone() != (proof != "") || pr.ProvenGoneHow != proof || pr.PaneAnswer != store.PaneAnswerNone {
+						t.Errorf("request proof/close changed: %+v; want only proof %q", pr, proof)
+					}
+					if delivered {
+						if pr.Decision != "allow" || pr.DecisionOrigin != store.DecisionOriginCaller || pr.DecisionReason != "" ||
+							pr.DecidedAt.IsZero() || pr.DeliveredAt.IsZero() || pr.ResponseState != store.ResponseRelayClaimed {
+							t.Errorf("control lacks allow delivery: %+v", pr)
+						}
+					} else if pr.Decision != "" || pr.DecisionReason != "" || pr.DecisionOrigin != "" ||
+						!pr.DecidedAt.IsZero() || !pr.DeliveredAt.IsZero() || pr.ResponseState != "" {
+						t.Errorf("obsolete request acquired a verdict/ack: %+v", pr)
+					}
+				}
+				mainHook := func(event, session string) {
+					t.Helper()
+					epochMainHook(t, st, hc, fmt.Sprintf(`{"hook_event_name":%q,"session_id":%q,"transcript_path":%q,"tool_name":"Bash"}`,
+						event, session, "/x/"+session+".jsonl"))
+				}
+				refuse := func() {
+					t.Helper()
+					var noWait int64
+					_, err := api.Decide(st, epochView(hc), api.DecideParams{InstanceID: id, RequestToken: admitted.RequestToken,
+						Decision: "allow", MaxWaitMs: &noWait})
+					if !errors.Is(err, store.ErrNoOpenPermissionRequest) {
+						t.Errorf("obsolete decide = %v; want ErrNoOpenPermissionRequest", err)
+					}
+				}
+				atSleep(t, hc, 1, func() {
+					admitted = onlyRequest(t, st, id)
+					if admitted.OwnerSessionID != s1 || (admitted.AgentID != "") != tc.child || !admitted.AwaitsAnswer() {
+						t.Fatalf("request did not enter under S1: %+v", admitted)
+					}
+					checkState("S1 request admitted", store.StateCheckPermission, s1)
+					clock.Advance(time.Second)
+					if tc.child {
+						mainHook("Stop", s1)
+						checkState("S1 Stop", store.StateWaiting, s1)
+						checkRequest(false, "")
+					}
+					if tc.change {
+						if got := apitest.ApplyAgentHook(t, path, id, "SessionStart", s2, apitest.HookAgent(agent)); !got.Applied {
+							t.Fatalf("SessionStart S2: %+v", got)
+						}
+						checkState("S2 recorded", store.StateWaiting, s2)
+						refuse()
+					} else {
+						mainHook("UserPromptSubmit", s1)
+						checkState("current child still holds", store.StateWaiting, s1)
+						epochDecide(t, st, hc, id, admitted.RequestToken, "allow")
+					}
+				})
+				out, _ := fireRelay(t, st, hc, tc.payload)
+				wantOutput := ""
+				if !tc.change {
+					wantOutput = hook.EncodeDecision(hook.EventNamePermissionRequest, "allow", "") + "\n"
+				}
+				if out != wantOutput {
+					t.Errorf("relay output = %q; want exactly %q", out, wantOutput)
+				}
+				if tc.change && hc.Now().Sub(start) < hc.RelayTimeout-3*time.Second {
+					t.Errorf("obsolete relay returned before its timeout: elapsed=%s", hc.Now().Sub(start))
+				}
+				checkRequest(!tc.change, "")
+				session := s1
+				if tc.change {
+					session = s2
+				}
+				for _, event := range []string{"UserPromptSubmit", "PreToolUse"} {
+					mainHook(event, session)
+					checkState(event, store.StateWorking, session)
+					checkRequest(!tc.change, "")
+				}
+				mainHook("Stop", session)
+				checkState("later Stop", store.StateWaiting, session)
+				proof := ""
+				if !tc.child {
+					proof = store.ProvenGoneTurnEnd // existing main-request proof remains unchanged
+				}
+				checkRequest(!tc.change, proof)
+				mainHook("UserPromptSubmit", session)
+				checkState("next prompt", store.StateWorking, session)
+				if tc.change {
+					refuse()
+				}
+				checkRequest(!tc.change, proof)
+			})
+		}
 	}
 }

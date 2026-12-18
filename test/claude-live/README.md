@@ -392,9 +392,9 @@ store schema are distinct from the kit's base commit, snapshot tree, archive
 hash, diff hash and dirty flag. `qualification/source.json` identifies product
 build inputs separately from harness changes; `readiness/` pins the tested
 send contract. Changing those pins requires contract review. New readiness
-setup uses profile `codex-0166-fallback-20s-v33`; v32, v31, v30, v29, v28, v27,
-v26, v25, v24, v23, v22, v21, v20, v19, v18, v17, v16, v15, v14, v13, v12,
-v11, v10, v9, v8, v7, v6 and v5 remain available for evidence loading.
+setup uses profile `codex-0166-fallback-20s-v34`; v33, v32, v31, v30, v29, v28,
+v27, v26, v25, v24, v23, v22, v21, v20, v19, v18, v17, v16, v15, v14, v13,
+v12, v11, v10, v9, v8, v7, v6 and v5 remain available for evidence loading.
 Retained cr-e37r, cr-e37q,
 cr-e37i and cr-e37d evidence validates under its recorded v4, v3, v2 and v1
 profiles, respectively, with original hashes and kit identities. Retained campaigns

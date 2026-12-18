@@ -802,10 +802,11 @@ input between them, and any left at turn end follow
 background agent's tool boundary delivers nothing. An idle agent takes Steer
 Turn Messages through the same wake as Wait Turn.
 
-A steer never interrupts or cancels the turn and answers no Dialog. An open
-Dialog, a spawn's startup prompt not yet taken and an earlier hand-over still
-unresolved hold it; earlier steered input still counted in
-[`awaiting_turn_start`](#busy-send-coverage) does not. Tool boundaries in the
+A steer never interrupts or cancels the turn and answers no Dialog. A row
+reporting `check_permission` or `ask_user`, a request that
+[holds the row](#permission-row-holds), a spawn's startup prompt not yet taken
+and an earlier hand-over still unresolved hold it; earlier steered input still
+counted in [`awaiting_turn_start`](#busy-send-coverage) does not. Tool boundaries in the
 startup prompt's own turn are eligible once that prompt is taken.
 An earlier wake holds a steer until its
 [order is secured](#wait-turn-delivery-and-waits). The steer can then go at a
@@ -3464,9 +3465,9 @@ release, never "no prompt". Require the serving binary to be **0.20.0 or later**
 CLI `agent-director version`, MCP `version`, TypeScript `binaryVersion`,
 or Go `Client.Version`.
 
-A Covered Agent accepts ordinary Messages while permission or dialog boundaries
-are unsafe and holds them; it never types an answer. `decide` keeps its own
-authority and lifetime rules. For Claude pane answers use
+A Covered Agent accepts ordinary Messages while delivery is held by state or a
+request that [holds the row](#permission-row-holds); it never types an answer.
+`decide` keeps its own authority and lifetime rules. For Claude pane answers use
 [direct tmux and outside-answer recording](permissions.md#answering-at-the-pane);
 for stopping or reconnecting use [keyless pause](#keyless-pause-of-a-covered-agent)
 and [resume](#launch-end-resume-and-reuse). The `send-keys` key, hash,
@@ -3505,6 +3506,18 @@ an unanswered request can still receive the hook's timeout deny. Discover it
 through `outstanding_prompts` and follow its token with `get-permission`.
 Presence in `unproven_requests`, a delivery value or `hook_alive` alone
 does not establish response eligibility.
+
+### Permission row holds
+
+A Claude or Codex request with a recorded owner session no longer holds the row
+out of `working` or busy-send hand-over once the row's launch, life or session
+changes (for example, `/clear` or native `/resume`);
+`decide` still refuses an undecided one with `ErrNoOpenPermissionRequest`, and
+it stays in `unproven_requests` until proven gone. An epoch change alone does
+not release the hold; requests with no recorded owner session, Cursor requests
+and relay-off prompts keep their existing hold rules.
+
+### Decisions and delivery
 
 Every Cursor relay reply, including timeout denial, requires its own durable
 acknowledgement. Failed or missing acknowledgement means no relay answer is
@@ -3777,6 +3790,8 @@ interrupts the turn. Claude sends no hook afterward: the row can stay
 input prompt. Busy send keeps later Messages Held with blocking wait reason
 `dialog`; Messages behind an earlier one can report `earlier_message`.
 This affects relay off and relay on when the dialog is answered at the pane.
+On relay-on rows, the [owner rule](#permission-row-holds) limits these row
+and Message holds.
 Relay-on `decide --decision deny` and the relay-timeout deny do not interrupt
 the turn and are unaffected.
 
@@ -3787,9 +3802,10 @@ That still supplies no turn end; Messages then wait for the turn to finish.
 For a Covered Agent, use a plain [keyless `pause`](#keyless-pause-of-a-covered-agent)
 without `only_if_waiting`, then `resume` after verified shutdown. This works
 in `check_permission` with Held Messages: it types nothing, ends the agent
-and keeps those Messages Held for `resume`. Alternatively, type a prompt at
-the terminal that starts and ends a new turn, or wait for the next main-agent
-turn end. A busy-send Message cannot start that recovery turn while held.
+and keeps those Messages Held for `resume`. For a main-agent request,
+alternatively type a prompt at the terminal that starts and ends a new turn,
+or wait for the next main-agent turn end. A busy-send Message cannot start
+that recovery turn while held.
 
 ### Inspected input past a dialog hold
 
@@ -3878,8 +3894,9 @@ main `UserPromptSubmit`. The confirmation has
 `turn_end` proof, prompt sighting or steer admission evidence.
 
 After a confirmed recovery, the check touches the current covered-Claude wake
-file once only when Held > 0, Awaiting = 0, and no dialog, active force or pause
-hold applies. Only the owned `FileChanged` callback delivers; the touch grants
+file once only when Held > 0, Awaiting = 0, no request
+[holds the row](#permission-row-holds), and no active force or pause hold applies.
+Only the owned `FileChanged` callback delivers; the touch grants
 no delivery authority. This hint is best effort, not durable: a lost touch
 leaves Messages Held until a later eligible event. Repeated reads do not
 retry the touch for the recovered turn.
@@ -3923,14 +3940,18 @@ the whole second its hook started. This time cut holds for a main-turn end (Clau
 `StopFailure` or idle-prompt Notification, Codex's `Stop` or `Interrupt`) and for a Claude
 subagent's `SubagentStop`, which covers only that subagent's requests. A
 request recorded in that second, even just before the turn ended, stays
-unproven and holds until a later proof.
+unproven and keeps its native-input hold until a later proof; its row and
+busy-send holds follow the [owner rule](#permission-row-holds).
 
 Tokenless Claude/Codex relay-off prompts follow the [hook proof rules](hooks.md#hooks-that-prove-a-requests-dialog-gone)
 too, but their records add no input hold. A lost proof can leave an open
 record after the pane was answered; inspect its owner's pane before acting.
 
-A shared recovery check repairs a relay-on Claude or Codex row left in
-`check_permission` once no request holds it. A Claude row goes to `waiting`
+A shared recovery check can repair a relay-on Claude or Codex row left in
+`check_permission` when no request [holds the row](#permission-row-holds).
+An unclosed request's live or uncheckable relay hook still delays repair until
+the hook is known gone or `confirm_by` is reached, even after an owner change
+releases the row hold. A Claude row goes to `waiting`
 while its main-agent idle-prompt Notification still applies, otherwise to
 `working`. `SubagentStart` and `SubagentStop` leave that notification in
 effect; any other applied hook ends it. A Codex row always goes to `working`.
