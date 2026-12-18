@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -21,6 +22,33 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 	"github.com/gabemahoney/agent-director/pkg/api/errnames"
 )
+
+// b.6pa: invocation views retain the shared close state, including nested
+// views, without turning a static help/version Client into a store opener.
+func TestOperationalContextSharesOwner(t *testing.T) {
+	// Serial: newTestClient sets HOME.
+	c, _ := newTestClient(t)
+	a := c.WithOperationalContext(context.Background(), "cli", "get")
+	b := a.WithOperationalContext(context.Background(), "mcp", "status")
+	if _, err := b.GetMany(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range []*api.Client{c, a, b} {
+		if _, err := view.GetMany(nil); !errors.Is(err, api.ErrClientClosed) {
+			t.Fatalf("closed view: %v", err)
+		}
+		if err := view.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	static := new(api.Client)
+	if static.WithOperationalContext(context.Background(), "mcp", "version") != static {
+		t.Fatal("static client acquired a diagnostic view")
+	}
+}
 
 // b.maz: a malformed launch selector retains its ConfigError and HOME cause
 // through New, without adding the public StoreOpen sentinel. b.j8z also

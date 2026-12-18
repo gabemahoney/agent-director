@@ -93,7 +93,15 @@ do not require HOME. Explicit config fields are still checked even when
 and `MakeTemplate` calls may still need HOME. HOME refusals and structured
 error facts are in the [caller contract](../../docs/caller-contract.md#caller-contract).
 
-`Close` releases this client's store. Audit reporting belongs to the host
+`New` also enables best-effort [slow store-write diagnostics](../../docs/configuration.md#store-write-diagnostics)
+at the configured error log, independently of `Options.Logger`, even when nil.
+`NewWithOperationalContext(ctx, opts, role, verb)` attributes initialization
+and later writes; `c.WithOperationalContext(ctx, role, verb)` returns an
+invocation view. Their context supplies diagnostic attribution only; it
+does not set operation deadlines or change cancellation. Views share resources
+and Close state: closing the owner or any view closes them all.
+
+`Close` releases the shared store. Audit reporting belongs to the host
 process lifetime; closing a client does not drain accepted process audit
 events or certify their durability.
 

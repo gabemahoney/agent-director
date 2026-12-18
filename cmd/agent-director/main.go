@@ -24,6 +24,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/helptext"
 	"github.com/gabemahoney/agent-director/internal/hook"
+	"github.com/gabemahoney/agent-director/internal/oplog"
 	"github.com/gabemahoney/agent-director/internal/probe"
 	"github.com/gabemahoney/agent-director/internal/resumedelegate"
 	"github.com/gabemahoney/agent-director/internal/spawn"
@@ -127,8 +128,12 @@ func handlers(client *pkgapi.Client, cfg config.Config, o clisetup.Overrides) ma
 		"sweep":              func(args []string) error { return sweepHandlerWith(client, args) },
 		"find-missing":       func(args []string) error { return findMissingHandlerWith(client, args) },
 		"expire":             func(args []string) error { return expireHandlerWith(client, args) },
-		"serve":              func(args []string) error { return serveHandlerWith(cfg, o, pkgapi.New, args) },
-		"trail-emit":         func(args []string) error { return trailEmitHandlerWith(args) },
+		"serve": func(args []string) error {
+			return serveHandlerWith(cfg, o, func(opts pkgapi.Options) (*pkgapi.Client, error) {
+				return pkgapi.NewWithOperationalContext(context.Background(), opts, "mcp", "serve")
+			}, args)
+		},
+		"trail-emit": func(args []string) error { return trailEmitHandlerWith(args) },
 	}
 }
 
@@ -306,11 +311,7 @@ func runHook() (exit int) {
 	}
 	// With the busy timeout every verb's open uses too (b.c7f).
 	var st *store.Store
-	if args.agent == store.AgentCursor {
-		st, err = store.OpenWithBusyTimeout(dbPath, cfg.Store.EffectiveBusyTimeoutMs())
-	} else {
-		st, err = store.OpenOrInitWithBusyTimeout(dbPath, cfg.Store.EffectiveBusyTimeoutMs())
-	}
+	st, err = openHookStore(context.Background(), dbPath, cfg.Store.EffectiveBusyTimeoutMs(), args.agent != store.AgentCursor, logger, eventName)
 	if err != nil {
 		earlyFailClosed(fmt.Sprintf("open store: %v", err))
 		return hookExitCode
@@ -577,6 +578,15 @@ func newHookLogger() *log.Logger {
 	return log.New(f, "agent-director-hook ", log.LstdFlags)
 }
 
+// Keep initialization and later hook writes on the same invocation logger.
+// ctx can supply diagnostic phase time without changing SQL wait policy.
+func openHookStore(ctx context.Context, path string, busyMs int, create bool, logger *log.Logger, event string) (*store.Store, error) {
+	if logger != nil && logger.Writer() == os.Stderr {
+		logger = nil // transaction diagnostics never become provider input
+	}
+	return store.OpenWithDiagnostics(oplog.WithInvocation(ctx, logger, "hook", event), path, busyMs, create)
+}
+
 // hookStderr is the error stream Handle may write busy send's one wake prompt
 // to (hook.HandleConfig.Stderr). For the owned FileChanged hook it is the
 // process's stderr made non-blocking, so the route's write deadline bounds a
@@ -798,8 +808,12 @@ func dispatch(argv []string, table map[string]func([]string) error) error {
 //
 // On any error it writes the JSON envelope to stderr and returns errDispatch
 // so runOrdinary() can exit non-zero without double-printing.
-func setupClient(o clisetup.Overrides) (*pkgapi.Client, config.Config, error) {
-	client, cfg, err := clisetup.Open(o)
+func setupClient(o clisetup.Overrides, verb ...string) (*pkgapi.Client, config.Config, error) {
+	name := "open"
+	if len(verb) > 0 {
+		name = verb[0]
+	}
+	client, cfg, err := clisetup.OpenForInvocation(o, name)
 	if err != nil {
 		name := "ErrStoreOpen"
 		var oe *clisetup.OpenError
@@ -983,7 +997,7 @@ func runOrdinary() int {
 			return 1
 		}
 	}
-	client, cfg, err := setupClient(overrides)
+	client, cfg, err := setupClient(overrides, strippedArgv[0])
 	if err != nil {
 		if errors.Is(err, errDispatch) {
 			return 1
@@ -992,6 +1006,7 @@ func runOrdinary() int {
 		return 1
 	}
 	defer client.Close()
+	client = client.WithOperationalContext(context.Background(), "cli", strippedArgv[0])
 
 	if err := dispatch(strippedArgv, handlers(client, cfg, overrides)); err != nil {
 		if errors.Is(err, errDispatch) {

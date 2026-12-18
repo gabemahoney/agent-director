@@ -36,7 +36,8 @@ type Options struct {
 	// Logger receives operational log output. When nil, New substitutes
 	// log.New(io.Discard, "", 0) so the caller is not required to supply
 	// a logger. CLI callers pass a recovery logger; MCP callers pass nil
-	// (intentional silence).
+	// (intentional silence). Slow store-transaction diagnostics independently
+	// use the configured errors.log destination on both surfaces.
 	Logger *log.Logger
 
 	// CreateIfMissing controls whether New creates the store file and its

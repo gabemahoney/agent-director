@@ -132,7 +132,7 @@ type HandleConfig struct {
 	// Rotation rechecks independent evidence using the row read under the
 	// publication lock; it must not acquire another connection on that store.
 	VerifyCursorRotation func(*store.Store, store.CursorRuntime, string, store.Spawn) error
-	// Now reads the injected clock that bounds SessionStart's wait for its
+	// Now reads the injected clock that bounds main Stop retries and SessionStart's wait for its
 	// launch's identity write (SR-22.9, SR-20.2): the grace bound is compared
 	// with it on the wall clock, and the wait's elapsed time, which
 	// sessionStartWaitCap bounds, is the difference between two of its
@@ -833,7 +833,7 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 			}
 		}
 		if !wrote && err == nil {
-			upsertOutcome, applied, err = applyOrdinaryHook(st, instanceID, gate, res, transcriptPath, jsonlPresent)
+			upsertOutcome, applied, err = applyOrdinaryHookWithStopRetry(ctx, st, hc, start, instanceID, gate, res, transcriptPath, jsonlPresent)
 		}
 		fields["upsert_outcome"] = string(upsertOutcome)
 		if err != nil {

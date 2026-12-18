@@ -207,7 +207,7 @@ func (s *Store) ProveRequestsGone(instanceID string, gate HookGate, proof Reques
 			return err
 		})
 	} else {
-		res, err = s.db.Exec(write, args...)
+		res, err = s.execAutocommit(context.Background(), "ProveRequestsGone", write, args...)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", errPrefix, err)

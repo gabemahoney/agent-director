@@ -530,7 +530,7 @@ func (s *Store) UpsertOpenPermissionRequest(instanceID string, gate HookGate, re
 // The INSERT is INSERT … SELECT … WHERE EXISTS (the row with the gate), so
 // the gate is in the write's own statement (SR-22.9; decision A8).
 func (s *Store) UpsertOpenPermissionRequestResult(instanceID string, gate HookGate, requestToken, toolName, toolInputJSON string, cap int, writerProcess string) (UpsertOutcome, HookApplied, error) {
-	tx, err := s.db.Begin()
+	tx, err := s.beginDeferredWrite("UpsertOpenPermissionRequestResult")
 	if err != nil {
 		return UpsertError, HookApplied{}, fmt.Errorf("store: upsert permission begin tx: %w", err)
 	}

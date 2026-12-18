@@ -16,6 +16,7 @@ type connectionCleanup struct {
 	restore       bool
 	discard       bool
 	operation     *connectionOperation
+	timing        *writeTiming
 }
 
 type connectionCleanupJob struct {
@@ -29,11 +30,12 @@ type connectionCleanupJob struct {
 // The lane has at most one worker, exits when drained, and is shared by all
 // context-scoped handles. No worker is created per timeout or SQL statement.
 type connectionCleanupLane struct {
-	mu            sync.Mutex
-	running       bool
-	jobs          []connectionCleanupJob
-	operationOnce sync.Once
-	operationGate chan struct{}
+	pendingWriteScopes []*writeTiming // uncertain deferred writes; log only after pool disposal
+	mu                 sync.Mutex
+	running            bool
+	jobs               []connectionCleanupJob
+	operationOnce      sync.Once
+	operationGate      chan struct{}
 	// hookAfterOperationForTest is a test seam, nil in production: when set,
 	// each runConnectionOperation worker calls it last, after it has freed
 	// the operation slot and released its caller, so a test can hold the
@@ -204,11 +206,17 @@ func (lane *connectionCleanupLane) run() {
 }
 
 func (c *connectionCleanup) finish(ctx context.Context) {
+	defer c.timing.dispose(func() {
+		if c.discard || ctx.Err() != nil {
+			_ = c.conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+		_ = c.conn.Close()
+	})
 	if ctx.Err() != nil {
 		c.discard = true
 	}
 	if c.rollback && !c.discard {
-		if _, err := c.conn.ExecContext(ctx, "ROLLBACK"); err != nil {
+		if err := c.timing.rollbackTx(func() error { _, err := c.conn.ExecContext(ctx, "ROLLBACK"); return err }); err != nil {
 			c.discard = true
 		}
 	}
@@ -217,8 +225,4 @@ func (c *connectionCleanup) finish(ctx context.Context) {
 			c.discard = true
 		}
 	}
-	if c.discard || ctx.Err() != nil {
-		_ = c.conn.Raw(func(any) error { return driver.ErrBadConn })
-	}
-	_ = c.conn.Close()
 }

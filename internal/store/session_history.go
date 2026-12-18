@@ -197,7 +197,7 @@ func (s *Store) HealJsonlPath(instanceID, sessionID, jsonlPath string) (bool, er
 	            WHERE instance_id = ?
 	              AND session_id = ?
 	              AND jsonl_path IS NULL`
-	res, err := s.db.Exec(q, jsonlPath, instanceID, sessionID)
+	res, err := s.execAutocommit(context.Background(), "HealJsonlPath", q, jsonlPath, instanceID, sessionID)
 	if err != nil {
 		return false, fmt.Errorf("store: heal jsonl path: %w", err)
 	}
