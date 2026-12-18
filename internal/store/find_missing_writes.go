@@ -707,7 +707,7 @@ func (s *Store) AdoptIdentityIfSameLife(instanceID string, examined RowSnapshot,
 // and the version advance,
 // guarded by check_permission, relay_mode on, the examined row snapshot and
 // no permission request of the row holding it (holdsRowSQL: still awaiting an
-// answer, b.146 rule 9, and not proven gone, b.omt).
+// answer and not proven gone, subject to the owner rule).
 // The move is an immediate write (b.3ie): settled_state takes the same value
 // as state, and state_changed_ms the statement's clock (the WHERE pins
 // check_permission, so the value always changes). Like every immediate write
@@ -761,10 +761,8 @@ const repairNewStateSQL = `CASE WHEN idle_since IS NOT NULL AND agent <> '` + Ag
 // relay_mode on (a row with the relay off is in check_permission while
 // Claude Code's own dialog waits, with no request on record), still holds
 // examined (the snapshot the sweep read; SR-5.3) and none of its permission
-// requests holds it (holdsRowSQL: one that still awaits an answer, not closed
-// by a close of the row's requests, and not acked and not answered at the
-// pane, or, recorded before schema v7, undecided, and that Claude Code has
-// not proven gone; b.omt). A request proven gone does not hold the repair off
+// requests holds it (holdsRowSQL's answer/proof and owner rules).
+// A request proven gone does not hold the repair off
 // even while it awaits an answer in agent-director's records (one a person
 // answered at the pane): its dialog is gone (b.146 step 2c).
 // In the same statement it NULLs launch_started_at, advances row_version by

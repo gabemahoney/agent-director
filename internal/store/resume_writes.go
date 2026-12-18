@@ -127,6 +127,9 @@ var moveToPendingSQL = `UPDATE spawns
 // entries and claimable launches (SR-8.1) in the same transaction, all or
 // nothing. The transaction is begun with BEGIN IMMEDIATE (inImmediateTx,
 // waiting the store's busy timeout for the write lock).
+// After the target CAS matches, another live row recording its session causes
+// SessionInUseError and rolls back the whole claim. Pending rows count; session
+// history does not. The write lock serializes concurrent guarded resumes.
 // It also stages a busy-send candidate Launch in that transaction, retaining
 // the published coverage/conversation until successful creation. See
 // RecordLaunchIdentity and PublishBusySendLaunch for publication.
@@ -267,6 +270,15 @@ func (s *Store) MoveToPendingWithLaunch(instanceID string, examined RowSnapshot,
 		}
 		if n == 0 {
 			return errFamilyWriteNotApplied
+		}
+		// The CAS pins the examined session. Check on this connection under
+		// the write lock so another pending resume claim also counts as live.
+		holder, err := findLiveSessionHolder(ctx, conn, instanceID, examined.SessionID)
+		if err != nil {
+			return err
+		}
+		if holder != nil {
+			return &SessionInUseError{SessionID: examined.SessionID, Holder: *holder}
 		}
 		moved = true
 		if err := s.stageBusySendLaunch(ctx, conn, instanceID, BusySendLaunchResume, launch.Coverage, launch.Defaults, scope, launchStartedAtMillis); err != nil {

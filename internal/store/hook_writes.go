@@ -75,11 +75,8 @@ func (s *Store) ApplyHookTransition(instanceID string, gate HookGate, newState s
 //
 // Multi-row retention (SR-5.1/SR-5.2): when newState is `working` and a
 // permission request of this Spawn holds the row (holdsRowSQL: it still
-// awaits an answer, b.146 rule 9: not closed by a close of the Spawn's
-// requests, and not acked and not answered at the pane, or, recorded before
-// schema v7, undecided; and Claude Code has not proven its dialog gone,
-// b.omt), the transition is held and the state is not written; the Spawn
-// keeps its current state for that working transition. Other target states
+// awaits an answer, is not proven gone and meets the owner rule), the
+// transition is held and the Spawn keeps its current state. Other target states
 // can still apply while a request holds it. A request proven gone
 // (proven_gone_at set: its tool ran, its agent's turn ended after it, or its
 // agent is gone; b.146 step 2c) does not hold it, though it may still await
@@ -428,7 +425,7 @@ func (s *Store) applyWorkingWrite(instanceID string, gate HookGate, set string, 
 // tool proof's move from check_permission to working (proveCursorTool), and
 // Cursor rotation reads it to pick check_permission or waiting
 // (RotateCursorSession). It has no placeholders.
-const noRequestHoldsRowSQL = `NOT EXISTS (SELECT 1 FROM permission_requests pr
+var noRequestHoldsRowSQL = `NOT EXISTS (SELECT 1 FROM permission_requests pr
      WHERE pr.instance_id = spawns.instance_id AND ` + holdsRowSQL + `)`
 
 // endedTransitionSet is the ended transition's SET fragment (SRD §5.2): the
@@ -569,9 +566,10 @@ func (s *Store) applyEndedTransition(instanceID string, gate HookGate, triggerin
 // background fork's PreToolUse after the turn's Stop): the row returns to
 // waiting. So does a row with relay_mode on in check_permission none of whose
 // permission requests holds it (holdsRowSQL: still awaits an answer and is
-// not proven gone; b.omt): the agent's turn ended after its last request was
-// answered, and its Stop was lost (b.146 problem 3). The hook's own turn_end
-// proof runs before this write (the hook package's proveRequestsGone), so a
+// not proven gone, subject to the owner rule): its last request was answered
+// and its Stop was lost, or the remaining requests have obsolete owners.
+// The hook's own turn_end proof runs before this write (the hook package's
+// proveRequestsGone), so a
 // request recorded before the hook started, answered at the pane by a person
 // and so still awaiting an answer in agent-director's records, is proven gone
 // by then and holds nothing. A row in any other state, a row with the relay
@@ -657,9 +655,9 @@ func (s *Store) ApplyHookWaitingIfWorking(instanceID string, gate HookGate, trig
 // holdWorkingTransition is the multi-row retention guard of a working
 // transition (ApplyHookTransitionResult): its read picks the branch. held is
 // false when no permission request of the Spawn holds the row at the read
-// (holdingRequestSQL: none still awaits an answer, or every one that does is
-// proven gone; holdsRowSQL, b.omt), and the caller writes the transition
-// (applyWorkingWrite). The read alone does not keep the row from working: a
+// (holdingRequestSQL uses holdsRowSQL's answer/proof and owner rules), and
+// the caller writes the transition (applyWorkingWrite). The read alone does
+// not keep the row from working: a
 // request recorded after it would be overwritten, so the caller's UPDATE
 // carries the same condition (noRequestHoldsRowSQL; b.36h). When a request
 // holds the row at the read, the transition is held and the state is not
@@ -750,7 +748,7 @@ func (s *Store) reportWorkingHeld(instanceID string, gate HookGate, triggeringEv
 // scanned as a bool. It only picks the branch: the UPDATE to working carries
 // the same condition (noRequestHoldsRowSQL), so a request recorded after the
 // read still holds the row (b.36h).
-const holdingRequestSQL = `SELECT EXISTS (SELECT 1 FROM permission_requests pr
+var holdingRequestSQL = `SELECT EXISTS (SELECT 1 FROM permission_requests pr
      WHERE pr.instance_id = ? AND ` + holdsRowSQL + `)`
 
 // clearIdleSinceSQL is a held working transition's one write: idle_since

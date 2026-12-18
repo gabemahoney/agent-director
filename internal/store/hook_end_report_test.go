@@ -159,7 +159,8 @@ func TestEndReportGateMisses(t *testing.T) {
 	}
 	for _, r := range races {
 		cases = append(cases, miss{r.name, func(t *testing.T) (string, hgParent) {
-			id := hgSeed(t, f, hgRow{state: store.StateEnded, session: "cx-old", opts: []apitest.SpawnOption{apitest.WithAgent(store.AgentCodex)}})
+			// Earlier cases leave pending rows in this shared store.
+			id := hgSeed(t, f, hgRow{state: store.StateEnded, session: "cx-old-" + t.Name(), opts: []apitest.SpawnOption{apitest.WithAgent(store.AgentCodex)}})
 			p, examined := hgAgentParent(t, f, id), hgExamine(t, f, id) // the hook's reads
 			r.race(t, id, examined)
 			return id, p
