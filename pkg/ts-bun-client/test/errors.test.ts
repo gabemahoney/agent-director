@@ -280,9 +280,9 @@ test("session-in-use resume refusal keeps its class and details", () => {
   for (const error of errors) {
     expect(error).toBeInstanceOf(ErrSessionInUse);
     expect((error as AgentDirectorError).verb).toBe("resume");
-    expect((error as AgentDirectorError).errDetails).toEqual(details);
+    expect((error as AgentDirectorError).errDetails).toEqual({ ...details });
   }
   const future = thrownBy(() => throwFromEnvelope("resume", { ...envelope, err_name: "ErrFutureResumeRefusal" }));
   expect(Object.getPrototypeOf(future)).toBe(AgentDirectorError.prototype);
-  expect((future as AgentDirectorError).errDetails).toEqual(details);
+  expect((future as AgentDirectorError).errDetails).toEqual({ ...details });
 });
