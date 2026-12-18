@@ -106,7 +106,7 @@ error:
   [returned coverage](#busy-send-coverage). The
   `version` result's `config_dir` names the directory the binary keeps its
   files in.
-- A TypeScript call that outlasts `callTimeoutMs` (30 s by default) returns
+- A TypeScript call that outlasts `callTimeoutMs` (60 s by default) returns
   `ErrCallTimeout` while the verb may still complete: check the row first.
   A first send to pending Codex can wait up to 20 s for hooks, plus transport
   and admission. Raise `callTimeoutMs` if it is below about 25000 ms; slow
@@ -2361,9 +2361,9 @@ pauses (6.9 s for ASCII; UTF-8 boundaries can add a piece), plus transport and
 guard overhead. `no_enter` omits the extra 500 ms and Enter. Allow this time
 in addition to any startup readiness and submission-observation waits;
 their full allowances plus pacing can approach 29 s before other overhead.
-The TypeScript client's default `callTimeoutMs` of 30000 can be too short for a
-long Linux Claude send; raise it with headroom or send a short instruction
-naming a prompt file. A caller deadline can stop typing partway through.
+The TypeScript client's default `callTimeoutMs` of 60000 leaves about 31 s of
+headroom above those allowances. Slow transport or store contention can require
+more time. An explicitly shorter caller deadline can stop typing partway through.
 
 Cancellation or a deadline before the first paced piece reports
 `ErrSubmissionUnconfirmed` with `outcome: "not_started"`. A first-piece timeout, a later-piece failure,

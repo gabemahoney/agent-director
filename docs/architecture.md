@@ -278,7 +278,7 @@ delivery, execution, termination or replacement-launch authority.
 
 Launch remains asynchronous: return of `pending` is not successful initialize,
 new/load, mode selection or prompt execution. The TS subprocess client's
-default 30,000 ms call budget is separate from the existing 45-second ACP
+default 60,000 ms call budget is separate from the existing 45-second ACP
 initialize/new/load operation bound. Held generation/load/dialogs do not turn
 launch into a readiness wait. Configured longer pause waits require adequate
 client allowance; neither deadline nor cancellation is reset or extended.
@@ -5401,8 +5401,8 @@ here.
   period, provided it is scheduled (see "The cap and the hook timeout" under
   [Hooks move a row only for its own agent](#hooks-move-a-row-only-for-its-own-agent)).
 - **The TypeScript client's call timeout.** The client ends a call after
-  its `callTimeoutMs` (30 s by default) with `ErrCallTimeout`, so a verb
-  whose statements wait that long in total, one at 30 s or more or several
+  its `callTimeoutMs` (60 s by default) with `ErrCallTimeout`, so a verb
+  whose statements wait that long in total, one at 60 s or more or several
   shorter ones, is cut off before SQLite gives up.
 - **The Cursor deferred-proof window.** A busy Cursor tool proof is retried
   within its original `busy_timeout_ms` window (see
@@ -6664,7 +6664,7 @@ each verb call is a one-shot subprocess.
 4. **Floor check.** A probed version below `MIN_BINARY_VERSION` (from `version-floor.json`) rejects with `ErrSystemInstallTooOld`. The dev build's `0.0.0-dev` passes any floor (`src/internal/semver.ts`).
 5. **Caller cwd check.** `assertCallerCwdReachable()` rejects with `ErrCallerCwdUnreachable` when `process.cwd()` throws, is gone or is not a directory (b.cot). Every verb subprocess inherits that cwd, and a gone cwd would fail each spawn with an ENOENT that looks like a missing binary.
 6. **Allocate.** It calls the `SubprocessClient` constructor (`src/internal/subprocessClient.ts`) with `opts`, the binary path and the probed version. The constructor:
-   - Throws a plain `Error` when `callTimeoutMs` is zero or negative (omitted means 30 000 ms); `create` rejects with it, after the probe has run.
+   - Throws a plain `Error` when `callTimeoutMs` is zero or negative (omitted means 60 000 ms); `create` rejects with it, after the probe has run.
    - Keeps the path as `#binaryPath` and the probed version as `#binaryVersion`, read through the `binaryPath` and `binaryVersion` getters. Every verb call spawns that path; the Client never looks for the binary again (see [Subprocess call recipe](#subprocess-call-recipe)).
    - Stores the caller-supplied options, `storePath`, `home` and `tmuxCommand` verbatim (see **Tilde expansion** below) and `createIfMissing` (see **`createIfMissing`** below), for forwarding on each verb call. Only a field the caller set is stored.
    - Opens the Client. `#npmPkgVersion` stays `undefined`: the npm package version is loaded lazily on the first `version()` call and cached for the lifetime of the instance (see `loadNpmPackageVersion()` below).
@@ -6771,7 +6771,7 @@ Every verb call from `Client` follows this four-step recipe inside
    `binaryVersion` stays the version `create` probed. `#doCall` passes the
    argv, with that path first, to `Bun.spawn` itself: stdin piped and
    closed at once, stdout and stderr captured, env a copy of `process.env`,
-   cwd the caller's. It respects `callTimeoutMs` (default 30 s). When
+   cwd the caller's. It respects `callTimeoutMs` (default 60 s). When
    `Bun.spawn` throws ENOENT, `#doCall` names the cause:
    `ErrSystemInstallDisappeared` when `#binaryPath` no longer exists or is
    no longer a regular file, else `ErrCallerCwdUnreachable` when
@@ -8523,7 +8523,7 @@ on its own rule, and a read is not always write-free (see
 [Displayed State reporting](#displayed-state-reporting)). Writers stamp each raw change inside their own
 statement with SQLite's clock; readers take the Client's clock before their
 one SELECT. No read waits for a state to settle, so no accepted T can push
-a caller past its deadline (the TypeScript client's 30 s
+a caller past its deadline (the TypeScript client's 60 s
 `DEFAULT_CALL_TIMEOUT_MS`, `decide`'s `max_wait_ms`) or change a relay
 outcome. A hook's own-state settle columns remain part of its state UPDATE;
 the lifecycle transaction also refreshes family history before commit (see
@@ -12704,9 +12704,9 @@ The lock is Claude Code's proper-lockfile protocol, taken by
   wait comes on top of the launch's SR-13.2 ceiling, at most 10.9 s at
   the defaults for any launch (`resume`, `spawn` with reuse, and plain
   `spawn` with a caller-supplied id), so the two together come to about
-  23 s, under the TypeScript client's default 30 s per-call
+  23 s, under the TypeScript client's default 60 s per-call
   timeout (`callTimeoutMs`). Each second added to the key adds up to one
-  second, so above about 19 s a TypeScript call on the default timeout
+  second, so above about 49 s a TypeScript call on the default timeout
   can return `ErrCallTimeout` for a launch that finds the lock held.
 - The stale limit (`configLockStale`, 10 s) and the hold limit below
   (`configLockMaxHold`, 5 s) are fixed constants, not settings: they are
@@ -13477,12 +13477,12 @@ observation can then leave no proof. A held start with a new ID counts normally.
 Codex's allowance follows 953 false-unconfirmed sends measured on 2026-11-18
 through 2026-11-25: estimated Enter-to-UserPromptSubmit p50 10.7 s and p95
 16.0 s, with 16 over 20 s. The 20 s margin leaves nominal transport headroom
-under the TypeScript client's 30 s default; transport and storage waits can
+under the TypeScript client's 60 s default; transport and storage waits can
 still exceed that budget. Claude's first UserPromptSubmit waits for the user's
 SessionStart hooks: host trails on 2026-12-09..10 showed Enter-to-turn-start
 latency up to 7.85 s; a scheduler run with a 5 s SessionStart hook took about
 3.5 s. Its 10 s allowance plus up to 12 s readiness fits the same nominal
-30 s client budget. Claude uncertainty appends the inspected Enter-only remedy
+60 s client budget. Claude uncertainty appends the inspected Enter-only remedy
 in the [caller contract](caller-contract.md#ordinary-text-submission); the call
 itself never retries text or Enter.
 
@@ -13631,7 +13631,8 @@ At 32 KiB they add 6.9 s for ASCII, or about 7 s when UTF-8 boundaries need
 an extra piece, plus tmux and guard overhead; `no_enter` omits only the extra
 500 ms and Enter. These delays precede the fallback submission-observation
 window and follow startup readiness. Their full allowances can approach 29 s
-before other overhead; a 30 s caller deadline is not a completion guarantee.
+before other overhead, leaving about 31 s under the TypeScript client's 60 s
+default. Transport and storage waits can still exhaust a caller deadline.
 
 On macOS, `run` refuses text over `pacedTextMaxBytes` with `not_started` after
 reconciliation, before the initial lookup, the pending wait, input admission,

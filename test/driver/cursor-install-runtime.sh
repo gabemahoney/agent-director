@@ -264,10 +264,10 @@ ir_task3() {
  started=$(date +%s%N)
  ir_launch "$surface" spawn "$params" > "$case_dir/public.json"
  elapsed=$(( ($(date +%s%N)-started)/1000000 ))
- check task3.spawn-whole-call-default-bound test "$elapsed" -lt 30000
+ check task3.spawn-whole-call-latency-bound test "$elapsed" -lt 30000
  check task3.unsupported-trust jq -e '.pre_trust=="failed"' "$case_dir/public.json" >/dev/null
  check task3.generation-independent wait_until ir_task3_working
- jq -cn --arg surface "$surface" --argjson elapsed "$elapsed" '{verb:"spawn",surface:$surface,whole_call_ms:$elapsed,client_timeout_ms:30000,timeout_override:false}' > "$case_dir/task3-timing.jsonl"
+ jq -cn --arg surface "$surface" --argjson elapsed "$elapsed" '{verb:"spawn",surface:$surface,whole_call_ms:$elapsed,client_timeout_ms:60000,timeout_override:false}' > "$case_dir/task3-timing.jsonl"
  touch "$case_dir/release"
  check task3.initial-completed wait_until ir_waiting
  rl_public "$surface" pause >/dev/null
@@ -276,11 +276,11 @@ ir_task3() {
  started=$(date +%s%N)
  ir_launch "$surface" resume "$(jq -cn --arg id "$id" '{instance_id:$id}')" > "$case_dir/public.json"
  elapsed=$(( ($(date +%s%N)-started)/1000000 ))
- check task3.resume-whole-call-default-bound test "$elapsed" -lt 30000
+ check task3.resume-whole-call-latency-bound test "$elapsed" -lt 30000
  check task3.saved-trust-choice jq -e '.pre_trust=="failed"' "$case_dir/public.json" >/dev/null
  check task3.load-received wait_until ir_task3_load_seen
  check task3.load-still-pending test "$(row_state)" = pending
- jq -cn --arg surface "$surface" --argjson elapsed "$elapsed" '{verb:"resume",surface:$surface,whole_call_ms:$elapsed,client_timeout_ms:30000,timeout_override:false}' >> "$case_dir/task3-timing.jsonl"
+ jq -cn --arg surface "$surface" --argjson elapsed "$elapsed" '{verb:"resume",surface:$surface,whole_call_ms:$elapsed,client_timeout_ms:60000,timeout_override:false}' >> "$case_dir/task3-timing.jsonl"
  touch "$case_dir/new-release"
  check task3.loaded wait_until rl_loaded
  ir_not_replayed task3 1

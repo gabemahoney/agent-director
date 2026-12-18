@@ -52,7 +52,7 @@ unrelated private sentinel; record its PID/start identity before and after.
 ## O1 launch, genuine attach and detach
 
 Launch one fresh `--agent cursor --instance-id <run-unique-id> --cwd <empty-run-cwd>
---no-pre-trust` through the installed Bun Client using its default 30000ms timeout.
+--no-pre-trust` through the installed Bun Client using its default 60000 ms timeout.
 Save the public result and independent row/runtime binding. Pending at return is
 allowed; do not require generation already working. Confirm eventual startup by
 protocol/store ownership. Record pane ID, gateway/runtime PID/start, launch token,

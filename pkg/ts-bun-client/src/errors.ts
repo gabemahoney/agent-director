@@ -130,7 +130,7 @@ export class ErrConsumerSignal extends AgentDirectorError {
 
 /**
  * ErrCallTimeout — thrown when the per-call timeout (ClientOptions.callTimeoutMs,
- * default 30 s) elapses before the subprocess exits. The subprocess is sent SIGTERM
+ * default 60 s) elapses before the subprocess exits. The subprocess is sent SIGTERM
  * then SIGKILL before the error is surfaced.
  *
  * TS-ONLY ERROR — no counterpart in pkg/api/errnames/catalog.json.
