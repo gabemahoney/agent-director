@@ -10,8 +10,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
+	"time"
 )
 
 // TestStateWriteRacingARequestRecordedAfterItsRead (b.36h): the relay hook
@@ -123,6 +125,104 @@ func TestStateWriteRacingARequestRecordedAfterItsRead(t *testing.T) {
 				t.Errorf("open requests = %v; want A", got)
 			}
 		})
+	}
+}
+
+// b.5td: distinct row-hold readers release an S1 child after S2 is recorded.
+// Compact SessionStart deliberately retains check_permission so idle/repair
+// exercise their guarded writes, rather than an already-waiting row.
+func TestPermissionRowHoldReadersAcrossSessionChange(t *testing.T) {
+	for _, reader := range []string{"working", "idle", "repair", "sampled repair"} {
+		t.Run(reader, func(t *testing.T) {
+			s, path := epochRelay(t, AgentClaude, true, "S1")
+			owner := mustRequest(t, s, tokenA)
+			if owner.OwnerSessionID != "S1" || owner.AgentID == "" || !owner.AwaitsAnswer() || owner.ProvenGone() || owner.Closed() {
+				t.Fatalf("expected an open S1 child: %+v", owner)
+			}
+			gate := agentGate("SessionStart", "S2")
+			gate.SessionStartSoftRefresh = true
+			if applied, err := fireSessionStart(s, relayID, gate, "", false); err != nil || !applied.Applied {
+				t.Fatalf("compact SessionStart: %+v %v", applied, err)
+			}
+			before := mustGetSpawn(t, s, relayID)
+			if before.State != StateCheckPermission || before.SessionID != "S2" {
+				t.Fatalf("fixture must retain live check_permission in S2: %+v", before)
+			}
+			if got := mustRequest(t, s, tokenA); got != owner {
+				t.Fatalf("compact SessionStart changed the admitted request: %+v; want %+v", got, owner)
+			}
+			if reader == "repair" || reader == "sampled repair" {
+				// Hook liveness is the API caller's precondition, not the SQL
+				// reader's. Enter the store repair only after recording it gone.
+				at := owner.CreatedAt.Add(time.Second)
+				if gone, err := s.RecordHookGone(at, DefaultLockWait, owner.RequestID); err != nil || !gone[owner.RequestID].Equal(at) {
+					t.Fatalf("record relay gone: %v %v", gone, err)
+				}
+			}
+			history := requestDump(t, path)
+			want := StateWorking
+			switch reader {
+			case "working":
+				out, applied, err := s.ApplyHookTransitionResult(relayID, agentGate("PreToolUse", "S2"), StateWorking, false, "PreToolUse", "", false)
+				if err != nil || !applied.Applied || out != UpsertUpdated {
+					t.Errorf("working = %v %+v %v; want updated", out, applied, err)
+				}
+			case "idle":
+				want = StateWaiting
+				if _, applied, err := s.ApplyHookWaitingIfWorking(relayID, agentGate("Notification", "S2"), "Notification", "", false); err != nil || !applied.Applied {
+					t.Errorf("idle = %+v %v; want applied", applied, err)
+				}
+			case "repair", "sampled repair":
+				var state string
+				var result CondResult
+				var err error
+				if reader == "repair" {
+					state, result, err = s.RepairCheckPermissionIfSameLife(relayID, before.Snapshot)
+				} else {
+					requests, readErr := s.PermissionRequestsForSpawn(relayID)
+					if readErr != nil || len(requests) != 1 || requests[0].HookGoneAt.IsZero() {
+						t.Fatalf("sample the gone hook: %+v %v", requests, readErr)
+					}
+					state, result, err = s.RepairCheckPermissionSample(before, requests)
+				}
+				if err != nil || result != CondApplied || state != want {
+					t.Errorf("repair = %q %v %v; want %q CondApplied", state, result, err, want)
+				}
+			}
+			after := mustGetSpawn(t, s, relayID)
+			if after.State != want || after.SessionID != "S2" {
+				t.Errorf("row = %q session %q; want %q S2", after.State, after.SessionID, want)
+			}
+			if !reflect.DeepEqual(history, requestDump(t, path)) {
+				t.Error("reader changed request ownership, response or proof history")
+			}
+			if got := openTokens(t, s, relayID); !slices.Equal(got, []string{tokenA}) {
+				t.Errorf("open history = %v; want the unanswered S1 child", got)
+			}
+		})
+	}
+}
+
+// b.5td: relay-off child records remain history across S1/S2 and never become
+// relay holds. The broader no-session control remains TestRelayOffStoreHolds.
+func TestPermissionRowHoldRelayOffSessionControl(t *testing.T) {
+	s, _ := newRelayRow(t, "off", StateWorking)
+	if err := agentSessionStart(s, relayID, "S1", "", false); err != nil {
+		t.Fatal(err)
+	}
+	record := recordOff(t, s, relayID, "child")
+	if err := agentSessionStart(s, relayID, "S2", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := agentHook(s, relayID, StateWorking, false, "PreToolUse"); err != nil {
+		t.Fatal(err)
+	}
+	if row := mustGetSpawn(t, s, relayID); row.State != StateWorking || row.SessionID != "S2" {
+		t.Errorf("relay-off S2 working report: %+v", row)
+	}
+	wantOffRecords(t, s, relayID, record)
+	if got := openTokens(t, s, relayID); len(got) != 0 {
+		t.Errorf("relay-off record became an open relay request: %v", got)
 	}
 }
 

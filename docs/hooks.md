@@ -34,7 +34,8 @@ Use the Claude Code version in [Requirements](install.md#requirements).
 | `SubagentStart`, `SubagentStop`, unknown events | State unchanged |
 
 An unchanged-state report refreshes `last_seen_at`. Permission requests can hold
-moves to `working`; see [PermissionRequest relay path](#permissionrequest-relay-path).
+moves to `working` under the [row-hold rule](caller-contract.md#permission-row-holds);
+see [PermissionRequest relay path](#permissionrequest-relay-path).
 Subagent session events do not change the main session.
 
 For Claude, a non-string value of `session_id`, `source`, `origin`,
@@ -181,7 +182,8 @@ the agent as [Stop-hook feedback](caller-contract.md#wait-turn-delivery-and-wait
 or writes nothing and exits 0:
 
 - Ordinary delivery writes a prompt of Held Messages only when the main agent
-  is idle at its prompt, no dialog is open, and agent-director has
+  is idle at its prompt, no request [holds the row](caller-contract.md#permission-row-holds),
+  and agent-director has
   [evidence the agent took](caller-contract.md#busy-send-coverage) every
   earlier delivered prompt.
 - While a [force](caller-contract.md#stored-force-attempts) call runs, the

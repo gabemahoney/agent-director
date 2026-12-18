@@ -655,6 +655,98 @@ func (s *failRouteFacts) ReadBusySendRouteFacts(ctx context.Context, id string, 
 	return s.Store.ReadBusySendRouteFacts(ctx, id, gate)
 }
 
+// b.5td: an owned S2 wake may hand over despite an open S1 child request;
+// a current S2 child still holds the same waiting row on dialog.
+func TestClaudeWakePermissionHoldAcrossSessionChange(t *testing.T) {
+	for _, current := range []bool{false, true} {
+		name := "obsolete S1 child"
+		if current {
+			name = "current S2 child control"
+		}
+		t.Run(name, func(t *testing.T) {
+			const s2 = "s2-after-clear"
+			e := newWakeEnv(t, store.StateWorking, apitest.WithRelayMode("on"))
+			storefix.SeedRelayRequest(t, e.st, e.id, store.RelayRequest{RequestToken: storefix.TestRequestTokenA,
+				ToolName: "Bash", ToolInput: `{}`, AgentID: "s1-child", Hook: relayHookSelf, SettledAt: time.Now().Add(time.Hour)})
+			old := onlyRequest(t, e.st, e.id)
+			if old.OwnerSessionID != wakeSession || !old.AwaitsAnswer() || old.ProvenGone() {
+				t.Fatalf("request did not enter under S1: %+v", old)
+			}
+			e.fire(t, e.payload(t, "stop.json", nil))
+			fields := map[string]any{"session_id": s2, "transcript_path": writeTranscript(t, s2)}
+			e.fire(t, e.payload(t, "session-start-clear.json", fields))
+			if current {
+				storefix.SeedRelayRequest(t, e.st, e.id, store.RelayRequest{RequestToken: storefix.TestRequestTokenB,
+					ToolName: "Bash", ToolInput: `{}`, AgentID: "s2-child", Hook: relayHookSelf, SettledAt: time.Now().Add(time.Hour)})
+				pr, err := e.st.GetPermissionRequest(e.id, storefix.TestRequestTokenB)
+				if err != nil || pr.OwnerSessionID != s2 || !pr.AwaitsAnswer() || pr.ProvenGone() {
+					t.Fatalf("current request did not enter under S2: %+v, %v", pr, err)
+				}
+				// Both cases exercise the request hold, independently of the
+				// raw check_permission state's separate dialog refusal.
+				e.fire(t, e.payload(t, "stop.json", fields))
+			}
+			row := mustGetSpawn(t, e.st, e.id)
+			if row.State != store.StateWaiting || row.SessionID != s2 {
+				t.Fatalf("S2 waiting fixture not established: %+v", row)
+			}
+			requests, err := e.st.PermissionRequestsForSpawn(e.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantRequests := 1
+			if current {
+				wantRequests++
+			}
+			if len(requests) != wantRequests {
+				t.Fatalf("retained requests = %d; want %d", len(requests), wantRequests)
+			}
+			for _, pr := range requests {
+				if !pr.AwaitsAnswer() || pr.ProvenGone() || !pr.ClosedAt.IsZero() || pr.Decision != "" || !pr.DeliveredAt.IsZero() {
+					t.Fatalf("session transition retired a fixture request: %+v", pr)
+				}
+				if pr.RequestToken == old.RequestToken && (pr.OwnerSessionID != old.OwnerSessionID || pr.OwnerLaunchToken != old.OwnerLaunchToken ||
+					pr.OwnerLifeNumber != old.OwnerLifeNumber || pr.OwnerPermissionEpoch != old.OwnerPermissionEpoch) {
+					t.Fatalf("S1 request owner rebased: before=%+v after=%+v", old, pr)
+				}
+			}
+			e.admit(t, "m1", "hello S2")
+			// Do not use e.wake: its default callback carries S1's session
+			// and transcript, so destination checks would refuse it first.
+			callback := e.fileChanged(t, fields)
+			stderr := &wakeStderr{keep: -1}
+			out, err := e.handle(context.Background(), e.parent, callback, stderr)
+			if out != "" {
+				t.Errorf("S2 wake stdout = %q; want no decision envelope", out)
+			}
+			if current {
+				if err != nil || stderr.Len() != 0 {
+					t.Errorf("current S2 request emitted %q, %v; want silence", stderr.String(), err)
+				}
+				e.assertHeld(t, "m1", store.BusySendWaitDialog)
+			} else {
+				if want := "[agent-director: message 1 of 1]\nhello S2"; !errors.Is(err, hook.ErrRewake) || stderr.String() != want {
+					t.Errorf("S2 wake = %q, %v; want exactly one hand-over %q, ErrRewake", stderr.String(), err, want)
+				}
+				r := e.result(t, "m1")
+				if r.Class != store.BusySendClassSentUnconfirmed || !r.Final || r.Reason != string(store.BusySendReasonWaitTurnRaced) ||
+					r.LaunchToken == nil || *r.LaunchToken != e.token || r.SessionID != s2 {
+					t.Errorf("S2 hand-over Result = %+v; want final wait_turn_raced on S2", r)
+				}
+				stderr = &wakeStderr{keep: -1}
+				if out, err := e.handle(context.Background(), e.parent, callback, stderr); err != nil || out != "" || stderr.Len() != 0 {
+					t.Errorf("repeated S2 wake emitted stdout=%q stderr=%q, %v", out, stderr.String(), err)
+				}
+			}
+			assertRowUnchanged(t, e.st, e.id, row)
+			after, err := e.st.PermissionRequestsForSpawn(e.id)
+			if err != nil || !reflect.DeepEqual(after, requests) {
+				t.Errorf("wake changed permission history: before=%+v after=%+v, %v", requests, after, err)
+			}
+		})
+	}
+}
+
 // TestClaudeWakeRefusals (SR-3.3, SR-3.4; decision 10; repair round 1 F2,
 // F3): a wake callback that is not the parent agent's for its current
 // Launch's endpoint, or whose agent is not ready, writes nothing, exits 0,

@@ -106,6 +106,128 @@ func (in *busySendInbox) claimRequest(at time.Time, race bool) store.BusySendCla
 		RaceExposed: race, IssueBudget: time.Hour, JobBudget: 2 * time.Hour, At: at}
 }
 
+// session records an in-row SessionStart and targets its current route.
+func (in *busySendInbox) session(t *testing.T, session string) {
+	t.Helper()
+	if a := storefix.ApplyAgentHook(t, in.s, in.id, "SessionStart", session); !a.Applied {
+		t.Fatalf("SessionStart %s: %+v", session, a)
+	}
+	row, err := in.s.GetSpawn(in.id)
+	if err != nil || row.SessionID != session || row.State != store.StateWaiting {
+		t.Fatalf("live waiting session %s: %+v %v", session, row, err)
+	}
+	in.dest.SessionID = session
+}
+
+// childPermission admits an unanswered child request owned by the current session.
+func (in *busySendInbox) childPermission(t *testing.T, token string) store.PermissionRow {
+	t.Helper()
+	storefix.SeedRelayRequest(t, in.s, in.id, store.RelayRequest{
+		RequestToken: token, ToolName: "Bash", ToolInput: `{}`, AgentID: "child",
+		Hook:      store.ProcessIdentity{PID: 4321, Starttime: "777", PIDNamespace: "pid:[4026531836]"},
+		SettledAt: time.Now().Add(time.Hour),
+	})
+	pr, err := in.s.GetPermissionRequest(in.id, token)
+	row, rowErr := in.s.GetSpawn(in.id)
+	if err != nil || rowErr != nil || row.State != store.StateCheckPermission || row.SessionID == "" ||
+		pr.OwnerSessionID != row.SessionID || pr.OwnerLaunchToken != row.Identity.Token || pr.OwnerLifeNumber != row.LifeNumber ||
+		pr.AgentID != "child" || !pr.AwaitsAnswer() || pr.ProvenGone() || pr.Closed() || pr.Decision != "" || !pr.DeliveredAt.IsZero() {
+		t.Fatalf("current unanswered child: request=%+v row=%+v errors=%v/%v", pr, row, err, rowErr)
+	}
+	return pr
+}
+
+// b.5td: an S1 child does not veto an ordinary S2 claim; a current S2
+// request still vetoes it, and an S1 event retains its destination refusal.
+func TestBusySendClaimOldSessionPermission(t *testing.T) {
+	for _, scenario := range []string{"obsolete request", "current request", "stale destination"} {
+		t.Run(scenario, func(t *testing.T) {
+			in := newBusySendInbox(t, "only")
+			setBusySendFact(t, in.path, `UPDATE spawns SET relay_mode='on' WHERE instance_id=?`, in.id)
+			in.session(t, "S1")
+			old := in.childPermission(t, storefix.TestRequestTokenA)
+			in.session(t, "S2")
+			want := []store.PermissionRow{old}
+			if scenario == "current request" {
+				want = append(want, in.childPermission(t, storefix.TestRequestTokenB))
+				// A main Stop leaves the child open. Return to waiting so the
+				// permission predicate itself, not raw check_permission, vetoes.
+				if a := storefix.ApplyAgentHook(t, in.s, in.id, "Stop", "S2"); !a.Applied {
+					t.Fatalf("Stop: %+v", a)
+				}
+			}
+			row, rowErr := in.s.GetSpawn(in.id)
+			if rowErr != nil || row.State != store.StateWaiting || row.SessionID != "S2" {
+				t.Fatalf("claim fixture must be live and waiting in S2: %+v %v", row, rowErr)
+			}
+			req := in.claimRequest(time.Time{}, false)
+			if scenario == "stale destination" {
+				req.Destination.SessionID = "S1"
+			}
+			before := readBusySendTables(t, in.path)
+			got, err := in.s.ClaimBusySendHandover(context.Background(), req)
+			if scenario == "obsolete request" {
+				if err != nil || got.Outcome != store.BusySendClaimMade || got.Handover == nil || got.Handover.Destination.SessionID != "S2" {
+					t.Errorf("S2 claim = %+v %v; want claimed for S2", got, err)
+				}
+			} else {
+				wait := store.BusySendWaitReason("")
+				if scenario == "current request" {
+					wait = store.BusySendWaitDialog
+				}
+				if err != nil || got.Outcome != store.BusySendClaimIneligible || got.Wait != wait || got.Handover != nil {
+					t.Errorf("claim = %+v %v; want ineligible waiting %q", got, err, wait)
+				}
+				if !reflect.DeepEqual(before, readBusySendTables(t, in.path)) {
+					t.Error("refused claim changed the inbox")
+				}
+			}
+			requests, err := in.s.PermissionRequestsForSpawn(in.id)
+			if err != nil || !reflect.DeepEqual(requests, want) {
+				t.Errorf("claim changed request owners, response or proof: %+v %v; want %+v", requests, err, want)
+			}
+			open, err := in.s.OpenPermissionRequestsForSpawn(in.id)
+			if err != nil || !reflect.DeepEqual(open, want) {
+				t.Errorf("open history = %+v %v; want %+v", open, err, want)
+			}
+		})
+	}
+}
+
+// b.5td: Cursor's independent unknown request retains its hold across rotation.
+// This uses the bound-runtime fixture, unlike the Claude/Codex policy table.
+func TestPermissionRowHoldCursorSessionControl(t *testing.T) {
+	e, row, gate := rotationStore(t)
+	if ok, err := e.f.s.RotateCursorSession(row, gate, "S1", row.JSONLPath, e.until, cursorTrailCheck); err != nil || !ok {
+		t.Fatalf("S1 rotation: %v %v", ok, err)
+	}
+	e.b.SessionID, gate.SessionID = "S1", "S1"
+	r := e.requestInput(storefix.TestRequestTokenA)
+	r.ToolName = "Unknown"
+	if err := e.f.s.InsertCursorRequest(e.b, r, 0, e.until, store.DefaultLockWait, cursorTrailCheck); err != nil {
+		t.Fatal(err)
+	}
+	owner := e.read(t, r.RequestToken)
+	if owner.OwnerSessionID != "S1" || !owner.AwaitsAnswer() || owner.ProvenGone() || owner.Closed() {
+		t.Fatalf("expected open S1 request: %+v", owner)
+	}
+	row, err := e.f.s.GetSpawn(e.b.InstanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := e.f.s.RotateCursorSession(row, gate, "S2", row.JSONLPath, e.until, cursorTrailCheck); err != nil || !ok {
+		t.Fatalf("S2 rotation: %v %v", ok, err)
+	}
+	e.b.SessionID, gate.SessionID, gate.Event = "S2", "S2", "UserPromptSubmit"
+	if _, a, err := e.f.s.ApplyHookTransitionResult(e.b.InstanceID, gate, store.StateWorking, false, gate.Event, "", false); err != nil || !a.Applied {
+		t.Fatalf("working hook: %+v %v", a, err)
+	}
+	row, err = e.f.s.GetSpawn(e.b.InstanceID)
+	if err != nil || row.State != store.StateCheckPermission || row.SessionID != "S2" || e.read(t, r.RequestToken) != owner {
+		t.Fatalf("Cursor lost its live S2 hold or changed request history: %+v %v", row, err)
+	}
+}
+
 // b.ar9: the selected SessionStart wrapper, not FileChanged's shorter one,
 // decides the frozen partition. This also runs against the pre-fix API.
 func TestBusySendStartupRewakePacking(t *testing.T) {
