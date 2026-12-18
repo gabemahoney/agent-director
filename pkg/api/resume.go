@@ -80,6 +80,14 @@ type resumeIdentityWriter interface {
 // write, so the production wiring records the launch identity.
 var _ resumeIdentityWriter = (*store.Store)(nil)
 
+// The optional preflight saves launch preparation; the real store's pending
+// move always checks again under its write lock, including through wrappers.
+type resumeSessionHolderReader interface {
+	FindLiveSessionHolder(instanceID, sessionID string) (*store.LiveSessionHolder, error)
+}
+
+var _ resumeSessionHolderReader = (*store.Store)(nil)
+
 // SessionHistoryEntry is re-exported from internal/store so external consumers
 // can name the type in the ResumeStore interface without importing
 // internal/store directly (b.v2c).
@@ -411,7 +419,10 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 //     directory cannot be entered somewhere else and reports success, so
 //     without this check the agent would run in another directory. No
 //     transcript is looked up.
-//  10. Cursor validates only its saved protected gateway transcript, with no
+//  10. Another live row currently recording this session gives ErrSessionInUse.
+//     The early read avoids transcript/tmux work; the pending claim checks
+//     again under the store's write lock. History never blocks a resume.
+//  11. Cursor validates only its saved protected gateway transcript, with no
 //     synthesized or older fallback. Other agents: JSONL must exist → otherwise
 //     ErrJsonlMissing. Pure os.Stat pre-flight; no read. Candidate
 //     resolution follows a strict precedence (decision of record,
@@ -547,6 +558,15 @@ func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, 
 	}
 	if err := savedCwdError(row); err != nil {
 		return ResumeResult{}, err
+	}
+	if reader, ok := s.(resumeSessionHolderReader); ok {
+		holder, err := reader.FindLiveSessionHolder(row.InstanceID, row.SessionID)
+		if err != nil {
+			return ResumeResult{}, fmt.Errorf("resume: checking session holder failed; nothing was launched: %v", err)
+		}
+		if holder != nil {
+			return ResumeResult{}, sessionInUseError(row.SessionID, *holder)
+		}
 	}
 	if row.Agent == store.AgentCursor {
 		if err := cursortranscript.VerifyAppend(row.JSONLPath); err != nil {
@@ -1038,6 +1058,10 @@ func resumePriorOf(row Spawn) ResumePrior {
 // wrote nothing and launched nothing. The store error's text is kept but not
 // wrapped, so the ErrInternal matches no catalogued sentinel (SR-1.5).
 func resumeMoveError(id string, res CondResult, err error) error {
+	var occupied *store.SessionInUseError
+	if errors.As(err, &occupied) {
+		return sessionInUseError(occupied.SessionID, occupied.Holder)
+	}
 	switch {
 	case errors.Is(err, store.ErrBusySendExitNotEstablished):
 		return fmt.Errorf("%w: spawn %s: the processes its earlier Launch owns changed after resume checked them; nothing was written and nothing was launched; retry resume; for Claude, state delivery as busy_send or typed on the call or in the recorded Template",
@@ -1052,6 +1076,13 @@ func resumeMoveError(id string, res CondResult, err error) error {
 	}
 	return fmt.Errorf("%w: spawn %s: the row changed after resume examined it and nothing was written; nothing was launched",
 		ErrSpawnNotResumable, id)
+}
+
+func sessionInUseError(sessionID string, holder store.LiveSessionHolder) error {
+	return &DetailedError{
+		Err:     fmt.Errorf("%w: another live row records this session; no row changed and no agent was launched. Keep both rows. Retry resume after the other row no longer records this session as live.", ErrSessionInUse),
+		Details: SessionInUseDetails{SessionID: sessionID, HolderInstanceID: holder.InstanceID, HolderState: holder.State},
+	}
 }
 
 // resumeLostRace is the one re-read after the pre-launch check refused a
@@ -1295,6 +1326,10 @@ func launchInProgressError(row Spawn) error {
 //     Nothing was written. Also a lost race: the row changed after resume examined it
 //     (found by the move, or by the one re-read after the pre-launch check
 //     found a left-over session), and nothing was written.
+//   - [ErrSessionInUse]: another row in this store currently records the
+//     session in a live raw state, pending included. SessionInUseDetails
+//     identifies one holder. No row changed and no agent launched; keep both
+//     rows and retry after the other row no longer records the session as live.
 //   - [ErrNoSessionId]: the current session_id is empty, as when a launch
 //     never reported its first SessionStart. To recover, spawn again with the
 //     same id, opting in to reuse

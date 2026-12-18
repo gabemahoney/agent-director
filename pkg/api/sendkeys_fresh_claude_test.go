@@ -14,6 +14,163 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
+// b.4im: typed Claude preserves command-shaped input; these fixtures do not
+// interpret Claude Code's shell/slash commands or execute the supplied text.
+func TestSendKeysTypedClaudeCommandText(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, text string
+		working    bool
+	}{
+		{name: "idle", text: "!printf AD_BANG_OK"},
+		{name: "spaces", text: "  !printf AD_BANG_OK"},
+		{name: "tab", text: "\t!printf AD_BANG_OK"},
+		{name: "bare", text: "!"},
+		{name: "multiline", text: "!printf AD_BANG_OK\nprintf AD_SECOND_LINE"},
+		{name: "ordinary", text: "Reply with the literal token AD!OK"},
+		{name: "mid_turn", text: "!printf AD_MID_TURN", working: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newNativeSubmissionEnv(t)
+			e.env.Input = nil
+			state := store.StateWaiting
+			if tc.working {
+				state = store.StateWorking
+			}
+			r := e.seedRow(t, killRowSpec{State: state, SessionID: "typed-session", Opts: []apitest.SpawnOption{
+				apitest.WithAgent(store.AgentClaude), apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1),
+			}})
+			res, err := e.send(api.SendKeysParams{InstanceID: r.ID, Text: tc.text})
+			t.Logf("send-keys result=%s error=%v", jsonOf(t, res), err)
+			if err != nil || jsonOf(t, res) != "{}" {
+				t.Fatalf("typed command result=%+v error=%v", res, err)
+			}
+			assertInputWrites(t, e.killEnv, r, tc.text)
+			assertTypedClaudeCommandReads(t, e, r.ID, state)
+			row, err := e.st.GetSpawn(r.ID)
+			if err != nil || row.TurnStarts != 1 {
+				t.Fatalf("send fabricated a turn start: turns=%d error=%v", row.TurnStarts, err)
+			}
+		})
+	}
+}
+
+// b.4im: fresh command-shaped input has the same owned-start evidence rule
+// as other text. A synthetic start/Stop is not proof of provider execution.
+func TestSendKeysFreshClaudeCommands(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{"!printf AD_BANG_OK", "/help"} {
+		t.Run(text, func(t *testing.T) {
+			t.Parallel()
+			for _, proof := range []string{"no_start", "fast_stop"} {
+				t.Run(proof, func(t *testing.T) {
+					t.Parallel()
+					e := newNativeSubmissionEnv(t)
+					e.env.Input = nil
+					r := e.seedRow(t, killRowSpec{State: store.StateWaiting, SessionID: "command-session", Opts: []apitest.SpawnOption{
+						apitest.WithAgent(store.AgentClaude), apitest.WithBusySendCapabilities(nil),
+					}})
+					if proof == "fast_stop" {
+						e.rec.AfterCall(tmux.CallSendKey, func(c tmuxfix.SocketCall, err error) {
+							if err != nil || c.Key != "Enter" {
+								return
+							}
+							for _, event := range []string{"UserPromptSubmit", "Stop"} {
+								if err := fireClaudeHook(t, e.killEnv, r.ID, r.Spawn.SessionID, event, nil, io.Discard); err != nil {
+									t.Fatal(err)
+								}
+							}
+						})
+					}
+					res, err := e.send(api.SendKeysParams{InstanceID: r.ID, Text: text})
+					t.Logf("send-keys result=%s error=%v details=%+v", jsonOf(t, res), err, api.ErrDetails(err))
+					if jsonOf(t, res) != "{}" {
+						t.Fatalf("fallback result=%+v; want empty result", res)
+					}
+					var starts int64
+					if proof == "fast_stop" {
+						starts = 1
+						if err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						assertSubmissionUnconfirmed(t, err, store.StateWaiting)
+					}
+					assertInputWrites(t, e.killEnv, r, text)
+					assertTypedClaudeCommandReads(t, e, r.ID, store.StateWaiting)
+					row, err := e.st.GetSpawn(r.ID)
+					if err != nil || row.TurnStarts != starts {
+						t.Fatalf("owned starts=%d; want %d; error=%v", row.TurnStarts, starts, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+// b.4im: AD follows lifecycle hooks during a long command-shaped exercise,
+// never inferring command execution or completion from time or typed text.
+func TestSendKeysTypedClaudeCommandLifecycle(t *testing.T) {
+	t.Parallel()
+	for _, activity := range []string{"no_hooks", "reported_activity"} {
+		t.Run(activity, func(t *testing.T) {
+			t.Parallel()
+			e := newNativeSubmissionEnv(t)
+			e.env.Input = nil
+			r := e.seedRow(t, killRowSpec{State: store.StateWaiting, SessionID: "long-command-session", Opts: []apitest.SpawnOption{
+				apitest.WithAgent(store.AgentClaude), apitest.WithBusySendCapabilities(nil), apitest.WithTurnStarts(1),
+			}})
+			const text = "!printf AD_BANG_START; read -r release; printf AD_BANG_END"
+			res, err := e.send(api.SendKeysParams{InstanceID: r.ID, Text: text})
+			t.Logf("send-keys result=%s error=%v", jsonOf(t, res), err)
+			if err != nil || jsonOf(t, res) != "{}" {
+				t.Fatalf("long command-shaped input result=%+v error=%v", res, err)
+			}
+			assertInputWrites(t, e.killEnv, r, text)
+			assertTypedClaudeCommandReads(t, e, r.ID, store.StateWaiting)
+			state := store.StateWaiting
+			if activity == "reported_activity" {
+				if err := fireClaudeHook(t, e.killEnv, r.ID, r.Spawn.SessionID, "UserPromptSubmit", nil, io.Discard); err != nil {
+					t.Fatal(err)
+				}
+				state = store.StateWorking
+			}
+			e.clock.Advance(time.Minute)
+			assertTypedClaudeCommandReads(t, e, r.ID, state)
+			if activity == "reported_activity" {
+				if err := fireClaudeHook(t, e.killEnv, r.ID, r.Spawn.SessionID, "Stop", nil, io.Discard); err != nil {
+					t.Fatal(err)
+				}
+			}
+			assertTypedClaudeCommandReads(t, e, r.ID, store.StateWaiting)
+		})
+	}
+}
+
+// These public reads must not submit more input while inspecting uncertainty.
+func assertTypedClaudeCommandReads(t *testing.T, e *nativeSubmissionEnv, id, state string) {
+	t.Helper()
+	client, _ := e.client(t)
+	before := len(e.rec.SocketCalls())
+	get, err := client.Get(id)
+	if err != nil || get.State != state {
+		t.Fatalf("get state=%s error=%v; want %s", get.State, err, state)
+	}
+	assertBusyPublic(t, get, store.BusySendNotCovered)
+	status, err := client.Status(id)
+	if err != nil || status.State != state {
+		t.Fatalf("status state=%s error=%v; want %s", status.State, err, state)
+	}
+	t.Logf("get state=%s busy_send=%s; status state=%s", get.State, get.BusySend, status.State)
+	for _, call := range e.rec.SocketCalls()[before:] {
+		switch call.Call {
+		case tmux.CallSendText, tmux.CallSendKey, tmux.CallSendEnter:
+			t.Fatalf("inspection sent input: %+v", call)
+		}
+	}
+}
+
 // b.7gi: fresh fallback sends need owned submission evidence.
 func TestSendKeysFreshClaudeProof(t *testing.T) {
 	t.Parallel()

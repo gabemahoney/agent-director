@@ -9,7 +9,7 @@ agent-director's engineering rules, then the background for them. Focus on what 
 - **Stay generic.** Build a client's request as a capability any caller could use. No client names, behaviour or wording in code, errors or the API.
 - **Serve human, bot and code callers.** Every outcome a caller must act on is machine-readable: an `err_name` or a structured field. English advice is an optional extra. Prefer behaviour that's safe to repeat.
 - **Subscription logins.** Where an agent offers a subscription login (a Claude plan, a ChatGPT plan for Codex, a Cursor plan), everything must work with it as well as with an API key: never depend on a feature that only works with an API key. An agent that supports only API keys is fine.
-- **Stable provider interfaces.** Build on interfaces the agent provider documents as stable. Disfavor anything experimental, beta, preview or undocumented, because providers drop them (Claude Channels did). If one is the only way, use it as a stated fallback and record what breaks if it's removed.
+- **Stable provider interfaces.** Build only on interfaces the agent provider documents as stable, because providers drop the rest (Claude Channels did). Any choice to use an experimental, beta, preview or undocumented feature of an agent harness needs the User's own approval before it is built: record his words on the ticket, with what breaks if the provider removes it.
 - **Every supported agent at once.** A feature covers Claude Code, Codex and Cursor in the same change. Where one can't be supported yet, measure first, make the gap a documented machine-readable outcome (such as `unknown`) and record it on the ticket for the maintainers.
 - **Never hardcode an agent's strings.** No product code branches on any agent's (Claude Code, Codex, Cursor) screen text, patterns, glyphs or layout, because they change without notice. Learn its state from hooks, settings, exit codes, transcripts, and content-agnostic OS facts about its own process (such as terminal raw mode, the foreground process group, or input-queue length). When only the screen can tell, return an `err_name` and leave reading the pane to the caller. Comparing agent-director's own earlier pane captures is fine.
 - **Never press keys for an agent.** agent-director never types raw keys, an answer or a command for an agent to act on, because it can't tell safely what the screen means. Anything that needs keys pressed, such as answering a permission or question prompt agent-director didn't catch, is for an intelligence (a person or agent) reading the screen, using tmux itself. agent-director's part is to report `needs_intelligence` and record the answer with `record-pane-answer`.
@@ -338,9 +338,10 @@ CMD="go test …"` does not get it; pass `-timeout` yourself.
 the ones whose advice is known not to work as written;
 `AGENT_DIRECTOR_RUN_KNOWN_BROKEN_ADVICE=1` runs them
 (docs/test-writing-guide.md "Literal-follow tests for error advice"). A few
-of them build the previous release's binary and store from its git tag and
-skip when the checkout lacks it (a checkout without the `v0.11.1` tag; no
-workflow runs `test/install-sh`, so nothing in CI depends on it).
+of them build historical binaries and stores from git tags. The guarded J24
+regression requires both `v0.7.8` and `v0.11.1` and fails if either is missing;
+the other historical cases use `v0.11.1` and skip without it. No workflow runs
+`test/install-sh`.
 
 The suite exit code propagates to the caller; output streams live. The
 image is built on first use and cached by the engine's layer cache

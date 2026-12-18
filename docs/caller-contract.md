@@ -106,7 +106,7 @@ error:
   [returned coverage](#busy-send-coverage). The
   `version` result's `config_dir` names the directory the binary keeps its
   files in.
-- A TypeScript call that outlasts `callTimeoutMs` (30 s by default) returns
+- A TypeScript call that outlasts `callTimeoutMs` (60 s by default) returns
   `ErrCallTimeout` while the verb may still complete: check the row first.
   A first send to pending Codex can wait up to 20 s for hooks, plus transport
   and admission. Raise `callTimeoutMs` if it is below about 25000 ms; slow
@@ -407,6 +407,16 @@ Delivery with Message IDs and Lookup, Agent Defaults, Confirm From Transcripts
 or `pause` with `only_if_waiting: true`. Its sends use the existing uncovered
 results and errors. Earlier confirmed Messages remain readable under
 [durable lookups](#durable-lookups).
+
+Typed text reaches Claude Code as typed input. Claude Code interprets a leading
+`!` as its shell mode and a leading `/` as a slash command, just as when a
+person types them. These commands run in the agent's environment.
+While a `!` command runs, and often during the reply Claude Code takes after
+it, the row reads `waiting`. Text sent then is queued by Claude Code and runs
+after the command.
+A shell or slash command can execute without agent-director recording a turn start,
+even when Claude Code replies. On a row with no recorded turn start in its current launch, follow
+[Fresh Claude input](#fresh-claude-input) for confirmation and recovery.
 
 It keeps lifecycle and state tracking, pane reads, permission relay,
 caller-requested text, raw keys and pane answers. Plain waiting `pause` types
@@ -792,10 +802,11 @@ input between them, and any left at turn end follow
 background agent's tool boundary delivers nothing. An idle agent takes Steer
 Turn Messages through the same wake as Wait Turn.
 
-A steer never interrupts or cancels the turn and answers no Dialog. An open
-Dialog, a spawn's startup prompt not yet taken and an earlier hand-over still
-unresolved hold it; earlier steered input still counted in
-[`awaiting_turn_start`](#busy-send-coverage) does not. Tool boundaries in the
+A steer never interrupts or cancels the turn and answers no Dialog. A row
+reporting `check_permission` or `ask_user`, a request that
+[holds the row](#permission-row-holds), a spawn's startup prompt not yet taken
+and an earlier hand-over still unresolved hold it; earlier steered input still
+counted in [`awaiting_turn_start`](#busy-send-coverage) does not. Tool boundaries in the
 startup prompt's own turn are eligible once that prompt is taken.
 An earlier wake holds a steer until its
 [order is secured](#wait-turn-delivery-and-waits). The steer can then go at a
@@ -1121,6 +1132,9 @@ delegate started. If a delegate started but supplied no usable response,
 plain `ErrInternal` without `err_details` means the outcome is unknown: a
 Launch may exist. Check `get` and do not automatically retry. The original
 process never falls back locally or tries another delegate.
+
+`resume` returns `ErrSessionInUse` when another live row records the session;
+see [Transcript recovery](#transcript-recovery) for recovery and guard limits.
 
 When a Covered Agent becomes `ended` or `missing` (after `pause`, `kill`,
 `sweep` or a crash), or its row is deleted, agent-director records launch end
@@ -2347,9 +2361,9 @@ pauses (6.9 s for ASCII; UTF-8 boundaries can add a piece), plus transport and
 guard overhead. `no_enter` omits the extra 500 ms and Enter. Allow this time
 in addition to any startup readiness and submission-observation waits;
 their full allowances plus pacing can approach 29 s before other overhead.
-The TypeScript client's default `callTimeoutMs` of 30000 can be too short for a
-long Linux Claude send; raise it with headroom or send a short instruction
-naming a prompt file. A caller deadline can stop typing partway through.
+The TypeScript client's default `callTimeoutMs` of 60000 leaves about 31 s of
+headroom above those allowances. Slow transport or store contention can require
+more time. An explicitly shorter caller deadline can stop typing partway through.
 
 Cancellation or a deadline before the first paced piece reports
 `ErrSubmissionUnconfirmed` with `outcome: "not_started"`. A first-piece timeout, a later-piece failure,
@@ -2458,12 +2472,26 @@ exists. No current `session_id` gives `ErrNoSessionId` before transcript
 lookup. Otherwise, Claude tries the current `jsonl_path` and, after any stat
 failure or when no path is recorded, recomputes the current session's path
 from the row's cwd and config directory. Codex tries only its current recorded
-path. The refusals write and launch nothing.
+path. These session/transcript refusals write and launch nothing.
 
 The agent's own picker (`/resume`) can leave two rows recording one session.
-Resuming the other row then reopens that session beside any live launch, with
-two agent processes on one transcript and no error or warning. Callers must
-not resume the other row while one is live.
+For every agent, `resume` refuses with `ErrSessionInUse` when another
+row in the same store currently records that session in raw state `pending`,
+`waiting`, `working`, `ask_user` or `check_permission`. The target itself,
+`ended`/`missing` rows and `prior_sessions` do not count. `missing` remains
+no proof of process exit.
+
+The refusal changes no row and launches no agent. Keep both rows and retry
+after the other row no longer records this session as live. Do not kill or
+delete the holder, attach to it, reuse the target or start fresh automatically.
+The `err_details` identify one observed holder, not authority
+to act on it. A late refusal may follow a best-effort folder-trust update.
+
+Concurrent guarded resumes serialize their claims to `pending`, which retains
+the session. This is not all-time exclusivity: an agent can still switch to
+the session through its own picker after a claim commits. The check covers
+only the executing runtime's store; an older delegated runtime keeps its own
+guards. It does not cover `spawn` with an agent's `--session-id` argument.
 
 A fresh Codex Start terminated before First Input without an end report can
 become `missing` with no session and give `ErrNoSessionId`. Readiness alone
@@ -2595,7 +2623,10 @@ remain subject to [Agent Defaults](#agent-defaults) and
 [permission-list refusals](#spawn-and-template-input-refusals).
 It loads only the latest durably reported session with its saved configuration;
 see [Pause and resume](usage.md#pause-and-resume).
-Live and pending rows return `ErrSpawnNotResumable`. No saved session returns
+Live and pending rows return `ErrSpawnNotResumable`. Another live row recording
+the saved session returns `ErrSessionInUse`; follow the
+[session guard's retry rule](#transcript-recovery), not fresh recovery.
+No saved session returns
 `ErrNoSessionId`. A saved cwd that is gone, cannot be entered or is no longer
 a directory returns `ErrCwdNotFound` or `ErrCwdNotADirectory` (see
 [Transcript recovery](#transcript-recovery)). Missing, unreadable or insecure current protected transcript
@@ -3434,9 +3465,9 @@ release, never "no prompt". Require the serving binary to be **0.20.0 or later**
 CLI `agent-director version`, MCP `version`, TypeScript `binaryVersion`,
 or Go `Client.Version`.
 
-A Covered Agent accepts ordinary Messages while permission or dialog boundaries
-are unsafe and holds them; it never types an answer. `decide` keeps its own
-authority and lifetime rules. For Claude pane answers use
+A Covered Agent accepts ordinary Messages while delivery is held by state or a
+request that [holds the row](#permission-row-holds); it never types an answer.
+`decide` keeps its own authority and lifetime rules. For Claude pane answers use
 [direct tmux and outside-answer recording](permissions.md#answering-at-the-pane);
 for stopping or reconnecting use [keyless pause](#keyless-pause-of-a-covered-agent)
 and [resume](#launch-end-resume-and-reuse). The `send-keys` key, hash,
@@ -3476,6 +3507,18 @@ through `outstanding_prompts` and follow its token with `get-permission`.
 Presence in `unproven_requests`, a delivery value or `hook_alive` alone
 does not establish response eligibility.
 
+### Permission row holds
+
+A Claude or Codex request with a recorded owner session no longer holds the row
+out of `working` or busy-send hand-over once the row's launch, life or session
+changes (for example, `/clear` or native `/resume`);
+`decide` still refuses an undecided one with `ErrNoOpenPermissionRequest`, and
+it stays in `unproven_requests` until proven gone. An epoch change alone does
+not release the hold; requests with no recorded owner session, Cursor requests
+and relay-off prompts keep their existing hold rules.
+
+### Decisions and delivery
+
 Every Cursor relay reply, including timeout denial, requires its own durable
 acknowledgement. Failed or missing acknowledgement means no relay answer is
 sent to Cursor. Separately validated cancellation or policy rejection is a
@@ -3512,13 +3555,14 @@ supplies neither ACP approval authority nor proof.
   error's `data`, and the TypeScript client's `errDetails`):
   `ErrRelayFallenBack`, `ErrPaneAnswerInProgress`, `ErrClaimTooSoon`,
   `ErrPaneChanged`, `ErrDialogMaybeOpen`, `ErrTooManyIds`, `ErrStoreOpen`,
-  [`ErrPauseTimeout`](#when-pause-cannot-confirm-exit), and an `ErrInternal`
+  [`ErrPauseTimeout`](#when-pause-cannot-confirm-exit), `ErrSessionInUse`, and an `ErrInternal`
   from a pane answer whose key was sent (`key_sent` true: read the pane before you
   send anything again). Read facts from it, never from the description; a
   caller that does not use it ignores it.
 
 | Error | `err_details` |
 |---|---|
+| `ErrSessionInUse` | Required `session_id` (the target's current session), `holder_instance_id` and `holder_state` (one of the five raw live states in [Transcript recovery](#transcript-recovery)). One observed holder, selected by instance-id order; not a lease or proof of process liveness. |
 | `ErrStoreOpen` | `reason: "no_home"` when a required HOME-relative path cannot resolve because HOME is unset, empty or relative; check the [launch row consequences](#transcript-recovery) before retrying. Admin client setup carries this object in `details`, without an `err_details` field. |
 | `ErrRelayFallenBack` | The request's `get-permission` fields; `state`; `open_requests`, the agent's other requests awaiting an answer, oldest first, each with `request_token`, `tool_name`, `requested_at`, `delivery`, `hook_alive` and `pane_answer` (`[]` for none, `null` when unreadable). |
 | `ErrDialogMaybeOpen` | The oldest request holding the dialog, with its `get-permission` fields; `state`; `unproven_requests`, the agent's other such requests, oldest first, with the same fields. |
@@ -3746,6 +3790,8 @@ interrupts the turn. Claude sends no hook afterward: the row can stay
 input prompt. Busy send keeps later Messages Held with blocking wait reason
 `dialog`; Messages behind an earlier one can report `earlier_message`.
 This affects relay off and relay on when the dialog is answered at the pane.
+On relay-on rows, the [owner rule](#permission-row-holds) limits these row
+and Message holds.
 Relay-on `decide --decision deny` and the relay-timeout deny do not interrupt
 the turn and are unaffected.
 
@@ -3756,9 +3802,10 @@ That still supplies no turn end; Messages then wait for the turn to finish.
 For a Covered Agent, use a plain [keyless `pause`](#keyless-pause-of-a-covered-agent)
 without `only_if_waiting`, then `resume` after verified shutdown. This works
 in `check_permission` with Held Messages: it types nothing, ends the agent
-and keeps those Messages Held for `resume`. Alternatively, type a prompt at
-the terminal that starts and ends a new turn, or wait for the next main-agent
-turn end. A busy-send Message cannot start that recovery turn while held.
+and keeps those Messages Held for `resume`. For a main-agent request,
+alternatively type a prompt at the terminal that starts and ends a new turn,
+or wait for the next main-agent turn end. A busy-send Message cannot start
+that recovery turn while held.
 
 ### Inspected input past a dialog hold
 
@@ -3847,8 +3894,9 @@ main `UserPromptSubmit`. The confirmation has
 `turn_end` proof, prompt sighting or steer admission evidence.
 
 After a confirmed recovery, the check touches the current covered-Claude wake
-file once only when Held > 0, Awaiting = 0, and no dialog, active force or pause
-hold applies. Only the owned `FileChanged` callback delivers; the touch grants
+file once only when Held > 0, Awaiting = 0, no request
+[holds the row](#permission-row-holds), and no active force or pause hold applies.
+Only the owned `FileChanged` callback delivers; the touch grants
 no delivery authority. This hint is best effort, not durable: a lost touch
 leaves Messages Held until a later eligible event. Repeated reads do not
 retry the touch for the recovered turn.
@@ -3892,14 +3940,18 @@ the whole second its hook started. This time cut holds for a main-turn end (Clau
 `StopFailure` or idle-prompt Notification, Codex's `Stop` or `Interrupt`) and for a Claude
 subagent's `SubagentStop`, which covers only that subagent's requests. A
 request recorded in that second, even just before the turn ended, stays
-unproven and holds until a later proof.
+unproven and keeps its native-input hold until a later proof; its row and
+busy-send holds follow the [owner rule](#permission-row-holds).
 
 Tokenless Claude/Codex relay-off prompts follow the [hook proof rules](hooks.md#hooks-that-prove-a-requests-dialog-gone)
 too, but their records add no input hold. A lost proof can leave an open
 record after the pane was answered; inspect its owner's pane before acting.
 
-A shared recovery check repairs a relay-on Claude or Codex row left in
-`check_permission` once no request holds it. A Claude row goes to `waiting`
+A shared recovery check can repair a relay-on Claude or Codex row left in
+`check_permission` when no request [holds the row](#permission-row-holds).
+An unclosed request's live or uncheckable relay hook still delays repair until
+the hook is known gone or `confirm_by` is reached, even after an owner change
+releases the row hold. A Claude row goes to `waiting`
 while its main-agent idle-prompt Notification still applies, otherwise to
 `working`. `SubagentStart` and `SubagentStop` leave that notification in
 effect; any other applied hook ends it. A Codex row always goes to `working`.

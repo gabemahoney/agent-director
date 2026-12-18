@@ -60,7 +60,7 @@ use the binary's configuration and defaults. The `using` form calls
 - `createIfMissing`: defaults to true; create the store on its first use.
   False leaves an absent store uncreated and returns `ErrStoreOpen`.
   Calls such as `version` that do not open the store are unaffected.
-- `callTimeoutMs`: defaults to 30,000 ms per subprocess call. Allow enough
+- `callTimeoutMs`: defaults to 60,000 ms per subprocess call. Allow enough
   time for configured pause waits, input delivery and reply overhead.
 
 Paths are forwarded verbatim. In `storePath`, the binary expands bare `~`
@@ -763,6 +763,7 @@ Local structured types include: `ErrRelayFallenBack`
 (`PaneAnswerInProgressDetails`), `ErrClaimTooSoon` (`ClaimTooSoonDetails`),
 `ErrPaneChanged` (`PaneChangedDetails`), `ErrDialogMaybeOpen`
 (`DialogMaybeOpenDetails`), `ErrPauseTimeout` (`PauseTimeoutDetails`),
+`ErrSessionInUse` (`SessionInUseDetails`),
 `ErrTooManyIds` (`TooManyIdsDetails`), `ErrCantSend` (`CantSendDetails`:
 `class`, `reason`, `resend_safe`, `retry_with`, and optional `limit` and
 `result`, absent for `agent_not_covered`), `ErrSpawnNotPausable`
@@ -870,6 +871,7 @@ and [Settings](../../docs/settings.md). Request handling is in
 | `ErrSpawnNotPausable` | Pause refused; keyless causes and `only_if_waiting` refusals carry `NotPausableDetails`. See [keyless pause](../../docs/caller-contract.md#keyless-pause-of-a-covered-agent). |
 | `ErrPauseTimeout` | Exit input was sent but `ended` was not observed; carries `PauseTimeoutDetails`. |
 | `ErrSpawnNotResumable` | The row is live, including `pending`, or changed during resume. |
+| `ErrSessionInUse` | Another live row in the same store records the target's current session; see [Transcript recovery](../../docs/caller-contract.md#transcript-recovery) for the resume guard and its limits. |
 | `ErrNoSessionId` | The spawn has no `session_id`, so there is nothing to resume. For any agent, spawn the same `instance_id` again with `reuse_finished: true` and the row's `agent` (`get` shows it), starting a fresh conversation with no memory of the old conversation. For Claude, also supply `delivery` on the call or in the named Template; other agents omit it. See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery). For an artifact-preserving fresh generated-ID alternative, follow [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries). |
 | `ErrJsonlMissing` | The current session's transcript is unavailable. Cursor requires its protected gateway transcript; native session availability is decided later during load. Older sessions are never tried. For any agent, spawn the same `instance_id` again with `reuse_finished: true` and the row's `agent` (`get` shows it), starting a fresh conversation with no memory of the old conversation. For Claude, also supply `delivery` on the call or in the named Template; other agents omit it. See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery). For an artifact-preserving fresh generated-ID alternative, follow [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries). |
 | `ErrListInvalidLabel` | A label filter is not in `key=value` form. |

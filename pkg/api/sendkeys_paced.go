@@ -29,9 +29,9 @@ const (
 )
 
 // pacedTextMaxBytes is the longest text paced typing takes, so that even after
-// pending or fresh waiting Claude's readiness wait a send is meant to end
-// inside a 30 s client timeout instead of being killed while it types. Its
-// 64 pieces pause about 7 s in all, and before each later piece and the Enter come the rechecks
+// pending or fresh waiting Claude's readiness wait the pauses leave caller
+// timeout headroom (docs/caller-contract.md, Manual input ownership). Its
+// 64 ASCII pieces pause about 7 s in all, and before each later piece and the Enter come the rechecks
 // (pacedStop): a row reread, the relay guard's reads, and an input-authority
 // recheck of two store reads, a process check, a tmux lookup and a pane
 // listing.

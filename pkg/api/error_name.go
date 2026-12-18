@@ -153,6 +153,8 @@ func errorName(err error) string {
 		return "ErrSendKeysWhileRelayed"
 	case errors.Is(err, ErrSpawnNotResumable):
 		return "ErrSpawnNotResumable"
+	case errors.Is(err, ErrSessionInUse):
+		return "ErrSessionInUse"
 	case errors.Is(err, ErrRelayFallenBack):
 		return "ErrRelayFallenBack"
 	case errors.Is(err, ErrPaneChanged):

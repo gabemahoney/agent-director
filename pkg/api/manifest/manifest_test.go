@@ -730,10 +730,11 @@ func TestReadPaneHasInteractErrorNames(t *testing.T) {
 // (ErrTemplateMalformed, ErrTemplateUnreadable, ErrTemplateAgentMissing, ErrTemplateNameUnsafe;
 // b.7ff SR-3.4). No setting, no recorded Template or a deleted Template is
 // ErrDeliveryMissing, not ErrTemplateNotFound. A required HOME path returns
-// ErrStoreOpen (b.maz).
+// ErrStoreOpen (b.maz). A session recorded by another live row returns
+// ErrSessionInUse (b.rdy).
 func TestResumeHasSRDErrorNames(t *testing.T) {
 	assertErrorNames(t, "resume", "Resume", true, "ErrAgentCapabilityUnsupported", "ErrCwdNotADirectory", "ErrCwdNotFound", "ErrJsonlMissing", "ErrJsonlNeverWritten", "ErrNoSessionId",
-		"ErrReservedEnvKey", "ErrSpawnNotFound", "ErrSpawnNotResumable", "ErrStoreOpen", "ErrTmuxNotAvailable", "ErrTmuxSessionConflict",
+		"ErrReservedEnvKey", "ErrSpawnNotFound", "ErrSpawnNotResumable", "ErrSessionInUse", "ErrStoreOpen", "ErrTmuxNotAvailable", "ErrTmuxSessionConflict",
 		"ErrTmuxSessionCreate", "ErrTmuxUnresponsive", "ErrInvalidFlags", "ErrCantSend", "ErrPermissionsUnsupported", "ErrDeliveryUnsupported", "ErrDeliveryMissing",
 		"ErrTemplateMalformed", "ErrTemplateUnreadable", "ErrTemplateAgentMissing", "ErrTemplateNameUnsafe")
 }

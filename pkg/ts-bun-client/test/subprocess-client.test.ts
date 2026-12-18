@@ -11,7 +11,7 @@
  * The Client passes process.env to each call (SR-1.4), which the fixtures read.
  */
 
-import { test, expect, afterAll } from "bun:test";
+import { test, expect, afterAll, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -194,6 +194,47 @@ test("a fixture sleeping past callTimeoutMs → ErrCallTimeout (not ErrConsumerS
   expect(Date.now() - start).toBeLessThan(300 + 2000 + 2000);
 }, 10_000);
 
+// b.yxj: exercise the public send deadline without waiting a minute in real time.
+test.each([
+  ["omitted option", {}, 60_000],
+  ["explicit override", { callTimeoutMs: 45_000 }, 45_000],
+] as const)("sendKeys timeout uses %s", async (_label, options, expectedMs) => {
+  using client = await openClient(path.join(tmp, `${crypto.randomUUID()}.db`), {
+    _cliPath: path.join(FIXTURES, "sleep-and-respond.js"), ...options,
+  });
+  let now = Date.now();
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  const realSetTimeout = globalThis.setTimeout;
+  let expire!: () => void;
+  let resolveScheduled!: (delay: number | undefined) => void;
+  const scheduled = new Promise<number | undefined>(resolve => { resolveScheduled = resolve; });
+  let handle: ReturnType<typeof setTimeout> | undefined;
+  const timer = spyOn(globalThis, "setTimeout").mockImplementation((
+    (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+      // Intercept only the call deadline; SIGTERM/SIGKILL cleanup stays real.
+      timer.mockRestore();
+      handle = realSetTimeout(() => {}, 120_000);
+      expire = () => { now += expectedMs; callback(...args); };
+      resolveScheduled(delay);
+      return handle;
+    }
+  ) as typeof setTimeout);
+  try {
+    const result = rejection(client.sendKeys({ instance_id: "paced-fixture", text: "x".repeat(32_768) }));
+    const delay = await scheduled;
+    expire();
+    const err = await result;
+    expect(delay).toBe(expectedMs);
+    expect(err).toBeInstanceOf(ErrCallTimeout);
+    expect(err).not.toBeInstanceOf(ErrConsumerSignal);
+    expect(err).toMatchObject({ verb: "send-keys", timeoutMs: expectedMs, elapsedMs: expectedMs });
+  } finally {
+    timer.mockRestore();
+    clock.mockRestore();
+    if (handle !== undefined) clearTimeout(handle);
+  }
+});
+
 test("a fixture that SIGINTs itself → ErrConsumerSignal carrying the signal", async () => {
   const err = await rejection((await makeClient("self-sigint.sh")).version({}));
   expect(err).toBeInstanceOf(ErrConsumerSignal);
@@ -223,8 +264,8 @@ test.each([
   });
 });
 
-// The CLI stand-in holds a configured pause past the default launch budget.
-test("an explicitly configured long pause keeps its larger client budget", async () => {
+// The CLI stand-in holds a configured pause past 30 s with an explicit budget.
+test("an explicitly configured long pause keeps its chosen client budget", async () => {
   const cli = path.join(tmp, `${crypto.randomUUID()}-long-pause.sh`);
   fs.writeFileSync(cli, `#!/bin/sh
 case " $* " in

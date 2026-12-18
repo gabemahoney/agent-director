@@ -94,6 +94,10 @@ const (
 	// installStub records how it ran and exits non-zero, so check.sh's exit
 	// is shown to be the installer's.
 	installStub = `#!/bin/bash
+# b.gow: a piped installer cannot discover the kit's adjacent schedule files.
+for f in agent-director.cron agent-director-find-missing.service agent-director-find-missing.timer agent-director-expire.service agent-director-expire.timer; do
+    [[ -f "$(dirname "$0")/schedule/$f" ]] || { echo "missing local schedule: $f" >&2; exit 9; }
+done
 printf '%s\n' "$0" "$@" >"$INSTALL_STUB_LOG"
 printf 'stub installer: out \\ "q"\n'
 printf 'stub installer: err\n' >&2
@@ -111,6 +115,13 @@ func newCheckKit(t *testing.T, mode string) (string, releaseEnv) {
 		copyRepoFile(t, kit, rel)
 	}
 	writeFile(t, kit, "skills/install-agent-director/install.sh", installStub, 0o755)
+	entries, err := os.ReadDir(filepath.Join(repoRoot(t), "skills/install-agent-director/schedule"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		copyRepoFile(t, kit, "skills/install-agent-director/schedule/"+entry.Name())
+	}
 	e := releaseEnv{mode: mode, version: "1.2.3", commit: kitCommit, ad: sha256Hex([]byte("ad")), admin: sha256Hex([]byte("admin")), installSh: sha256Hex([]byte(installStub))}
 	if mode == "published" {
 		e.tag = "v1.2.3"
@@ -124,7 +135,7 @@ func newCheckKit(t *testing.T, mode string) (string, releaseEnv) {
 
 // TestCheckShInstall: install refuses a mismatched hash or malformed
 // release.env with one `install: refused` line and exit 2, running nothing;
-// verified inputs go to the installer through `bash -s` with exactly the
+// verified inputs go to an installer file beside its schedule/ with exactly the
 // mode's flags, its output unchanged, then `install: exit <n>` and its status.
 func TestCheckShInstall(t *testing.T) {
 	stubSHA := sha256Hex([]byte(installStub))
@@ -164,8 +175,9 @@ func TestCheckShInstall(t *testing.T) {
 			if tc.mode == "candidate" {
 				args = []string{"--binary", kit + "/payload/agent-director-linux-arm64", "--admin-binary", kit + "/payload/agent-director-admin-linux-arm64"}
 			}
-			if want := "bash\n" + strings.Join(args, "\n") + "\n"; string(ran) != want {
-				t.Errorf("installer ran as $0 and arguments %q, want %q (bash -s and the mode's flags)", ran, want)
+			lines := strings.SplitN(string(ran), "\n", 2)
+			if len(lines) != 2 || filepath.Base(lines[0]) != "install.sh" || lines[1] != strings.Join(args, "\n")+"\n" {
+				t.Errorf("installer ran as $0 and arguments %q, want an install.sh file and flags %v", ran, args)
 			}
 			if want := "stub installer: out \\ \"q\"\ninstall: exit 3\n"; r.code != 3 || r.stdout != want || r.stderr != "stub installer: err\n" {
 				t.Errorf("want exit 3, stdout %q and the installer's stderr unchanged: %s", want, r)
