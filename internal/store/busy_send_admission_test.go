@@ -43,7 +43,15 @@ import (
 // recorded with a Claude route on the current Launch.
 func admissionAgent(t *testing.T, path, wake string, capabilities ...*store.BusySendLaunchCapabilities) string {
 	t.Helper()
-	id, err := apitest.SeedSpawn(path, "", store.StateWaiting, t.TempDir(), "off", uuid.NewString(), false)
+	return admissionAgentSeeded(t, path, wake, nil, capabilities...)
+}
+
+// admissionAgentSeeded is admissionAgent with shared SeedSpawn options; nil
+// preserves its ordinary NULL pane-start default. Coverage follows the seeded
+// identity, so a supplied WithLaunchIdentity keeps the published token aligned.
+func admissionAgentSeeded(t *testing.T, path, wake string, options []apitest.SpawnOption, capabilities ...*store.BusySendLaunchCapabilities) string {
+	t.Helper()
+	id, err := apitest.SeedSpawn(path, "", store.StateWaiting, t.TempDir(), "off", uuid.NewString(), false, options...)
 	if err != nil {
 		t.Fatal(err)
 	}

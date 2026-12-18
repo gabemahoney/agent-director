@@ -72,7 +72,7 @@ func TestBusySendCompactionPermissionRepair(t *testing.T) {
 // b.syg B1: a completion hook's own transaction restores the known running-
 // turn wait immediately; a later coordinator wake must not be needed to fix it.
 func TestBusySendCompactionHookClearRunningWait(t *testing.T) {
-	in := newBusySendInbox(t, "Held Wait Turn input")
+	in := newCompactionInbox(t, "Held Wait Turn input")
 	in.clock = tmuxfix.NewClock(time.Unix(1900000000, 0))
 	start := compactionGate(t, in, "UserPromptSubmit")
 	start.ClaudeTurnStart = true
@@ -117,9 +117,9 @@ func TestBusySendCompactionHookClearRunningWait(t *testing.T) {
 // b.syg R2-S1: an advisory wake can outlive its row or published binding;
 // disappearance is a no-op, but a failing published-row query is still an error.
 func TestBusySendOrdinaryNotifyMissingBinding(t *testing.T) {
-	for _, change := range []string{"live", "deleted row", "missing binding", "database read error"} {
+	for _, change := range []string{"live", "endpoint changed", "deleted row", "missing binding", "database read error"} {
 		t.Run(change, func(t *testing.T) {
-			in := newBusySendInbox(t)
+			in := newCompactionInbox(t)
 			facts, err := in.s.ReadBusySendRouteFacts(context.Background(), in.id, compactionGate(t, in, "FileChanged"))
 			if err != nil || facts.WakePath == "" {
 				t.Fatalf("recorded wake before change = %+v, %v", facts, err)
@@ -127,10 +127,20 @@ func TestBusySendOrdinaryNotifyMissingBinding(t *testing.T) {
 			injected := errors.New("injected published-row query failure")
 			readFailed := false
 			switch change {
+			case "endpoint changed":
+				nextPath := filepath.Join(t.TempDir(), "next-wake")
+				if err := apitest.SeedBusySendRoute(in.path, in.id, string(store.BusySendRouteClaudeHooks), nextPath); err != nil {
+					t.Fatal(err)
+				}
+				current, err := in.s.ReadBusySendRouteFacts(context.Background(), in.id, compactionGate(t, in, "FileChanged"))
+				if err != nil || current.WakePath != nextPath || current.WakePath == facts.WakePath || current.Compacting ||
+					current.Ended || !current.Covered || current.Destination.LaunchID != facts.Destination.LaunchID {
+					t.Fatalf("endpoint replacement = %+v, %v; want distinct endpoint %q on same live non-compacting launch", current, err, nextPath)
+				}
 			case "deleted row":
 				deleteCoveredForTest(t, in.s, in.id)
 			case "missing binding":
-				setBusySendFact(t, in.path, `UPDATE spawns SET busy_conversation_id=NULL WHERE instance_id=?`, in.id)
+				storefix.UnbindBusySend(t, in.path, in.id)
 			case "database read error":
 				store.ObserveDecisionBoundaryForTest(t, in.s, in.path, func(_ context.Context, query string) error {
 					if strings.Contains(query, "FROM spawns s JOIN busy_conversations c") {
@@ -156,7 +166,7 @@ func TestBusySendOrdinaryNotifyMissingBinding(t *testing.T) {
 				t.Errorf("ordinary notification after %s = %v; want nil", change, err)
 			}
 			wantTouches := 0
-			if change == "live" {
+			if change == "live" || change == "endpoint changed" {
 				wantTouches = 1
 			}
 			if touches != wantTouches {

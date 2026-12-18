@@ -207,7 +207,7 @@ func TestClaudeCompactionLaunchReplacement(t *testing.T) {
 				}
 				// Model an older lifecycle writer that kept the optional member in
 				// an otherwise applicable ended confirmation. Do not synthesize a hold.
-				mustExec(t, s.db, `UPDATE spawns SET state='ended', state_evidence=json_set(state_evidence,'$.v','ended') WHERE instance_id=?`, id)
+				seedLegacyEndedStateEvidence(t, s, id)
 				old := busyLaunchRow(t, s, id)
 				if old.PriorStateEvidence() == "" {
 					t.Fatal("legacy ended record is not applicable; restore test would be vacuous")

@@ -26588,6 +26588,7 @@ backfill and at COMMIT), `dumpBeforeV21` (an older hop's dump without the
 core), `reapplyHops` (rerun the registered hops to the current version),
 `rewriteTableDDL` and `dbDump`'s omitted columns. `assertV21Backfill` checks
 complete covered snapshots and their absence on uncovered Launches.
+For legacy terminal-evidence setup, see [Legacy ended evidence](architecture-test-harness.md#legacy-ended-evidence).
 Input-import fixtures stay at genuine v15 rather than current-minus-one. Request factories,
 `SeedDecideFixtureAgent` optional RelayRequest seeds and `newPAEnvAgent`
 optional origin control provide reusable request-origin setup. Cursor reporter
@@ -26631,6 +26632,8 @@ attempts, so a refusal can show it stored nothing. Tests MUST use these rather
 than inline SQL. These helpers are fixture setup only; schema and migration
 tests own the tables. A test of a Held Message admits it through production
 (`AdmitBusySend` or `send-keys`), never a seed.
+
+For raw lifecycle snapshots, see the [test-harness fixtures](architecture-test-harness.md#raw-lifecycle-snapshots).
 
 `SeedBusySendPauseClaim` inserts one raw standing pause claim on the current
 Launch, skipping the claim's checks. Use it only for explicitly synthetic
@@ -28831,6 +28834,8 @@ reservations, so a held limit is reached without that many sends;
 `SeedBusySendCandidateProcess` seeds historical saved
 pane identity on an uncertain candidate without publishing it. Consumers use
 these helpers rather than inline SQL.
+
+For store inbox assembly, see [Store busy-send inbox fixtures](architecture-test-harness.md#store-busy-send-inbox-fixtures-reusable-test-fixtures).
 
 **Must use: conditional pause surface fixture.**
 [`pkg/api/apitest/busy_send_pause.go`](../pkg/api/apitest/busy_send_pause.go):

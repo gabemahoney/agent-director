@@ -12,10 +12,20 @@ import (
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
+	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
-// compactionGate first records the inbox fixture's otherwise NULL pane start,
-// then captures its owned pane/session for direct hold API calls.
+// newCompactionInbox opts into a recorded pane start through the shared seed
+// options, leaving the ordinary inbox's NULL-start premise unchanged.
+func newCompactionInbox(t *testing.T, texts ...string) *busySendInbox {
+	t.Helper()
+	identity := store.LaunchIdentity{Token: goodToken, Socket: apitest.TestSocket,
+		PaneID: apitest.TestPaneID, PanePID: apitest.TestPanePID, PaneStarttime: storefix.SeedPaneStarttime}
+	return newBusySendInboxSeeded(t, nil, []apitest.SpawnOption{apitest.WithLaunchIdentity(identity)}, texts...)
+}
+
+// compactionGate checks the seeded owner and captures its pane/session without
+// repairing the row; direct hold calls require a recorded nonempty start.
 func compactionGate(t *testing.T, in *busySendInbox, event string) store.HookGate {
 	t.Helper()
 	pid, start, err := storefix.AgentHookParent(in.s, in.id)
@@ -25,15 +35,6 @@ func compactionGate(t *testing.T, in *busySendInbox, event string) store.HookGat
 	row, err := in.s.GetSpawn(in.id)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if row.Identity.PaneStarttime == "" {
-		// b.syg: the inbox seeder leaves this NULL. Direct hold APIs need
-		// the recorded start that a real PreCompact handler first binds.
-		setBusySendFact(t, in.path, `UPDATE spawns SET pane_starttime=? WHERE instance_id=?`, start, in.id)
-		row, err = in.s.GetSpawn(in.id)
-		if err != nil {
-			t.Fatal(err)
-		}
 	}
 	if pid <= 0 || start == "" || row.Identity.PanePID != pid || row.Identity.PaneStarttime != start ||
 		row.Identity.Token == "" || row.Identity.Token != in.dest.LaunchToken || row.SessionID != in.dest.SessionID {
@@ -107,11 +108,11 @@ func compactBeforeWrite(t *testing.T, in *busySendInbox, write func() error) err
 func TestBusySendCompactionAdmission(t *testing.T) {
 	for _, state := range []string{store.StateWaiting, store.StateWorking, store.StateCheckPermission, store.StatePending, store.StateEnded} {
 		t.Run(state, func(t *testing.T) {
-			in := newBusySendInbox(t)
+			in := newCompactionInbox(t)
 			in.clock = tmuxfix.NewClock(time.Unix(1900000000, 0))
 			setCompaction(t, in)
 			if state != store.StateWaiting {
-				setBusySendFact(t, in.path, `UPDATE spawns SET state=? WHERE instance_id=?`, state, in.id)
+				storefix.SeedRawLifecycleState(t, in.path, in.id, state)
 			}
 			want := store.BusySendWaitCompaction
 			switch state {
@@ -133,7 +134,7 @@ func TestBusySendCompactionAdmission(t *testing.T) {
 		})
 	}
 	t.Run("existing Held and followers", func(t *testing.T) {
-		in := newBusySendInbox(t, "first", "second")
+		in := newCompactionInbox(t, "first", "second")
 		in.clock = tmuxfix.NewClock(time.Unix(1900000000, 0))
 		setCompaction(t, in)
 		held := wantBusySendCustody(t, in.path, in.id, "held held compaction reserved", "held held earlier_message reserved")
@@ -150,7 +151,7 @@ func TestBusySendCompactionAdmission(t *testing.T) {
 		wantBusySendCustody(t, in.path, in.id, "held held compaction reserved", "held held earlier_message reserved", "held held earlier_message reserved")
 	})
 	t.Run("owner before hold", func(t *testing.T) {
-		in := newBusySendInbox(t, "claimed")
+		in := newCompactionInbox(t, "claimed")
 		in.clock = tmuxfix.NewClock(time.Unix(1900000000, 0))
 		in.claim(t, in.clock.Now(), false)
 		setCompaction(t, in)
@@ -162,7 +163,7 @@ func TestBusySendCompactionAdmission(t *testing.T) {
 // b.syg: an old completion samples A, then waits before BEGIN while B commits.
 // Clearing A must neither clear B nor refresh B's waits using stale authority.
 func TestBusySendCompactionGenerationCrossing(t *testing.T) {
-	in := newBusySendInbox(t, "held")
+	in := newCompactionInbox(t, "held")
 	in.clock = tmuxfix.NewClock(time.Unix(1900000000, 0))
 	setCompaction(t, in)
 	a := sampleCompaction(t, in)
@@ -221,7 +222,7 @@ func TestBusySendCompactionGenerationCrossing(t *testing.T) {
 func TestBusySendCompactionClaimAndIssue(t *testing.T) {
 	for _, cut := range []string{"claim", "issue", "force"} {
 		t.Run(cut, func(t *testing.T) {
-			in := newBusySendInbox(t, "one")
+			in := newCompactionInbox(t, "one")
 			in.clock = tmuxfix.NewClock(time.Unix(1900000000, 0))
 			facts, err := in.s.ReadBusySendRouteFacts(context.Background(), in.id, compactionGate(t, in, "FileChanged"))
 			if err != nil || !facts.GateHolds || !facts.Covered || facts.Ended || facts.State != store.StateWaiting {
@@ -279,9 +280,9 @@ func TestBusySendCompactionClaimAndIssue(t *testing.T) {
 // b.syg: a no-issue writer arriving after PreCompact rederives current waits;
 // it cannot overwrite compaction with its stale turn_running decision.
 func TestBusySendCompactionStaleWaitWriter(t *testing.T) {
-	in := newBusySendInbox(t, "first", "second")
+	in := newCompactionInbox(t, "first", "second")
 	in.clock = tmuxfix.NewClock(time.Unix(1900000000, 0))
-	setBusySendFact(t, in.path, `UPDATE spawns SET state='working' WHERE instance_id=?`, in.id)
+	storefix.SeedRawLifecycleState(t, in.path, in.id, store.StateWorking)
 	facts, err := in.s.ReadBusySendRouteFacts(context.Background(), in.id, compactionGate(t, in, "FileChanged"))
 	if err != nil || facts.State != store.StateWorking {
 		t.Fatalf("eligibility = %+v, %v", facts, err)
@@ -307,7 +308,7 @@ func TestBusySendCompactionStaleWaitWriter(t *testing.T) {
 func TestBusySendCompactionSettlement(t *testing.T) {
 	for _, writer := range []string{"force end", "abandoned force", "abandoned force after clear", "claim release", "completion", "not submitted"} {
 		t.Run(writer, func(t *testing.T) {
-			in := newBusySendInbox(t, "first")
+			in := newCompactionInbox(t, "first")
 			in.clock = tmuxfix.NewClock(time.Unix(1900000000, 0))
 			var h *store.BusySendHandover
 			var force store.BusySendForceClaim
@@ -372,7 +373,7 @@ func TestBusySendCompactionSettlement(t *testing.T) {
 // b.syg: end-recovery hints are suppressed while the hold applies. A matched
 // clear itself touches nothing; the next eligible end hint performs one touch.
 func TestBusySendCompactionEndHint(t *testing.T) {
-	in := newBusySendInbox(t, "held")
+	in := newCompactionInbox(t, "held")
 	in.clock = tmuxfix.NewClock(time.Unix(1900000000, 0))
 	facts, err := in.s.ReadBusySendRouteFacts(context.Background(), in.id, compactionGate(t, in, "Stop"))
 	if err != nil {
