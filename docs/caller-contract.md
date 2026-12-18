@@ -1133,6 +1133,9 @@ plain `ErrInternal` without `err_details` means the outcome is unknown: a
 Launch may exist. Check `get` and do not automatically retry. The original
 process never falls back locally or tries another delegate.
 
+`resume` returns `ErrSessionInUse` when another live row records the session;
+see [Transcript recovery](#transcript-recovery) for recovery and guard limits.
+
 When a Covered Agent becomes `ended` or `missing` (after `pause`, `kill`,
 `sweep` or a crash), or its row is deleted, agent-director records launch end
 and types and resends nothing:
@@ -2469,12 +2472,26 @@ exists. No current `session_id` gives `ErrNoSessionId` before transcript
 lookup. Otherwise, Claude tries the current `jsonl_path` and, after any stat
 failure or when no path is recorded, recomputes the current session's path
 from the row's cwd and config directory. Codex tries only its current recorded
-path. The refusals write and launch nothing.
+path. These session/transcript refusals write and launch nothing.
 
 The agent's own picker (`/resume`) can leave two rows recording one session.
-Resuming the other row then reopens that session beside any live launch, with
-two agent processes on one transcript and no error or warning. Callers must
-not resume the other row while one is live.
+For every agent, `resume` refuses with `ErrSessionInUse` when another
+row in the same store currently records that session in raw state `pending`,
+`waiting`, `working`, `ask_user` or `check_permission`. The target itself,
+`ended`/`missing` rows and `prior_sessions` do not count. `missing` remains
+no proof of process exit.
+
+The refusal changes no row and launches no agent. Keep both rows and retry
+after the other row no longer records this session as live. Do not kill or
+delete the holder, attach to it, reuse the target or start fresh automatically.
+The `err_details` identify one observed holder, not authority
+to act on it. A late refusal may follow a best-effort folder-trust update.
+
+Concurrent guarded resumes serialize their claims to `pending`, which retains
+the session. This is not all-time exclusivity: an agent can still switch to
+the session through its own picker after a claim commits. The check covers
+only the executing runtime's store; an older delegated runtime keeps its own
+guards. It does not cover `spawn` with an agent's `--session-id` argument.
 
 A fresh Codex Start terminated before First Input without an end report can
 become `missing` with no session and give `ErrNoSessionId`. Readiness alone
@@ -2606,7 +2623,10 @@ remain subject to [Agent Defaults](#agent-defaults) and
 [permission-list refusals](#spawn-and-template-input-refusals).
 It loads only the latest durably reported session with its saved configuration;
 see [Pause and resume](usage.md#pause-and-resume).
-Live and pending rows return `ErrSpawnNotResumable`. No saved session returns
+Live and pending rows return `ErrSpawnNotResumable`. Another live row recording
+the saved session returns `ErrSessionInUse`; follow the
+[session guard's retry rule](#transcript-recovery), not fresh recovery.
+No saved session returns
 `ErrNoSessionId`. A saved cwd that is gone, cannot be entered or is no longer
 a directory returns `ErrCwdNotFound` or `ErrCwdNotADirectory` (see
 [Transcript recovery](#transcript-recovery)). Missing, unreadable or insecure current protected transcript
@@ -3535,13 +3555,14 @@ supplies neither ACP approval authority nor proof.
   error's `data`, and the TypeScript client's `errDetails`):
   `ErrRelayFallenBack`, `ErrPaneAnswerInProgress`, `ErrClaimTooSoon`,
   `ErrPaneChanged`, `ErrDialogMaybeOpen`, `ErrTooManyIds`, `ErrStoreOpen`,
-  [`ErrPauseTimeout`](#when-pause-cannot-confirm-exit), and an `ErrInternal`
+  [`ErrPauseTimeout`](#when-pause-cannot-confirm-exit), `ErrSessionInUse`, and an `ErrInternal`
   from a pane answer whose key was sent (`key_sent` true: read the pane before you
   send anything again). Read facts from it, never from the description; a
   caller that does not use it ignores it.
 
 | Error | `err_details` |
 |---|---|
+| `ErrSessionInUse` | Required `session_id` (the target's current session), `holder_instance_id` and `holder_state` (one of the five raw live states in [Transcript recovery](#transcript-recovery)). One observed holder, selected by instance-id order; not a lease or proof of process liveness. |
 | `ErrStoreOpen` | `reason: "no_home"` when a required HOME-relative path cannot resolve because HOME is unset, empty or relative; check the [launch row consequences](#transcript-recovery) before retrying. Admin client setup carries this object in `details`, without an `err_details` field. |
 | `ErrRelayFallenBack` | The request's `get-permission` fields; `state`; `open_requests`, the agent's other requests awaiting an answer, oldest first, each with `request_token`, `tool_name`, `requested_at`, `delivery`, `hook_alive` and `pane_answer` (`[]` for none, `null` when unreadable). |
 | `ErrDialogMaybeOpen` | The oldest request holding the dialog, with its `get-permission` fields; `state`; `unproven_requests`, the agent's other such requests, oldest first, with the same fields. |

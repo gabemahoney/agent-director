@@ -18,7 +18,8 @@ import (
 // PaneChangedDetails, PaneKeySentDetails, DialogMaybeOpenDetails,
 // PauseTimeoutDetails, TooManyIdsDetails, InvalidNotesDetails, RowChangedDetails,
 // CantSendDetails,
-// SendAcceptedForceFailedDetails, NotPausableDetails or NotResumableDetails.
+// SendAcceptedForceFailedDetails, NotPausableDetails, NotResumableDetails or
+// SessionInUseDetails.
 // A delegated resume retains the recipient's raw details, including unknown
 // fields and explicit null.
 //
@@ -68,6 +69,16 @@ type NotResumableDetails struct {
 	// Provider is the conversation's recorded provider that needs a covering
 	// installed version.
 	Provider string `json:"provider"`
+}
+
+// SessionInUseDetails is ErrSessionInUse's err_details from resume.
+type SessionInUseDetails struct {
+	// SessionID is the target row's current session.
+	SessionID string `json:"session_id"`
+	// HolderInstanceID is the first other live holder by instance id.
+	HolderInstanceID string `json:"holder_instance_id"`
+	// HolderState is the holder's raw live state at the check, pending included.
+	HolderState string `json:"holder_state"`
 }
 
 // TooManyIdsDetails is ErrTooManyIds's err_details from get-many.
