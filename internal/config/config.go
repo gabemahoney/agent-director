@@ -402,8 +402,8 @@ type Store struct {
 	// fit in the 60 s between internal/hook's sessionStartWaitCap (540 s) and
 	// Claude Code's 600 s hook timeout: that holds at the default (at most
 	// 40 s) but not from about 15 s, when Claude Code can kill the hook. And
-	// the TS client ends a call after its callTimeoutMs (30 s by default), so
-	// a verb whose statements wait that long in total, one at 30 s or more
+	// the TS client ends a call after its callTimeoutMs (60 s by default), so
+	// a verb whose statements wait that long in total, one at 60 s or more
 	// or several shorter ones, is cut off before SQLite gives up. The
 	// Cursor gateway retries a busy tool-proof write for this long, but an
 	// interrupt, rotation, /exit or pause waits a fixed 3 s for it

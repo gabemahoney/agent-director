@@ -130,7 +130,7 @@ export class ErrConsumerSignal extends AgentDirectorError {
 
 /**
  * ErrCallTimeout — thrown when the per-call timeout (ClientOptions.callTimeoutMs,
- * default 30 s) elapses before the subprocess exits. The subprocess is sent SIGTERM
+ * default 60 s) elapses before the subprocess exits. The subprocess is sent SIGTERM
  * then SIGKILL before the error is surfaced.
  *
  * TS-ONLY ERROR — no counterpart in pkg/api/errnames/catalog.json.
@@ -544,6 +544,10 @@ export class ErrProbeUnsupported extends AgentDirectorError {}
  * `covering_version_unavailable` names the recorded provider: install a version
  * that covers it and retry resume. Nothing was changed or launched. */
 export class ErrSpawnNotResumable extends AgentDirectorError {}
+
+/** Resume refused: another live row records this session. No row changed or
+ * agent launched; `SessionInUseDetails` identifies one observed holder. */
+export class ErrSessionInUse extends AgentDirectorError {}
 /** Mirrors ErrNoSessionId (package: api) */
 export class ErrNoSessionId extends AgentDirectorError {}
 /** Mirrors ErrJsonlMissing (package: api) */
@@ -719,6 +723,7 @@ const ERROR_TABLE = {
   ErrPauseTimeout,
   ErrListInvalidLabel,
   ErrSpawnNotResumable,
+  ErrSessionInUse,
   ErrNoSessionId,
   ErrJsonlMissing,
   ErrJsonlNeverWritten,

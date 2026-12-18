@@ -56,7 +56,7 @@ test("F13 getMany: splitting by errDetails.id_cap as advised returns every row",
   });
 }, 20_000);
 
-// K1: "omit the field to use the default (30000 ms)"
+// K1: "omit the field to use the default (60000 ms)"
 for (const bad of [0, -1]) {
   test(`K1 callTimeoutMs ${bad}: omitting the field as advised constructs a working client`, async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ad-advice-k1-"));
@@ -76,7 +76,7 @@ for (const bad of [0, -1]) {
     }
     expect(refusal).toBeInstanceOf(Error);
     expect((refusal as Error).message).toContain(`must be positive (got ${bad})`);
-    expect((refusal as Error).message).toContain("omit the field to use the default (30000 ms)");
+    expect((refusal as Error).message).toContain("omit the field to use the default (60000 ms)");
 
     delete opts.callTimeoutMs;
     const client = await Client.create(opts as unknown as CreateOpts);

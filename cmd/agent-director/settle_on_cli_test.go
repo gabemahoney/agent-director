@@ -96,7 +96,7 @@ func TestSettleListStateCLI(t *testing.T) {
 // within statusBudget, and returns its state.
 func cliStatus(t *testing.T, home, id string) string {
 	t.Helper()
-	const statusBudget = 5 * time.Second // the TS client's 30 s call deadline, with room
+	const statusBudget = 5 * time.Second // the TS client's 60 s call deadline, with room
 	start := time.Now()
 	stdout, stderr, code := runCLIWithHome(t, home, "status", "--instance-id", id)
 	if took := time.Since(start); took > statusBudget {

@@ -64,8 +64,8 @@ import type {
   VersionParams, VersionResult,
 } from "../types.js";
 
-// Default per-call timeout (30 seconds). SR-6.1.
-const DEFAULT_CALL_TIMEOUT_MS = 30_000;
+// Default per-call timeout (60 seconds). SR-6.1.
+const DEFAULT_CALL_TIMEOUT_MS = 60_000;
 // Graceful window between SIGTERM and SIGKILL. SR-6.2.
 const SIGKILL_GRACE_MS = 2_000;
 

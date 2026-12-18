@@ -155,7 +155,11 @@ func TestCodexReadinessSyntheticProfileControls(t *testing.T) {
 		{ID: retainedV30ProfileID, Inputs: retainedV30ContractInputs, PendingSeconds: 20},
 		{ID: retainedV31ProfileID, Inputs: retainedV31ContractInputs, PendingSeconds: 20},
 		{ID: retainedV32ProfileID, Inputs: retainedV32ContractInputs, PendingSeconds: 20},
-		{ID: currentProfileID, Inputs: contractInputs, PendingSeconds: 20},
+		{ID: retainedV33ProfileID, Inputs: retainedV33ContractInputs, PendingSeconds: 20},
+		{ID: retainedV34ProfileID, Inputs: retainedV34ContractInputs, PendingSeconds: 20},
+		{ID: retainedV35ProfileID, Inputs: retainedV35ContractInputs, PendingSeconds: 20},
+		{ID: retainedV36ProfileID, Inputs: retainedV36ContractInputs, PendingSeconds: 20},
+		currentTestProfile(t),
 	} {
 		t.Run(profile.ID, func(t *testing.T) {
 			f := specimenFor(t, "cr-e37i-fresh-ordinary-1")
@@ -163,7 +167,7 @@ func TestCodexReadinessSyntheticProfileControls(t *testing.T) {
 			f.save()
 			l, err := Load(f.Root)
 			if err != nil || !reflect.DeepEqual(l.Bundle.Campaign.Contract, profile) {
-				t.Fatalf("synthetic profile did not load unchanged: %+v %v", l.Bundle.Campaign.Contract, err)
+				t.Fatalf("synthetic profile %s did not load unchanged: %v", profile.ID, err)
 			}
 			r := Analyze([]string{f.Root}, false)
 			requireStatus(t, r, "not_completed")

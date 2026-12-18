@@ -278,7 +278,7 @@ delivery, execution, termination or replacement-launch authority.
 
 Launch remains asynchronous: return of `pending` is not successful initialize,
 new/load, mode selection or prompt execution. The TS subprocess client's
-default 30,000 ms call budget is separate from the existing 45-second ACP
+default 60,000 ms call budget is separate from the existing 45-second ACP
 initialize/new/load operation bound. Held generation/load/dialogs do not turn
 launch into a readiness wait. Configured longer pause waits require adequate
 client allowance; neither deadline nor cancellation is reset or extended.
@@ -3975,6 +3975,16 @@ still the one it read, so it knows the row has not changed since. As built:
   whose restore applied leaves its own owner on the restored `ended` or
   `missing` row; that is harmless, since the owner is read only on a
   `pending` row and the next launch overwrites it.
+- **Must use:** `FindLiveSessionHolder` and its connection-local
+  `findLiveSessionHolder` (`internal/store/session_holder.go`) share resume's
+  holder predicate. They read another row's exact current `spawns.session_id`
+  in raw state `pending`, `waiting`, `working`, `ask_user` or `check_permission`,
+  with no agent, cwd, account or tmux filter. History and finished rows do not
+  count. Bound parameters and `ORDER BY instance_id LIMIT 1` return one
+  deterministic witness (`LiveSessionHolder`), not a lease or liveness proof.
+  Future holder checks must reuse this predicate. The public read is an early
+  check; only the transaction-local read serializes claims. Read failures
+  abort, never mean no holder. No schema, index or migration changes.
 - Resume's writes (SR-8.3, SR-8.5; `internal/store/resume_writes.go`;
   called only by `resume`, see [Resume](#resume)). `MoveToPendingWithLaunch`
   (also reached through `MoveToPending` and its defaults/exit wrappers) moves
@@ -3982,7 +3992,11 @@ still the one it read, so it knows the row has not changed since. As built:
   examined one to `pending`: it sets the launch start, `launch_token`, `tmux_socket`, `parent_id`, `subagent_tracking` (by the row's agent: 1 for `claude`, 0 for other agents, `subagentTrackedColumnSQL`), `turn_starts` 0 and the launch owner (its `owner` parameter, the resuming process), and clears `pid`,
   `proc_starttime`, `ended_at`, the liveness columns, `end_reported_at` and the
   six identity columns. In the same `BEGIN IMMEDIATE` transaction (`inImmediateTx`),
-  when the move applied, it closes every request of the row that still
+  immediately after the target CAS matches, the holder query above runs on
+  that connection. A holder returns `SessionInUseError`, rolling back the
+  entire claim before launch staging or closeouts. A failed CAS keeps its
+  existing absent/stale-target outcome. With no holder, it closes every request
+  of the row that still
   awaits an answer (`closeOrphanedRequests`, reason `ended`; b.146 rule
   12), a backstop for a request left open on a row that finished before
   the ended close existed, and, on a non-Cursor row, proves every request
@@ -4423,14 +4437,18 @@ still the one it read, so it knows the row has not changed since. As built:
   - `MarkPauseEndedIfSameLifeFrom(instanceID, examined, exit)` is the
     waiting-keys pause's deliberate-end writer after delivered `/exit` and
     verified same-launch process exit. It reuses `markEndedSetSQL` and
-    `terminalMarkIfSameLife`, keeping the live-state, Codex-agent and snapshot
-    guards, process evidence and atomic cleanup above. Instead of an end
-    report it requires complete exited-process evidence (positive pid and
+    `terminalMarkIfSameLife`, keeping the Codex-agent and snapshot guards,
+    process evidence and atomic cleanup above. It accepts a live row or a
+    `missing` row whose state and exited-process records prove the same
+    launch's process exit, checked under the write lock with keyless pause's
+    `keylessProcessMissing` guard. Instead of an end report it requires
+    complete exited-process evidence (positive pid and
     time, nonempty start identity) matching a recorded SessionStart or pane
     process. Missing evidence or a failed guard is `CondChanged`; it never
-    creates an end report or changes a terminal row. Waiting-keys pause without
-    an end report must use this writer through `markEndedSameLife`;
-    report-present pause and ordinary recovery keep their report-gated writer.
+    creates an end report or changes any other terminal row. Waiting-keys pause
+    without an end report or correcting `missing` must use this writer through
+    `markEndedSameLife`; other report-present pause and ordinary recovery keep
+    their report-gated writer.
   - `SetLivenessNoteIfSameLife(instanceID, examined, note)`: overwrites
     `liveness_note`, keeps `liveness_unverified_since` when set and sets it
     to `CURRENT_TIMESTAMP` when NULL. It writes even when `note` equals the
@@ -5397,8 +5415,8 @@ here.
   period, provided it is scheduled (see "The cap and the hook timeout" under
   [Hooks move a row only for its own agent](#hooks-move-a-row-only-for-its-own-agent)).
 - **The TypeScript client's call timeout.** The client ends a call after
-  its `callTimeoutMs` (30 s by default) with `ErrCallTimeout`, so a verb
-  whose statements wait that long in total, one at 30 s or more or several
+  its `callTimeoutMs` (60 s by default) with `ErrCallTimeout`, so a verb
+  whose statements wait that long in total, one at 60 s or more or several
   shorter ones, is cut off before SQLite gives up.
 - **The Cursor deferred-proof window.** A busy Cursor tool proof is retried
   within its original `busy_timeout_ms` window (see
@@ -6660,7 +6678,7 @@ each verb call is a one-shot subprocess.
 4. **Floor check.** A probed version below `MIN_BINARY_VERSION` (from `version-floor.json`) rejects with `ErrSystemInstallTooOld`. The dev build's `0.0.0-dev` passes any floor (`src/internal/semver.ts`).
 5. **Caller cwd check.** `assertCallerCwdReachable()` rejects with `ErrCallerCwdUnreachable` when `process.cwd()` throws, is gone or is not a directory (b.cot). Every verb subprocess inherits that cwd, and a gone cwd would fail each spawn with an ENOENT that looks like a missing binary.
 6. **Allocate.** It calls the `SubprocessClient` constructor (`src/internal/subprocessClient.ts`) with `opts`, the binary path and the probed version. The constructor:
-   - Throws a plain `Error` when `callTimeoutMs` is zero or negative (omitted means 30 000 ms); `create` rejects with it, after the probe has run.
+   - Throws a plain `Error` when `callTimeoutMs` is zero or negative (omitted means 60 000 ms); `create` rejects with it, after the probe has run.
    - Keeps the path as `#binaryPath` and the probed version as `#binaryVersion`, read through the `binaryPath` and `binaryVersion` getters. Every verb call spawns that path; the Client never looks for the binary again (see [Subprocess call recipe](#subprocess-call-recipe)).
    - Stores the caller-supplied options, `storePath`, `home` and `tmuxCommand` verbatim (see **Tilde expansion** below) and `createIfMissing` (see **`createIfMissing`** below), for forwarding on each verb call. Only a field the caller set is stored.
    - Opens the Client. `#npmPkgVersion` stays `undefined`: the npm package version is loaded lazily on the first `version()` call and cached for the lifetime of the instance (see `loadNpmPackageVersion()` below).
@@ -6767,7 +6785,7 @@ Every verb call from `Client` follows this four-step recipe inside
    `binaryVersion` stays the version `create` probed. `#doCall` passes the
    argv, with that path first, to `Bun.spawn` itself: stdin piped and
    closed at once, stdout and stderr captured, env a copy of `process.env`,
-   cwd the caller's. It respects `callTimeoutMs` (default 30 s). When
+   cwd the caller's. It respects `callTimeoutMs` (default 60 s). When
    `Bun.spawn` throws ENOENT, `#doCall` names the cause:
    `ErrSystemInstallDisappeared` when `#binaryPath` no longer exists or is
    no longer a regular file, else `ErrCallerCwdUnreachable` when
@@ -8519,7 +8537,7 @@ on its own rule, and a read is not always write-free (see
 [Displayed State reporting](#displayed-state-reporting)). Writers stamp each raw change inside their own
 statement with SQLite's clock; readers take the Client's clock before their
 one SELECT. No read waits for a state to settle, so no accepted T can push
-a caller past its deadline (the TypeScript client's 30 s
+a caller past its deadline (the TypeScript client's 60 s
 `DEFAULT_CALL_TIMEOUT_MS`, `decide`'s `max_wait_ms`) or change a relay
 outcome. A hook's own-state settle columns remain part of its state UPDATE;
 the lifecycle transaction also refreshes family history before commit (see
@@ -12700,9 +12718,9 @@ The lock is Claude Code's proper-lockfile protocol, taken by
   wait comes on top of the launch's SR-13.2 ceiling, at most 10.9 s at
   the defaults for any launch (`resume`, `spawn` with reuse, and plain
   `spawn` with a caller-supplied id), so the two together come to about
-  23 s, under the TypeScript client's default 30 s per-call
+  23 s, under the TypeScript client's default 60 s per-call
   timeout (`callTimeoutMs`). Each second added to the key adds up to one
-  second, so above about 19 s a TypeScript call on the default timeout
+  second, so above about 49 s a TypeScript call on the default timeout
   can return `ErrCallTimeout` for a launch that finds the lock held.
 - The stale limit (`configLockStale`, 10 s) and the hold limit below
   (`configLockMaxHold`, 5 s) are fixed constants, not settings: they are
@@ -13474,12 +13492,12 @@ observation can then leave no proof. A held start with a new ID counts normally.
 Codex's allowance follows 953 false-unconfirmed sends measured on 2026-11-18
 through 2026-11-25: estimated Enter-to-UserPromptSubmit p50 10.7 s and p95
 16.0 s, with 16 over 20 s. The 20 s margin leaves nominal transport headroom
-under the TypeScript client's 30 s default; transport and storage waits can
+under the TypeScript client's 60 s default; transport and storage waits can
 still exceed that budget. Claude's first UserPromptSubmit waits for the user's
 SessionStart hooks: host trails on 2026-12-09..10 showed Enter-to-turn-start
 latency up to 7.85 s; a scheduler run with a 5 s SessionStart hook took about
 3.5 s. Its 10 s allowance plus up to 12 s readiness fits the same nominal
-30 s client budget. Claude uncertainty appends the inspected Enter-only remedy
+60 s client budget. Claude uncertainty appends the inspected Enter-only remedy
 in the [caller contract](caller-contract.md#ordinary-text-submission); the call
 itself never retries text or Enter.
 
@@ -13628,7 +13646,8 @@ At 32 KiB they add 6.9 s for ASCII, or about 7 s when UTF-8 boundaries need
 an extra piece, plus tmux and guard overhead; `no_enter` omits only the extra
 500 ms and Enter. These delays precede the fallback submission-observation
 window and follow startup readiness. Their full allowances can approach 29 s
-before other overhead; a 30 s caller deadline is not a completion guarantee.
+before other overhead, leaving about 31 s under the TypeScript client's 60 s
+default. Transport and storage waits can still exhaust a caller deadline.
 
 On macOS, `run` refuses text over `pacedTextMaxBytes` with `not_started` after
 reconciliation, before the initial lookup, the pending wait, input admission,
@@ -20386,7 +20405,7 @@ may emit `ad.provenance.disagree`; qualified Codex preparation also reads
 the launch server's environment. Step 9 prepares generated launch files
 with rollback. A refusal before
 pre-trust (step 10) writes no trust entry; a move that loses its race after
-pre-trust leaves that entry written, harmlessly:
+pre-trust, including a session-holder refusal, leaves that entry written, harmlessly:
 
 1. The dispatch reads above have established the target and local path.
 2. State must be `ended` or `missing` → otherwise
@@ -20414,10 +20433,8 @@ pre-trust leaves that entry written, harmlessly:
    though a spawn's `pending` row can gain one while still `pending`)
    gets no such step; once `missing`, it can be resumed.
 
-   This guard checks only the target row; it does not check whether another
-   row records the same session. See
-   [Transcript recovery](caller-contract.md#transcript-recovery) for the caller
-   restriction.
+   This state guard checks the target; the session-holder guards below
+   check other rows.
 3. `session_id` populated → otherwise `ErrNoSessionId`. A
    Spawn killed before its first SessionStart hook fired has no
    rotated session id to point `--resume` at, nor does a spawn's or
@@ -20510,6 +20527,11 @@ pre-trust leaves that entry written, harmlessly:
    `TestResumeRemovedCwdIsCwdNotFound`, `TestSpawnUnenterableCwdIsCwdNotFound`
    and `TestResumeUnenterableCwdIsCwdNotFound`
    (`test/realtmux/unenterable_cwd_test.go`).
+   Next, `resumeImpl` uses the optional `resumeSessionHolderReader` to refuse
+   an observed holder with `ErrSessionInUse`, before transcript/tmux work,
+   launch-file preparation or pre-trust. Production `*store.Store` implements
+   this interface; wrappers may omit only this optimization. The decisive
+   check remains step 11. Query failures fail closed as `ErrInternal`.
    Then, for Cursor, `cursortranscript.VerifyAppend(row.JSONLPath)` checks only the
    existing latest protected file without creating or writing it. Failure gives
    `ErrJsonlMissing` with unique-id fresh recovery; no native DB or history is
@@ -20665,7 +20687,18 @@ pre-trust leaves that entry written, harmlessly:
     [The liveness close of subagent entries](#the-liveness-close-of-subagent-entries)). This is resume's only parent-id write.
     Before the move, resume builds the `store.ResumePrior` (state, `ended_at` text, pid,
     start time, liveness note, launch identity) from the row as read.
-    Outcomes of the move: the row changed → `ErrSpawnNotResumable` ("the
+    The [store holder check](#internalstore) runs after the target CAS in the
+    same `BEGIN IMMEDIATE`. Concurrent resumes sharing a session serialize:
+    the first pending claim retains the session and blocks the next claim.
+    `resumeMoveError` maps `SessionInUseError` to `ErrSessionInUse` with
+    `session_id`, `holder_instance_id` and `holder_state`; rollback leaves no
+    row change or moved-to-pending publication. SessionStart still records
+    actual native switches, including a switch after this claim commits.
+    An older delegated runtime applies its own guards, and spawn is unchanged;
+    this is resume admission, not continuous session exclusivity.
+
+    Outcomes of the move: another live holder → `ErrSessionInUse`; the row
+    changed → `ErrSpawnNotResumable` ("the
     row changed after resume examined it"), as do owned processes changed
     since step 8 judged them; the row is gone →
     `ErrSpawnNotFound`; a store error → `ErrInternal`. In each case
@@ -21838,8 +21871,9 @@ a verified deliberate exit without an end report. The recovery path is:
   Its wait starts only after `/exit` and Enter were delivered, rechecks the
   launch token and life, and accepts a verified recorded-process exit without
   a report through the private optional `pauseExitStore` capability
-  (`MarkPauseEndedIfSameLifeFrom`). A store without it keeps waiting for
-  `ended` or an end report until the timeout. Both paths share
+  (`MarkPauseEndedIfSameLifeFrom`), including when recovery already marked
+  that launch `missing` from the same process exit. A store without it keeps
+  waiting for `ended` or an end report until the timeout. Both paths share
   `markEndedSameLife` for cleanup reporting. [Busy signal pause](#busy-uncovered-codex-pause)
   has its own bounded completion without an end report.
 
@@ -23993,12 +24027,13 @@ for process exit and `decide` for relay delivery or legacy settlement:
    than the one the keys went to alone (a resume or a reuse rewrote the
    launch token or the life number; an adoption write that fills in the
    server or pane identity on the same launch does not count), and otherwise
-   verifies the recorded agent process is `ProcGone`. An end report uses
-   step 1's writer; without one, pause type-asserts the private optional
+   verifies the recorded agent process is `ProcGone`. A live row with an end
+   report uses step 1's writer; otherwise, pause type-asserts the private optional
    `pauseExitStore`. When present, `pauseExitEnd` routes the shared
    `markEndedSameLife` outcome through its `MarkPauseEndedIfSameLifeFrom`,
-   which requires complete exit evidence and the unchanged live Codex
-   snapshot. Without that capability, no move is attempted and the wait
+   which requires complete exit evidence and the unchanged Codex snapshot,
+   either live or marked `missing` from that launch's process exit.
+   Without that capability, no move is attempted and the wait
    continues under the end-report requirement.
    An applied move is success, a store error is `pause`'s error, and a nil
    process reader makes no move. `ctx.Done()` short-circuits the loop with
