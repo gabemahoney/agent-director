@@ -1,5 +1,8 @@
 # Caller contract
 
+<!-- Editors: selected sections are pinned by test/claude-live/codexreadiness/contract.go.
+See test/claude-live/README.md#codex-readiness-contract-pins before updating a pin. -->
+
 Rules for programs and agents that call agent-director. The class of every tmux
 error:
 [tmux refusal classes](architecture.md#caller-contract-tmux-refusal-classes).

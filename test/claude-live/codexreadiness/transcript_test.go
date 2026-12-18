@@ -411,7 +411,7 @@ func TestCodexReadinessFirstReadContract(t *testing.T) {
 			f := specimenFor(t, "fresh-immediate")
 			profile := Profile{ID: retainedV21ProfileID, Inputs: retainedV21ContractInputs, PendingSeconds: 20}
 			if tc.current {
-				profile = Profile{ID: currentProfileID, Inputs: contractInputs, PendingSeconds: 20}
+				profile = currentTestProfile(t)
 			}
 			rebindSyntheticProfile(t, f, profile, "synthetic-first-read-profile")
 			c := &f.b.Cases[0]
