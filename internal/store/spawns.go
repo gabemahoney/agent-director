@@ -64,13 +64,13 @@ func validateRowAgent(agent string) error {
 //
 // StatePending means a launch (spawn, reuse or resume) is in progress and
 // the agent has not reported in yet (its SessionStart hook); it may be
-// loading or waiting at a startup prompt, and a resumed pending row keeps its
-// session id and history (SR-22.1). The writes that set it are a spawn's
-// insert (InsertPending), reuse's reset (ResetForReuse) and resume's move
-// (MoveToPending). The agent's report-in (SessionStart, pending -> waiting)
-// ends it, as does a watched Codex spawn/reuse readiness move or any other
-// write that sets another state, such as
-// find-missing's mark or a failed resume's restore (RestoreAfterFailedResume).
+// loading or waiting at a startup prompt. A pending resume keeps history and
+// records the selected session (the Source's for Resume From). A spawn sets
+// pending on insert (InsertPending), reuse on reset (ResetForReuse) and
+// resume on its move (MoveToPending). The agent's report-in (SessionStart,
+// pending -> waiting) ends it, as does a watched Codex spawn/reuse readiness
+// move or any other write that sets another state, such as find-missing's
+// mark or a failed resume's restore (RestoreAfterFailedResume).
 const (
 	StatePending         = "pending"
 	StateWaiting         = "waiting"

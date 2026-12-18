@@ -383,3 +383,92 @@ func TestGetHistoryAcquisitionRejectsReusedLaunch(t *testing.T) {
 		})
 	}
 }
+
+// H1/H2. Check every life against the raw preimage, independently of the
+// store's history reader. An adopted key may already be in this life's archive.
+func TestResumeFromMoveHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		noSession, noPath bool
+		equal             bool
+		priorLife         int64 // nonzero seeds the outgoing key for upsert
+	}{
+		{name: "distinct"},
+		{name: "NULL path", noPath: true},
+		{name: "no session", noSession: true},
+		{name: "neither", noSession: true, noPath: true},
+		{name: "same session", equal: true},
+		{name: "refresh", priorLife: 3},
+		{name: "retain known path", priorLife: 3, noPath: true},
+		{name: "discard previous life path", priorLife: 2, noPath: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newV5Store(t)
+			adopted := "returning"
+			if tc.equal {
+				adopted = moveSessionID
+			}
+			opts := []apitest.SpawnOption{apitest.WithSessionHistory(apitest.SessionHistorySeed{
+				SessionID: adopted, Life: 3, JSONLPath: "/earlier.jsonl", RecordedAt: time.Unix(100, 0)})}
+			if tc.priorLife != 0 {
+				opts = append(opts, apitest.WithSessionHistory(apitest.SessionHistorySeed{
+					SessionID: moveSessionID, Life: tc.priorLife, JSONLPath: "/known.jsonl", RecordedAt: time.Unix(200, 0)}))
+			}
+			r := seedMoveRow(t, f, moveSpec{agent: store.AgentClaude, state: store.StateMissing,
+				noSession: tc.noSession, noPath: tc.noPath, opts: opts})
+			if (r.before.SessionID == nil) != tc.noSession || (r.before.JSONLPath == nil) != tc.noPath {
+				t.Fatalf("unexpected pre-move pair %v, %v", r.before.SessionID, r.before.JSONLPath)
+			}
+			source := f.seed(store.StateEnded, adopted, apitest.WithJsonlPath("/stale.jsonl"))
+			claim := f.examineResume(r.id, source)
+			prior := claim.prior()
+			var v int64
+			lo, hi := cmWindow(func() { v = claim.apply(t, f.s) })
+			moved := f.rawColumns(r.id)
+			wantKept := moveKept(r.before)
+			wantKept["session_id"], wantKept["jsonl_path"] = adopted, resolvedTranscript
+			if moved.State != store.StatePending || moved.RowVersion != v || v != r.examined.RowVersion+1 ||
+				!reflect.DeepEqual(moveKept(moved), wantKept) {
+				t.Fatalf("pending Target = %+v; want version %d with %+v", moved, v, wantKept)
+			}
+			history := f.historyAllLives(r.id)
+			got, want := history, r.history
+			if !tc.noSession && !tc.equal {
+				var archived []apitest.HistoryEntry
+				archived, got = splitHistory(history, r.examined.SessionID)
+				_, want = splitHistory(r.history, r.examined.SessionID)
+				path := r.before.JSONLPath
+				if tc.noPath && tc.priorLife == r.examined.LifeNumber {
+					path = "/known.jsonl"
+				}
+				if len(archived) != 1 {
+					t.Fatalf("outgoing archive = %+v; want exactly one entry", archived)
+				}
+				e := archived[0]
+				stamp := func(ms int64) string { return time.UnixMilli(ms).UTC().Format(time.DateTime) }
+				if e.SessionID != r.before.SessionID || e.LifeNumber != r.before.LifeNumber ||
+					e.JSONLPath.Valid != (path != nil) || (path != nil && e.JSONLPath.String != path) ||
+					e.RecordedAt < stamp(lo) || e.RecordedAt > stamp(hi) {
+					t.Fatalf("outgoing archive = %+v; want %v, path %v, life %v at move time", e, r.before.SessionID, path, r.before.LifeNumber)
+				}
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("all-life history = %+v; want %+v outside the outgoing archive", got, want)
+			}
+
+			if err := applied(f.s.RestoreAfterFailedResume(r.id, v, prior)); err != nil {
+				t.Fatal(err)
+			}
+			restored := r.before
+			restored.ParentID, restored.LaunchStartedAt, restored.RowVersion = nil, nil, v+1
+			rsAssertRow(t, f.rawColumns(r.id), restored)
+			if !reflect.DeepEqual(f.historyAllLives(r.id), history) {
+				t.Error("restore altered the archive")
+			}
+			launch := f.resumeLaunch(r.id, moveToken)
+			if launch.Phase != "failed" || launch.EndCause.String != "creation_failed" {
+				t.Errorf("restored candidate = %+v", launch)
+			}
+		})
+	}
+}

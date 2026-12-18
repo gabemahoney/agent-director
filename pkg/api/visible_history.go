@@ -11,7 +11,7 @@ package api
 // Session history belongs to a life. Same-agent reuse keeps it; a switch or
 // switch back starts a new life. Get shows this visible history; resume uses
 // it only to distinguish ErrJsonlNeverWritten from ErrJsonlMissing, never to
-// select an older session. Resume continues only the latest session. The
+// select an older session. Resume From uses the Source for this check. The
 // current session's entry never counts toward that distinction, appears in
 // prior_sessions or makes transcript_status rotated. This filter works on
 // the row the caller already read and never reads the store.

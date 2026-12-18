@@ -240,6 +240,11 @@
     "description": ""
   },
   {
+    "name": "ErrResumeFromMismatch",
+    "package": "api",
+    "description": ""
+  },
+  {
     "name": "ErrSessionInUse",
     "package": "api",
     "description": ""

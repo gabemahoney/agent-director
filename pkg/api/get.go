@@ -121,8 +121,8 @@ type SpawnRow struct {
 	// which DisplayedState carries beside it. pending means a launch
 	// (spawn, reuse or resume) is in progress and the agent has not reported
 	// in yet (its SessionStart hook); it may be loading or waiting at a
-	// startup prompt. A resumed pending row keeps its session id and history;
-	// a non-empty SessionID tells it from a fresh one.
+	// startup prompt. A pending resume records the selected session ID
+	// (the Source's for Resume From) and keeps the Target's history.
 	// Watched Codex Starts (spawn/reuse without a Startup Prompt, or resume)
 	// can reach waiting on
 	// readiness before SessionStart; this supplies no session/transcript/provenance.
@@ -172,15 +172,15 @@ type SpawnRow struct {
 	// a present path is recorded. Applied Claude and Codex main-agent hooks can
 	// fill a missing path for the same session without replacing a recorded one.
 	// Claude state reads and sweeps also try conventional-path recovery.
-	// Resume tries the recorded path, then for Claude recomputes only the
+	// Resume From records the resolved Source path. Resume tries the
+	// selected row's recorded path, then for Claude recomputes only the
 	// current session's path from cwd + session_id under
 	// a usable absolute CLAUDE_CONFIG_DIR (otherwise ~/.claude). Codex uses
 	// only the recorded path. Older sessions are never resume candidates.
 	JSONLPath string `json:"jsonl_path"`
-	// SessionID is the agent's session id, recorded from its hooks: a Claude
-	// Code session's is the basename of the hook's transcript_path, a Codex
-	// session's the session_id its hooks report. Empty until the first
-	// SessionStart fires.
+	// SessionID is the current session, empty until reported or adopted.
+	// Claude hooks supply the basename of transcript_path, Codex hooks the
+	// session_id. Resume From records the Source's current session at pending.
 	SessionID string `json:"session_id"`
 	// Labels are the caller-supplied key-value tags set at spawn time.
 	// Always a non-nil map (possibly empty) for JSON-stability.
@@ -306,10 +306,10 @@ type SpawnRow struct {
 	// PriorSessions is the row's visible history, newest first: the archived
 	// sessions of the current life (session history belongs to a life),
 	// minus the entry for the row's current session id. It is the queryable
-	// link from this row back to earlier sessions orphaned by a rotation
+	// link back to sessions displaced by a rotation or Resume From
 	// (b.v2c AC6/AC8). Same-agent reuse retains these sessions; a switch or
 	// switch back starts a new life and hides earlier lives. Older sessions
-	// are listed for inspection only, never resumed; a failed reuse's restore
+	// are never selected from this list. A failed reuse's restore
 	// returns the row to its pre-reuse life, whose sessions are listed again. Always
 	// a non-nil slice (encodes as []).
 	PriorSessions []PriorSession `json:"prior_sessions"`
@@ -781,8 +781,8 @@ func getSettledSelected(s GetStore, v RelayView, settle store.SettleRead, instan
 // the row's latest launch uses, in any state. prior_sessions and
 // transcript_status come from the current life's history only. Same-agent
 // reuse retains it; an agent switch or switch back starts a new life and
-// hides earlier lives. Older sessions are listed for inspection only; resume
-// continues only the current session.
+// hides earlier lives. Resume selects the current session of the Target
+// or the named Source, never an entry from prior_sessions.
 // With [state] settle_ms set, state is the settled state: a hook-written
 // change shows only once it has held that long, the last settled state until
 // then. Entering, leaving or moving between Displayed States instead times

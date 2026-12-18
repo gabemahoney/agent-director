@@ -183,6 +183,32 @@ func ConfigDirUsable(dir string) bool {
 	return filepath.IsAbs(dir)
 }
 
+// ResumeAccountFolder resolves a recorded launch's account selection for
+// Resume From. Callers comparing rows must use this same absolute path for
+// transcript fallback. An unusable selector or home has no comparable folder.
+// Never inherit the caller's account selector or disclose the stored value.
+func ResumeAccountFolder(agent string, extraEnv map[string]string) string {
+	key, folder := envClaudeConfigDir, ".claude"
+	switch agent {
+	case "", config.AgentClaude:
+	case config.AgentCodex:
+		key, folder = envCodexHome, ".codex"
+	default:
+		return ""
+	}
+	if dir := extraEnv[key]; dir != "" {
+		if !ConfigDirUsable(dir) {
+			return ""
+		}
+		return filepath.Clean(dir)
+	}
+	home, err := layout.HomeDirFrom(extraEnv, true)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, folder)
+}
+
 // errConfigDirNotAbsolute is the condition behind a CLAUDE_CONFIG_DIR that is
 // set but not usable (ConfigDirUsable). claudeJSONFor returns it wrapped with
 // the quoted value, so pre-trust reads and writes nothing.

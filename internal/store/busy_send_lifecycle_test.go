@@ -30,9 +30,9 @@ const busySendIntentEnded = "issued sent_unconfirmed final launch_ended member"
 // endedBusySendInbox is newBusySendInbox's agent at its Launch End by its own
 // end report, with mixed custody: the first Message issued by busySendHelper,
 // the second claimed in the same hand-over, a third admitted meanwhile.
-func endedBusySendInbox(t *testing.T) (*busySendInbox, *store.BusySendHandover) {
+func endedBusySendInbox(t *testing.T, opts ...apitest.SpawnOption) (*busySendInbox, *store.BusySendHandover) {
 	t.Helper()
-	in := newBusySendInbox(t, busySendTwoPrompts...)
+	in := newBusySendInboxSeeded(t, nil, opts, busySendTwoPrompts...)
 	h := in.claim(t, time.Time{}, false)
 	in.issue(t, h, 0, h.Revision)
 	if _, err := in.s.AdmitBusySend(store.BusySendAdmissionRequest{InstanceID: in.id, Text: []byte("third")}); err != nil {
@@ -1205,4 +1205,215 @@ func TestBusySendResumeDifferentCapabilities(t *testing.T) {
 			})
 		}
 	}
+}
+
+func wantSourceChanged(t *testing.T, err error) {
+	t.Helper()
+	var occupied *store.SessionInUseError
+	if !errors.Is(err, store.ErrResumeFromChanged) || errors.Is(err, store.ErrBusySendExitNotEstablished) || errors.As(err, &occupied) {
+		t.Fatalf("got %v; want only the Source-change refusal", err)
+	}
+}
+
+func (f *v5Store) resumeFacts(id string) apitest.BusySendFacts {
+	f.t.Helper()
+	facts, err := apitest.ReadBusySendFacts(f.path, id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return facts
+}
+
+func (f *v5Store) resumeLaunch(id, token string) apitest.BusyLaunchFact {
+	f.t.Helper()
+	for _, l := range f.resumeFacts(id).Launches {
+		if l.Token.String == token && l.Kind == "resume" {
+			return l
+		}
+	}
+	f.t.Fatalf("missing resume launch for %s, token %s", id, token)
+	return apitest.BusyLaunchFact{}
+}
+
+// SR-4.1.2. Evidence can become stale without a single snapshot field
+// changing. Recording Launch End alone still leaves the same process proof.
+func TestResumeFromSourceExit(t *testing.T) {
+	for _, change := range []string{"missing proof", "wrong proof", "added process", "Launch End", "newly covered", "now uncovered"} {
+		t.Run(change, func(t *testing.T) {
+			in := newBusySendInbox(t)
+			f := &v5Store{t: t, path: in.path, s: in.s}
+			// A missing row can still have a Launch with no recorded End.
+			storefix.SeedRawLifecycleState(t, in.path, in.id, store.StateMissing)
+			coverage := func(value store.BusySendCoverage) {
+				t.Helper()
+				if err := apitest.SeedBusySendCoverage(in.path, in.id, value, value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if change == "newly covered" {
+				coverage(store.BusySendNotCovered)
+			}
+			c := f.examineResume(f.seed(store.StateEnded, "target"), in.id)
+			if c.source.Exit == nil || len(c.source.Exit.Scope.Launches) != 1 {
+				t.Fatal("expected a current Source launch")
+			}
+			old := c.source.Exit.Scope.Launches[0]
+			switch change {
+			case "missing proof":
+				c.source.Exit = nil
+			case "wrong proof":
+				c.source.Exit = c.exit
+			case "added process":
+				if ok, err := in.s.EstablishBusySendExit(*c.source.Exit); err != nil || !ok {
+					t.Fatalf("record agent process: %v, %v", ok, err)
+				}
+				now := exitEvidenceForTest(t, in.s, in.id).Scope.Launches[0]
+				if len(now.Processes) <= len(old.Processes) {
+					t.Fatal("no process added after examination")
+				}
+			case "Launch End":
+				if ok, err := in.s.EndBusySendLaunch(in.id, in.dest.LaunchToken); err != nil || !ok || old.Ended {
+					t.Fatalf("record Launch End: %v, %v", ok, err)
+				}
+			case "newly covered":
+				c.source.Exit = nil
+				coverage(store.BusySendCovered)
+			case "now uncovered":
+				coverage(store.BusySendNotCovered)
+				c.source.Exit = nil
+			}
+			if in.row(t).Snapshot != c.source.Snapshot {
+				t.Fatal("scope-only change also changed the Source snapshot")
+			}
+			if change != "Launch End" && change != "now uncovered" {
+				before := store.NotesSnapshotForTest(t, f.path)
+				res, v, err := c.move(f.s)
+				if res != 0 || v != 0 {
+					t.Errorf("refused claim = %v, %d; want 0, 0", res, v)
+				}
+				wantSourceChanged(t, err)
+				f.assertResumeUnchanged(before)
+				c.source.Exit = exitEvidenceForTest(t, f.s, in.id)
+			}
+			c.apply(t, f.s)
+		})
+	}
+}
+
+func TestResumeFromLockedPrecedence(t *testing.T) {
+	f := newV5Store(t)
+	r := seedMoveRow(t, f, moveSpec{agent: store.AgentClaude})
+	source := f.seed(store.StateEnded, "adopted")
+	seedRequest(t, f, r.id)
+	c := f.examineResume(r.id, source)
+	holder := f.seed(store.StatePending, "adopted")
+	// A real away-and-back write leaves only the version different.
+	seedParent(t, f, source)
+	if err := f.s.SetParentID(source, ""); err != nil {
+		t.Fatal(err)
+	}
+	want := c.source.Snapshot
+	want.RowVersion += 2
+	if now := rvExamine(t, f, source).Snapshot; now != want {
+		t.Fatalf("Source after restoring parent = %+v; want %+v", now, want)
+	}
+	before := store.NotesSnapshotForTest(t, f.path)
+	for _, gate := range []string{"Target proof", "Source drift", "Source proof", "holder", "Source holds"} {
+		try := c
+		switch gate {
+		case "Target proof":
+			try.exit = nil
+		case "Source proof":
+			try = f.examineResume(r.id, source)
+			try.source.Exit = nil
+		case "Source holds":
+			// Isolate the holder predicate from snapshot drift. Even the
+			// Source must count if it is live under the lock.
+			if err := storefix.DeleteWithExit(t, f.s, holder); err != nil {
+				t.Fatal(err)
+			}
+			holder = source
+			storefix.SeedRawLifecycleState(t, f.path, source, store.StatePending)
+			before = store.NotesSnapshotForTest(t, f.path)
+			fallthrough
+		case "holder":
+			try = f.examineResume(r.id, source)
+		}
+		res, v, err := try.move(f.s)
+		if res != 0 || v != 0 {
+			t.Errorf("%s refusal = %v, %d; want 0, 0", gate, res, v)
+		}
+		switch gate {
+		case "Target proof":
+			if !errors.Is(err, store.ErrBusySendExitNotEstablished) || errors.Is(err, store.ErrResumeFromChanged) {
+				t.Fatalf("Target proof: %v", err)
+			}
+		case "Source drift", "Source proof":
+			wantSourceChanged(t, err)
+		case "holder", "Source holds":
+			wantResumeHolder(t, err, "adopted", holder)
+		}
+		f.assertResumeUnchanged(before)
+	}
+}
+
+// protectResumeSource rejects even same-value writes. Reuse it in store
+// adoption tests. Only the three derived family columns may be refreshed.
+func (f *v5Store) protectResumeSource(id string) {
+	f.t.Helper()
+	storefix.ProtectResumeSourceWrites(f.t, f.path, id)
+}
+
+func TestResumeFromCustody(t *testing.T) {
+	in, _ := endedBusySendInbox(t, apitest.WithNotes("source notes"), apitest.WithRawLabels(`{"team":"source"}`),
+		apitest.WithSessionHistory(apitest.SessionHistorySeed{SessionID: "source-old", RecordedAt: time.Unix(50, 0)}))
+	f := &v5Store{t: t, path: in.path, s: in.s}
+	r := seedMoveRow(t, f, moveSpec{agent: store.AgentClaude, opts: []apitest.SpawnOption{
+		apitest.WithNotes("target notes"), apitest.WithTemplateName("target-template")}})
+	mix, permission := f.seedCloseMix(r.id), seedRequest(t, f, r.id)
+	if err := apitest.SeedBusySendDefaults(f.path, r.id, store.BusySendAgentDefaults{
+		SendMode: store.BusySendWaitTurn, ConfirmFromTranscripts: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.AdmitBusySend(store.BusySendAdmissionRequest{InstanceID: r.id, Text: []byte("target message")}); err != nil {
+		t.Fatal(err)
+	}
+	target, source := f.resumeFacts(r.id), f.resumeFacts(in.id)
+	row, history := f.rawColumns(in.id), f.historyAllLives(in.id)
+	f.protectResumeSource(in.id)
+	c := f.examineResume(r.id, in.id)
+	v := c.apply(t, f.s)
+
+	rsAssertRow(t, f.rawColumns(in.id), row)
+	if !reflect.DeepEqual(f.resumeFacts(in.id), source) || !reflect.DeepEqual(f.historyAllLives(in.id), history) {
+		t.Error("Source custody or history changed")
+	}
+	wantBusySendCustody(t, f.path, in.id, busySendIntentEnded, "held held launch_ended reserved", "held held launch_ended reserved")
+	for id, want := range map[string]string{in.id: "source notes", r.id: "target notes"} {
+		if got, err := f.s.ReadNotes(id, store.DefaultLockWait); err != nil || got != want {
+			t.Errorf("Notes for %s = %q, %v; want %q", id, got, err, want)
+		}
+	}
+	after := f.rawColumns(r.id)
+	if after.State != store.StatePending || after.RowVersion != v || after.LaunchToken != moveToken ||
+		after.TemplateName != "target-template" || after.SessionID != in.dest.SessionID || after.JSONLPath != resolvedTranscript {
+		t.Fatalf("pending Target = %+v", after)
+	}
+	got := f.resumeFacts(r.id)
+	if got.Binding != target.Binding || got.Coverage != store.BusySendCovered || len(got.Conversations) != 1 ||
+		got.Conversations[0].Defaults != target.Conversations[0].Defaults || !reflect.DeepEqual(got.Messages, target.Messages) ||
+		len(got.Launches) != len(target.Launches)+1 {
+		t.Fatalf("Target custody before %+v, after %+v", target, got)
+	}
+	wantBusySendCustody(t, f.path, r.id, "held held agent_starting reserved")
+	l := f.resumeLaunch(r.id, moveToken)
+	if l.Conversation != target.Binding || l.Life != r.examined.LifeNumber || l.Phase != "candidate" || l.Coverage != "covered" {
+		t.Errorf("staged launch = %+v", l)
+	}
+	request, err := f.s.GetPermissionRequest(r.id, permission)
+	if err != nil || !request.Closed() || request.Decision != "deny" || request.DecisionReason != store.DecisionReasonEnded ||
+		request.ProvenGoneHow != store.ProvenGoneAgentGone {
+		t.Errorf("permission after move = %+v, %v", request, err)
+	}
+	f.assertMixClosedAt(mix, moveLaunchMillis)
 }

@@ -76,7 +76,8 @@ type ListRow struct {
 	// which DisplayedState carries beside it. pending means a launch (spawn,
 	// reuse or resume) is in progress and the agent has not reported in yet
 	// (its SessionStart hook); it may be loading or waiting at a startup
-	// prompt. A resumed pending row keeps its session id and history.
+	// prompt. A pending resume keeps the Target's history
+	// and records the selected session (the Source's for Resume From).
 	// Watched Codex Starts (spawn/reuse without a Startup Prompt, or resume)
 	// can reach waiting on
 	// readiness before SessionStart; this supplies no session/transcript/provenance.

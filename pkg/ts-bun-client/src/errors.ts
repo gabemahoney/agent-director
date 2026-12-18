@@ -424,7 +424,7 @@ export class ErrSpawnDeniedFlag extends AgentDirectorError {}
 export class ErrReservedEnvKey extends AgentDirectorError {}
 /** The requested experimental agent is disabled. */
 export class ErrExperimentalAgentDisabled extends AgentDirectorError {}
-/** The pane-only agent does not support the requested capability. */
+/** The agent lacks the requested capability. Only a Resume From refusal carries `ResumeFromDetails`. */
 export class ErrAgentCapabilityUnsupported extends AgentDirectorError {}
 /** The pane-only launch has no explicit model. */
 export class ErrModelMissing extends AgentDirectorError {}
@@ -450,7 +450,7 @@ export class ErrTmuxSessionNameEmpty extends AgentDirectorError {}
 export class ErrTmuxSessionNameInvalid extends AgentDirectorError {}
 /** Mirrors ErrTmuxSessionNameTooLong (package: spawn) */
 export class ErrTmuxSessionNameTooLong extends AgentDirectorError {}
-/** Mirrors ErrSpawnNotFound (package: store) */
+/** The row was not found. Only a missing Resume From Source carries `ResumeFromDetails`. */
 export class ErrSpawnNotFound extends AgentDirectorError {}
 /** Mirrors ErrTmuxNotAvailable (package: tmux) */
 export class ErrTmuxNotAvailable extends AgentDirectorError {}
@@ -542,17 +542,24 @@ export class ErrTemplateAgentMissing extends AgentDirectorError {}
 export class ErrProbeUnsupported extends AgentDirectorError {}
 /** Mirrors ErrSpawnNotResumable (package: api). `NotResumableDetails` cause
  * `covering_version_unavailable` names the recorded provider: install a version
- * that covers it and retry resume. Nothing was changed or launched. */
+ * that covers it and retry resume. Nothing was changed or launched.
+ * Resume From can also identify a changed Source, an unproven launch exit
+ * or a covering runtime without Resume From support. */
 export class ErrSpawnNotResumable extends AgentDirectorError {}
 
+/** The launch contexts differ. `ResumeFromMismatchDetails` gives the Source
+ * and differing parts without exposing paths. */
+export class ErrResumeFromMismatch extends AgentDirectorError {}
+
 /** Resume refused: another live row records this session. No row changed or
- * agent launched; `SessionInUseDetails` identifies one observed holder. */
+ * agent launched. `SessionInUseDetails` identifies one observed holder
+ * and, for an adopted session, the Source. */
 export class ErrSessionInUse extends AgentDirectorError {}
-/** Mirrors ErrNoSessionId (package: api) */
+/** The selected row has no current session. Only a Source refusal carries `ResumeFromDetails`. */
 export class ErrNoSessionId extends AgentDirectorError {}
-/** Mirrors ErrJsonlMissing (package: api) */
+/** The selected transcript is unavailable. Only a Source refusal carries `ResumeFromDetails`. */
 export class ErrJsonlMissing extends AgentDirectorError {}
-/** Mirrors ErrJsonlNeverWritten (package: api) */
+/** No current transcript or visible history was recorded. Only a Source refusal carries `ResumeFromDetails`. */
 export class ErrJsonlNeverWritten extends AgentDirectorError {}
 /** Mirrors ErrRelayModeOff (package: api) */
 export class ErrRelayModeOff extends AgentDirectorError {}
@@ -723,6 +730,7 @@ const ERROR_TABLE = {
   ErrPauseTimeout,
   ErrListInvalidLabel,
   ErrSpawnNotResumable,
+  ErrResumeFromMismatch,
   ErrSessionInUse,
   ErrNoSessionId,
   ErrJsonlMissing,

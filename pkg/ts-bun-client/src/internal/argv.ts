@@ -520,6 +520,7 @@ function buildSetNotes(p: SetNotesParams): string[] {
 
 function buildResume(p: ResumeParams): string[] {
   const f: string[] = ["resume", "--instance-id", p.instance_id];
+  if (p.resume_from !== undefined) f.push("--resume-from", p.resume_from);
   if (p.allow) {
     for (const a of p.allow) f.push("--allow", a);
   }

@@ -18,8 +18,8 @@ import (
 // PaneChangedDetails, PaneKeySentDetails, DialogMaybeOpenDetails,
 // PauseTimeoutDetails, TooManyIdsDetails, InvalidNotesDetails, RowChangedDetails,
 // CantSendDetails,
-// SendAcceptedForceFailedDetails, NotPausableDetails, NotResumableDetails or
-// SessionInUseDetails.
+// SendAcceptedForceFailedDetails, NotPausableDetails, NotResumableDetails,
+// ResumeFromDetails, ResumeFromMismatchDetails or SessionInUseDetails.
 // A delegated resume retains the recipient's raw details, including unknown
 // fields and explicit null.
 //
@@ -60,25 +60,41 @@ func ErrDetails(err error) any {
 	return nil
 }
 
-// NotResumableDetails is resume's refusal when no retained installed version
-// with the permanent core covers the conversation's recorded provider.
+// ResumeFromDetails identifies the Source of a Resume From refusal for
+// ErrSpawnNotFound, ErrNoSessionId, ErrJsonlMissing, ErrJsonlNeverWritten or
+// ErrAgentCapabilityUnsupported. Ordinary refusals carry no such details.
+type ResumeFromDetails struct {
+	ResumeFrom string `json:"resume_from"`
+}
+
+// ResumeFromMismatchDetails names only the differing launch context parts
+// in agent, cwd, account_folder order. No paths or environment values appear.
+type ResumeFromMismatchDetails struct {
+	ResumeFrom string   `json:"resume_from"`
+	Differs    []string `json:"differs"`
+}
+
+// NotResumableDetails describes a covering runtime or Resume From refusal.
 type NotResumableDetails struct {
-	// Cause is covering_version_unavailable when no retained installed version
-	// covers the provider.
+	// Cause is covering_version_unavailable, covering_version_lacks_resume_from,
+	// resume_from_changed or resume_from_launch_not_gone.
 	Cause string `json:"cause"`
-	// Provider is the conversation's recorded provider that needs a covering
-	// installed version.
-	Provider string `json:"provider"`
+	// Provider identifies the recorded provider for the two covering causes.
+	Provider string `json:"provider,omitempty"`
+	// ResumeFrom identifies the Source for all but covering_version_unavailable.
+	ResumeFrom string `json:"resume_from,omitempty"`
 }
 
 // SessionInUseDetails is ErrSessionInUse's err_details from resume.
 type SessionInUseDetails struct {
-	// SessionID is the target row's current session.
+	// SessionID is the session the call would resume.
 	SessionID string `json:"session_id"`
 	// HolderInstanceID is the first other live holder by instance id.
 	HolderInstanceID string `json:"holder_instance_id"`
 	// HolderState is the holder's raw live state at the check, pending included.
 	HolderState string `json:"holder_state"`
+	// ResumeFrom identifies the Source only when claiming its session.
+	ResumeFrom string `json:"resume_from,omitempty"`
 }
 
 // TooManyIdsDetails is ErrTooManyIds's err_details from get-many.

@@ -360,3 +360,13 @@ func (e *killEnv) assertWroteNothing(t *testing.T, before writesSnapshot, except
 		}
 	}
 }
+
+// seedResumeSource shares the Target's Launch Context but keeps an independent
+// launch/socket/process identity. Use it for two-row pre-launch arrangements.
+func (e *killEnv) seedResumeSource(t *testing.T, target resumeRow, opts ...apitest.SpawnOption) resumeRow {
+	t.Helper()
+	spec := e.resumableSpec(rlkSettled(e), agentGone,
+		append([]apitest.SpawnOption{target.Trust.env(), apitest.WithNoPreTrust()}, opts...)...)
+	spec.CWD = target.CWD
+	return e.seedResumableRow(t, spec)
+}

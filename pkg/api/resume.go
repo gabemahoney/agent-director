@@ -1,20 +1,23 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/gabemahoney/agent-director/internal/inputdelivery"
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/cursortranscript"
+	"github.com/gabemahoney/agent-director/internal/inputdelivery"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/tmux"
@@ -31,8 +34,9 @@ const resumeRestoredEvent = "ad.resume.restored"
 type ResumeStore interface {
 	// GetSpawn returns the row, with its snapshot, raw ended_at text and
 	// launch identity exactly as stored; ErrSpawnNotFound when no row has
-	// the id. Resume reads the row once at entry and, only when its
-	// pre-launch check refuses a Leftover, once more to compare snapshots
+	// the id. Resume reads the Target at entry, a distinct Source after
+	// the Target checks, and the Target again only when its
+	// pre-launch check refuses a Leftover, to compare snapshots
 	// (resumeLostRace).
 	GetSpawn(instanceID string) (Spawn, error)
 	// ListSessionHistory returns the instance's archived sessions of one
@@ -56,10 +60,12 @@ type ResumeStore interface {
 	// condition, CondAbsent when no row has the id (both writing nothing), or
 	// a store error (a parent id naming no row included).
 	MoveToPending(instanceID string, examined RowSnapshot, launchStartedAtMillis int64, token, socket, parentID string, owner LaunchOwner) (res CondResult, movedVersion int64, err error)
+	// Resume From requires the additional resumeFromMover contract.
 	// RestoreAfterFailedResume applies only if the row is pending with
 	// row_version equal to movedVersion (SR-8.5). It writes prior back, the
-	// launch identity included, sets launch_started_at NULL and advances
-	// row_version; the parent id the move wrote stays. It returns
+	// launch identity and any displaced session pair included, sets
+	// launch_started_at NULL and advances row_version. The parent id the
+	// move wrote stays. It returns
 	// CondApplied, CondChanged or CondAbsent (the last two writing nothing),
 	// or a store error.
 	RestoreAfterFailedResume(instanceID string, movedVersion int64, prior ResumePrior) (CondResult, error)
@@ -124,10 +130,13 @@ var _ ResumeTmux = TmuxClient(nil)
 type ResumeParams struct {
 	// InstanceID identifies the finished (ended or missing) row to resume.
 	InstanceID string `json:"instance_id"`
+	// ResumeFrom names another row in this store whose current session to
+	// resume. Empty or equal to InstanceID resumes the Target's own session.
+	ResumeFrom string `json:"resume_from,omitempty"`
 	// Allow adds permissions.allow entries to this Claude launch only, in
 	// caller order. Omitted or empty adds none; entries are never persisted.
 	// Codex and Cursor refuse non-empty lists with ErrPermissionsUnsupported
-	// after the resumable-state and session-ID checks.
+	// after the resumable-state and any applicable Target session-ID check.
 	Allow []string `json:"allow,omitempty"`
 	// Delivery selects busy_send or typed for this Claude launch only.
 	// Nil reads the recorded Template; Claude refuses if neither states it.
@@ -191,6 +200,14 @@ type busySendLaunchResumeMover interface {
 }
 
 var _ busySendLaunchResumeMover = (*store.Store)(nil)
+
+// resumeFromMover adds the atomic Source check and session claim. A store
+// without it must never fall back to an ordinary move for Resume From.
+type resumeFromMover interface {
+	MoveToPendingFrom(instanceID string, examined RowSnapshot, launchStartedAtMillis int64, token, socket, parentID string, owner LaunchOwner, launch store.BusySendResumeLaunch, exit *store.BusySendExitEvidence, source *store.ResumeSource) (CondResult, int64, error)
+}
+
+var _ resumeFromMover = (*store.Store)(nil)
 
 // resumeStagesDefaults reports whether s's move to pending can stage a call's
 // Agent Default overrides with the resumed Launch.
@@ -285,7 +302,7 @@ func (r ResumeResult) MarshalJSON() ([]byte, error) {
 // resumeDeps is what resume's launch uses besides the row: the handler's
 // store, tmux client, start-time reader, configuration, this store's id, clock
 // and logger, and the caller identity collected at entry, carried from
-// resumeImpl to resumeAfterJsonl.
+// resumeImpl to resumeLaunch.
 type resumeDeps struct {
 	s       ResumeStore
 	t       ResumeTmux
@@ -298,10 +315,14 @@ type resumeDeps struct {
 	parent  string
 	// allow is transient launch input, never a stored Agent Default.
 	allow []string
+	// Only Resume From checks the Target locally before deciding whether
+	// the runtime covering this provider can accept the Source.
+	coveringProvider string
 	// busySend is the resume's busy-send decision (planResumeBusySend): the
 	// coverage the composition gives the Launch's hooks, and what the move
 	// stages with the candidate Launch.
 	busySend  resumeBusySend
+	source    *store.ResumeSource
 	codexGoal func(spawn.CodexGoalEnvironment, spawn.CodexGoalInput) spawn.CodexGoalResult
 }
 
@@ -335,7 +356,7 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 		busySend: busySendWriter(d.s),
 		release:  ownerReleaser(d.s, owner),
 		restoreWrite: func() (CondResult, error) {
-			return d.s.RestoreAfterFailedResume(row.InstanceID, movedVersion, resumePriorOf(row))
+			return d.s.RestoreAfterFailedResume(row.InstanceID, movedVersion, resumePriorOf(row, d.source != nil))
 		},
 		row:             row,
 		disagreeWritten: disagreeWritten,
@@ -361,7 +382,9 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 //     row, delivery on a non-Claude row gives ErrDeliveryUnsupported;
 //     leave delivery off the call. Empty legacy agents are Claude.
 //  2. Read the busy-send conversation binding; a covered provider absent
-//     from this runtime delegates to a covering runtime, without Delivery.
+//     from this runtime delegates an ordinary resume without Delivery.
+//     Resume From defers the covering-runtime decision until after the
+//     Target's pre-launch lookup and exit checks.
 //     Then a Claude row's Delivery Setting is resolved and compared with the
 //     published record's coverage (planResumeBusySend, b.7ff SR-3.4, SR-5.1):
 //     the call's, else that of the Template on record. Its load error other
@@ -383,7 +406,7 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 //     missing guard 6 refuses, that once a shared check marks it missing, if
 //     get still shows no session id, the step is a spawn of the id with the
 //     reuse opt-in and the row's agent.
-//  6. `session_id` must be populated → otherwise
+//  6. For ordinary resume, `session_id` must be populated → otherwise
 //     ErrNoSessionId. A Spawn killed before its first SessionStart
 //     hook fired has no rotated session id to point --resume at, nor does
 //     a spawn's or reuse's launch that never reported in and that
@@ -419,11 +442,12 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 //     directory cannot be entered somewhere else and reports success, so
 //     without this check the agent would run in another directory. No
 //     transcript is looked up.
-//  10. Another live row currently recording this session gives ErrSessionInUse.
+//  10. For ordinary resume, another live row currently recording this
+//     session gives ErrSessionInUse.
 //     The early read avoids transcript/tmux work; the pending claim checks
 //     again under the store's write lock. History never blocks a resume.
-//  11. Cursor validates only its saved protected gateway transcript, with no
-//     synthesized or older fallback. Other agents: JSONL must exist → otherwise
+//  11. For ordinary resume, Cursor validates only its saved protected
+//     gateway transcript, with no synthesized or older fallback. Other agents: JSONL must exist → otherwise
 //     ErrJsonlMissing. Pure os.Stat pre-flight; no read. Candidate
 //     resolution follows a strict precedence (decision of record,
 //     bug b.1ba):
@@ -455,18 +479,17 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 //     built. With no recorded path and visible history, ErrJsonlMissing
 //     explains that the current session has no recorded transcript path.
 //
-// The relaunch always names the row's current session and works from the
-// row as read.
-// After these guards come resumeAfterJsonl's steps (SR-8.1 steps 2 to 7):
+// Resume From defers session selection until the Target's lookup and exit
+// checks pass. It checks the Source's current session instead (resumeSource).
+// After these guards come resumeLaunch's steps (SR-8.1 steps 2 to 7):
 // the unusable recorded-name refusal (SR-3.2), then the control-character id
 // refusal, the launch socket, the one pre-launch
 // lookup on it (SR-8.2), old-issuer exclusion, the token,
 // composition and exec-size preflight, pre-trust, the move to pending, the launch and,
 // after a failed launch, the restore (after "duplicate session", preceded by
 // one re-lookup that classifies the name's holder against the row as
-// examined, and followed by one ad.launch.name_held). Every refusal before
-// the move writes nothing: no move, no parent id, no trust entry, no
-// ad.resume.* event.
+// examined, and followed by one ad.launch.name_held). A refused move can
+// leave a pre-trust entry, but no row change or ad.resume.* event.
 func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, storeID string, now func() time.Time, lg *log.Logger, params ResumeParams, calls ...resumeCall) (ResumeResult, error) {
 	if lg == nil {
 		lg = log.New(io.Discard, "", 0)
@@ -479,6 +502,9 @@ func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, 
 	}
 	d := resumeDeps{s: s, t: t, pc: pc, cfg: cfg, storeID: storeID, now: now, lg: lg, who: call.who, parent: call.parent, allow: params.Allow, codexGoal: call.codexGoal}
 
+	if params.ResumeFrom == params.InstanceID {
+		params.ResumeFrom = ""
+	}
 	if err := checkSendMode("resume", params.SendMode); err != nil {
 		return ResumeResult{}, err
 	}
@@ -499,12 +525,15 @@ func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, 
 			return ResumeResult{}, err
 		}
 		if binding.Coverage == store.BusySendCovered && store.BusySendCoverageForAgent(binding.Provider) != store.BusySendCovered {
-			if call.delegate == nil {
-				return ResumeResult{}, fmt.Errorf("resume: this runtime cannot serve the covered provider; nothing was written or launched")
+			if params.ResumeFrom == "" {
+				if call.delegate == nil {
+					return ResumeResult{}, fmt.Errorf("resume: this runtime cannot serve the covered provider; nothing was written or launched")
+				}
+				delegated := params
+				delegated.Delivery = nil
+				return call.delegate(delegated, binding.Provider)
 			}
-			delegated := params
-			delegated.Delivery = nil
-			return call.delegate(delegated, binding.Provider)
+			d.coveringProvider = binding.Provider
 		}
 		published = &binding
 	}
@@ -526,7 +555,7 @@ func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, 
 			ErrSpawnNotResumable, params.InstanceID, row.State)
 	}
 
-	if row.SessionID == "" {
+	if params.ResumeFrom == "" && row.SessionID == "" {
 		if row.Agent == config.AgentCursor {
 			return ResumeResult{}, fmt.Errorf("%w: spawn %s has no session_id; %s", ErrNoSessionId, params.InstanceID, cursorFreshRecovery)
 		}
@@ -559,22 +588,43 @@ func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, 
 	if err := savedCwdError(row); err != nil {
 		return ResumeResult{}, err
 	}
-	if reader, ok := s.(resumeSessionHolderReader); ok {
-		holder, err := reader.FindLiveSessionHolder(row.InstanceID, row.SessionID)
-		if err != nil {
-			return ResumeResult{}, fmt.Errorf("resume: checking session holder failed; nothing was launched: %v", err)
+	if params.ResumeFrom == "" {
+		if err := checkResumeHolder(s, row.InstanceID, row.SessionID, ""); err != nil {
+			return ResumeResult{}, err
 		}
-		if holder != nil {
-			return ResumeResult{}, sessionInUseError(row.SessionID, *holder)
+		if row.Agent == store.AgentCursor {
+			if err := cursortranscript.VerifyAppend(row.JSONLPath); err != nil {
+				return ResumeResult{}, fmt.Errorf("%w: latest protected Cursor transcript unavailable; %s", ErrJsonlMissing, cursorFreshRecovery)
+			}
+		} else if _, err := resumeTranscript(s, row, ""); err != nil {
+			return ResumeResult{}, err
 		}
 	}
-	if row.Agent == store.AgentCursor {
-		if err := cursortranscript.VerifyAppend(row.JSONLPath); err != nil {
-			return ResumeResult{}, fmt.Errorf("%w: latest protected Cursor transcript unavailable; %s", ErrJsonlMissing, cursorFreshRecovery)
-		}
-		return resumeAfterJsonl(d, row, row.SessionID)
-	}
+	return resumeLaunch(d, row, params.ResumeFrom)
+}
 
+func checkResumeHolder(s ResumeStore, targetID, sessionID, from string) error {
+	reader, ok := s.(resumeSessionHolderReader)
+	if !ok {
+		if from != "" {
+			return errors.New("resume: the store cannot check the adopted session holder")
+		}
+		return nil
+	}
+	holder, err := reader.FindLiveSessionHolder(targetID, sessionID)
+	if err != nil {
+		return fmt.Errorf("resume: checking session holder failed; nothing was launched: %v", err)
+	}
+	if holder != nil {
+		return sessionInUseError(sessionID, *holder, from)
+	}
+	return nil
+}
+
+// resumeTranscript returns the actual winning path. Resume From supplies
+// the Source's resolved account folder. Ordinary resume keeps its lazy
+// HOME lookup and its existing diagnostics.
+func resumeTranscript(s ResumeStore, row Spawn, accountFolder string) (string, error) {
 	// Resolve the transcript path against a strict precedence (bug b.1ba):
 	// the persisted jsonl_path wins if it stats successfully; otherwise a
 	// CLAUDE_CONFIG_DIR-aware fallback is recomputed from the row's
@@ -586,7 +636,7 @@ func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, 
 	if persisted := row.JSONLPath; persisted != "" {
 		if _, err := os.Stat(persisted); err == nil {
 			// Persisted path exists — it wins outright.
-			return resumeAfterJsonl(d, row, row.SessionID)
+			return persisted, nil
 		} else {
 			attempts = append(attempts, jsonlAttempt{
 				source: "persisted", path: persisted, statErr: err,
@@ -618,16 +668,18 @@ func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, 
 	if !codex {
 		var fallback string
 		var ferr error
-		if dir := row.ExtraEnv["CLAUDE_CONFIG_DIR"]; spawn.ConfigDirUsable(dir) {
+		if accountFolder != "" {
+			fallback, ferr = spawn.JsonlPathIn(accountFolder, row.CWD, row.SessionID)
+		} else if dir := row.ExtraEnv["CLAUDE_CONFIG_DIR"]; spawn.ConfigDirUsable(dir) {
 			fallback, ferr = spawn.JsonlPathIn(dir, row.CWD, row.SessionID)
 		} else {
 			fallback, ferr = spawn.JsonlPath(row.CWD, row.SessionID)
 		}
 		if ferr != nil {
-			return ResumeResult{}, fmt.Errorf("resume: resolve jsonl: %w", ferr)
+			return "", fmt.Errorf("resume: resolve jsonl: %w", ferr)
 		}
 		if _, err := os.Stat(fallback); err == nil {
-			return resumeAfterJsonl(d, row, row.SessionID)
+			return fallback, nil
 		} else {
 			attempts = append(attempts, jsonlAttempt{
 				source: "fallback", path: fallback, statErr: err,
@@ -637,9 +689,12 @@ func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, 
 
 	// History is read only to preserve the never-written classification.
 	// Older sessions are listed by get, but never tried or relaunched here.
-	lifeHistory, herr := s.ListSessionHistory(params.InstanceID, row.LifeNumber)
+	lifeHistory, herr := s.ListSessionHistory(row.InstanceID, row.LifeNumber)
 	if herr != nil {
-		return ResumeResult{}, fmt.Errorf("resume: list session history: %w", herr)
+		if accountFolder != "" {
+			return "", fmt.Errorf("resume: list source session history: %v", herr)
+		}
+		return "", fmt.Errorf("resume: list session history: %w", herr)
 	}
 	history := visibleHistory(row, lifeHistory)
 
@@ -651,13 +706,13 @@ func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, 
 	// empty, so there is nothing to have lost. A persisted-but-rotted path, or
 	// a row whose visible history is non-empty, is the classic ErrJsonlMissing.
 	if row.JSONLPath == "" && len(history) == 0 {
-		return ResumeResult{}, fmt.Errorf(
+		return "", fmt.Errorf(
 			"%w: spawn %s session %s has produced no transcript on disk (tried %s)",
-			ErrJsonlNeverWritten, params.InstanceID, row.SessionID,
+			ErrJsonlNeverWritten, row.InstanceID, row.SessionID,
 			formatJsonlAttempts(attempts))
 	}
 
-	return ResumeResult{}, fmt.Errorf("%w: %s", ErrJsonlMissing, formatJsonlAttempts(attempts))
+	return "", fmt.Errorf("%w: %s", ErrJsonlMissing, formatJsonlAttempts(attempts))
 }
 
 // homeInExtraEnvError is resume's refusal of a row whose stored extra env has
@@ -763,9 +818,116 @@ func formatJsonlAttempts(attempts []jsonlAttempt) string {
 	return strings.Join(parts, "; ")
 }
 
-// resumeAfterJsonl launches the resume once a transcript has been found:
-// row is the row exactly as resumeImpl read it, never re-read and never
-// altered, and sessionID the row's current session that the relaunch names. In order (SR-8.1, SR-8.3, SR-8.5):
+// resumeSource runs only after the Target's own launch checks pass. It
+// returns just the facts the move needs. No Source settings enter the launch.
+func (d resumeDeps) resumeSource(target Spawn, from string) (*store.ResumeSource, error) {
+	details := ResumeFromDetails{ResumeFrom: from}
+	if target.Agent == config.AgentCursor {
+		return nil, &DetailedError{
+			Err:     fmt.Errorf("%w: Resume From cannot adopt another row's protected Cursor transcript, which is bound to its instance and life", ErrAgentCapabilityUnsupported),
+			Details: details,
+		}
+	}
+	if target.Agent == config.AgentCodex {
+		return nil, &DetailedError{
+			Err:     fmt.Errorf("%w: Resume From is unavailable for Codex targets in this runtime", ErrAgentCapabilityUnsupported),
+			Details: details,
+		}
+	}
+	source, err := d.s.GetSpawn(from)
+	if errors.Is(err, ErrSpawnNotFound) {
+		return nil, &DetailedError{Err: fmt.Errorf("%w: resume_from row %q does not exist", ErrSpawnNotFound, from), Details: details}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("resume: reading the source row failed: %v", err)
+	}
+	folder, err := resumeSourceFolder(target, source)
+	if err != nil {
+		return nil, err
+	}
+	if source.SessionID == "" {
+		return nil, &DetailedError{Err: fmt.Errorf("%w: resume_from row %q has no current session", ErrNoSessionId, from), Details: details}
+	}
+	if err := checkResumeHolder(d.s, target.InstanceID, source.SessionID, from); err != nil {
+		return nil, err
+	}
+	path, err := resumeTranscript(d.s, source, folder)
+	if errors.Is(err, ErrJsonlMissing) {
+		return nil, &DetailedError{Err: fmt.Errorf("%w: current transcript unavailable for resume_from row %q", ErrJsonlMissing, from), Details: details}
+	}
+	if errors.Is(err, ErrJsonlNeverWritten) {
+		return nil, &DetailedError{Err: fmt.Errorf("%w: resume_from row %q has produced no transcript", ErrJsonlNeverWritten, from), Details: details}
+	}
+	if err != nil {
+		return nil, err
+	}
+	socket, err := resumeSocket(source)
+	if err != nil {
+		return nil, resumeSourceLaunchError(from, err.Error())
+	}
+	if _, pre := d.resumeLookup(source, socket); pre.Err != nil {
+		return nil, resumeSourceLaunchError(from, pre.Err.Error())
+	}
+	exit, err := resumeBusySendExit(d, from, true)
+	if err != nil {
+		return nil, err
+	}
+	return &store.ResumeSource{InstanceID: from, Snapshot: source.Snapshot, JSONLPath: path, Exit: exit}, nil
+}
+
+// resumeSourceFolder compares the entire recorded context before reporting
+// a mismatch, so callers get every differing part without account details.
+func resumeSourceFolder(target, source Spawn) (string, error) {
+	targetDir := spawn.ResumeAccountFolder(target.Agent, target.ExtraEnv)
+	sourceDir := spawn.ResumeAccountFolder(source.Agent, source.ExtraEnv)
+	var differs []string
+	if cmp.Or(target.Agent, config.AgentClaude) != cmp.Or(source.Agent, config.AgentClaude) {
+		differs = append(differs, "agent")
+	}
+	if !filepath.IsAbs(target.CWD) || !filepath.IsAbs(source.CWD) || filepath.Clean(target.CWD) != filepath.Clean(source.CWD) {
+		differs = append(differs, "cwd")
+	}
+	if sourceDir == "" || targetDir != sourceDir {
+		differs = append(differs, "account_folder")
+	}
+	if len(differs) > 0 {
+		return "", &DetailedError{
+			Err:     fmt.Errorf("%w: source and target differ in %s", ErrResumeFromMismatch, strings.Join(differs, ", ")),
+			Details: ResumeFromMismatchDetails{ResumeFrom: source.InstanceID, Differs: differs},
+		}
+	}
+	return sourceDir, nil
+}
+
+// Keep the reason as text. A Source refusal must never look like a tmux
+// error on the Target's own pane, even through errors.Is.
+func resumeSourceLaunchError(from, reason string) error {
+	return &DetailedError{
+		Err:     fmt.Errorf("%w: the earlier launch of resume_from row %q is not known to be gone: %s. End the Source's earlier launch or wait for it to end, then retry the same Resume From call.", ErrSpawnNotResumable, from, reason),
+		Details: NotResumableDetails{Cause: "resume_from_launch_not_gone", ResumeFrom: from},
+	}
+}
+
+func resumeSocket(row Spawn) (string, error) {
+	if err := unusableNameError(row.TmuxSessionName); err != nil {
+		return "", fmt.Errorf("resume: %w", err)
+	}
+	if hasControlChar(row.InstanceID) {
+		return "", errors.New(`resume: the instance id contains a control character, so its session cannot be labelled; removing the row is a human's decision, see "Operator actions" in agent-director's docs/operator-actions.md; no tmux call was made and nothing was written`)
+	}
+	return spawn.ResolveRowLaunchSocket(row.Identity.Socket)
+}
+
+func (d resumeDeps) resumeLookup(row Spawn, socket string) (tmux.Result, preLaunchDecision) {
+	lookup := tmux.Lookup(d.t, d.pc, rowLaunch(row.InstanceID, row.Identity, d.storeID, socket), row.TmuxSessionName)
+	pre := decidePreLaunch(lookup, preLaunchRowOf(row, row.TmuxSessionName, socket), d.pc,
+		startingSessionLimitsOf(d.cfg.Tmux), d.now)
+	emitFinishedRowDisagree(resumeLaunchVerb, row, socket, d.who, preLaunchActionOf(pre.Err), pre)
+	return lookup, pre
+}
+
+// resumeLaunch keeps the Target as examined throughout the launch, including
+// re-lookup and restore. Only composition sees a substituted session pair.
 //
 //  1. SR-8.1 step 2, the recorded name first, then the id: a recorded name
 //     that is unusable (SR-3.2) → unusableNameError's ErrInternal, wrapped
@@ -835,7 +997,7 @@ func formatJsonlAttempts(attempts []jsonlAttempt) string {
 //     transaction, and the busy-send Launch it stages: on the published
 //     record, or a Switching Resume's fresh candidate record
 //     (store.MoveToPendingWithLaunch). Row or owned processes
-//     changed → ErrSpawnNotResumable; row removed →
+//     changed → ErrSpawnNotResumable; Target removed →
 //     ErrSpawnNotFound; store error → ErrInternal. Each writes nothing and
 //     launches nothing.
 //  7. The create (spawn.Relaunch), the first step after the move, with no
@@ -851,24 +1013,13 @@ func formatJsonlAttempts(attempts []jsonlAttempt) string {
 // A watched Codex Start can reach waiting through the shared Readiness Move
 // before its first SessionStart. That real hook records the retained session's
 // facts without archiving an unchanged session or inventing startup provenance.
-func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, error) {
-	if err := unusableNameError(row.TmuxSessionName); err != nil {
-		return ResumeResult{}, fmt.Errorf("resume: %w", err)
-	}
+func resumeLaunch(d resumeDeps, row Spawn, from string) (ResumeResult, error) {
 	id := row.InstanceID
-	if hasControlChar(id) {
-		return ResumeResult{}, errors.New(`resume: the instance id contains a control character, so its session cannot be labelled; removing the row is a human's decision, see "Operator actions" in agent-director's docs/operator-actions.md; no tmux call was made and nothing was written`)
-	}
-
-	socket, err := spawn.ResolveRowLaunchSocket(row.Identity.Socket)
+	socket, err := resumeSocket(row)
 	if err != nil {
 		return ResumeResult{}, err
 	}
-
-	lookup := tmux.Lookup(d.t, d.pc, rowLaunch(id, row.Identity, d.storeID, socket), row.TmuxSessionName)
-	pre := decidePreLaunch(lookup, preLaunchRowOf(row, row.TmuxSessionName, socket), d.pc,
-		startingSessionLimitsOf(d.cfg.Tmux), d.now)
-	emitFinishedRowDisagree(resumeLaunchVerb, row, socket, d.who, preLaunchActionOf(pre.Err), pre)
+	lookup, pre := d.resumeLookup(row, socket)
 	if pre.Err != nil {
 		if lookup.Verdict == tmux.Leftover {
 			if lost := resumeLostRace(d.s, row); lost != nil {
@@ -878,9 +1029,30 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 		return ResumeResult{}, pre.Err
 	}
 
-	exit, err := resumeBusySendExit(d, id)
+	exit, err := resumeBusySendExit(d, id, false)
 	if err != nil {
 		return ResumeResult{}, err
+	}
+
+	launchRow := row
+	if from != "" {
+		if provider := d.coveringProvider; provider != "" {
+			return ResumeResult{}, &DetailedError{
+				Err:     fmt.Errorf("%w: the covering runtime for %s cannot accept resume_from. Retry the same Resume From call when the covering runtime supports it.", ErrSpawnNotResumable, provider),
+				Details: NotResumableDetails{Cause: "covering_version_lacks_resume_from", Provider: provider, ResumeFrom: from},
+			}
+		}
+		d.source, err = d.resumeSource(row, from)
+		if err != nil {
+			return ResumeResult{}, err
+		}
+		launchRow.SessionID, launchRow.JSONLPath = d.source.Snapshot.SessionID, d.source.JSONLPath
+		// An absent selection means the default account. Use the existing
+		// empty marker to fence off caller and tmux server selectors.
+		if _, selected := row.ExtraEnv["CLAUDE_CONFIG_DIR"]; !selected {
+			launchRow.ExtraEnv = map[string]string{"CLAUDE_CONFIG_DIR": ""}
+			maps.Copy(launchRow.ExtraEnv, row.ExtraEnv)
+		}
 	}
 
 	token, err := spawn.NewLaunchToken()
@@ -894,8 +1066,8 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 		coverage = store.BusySendCoverageForAgent(row.Agent)
 	}
 	in := spawn.RelaunchInput{
-		Row:              row,
-		SessionID:        sessionID,
+		Row:              launchRow,
+		SessionID:        launchRow.SessionID,
 		Socket:           socket,
 		Token:            token,
 		StoreID:          d.storeID,
@@ -935,26 +1107,8 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 
 	parent := d.parent
 	owner := spawn.CurrentLaunchOwner(d.pc)
-	move := d.s.MoveToPending
-	if mover, ok := d.s.(busySendResumeMover); ok {
-		move = func(id string, examined RowSnapshot, at int64, token, socket, parent string, owner LaunchOwner) (CondResult, int64, error) {
-			return mover.MoveToPendingWithDefaults(id, examined, at, token, socket, parent, owner, d.busySend.launch.Defaults)
-		}
-	}
-	if mover, ok := d.s.(busySendExitResumeMover); ok {
-		move = func(id string, examined RowSnapshot, at int64, token, socket, parent string, owner LaunchOwner) (CondResult, int64, error) {
-			return mover.MoveToPendingWithExit(id, examined, at, token, socket, parent, owner, d.busySend.launch.Defaults, exit)
-		}
-	}
-	// A Delivery Setting's coverage needs this one (planResumeBusySend
-	// refused without it); with none, its staging is MoveToPendingWithExit's.
-	if mover, ok := d.s.(busySendLaunchResumeMover); ok {
-		move = func(id string, examined RowSnapshot, at int64, token, socket, parent string, owner LaunchOwner) (CondResult, int64, error) {
-			return mover.MoveToPendingWithLaunch(id, examined, at, token, socket, parent, owner, d.busySend.launch, exit)
-		}
-	}
-	res, movedVersion, err := move(id, row.Snapshot, d.now().UnixMilli(), token, socket, parent, owner)
-	if err := resumeMoveError(id, res, err); err != nil {
+	res, movedVersion, err := d.moveResume(row, d.now().UnixMilli(), token, socket, parent, owner, exit)
+	if err := resumeMoveError(id, from, res, err); err != nil {
 		if len(composed.Files) > 0 {
 			spawn.ReclaimLaunchFiles(d.storeID, token, d.lg)
 		}
@@ -966,7 +1120,7 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 	_ = trail.Emit(context.Background(), "ad.resume.moved_to_pending", map[string]any{
 		"instance_id": id,
 		"prior_state": row.State,
-		"session_id":  row.SessionID,
+		"session_id":  launchRow.SessionID,
 		"source":      nameHeldSourceResume,
 	})
 	launch := d.launchOnto(row, pre.Reasons, movedVersion, owner)
@@ -1006,11 +1160,35 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 	return ResumeResult{InstanceID: id, PreTrust: string(preTrust)}, nil
 }
 
+// moveResume picks the strongest available move for an ordinary resume.
+// Adoption always requires both independent exit judgements and snapshots.
+func (d resumeDeps) moveResume(row Spawn, at int64, token, socket, parent string, owner LaunchOwner, exit *store.BusySendExitEvidence) (CondResult, int64, error) {
+	id, examined, launch := row.InstanceID, row.Snapshot, d.busySend.launch
+	if d.source != nil {
+		mover, ok := d.s.(resumeFromMover)
+		if !ok {
+			return 0, 0, errors.New("the store cannot claim a Resume From session")
+		}
+		return mover.MoveToPendingFrom(id, examined, at, token, socket, parent, owner, launch, exit, d.source)
+	}
+	switch mover := d.s.(type) {
+	case busySendLaunchResumeMover:
+		return mover.MoveToPendingWithLaunch(id, examined, at, token, socket, parent, owner, launch, exit)
+	case busySendExitResumeMover:
+		return mover.MoveToPendingWithExit(id, examined, at, token, socket, parent, owner, launch.Defaults, exit)
+	case busySendResumeMover:
+		return mover.MoveToPendingWithDefaults(id, examined, at, token, socket, parent, owner, launch.Defaults)
+	default:
+		return d.s.MoveToPending(id, examined, at, token, socket, parent, owner)
+	}
+}
+
 // resumeBusySendExit is resume's old-issuer exclusion (SR-6.1, SR-6.2; M1's
 // Resume), after the pre-launch decision and before anything is written: for
 // a covered published conversation, the shared exit judgement of every owned
 // process of its Launches (judgeBusySendExit), whose evidence the move then
-// applies; nil for an uncovered one. An owned process still running or that
+// applies only for the Target. An uncovered row needs none. An owned
+// process still running or that
 // cannot be checked refuses with ErrSpawnNotResumable, nothing written or
 // launched: the earlier Launch cannot be shown unable to emit, so its Held
 // Messages may not carry yet. The row is finished, where kill is a no-op, so
@@ -1018,7 +1196,7 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 // retry resume once that process has exited). A row removed since the examination gives no
 // evidence, so the move reports it as it reports any removed row (SR-8.6);
 // any other failed scope read is the store's error.
-func resumeBusySendExit(d resumeDeps, id string) (*store.BusySendExitEvidence, error) {
+func resumeBusySendExit(d resumeDeps, id string, source bool) (*store.BusySendExitEvidence, error) {
 	exit, refusal, err := busySendExitFor(context.Background(), d.s, d.pc, id)
 	if errors.Is(err, store.ErrSpawnNotFound) {
 		return nil, nil
@@ -1028,16 +1206,18 @@ func resumeBusySendExit(d resumeDeps, id string) (*store.BusySendExitEvidence, e
 	}
 	if refusal != nil {
 		emitBusySendExitRefusal(context.Background(), id, "resume", refusal)
+		if source {
+			return nil, resumeSourceLaunchError(id, refusal.describe())
+		}
 		return nil, fmt.Errorf("%w: spawn %s: %s, so the earlier Launch cannot be shown unable to deliver; nothing was written and nothing was launched; retry resume %s; for Claude, state delivery as busy_send or typed on the call or in the recorded Template",
 			ErrSpawnNotResumable, id, refusal.describe(), refusal.clears())
 	}
 	return exit, nil
 }
 
-// resumePriorOf returns what the move to pending clears, from the row as
-// read: the restore writes it back byte for byte (SR-8.5).
-func resumePriorOf(row Spawn) ResumePrior {
-	return ResumePrior{
+// resumePriorOf saves the original Target, never the launch projection.
+func resumePriorOf(row Spawn, adopting bool) ResumePrior {
+	prior := ResumePrior{
 		State:                   row.State,
 		EndedAtText:             row.EndedAtText,
 		PID:                     row.PID,
@@ -1051,18 +1231,27 @@ func resumePriorOf(row Spawn) ResumePrior {
 		ProcessEvidence:         row.PriorProcessEvidence(),
 		TurnStarts:              row.TurnStarts,
 	}
+	if adopting {
+		prior.Session = &ResumeSession{SessionID: row.SessionID, JSONLPath: row.JSONLPath}
+	}
+	return prior
 }
 
 // resumeMoveError maps the move to pending's outcome to resume's error
 // (SR-8.3, SR-5.8), nil when it applied. Not applied, and a store error,
 // wrote nothing and launched nothing. The store error's text is kept but not
 // wrapped, so the ErrInternal matches no catalogued sentinel (SR-1.5).
-func resumeMoveError(id string, res CondResult, err error) error {
+func resumeMoveError(id, from string, res CondResult, err error) error {
 	var occupied *store.SessionInUseError
 	if errors.As(err, &occupied) {
-		return sessionInUseError(occupied.SessionID, occupied.Holder)
+		return sessionInUseError(occupied.SessionID, occupied.Holder, from)
 	}
 	switch {
+	case from != "" && errors.Is(err, store.ErrResumeFromChanged):
+		return &DetailedError{
+			Err:     fmt.Errorf("%w: the Source row or its exit evidence changed. Retry the same Resume From call.", ErrSpawnNotResumable),
+			Details: NotResumableDetails{Cause: "resume_from_changed", ResumeFrom: from},
+		}
 	case errors.Is(err, store.ErrBusySendExitNotEstablished):
 		return fmt.Errorf("%w: spawn %s: the processes its earlier Launch owns changed after resume checked them; nothing was written and nothing was launched; retry resume; for Claude, state delivery as busy_send or typed on the call or in the recorded Template",
 			ErrSpawnNotResumable, id)
@@ -1078,10 +1267,10 @@ func resumeMoveError(id string, res CondResult, err error) error {
 		ErrSpawnNotResumable, id)
 }
 
-func sessionInUseError(sessionID string, holder store.LiveSessionHolder) error {
+func sessionInUseError(sessionID string, holder store.LiveSessionHolder, from string) error {
 	return &DetailedError{
 		Err:     fmt.Errorf("%w: another live row records this session; no row changed and no agent was launched. Keep both rows. Retry resume after the other row no longer records this session as live.", ErrSessionInUse),
-		Details: SessionInUseDetails{SessionID: sessionID, HolderInstanceID: holder.InstanceID, HolderState: holder.State},
+		Details: SessionInUseDetails{SessionID: sessionID, HolderInstanceID: holder.InstanceID, HolderState: holder.State, ResumeFrom: from},
 	}
 }
 
@@ -1102,7 +1291,7 @@ func resumeLostRace(s ResumeStore, row Spawn) error {
 		found, err = false, nil
 	}
 	if res := leftoverLostRace(row.Snapshot, again.Snapshot, found, err); res != 0 {
-		return resumeMoveError(row.InstanceID, res, nil)
+		return resumeMoveError(row.InstanceID, "", res, nil)
 	}
 	return nil
 }
@@ -1148,8 +1337,16 @@ func launchInProgressError(row Spawn) error {
 		ErrSpawnNotResumable, row.InstanceID, began, next)
 }
 
-// Resume relaunches a finished (ended/missing) row's latest conversation in a
-// fresh tmux session using its saved agent, arguments and transcript.
+// Resume relaunches a finished (ended/missing) Target in a fresh tmux
+// session using its saved agent, arguments, environment and working directory.
+// It resumes the Target's current conversation unless ResumeFrom names
+// another row in this store. A Claude Target can adopt that Source's current
+// session and resolved transcript when agent, working directory and account
+// folder match and both earlier launches pass the launch and exit checks.
+// Only the Target launches. Its previous distinct session enters its history.
+// The Source keeps its session and its own busy-send conversation. Only
+// adoption refusals carry resume_from in their details. Recovery instructions
+// for the Target's missing session or transcript apply to ordinary resume.
 // Cursor loads the saved latest session asynchronously, with no fresh fallback;
 // returning does not confirm runtime, load or requested mode success.
 // The instance_id is preserved; the result returns it and
@@ -1174,7 +1371,7 @@ func launchInProgressError(row Spawn) error {
 // refused or failed resume leaves it, its Messages and its Agent Defaults as
 // they were. A switch to typed drops the saved Agent Defaults; one to
 // busy_send takes the call's over the Template's over the out-of-the-box
-// values. The agent's own conversation continues either way.
+// values. These delivery choices always apply to the Target.
 //
 // Before anything is written, Resume looks the row up once on its recorded
 // tmux socket (SR-8.2) and refuses when a session is in the way, touching no
@@ -1221,7 +1418,7 @@ func launchInProgressError(row Spawn) error {
 // ACP pre-trust is unsupported and reports failed without a grant. If the row's
 // latest spawn turned pre-trust off (SpawnParams.NoPreTrust), every resume
 // skips pre-trust until the next spawn or reuse. A pre-trust failure never
-// fails the launch. A resume refused before its move to pending writes no trust entry.
+// fails the launch. A refused move can leave an earlier trust entry in place.
 //
 // A row whose stored extra env sets HOME, by the key HOME or by a key such as
 // "HOME=/x" whose name before the first '=' (the name tmux sets) is HOME
@@ -1241,8 +1438,8 @@ func launchInProgressError(row Spawn) error {
 //
 // Before pre-trust or a row change, an exec-size or NUL preflight refusal
 // returns ErrTmuxSessionCreate without changing the row. Otherwise, before
-// creating the session, Resume moves the row to pending in one conditional
-// write, keeping its session id and history and writing the
+// creating the session, Resume atomically claims the selected session,
+// moves the Target to pending, keeps its history and writes the
 // parent id (the caller's AGENT_DIRECTOR_INSTANCE_ID). A watched Codex Start
 // can reach waiting on its own log evidence before First Input and SessionStart,
 // without new session/transcript/provenance facts or typing. Otherwise the
@@ -1250,7 +1447,8 @@ func launchInProgressError(row Spawn) error {
 // A plain First Input continues the retained conversation; see
 // docs/caller-contract.md#pending-rows-and-startup-screens.
 // If the launch fails other than by timing out, Resume restores the
-// row to its prior ended or missing state; if the restore cannot be applied,
+// row to its prior ended or missing state and original session and transcript.
+// If the restore cannot be applied,
 // the error says so. The session-creating call is bounded by the create
 // timeout. If it times out, Resume returns ErrTmuxUnresponsive (UNAVAILABLE,
 // transient): the session may have been created and the row stays pending;
@@ -1303,8 +1501,11 @@ func launchInProgressError(row Spawn) error {
 //     offered: reason steer_unsupported ([CantSendDetails]); before every
 //     other refusal below and before anything is written or launched.
 //   - [ErrAgentCapabilityUnsupported]: the row's agent is pane-only and
-//     cannot be resumed; nothing is changed or launched.
-//   - [ErrSpawnNotFound]: no row exists for the instance id, or the row was
+//     cannot be resumed, or the Target does not support Resume From. Cursor
+//     binds its protected transcript to one instance and life.
+//   - [ErrResumeFromMismatch]: the rows' launch contexts differ.
+//     [ResumeFromMismatchDetails] identifies the Source and differing parts.
+//   - [ErrSpawnNotFound]: no row exists for the Target or named Source, or the Target was
 //     removed during the resume (found by the move, or by the one re-read
 //     after the pre-launch check found a left-over session; nothing
 //     launched).
@@ -1325,7 +1526,9 @@ func launchInProgressError(row Spawn) error {
 //     caller-known supported account/configuration intent or stopping for a human.
 //     Nothing was written. Also a lost race: the row changed after resume examined it
 //     (found by the move, or by the one re-read after the pre-launch check
-//     found a left-over session), and nothing was written.
+//     found a left-over session), and nothing was written. For Resume From,
+//     [NotResumableDetails] identifies a changed Source, an earlier Source
+//     launch whose exit is unproven, or a covering runtime lacking support.
 //   - [ErrSessionInUse]: another row in this store currently records the
 //     session in a live raw state, pending included. SessionInUseDetails
 //     identifies one holder. No row changed and no agent launched; keep both
@@ -1343,7 +1546,7 @@ func launchInProgressError(row Spawn) error {
 //     as busy_send or typed in the Template or on the call. An agent switch or
 //     switch back starts a new life with no memory of the earlier one.
 //   - [ErrPermissionsUnsupported]: a Codex or Cursor row has any per-call
-//     Allow entry, after the state and session-ID checks but before saved
+//     Allow entry, after state and any Target session check but before saved
 //     environment validation, transcript processing, tmux or pre-trust.
 //     Nothing is written or launched; omitted or empty lists add no entries.
 //   - ErrReservedEnvKey: the row's stored extra env sets HOME, or has an
@@ -1376,7 +1579,7 @@ func launchInProgressError(row Spawn) error {
 //   - [ErrJsonlMissing]: the latest protected Cursor transcript is unavailable,
 //     or no other-agent current-session transcript path stats successfully.
 //     Claude tries the recorded path and its config-dir-aware recomputation;
-//     Codex tries only the recorded path. The error names each current-session
+//     Codex tries only the recorded path. Ordinary resume names each current-session
 //     attempt and its source. Older sessions remain listed for inspection
 //     only, even if their transcripts exist. To recover, spawn again with the
 //     same id, opting in to reuse

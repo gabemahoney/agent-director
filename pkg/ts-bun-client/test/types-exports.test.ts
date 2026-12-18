@@ -484,3 +484,60 @@ function _assertRowVersionTypes(get: GetResult, many: GetManyResult, row: ListRo
   void [versions, send, kill, details, exact, omitted, text];
 }
 void _assertRowVersionTypes;
+
+// b.nnp SR-1.8: both entry points and cause narrowing stay usable without
+// depending on generated declarations as the oracle.
+function _assertResumeFromTypes(client: ad.Client, details: ad.NotResumableDetails): void {
+  const selected: import("../src/types.js").ResumeParams = { instance_id: "target", resume_from: "source" };
+  const result: Promise<ad.ResumeResult> = client.resume(selected);
+  const shared: ad.ResumeFromDetails = { resume_from: "source" };
+  const mismatch: ad.ResumeFromMismatchDetails = { ...shared, differs: ["agent", "cwd", "account_folder"] };
+  const entryPoints: [import("../src/types.js").ResumeFromDetails, import("../src/types.js").ResumeFromMismatchDetails,
+    import("../src/types.js").NotResumableDetails] = [shared, mismatch, details];
+  const sameExports: [Equal<ad.ResumeFromDetails, import("../src/types.js").ResumeFromDetails>,
+    Equal<ad.ResumeFromMismatchDetails, import("../src/types.js").ResumeFromMismatchDetails>] = [true, true];
+  const exact: Equal<keyof ad.ResumeFromMismatchDetails, "resume_from" | "differs"> = true;
+  const optionalHolderSource: ad.SessionInUseDetails["resume_from"] = undefined;
+  const holderSource: import("../src/types.js").SessionInUseDetails["resume_from"] = "source";
+  const ordinary: ad.NotResumableDetails = { cause: "covering_version_unavailable", provider: "claude" };
+  switch (details.cause) {
+    case "covering_version_unavailable": {
+      const provider: string = details.provider;
+      // @ts-expect-error — ordinary runtime errors do not identify a Source
+      void details.resume_from;
+      void provider;
+      break;
+    }
+    case "covering_version_lacks_resume_from": {
+      const pair: [string, string] = [details.provider, details.resume_from];
+      void pair;
+      break;
+    }
+    case "resume_from_changed":
+    case "resume_from_launch_not_gone": {
+      const source: string = details.resume_from;
+      // @ts-expect-error — these Source causes carry no provider
+      void details.provider;
+      void source;
+      break;
+    }
+    default: { const exhaustive: never = details; void exhaustive; }
+  }
+  // @ts-expect-error — Source is a row ID string
+  const badSource: ad.ResumeParams = { instance_id: "target", resume_from: 1 };
+  // @ts-expect-error — mismatch never carries paths
+  const pathLeak: ad.ResumeFromMismatchDetails = { ...mismatch, path: "/private" };
+  // @ts-expect-error — differs is a closed set of part names
+  const badPart: ad.ResumeFromMismatchDetails = { ...shared, differs: ["home"] };
+  // @ts-expect-error — ordinary errors cannot carry Source attribution
+  const attributedOrdinary: ad.NotResumableDetails = { ...ordinary, resume_from: "source" };
+  // @ts-expect-error — changed Source has no provider
+  const wrongProvider: ad.NotResumableDetails = { cause: "resume_from_changed", resume_from: "source", provider: "claude" };
+  // @ts-expect-error — the capability refusal requires both provider and Source
+  const noSource: ad.NotResumableDetails = { cause: "covering_version_lacks_resume_from", provider: "claude" };
+  // @ts-expect-error — a Source launch refusal requires its Source
+  const missingSource: ad.NotResumableDetails = { cause: "resume_from_launch_not_gone" };
+  void [result, entryPoints, sameExports, exact, optionalHolderSource, holderSource, badSource, pathLeak, badPart,
+    attributedOrdinary, wrongProvider, noSource, missingSource];
+}
+void _assertResumeFromTypes;

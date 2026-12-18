@@ -743,11 +743,16 @@ type rvResume struct {
 func (r *rvResume) move(t *testing.T, f *v5Store, id string) {
 	t.Helper()
 	sp := rvExamine(t, f, id)
-	r.prior = store.ResumePrior{State: sp.State, EndedAtText: sp.EndedAtText, PID: sp.PID,
+	r.prior = resumePrior(sp)
+	r.moved = rvMove(t, f, id, sp, store.CondApplied)
+}
+
+func resumePrior(sp store.Spawn) store.ResumePrior {
+	return store.ResumePrior{State: sp.State, EndedAtText: sp.EndedAtText, PID: sp.PID,
 		ProcStarttime: sp.ProcStarttime, LivenessUnverifiedSince: sp.LivenessUnverifiedSince,
 		LivenessNote: sp.LivenessNote, EndReportedAtMillis: sp.EndReportedAtMillis, Identity: sp.Identity,
-		StateEvidence: sp.PriorStateEvidence(), ProcessEvidence: sp.PriorProcessEvidence(), TurnStarts: sp.TurnStarts}
-	r.moved = rvMove(t, f, id, sp, store.CondApplied)
+		SubagentTracking: sp.SubagentTracking,
+		StateEvidence:    sp.PriorStateEvidence(), ProcessEvidence: sp.PriorProcessEvidence(), TurnStarts: sp.TurnStarts}
 }
 
 // restore returns the restore of r's prior row at r's moved version, expecting want.
@@ -1080,5 +1085,58 @@ func TestRowVersionNoOpWritesChangeNothing(t *testing.T) {
 			}
 			assertStoreIDKept(t, f)
 		})
+	}
+}
+
+// Either snapshot can fail by one field with every other value still
+// matching. The Target guard wins even when the Source would also refuse.
+func TestResumeFromSnapshotGuards(t *testing.T) {
+	for _, side := range []string{"Target", "Source"} {
+		for _, field := range []string{"row_version", "started_at", "session_id", "pid", "proc_starttime", "tmux_session_name", "deleted"} {
+			t.Run(side+"/"+field, func(t *testing.T) {
+				f := newV5Store(t)
+				opts := append(rowVersionSeed(), apitest.WithStartedAt("2026-03-04T05:06:07.250+02:00"),
+					apitest.WithPID(2468), apitest.WithProcStarttime(apitest.LinuxProcStarttime))
+				target := f.seed(store.StateEnded, "target", opts...)
+				source := f.seed(store.StateMissing, "source", opts...)
+				seedRequest(t, f, target)
+				c := f.examineResume(target, source)
+				snap, id, want := &c.source.Snapshot, source, store.CondResult(0)
+				if side == "Target" {
+					snap, id, want = &c.target.Snapshot, target, store.CondChanged
+					c.source.Snapshot.RowVersion--
+				}
+				switch field {
+				case "row_version":
+					snap.RowVersion--
+				case "started_at":
+					snap.StartedAt = "2026-03-04 03:06:07.25" // same instant, different bytes
+				case "session_id":
+					snap.SessionID = "other"
+				case "pid":
+					snap.PID++
+				case "proc_starttime":
+					snap.ProcStarttime = apitest.DarwinProcStarttime
+				case "tmux_session_name":
+					snap.TmuxSessionName += "-other"
+				case "deleted":
+					if err := storefix.DeleteWithExit(t, f.s, id); err != nil {
+						t.Fatal(err)
+					}
+					if side == "Target" {
+						want = store.CondAbsent
+					}
+				}
+				before := store.NotesSnapshotForTest(t, f.path)
+				res, v, err := c.move(f.s)
+				if res != want || v != 0 || (side == "Target" && err != nil) {
+					t.Errorf("claim = %v, %d, %v; want %v, 0", res, v, err, want)
+				}
+				if side == "Source" {
+					wantSourceChanged(t, err)
+				}
+				f.assertResumeUnchanged(before)
+			})
+		}
 	}
 }

@@ -13,7 +13,8 @@ import (
 // store id.
 //
 // SessionID is the session_id the `claude --resume <session id>` (or `codex
-// resume <session id>`) argv element names: the row's current session only.
+// resume <session id>`) argv element names. Resume From selects the Source's
+// current session while retaining the Target's launch settings.
 // Socket is the launch's socket
 // (ResolveRowLaunchSocket), Token the new launch token (NewLaunchToken) and
 // StoreID this store's id ((*store.Store).StoreID(), read by the caller when

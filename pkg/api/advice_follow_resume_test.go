@@ -425,3 +425,57 @@ func TestAdviceFollow_B6_JsonlNeverWrittenSpawnWithReuse(t *testing.T) {
 		})
 	}
 }
+
+// B29: "Retry the same Resume From call."
+func TestAdviceFollow_B29_ResumeFromChanged(t *testing.T) {
+	t.Parallel()
+	e := newResumeEnv(t)
+	a := e.seedResumable(t, store.StateEnded, apitest.WithNoPreTrust())
+	b := e.seedSource(t, a)
+	p := api.ResumeParams{ResumeFrom: b.ID, Delivery: ptr("busy_send")}
+	var before map[string][]string
+	e.store.beforeClaim = func(api.RowSnapshot, *store.BusySendExitEvidence, *store.ResumeSource) {
+		if err := e.st.SetParentID(b.ID, pendParent(t, e)); err != nil {
+			t.Fatal(err)
+		}
+		before = resumeImage(t, e.dbPath)
+	}
+	for range 2 {
+		_, err := e.resume(a.ID, p)
+		assertResumeFromError(t, err, "ErrSpawnNotResumable", api.NotResumableDetails{Cause: "resume_from_changed", ResumeFrom: b.ID})
+		adviceAssertPhrase(t, err, "Retry the same Resume From call.")
+		assertResumeImage(t, e.dbPath, before)
+	}
+	if len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
+		t.Fatal("changed Source launched")
+	}
+	e.store.beforeClaim = nil
+	if res, err := e.resume(a.ID, p); err != nil || res.InstanceID != a.ID {
+		t.Fatalf("same call on a stable Source = %+v, %v", res, err)
+	}
+	rstOneCreate(t, e)
+}
+
+// B27: the existing holder advice also applies to the unchanged adoption call.
+func TestAdviceFollow_B27_ResumeFromHolder(t *testing.T) {
+	t.Parallel()
+	e := newResumeEnv(t)
+	a := e.seedResumable(t, store.StateEnded, apitest.WithNoPreTrust())
+	b := e.seedSource(t, a)
+	h := e.seedRow(t, resumableSpec{State: store.StatePending, SessionID: b.SessionID})
+	p := api.ResumeParams{ResumeFrom: b.ID, Delivery: ptr("busy_send")}
+	before := resumeImage(t, e.dbPath)
+	for range 2 {
+		_, err := e.resume(a.ID, p)
+		assertResumeFromError(t, err, "ErrSessionInUse", api.SessionInUseDetails{SessionID: b.SessionID, HolderInstanceID: h.ID, HolderState: store.StatePending, ResumeFrom: b.ID})
+		adviceAssertPhrase(t, err, "Retry resume after the other row no longer records this session as live.")
+		assertResumeImage(t, e.dbPath, before)
+	}
+	if got := apitest.ApplyAgentHook(t, e.dbPath, h.ID, "SessionEnd", h.SessionID); !got.Applied {
+		t.Fatalf("holder SessionEnd = %+v", got)
+	}
+	if _, err := e.resume(a.ID, p); err != nil {
+		t.Fatal(err)
+	}
+	rstOneCreate(t, e)
+}

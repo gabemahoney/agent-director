@@ -7,11 +7,14 @@ import (
 	"fmt"
 )
 
-// ResumePrior holds what resume's move to pending clears, exactly as stored,
+// ResumePrior holds what resume's move to pending replaces, exactly as stored,
 // so a failed launch's restore writes it back byte for byte (SR-8.5, SR-5.3).
 // Zero values mean NULL. Every field is on the Spawn GetSpawn returns, so the
 // caller builds it from the row it examined before the move.
 type ResumePrior struct {
+	// Session is present only for Resume From. A nil pointer leaves both
+	// columns untouched on ordinary resume, even for an older caller.
+	Session                 *ResumeSession
 	State                   string // ended or missing
 	EndedAtText             string // ended_at as stored text; "" = NULL
 	PID                     int    // 0 = NULL
@@ -46,6 +49,27 @@ type ResumePrior struct {
 	// begins, and a failed resume's restore writes this value back.
 	TurnStarts int64
 }
+
+// ResumeSession is the Target's original pair. Either column can be NULL
+// independently, represented by an empty string.
+type ResumeSession struct {
+	SessionID string
+	JSONLPath string
+}
+
+// ResumeSource pins the Source examined before a Resume From. Snapshot
+// supplies the session ID. JSONLPath is the transcript that preflight found,
+// which may differ from the path recorded on either row.
+type ResumeSource struct {
+	InstanceID string
+	Snapshot   RowSnapshot
+	JSONLPath  string
+	Exit       *BusySendExitEvidence
+}
+
+// ErrResumeFromChanged means the Source disappeared, changed or no longer
+// has the required exit evidence. Target and storage failures stay distinct.
+var ErrResumeFromChanged = errors.New("store: resume source changed")
 
 // BusySendResumeLaunch is what a resume's move stages for the busy-send Launch
 // it begins (MoveToPendingWithLaunch; b.7ff SR-4.2, SR-5).
@@ -236,6 +260,14 @@ func (s *Store) MoveToPendingWithExit(instanceID string, examined RowSnapshot, l
 // anything is written. A launch with no Coverage is MoveToPendingWithExit
 // exactly.
 func (s *Store) MoveToPendingWithLaunch(instanceID string, examined RowSnapshot, launchStartedAtMillis int64, token, socket, parentID string, owner LaunchOwner, launch BusySendResumeLaunch, exit *BusySendExitEvidence) (res CondResult, movedVersion int64, err error) {
+	return s.MoveToPendingFrom(instanceID, examined, launchStartedAtMillis, token, socket, parentID, owner, launch, exit, nil)
+}
+
+// MoveToPendingFrom makes the same claim as MoveToPendingWithLaunch. With
+// a non-nil source it adopts that row's current session after the Target CAS
+// and before the holder check. Only the Target stages a Launch. All resumes
+// must share this transaction so ordinary and adopting claims serialize.
+func (s *Store) MoveToPendingFrom(instanceID string, examined RowSnapshot, launchStartedAtMillis int64, token, socket, parentID string, owner LaunchOwner, launch BusySendResumeLaunch, exit *BusySendExitEvidence, source *ResumeSource) (res CondResult, movedVersion int64, err error) {
 	const errPrefix = "store: move to pending"
 	if err := launch.validate(); err != nil {
 		return 0, 0, fmt.Errorf("%s: %w", errPrefix, err)
@@ -271,14 +303,21 @@ func (s *Store) MoveToPendingWithLaunch(instanceID string, examined RowSnapshot,
 		if n == 0 {
 			return errFamilyWriteNotApplied
 		}
-		// The CAS pins the examined session. Check on this connection under
-		// the write lock so another pending resume claim also counts as live.
-		holder, err := findLiveSessionHolder(ctx, conn, instanceID, examined.SessionID)
+		sessionID := examined.SessionID
+		if source != nil {
+			if err := s.adoptResumeSession(ctx, conn, instanceID, sessionID, *source); err != nil {
+				return err
+			}
+			sessionID = source.Snapshot.SessionID
+		}
+		// Check the session this launch will use under the write lock so
+		// another pending resume claim also counts as live.
+		holder, err := findLiveSessionHolder(ctx, conn, instanceID, sessionID)
 		if err != nil {
 			return err
 		}
 		if holder != nil {
-			return &SessionInUseError{SessionID: examined.SessionID, Holder: *holder}
+			return &SessionInUseError{SessionID: sessionID, Holder: *holder}
 		}
 		moved = true
 		if err := s.stageBusySendLaunch(ctx, conn, instanceID, BusySendLaunchResume, launch.Coverage, launch.Defaults, scope, launchStartedAtMillis); err != nil {
@@ -312,13 +351,62 @@ func (s *Store) MoveToPendingWithLaunch(instanceID string, examined RowSnapshot,
 	return CondApplied, examined.RowVersion + 1, nil
 }
 
+// adoptResumeSession runs after the Target CAS. Its session write belongs
+// to that same move and must not advance the version a second time.
+func (s *Store) adoptResumeSession(ctx context.Context, conn *sql.Conn, target, outgoing string, source ResumeSource) error {
+	// Check the snapshot independently. The shared exit gate deliberately
+	// returns nil when its row no longer matches.
+	var holds bool
+	args := append([]any{source.InstanceID}, snapshotMatchArgs(source.Snapshot)...)
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM spawns
+		WHERE instance_id = ? AND `+snapshotMatchSQL+`)`, args...).Scan(&holds); err != nil {
+		return err
+	}
+	if !holds {
+		return ErrResumeFromChanged
+	}
+	// Validate only. Applying the returned scope would change Source custody.
+	_, err := s.prepareBusySendExitIfFinished(ctx, conn, source.InstanceID, source.Snapshot, source.Exit)
+	if errors.Is(err, ErrBusySendExitNotEstablished) {
+		return ErrResumeFromChanged
+	}
+	if err != nil {
+		return err
+	}
+	adopted := source.Snapshot.SessionID
+	if adopted == "" || source.JSONLPath == "" {
+		return errors.New("resume source requires a session and resolved transcript")
+	}
+	if outgoing != "" && outgoing != adopted {
+		var path string
+		var life int64
+		if err := conn.QueryRowContext(ctx, `SELECT COALESCE(jsonl_path, ''), COALESCE(life_number, 0)
+			FROM spawns WHERE instance_id = ?`, target).Scan(&path, &life); err != nil {
+			return err
+		}
+		if err := upsertSessionHistoryEntry(connQuerier{ctx, conn}, target, outgoing, path, life); err != nil {
+			return fmt.Errorf("archive previous session: %w", err)
+		}
+	}
+	r, err := conn.ExecContext(ctx, `UPDATE spawns SET session_id = ?, jsonl_path = ? WHERE instance_id = ?`,
+		adopted, source.JSONLPath, target)
+	if err != nil {
+		return err
+	}
+	if n, err := r.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return errors.New("resume session update did not apply")
+	}
+	return nil
+}
+
 // restoreAfterFailedResumeSQL is RestoreAfterFailedResume's one statement
 // (SR-8.5, SR-5.6): what the move cleared or overwrote, written back, the
 // launch start cleared and the version advanced, guarded by pending and the
 // move's version. The prior state is an immediate write (immediateStateSet,
 // b.3ie): it reports at once, never the move's pending for the settle time.
-var restoreAfterFailedResumeSQL = `UPDATE spawns
-    SET ` + immediateStateSet + `,
+var restoreAfterFailedResumeSQL = immediateStateSet + `,
         ` + restoredStateEvidence + `,
         process_evidence          = ?,
         ended_at                  = ?,
@@ -358,8 +446,10 @@ var restoreAfterFailedResumeSQL = `UPDATE spawns
 // launch_started_at to NULL; and advances row_version by one. The texts are bound as the stored text they
 // were read as, never parsed or re-formatted (SR-5.3), so ended_at and
 // liveness_unverified_since read back byte for byte. Every other column is
-// unchanged: parent_id keeps the move's value (RR5b T-h), and
-// session_id, jsonl_path, life_number, no_pre_trust, started_at,
+// unchanged except for Resume From, which restores session_id and jsonl_path
+// from prior.Session. The restored current session hides its archive from
+// visible history again. parent_id keeps the move's value (RR5b T-h), and
+// life_number, no_pre_trust, started_at,
 // last_seen_at and the request fields are untouched. It never touches
 // session_history or permission_requests and emits no trail event. It closes
 // no subagent entry and deletes no claimable launch (SR-8.1): the move already
@@ -389,7 +479,14 @@ func (s *Store) RestoreAfterFailedResume(instanceID string, movedVersion int64, 
 	}
 	id := prior.Identity
 	_, evidenceArgs := restoredStateEvidenceSet(prior.StateEvidence, prior.State)
-	args := append(immediateStateArgs(prior.State), evidenceArgs...)
+	query := "UPDATE spawns SET "
+	var args []any
+	if pair := prior.Session; pair != nil {
+		query += "session_id = ?, jsonl_path = ?, "
+		args = append(args, nullableStringArg(pair.SessionID), nullableStringArg(pair.JSONLPath))
+	}
+	args = append(args, immediateStateArgs(prior.State)...)
+	args = append(args, evidenceArgs...)
 	args = append(args, nullableStringArg(prior.ProcessEvidence),
 		nullableStringArg(prior.EndedAtText),
 		positiveIntArg(prior.PID),
@@ -405,7 +502,7 @@ func (s *Store) RestoreAfterFailedResume(instanceID string, movedVersion int64, 
 		prior.TurnStarts,
 		instanceID, StatePending, movedVersion,
 	)
-	r, err := s.execBusySendRestore(instanceID, restoreAfterFailedResumeSQL, args...)
+	r, err := s.execBusySendRestore(instanceID, query+restoreAfterFailedResumeSQL, args...)
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", errPrefix, err)
 	}

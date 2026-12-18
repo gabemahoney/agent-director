@@ -508,7 +508,8 @@ export class SubprocessClient {
     return this.#enqueue<SetNotesResult>("set-notes", params);
   }
 
-  /** resume — relaunch the latest session of a finished row interactively,
+  /** resume — relaunch a finished row interactively with its own current
+   * session or the current session of the row named by resume_from,
    * filtering stored session selectors, Claude print mode and orphaned cloud
    * controls while preserving other arguments and option-owned values. Claude
    * inputs missing a recognized required value get literal filtering only;

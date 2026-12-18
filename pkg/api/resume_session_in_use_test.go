@@ -18,6 +18,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/sqliteobserve"
+	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
@@ -424,5 +425,85 @@ func assertSessionRefusalUnchanged(t *testing.T, e *resumeEnv, a resumableRow) {
 	}
 	if creates := e.rec.SocketCallsOf(tmux.CallCreate); len(creates) != 0 || pendMoved(t, a.ID) != 0 {
 		t.Errorf("refusal launched or published: creates=%+v moved=%d", creates, pendMoved(t, a.ID))
+	}
+}
+
+// E3/E6/E7/E8: only the adopted current key can be held. A captured holder
+// remains the refusal's evidence even if it changes before the reply.
+func TestResumeFromAdoptedHolder(t *testing.T) {
+	t.Parallel()
+	for _, scene := range []string{"old_target", "pending", "waiting", "working", "ask_user", "check_permission", "ended", "missing", "history_only", "late_holder", "captured_holder", "source_pending"} {
+		t.Run(scene, func(t *testing.T) {
+			e := newResumeEnv(t)
+			a := e.seedResumable(t, store.StateEnded, apitest.WithNoPreTrust())
+			b := e.seedSource(t, a)
+			key, state := b.SessionID, scene
+			switch scene {
+			case "old_target":
+				key = a.SessionID
+				state = store.StateWaiting
+			case "history_only":
+				key = "other-session"
+				state = store.StateWorking
+			case "late_holder", "captured_holder":
+				state = store.StateWaiting
+			case "source_pending":
+				state = store.StatePending
+			}
+			var holder resumableRow
+			if scene == "source_pending" {
+				holder = b
+				storefix.SeedRawLifecycleState(t, e.dbPath, b.ID, state)
+			} else {
+				holder = e.seedRow(t, resumableSpec{ID: "a-holder-" + uuid.NewString(), State: state, SessionID: key, Opts: []apitest.SpawnOption{apitest.WithSessionHistory(getHist(b.SessionID, "history-only", 7, 1))}})
+				// A later id is also eligible: the deterministic least id must win.
+				e.seedRow(t, resumableSpec{ID: "z-holder-" + uuid.NewString(), State: state, SessionID: key})
+			}
+			if scene == "late_holder" {
+				storefix.SeedRawLifecycleState(t, e.dbPath, holder.ID, store.StateEnded)
+				// Remove the distractor from this race; the late claimant alone is live.
+				rows, _ := e.st.FindLiveSessionHolder(a.ID, b.SessionID)
+				if rows != nil {
+					storefix.SeedRawLifecycleState(t, e.dbPath, rows.InstanceID, store.StateEnded)
+				}
+			}
+			// An equal session in another database is irrelevant.
+			other := newResumeEnv(t)
+			other.seedRow(t, resumableSpec{State: store.StateWorking, SessionID: b.SessionID})
+			before := resumeImage(t, e.dbPath)
+			if scene == "late_holder" {
+				e.store.beforeClaim = func(api.RowSnapshot, *store.BusySendExitEvidence, *store.ResumeSource) {
+					storefix.SeedRawLifecycleState(t, e.dbPath, holder.ID, state)
+					before = resumeImage(t, e.dbPath)
+				}
+			}
+			if scene == "captured_holder" {
+				e.store.afterHolder = func(h *store.LiveSessionHolder) {
+					if h != nil {
+						storefix.SeedRawLifecycleState(t, e.dbPath, h.InstanceID, store.StateEnded)
+						before = resumeImage(t, e.dbPath)
+					}
+				}
+			}
+			_, err := e.resume(a.ID, api.ResumeParams{ResumeFrom: b.ID, Delivery: ptr("busy_send")})
+			blocked := scene != "old_target" && scene != "history_only" && scene != "ended" && scene != "missing"
+			if blocked {
+				assertResumeFromError(t, err, "ErrSessionInUse", api.SessionInUseDetails{SessionID: b.SessionID, HolderInstanceID: holder.ID, HolderState: state, ResumeFrom: b.ID})
+				assertResumeImage(t, e.dbPath, before)
+				if len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
+					t.Error("holder refusal launched")
+				}
+				if scene != "late_holder" && e.store.moveToken != "" {
+					t.Error("early holder reached claim")
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if c := rstOneCreate(t, e); c.Command[2] != b.SessionID {
+					t.Error("checked/launched outgoing Target session")
+				}
+			}
+		})
 	}
 }

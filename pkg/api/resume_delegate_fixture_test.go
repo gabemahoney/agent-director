@@ -106,7 +106,7 @@ func delegateResult(id string) []byte {
 }
 
 // assertUntouched observes persisted row/default/custody facts, every tmux call
-// and the trust files. It also forbids entry into resumeAfterJsonl's trail.
+// and the trust files. It also checks that resumeLaunch emitted no resume events.
 func (e *delegateEnv) untouched(t *testing.T) func() {
 	t.Helper()
 	row := e.columns(t, e.row.ID)
