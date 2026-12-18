@@ -56,7 +56,7 @@ func newPrepRepo(t *testing.T) *prepRepo {
 	p.preKit = git("rev-parse", "HEAD")
 
 	var layout []string
-	for _, d := range []string{"test/release-check", "test/driver/stand-in-claude", "test/driver/stand-in-codex"} {
+	for _, d := range []string{"test/release-check", "test/driver/stand-in-claude", "test/driver/stand-in-codex", "skills/install-agent-director/schedule"} {
 		entries, err := os.ReadDir(filepath.Join(repoRoot(t), d))
 		if err != nil {
 			t.Fatal(err)
@@ -76,6 +76,8 @@ func newPrepRepo(t *testing.T) *prepRepo {
 	git("tag", "-a", "v9.9.9", "-m", "wrong version")
 	p.commit = git("rev-parse", "v1.2.3^{commit}")
 	writeFile(t, p.dir, "test/driver/pane-hook.sh", "working-tree change\n", 0o755)
+	// b.gow: kit assets must come from the candidate, not the working tree.
+	writeFile(t, p.dir, "skills/install-agent-director/schedule/agent-director.cron", "dirty schedule\n", 0o644)
 	writeFile(t, p.dir, "test/release-check/untracked", "untracked\n", 0o644)
 
 	p.payload = filepath.Join(base, "payload")

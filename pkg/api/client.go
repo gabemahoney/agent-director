@@ -148,8 +148,8 @@ func (c *Client) relayView() RelayView {
 		Procs:             c.procChecker,
 		PIDNamespace:      c.selfPIDNS,
 		Now:               c.now,
-		Window:            time.Duration(c.cfg.Relay.EffectiveTimeoutSeconds()) * time.Second,
-		idleScreenTimeout: time.Duration(c.cfg.State.EffectiveIdleScreenTimeoutSeconds()) * time.Second,
+		Window:            config.BoundedSeconds(int64(c.cfg.Relay.EffectiveTimeoutSeconds()), config.MaxRelayTimeoutSeconds),
+		idleScreenTimeout: config.BoundedSeconds(int64(c.cfg.State.EffectiveIdleScreenTimeoutSeconds()), config.MaxIdleScreenTimeoutSeconds),
 	}
 }
 
@@ -192,11 +192,14 @@ func (c *Client) settleRead() store.SettleRead {
 //     store's id is read once by the store's open (Store.StoreID) and used
 //     from there.
 //
-// On any error a nil *Client is returned together with a descriptive,
-// errors.Is-matchable error. The constructor never leaves partially-
-// opened resources behind.
+// On any error a nil *Client is returned with a descriptive error. The
+// sentinels listed below match through errors.Is; config refusals use the
+// classifier instead. The constructor never leaves partially opened resources.
 //
 // # Construction errors
+//
+// A refused config classifies as ErrConfigMalformed through errnames.Classify,
+// including after wrapping with %w; it has no public sentinel.
 //
 // Common typed construction errors are:
 //

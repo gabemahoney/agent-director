@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/tmux"
@@ -72,8 +73,9 @@ type PauseStore interface {
 }
 
 // pauseExitStore is the optional report-free terminal writer after pause
-// delivered /exit and verified same-launch process exit. Without it, pause
-// keeps waiting for ended or an end report until its timeout.
+// delivered /exit and verified same-launch process exit. It also corrects
+// recovery's process-based missing mark for that launch. Without it, only
+// report-gated completion of a live row remains available before the timeout.
 type pauseExitStore interface {
 	MarkPauseEndedIfSameLifeFrom(instanceID string, examined RowSnapshot, exit store.ProcessExit) (string, CondResult, bool, error)
 }
@@ -146,6 +148,10 @@ var pauseSleep = time.Sleep
 // on Codex and Cursor rows, clearing up to 64 lines on Codex), by pane id,
 // then type `/exit` and Enter and wait up to timeoutSeconds for
 // the row to reach `ended` (SRD SR-7.2, SR-7.3, SR-3.6, SR-3.7, SR-13.2; b.9o4).
+// timeoutSeconds is capped at 9223372036 seconds for every path, with no
+// default applied. Nonpositive values exhaust the budget immediately; signal
+// paths may refuse with ErrSpawnNotPausable before signalling. The post-key
+// wait checks state before reporting ErrPauseTimeout.
 // Behavior:
 //
 //   - Unknown id: ErrSpawnNotFound from the store.
@@ -303,14 +309,17 @@ var pauseSleep = time.Sleep
 // elapse on the real clock (ErrPauseTimeout with PauseTimeoutDetails requiring
 // session inspection before further input); ctx.Done() during the wait
 // returns ctx.Err() so the caller's cancel-on-signal handler can cut a long
-// wait short. timeoutSeconds is used as given, with no default applied: 0 or
-// less times out at the first state check that does not find `ended`. On a
-// Codex row a SessionEnd only records an end report and leaves the state, so
-// each poll that does not find `ended` also reads the row again and checks
+// wait short. A nonpositive timeout reaches ErrPauseTimeout at the first
+// post-key state check that does not find `ended`. On a Codex row a
+// SessionEnd only records an end report and leaves
+// the state, so each poll that does not find `ended` also reads the row again
+// and checks
 // its process exit (MC-4): the move applies only to the launch
-// pause sent its keys to (the row's launch identity read before the keys), in
-// a live state, with a gone agent process; no end report is needed after
-// pause delivered its exit keys. An applied move returns success. Otherwise
+// pause sent its keys to (the row's launch identity read before the keys),
+// with a gone agent process and either a live state or recovery's missing
+// mark from that launch's process exit. After delivered exit keys, the
+// deliberate-end writer permits completion without an end report and checks
+// the missing mark's evidence. An applied move returns success. Otherwise
 // (the agent is alive or cannot
 // be judged, complete exit evidence is unavailable without an end report,
 // the row changed or its launch is another) the wait goes on. A store error
@@ -423,22 +432,25 @@ type pauseRun struct {
 	timeoutSeconds int
 }
 
-// endIfGone is the Codex end check: when row is a Codex row in a live state
-// that holds an end report or received this pause's exit keys, and the
-// start-time reader judges its recorded agent process gone (selected from the row's SessionStart
-// identity and pane identity, judged by its start time; no tmux), it makes
-// find-missing's guarded move to ended through the shared outcome writer
-// (markEndedSameLife, reason proc_absent), guarded on the snapshot row holds.
+// endIfGone checks a Codex row's recorded agent process for exit. A live row
+// needs an end report or this pause's delivered exit keys. After delivered
+// keys, a row recovery marked missing from that launch's process exit is also
+// eligible. The start-time reader must judge the recorded agent process gone
+// (selected from the row's SessionStart and pane identities; no tmux).
+// The shared outcome writer (markEndedSameLife, reason proc_absent) makes the
+// move to ended, guarded on the snapshot row holds.
 // exitDelivered is true only in the wait, after delivery succeeded and the
-// fresh row's launch matched r.launch. Without an end report that path uses
-// pause's optional deliberate-end writer, retaining recovery's report requirement.
-// attempted is false when no move was made (not a live Codex row, neither a
-// report nor delivered keys, no reader, or an agent alive, unknown or not
-// recorded); res is the move's result when it was. A store error is err. The move
-// records the gone process's exited record in its own statement (provenExit),
-// so the ended row never keeps an earlier alive record of it.
+// fresh row's launch matched r.launch. Without an end report or when correcting
+// missing, it uses pause's optional deliberate-end writer, which checks the
+// missing mark's same-launch process evidence. Recovery still needs its report.
+// attempted is false when no write was attempted (not Codex, an ineligible
+// state, neither a report nor delivered keys, no reader or required writer,
+// or an agent alive, unknown or not recorded); otherwise res is the guarded
+// write's result. A store error is err. The move records the gone process's
+// exited record in its own statement (provenExit), replacing any alive record.
 func (r *pauseRun) endIfGone(row Spawn, exitDelivered bool) (res CondResult, attempted bool, err error) {
-	if row.Agent != store.AgentCodex || (row.EndReportedAtMillis <= 0 && !exitDelivered) || !store.IsLiveState(row.State) || r.procs == nil {
+	if row.Agent != store.AgentCodex || (row.EndReportedAtMillis <= 0 && !exitDelivered) ||
+		(!store.IsLiveState(row.State) && !(exitDelivered && row.State == store.StateMissing)) || r.procs == nil {
 		return 0, false, nil
 	}
 	identity := agentProcess(row, row.Identity).Identity
@@ -450,7 +462,7 @@ func (r *pauseRun) endIfGone(row Spawn, exitDelivered bool) (res CondResult, att
 		s = concrete.WithRecoveryTickSource("ad_recovery").WithTerminalReportingContext(r.ctx)
 	}
 	var end EndedMover = s
-	if row.EndReportedAtMillis <= 0 {
+	if row.EndReportedAtMillis <= 0 || row.State == store.StateMissing {
 		st, ok := s.(pauseExitStore)
 		if !ok {
 			return 0, false, nil
@@ -679,7 +691,7 @@ func onlyIfWaitingGate(row Spawn) error {
 // waiting; an error is returned. nil (a Claude row) makes no check and no
 // write.
 func waitEnded(ctx context.Context, s PauseStore, timeoutSeconds int, instanceID string, gone func() (bool, error)) error {
-	timeout := time.Duration(timeoutSeconds) * time.Second
+	timeout := config.BoundedSeconds(int64(timeoutSeconds), config.MaxPauseTimeoutSeconds)
 	deadline := time.Now().Add(timeout)
 
 	for {

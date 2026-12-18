@@ -392,10 +392,9 @@ store schema are distinct from the kit's base commit, snapshot tree, archive
 hash, diff hash and dirty flag. `qualification/source.json` identifies product
 build inputs separately from harness changes; `readiness/` pins the tested
 send contract. Changing those pins requires contract review. New readiness
-setup uses profile `codex-0166-fallback-20s-v32`; v31, v30, v29, v28, v27, v26,
-v25, v24, v23, v22, v21, v20, v19, v18, v17, v16, v15, v14, v13,
-v12, v11, v10, v9, v8,
-v7, v6 and v5 remain available for evidence loading.
+setup uses profile `codex-0166-fallback-20s-v38`; v37, v36, v35, v34, v33, v32, v31,
+v30, v29, v28, v27, v26, v25, v24, v23, v22, v21, v20, v19, v18, v17, v16,
+v15, v14, v13, v12, v11, v10, v9, v8, v7, v6 and v5 remain available for evidence loading.
 Retained cr-e37r, cr-e37q,
 cr-e37i and cr-e37d evidence validates under its recorded v4, v3, v2 and v1
 profiles, respectively, with original hashes and kit identities. Retained campaigns
@@ -431,6 +430,32 @@ on the development host. Run the readiness/CLI/runner tests and kit guards in
 network-off scheduler containers before packaging. Then follow the shared
 [transfer and verification](#transfer-verify-and-install) commands through
 `verify-kit`, substituting this kit's output and trusted hash.
+
+### Codex readiness contract pins
+
+The current profile reviews the preamble and selected top-level sections of
+`docs/caller-contract.md`. The classification and each section's consumer are
+in `codexreadiness/contract_sections.go`; a new, missing, renamed or duplicate
+section stops the check. All bytes within included sections, including fenced
+examples and subordinate headings, matter. Review the classification when a
+new readiness case depends on more of the contract or prose moves between sections.
+The row-version and Busy-send coverage/options sections are included whole:
+they also define unguarded calls and shared resume/reuse conversation rules.
+
+The kit still carries the whole document. Profiles retain its original bytes
+and whole-file SHA-256, so offline analysis recomputes the reviewed section
+digest and binds it to both kit manifests. Edits confined to excluded sections
+need no profile bump for a new campaign; they do not let an existing campaign
+switch its document. The five product source inputs remain pinned whole.
+
+A mismatch names the profile and `contract.go` pin declaration, the actual
+whole-document SHA-256 and, when selection succeeds, the actual section SHA-256.
+Re-read the changed contract and its dependent cases before updating a pin.
+For a dependent change, retain the old profile exactly and assign a new ID;
+update the **section** pin with the section digest, not the whole-file digest.
+Keep the old selector/classification for any retained section-pinned profile
+whose rules differ. Retained whole-file profiles require no document payload
+and keep their original hashes and result behavior.
 
 ### Codex readiness setup
 

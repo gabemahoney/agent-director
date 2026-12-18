@@ -53,7 +53,7 @@ func TestCodexReadinessEnvelopeAndPrerequisites(t *testing.T) {
 				f.b.Campaign.Contract.ID = currentProfileID
 				want = "fail"
 			case "profile-retained-with-current-inputs":
-				f.b.Campaign.Contract.Inputs["docs/caller-contract.md"] = contractInputs["docs/caller-contract.md"]
+				f.b.Campaign.Contract.Inputs["docs/caller-contract.md"] = currentTestProfile(t).Inputs["docs/caller-contract.md"]
 				want = "fail"
 			case "profile-v4-with-v3-inputs":
 				f.b.Campaign.Contract = Profile{ID: retainedV4ProfileID, Inputs: maps.Clone(retainedV3ContractInputs), PendingSeconds: 20}
@@ -171,7 +171,13 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 		{ID: "codex-0166-fallback-20s-v29", Inputs: retainedV29ContractInputs, PendingSeconds: 20},
 		{ID: "codex-0166-fallback-20s-v30", Inputs: retainedV30ContractInputs, PendingSeconds: 20},
 		{ID: "codex-0166-fallback-20s-v31", Inputs: retainedV31ContractInputs, PendingSeconds: 20},
-		{ID: "codex-0166-fallback-20s-v32", Inputs: contractInputs, PendingSeconds: 20},
+		{ID: "codex-0166-fallback-20s-v32", Inputs: retainedV32ContractInputs, PendingSeconds: 20},
+		{ID: "codex-0166-fallback-20s-v33", Inputs: retainedV33ContractInputs, PendingSeconds: 20},
+		{ID: "codex-0166-fallback-20s-v34", Inputs: retainedV34ContractInputs, PendingSeconds: 20},
+		{ID: "codex-0166-fallback-20s-v35", Inputs: retainedV35ContractInputs, PendingSeconds: 20},
+		{ID: "codex-0166-fallback-20s-v36", Inputs: retainedV36ContractInputs, PendingSeconds: 20},
+		retainedV37TestProfile(t),
+		currentTestProfile(t),
 	}
 	for _, original := range profiles {
 		t.Run(original.ID, func(t *testing.T) {
@@ -185,7 +191,7 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 				want       bool
 			}{
 				{"pending", "ordinary", true},
-				{"waiting", "ordinary", original.ID == "codex-0166-fallback-20s-v22" || original.ID == "codex-0166-fallback-20s-v23" || original.ID == "codex-0166-fallback-20s-v24" || original.ID == "codex-0166-fallback-20s-v25" || original.ID == "codex-0166-fallback-20s-v26" || original.ID == "codex-0166-fallback-20s-v27" || original.ID == "codex-0166-fallback-20s-v28" || original.ID == "codex-0166-fallback-20s-v29" || original.ID == "codex-0166-fallback-20s-v30" || original.ID == "codex-0166-fallback-20s-v31" || original.ID == "codex-0166-fallback-20s-v32"},
+				{"waiting", "ordinary", original.ID == "codex-0166-fallback-20s-v22" || original.ID == "codex-0166-fallback-20s-v23" || original.ID == "codex-0166-fallback-20s-v24" || original.ID == "codex-0166-fallback-20s-v25" || original.ID == "codex-0166-fallback-20s-v26" || original.ID == "codex-0166-fallback-20s-v27" || original.ID == "codex-0166-fallback-20s-v28" || original.ID == "codex-0166-fallback-20s-v29" || original.ID == "codex-0166-fallback-20s-v30" || original.ID == "codex-0166-fallback-20s-v31" || original.ID == "codex-0166-fallback-20s-v32" || original.ID == "codex-0166-fallback-20s-v33" || original.ID == "codex-0166-fallback-20s-v34" || original.ID == "codex-0166-fallback-20s-v35" || original.ID == "codex-0166-fallback-20s-v36" || original.ID == "codex-0166-fallback-20s-v37" || original.ID == "codex-0166-fallback-20s-v38"},
 				{"pending", "manual", false},
 				{"waiting", "manual", false},
 			} {
@@ -238,6 +244,13 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 						t.Fatalf("accepted %s profile", mode)
 					}
 				})
+			}
+			if original.ID != currentProfileID && original.ID != retainedV37ProfileID {
+				mixed := original
+				mixed.CallerContract = []byte("unexpected section-profile payload")
+				if err := mixed.Validate(); err == nil || err.Error() != "unexpected caller contract bytes for whole-file profile" {
+					t.Fatalf("retained profile accepted mixed format: %v", err)
+				}
 			}
 		})
 	}
@@ -1005,7 +1018,10 @@ func setupReadinessFixture(t *testing.T, kit, mode string) *readinessSetupFixtur
 			putTestFile(t, filepath.Join(kit, name), original)
 			putTestFile(t, filepath.Join(kit, "kit.json"), manifest)
 		})
-		changed := append(append([]byte{}, original...), []byte("\nunsupported contract edit\n")...)
+		if bytes.Count(original, []byte("## Ordinary text submission\n")) != 1 {
+			t.Fatal("submission heading changed; re-read its contract")
+		}
+		changed := []byte(strings.Replace(string(original), "## Ordinary text submission\n", "## Ordinary text submission\n\nChanged send contract.\n", 1))
 		putTestFile(t, filepath.Join(kit, name), changed)
 		var altered runner.Kit
 		if err := json.Unmarshal(manifest, &altered); err != nil {
@@ -1096,7 +1112,7 @@ func setupReadinessFixture(t *testing.T, kit, mode string) *readinessSetupFixtur
 
 func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 	kit := readinessKit(t)
-	for _, mode := range []string{"valid", "setup-version", "setup-subscription", "setup-profile", "setup-native", "setup-hash", "phase-profile", "phase-version", "phase-subscription", "phase-candidate", "phase-executable", "phase-config", "phase-store"} {
+	for _, mode := range []string{"valid", "setup-version", "setup-subscription", "setup-profile", "setup-native", "setup-hash", "phase-profile", "phase-version", "phase-subscription", "phase-candidate", "phase-contract", "phase-executable", "phase-config", "phase-store"} {
 		t.Run(mode, func(t *testing.T) {
 			f := setupReadinessFixture(t, kit, mode)
 			o := f.o
@@ -1117,8 +1133,8 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if c.Contract.ID != "codex-0166-fallback-20s-v32" || c.Contract.PendingSeconds != 20 || !reflect.DeepEqual(c.Contract.Inputs, contractInputs) || c.Contract.Validate() != nil {
-					t.Fatalf("new setup did not use the current reviewed profile: %+v", c.Contract)
+				if c.Contract.ID != "codex-0166-fallback-20s-v38" || c.Contract.PendingSeconds != 20 || !reflect.DeepEqual(c.Contract, currentTestProfile(t)) || c.Contract.Validate() != nil {
+					t.Fatalf("new setup did not use the current reviewed profile: id=%s, document bytes=%d", c.Contract.ID, len(c.Contract.CallerContract))
 				}
 				switch mode {
 				case "phase-profile":
@@ -1156,6 +1172,12 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 						{ID: retainedV29ProfileID, Inputs: maps.Clone(retainedV29ContractInputs), PendingSeconds: 20},
 						{ID: retainedV30ProfileID, Inputs: maps.Clone(retainedV30ContractInputs), PendingSeconds: 20},
 						{ID: retainedV31ProfileID, Inputs: maps.Clone(retainedV31ContractInputs), PendingSeconds: 20},
+						{ID: retainedV32ProfileID, Inputs: maps.Clone(retainedV32ContractInputs), PendingSeconds: 20},
+						{ID: retainedV33ProfileID, Inputs: maps.Clone(retainedV33ContractInputs), PendingSeconds: 20},
+						{ID: retainedV34ProfileID, Inputs: maps.Clone(retainedV34ContractInputs), PendingSeconds: 20},
+						{ID: retainedV35ProfileID, Inputs: maps.Clone(retainedV35ContractInputs), PendingSeconds: 20},
+						{ID: retainedV36ProfileID, Inputs: maps.Clone(retainedV36ContractInputs), PendingSeconds: 20},
+						retainedV37TestProfile(t),
 					} {
 						t.Run(profile.ID, func(t *testing.T) {
 							if err := profile.Validate(); err != nil {
@@ -1171,6 +1193,34 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 					return
 				case "phase-candidate":
 					putTestFile(t, filepath.Join(o.expectedHome(), ".config/agent-director/bin/agent-director"), []byte("changed candidate"))
+				case "phase-contract":
+					// An unrelated edit permits a new campaign, not a changed
+					// kit inside an existing campaign. Refuse before dispatch.
+					path := filepath.Join(kit, "readiness", callerContractPath)
+					original := c.Contract.CallerContract
+					manifest, err := os.ReadFile(filepath.Join(kit, "kit.json"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() {
+						putTestFile(t, path, original)
+						putTestFile(t, filepath.Join(kit, "kit.json"), manifest)
+					})
+					changed := bytes.Replace(original, []byte("## Notes\n"), []byte("## Notes\n\nChanged campaign document.\n"), 1)
+					if bytes.Count(original, []byte("## Notes\n")) != 1 {
+						t.Fatal("Notes heading changed; re-read its contract")
+					}
+					putTestFile(t, path, changed)
+					var index runner.Kit
+					if err := json.Unmarshal(manifest, &index); err != nil {
+						t.Fatal(err)
+					}
+					index.Files["readiness/"+callerContractPath] = runner.Artifact{SHA256: runner.Digest(changed), Bytes: int64(len(changed))}
+					putTestJSON(t, filepath.Join(kit, "kit.json"), index)
+					profile, err := LoadProfile(kit)
+					if err != nil || profile.ID != c.Contract.ID || profile.Inputs[callerContractPath] == c.Contract.Inputs[callerContractPath] {
+						t.Fatalf("unrelated edit did not preserve the profile with new provenance: %v", err)
+					}
 				case "phase-executable":
 					putTestFile(t, c.CodexPath, []byte("changed Codex payload"))
 				case "phase-config":
@@ -1188,8 +1238,31 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 				o.Phase, o.Attempt = "fresh-ordinary", "phase"
 				r = f.newRun(o.Phase)
 				v, err = RunPhase(context.Background(), r, o)
-				if err != nil || v.Status != "not_completed" || f.caseCommands != 0 {
-					t.Fatalf("pre-dispatch gate: %v %+v cases=%d", err, v, f.caseCommands)
+				wantPhase := "not_completed"
+				if mode == "phase-contract" {
+					// VerifyCandidate records the changed kit before the gate
+					// refuses it. Its contradiction with the campaign must fail
+					// analysis, even though the live phase is not_completed.
+					wantPhase = "fail"
+					var proof runner.CandidateEvidence
+					if err := readJSON(r.Evidence.Root, "raw/candidate-installed.json", &proof); err != nil {
+						t.Fatal(err)
+					}
+					if reflect.DeepEqual(proof.Kit, c.Kit) || proof.Kit.Files["readiness/"+callerContractPath].SHA256 == c.Contract.Inputs[callerContractPath] {
+						t.Fatal("changed kit was not retained in the candidate receipt")
+					}
+					contradiction := false
+					for _, result := range v.Results {
+						if result.SignalID == "load/"+r.Evidence.Root && result.Status == "fail" && strings.Contains(result.Reason, "installed runtime/admin receipt differs from candidate") {
+							contradiction = true
+						}
+					}
+					if !contradiction {
+						t.Fatalf("changed kit lost its candidate contradiction: %+v", v.Results)
+					}
+				}
+				if err != nil || v.Status != wantPhase || f.caseCommands != 0 {
+					t.Fatalf("pre-dispatch gate: %v %+v want=%s cases=%d", err, v, wantPhase, f.caseCommands)
 				}
 				if (f.keeperCalls > 0) != (mode == "valid") {
 					t.Fatalf("gate dispatched keeper on refused prerequisite: %d", f.keeperCalls)
@@ -1213,6 +1286,7 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 				"phase-version":      "Codex version gate failed",
 				"phase-subscription": "provider subscription status unavailable; stop for intelligence",
 				"phase-candidate":    "installed candidate hash differs from kit",
+				"phase-contract":     "profile does not match candidate kit assets",
 				"phase-executable":   "selected Codex executable hash changed",
 				"phase-config":       "run configuration changed",
 				"phase-store":        "run store changed",

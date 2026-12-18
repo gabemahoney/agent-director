@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/resumedelegate"
 	pkgapi "github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/errnames"
@@ -40,6 +42,12 @@ func runResumeDelegation(args []string) int {
 	response := resumedelegate.Response{ResponseFormat: request.ResponseFormat, Result: result}
 	if callErr != nil {
 		name, description := errnames.Classify(callErr)
+		var malformed *config.ConfigError
+		if errors.As(callErr, &malformed) {
+			// Keep the private transport's config-load outcome stable;
+			// direct Go construction uses ConfigError's own name.
+			name = "ErrInternal"
+		}
 		remote := &resumedelegate.Error{Name: name, Description: description}
 		if details := pkgapi.ErrDetails(callErr); details != nil {
 			remote.Details, err = json.Marshal(details)

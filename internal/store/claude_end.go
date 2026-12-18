@@ -114,7 +114,7 @@ func (s *Store) SampleClaudeEnd(id string) (*ClaudeEndSample, error) {
 
 // claudeEndCurrent is called inside each effect's transaction. A new start
 // with the same UUID, or no UUID, still invalidates the original generation.
-func claudeEndCurrent(ctx context.Context, conn *sql.Conn, id string, g HookGate) (bool, error) {
+func claudeEndCurrent(ctx context.Context, conn busySendLaunchSQL, id string, g HookGate) (bool, error) {
 	if g.ClaudeEnd == nil {
 		return true, nil
 	}
@@ -181,9 +181,20 @@ func (s *Store) ResignalClaudeEndWake(ctx context.Context, id string, g HookGate
 		if err != nil {
 			return err
 		}
-		if f.launchCoverage != BusySendCovered || f.launchEnded || f.provider != AgentClaude ||
+		if f.compacting || f.launchCoverage != BusySendCovered || f.launchEnded || f.provider != AgentClaude ||
 			f.routeKind != string(BusySendRouteClaudeHooks) || f.sessionID != g.SessionID || f.wakePath == "" {
 			return nil
+		}
+		if (g.Event == "PostCompact" || g.Event == "SessionStart") &&
+			(f.state != StateWaiting || f.permissionHold || f.pauseFence) {
+			return nil
+		}
+		if g.Event == "PostCompact" || g.Event == "SessionStart" {
+			var forcing bool
+			if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM busy_send_forces WHERE conversation_id=?
+ AND outcome='running' AND call_ended_at_ms IS NULL AND call_deadline_ms>=?)`, f.conversation, at.UnixMilli()).Scan(&forcing); err != nil || forcing {
+				return err
+			}
 		}
 		var abandoned bool
 		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM busy_send_forces WHERE conversation_id=?
@@ -201,7 +212,7 @@ func (s *Store) ResignalClaudeEndWake(ctx context.Context, id string, g HookGate
 			}
 		}
 		s.beforeClaudeEndEffect(g, "wake_touch_locked")
-		return TouchBusySendWake(f.wakePath)
+		return notifyBusySendOrdinary(ctx, conn, id, f.wakePath, nil)
 	})
 }
 

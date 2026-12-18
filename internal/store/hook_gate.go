@@ -58,6 +58,12 @@ type HookGate struct {
 	ClaudeTurnStart bool
 	ClaudePromptID  string           // optional start identity or main end's predecessor comparison
 	ClaudeEnd       *ClaudeEndSample // main Claude end callback's immutable entry generation
+	// Compaction is private delivery metadata, sampled before any hook write.
+	ClaudeCompaction      *ClaudeCompactionSample
+	ClaudeCompactionStart bool
+	ClaudeCompactionAt    int64
+	// Hook-local result only, consumed after a successful lifecycle commit.
+	ClaudeCompactionCleared *bool
 }
 
 // HookApplied says whether a gated hook write applied (SR-22.9; Appendix

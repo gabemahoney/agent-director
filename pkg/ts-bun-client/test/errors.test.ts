@@ -28,6 +28,8 @@ import {
   ErrAgentMissing,
   ErrCantSend,
   ErrRowChanged,
+  ErrSessionInUse,
+  type SessionInUseDetails,
   type RowChangedDetails,
   ErrDeliveryMissing,
   ErrDeliveryUnsupported,
@@ -262,4 +264,25 @@ test.each(["kill", "send-keys"])("%s: ErrRowChanged details round-trip (b.rho)",
     expect((err as ErrRowChanged).errDetails).toEqual(details);
     expect((err as ErrRowChanged).verb).toBe(verb);
   }
+});
+
+// b.rdy: the public and subprocess factories preserve the refusal's native
+// class and holder facts; future resume names still use the base fallback.
+test("session-in-use resume refusal keeps its class and details", () => {
+  const details: SessionInUseDetails = {
+    session_id: "shared-session", holder_instance_id: "holder", holder_state: "pending",
+  };
+  const envelope = { err_name: "ErrSessionInUse", err_description: "no launch", err_details: details };
+  const errors = [
+    errorFromEnvelope("resume", envelope.err_name, envelope.err_description, { ...details }),
+    thrownBy(() => throwFromEnvelope("resume", envelope)),
+  ];
+  for (const error of errors) {
+    expect(error).toBeInstanceOf(ErrSessionInUse);
+    expect((error as AgentDirectorError).verb).toBe("resume");
+    expect((error as AgentDirectorError).errDetails).toEqual({ ...details });
+  }
+  const future = thrownBy(() => throwFromEnvelope("resume", { ...envelope, err_name: "ErrFutureResumeRefusal" }));
+  expect(Object.getPrototypeOf(future)).toBe(AgentDirectorError.prototype);
+  expect((future as AgentDirectorError).errDetails).toEqual({ ...details });
 });

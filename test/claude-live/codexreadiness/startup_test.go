@@ -508,7 +508,7 @@ func TestCodexReadinessStartupEvidenceUnsignedBoundary(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f := startupSpecimen(t, "not-signed-in")
 			f.modeledObservations(t)
-			profile := Profile{ID: currentProfileID, Inputs: maps.Clone(contractInputs), PendingSeconds: 20}
+			profile := currentTestProfile(t)
 			if mode == "synthetic-retained-v3" {
 				profile = Profile{ID: retainedV3ProfileID, Inputs: maps.Clone(retainedV3ContractInputs), PendingSeconds: 20}
 			}

@@ -17,9 +17,9 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
-// TestMarkPauseEndedGuards (b.ern): only a live Codex row with the examined
-// snapshot and complete evidence of its recorded process's exit can end
-// without SessionEnd. Refusals leave both the row and its cleanup untouched.
+// TestMarkPauseEndedGuards (b.ern) checks live-row completion and refusals for
+// invalid exit evidence, stale snapshots and ineligible rows. Process-proven
+// missing rows are covered below. Refusals leave the row and cleanup untouched.
 func TestMarkPauseEndedGuards(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -102,6 +102,78 @@ func TestMarkPauseEndedGuards(t *testing.T) {
 				t.Errorf("request = %+v, %v; want denied ended and proven agent_gone", request, err)
 			}
 			f.assertMixClosedInWindow(mix, lo, hi)
+		})
+	}
+}
+
+// b.88n: waiting-keys pause shares keyless pause's evidence guards when
+// recovery has already marked the captured launch missing from process exit.
+func TestMarkPauseEndedProcessMissing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []string{"process missing", "tmux missing", "unattributed missing", "malformed state", "stale state", "stale process", "another exit", "changed snapshot", "new launch"} {
+		t.Run(tc, func(t *testing.T) {
+			f := newV5Store(t)
+			id := f.seed(store.StateWaiting, "pause-session", apitest.WithAgent(store.AgentCodex), apitest.WithLaunchIdentity(fullIdentity()))
+			row := rvExamine(t, f, id)
+			exit := store.ProcessExit{PID: row.Identity.PanePID, Start: row.Identity.PaneStarttime, AtMillis: time.Now().UnixMilli()}
+			source := store.EvidenceProcess
+			if tc == "tmux missing" {
+				source = store.EvidenceTmux
+			} else if tc == "unattributed missing" {
+				source = ""
+			}
+			if _, res, _, err := f.s.RecoveryWrites(row).MarkMissingIfSameLifeFrom(id, row.Snapshot, source, exit); err != nil || res != store.CondApplied {
+				t.Fatalf("mark missing = %v, %v; want applied", res, err)
+			}
+			snapshot := rvExamine(t, f, id).Snapshot
+			switch tc {
+			case "malformed state":
+				setBusySendFact(t, f.path, `UPDATE spawns SET state_evidence = '{}' WHERE instance_id = ?`, id)
+			case "stale state":
+				setBusySendFact(t, f.path, `UPDATE spawns SET state_evidence = json_set(state_evidence, '$.life', life_number - 1) WHERE instance_id = ?`, id)
+			case "stale process":
+				setBusySendFact(t, f.path, `UPDATE spawns SET process_evidence = json_set(process_evidence, '$.token', 'old') WHERE instance_id = ?`, id)
+			case "another exit":
+				exit.Start = "another-process-start"
+			case "changed snapshot":
+				snapshot.RowVersion--
+			case "new launch":
+				res, version, err := f.s.MoveToPending(id, snapshot, exit.AtMillis, "resumed", "", "", store.LaunchOwner{})
+				if err != nil || res != store.CondApplied {
+					t.Fatalf("resume = %v, %v", res, err)
+				}
+				if res, err := f.s.RecordLaunchIdentity(id, version, "resumed", row.Identity); err != nil || res != store.CondApplied {
+					t.Fatalf("record resumed identity = %v, %v", res, err)
+				}
+				fresh := rvExamine(t, f, id)
+				if _, res, _, err := f.s.RecoveryWrites(fresh).MarkMissingIfSameLifeFrom(id, fresh.Snapshot, store.EvidenceProcess, exit); err != nil || res != store.CondApplied {
+					t.Fatalf("mark resumed launch missing = %v, %v", res, err)
+				}
+			}
+			before := rvExamine(t, f, id)
+			mark := store.TrailMark(t)
+
+			prior, res, recorded, err := f.s.MarkPauseEndedIfSameLifeFrom(id, snapshot, exit)
+
+			after := rvExamine(t, f, id)
+			if tc != "process missing" {
+				if err != nil || res != store.CondChanged || prior != "" || recorded || !reflect.DeepEqual(before, after) {
+					t.Fatalf("refused completion = %q, %v, %t, %v; row changed: %t", prior, res, recorded, err, !reflect.DeepEqual(before, after))
+				}
+				for _, event := range []string{"ad.spawn.state_transition", "ad.row_mutation.committed", "ad.find_missing.tick"} {
+					if lines := store.TrailEventsSince(t, mark, event, id); len(lines) != 0 {
+						t.Errorf("refusal emitted %s: %v", event, lines)
+					}
+				}
+				return
+			}
+			if err != nil || res != store.CondApplied || prior != store.StateMissing || !recorded ||
+				after.State != store.StateEnded || after.SessionID != before.SessionID || after.EndReportedAtMillis != 0 || after.RowVersion != before.RowVersion+1 {
+				t.Fatalf("completion = %q, %v, %t, %v; row %+v; want ended with retained session and one version advance", prior, res, recorded, err, after)
+			}
+			if value, c := after.ProcessConfirmation(); value != store.ProcessExited || c.Status != store.ConfirmationConfirmed || c.ConfirmedAtMillis != exit.AtMillis {
+				t.Errorf("process = %s, %+v; want confirmed exit at %d", value, c, exit.AtMillis)
+			}
 		})
 	}
 }

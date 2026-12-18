@@ -630,12 +630,13 @@ func writeApiErrorAndDispatch(name, description string) error {
 
 // writeVerbError writes a verb error's envelope to stderr and returns
 // errDispatch: its err_name and err_description as errnames.Classify gives
-// them (the redundant "ErrName: " prefix trimmed), and its err_details
-// (pkgapi.ErrDetails; b.146 rule 15) when it carries them.
+// them, and its err_details (pkgapi.ErrDetails; b.146 rule 15) when present.
+// Descriptions supplied by the selected named outcome remain verbatim;
+// other errors have the redundant "ErrName: " prefix trimmed.
 func writeVerbError(err error) error {
 	name, desc := errnames.Classify(err)
 	var named interface{ ErrorName() string }
-	if !errors.As(err, &named) {
+	if !errors.As(err, &named) || name != named.ErrorName() {
 		desc = errnames.TrimNamePrefix(name, desc)
 	}
 	env := errorEnvelope{ErrName: name, ErrDescription: desc, ErrDetails: pkgapi.ErrDetails(err)}

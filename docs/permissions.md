@@ -369,8 +369,9 @@ says. Diagnosis and repair belong in
 #### How the hold differs on Codex rows
 
 A main-agent `Stop` or Interrupt can prove eligible main requests gone.
-A Codex `SubagentStop` cannot prove a subagent's request gone; that hold
-lasts until the agent ends. For interruption, lost hooks and stopping a
+A Codex `SubagentStop` cannot prove a subagent's request gone; its native-input
+hold lasts until the agent ends. Its row hold follows the
+[owner rule](caller-contract.md#permission-row-holds). For interruption, lost hooks and stopping a
 held row, follow the [caller contract](caller-contract.md#permission-relay).
 
 ### A request of a finished spawn is closed
@@ -433,7 +434,8 @@ turn ends through [Outstanding Prompts](#outstanding-prompts); follow each
 known token with `get-permission`.
 
 **The row after the last answer.** An unanswered, unproven request blocks
-a move to `working`. Once none holds, a later agent report moves the row.
+a move to `working` subject to the [owner rule](caller-contract.md#permission-row-holds).
+Once none holds, a later agent report moves the row.
 For Cursor with relay on, a delivered verdict alone leaves the row in
 `check_permission`, with `permission_requests` empty once no request awaits
 an answer. After a delivered deny, no execution proof follows, so the row
@@ -477,9 +479,9 @@ row leaves `check_permission`; keep following known tokens with
 
 ### Send-keys interaction
 
-Covered Claude ordinary Messages are accepted and Held behind unsafe permission
-or dialog boundaries in any state. They never answer a request or change its
-permission. Use `decide` for an eligible relay answer, or the
+Covered Claude ordinary Messages are accepted while delivery is Held by state
+or a request that [holds the row](caller-contract.md#permission-row-holds).
+They never answer a request or change its permission. Use `decide` for an eligible relay answer, or the
 [pane procedure](#answering-at-the-pane) after inspecting the request.
 To stop or reconnect covered Claude, use
 [keyless pause and resume](caller-contract.md#keyless-pause-of-a-covered-agent).
@@ -517,7 +519,8 @@ For Cursor turn-end recovery and gateway refusals, follow
 ### The dialog hold
 
 A delivery acknowledgement or pane-answer record does not prove the dialog
-gone. On covered Claude it holds ordinary Messages; keyless `pause` remains
+gone. On covered Claude, ordinary Messages follow the
+[row-hold rule](caller-contract.md#permission-row-holds); keyless `pause` remains
 available. A [Claude pane denial without a turn end](caller-contract.md#claude-pane-denial-without-a-turn-end)
 can leave that hold in place indefinitely, even at an empty input prompt.
 On uncovered relay-on rows, it holds plain input without a
@@ -551,8 +554,9 @@ Proof comes from the agent, not from the caller's answer record:
 - `agent_gone`: a non-Cursor spawn ended, was marked `missing`, or resumed.
   Cursor launch closure leaves proof unchanged.
 
-An independent child's or unknown-origin request is not released by the
-parent's work or life change, except that Cursor proves every request of the
+An independent child's or unknown-origin request gains no dialog proof from the
+parent's work or life change; its row hold follows the
+[owner rule](caller-contract.md#permission-row-holds). Cursor proves every request of the
 completing prompt turn gone regardless of origin, answered or not, subject to
 the tool-proof exceptions in [Cursor spawns](#cursor-spawns).
 Row-wide relay and fallback holds can remain after dialog proof, except Cursor

@@ -39,6 +39,8 @@ var execFormEvents = map[string]bool{
 // asyncRewake, no matcher or timeout, then its watch-only entry, and one PostToolBatch entry,
 // exec form with no asyncRewake, matcher or timeout. An uncovered launch
 // gets PostToolBatch only with relay on; typed relay-off keeps the base hooks.
+// b.syg: covered launches also register synchronous PreCompact/PostCompact,
+// with exactly the exec-form command and no async, re-wake or output settings.
 func assertExecFormSettings(t *testing.T, settingsJSON, exe, wantHelp string, cfg config.Config, covered bool, relayMode string) {
 	t.Helper()
 	if strings.Contains(settingsJSON, ` hook"`) {
@@ -60,7 +62,7 @@ func assertExecFormSettings(t *testing.T, settingsJSON, exe, wantHelp string, cf
 		wantEvents = append(wantEvents, evt)
 	}
 	if covered {
-		wantEvents = append(wantEvents, "FileChanged")
+		wantEvents = append(wantEvents, "FileChanged", "PreCompact", "PostCompact")
 		want := []map[string]any{{"hooks": []any{map[string]any{"type": "command", "command": exe, "args": []any{"hook"}, "asyncRewake": true}}}}
 		got := top.Hooks["FileChanged"]
 		// Covered fixtures now carry a valid identity. G5 fallback is tested
@@ -81,6 +83,15 @@ func assertExecFormSettings(t *testing.T, settingsJSON, exe, wantHelp string, cf
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("FileChanged = %v; want only the owned wake %v", got, want)
+		}
+	}
+	for _, event := range []string{"PreCompact", "PostCompact"} {
+		var want []map[string]any
+		if covered {
+			want = []map[string]any{{"hooks": []any{map[string]any{"type": "command", "command": exe, "args": []any{"hook"}}}}}
+		}
+		if got := top.Hooks[event]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %#v; want only the synchronous exec-form compaction hook %#v", event, got, want)
 		}
 	}
 	var wantBatch []map[string]any
@@ -172,7 +183,7 @@ func assertExecFormSettings(t *testing.T, settingsJSON, exe, wantHelp string, cf
 // TestHookExecFormSettings: every agent-director hook is exec form with the
 // path verbatim (never quoted); the help entry, only with inject_help_hook,
 // stays shell form and quotes a path with a space. A covered Claude Launch
-// adds only the owned wake and steer beside them.
+// adds the owned wake, steer and synchronous compaction hooks (b.syg).
 func TestHookExecFormSettings(t *testing.T) {
 	cases := []struct {
 		name, exe, helpBin, wantHelp string
@@ -184,7 +195,7 @@ func TestHookExecFormSettings(t *testing.T) {
 			helpBin: "/home/op/.config/agent-director/bin/agent-director", wantHelp: "/home/op/.config/agent-director/bin/agent-director help"},
 		{name: "help entry quoted, hooks verbatim", exe: "/opt/with space/agent-director", injectHelp: true,
 			helpBin: "/opt/help dir/agent-director", wantHelp: `'/opt/help dir/agent-director' help`},
-		{name: "covered Launch adds the owned wake and steer", exe: "/opt/with space/agent-director", injectHelp: true, covered: true,
+		{name: "covered Launch adds wake, steer and compaction", exe: "/opt/with space/agent-director", injectHelp: true, covered: true,
 			helpBin: "/opt/help/agent-director", wantHelp: "/opt/help/agent-director help"},
 	}
 	for _, tc := range cases {

@@ -77,7 +77,7 @@ func resumeDelegateBudget(cfg config.Config) time.Duration {
 	// Two goal-environment queries with pipe waits; three seconds covers the
 	// shared two-second version probe and its 200 ms pipe-close allowance.
 	readiness := sum(q, q, w, w, 3*time.Second)
-	return sum(phase, readiness, time.Duration(cfg.PreTrust.EffectiveLockWaitSeconds())*time.Second,
+	return sum(phase, readiness, config.BoundedSeconds(int64(cfg.PreTrust.EffectiveLockWaitSeconds()), config.MaxPreTrustLockWaitSeconds),
 		busy, busy, busy, busy, busy, busy, busy, busy, busy, busy, busy, busy, time.Second)
 }
 

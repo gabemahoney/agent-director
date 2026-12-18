@@ -65,6 +65,21 @@ func mustExec(t *testing.T, db *sql.DB, q string, args ...any) {
 	}
 }
 
+// seedLegacyEndedStateEvidence models a historical writer ending a row while
+// retaining optional evidence members produced by real APIs. It changes only
+// the raw lifecycle value and confirmation value, never creates a compaction
+// member, and deliberately skips current terminal cleanup for restore tests.
+func seedLegacyEndedStateEvidence(t *testing.T, s *Store, id string) {
+	t.Helper()
+	r, err := s.db.Exec(`UPDATE spawns SET state='ended', state_evidence=json_set(state_evidence,'$.v','ended') WHERE instance_id=?`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := r.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("legacy ended evidence changed %d rows, %v; want one", n, err)
+	}
+}
+
 // makeVersionedDB builds a WAL state.db under dir at version v (1 to
 // schemaVersion): the v1 fixture, then the real registered steps up to v.
 func makeVersionedDB(t *testing.T, dir string, v int) string {

@@ -19,8 +19,9 @@
 # probe; TestAdviceFollow_J7_MigratedProbeReadRerun prepares it automatically.
 # Optional ADVICE_FOLLOW_TS_HELPER names a same-source helper already built in
 # the sandbox; otherwise this script builds it once with its other fixtures.
-# The move tests (J23-J25, G8) build the previous release's binary from its git tag
-# (v0.11.1) when they need it, and skip with the reason in a checkout without it.
+# The guarded J24 regression requires v0.7.8 and v0.11.1 and fails if either
+# tag is absent. Other historical move cases (J23-J25, G8) use v0.11.1 and skip
+# with the reason when that tag is absent.
 #
 # Advice that does not work as written is a known-broken test: it is skipped
 # unless AGENT_DIRECTOR_RUN_KNOWN_BROKEN_ADVICE=1, which runs it and shows it
@@ -331,8 +332,9 @@ EOF
 # curl: install.sh's download wrapper (-w ... -o) answers FAKE_CURL_STATUS with
 # FAKE_CURL_BODY on 200, and for the agent-director-admin asset
 # FAKE_CURL_ADMIN_STATUS (FAKE_CURL_STATUS when empty) with
-# FAKE_CURL_ADMIN_BODY; the latest-release API answers FAKE_CURL_API_TAG or
-# 404s. Nothing reaches the network.
+# FAKE_CURL_ADMIN_BODY; J24 can supply the genuine bridge installer and pair
+# for their exact pinned URLs. The latest-release API answers FAKE_CURL_API_TAG
+# or 404s. Nothing reaches the network.
 fake curl <<'EOF'
 #!/bin/bash
 out="" url="" has_w=0
@@ -345,10 +347,20 @@ while [[ $# -gt 0 ]]; do
         *) url="$1"; shift ;;
     esac
 done
+if [[ "$url" == https://raw.githubusercontent.com/gabemahoney/agent-director/v0.11.1/skills/install-agent-director/install.sh \
+    && -n "${FAKE_CURL_BRIDGE_SCRIPT:-}" ]]; then
+    cp "$FAKE_CURL_BRIDGE_SCRIPT" "$out"
+    exit $?
+fi
 if [[ "$has_w" -eq 1 ]]; then
     status="${FAKE_CURL_STATUS:-200}" body="$FAKE_CURL_BODY"
     if [[ "${url##*/}" == agent-director-admin-* ]]; then
         status="${FAKE_CURL_ADMIN_STATUS:-$status}" body="$FAKE_CURL_ADMIN_BODY"
+    fi
+    if [[ "$url" == https://github.com/gabemahoney/agent-director/releases/download/v0.11.1/* \
+        && -n "${FAKE_CURL_BRIDGE_BIN:-}" ]]; then
+        body="$FAKE_CURL_BRIDGE_BIN"
+        [[ "${url##*/}" != agent-director-admin-* ]] || body="$FAKE_CURL_BRIDGE_ADMIN"
     fi
     if [[ "$status" == 200 ]]; then cp "$body" "$out"; printf 200; exit 0; fi
     : >"$out"; printf '%s' "$status"; exit 22
@@ -500,6 +512,8 @@ run_in() {
         INSTALL_SH_TEST_CURL_OVERRIDE="$TOOLBOX/curl" FAKE_CURL_BODY="$BIN" FAKE_CURL_ADMIN_BODY="$ADMIN" \
         FAKE_CURL_STATUS="$FAKE_CURL_STATUS" FAKE_CURL_ADMIN_STATUS="$FAKE_CURL_ADMIN_STATUS" \
         FAKE_CURL_API_TAG="$FAKE_CURL_API_TAG" \
+        FAKE_CURL_BRIDGE_SCRIPT="${FAKE_CURL_BRIDGE_SCRIPT:-}" \
+        FAKE_CURL_BRIDGE_BIN="${FAKE_CURL_BRIDGE_BIN:-}" FAKE_CURL_BRIDGE_ADMIN="${FAKE_CURL_BRIDGE_ADMIN:-}" \
         FAKE_SQLITE3_FAIL_CALL="$FAKE_SQLITE3_FAIL_CALL" FAKE_SQLITE3_ANSWER="$FAKE_SQLITE3_ANSWER" \
         FAKE_SQLITE3_ERR="$FAKE_SQLITE3_ERR" FAKE_SQLITE3_RC="$FAKE_SQLITE3_RC" FAKE_SQLITE3_COUNT="$home.sqlite3-calls" \
         FAKE_SQLITE3_MATCH="$FAKE_SQLITE3_MATCH" FAKE_SQLITE3_PHASE="$FAKE_SQLITE3_PHASE" \
@@ -680,6 +694,7 @@ sentinel() { printf '%s' "$1/.config/agent-director/migrate-authorized"; }
 run_test() {
     T_FAILED=0 T_SKIPPED=0 FAKE_CURL_STATUS=200 FAKE_CURL_ADMIN_STATUS="" FAKE_CURL_API_TAG="" FAKE_SQLITE3_FAIL_CALL=0
     FAKE_SQLITE3_ANSWER="" FAKE_SQLITE3_ERR="" FAKE_SQLITE3_RC=0 FAKE_SQLITE3_MATCH=user_version FAKE_SQLITE3_PHASE=runtime PATH_EXTRA="" CRONTAB_STAND_IN="" CRON_RUNNING=1
+    FAKE_CURL_BRIDGE_SCRIPT="" FAKE_CURL_BRIDGE_BIN="" FAKE_CURL_BRIDGE_ADMIN=""
     echo "=== RUN   $1"
     "$1"
     if [[ "$T_FAILED" -ne 0 ]]; then
@@ -3577,39 +3592,61 @@ test_J22_NoStoreAfterOpenCheckAndRerun() {
 
 # ---- J23-J25, G8: the move of ~/.agent-director (SR-11.7) --------------------------
 
-# The old layout's binary and store are the previous release's, built from its
-# git tag the first time a test needs them (not at start-up: most tests never
+# The old layout's binary and store come from genuine releases, built from
+# their git tags the first time a test needs them (most tests never
 # do): a current binary refuses an old-layout home (ErrOldLayout), so only the
 # old one can run the `find-missing` ErrAgentsLive advises, and only it makes a
-# store in the shape the move carries over. A checkout without the tag skips
-# the tests that need it, with the reason.
-OLD_REL_TAG="$(awk '
-    $1 == "advice" { if (NF != 2 || found++) exit 1; tag = $2 }
-    END {
-        if (found != 1 || tag !~ /^v[0-9]+\.[0-9]+\.[0-9]+$/) exit 1
-        print tag
-    }
-' "$HERE/release-revisions.txt")" || die "read advice tag from release-revisions.txt"
-OLD_REL_BIN="$ROOT/bin/agent-director-$OLD_REL_TAG"
-OLD_REL_STORE="$ROOT/old-release-store.db"
-OLD_REL_STATE=""
+# store in the shape the move carries over. Most cases skip without their
+# tag; the guarded-release regression requires its tag so it cannot skip.
+old_release_tag() {
+    awk -v role="$1" '
+        $1 == role { if (NF != 2 || found++) exit 1; tag = $2 }
+        END {
+            if (found != 1 || tag !~ /^v[0-9]+\.[0-9]+\.[0-9]+$/) exit 1
+            print tag
+        }
+    ' "$HERE/release-revisions.txt"
+}
+OLD_REL_TAG=""
+OLD_REL_BIN=""
+OLD_REL_STORE=""
+OLD_REL_ADMIN=""
+OLD_REL_INSTALL=""
 
-# need_old_release: build $OLD_REL_BIN and make $OLD_REL_STORE (a store of that
-# release with no rows); fail when this checkout has no $OLD_REL_TAG.
+# need_old_release [role] [with-admin|check-only]: select the declared release (default:
+# advice), build its binary and empty store once per revision, and set OLD_REL_*.
+# with-admin additionally builds its matching operator binary for an install.
+# check-only requires the tag without building or running anything from it.
+# Return 1 when the checkout lacks the tag; build or setup failures are fatal.
 need_old_release() {
-    local src="$ROOT/old-release-src" h="$ROOT/old-release-home"
-    case "$OLD_REL_STATE" in ok) return 0 ;; no) return 1 ;; esac
-    if ! git -C "$REPO_ROOT" rev-parse -q --verify "refs/tags/$OLD_REL_TAG^{commit}" >/dev/null 2>&1; then
-        OLD_REL_STATE=no
+    local role="${1:-advice}" src h commit build_started
+    OLD_REL_TAG="$(old_release_tag "$role")" || die "read $role tag from release-revisions.txt"
+    OLD_REL_BIN="$ROOT/bin/agent-director-$OLD_REL_TAG"
+    OLD_REL_STORE="$ROOT/old-release-$OLD_REL_TAG.db"
+    OLD_REL_ADMIN="$ROOT/bin/agent-director-admin-$OLD_REL_TAG"
+    src="$ROOT/old-release-$OLD_REL_TAG-src" h="$ROOT/old-release-$OLD_REL_TAG-home"
+    OLD_REL_INSTALL="$src/skills/install-agent-director/install.sh"
+    if ! commit="$(git -C "$REPO_ROOT" rev-parse -q --verify "refs/tags/$OLD_REL_TAG^{commit}" 2>/dev/null)"; then
         return 1
     fi
-    mkdir -p "$src" "$h" || die "mkdir for $OLD_REL_TAG"
-    git -C "$REPO_ROOT" archive "$OLD_REL_TAG" | tar -x -C "$src" || die "extract $OLD_REL_TAG"
-    (cd "$src" && CGO_ENABLED=0 go build -o "$OLD_REL_BIN" ./cmd/agent-director) || die "go build $OLD_REL_TAG"
-    mkdir -p "$h/.agent-director" || die "mkdir $h/.agent-director"
-    HOME="$h" "$OLD_REL_BIN" list >/dev/null || die "$OLD_REL_TAG list"
-    "$SQLITE" -batch -init /dev/null "$h/.agent-director/state.db" ".backup \"$OLD_REL_STORE\"" || die "copy the $OLD_REL_TAG store"
-    OLD_REL_STATE=ok
+    [[ "${2:-}" != check-only ]] || return 0
+    if [[ ! -x "$OLD_REL_BIN" || ! -f "$OLD_REL_STORE" ]]; then
+        mkdir -p "$src" "$h" || die "mkdir for $OLD_REL_TAG"
+        git -C "$REPO_ROOT" archive "$OLD_REL_TAG" | tar -x -C "$src" || die "extract $OLD_REL_TAG"
+        build_started=$SECONDS
+        (cd "$src" && CGO_ENABLED=0 go build -ldflags "-X $VERSION_PKG.Version=${OLD_REL_TAG#v} -X $VERSION_PKG.Commit=$commit" \
+            -o "$OLD_REL_BIN" ./cmd/agent-director) || die "go build $OLD_REL_TAG"
+        echo "    historical build: $OLD_REL_TAG agent-director $((SECONDS - build_started)) s"
+        mkdir -p "$h/.agent-director" || die "mkdir $h/.agent-director"
+        HOME="$h" "$OLD_REL_BIN" list >/dev/null || die "$OLD_REL_TAG list"
+        "$SQLITE" -batch -init /dev/null "$h/.agent-director/state.db" ".backup \"$OLD_REL_STORE\"" || die "copy the $OLD_REL_TAG store"
+    fi
+    if [[ "${2:-}" == with-admin && ! -x "$OLD_REL_ADMIN" ]]; then
+        build_started=$SECONDS
+        (cd "$src" && CGO_ENABLED=0 go build -ldflags "-X $VERSION_PKG.Version=${OLD_REL_TAG#v} -X $VERSION_PKG.Commit=$commit" \
+            -o "$OLD_REL_ADMIN" ./cmd/agent-director-admin) || die "go build $OLD_REL_TAG administrator"
+        echo "    historical build: $OLD_REL_TAG agent-director-admin $((SECONDS - build_started)) s"
+    fi
 }
 
 # old_release_or_skip: need_old_release, or skip the rest of this test.
@@ -3639,11 +3676,12 @@ old_home() {
     printf '# the old template\n' >"$o/templates/t1.toml"
 }
 
-# old_row <home> <id> <state>: a row in <home>'s old store. A live state's
-# agent is gone (its pid is none), as after a crash.
+# old_row <home> <id> <state>: a row in <home>'s old store with no running
+# agent, as after a crash. Use only columns shared by the guarded releases
+# and v0.11.1: v0.7.8 has no pid or proc_starttime columns (b.ifp).
 old_row() {
-    "$SQLITE" -batch -init /dev/null "$1/.agent-director/state.db" "INSERT INTO spawns (claude_instance_id, state, cwd, tmux_session_name, relay_mode, pid, proc_starttime)
-        VALUES ('$2', '$3', '/tmp', 's-$2', 'off', 4194000, '1');" || die "old_row $2"
+    "$SQLITE" -batch -init /dev/null "$1/.agent-director/state.db" "INSERT INTO spawns (claude_instance_id, state, cwd, tmux_session_name, relay_mode)
+        VALUES ('$2', '$3', '/tmp', 's-$2', 'off');" || die "old_row $2"
 }
 
 # MOVE_ARGV: the install the move tests run, as often as they re-run it.
@@ -3934,35 +3972,115 @@ agents_live_refused() {
     [[ "$after" == "$before" ]] || bad "$2: the refusal changed the home: $(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | head -n 6)"
 }
 
-# J24: a row in a live state whose agent is gone. "Stop whatever starts agents (a
-# scheduler, a loop, a caller), then every agent, every serve and every caller,
-# and re-run this install from a shell AD did not start. A row whose agent is
-# already gone is cleared by the old binary's find-missing, which a
-# still-running agent never matches: <old bin> find-missing". Nothing runs
-# here to stop; find-missing is run as written (the old release's own), then
-# the re-run moves, and the row is in the new store as missing, the rows of
-# other states as they were.
-test_J24_LiveRowFindMissingThenRerun() {
-    local h o rows marker
-    old_release_or_skip || return
+# J24: follow the printed backup/bridge (for a guarded schema), reconciliation
+# and live-row inspection before retrying the move. No agent or caller runs.
+# Both the backup and the migrated store retain the rows' history (b.ifp).
+j24_spawn_history() {
+    local db="$1" idcol="${2:-claude_instance_id}" sessioncol="${3:-claude_session_id}"
+    "$SQLITE" -batch -init /dev/null -separator '|' "$db" \
+        "SELECT $idcol, COALESCE(parent_id, ''), COALESCE($sessioncol, ''), COALESCE(jsonl_path, ''), labels FROM spawns ORDER BY $idcol;"
+}
+
+j24_live_row_find_missing_then_rerun() {
+    local h o rows marker inspection bridge_marker advice_file schema source_tag history backup backups=0 quoted_bin
     h="$(new_home)" o="$h/.agent-director"
+    printf -v quoted_bin '%q' "$o/bin/agent-director"
     old_home "$h" store
     old_row "$h" id-gone working
     old_row "$h" id-ended ended
-    marker="A row whose agent is already gone is cleared by the old binary's find-missing, which a still-running agent never matches:"
+    "$SQLITE" -batch -init /dev/null "$o/state.db" "
+        UPDATE spawns SET claude_session_id = 'session-' || claude_instance_id,
+            jsonl_path = '/retained/' || claude_instance_id || '.jsonl', labels = '{\"team\":\"recovery\"}';
+        UPDATE spawns SET parent_id = 'id-ended' WHERE claude_instance_id = 'id-gone';" || die "seed J24 history"
+    history="$(j24_spawn_history "$o/state.db")" || die "read J24 history"
+    schema="$("$SQLITE" -batch -init /dev/null "$o/state.db" 'PRAGMA user_version;')" || die "read J24 schema"
+    source_tag="$OLD_REL_TAG"
+    marker="Reconcile rows only after establishing their agents have exited:"
+    inspection="Check the rows left live; do not upgrade while any remain. A missing row is not proof of process exit:"
     agents_live_refused "$h" "a live row" || return
-    expect_advice "Rows in a live state (state, instance id): working id-gone Stop whatever starts agents (a scheduler, a loop, a caller), then every agent, every serve and every caller, and re-run this install from a shell AD did not start. $marker"
+    advice_file="$ERR"
+    expect_advice "Rows in a live state (state, instance id): working id-gone Stop whatever starts agents (a scheduler, a loop, a caller), then every agent, every serve and every caller, and re-run this install from a shell AD did not start."
+    expect_advice "Establish that every agent, serve and caller has stopped. Run recovery as the agents' user in their tmux environment, and keep them stopped until this install finishes."
+    expect_advice "$marker"
+    expect_advice "$inspection"
     [[ "$(flat "$ERR")" != *"id-ended"* ]] || bad "the row that ended is listed as live"
     [[ "$(flat "$ERR")" != *"Processes running the old binary"* ]] || bad "a process is listed: $(flat "$ERR")"
-    [[ "$(line_after "$marker")" == "$o/bin/agent-director find-missing" ]] || bad "the find-missing line is \"$(line_after "$marker")\"; want \"$o/bin/agent-director find-missing\""
+    if [[ "$schema" == 1 || "$schema" == 2 ]]; then
+        case "$HOST_ARCH" in
+            Linux/x86_64|Darwin/arm64) ;;
+            *)
+                grep -qxF "  v0.11.1's installer does not run on this host (it supports Linux/x86_64 and Darwin/arm64); leave this install refused." "$ERR" \
+                    || bad "the unsupported bridge host lacks its exact refusal advice"
+                [[ "$(flat "$ERR")" != *"--from-release v0.11.1"* ]] || bad "an unsupported host was offered a bridge install"
+                [[ "$(flat "$ERR")" != *".backup"* ]] || bad "an unsupported host was offered a store backup"
+                # agents_live_refused above verifies exit 5, ErrAgentsLive and
+                # the whole home unchanged. Do not follow the guarded sweep.
+                return
+                ;;
+        esac
+        expect_advice "v0.11.1's installer requires claude on PATH even with --no-hooks."
+        bridge_marker="The old store is schema v${schema}; its find-missing may leave stopped agents' rows live. First back up the store and install v0.11.1 with its own installer (stop if any command fails):"
+        expect_advice "$bridge_marker"
+        follow_cmds "$h" "$bridge_marker" || return
+        cmp -s "$o/bin/agent-director" "$FAKE_CURL_BRIDGE_BIN" || bad "the bridge main binary was not installed"
+        cmp -s "$o/admin/agent-director-admin" "$FAKE_CURL_BRIDGE_ADMIN" || bad "the matching bridge administrator was not installed"
+        [[ ! -e "$h/.config/agent-director" ]] || bad "the bridge moved the old directory"
+        for backup in "$h"/agent-director-recovery-*/state.db; do
+            [[ -f "$backup" ]] || continue
+            backups=$((backups + 1))
+            [[ "$(j24_spawn_history "$backup")" == "$history" ]] || bad "the pre-bridge backup lost history"
+            [[ "$("$SQLITE" -batch -init /dev/null "$backup" 'PRAGMA user_version;')" == "$schema" ]] || bad "the backup is not the original schema"
+            [[ "$("$SQLITE" -batch -init /dev/null "$backup" "SELECT state FROM spawns WHERE claude_instance_id = 'id-gone';")" == working ]] \
+                || bad "the backup did not precede reconciliation"
+            cmp -s "${backup%/*}/install.sh" "$FAKE_CURL_BRIDGE_SCRIPT" || bad "recovery did not fetch the pinned installer"
+        done
+        [[ "$backups" == 1 ]] || bad "want one retained pre-bridge backup, got $backups"
+    else
+        [[ "$(flat "$ERR")" != *"--from-release v0.11.1"* ]] || bad "a newer old store was told to install the bridge"
+    fi
+    ERR="$advice_file"
+    [[ "$(line_after "$marker")" == "$quoted_bin find-missing" ]] || bad "the find-missing line is \"$(line_after "$marker")\"; want \"$quoted_bin find-missing\""
     follow_cmds "$h" "$marker" || return
-    [[ "$(jq -c '.ids' "$OUT")" == '["id-gone"]' ]] || bad "find-missing cleared $(cat "$OUT"); want id-gone"
+    [[ "$(jq -c '{count,ids}' "$OUT")" == '{"count":1,"ids":["id-gone"]}' ]] \
+        || bad "$source_tag recovery returned $(cat "$OUT"); want count 1 and ids [\"id-gone\"]"
+    rows="$("$SQLITE" -batch -init /dev/null -separator ' ' "$o/state.db" \
+        'SELECT claude_instance_id, state FROM spawns ORDER BY claude_instance_id;' | paste -sd'|')"
+    [[ "$rows" == "id-ended ended|id-gone missing" ]] \
+        || bad "$source_tag rows after advised find-missing: \"$rows\"; want id-ended ended|id-gone missing"
+    [[ "$(j24_spawn_history "$o/state.db")" == "$history" ]] || bad "reconciliation lost history"
+    ERR="$advice_file"
+    [[ "$(line_after "$inspection")" == "$quoted_bin list --state pending,waiting,working,check_permission,ask_user" ]] \
+        || bad "the live-row inspection command differs from the documented command"
+    follow_cmds "$h" "$inspection" || return
+    [[ "$(jq -c '.spawns' "$OUT")" == '[]' ]] || bad "inspection still found live rows: $(cat "$OUT")"
     run_journal "$h" "${MOVE_ARGV[@]}"
     moved "$h" "re-run" || return
     run "$h" "$BIN" list
     expect_rc 0 "list after the move" || return
     rows="$(jq -r '.spawns[] | "\(.instance_id) \(.state)"' "$OUT" | sort | paste -sd'|')"
     [[ "$rows" == "id-ended ended|id-gone missing" ]] || bad "rows after the move: \"$rows\"; want id-ended ended|id-gone missing"
+    [[ "$(j24_spawn_history "$h/.config/agent-director/state.db" instance_id session_id)" == "$history" ]] \
+        || bad "the migrated store lost ids, parent links, session/transcript references or labels"
+}
+
+test_J24_LiveRowFindMissingThenRerun() {
+    old_release_or_skip || return
+    j24_live_row_find_missing_then_rerun
+}
+
+# b.ifp: the same printed recovery must work on a genuine guarded release.
+# Run in an isolated container with no inherited instance-id-bearing processes:
+# clearing only this invocation's environment cannot empty the old global probe.
+test_J24_GuardedReleaseFindMissingThenRerun() {
+    need_old_release advice check-only || die "required bridge tag $OLD_REL_TAG is not in this checkout"
+    case "$HOST_ARCH" in
+        Linux/x86_64|Darwin/arm64)
+            need_old_release advice with-admin || die "required bridge tag $OLD_REL_TAG is not in this checkout"
+            FAKE_CURL_BRIDGE_BIN="$OLD_REL_BIN" FAKE_CURL_BRIDGE_ADMIN="$OLD_REL_ADMIN" FAKE_CURL_BRIDGE_SCRIPT="$OLD_REL_INSTALL"
+            ;;
+    esac
+    need_old_release advice-guarded || die "required regression tag $OLD_REL_TAG is not in this checkout"
+    j24_live_row_find_missing_then_rerun
 }
 
 # J24: a process running the old binary (a serve, say; here a copy of sleep as

@@ -116,9 +116,10 @@ func TestPrivateResumeRecipient(t *testing.T) {
 			if err := os.WriteFile(transcript, nil, 0600); err != nil {
 				t.Fatal(err)
 			}
+			// Distinct sessions let the later parent resume reach the tmux scope check.
 			for _, id := range []string{parentID, recipientID} {
 				opts := []apitest.SpawnOption{apitest.WithAgent("codex"), apitest.WithNoPreTrust(), apitest.WithJsonlPath(transcript), apitest.WithTmuxSocket(spawnSocket(t, r.Home))}
-				if _, err := apitest.SeedSpawn(r.StorePath, id, store.StateEnded, t.TempDir(), "off", "saved-session", false,
+				if _, err := apitest.SeedSpawn(r.StorePath, id, store.StateEnded, t.TempDir(), "off", "saved-session-"+id, false,
 					opts...); err != nil {
 					t.Fatal(err)
 				}

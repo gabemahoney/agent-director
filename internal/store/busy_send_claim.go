@@ -297,6 +297,14 @@ func claimBusySendHandover(ctx context.Context, conn *sql.Conn, storeID string, 
 			return BusySendClaim{}, err
 		}
 	}
+	if f.compacting {
+		wait := BusySendWaitCompaction
+		if f.state == StateCheckPermission || f.state == StateAskUser {
+			wait = BusySendWaitDialog
+		}
+		return BusySendClaim{Outcome: BusySendClaimIneligible, Wait: wait, ReleasedExpired: released,
+			Detail: "the agent is not ready during compaction"}, nil
+	}
 	members, err := readBusySendEligiblePrefix(ctx, conn, f.conversation, req.Boundary)
 	if err != nil {
 		return BusySendClaim{}, err

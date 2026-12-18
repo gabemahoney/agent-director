@@ -56,6 +56,8 @@ type busySendPublishedRow struct {
 	launchEnded         bool
 	// state is the spawns row's raw lifecycle state.
 	state string
+	// compacting is an applicable private hold, independent of state evidence.
+	compacting bool
 }
 
 // busySendLaunchSQL is the locked transaction surface shared by lifecycle
@@ -95,6 +97,11 @@ func readBusySendPublished(ctx context.Context, conn busySendLaunchSQL, instance
 		return p, err
 	}
 	p.launchCoverage, err = decodeBusySendCoverage(launchRaw)
+	if err == nil && p.launchCoverage == BusySendCovered {
+		var sample *ClaudeCompactionSample
+		sample, _, err = readClaudeCompaction(ctx, conn, instanceID)
+		p.compacting = sample != nil && sample.Active
+	}
 	return p, err
 }
 
@@ -603,6 +610,9 @@ func (s *Store) execGatedHookEstablishedGuarded(instanceID string, gate HookGate
 			if err := after(ctx, conn); err != nil {
 				return err
 			}
+		}
+		if err := applyClaudeCompactionHook(ctx, conn, instanceID, gate); err != nil {
+			return err
 		}
 		return publishBusySendReportedLaunch(ctx, conn, instanceID)
 	})

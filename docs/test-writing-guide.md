@@ -403,13 +403,14 @@ make sandbox CMD="env AGENT_DIRECTOR_RUN_KNOWN_BROKEN_ADVICE=1 bash test/install
 To run only some of the cases, set `ADVICE_FOLLOW_ONLY` to an extended regular
 expression on the case names (`make sandbox CMD="env ADVICE_FOLLOW_ONLY=J23 bash
 test/install-sh/advice_follow.sh"`); the Go test that runs the script clears it.
-J23's link case, both J24 live-row cases and G8 build the previous release's
-binary and store from the `v0.11.1` git tag and skip when the checkout lacks
-that tag; `git fetch --tags` brings it in. No workflow runs `test/install-sh`,
-so a checkout without the tag only skips those cases.
+The guarded J24 regression requires `v0.7.8` and `v0.11.1` and fails if either
+tag is missing. The other historical cases use `v0.11.1` and skip when that
+tag is missing; `git fetch --tags` brings them in. No workflow runs
+`test/install-sh`.
 
 Historical builds share `test/install-sh/release-revisions.txt`: the Go
-fixture accepts only its revisions, and the shell reads its `advice` row.
+fixture accepts only its revisions, and the shell reads its `advice` and
+`advice-guarded` rows.
 When adding a revision, update the sandbox image's module preload list to
 cover its `go.sum`. See engineering-guide.md §10 "Unit tests" for offline
 image preparation.

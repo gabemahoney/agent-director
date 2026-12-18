@@ -174,7 +174,7 @@ type EndedMover interface {
 }
 
 // markEndedSameLife is the shared outcome writer of the Codex end (SR-6.5,
-// SR-7.3, SR-7.5): the guarded move of one live Codex row, whose agent process
+// SR-7.3, SR-7.5): by default, the guarded move of one live Codex row, whose agent process
 // the caller proved gone and which holds an end report, to ended (the
 // store's MarkEndedIfSameLifeFrom, or EndedMover.MarkEndedIfSameLife on a
 // store without it), guarded on examined. Find-missing's two
@@ -183,8 +183,10 @@ type EndedMover interface {
 // signal pause supplies signalPauseEnd instead: verified exit needs no end
 // report, and its bounded transaction guards the captured Launch while
 // refreshing the same Launch's snapshot (including process-based missing).
-// Waiting-keys pause without a report supplies pauseExitEnd after delivery
-// and same-launch exit verification, retaining the live snapshot guard:
+// Waiting-keys pause without a report or correcting recovery's process-based
+// missing mark supplies pauseExitEnd after delivery and same-launch exit
+// verification. Its deliberate-end writer retains the snapshot guard and
+// accepts missing only with that launch's process-exit evidence:
 //
 //  1. the move's transaction, which closes the row's permission requests and
 //     subagent records and, once it commits, writes each denied request's

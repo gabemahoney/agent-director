@@ -190,7 +190,7 @@ func (s *Store) claudeRecoveredWake(ctx context.Context, conn *sql.Conn, id stri
 	if err != nil {
 		return "", err
 	}
-	if f.launchCoverage != BusySendCovered || f.launchEnded || f.state != StateWaiting || f.provider != AgentClaude ||
+	if f.compacting || f.launchCoverage != BusySendCovered || f.launchEnded || f.state != StateWaiting || f.provider != AgentClaude ||
 		f.routeKind != string(BusySendRouteClaudeHooks) || f.permissionHold || f.pauseFence {
 		return "", nil
 	}

@@ -98,7 +98,9 @@ import "testing"
 // Epic t1.uas.yq F1, MI decision 2026-12-13: Notes warnings add 226 bytes;
 // 11 lossless trims pay 96 bytes. The remaining measured increase is 130 bytes
 // (14611 to 14741). The hard cap stays unchanged.
-const helpStdoutBytes = 14741
+// b.rdy adds the session-holder refusal and losslessly trims resume wording;
+// the measured 14739 bytes are a free downward step.
+const helpStdoutBytes = 14739
 
 // helpHardCap is the user's hard cap on `agent-director help` stdout, in
 // bytes. Help stdout must stay at or under it, with no slack.

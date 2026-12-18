@@ -34,7 +34,8 @@ Use the Claude Code version in [Requirements](install.md#requirements).
 | `SubagentStart`, `SubagentStop`, unknown events | State unchanged |
 
 An unchanged-state report refreshes `last_seen_at`. Permission requests can hold
-moves to `working`; see [PermissionRequest relay path](#permissionrequest-relay-path).
+moves to `working` under the [row-hold rule](caller-contract.md#permission-row-holds);
+see [PermissionRequest relay path](#permissionrequest-relay-path).
 Subagent session events do not change the main session.
 
 For Claude, a non-string value of `session_id`, `source`, `origin`,
@@ -133,6 +134,20 @@ an already running launch needs relaunch or resume to acquire the hook.
 
 ### Busy-send delivery to a covered Claude launch
 
+A covered Claude launch also registers synchronous exec-form `PreCompact`
+and `PostCompact` entries. They leave lifecycle state unchanged;
+`PreCompact` holds ordinary delivery and wake hints, and `PostCompact` or
+compact `SessionStart` completes that hold. Typed Claude, Codex and Cursor
+do not register these entries. Existing launches acquire them only on
+relaunch or resume. See [Covered Claude compaction](caller-contract.md#covered-claude-compaction)
+for all clears, force bypass and the attribution and missing-completion limits.
+
+The measured manual `/compact` order on Claude Code 2.1.346 is
+`PreCompact` → compaction `SubagentStop` → `SessionStart` with source
+`compact` → `PostCompact`, with no `UserPromptSubmit` or `Stop`.
+`SubagentStop` does not complete the hold. Both completion orders are
+accepted; the second completion is a no-op for that hold.
+
 A Claude launch that busy send covers registers a delivering `FileChanged`
 entry with no matcher and `asyncRewake`, followed by a watch-only entry whose
 matcher is the absolute wake path and whose `hooks` list is empty. These and
@@ -152,8 +167,9 @@ returns no `watchPaths` and touches once for eligible Held Messages after its
 own update is recorded. Paths the matcher cannot name use SessionStart's
 `watchPaths` instead; see the [wake-delivery gaps](caller-contract.md#wake-delivery-gaps).
 
-The wake file carries no content. agent-director touches it when it accepts a
-Message, and again at a current main-agent `Stop`, `StopFailure` or idle-prompt
+The wake file carries no content. Outside the compaction hold, agent-director
+touches it when it accepts a Message, and again at a current main-agent
+`Stop`, `StopFailure` or idle-prompt
 `Notification` while Messages are Held, or claimed by a
 [force call that never ended](caller-contract.md#stored-force-attempts).
 A confirmed [transcript turn recovery](caller-contract.md#lost-end-of-turn-reports)
@@ -166,7 +182,8 @@ the agent as [Stop-hook feedback](caller-contract.md#wait-turn-delivery-and-wait
 or writes nothing and exits 0:
 
 - Ordinary delivery writes a prompt of Held Messages only when the main agent
-  is idle at its prompt, no dialog is open, and agent-director has
+  is idle at its prompt, no request [holds the row](caller-contract.md#permission-row-holds),
+  and agent-director has
   [evidence the agent took](caller-contract.md#busy-send-coverage) every
   earlier delivered prompt.
 - While a [force](caller-contract.md#stored-force-attempts) call runs, the

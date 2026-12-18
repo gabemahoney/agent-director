@@ -12,12 +12,14 @@ import (
 	"io"
 	"math"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/cursorfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/sqliteobserve"
@@ -26,6 +28,32 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// b.j8z: Go-built relay seconds must be bounded before adding Cursor's reserve.
+func TestCursorRelayGoConfigDeadlineBounds(t *testing.T) {
+	seconds := []int64{config.MaxRelayTimeoutSeconds + 1}
+	if strconv.IntSize == 64 {
+		seconds = append(seconds, 9223372036, 9223372037)
+	}
+	for _, value := range seconds {
+		t.Run(fmt.Sprint(value), func(t *testing.T) {
+			e := newRequestEnv(t, "on", "synthetic-session")
+			e.rep.cfg.Relay.TimeoutSeconds = int(value)
+			c := e.controller(t, &observedWire{}, io.Discard)
+			now := time.Now().Truncate(time.Millisecond)
+			c.clock = &requestTestClock{Clock: tmuxfix.NewClock(now)}
+			r := e.admit(t, c, `"bounded-relay"`, "session/request_permission", cursorfix.Permission(e.binding.SessionID, "shell", "execute"))
+			wantTimeout := now.Add(2147483 * time.Second)
+			wantSettle := wantTimeout.Add(4 * time.Second)
+			if !r.timeout.Equal(wantTimeout) || !r.settle.Equal(wantSettle) || !r.nativeUntil.Equal(wantSettle.Add(30*time.Minute)) {
+				t.Errorf("deadlines: timeout=%v settle=%v native=%v; want %v, %v, %v", r.timeout, r.settle, r.nativeUntil, wantTimeout, wantSettle, wantSettle.Add(30*time.Minute))
+			}
+			if stored := e.request(t, r.token); !stored.SettledAt.Equal(wantSettle) {
+				t.Errorf("stored settlement = %v; want %v", stored.SettledAt, wantSettle)
+			}
+		})
+	}
+}
 
 func waitRequestTerminal(t *testing.T, r *pendingAuthorization) {
 	t.Helper()

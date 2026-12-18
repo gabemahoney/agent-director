@@ -4,16 +4,23 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
 
 // b.o7x: use admitted owners and gated raw transitions, never rebase a request.
-func epochRelay(t *testing.T, agent string, child bool) (*Store, string) {
+// An optional session is established before admission (b.5td).
+func epochRelay(t *testing.T, agent string, child bool, session ...string) (*Store, string) {
 	t.Helper()
 	s, path := openTempStore(t)
 	if err := insertAgentRow(s, Spawn{InstanceID: relayID, Agent: agent, CWD: "/tmp", TmuxSessionName: "epoch-relay", RelayMode: "on"}); err != nil {
 		t.Fatal(err)
+	}
+	if len(session) != 0 {
+		if err := agentSessionStart(s, relayID, session[0], "", false); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := agentHook(s, relayID, StateWorking, false, "UserPromptSubmit"); err != nil {
 		t.Fatal(err)
@@ -24,6 +31,82 @@ func epochRelay(t *testing.T, agent string, child bool) (*Store, string) {
 	}
 	insertRelay(t, s, req)
 	return s, path
+}
+
+// b.5td: only a known obsolete Claude/Codex owner releases the working hold;
+// historical unknown-session requests and same-owner epoch changes still hold.
+func TestPermissionRowHoldOwnerPolicy(t *testing.T) {
+	for _, agent := range []string{AgentClaude, AgentCodex} {
+		for _, tc := range []struct {
+			name, staleFact       string
+			rotate, forward, main bool
+			holds                 bool
+		}{
+			{name: "current owner", holds: true},
+			{name: "session replaced", rotate: true},
+			{name: "launch replaced", staleFact: `UPDATE spawns SET launch_token='2222222222222222' WHERE instance_id=?`},
+			{name: "life replaced", staleFact: `UPDATE spawns SET life_number=life_number+1 WHERE instance_id=?`},
+			{name: "child forward epoch same session", forward: true, holds: true},
+			// b.5td option B: an epoch advance alone never releases a main request.
+			{name: "main forward epoch same session", main: true, forward: true, holds: true},
+			{name: "NULL owner session", staleFact: `UPDATE permission_requests SET owner_session_id=NULL WHERE instance_id=?`, rotate: true, holds: true},
+			{name: "empty owner session", staleFact: `UPDATE permission_requests SET owner_session_id='' WHERE instance_id=?`, rotate: true, holds: true},
+			{name: "unknown agent", staleFact: `UPDATE spawns SET agent='future-agent' WHERE instance_id=?`, rotate: true, holds: true},
+		} {
+			t.Run(agent+"/"+tc.name, func(t *testing.T) {
+				s, path := epochRelay(t, agent, !tc.main, "S1")
+				owner := mustRequest(t, s, tokenA)
+				if owner.OwnerSessionID != "S1" || !owner.AwaitsAnswer() || owner.ProvenGone() || owner.Closed() {
+					t.Fatalf("expected an unanswered S1 request: %+v", owner)
+				}
+				if tc.main {
+					var nullAgentID bool
+					if err := s.db.QueryRow(`SELECT agent_id IS NULL FROM permission_requests WHERE request_token=?`, tokenA).Scan(&nullAgentID); err != nil || !nullAgentID {
+						t.Fatalf("main request agent_id must be NULL: %v %v", nullAgentID, err)
+					}
+				}
+				if tc.forward {
+					advanceRelayEpoch(t, s, 1)
+					row := mustGetSpawn(t, s, relayID)
+					if row.SessionID != owner.OwnerSessionID || row.Identity.Token != owner.OwnerLaunchToken || row.LifeNumber != owner.OwnerLifeNumber || row.PermissionEpoch <= owner.OwnerPermissionEpoch {
+						t.Fatalf("expected epoch-only change under the admitted owner: row=%+v request=%+v", row, owner)
+					}
+				}
+				if tc.rotate {
+					if err := agentSessionStart(s, relayID, "S2", "", false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got := mustRequest(t, s, tokenA); got != owner {
+					t.Fatalf("session/epoch transition changed the admitted request: %+v; want %+v", got, owner)
+				}
+				// Explicit stale persisted-owner/legacy-data fixtures; no request
+				// is rebased to its replacement launch, life or session.
+				if tc.staleFact != "" {
+					mustExec(t, s.db, tc.staleFact, relayID)
+				}
+				before := mustGetSpawn(t, s, relayID)
+				if before.State == StateMissing || before.State == StateEnded || before.SessionID == "" {
+					t.Fatalf("fixture is not a live session: %+v", before)
+				}
+				history := requestDump(t, path)
+				out, applied, err := s.ApplyHookTransitionResult(relayID, agentGate("PreToolUse", before.SessionID), StateWorking, false, "PreToolUse", "", false)
+				want, outcome := StateWorking, UpsertUpdated
+				if tc.holds {
+					want, outcome = before.State, UpsertNoChange
+				}
+				if err != nil || !applied.Applied || out != outcome || mustGetSpawn(t, s, relayID).State != want {
+					t.Errorf("working transition = %v %+v %v, state %q; want %v, applied, %q", out, applied, err, mustGetSpawn(t, s, relayID).State, outcome, want)
+				}
+				if !reflect.DeepEqual(history, requestDump(t, path)) {
+					t.Error("working transition changed request ownership, response or proof history")
+				}
+				if got := openTokens(t, s, relayID); !slices.Equal(got, []string{tokenA}) {
+					t.Errorf("retained open history = %v; want the S1 request", got)
+				}
+			})
+		}
+	}
 }
 
 func advanceRelayEpoch(t *testing.T, s *Store, bumps int) {

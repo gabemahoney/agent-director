@@ -11,6 +11,44 @@ import (
 	"github.com/gabemahoney/agent-director/internal/config"
 )
 
+// b.j8z: a Go-built seconds count must not wrap and abandon a held lock.
+func TestPreTrustGoLockWaitBounds(t *testing.T) {
+	if strconv.IntSize < 64 {
+		t.Skip("an int cannot exceed the whole-second duration maximum on this architecture")
+	}
+	// Serial: this fixture replaces the lock's process-wide clock and sleeper.
+	clock := withFakeLockClock(t, 0)
+	env, path := seedConfigDir(t)
+	holdLock(t, path, clock.now)
+	sleeps := 0
+	configLockSleep = func(d time.Duration) {
+		sleeps++
+		if want := 9223372036 * time.Second; d != want {
+			t.Errorf("first retry sleep = %s; want exactly the clamped wait %s", d, want)
+		}
+		clock.now = clock.now.Add(d)
+		if err := os.Remove(path + ".lock"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seconds := int64(config.MaxPreTrustLockWaitSeconds + 1)
+	first, maximum := int64(config.MaxPreTrustLockRetryFirstDelayMs), int64(config.MaxPreTrustLockRetryMaxDelayMs)
+	cwd := filepath.Join(t.TempDir(), "project")
+	if got := PreTrust(cwd, env, false, config.PreTrust{LockWaitSeconds: int(seconds),
+		LockRetryFirstDelayMs: int(first), LockRetryMaxDelayMs: int(maximum)}); got != PreTrustOK {
+		t.Errorf("PreTrust = %q; want ok after the held lock is released", got)
+	}
+	if sleeps != 1 {
+		t.Errorf("retry sleeps = %d; want one", sleeps)
+	}
+	if got := readClaudeJSON(t, path); !trusts(got, cwd) || got["userID"] != "u" {
+		t.Errorf("pre-trust config = %v; want trust and preserved userID", got)
+	}
+	if sleeps == 1 {
+		assertNoStray(t, filepath.Dir(path))
+	}
+}
+
 // fakeLockClock is the config lock's clock in a test: it starts at the real
 // now, moves by step at each reading and by each sleep, and totals the sleeps.
 type fakeLockClock struct {

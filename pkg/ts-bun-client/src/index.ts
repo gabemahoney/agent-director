@@ -83,6 +83,7 @@ export {
   ErrTemplateAgentMissing,
   ErrProbeUnsupported,
   ErrSpawnNotResumable,
+  ErrSessionInUse,
   ErrNoSessionId,
   ErrJsonlMissing,
   ErrJsonlNeverWritten,
@@ -159,6 +160,7 @@ export type {
   SendAcceptedForceFailedDetails,
   NotPausableDetails,
   NotResumableDetails,
+  SessionInUseDetails,
 } from "./types.js";
 
 // Verb Params / Result interfaces.
