@@ -6,14 +6,17 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,11 +24,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// leaseChildConfig and startLeaseChild are b.tdz's real-process lease fixture.
-// Readiness follows acquisition and GC; stop always kills and reaps the taker.
-// The optional exec child uses parent-owned pipes, so its lifetime is bounded
-// by the test even after the taker dies. See docs/architecture-test-harness.md,
-// "Busy-send helper lease fixtures (reusable real-process fixture)".
+// leaseChildConfig and startLeaseChild hold real leases and bound child/exec lifetimes.
+// See docs/architecture-test-harness.md, "Busy-send helper lease fixtures (reusable real-process fixture)".
 type leaseChildConfig struct {
 	Directory string
 	DBPath    string
@@ -238,16 +238,32 @@ func TestBtdzBusySendLeaseLifetimeAndTombstone(t *testing.T) {
 	}
 }
 
-// b.tdz: byte copies cannot turn a live helper into released evidence. The
-// same-directory copy specifically prevents a directory-only identity check.
+// b.tdz, b.u3s: copies stay unknown and original inodes retain their locks
+// and evidence, including when a restart renumbers the filesystem device.
 func TestBtdzBusySendLeaseCopiesRenameAndMalformed(t *testing.T) {
 	// Serial: replaces the process-global lease directory.
+	for _, device := range []string{"matching-device", "TestBu3sRenumberedDevice"} {
+		t.Run(device, func(t *testing.T) {
+			checkLeaseCopiesRenameAndMalformed(t, device == "TestBu3sRenumberedDevice")
+		})
+	}
+}
+
+func checkLeaseCopiesRenameAndMalformed(t *testing.T, renumbered bool) {
+	t.Helper()
 	s, _ := openTempStore(t)
 	dir := filepath.Join(t.TempDir(), "leases")
 	t.Cleanup(SetBusySendLeaseDirectoryForTest(dir))
 	p := leaseProcess()
 	stop := startLeaseChild(t, leaseConfig(s, dir, "copy", p))
 	path := BusySendHelperLeasePathForTest(s.Path(), s.StoreID(), "copy", p)
+	if renumbered {
+		rewriteLeaseRecordDevice(t, path)
+	}
+	original, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("take did not publish a lease: %v", err)
@@ -267,6 +283,13 @@ func TestBtdzBusySendLeaseCopiesRenameAndMalformed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := os.WriteFile(path, tc.data, 0o600); err != nil {
 				t.Fatal(err)
+			}
+			copyInfo, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if os.SameFile(original, copyInfo) || original.Sys().(*syscall.Stat_t).Dev != copyInfo.Sys().(*syscall.Stat_t).Dev {
+				t.Fatal("copy must have a different inode on the same filesystem")
 			}
 			wantLeaseState(t, s, "copy", p, BusySendLeaseUnknown)
 			if err := os.Remove(path); err != nil {
@@ -293,6 +316,15 @@ func TestBtdzBusySendLeaseCopiesRenameAndMalformed(t *testing.T) {
 		defer restore()
 		wantLeaseState(t, s, "copy", p, BusySendLeaseUnknown)
 	}()
+	if renumbered {
+		moved := dir + "-held-renamed"
+		if err := os.Rename(dir, moved); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(SetBusySendLeaseDirectoryForTest(moved))
+		wantLeaseState(t, s, "copy", p, BusySendLeaseHeld)
+		dir = moved
+	}
 	stop()
 	wantLeaseState(t, s, "copy", p, BusySendLeaseReleased)
 	// Moving the directory on the same filesystem retains the record's inode.
@@ -605,5 +637,208 @@ func TestBtdzBusySendLeaseCloseOnExec(t *testing.T) {
 	}
 	if remaining, err := io.ReadAll(reader); err != nil || len(remaining) != 0 {
 		t.Fatalf("exec child's exit barrier = %q (%v); want EOF", remaining, err)
+	}
+}
+
+// rewriteLeaseRecordDevice models a restart that reattaches the same
+// filesystem under another st_dev, preserving everything but bytes 8:16.
+func rewriteLeaseRecordDevice(t *testing.T, path string) (oldDev, currentDev uint64) {
+	t.Helper()
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) < 16 {
+		t.Fatalf("read lease record: %v (size %d)", err, len(data))
+	}
+	stat := before.Sys().(*syscall.Stat_t)
+	currentDev = uint64(stat.Dev)
+	oldDev = currentDev ^ 0x0f
+	file, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var field [8]byte
+	binary.LittleEndian.PutUint64(field[:], oldDev)
+	_, writeErr := file.WriteAt(field[:], 8)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(path)
+	if err != nil || !os.SameFile(before, after) || after.Mode() != before.Mode() || after.Size() != before.Size() {
+		t.Fatalf("device substitution changed the lease inode, mode or size: %v", err)
+	}
+	if after.Sys().(*syscall.Stat_t).Uid != stat.Uid {
+		t.Fatal("device substitution changed the lease owner")
+	}
+	binary.LittleEndian.PutUint64(data[8:16], oldDev)
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("device substitution changed bytes outside the device field: %v", err)
+	}
+	return oldDev, currentDev
+}
+
+// b.u3s: the released lease from before a restart remains exit evidence
+// when the original filesystem and inode acquire a new device number.
+func TestBu3sLeaseReleasedAfterDeviceRenumbering(t *testing.T) {
+	// Serial: replaces the process-global lease directory.
+	s, _ := openTempStore(t)
+	dir := filepath.Join(t.TempDir(), "leases")
+	t.Cleanup(SetBusySendLeaseDirectoryForTest(dir))
+	p := leaseProcess()
+	stop := startLeaseChild(t, leaseConfig(s, dir, "restart", p))
+	wantLeaseState(t, s, "restart", p, BusySendLeaseHeld)
+	stop()
+	wantLeaseState(t, s, "restart", p, BusySendLeaseReleased)
+	oldDev, currentDev := rewriteLeaseRecordDevice(t, BusySendHelperLeasePathForTest(s.Path(), s.StoreID(), "restart", p))
+	t.Logf("record device %d; current device %d; inode unchanged", oldDev, currentDev)
+	wantLeaseState(t, s, "restart", p, BusySendLeaseReleased)
+}
+
+// b.u3s: device renumbering cannot hide a live holder, and abrupt death
+// releases its kernel lock without any clean-release or tombstone call.
+func TestBu3sLeaseHeldAndKilledAfterDeviceRenumbering(t *testing.T) {
+	// Serial: replaces the process-global lease directory.
+	s, _ := openTempStore(t)
+	dir := filepath.Join(t.TempDir(), "leases")
+	t.Cleanup(SetBusySendLeaseDirectoryForTest(dir))
+	p := leaseProcess()
+	stop := startLeaseChild(t, leaseConfig(s, dir, "live", p))
+	wantLeaseState(t, s, "live", p, BusySendLeaseHeld)
+	rewriteLeaseRecordDevice(t, BusySendHelperLeasePathForTest(s.Path(), s.StoreID(), "live", p))
+	wantLeaseState(t, s, "live", p, BusySendLeaseHeld)
+	stop() // startLeaseChild kills and reaps the holder.
+	wantLeaseState(t, s, "live", p, BusySendLeaseReleased)
+}
+
+// b.u3s: a separately published tombstone also survives device renumbering.
+func TestBu3sLeaseTombstoneAfterDeviceRenumbering(t *testing.T) {
+	// Serial: replaces the process-global lease directory.
+	s, _ := openTempStore(t)
+	t.Cleanup(SetBusySendLeaseDirectoryForTest(filepath.Join(t.TempDir(), "leases")))
+	p := leaseProcess()
+	s.TombstoneBusySendHelperLease(context.Background(), "tombstone", p)
+	wantLeaseState(t, s, "tombstone", p, BusySendLeaseReleased)
+	rewriteLeaseRecordDevice(t, BusySendHelperLeasePathForTest(s.Path(), s.StoreID(), "tombstone", p))
+	wantLeaseState(t, s, "tombstone", p, BusySendLeaseReleased)
+}
+
+// b.u3s: pinned 0.21.1 hooks keep writing these literal v1 bytes even if a
+// future publisher changes. Both matching and renumbered records must work.
+func TestBu3sLeaseLiteralVersionOne(t *testing.T) {
+	// Serial: replaces the process-global lease directory.
+	s, _ := openTempStore(t)
+	dir := filepath.Join(t.TempDir(), "leases")
+	t.Cleanup(SetBusySendLeaseDirectoryForTest(dir))
+	p := leaseProcess()
+	stop := startLeaseChild(t, leaseConfig(s, dir, "legacy", p))
+	path := BusySendHelperLeasePathForTest(s.Path(), s.StoreID(), "legacy", p)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	var record [24]byte
+	copy(record[:8], "ADBSL001")
+	binary.LittleEndian.PutUint64(record[8:16], uint64(stat.Dev))
+	binary.LittleEndian.PutUint64(record[16:24], stat.Ino)
+	if err := os.WriteFile(path, record[:], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantLeaseState(t, s, "legacy", p, BusySendLeaseHeld)
+	rewriteLeaseRecordDevice(t, path)
+	wantLeaseState(t, s, "legacy", p, BusySendLeaseHeld)
+	stop()
+	wantLeaseState(t, s, "legacy", p, BusySendLeaseReleased)
+}
+
+// b.u3s: accepting a renumbered device must retain every other record guard.
+func TestBu3sLeaseDeviceMalformed(t *testing.T) {
+	// Serial: replaces the process-global lease directory.
+	for _, kind := range []string{"mode", "owner", "short", "long", "magic", "inode"} {
+		t.Run(kind, func(t *testing.T) {
+			s, _ := openTempStore(t)
+			t.Cleanup(SetBusySendLeaseDirectoryForTest(filepath.Join(t.TempDir(), "leases")))
+			p := leaseProcess()
+			s.TombstoneBusySendHelperLease(context.Background(), "malformed", p)
+			wantLeaseState(t, s, "malformed", p, BusySendLeaseReleased)
+			path := BusySendHelperLeasePathForTest(s.Path(), s.StoreID(), "malformed", p)
+			rewriteLeaseRecordDevice(t, path)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "mode":
+				if err := os.Chmod(path, 0o640); err != nil {
+					t.Fatal(err)
+				}
+			case "owner":
+				if err := os.Chown(path, os.Geteuid()+1, -1); err != nil {
+					if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
+						t.Skip("changing the record owner requires chown capability")
+					}
+					t.Fatal(err)
+				}
+			default:
+				switch kind {
+				case "short":
+					data = data[:len(data)-1]
+				case "long":
+					data = append(data, 0)
+				case "magic":
+					data[0] ^= 0xff
+				case "inode":
+					binary.LittleEndian.PutUint64(data[16:24], binary.LittleEndian.Uint64(data[16:24])^1)
+				}
+				if err := os.WriteFile(path, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wantLeaseState(t, s, "malformed", p, BusySendLeaseUnknown)
+		})
+	}
+}
+
+// b.u3s: the store guards used by real and check-only namespace repair must
+// reject an invisible sibling's held lease even after device renumbering.
+func TestBu3sLeaseDeviceBlocksNamespaceRepair(t *testing.T) {
+	// Serial: real child holders use the default physical lease routing.
+	for _, mode := range []string{"real", "check-only"} {
+		t.Run(mode, func(t *testing.T) {
+			s, records := seedBusySendRecordsRow(t)
+			p := leaseProcess() // Synthetic sibling identity, outside local /proc evidence.
+			mustExec(t, s.db, `INSERT INTO busy_send_launch_processes
+			    (launch_id,role,store_id,pid,start_time,pid_namespace,recorded_at_ms) VALUES (?,?,?,?,?,?,12345)`,
+				records.oldLaunch, p.Role, s.StoreID(), p.PID, p.StartTime, p.PIDNamespace)
+			stop := startLeaseChild(t, leaseConfig(s, "", records.oldLaunch, p))
+			wantLeaseState(t, s, records.oldLaunch, p, BusySendLeaseHeld)
+			rewriteLeaseRecordDevice(t, BusySendHelperLeasePathForTest(s.Path(), s.StoreID(), records.oldLaunch, p))
+			path := s.Path()
+			before := dbDump(t, path)
+			var got BusySendPIDNamespaceCounts
+			var err error
+			if mode == "check-only" {
+				// ReadSnapshot requires no source descriptor in this process;
+				// the lease child holds only its lease, never the source DB.
+				if err := s.Close(); err != nil {
+					t.Fatal(err)
+				}
+				got, err = CountBusySendPIDNamespaceSnapshot(context.Background(), path, p.PIDNamespace, 1000)
+			} else {
+				got, err = s.ForgetBusySendPIDNamespace(context.Background(), p.PIDNamespace)
+			}
+			if !errors.Is(err, ErrBusySendPIDNamespaceLeaseHeld) {
+				t.Errorf("namespace repair = %+v, %v; want held-lease refusal", got, err)
+			}
+			if !reflect.DeepEqual(got, emptyPIDNamespaceCounts()) {
+				t.Errorf("refused repair counts = %+v; want empty counts", got)
+			}
+			if after := dbDump(t, path); !reflect.DeepEqual(after, before) {
+				t.Error("held-lease refusal changed store rows")
+			}
+			stop()
+		})
 	}
 }

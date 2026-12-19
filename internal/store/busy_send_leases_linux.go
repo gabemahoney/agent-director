@@ -129,7 +129,8 @@ func probeBusySendHelperLease(dbPath, storeID, launchID string, process BusySend
 }
 
 // Both publication forms prepare a locked self-inode record before linking
-// its final name. Copies get a different inode and can supply no exit proof.
+// its final name. Copies with different inodes supply no exit proof; see
+// ProbeBusySendHelperLease for the shared-filesystem requirement.
 // After link succeeds the descriptor must reach its lifetime owner even if
 // removing the temporary name fails; closing it would fake release.
 func publishBusySendHelperLease(ctx context.Context, directory *os.File, name string) (*os.File, error) {
@@ -175,6 +176,8 @@ func publishBusySendHelperLease(ctx context.Context, directory *os.File, name st
 	}
 	var record [busySendLeaseRecordSize]byte
 	copy(record[:8], busySendLeaseRecordMagic)
+	// Keep the device for 0.21.1 readers. This reader validates only the inode:
+	// pod restarts can renumber the device of the same filesystem.
 	binary.LittleEndian.PutUint64(record[8:16], uint64(stat.Dev))
 	binary.LittleEndian.PutUint64(record[16:24], stat.Ino)
 	if err := ctx.Err(); err != nil {
@@ -210,7 +213,6 @@ func validBusySendLeaseRecord(file *os.File) bool {
 		return false
 	}
 	return string(record[:8]) == busySendLeaseRecordMagic &&
-		binary.LittleEndian.Uint64(record[8:16]) == uint64(stat.Dev) &&
 		binary.LittleEndian.Uint64(record[16:24]) == stat.Ino
 }
 

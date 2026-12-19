@@ -11645,20 +11645,25 @@ names expose none of those identities. Unresolved paths yield unknown.
 Directory/file opens do not follow lease links.
 
 Each file contains only a 24-byte versioned self-inode record: magic, device
-and inode, with no pid, namespace, path, token or Message content. Publication
-locks a unique temporary inode, writes and fsyncs its record, then links it
-to the final name without replacement. The probe creates nothing and first
-validates type, owner, mode and the record against the opened inode. A copy
-has a different inode and is unknown; a same-filesystem rename preserves
+and inode, with no pid, namespace, path, token or Message content. The device
+is retained only for 0.21.1 readers. Publication locks a unique temporary
+inode, writes and fsyncs its record, then links it to the final name without
+replacement. The probe creates nothing and validates type, owner, mode, size,
+magic and saved inode, without comparing the saved device. Device renumbering
+of the same filesystem, as pod restarts cause, preserves lease validity.
+
+A copy with a different inode is unknown; a same-filesystem rename preserves
 validity. All store sharers must use the same kernel and filesystem inodes:
-SQLite WAL already requires one host. Network filesystems with weak locking
-semantics are unsupported, as for the store itself.
+SQLite WAL already requires one host. A copy onto another filesystem that
+happens to receive the same inode number is outside this setup. A device
+check cannot exclude block-level clones either. Network filesystems with weak
+locking semantics are unsupported, as for the store itself.
 
 - **Released:** a valid record and successful shared nonblocking flock prove
   the helper gone, allowing the namespace mismatch to pass.
 - **Held:** the valid record's lock is held; exit remains unestablished.
 - **Absent:** the file or directory is missing.
-- **Unknown:** invalid, copied or unreadable evidence, or an unavailable path.
+- **Unknown:** invalid or unreadable evidence, or an unavailable path.
 
 Held, absent and unknown preserve the existing refusal, cause and advice
 byte for byte. Same-namespace pid/start-time judgement stays authoritative.
