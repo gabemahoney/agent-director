@@ -170,6 +170,7 @@ type codexWant struct {
 	inject, questionOff bool
 	preTrust            PreTrustOutcome
 	cwd                 string
+	state               map[string]string
 }
 
 // codexEventLabels are the labels hooks.state keys carry, from FORMAT.md.
@@ -216,21 +217,34 @@ func assertCodexSettings(t *testing.T, l codexfix.Launch, w codexWant) {
 	assertHelpEntry(t, l, w)
 	assertDenyGroup(t, l, w)
 
-	// hooks.state names exactly the handlers the launch registers.
-	var wantKeys []string
-	for _, h := range l.Hooks() {
-		wantKeys = append(wantKeys, fmt.Sprintf("/<session-flags>/config.toml:%s:%d:%d", codexTestLabels[h.Event], h.Group, h.Handler))
-	}
+	// b.erq P3: ok uses the documented bypass alone; skipped/failed retain state.
 	state, ok := l.State()
-	if !ok || len(l.Of(codexfix.KindState)) != 1 {
-		t.Fatalf("hooks.state parts = %d; want one", len(l.Of(codexfix.KindState)))
-	}
-	if got := sorted(keysOf(state)); !slices.Equal(got, sorted(wantKeys)) {
-		t.Errorf("hooks.state keys = %v; want exactly the registered handlers %v", got, wantKeys)
-	}
-	for k, h := range state {
-		if len(h) != len("sha256:")+64 || !strings.HasPrefix(h, "sha256:") {
-			t.Errorf("hooks.state[%s] = %q; want sha256:<64 hex>", k, h)
+	if w.preTrust == PreTrustOK {
+		if ok || len(l.Of(codexfix.KindState)) != 0 {
+			t.Errorf("pre-trust ok: hooks.state parts = %d; want none", len(l.Of(codexfix.KindState)))
+		}
+	} else {
+		if !ok || len(l.Of(codexfix.KindState)) != 1 {
+			t.Fatalf("hooks.state parts = %d; want one", len(l.Of(codexfix.KindState)))
+		}
+		if w.state != nil {
+			if !maps.Equal(state, w.state) {
+				t.Errorf("pre-trust %s: hooks.state = %v; want %v", w.preTrust, state, w.state)
+			}
+		} else {
+			// b.erq: callers without captured hashes retain the original structural checks.
+			var wantKeys []string
+			for _, h := range l.Hooks() {
+				wantKeys = append(wantKeys, fmt.Sprintf("/<session-flags>/config.toml:%s:%d:%d", codexTestLabels[h.Event], h.Group, h.Handler))
+			}
+			if got := sorted(keysOf(state)); !slices.Equal(got, sorted(wantKeys)) {
+				t.Errorf("hooks.state keys = %v; want exactly the registered handlers %v", got, wantKeys)
+			}
+			for k, h := range state {
+				if len(h) != len("sha256:")+64 || !strings.HasPrefix(h, "sha256:") {
+					t.Errorf("hooks.state[%s] = %q; want sha256:<64 hex>", k, h)
+				}
+			}
 		}
 	}
 
@@ -349,47 +363,74 @@ func assertDenyGroup(t *testing.T, l codexfix.Launch, w codexWant) {
 	}
 }
 
-// TestCodexComposeSettings: for a spawn and a resume, over every pre-trust
-// outcome, the question-tool setting, the help hook and the relay window
-// (default, an hour and the largest AD accepts), the launch carries the
-// settings of SR-5.2 and the environment of SR-10.1.
+// TestCodexComposeSettings: spawn/reuse and resume carry SR-5.2 settings
+// and SR-10.1 environment over every pre-trust outcome, question-tool setting
+// and representative captured scenarios (paths, help layouts and relay windows).
 func TestCodexComposeSettings(t *testing.T) {
 	const cwd = "/work/proj"
+	g := codexfix.LoadHookTrustGolden(t, goldenPath)
+	deny := loadCodexDenyGolden(t).Entry
 	for _, c := range codexComposers {
 		for _, pt := range codexPreTrusts {
 			for _, questionOff := range []bool{false, true} {
-				for _, inject := range []bool{false, true} {
-					for _, relay := range []int{0, 3600, 2147483} {
-						t.Run(fmt.Sprintf("%s/%s/questionOff=%v/help=%v/relay=%d", c.name, pt.name, questionOff, inject, relay), func(t *testing.T) {
-							withStubExe(t, codexTestExe)
-							withStubHelpBin(t, codexTestHelp)
-							t.Setenv("CODEX_HOME", "/host/codex-home")
-							out := c.compose(t, codexIn{args: []string{"--model", "o3"}, cwd: cwd, extraEnv: pt.extraEnv, noPreTrust: pt.noPreTrust},
-								codexConfig(inject, questionOff, relay))
-							if out.preTrust != pt.outcome {
-								t.Errorf("composition carries pre-trust %q; want %q", out.preTrust, pt.outcome)
-							}
-							if out.argv[0] != "codex" {
-								t.Errorf("program = %q; want codex", out.argv[0])
-							}
-							wantRelay := relay
-							if relay == 0 {
-								wantRelay = config.DefaultRelayTimeoutSeconds
-							}
-							assertCodexSettings(t, codexfix.Split(t, out.argv), codexWant{exe: codexTestExe, helpBin: codexTestHelp,
-								relay: wantRelay, inject: inject, questionOff: questionOff, preTrust: pt.outcome, cwd: cwd})
-
-							// The environment: the base keys and the labels, the Codex
-							// marker, an empty BASH_ENV, the extra env; no CODEX_HOME
-							// from the host.
-							want := map[string]string{"AGENT_DIRECTOR_INSTANCE_ID": "id-codex-1", "AGENT_DIRECTOR_RELAY_MODE": "off",
-								"AGENT_DIRECTOR_LABEL_ROLE": "worker", "AGENT_DIRECTOR_AGENT": "codex", "BASH_ENV": ""}
-							maps.Copy(want, pt.extraEnv)
-							if !reflect.DeepEqual(out.env, want) {
-								t.Errorf("env = %v; want exactly %v", out.env, want)
-							}
-						})
+				for _, name := range g.ScenarioNames() {
+					// b.erq: these default-relay captures compose identically to
+					// their own-group counterparts after help-key normalization.
+					if name == "plain-same-group-limit4000" || name == "special-same-group-limit4000" {
+						continue
 					}
+					if _, skip := goldenNotComposed[name]; skip {
+						continue
+					}
+					sc := g.Scenarios[name]
+					t.Run(fmt.Sprintf("%s/%s/questionOff=%v/%s", c.name, pt.name, questionOff, name), func(t *testing.T) {
+						exe, help := g.BinaryPaths[sc.Path], g.InstalledPaths[sc.Path]
+						withStubExe(t, exe)
+						withStubHelpBin(t, help)
+						t.Setenv("CODEX_HOME", "/host/codex-home")
+						// b.erq P3: retained state must equal native captures, never
+						// hashes recomputed by the production implementation.
+						state := map[string]string{}
+						for _, e := range sc.Entries {
+							if notCodexEvent(e.Event) {
+								continue
+							}
+							key := e.Key
+							if e.Kind == "help" {
+								// AD always puts help in its own group; positions
+								// affect the key, while the captured hash stays equal.
+								key = g.KeySource + ":session_start:1:0"
+							}
+							state[key] = e.Hash
+						}
+						if questionOff {
+							state[deny.Key] = deny.CurrentHash
+						}
+						relay := sc.RelayWindow
+						if relay == config.DefaultRelayTimeoutSeconds {
+							relay = 0 // also cover selection of the default
+						}
+						inject := sc.Layout != "absent"
+						out := c.compose(t, codexIn{args: []string{"--model", "o3"}, cwd: cwd, extraEnv: pt.extraEnv, noPreTrust: pt.noPreTrust},
+							codexConfig(inject, questionOff, relay))
+						if out.preTrust != pt.outcome {
+							t.Errorf("composition carries pre-trust %q; want %q", out.preTrust, pt.outcome)
+						}
+						if out.argv[0] != "codex" {
+							t.Errorf("program = %q; want codex", out.argv[0])
+						}
+						assertCodexSettings(t, codexfix.Split(t, out.argv), codexWant{exe: exe, helpBin: help,
+							relay: sc.RelayWindow, inject: inject, questionOff: questionOff, preTrust: pt.outcome, cwd: cwd, state: state})
+
+						// The environment: base keys and labels, Codex marker,
+						// empty BASH_ENV, extra env; no host CODEX_HOME.
+						want := map[string]string{"AGENT_DIRECTOR_INSTANCE_ID": "id-codex-1", "AGENT_DIRECTOR_RELAY_MODE": "off",
+							"AGENT_DIRECTOR_LABEL_ROLE": "worker", "AGENT_DIRECTOR_AGENT": "codex", "BASH_ENV": ""}
+						maps.Copy(want, pt.extraEnv)
+						if !reflect.DeepEqual(out.env, want) {
+							t.Errorf("env = %v; want exactly %v", out.env, want)
+						}
+					})
 				}
 			}
 		}

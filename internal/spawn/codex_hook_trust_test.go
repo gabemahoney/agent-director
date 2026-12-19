@@ -186,23 +186,31 @@ func TestCodexHashWorkedExample(t *testing.T) {
 	}
 }
 
-// TestCodexDenyGroupTrust compares Q1's command, key and hash with native
-// Codex 0.159.2 hooks/list, independently captured in Task1 (E6, SR-16.2).
-func TestCodexDenyGroupTrust(t *testing.T) {
+type codexDenyGolden struct {
+	Entry struct {
+		Key, Command, CurrentHash, Matcher string
+		TimeoutSec                         int
+		AdditionalContextLimit             *int
+	}
+}
+
+func loadCodexDenyGolden(t *testing.T) codexDenyGolden {
+	t.Helper()
 	b, err := os.ReadFile("testdata/hook-trust-deny-native.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var native struct {
-		Entry struct {
-			Key, Command, CurrentHash, Matcher string
-			TimeoutSec                         int
-			AdditionalContextLimit             *int
-		}
-	}
+	var native codexDenyGolden
 	if err := json.Unmarshal(b, &native); err != nil {
 		t.Fatal(err)
 	}
+	return native
+}
+
+// TestCodexDenyGroupTrust compares Q1's command, key and hash with native
+// Codex 0.159.2 hooks/list, independently captured in Task1 (E6, SR-16.2).
+func TestCodexDenyGroupTrust(t *testing.T) {
+	native := loadCodexDenyGolden(t)
 	args := CodexSettingsArgs(codexSettingsInput{Exe: "/x/ad", Relay: 86400, QuestionOff: true, CWD: "/work/proj"})
 	l := codexfix.Split(t, append([]string{"codex"}, args...))
 	deny := l.HooksOfKind(codexfix.HookDeny)

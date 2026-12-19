@@ -26,6 +26,7 @@ type goalCheckFixture struct {
 	root, home, path string
 	in               CodexGoalInput
 	client           CodexGoalEnvironment
+	configReads      []string
 }
 
 type goalCheckEnvironment struct{ err error }
@@ -62,6 +63,7 @@ func newGoalCheckFixture(t *testing.T, status string) *goalCheckFixture {
 }
 
 func (f *goalCheckFixture) readConfig(path string) ([]byte, error) {
+	f.configReads = append(f.configReads, path)
 	if strings.HasPrefix(path, "/etc/codex/") {
 		path = filepath.Join(f.root, "etc", "codex", filepath.Base(path))
 	}
@@ -412,28 +414,49 @@ func TestCodexGoalConfigurationDecisions(t *testing.T) {
 
 func TestCodexGoalSelectedHome(t *testing.T) {
 	t.Parallel()
-	for _, relative := range []bool{false, true} {
-		name := "absolute"
-		if relative {
-			name = "relative"
-		}
-		t.Run(name, func(t *testing.T) {
+	// b.erq P40: never guess a non-absolute provider home, even when that
+	// guessed directory contains a valid passing store and matching rollout.
+	for _, tc := range []struct {
+		name, value, status, reason, cause string
+	}{
+		{"absolute", "", "paused", "resume_goal", "goal_paused"},
+		{"relative", "../selected #?% home", "active", "resume_goal", "home_unknown"},
+		{"tilde", "~/.codex", "active", "resume_goal", "home_unknown"},
+		{"whitespace", " \t ", "active", "resume_goal", "home_unknown"},
+		{"empty", "", "active", "", "goal_active"},
+		{"unset", "", "active", "", "goal_active"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newGoalCheckFixture(t, "active")
 			old := mustReadFile(t, f.path)
-			selected := filepath.Join(f.root, "selected #?% home")
-			path, err := codexfix.SeedGoalStore(selected, f.in.SessionID, "paused")
-			if err != nil {
-				t.Fatal(err)
+			if tc.name != "empty" && tc.name != "unset" {
+				selected := filepath.Join(f.root, "selected #?% home")
+				if tc.value != "" {
+					selected = filepath.Join(f.in.CWD, tc.value)
+				}
+				path, err := codexfix.SeedGoalStore(selected, f.in.SessionID, tc.status)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.path = path
+				f.in.ExtraEnv["CODEX_HOME"] = selected
+				if tc.value != "" {
+					f.in.ExtraEnv["CODEX_HOME"] = tc.value
+					// Configuration precedes store reading. Refuse before either;
+					// unchanged bytes alone would not detect a wrong-store read.
+					t.Cleanup(func() {
+						if len(f.configReads) != 0 {
+							t.Errorf("non-absolute CODEX_HOME read %d configuration files; want none", len(f.configReads))
+						}
+					})
+				}
+				f.in.TranscriptPath = codexfix.RolloutPath(t, selected, f.in.SessionID, true)
+			} else if tc.name == "empty" {
+				f.in.ExtraEnv["CODEX_HOME"] = ""
 			}
-			f.in.ExtraEnv["CODEX_HOME"] = selected
-			if relative {
-				f.in.ExtraEnv["CODEX_HOME"] = "../selected #?% home"
-			}
-			f.in.TranscriptPath = codexfix.RolloutPath(t, selected, f.in.SessionID, true)
-			// A different --cd must not change relative CODEX_HOME's base.
+			// A different --cd cannot make a non-absolute CODEX_HOME usable.
 			f.in.Args = []string{"--cd", f.root}
-			f.path = path
-			unchangedGoal(t, f, "resume_goal", "goal_paused")
+			unchangedGoal(t, f, tc.reason, tc.cause)
 			if !bytes.Equal(old, mustReadFile(t, filepath.Join(f.home, "goals_1.sqlite"))) {
 				t.Fatal("old default store changed")
 			}
