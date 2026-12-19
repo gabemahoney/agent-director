@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/inputdelivery"
 	"github.com/gabemahoney/agent-director/internal/installversion"
 	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/resumedelegate"
@@ -33,8 +37,8 @@ type resumeCall struct {
 	codexGoal func(spawn.CodexGoalEnvironment, spawn.CodexGoalInput) spawn.CodexGoalResult
 }
 
-// The runner seam replaces only the child transport, never the selector or
-// coverage gate. Test-only Go tmux objects cannot cross a process boundary.
+// The runner seam replaces only the resume request transport, never selection
+// or the capability probe. Test-only Go tmux objects cannot cross a process boundary.
 type resumeDelegateRunner func(context.Context, string, resumedelegate.Request, time.Duration) ([]byte, bool, error)
 
 // The discovery seam lets deadline tests stall discovery before a child exists.
@@ -58,8 +62,8 @@ func (c *Client) newResumeCall() resumeCall {
 // The transport's finite outer bound includes the existing resume phase
 // ceilings (max(Q+C+2A, 2Q+C)), their pipe waits, pre-trust, bounded store
 // operations/owner-release attempts and the CLI return reserve. Each phase
-// retains its own configured allowance inside the child. Discovery and setup
-// spend this same deadline; a timeout never starts a new attempt or budget.
+// retains its own configured allowance inside the child. Discovery, the optional
+// feature probe and setup spend this same deadline. A timeout ends the attempt.
 func resumeDelegateBudget(cfg config.Config) time.Duration {
 	q, a, c, w := cfg.Tmux.EffectiveQueryTimeout(), cfg.Tmux.EffectiveActionTimeout(), cfg.Tmux.EffectiveCreateTimeout(), cfg.Tmux.EffectivePipeCloseWait()
 	sum := func(parts ...time.Duration) time.Duration {
@@ -119,6 +123,20 @@ func (c *Client) delegateResume(params ResumeParams, provider string, call resum
 			Details: NotResumableDetails{Cause: "covering_version_unavailable", Provider: provider},
 		}
 	}
+	if params.ResumeFrom != "" {
+		// Probe only the winner. Falling back to another version or sending
+		// an unconfirmed selector could resume the Target's own session.
+		supported, err := probeResumeFrom(ctx, selected.RuntimeExecutable)
+		if err != nil {
+			return ResumeResult{}, fmt.Errorf("resume delegation: no delegate started: %w", err)
+		}
+		if !supported {
+			return ResumeResult{}, &DetailedError{
+				Err:     fmt.Errorf("%w: the covering runtime for %s cannot accept resume_from. Retry the same Resume From call when the covering runtime supports it.", ErrSpawnNotResumable, provider),
+				Details: NotResumableDetails{Cause: "covering_version_lacks_resume_from", Provider: provider, ResumeFrom: params.ResumeFrom},
+			}
+		}
+	}
 	paramsJSON, err := json.Marshal(params)
 	if err != nil {
 		return ResumeResult{}, err
@@ -156,6 +174,39 @@ func (c *Client) delegateResume(params ResumeParams, provider string, call resum
 	}
 	result.delegatedJSON = string(response.Result)
 	return result, nil
+}
+
+// probeResumeFrom owns the entire probe process group. The executable is
+// already absolute and the answer is static, so it needs no environment,
+// stdin or stderr pipe. Only a completed probe can establish lack of support.
+func probeResumeFrom(ctx context.Context, executable string) (bool, error) {
+	args := []string{resumedelegate.Argument, resumedelegate.FeaturesArgument}
+	cmd := inputdelivery.ProbeCommand(ctx, executable, args, nil, nil)
+	cmd.Env = []string{}
+	output := inputdelivery.ProbeOutput{Limit: resumedelegate.MaxBytes}
+	cmd.Stdout = &output
+	runErr, cleanupErr := inputdelivery.RunProbe(cmd)
+	if cmd.Process == nil {
+		// Keep the OS cause for errors.Is without exposing the install path.
+		if e, ok := runErr.(*os.PathError); ok {
+			return false, fmt.Errorf("%s: %w", e.Op, e.Err)
+		}
+		return false, runErr
+	}
+	if cleanupErr != nil {
+		return false, fmt.Errorf("resume feature probe cleanup: %w", cleanupErr)
+	}
+	if output.Err() != nil {
+		return false, ctx.Err()
+	}
+	var exitErr *exec.ExitError
+	if runErr != nil && !errors.As(runErr, &exitErr) {
+		return false, errors.Join(ctx.Err(), runErr)
+	}
+	// As with a real reply, a complete answer speaks for itself. An old
+	// runtime exits nonzero without answering, whatever its diagnostic says.
+	supported := resumedelegate.AcceptsResumeFrom(strings.NewReader(output.String()))
+	return supported, ctx.Err()
 }
 
 // cappedResumeOutput drains excess output without retaining unbounded memory.

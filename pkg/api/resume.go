@@ -315,9 +315,9 @@ type resumeDeps struct {
 	parent  string
 	// allow is transient launch input, never a stored Agent Default.
 	allow []string
-	// Only Resume From checks the Target locally before deciding whether
-	// the runtime covering this provider can accept the Source.
-	coveringProvider string
+	// Resume From defers delegation of the whole call until the Target's
+	// local checks pass. The covering runtime rechecks both rows itself.
+	delegateFrom func() (ResumeResult, error)
 	// busySend is the resume's busy-send decision (planResumeBusySend): the
 	// coverage the composition gives the Launch's hooks, and what the move
 	// stages with the candidate Launch.
@@ -383,8 +383,8 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 //     leave delivery off the call. Empty legacy agents are Claude.
 //  2. Read the busy-send conversation binding; a covered provider absent
 //     from this runtime delegates an ordinary resume without Delivery.
-//     Resume From defers the covering-runtime decision until after the
-//     Target's pre-launch lookup and exit checks.
+//     Resume From delegates with all parameters after the Target's
+//     pre-launch lookup and exit checks, subject to the runtime's probe.
 //     Then a Claude row's Delivery Setting is resolved and compared with the
 //     published record's coverage (planResumeBusySend, b.7ff SR-3.4, SR-5.1):
 //     the call's, else that of the Template on record. Its load error other
@@ -525,15 +525,17 @@ func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, 
 			return ResumeResult{}, err
 		}
 		if binding.Coverage == store.BusySendCovered && store.BusySendCoverageForAgent(binding.Provider) != store.BusySendCovered {
-			if params.ResumeFrom == "" {
+			delegate := func() (ResumeResult, error) {
 				if call.delegate == nil {
 					return ResumeResult{}, fmt.Errorf("resume: this runtime cannot serve the covered provider; nothing was written or launched")
 				}
-				delegated := params
-				delegated.Delivery = nil
-				return call.delegate(delegated, binding.Provider)
+				return call.delegate(params, binding.Provider)
 			}
-			d.coveringProvider = binding.Provider
+			if params.ResumeFrom == "" {
+				params.Delivery = nil
+				return delegate()
+			}
+			d.delegateFrom = delegate
 		}
 		published = &binding
 	}
@@ -1036,11 +1038,8 @@ func resumeLaunch(d resumeDeps, row Spawn, from string) (ResumeResult, error) {
 
 	launchRow := row
 	if from != "" {
-		if provider := d.coveringProvider; provider != "" {
-			return ResumeResult{}, &DetailedError{
-				Err:     fmt.Errorf("%w: the covering runtime for %s cannot accept resume_from. Retry the same Resume From call when the covering runtime supports it.", ErrSpawnNotResumable, provider),
-				Details: NotResumableDetails{Cause: "covering_version_lacks_resume_from", Provider: provider, ResumeFrom: from},
-			}
+		if d.delegateFrom != nil {
+			return d.delegateFrom()
 		}
 		d.source, err = d.resumeSource(row, from)
 		if err != nil {

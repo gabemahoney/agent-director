@@ -1309,31 +1309,6 @@ func TestResumeFromOrdinaryEquivalence(t *testing.T) {
 	}
 }
 
-// Self and empty Source selectors also preserve ordinary covering delegation.
-func TestResumeFromOrdinaryDelegation(t *testing.T) {
-	// Serial: delegateEnv owns HOME and retained-runtime files.
-	for _, selector := range []string{"absent", "empty", "self"} {
-		t.Run(selector, func(t *testing.T) {
-			e := newDelegateEnv(t)
-			e.covering(t)
-			e.run(t, func(resumedelegate.Request) ([]byte, bool, error) { return delegateResult(e.row.ID), true, nil })
-			params := api.ResumeParams{InstanceID: e.row.ID}
-			if selector == "self" {
-				params.ResumeFrom = e.row.ID
-			}
-			before := resumeImage(t, e.dbPath)
-			res, err := e.c.Resume(params)
-			if err != nil || res.InstanceID != e.row.ID || len(e.calls) != 1 {
-				t.Fatalf("ordinary delegation=%+v %v calls=%d", res, err, len(e.calls))
-			}
-			assertResumeImage(t, e.dbPath, before)
-			if len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
-				t.Error("ordinary delegated call also launched locally")
-			}
-		})
-	}
-}
-
 // E2/E5/E8: Source means the current row in this store, never history or a
 // session-id lookup. A live Source with no current session fails at that guard.
 func TestResumeFromSessionSelection(t *testing.T) {
@@ -1534,20 +1509,16 @@ func TestResumeFromRefusalAtomicity(t *testing.T) {
 	}
 }
 
-// k6.9z owns the positive advice follow when capability-aware delegation lands.
 // F1: distinct adoption must preserve Target refusal precedence even when its
 // published conversation requires a foreign covering provider.
 func TestResumeFromDelegationUnavailable(t *testing.T) {
 	// Serial: delegateEnv owns HOME and retained-runtime files.
-	for _, scene := range []string{"valid", "pending", "working", "reserved_HOME", "missing_cwd"} {
+	for _, scene := range []string{"pending", "working", "reserved_HOME", "missing_cwd"} {
 		t.Run(scene, func(t *testing.T) {
 			e := newDelegateEnv(t)
 			want := "ErrSpawnNotResumable"
-			var details any
 			from := "source-" + uuid.NewString()
 			switch scene {
-			case "valid":
-				details = api.NotResumableDetails{Cause: "covering_version_lacks_resume_from", Provider: "codex", ResumeFrom: from}
 			case "pending", "working":
 				storefix.SeedRawLifecycleState(t, e.dbPath, e.row.ID, scene)
 			case "reserved_HOME":
@@ -1560,15 +1531,13 @@ func TestResumeFromDelegationUnavailable(t *testing.T) {
 			if err := apitest.SeedBusySendCoverage(e.dbPath, e.row.ID, store.BusySendCovered, store.BusySendCovered); err != nil {
 				t.Fatal(err)
 			}
-			e.covering(t)
+			e.ready(t, "covering", 1, []string{"claude", "codex"}, "", true, e.probeScript(acceptsAdoption))
 			e.run(t, func(resumedelegate.Request) ([]byte, bool, error) { return delegateResult(e.row.ID), true, nil })
 			before, files := resumeImage(t, e.dbPath), delegateFiles(t, e.home)
 			for range 2 {
 				_, err := e.c.Resume(api.ResumeParams{InstanceID: e.row.ID, ResumeFrom: from})
-				assertResumeFromError(t, err, want, details)
-				if scene == "valid" {
-					adviceAssertPhrase(t, err, "Retry the same Resume From call when the covering runtime supports it.")
-				}
+				assertResumeFromError(t, err, want, nil)
+				e.assertProbes(t)
 				assertResumeImage(t, e.dbPath, before)
 				if got := delegateFiles(t, e.home); !reflect.DeepEqual(got, files) {
 					t.Error("refusal changed retained files")

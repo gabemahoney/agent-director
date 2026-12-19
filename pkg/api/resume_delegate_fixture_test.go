@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +18,8 @@ import (
 	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/resumedelegate"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
+	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
@@ -27,6 +31,8 @@ type delegateEnv struct {
 	*resumeEnv
 	home, root string
 	row        resumableRow
+	source     resumableRow
+	probeLog   string
 	calls      []resumedelegate.Request
 	paths      []string
 }
@@ -35,12 +41,60 @@ func newDelegateEnv(t *testing.T) *delegateEnv {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	e := &delegateEnv{resumeEnv: newResumeEnv(t), home: home, root: layout.Dir(home)}
+	e := &delegateEnv{resumeEnv: newResumeEnv(t), home: home, root: layout.Dir(home), probeLog: filepath.Join(t.TempDir(), "probes")}
 	e.row = e.seedResumable(t, store.StateEnded, apitest.WithAgent("codex"))
 	if err := apitest.SeedBusySendCoverage(e.dbPath, e.row.ID, store.BusySendCovered, store.BusySendCovered); err != nil {
 		t.Fatal(err)
 	}
 	return e
+}
+
+// adoption seeds both custodians and guards even same-value Source writes.
+// Delegation tests must reuse it for the two-row refusal and handoff checks.
+func (e *delegateEnv) adoption(t *testing.T) api.ResumeParams {
+	t.Helper()
+	e.source = e.seedSource(t, e.row, apitest.WithExtraEnv(map[string]string{"SOURCE_ONLY": "source-private"}))
+	seedBusyCoveredConversation(t, e.dbPath, e.source.ID)
+	// Notes is created lazily. Seed it before the Source guard installs its triggers.
+	if err := e.st.SetNotes(e.source.ID, "source notes"); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []resumableRow{e.row, e.source} {
+		storefix.SeedBusySendResult(t, e.dbPath, storefix.BusySendResultSeed{InstanceID: row.ID, Pair: busyPair(row.ID),
+			Class: store.BusySendClassHeld, Reason: "turn_running", Wait: &store.BusySendWait{Reason: store.BusySendWaitTurnRunning, SinceMillis: e.clock.Now().UnixMilli()}})
+	}
+	protectResumeSourceWrites(t, e.dbPath, e.source.ID)
+	return api.ResumeParams{InstanceID: e.row.ID, ResumeFrom: e.source.ID}
+}
+
+const acceptsAdoption = `printf '%s\n' '["resume_from"]'`
+
+func delegateQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// probeScript and assertProbes are the shared opt-in observer for ready.
+// Record only the executable and framing verdict, never a leaked value.
+func (e *delegateEnv) probeScript(body string) []byte {
+	return []byte(`#!/bin/sh
+log=` + delegateQuote(e.probeLog) + `
+if [ "$#" != 2 ] || [ "$1" != --resume-delegation-job ] || [ "$2" != --accepted-features ] ||
+   [ -n "${HOME+x}${AGENT_DIRECTOR_INSTANCE_ID+x}${RESUME_FIXTURE+x}${SOURCE_ONLY+x}${PROBE_SECRET+x}" ] ||
+   [ "$(/usr/bin/wc -c)" -ne 0 ]; then
+    echo invalid >> "$log"
+    exit 92
+fi
+printf '%s\n' "$0" >> "$log" || exit 93
+` + body + "\n")
+}
+
+func (e *delegateEnv) assertProbes(t *testing.T, paths ...string) {
+	t.Helper()
+	b, err := os.ReadFile(e.probeLog)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if want := strings.Join(append(paths, ""), "\n"); string(b) != want {
+		t.Fatalf("probe invocations = %q, want %q", b, want)
+	}
 }
 
 // ready writes a retained-record fixture, not an installer. Publication and
@@ -83,6 +137,40 @@ func (e *delegateEnv) ready(t *testing.T, stamp string, sequence uint64, agents 
 	return filepath.Join(dir, layout.BinaryName)
 }
 
+// current points the mutable link independently of the retained inventory.
+func (e *delegateEnv) current(t *testing.T, selected string) {
+	t.Helper()
+	current := filepath.Join(e.root, layout.CurrentVersion)
+	if err := os.Remove(current); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if selected != "" {
+		if err := os.Symlink(filepath.Join(layout.VersionsDir, layout.VersionID(selected)), current); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// assertDescription checks delegation errors with the shared description
+// policy and the identities and environment owned by this fixture.
+func (e *delegateEnv) assertDescription(t *testing.T, err error, c apitest.DescCase, forbid ...string) {
+	t.Helper()
+	private := []string{e.storeID, e.dbPath, e.row.ID, e.source.ID, e.row.Identity.Token, e.source.Identity.Token,
+		e.row.SessionID, e.source.SessionID, "resume-fixture", "RESUME_FIXTURE=on", "source-private"}
+	apitest.AssertDescription(t, errText(err), c, append(private, forbid...)...)
+}
+
+// assertUnsupported pins the complete refusal and rules out a real dispatch.
+func (e *delegateEnv) assertUnsupported(t *testing.T, err error, forbid ...string) {
+	t.Helper()
+	assertResumeFromError(t, err, "ErrSpawnNotResumable", api.NotResumableDetails{
+		Cause: "covering_version_lacks_resume_from", Provider: "codex", ResumeFrom: e.source.ID})
+	e.assertDescription(t, err, apitest.DescResumeFromUnsupported("codex"), append([]string{e.home}, forbid...)...)
+	if len(e.calls) != 0 {
+		t.Fatalf("unsupported probe: %v, dispatches %d", err, len(e.calls))
+	}
+}
+
 func (e *delegateEnv) covering(t *testing.T) string {
 	t.Helper()
 	return e.ready(t, "covering", 1, []string{"claude", "codex"}, "", true)
@@ -105,35 +193,57 @@ func delegateResult(id string) []byte {
 	return b
 }
 
-// assertUntouched observes persisted row/default/custody facts, every tmux call
-// and the trust files. It also checks that resumeLaunch emitted no resume events.
-func (e *delegateEnv) untouched(t *testing.T) func() {
+// unchangedRow checks one custodian across a delegation, including all lives.
+func (e *delegateEnv) unchangedRow(t *testing.T, id string) func() {
 	t.Helper()
-	row := e.columns(t, e.row.ID)
-	facts := busyFacts(t, e.dbPath, e.row.ID)
-	calls := e.rec.SocketCalls()
-	trust := delegateFiles(t, e.home)
+	row := readReuseRowState(t, e.dbPath, id)
+	facts := busyFacts(t, e.dbPath, id)
 	mark := len(readAPITrailLines(t))
 	return func() {
 		t.Helper()
-		rstAssertRow(t, e.resumeEnv, e.row.ID, row)
-		if after := busyFacts(t, e.dbPath, e.row.ID); !reflect.DeepEqual(after, facts) {
+		assertRowStateUnchanged(t, e.dbPath, id, row)
+		if after := busyFacts(t, e.dbPath, id); !reflect.DeepEqual(after, facts) {
 			t.Errorf("delegator changed core: before %+v; after %+v", facts, after)
 		}
-		if !reflect.DeepEqual(calls, e.rec.SocketCalls()) {
-			t.Errorf("delegator reached tmux: %+v", e.rec.SocketCalls())
-		}
-		if got := delegateFiles(t, e.home); !reflect.DeepEqual(got, trust) {
-			t.Errorf("delegator changed files: before %v; after %v", trust, got)
-		}
-		assertResumeEvents(t, mark, e.row.ID)
+		assertResumeEvents(t, mark, id)
 	}
 }
 
-func delegateFiles(t *testing.T, root string) map[string]string {
+// E9: reuse untouched for the sender's durable state and tmux boundary.
+// Public Resume From checks the Target before delegation, allowing one lookup.
+func (e *delegateEnv) untouched(t *testing.T, allowed ...tmux.Call) func() {
+	t.Helper()
+	target := e.unchangedRow(t, e.row.ID)
+	var source func()
+	var before map[string][]string
+	if e.source.ID != "" {
+		source = e.unchangedRow(t, e.source.ID)
+		before = resumeImage(t, e.dbPath)
+	}
+	config := filepath.Join(filepath.Dir(e.dbPath), "config.toml")
+	trust := delegateFiles(t, e.home, config)
+	want := append(pendCallKinds(e.rec), allowed...)
+	calls := e.rec.Calls()
+	return func() {
+		t.Helper()
+		target()
+		if source != nil {
+			source()
+			assertResumeImage(t, e.dbPath, before)
+		}
+		if !slices.Equal(pendCallKinds(e.rec), want) || !reflect.DeepEqual(calls, e.rec.Calls()) {
+			t.Errorf("unexpected tmux calls: %+v / %+v; want %v", e.rec.SocketCalls(), e.rec.Calls(), want)
+		}
+		if got := delegateFiles(t, e.home, config); !reflect.DeepEqual(got, trust) {
+			t.Error("delegator changed trust, transcript, install or config files")
+		}
+	}
+}
+
+func delegateFiles(t *testing.T, root string, extra ...string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+	visit := func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -148,9 +258,11 @@ func delegateFiles(t *testing.T, root string) map[string]string {
 			out[path] = string(b)
 		}
 		return err
-	})
-	if err != nil {
-		t.Fatal(err)
+	}
+	for _, path := range append([]string{root}, extra...) {
+		if err := filepath.WalkDir(path, visit); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return out
 }

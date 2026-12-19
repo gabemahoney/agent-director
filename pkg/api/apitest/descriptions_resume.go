@@ -7,7 +7,7 @@ import (
 )
 
 // descriptions_resume.go holds the shared description helper's SR-1.4 cases
-// that `resume` introduces (Epic 8): the launch-in-progress and lost-race
+// for `resume`, including delegation, the launch-in-progress and lost-race
 // refusals, the move's store error, the control-character id, and the
 // restore's result that ends every resume launch error after a failed launch
 // (SR-8.5), which reuse shares through ResumeRestore.Launch (SR-10.4). Resume
@@ -17,6 +17,69 @@ import (
 // check's refusals (Epic 16) are in descriptions_resume_lookup.go, the
 // overlay of its errors after "duplicate session" in
 // descriptions_resume_held.go, and reuse's own cases in descriptions_reuse.go.
+
+// DescResumeCannotServeProvider is the recipient's refusal to delegate again.
+func DescResumeCannotServeProvider() DescCase {
+	return DescCase{Name: "resume recipient cannot cover binding",
+		exact: "resume: this runtime cannot serve the covered provider; nothing was written or launched"}
+}
+
+// DescResumeFromMismatch names only the differing launch context fields, in order.
+func DescResumeFromMismatch(fields ...string) DescCase {
+	return DescCase{Name: "ErrResumeFromMismatch",
+		exact: "ErrResumeFromMismatch: source and target differ in " + strings.Join(fields, ", ")}
+}
+
+// DescResumeInvalidFrom is the private recipient's malformed selector refusal.
+func DescResumeInvalidFrom() DescCase {
+	return DescCase{Name: "invalid delegated resume_from", exact: "resume delegation: invalid resume_from parameter"}
+}
+
+// DescResumeStoreMismatch is the guard against opening a different store.
+func DescResumeStoreMismatch() DescCase {
+	return DescCase{Name: "resume recipient store mismatch",
+		exact: "resume delegation: store identity mismatch; nothing was written or launched"}
+}
+
+// DescResumeFromUnsupported is the selected covering runtime's capability refusal.
+func DescResumeFromUnsupported(provider string) DescCase {
+	return DescCase{Name: "covering_version_lacks_resume_from",
+		exact: "ErrSpawnNotResumable: the covering runtime for " + provider + " cannot accept resume_from. Retry the same Resume From call when the covering runtime supports it."}
+}
+
+const noResumeDelegate = "resume delegation: no delegate started: "
+
+// DescResumeNoDelegateStarted covers failures before an actual resume dispatch.
+func DescResumeNoDelegateStarted() DescCase {
+	return DescCase{Name: "resume delegate did not start", prefix: noResumeDelegate, MustNot: []string{"unknown"}}
+}
+
+// DescResumeDelegationHome allows the public store-open error to wrap the cause.
+func DescResumeDelegationHome() DescCase {
+	return DescCase{Name: "resume delegation without HOME", Require: []string{noResumeDelegate + "resolve home:"}}
+}
+
+// DescResumeDelegationDiscovery distinguishes an unreadable inventory from no coverage.
+func DescResumeDelegationDiscovery() DescCase {
+	return DescCase{Name: "resume discovery failed", prefix: noResumeDelegate + "read installed versions: "}
+}
+
+// DescResumeState checks the local refusal for a row still in the given state.
+func DescResumeState(state string) DescCase {
+	return DescCase{Name: "resume state refusal", Require: []string{"state=" + state}}
+}
+
+// DescResumeDeliveryUnsupported checks the recovery for a non-Claude call.
+func DescResumeDeliveryUnsupported() DescCase {
+	return DescCase{Name: "resume delivery unsupported",
+		Require: []string{"delivery (busy_send or typed) from the call requires Claude; leave delivery off the call"}}
+}
+
+// DescResumeOutcomeUnknown is the caller's only safe recovery after a lost reply.
+func DescResumeOutcomeUnknown() DescCase {
+	return DescCase{Name: "unknown delegated resume outcome",
+		exact: "delegated resume outcome is unknown; a Launch may have been created; check the agent with get before taking further action"}
+}
 
 // RestoreOutcome is what a resume's or reuse's one restore attempt after a
 // failed launch did (SR-8.5, SR-10.4). RestoreNone (the zero value) means the

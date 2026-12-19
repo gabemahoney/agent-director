@@ -6,7 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -17,7 +21,9 @@ import (
 	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/resumedelegate"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/faketmuxfix"
 	"github.com/gabemahoney/agent-director/pkg/api"
+	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
 func TestResumeDelegationRejectsOldCapabilityContract(t *testing.T) {
@@ -156,5 +162,134 @@ func TestResumeRuntimeIndependentOfInstallLock(t *testing.T) {
 		if strings.Contains(filepath.Base(path), "migration") {
 			t.Fatalf("runtime created migration marker %s", path)
 		}
+	}
+}
+
+// The current build covers Claude locally, so force only the sender's entry
+// into delegation. The selected binary runs both the probe and Client.Resume.
+func TestResumeDelegationRealAdoption(t *testing.T) {
+	// Serial: scratch HOME, TMUX_TMPDIR and fake-tmux's process-wide log.
+	binary, err := os.ReadFile(buildBusyOldRuntime(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmux := faketmuxfix.Binary(t)
+	e := newDelegateEnv(t)
+	e.socket = filepath.Join(userSocketDir(useOwnTmuxTmpdir(t)), "default")
+	e.row = e.seedResumable(t, store.StateEnded, apitest.WithNoPreTrust(), apitest.WithNoPID())
+	seedBusyCoveredConversation(t, e.dbPath, e.row.ID)
+	p := e.adoption(t)
+	p.Delivery = ptr("busy_send")
+	e.ready(t, "dj-old-runtime", 1, []string{"claude"}, "", true, binary)
+	logPath := filepath.Join(t.TempDir(), "fake-tmux.log")
+	t.Setenv(faketmuxfix.EnvLog, logPath)
+	c, err := api.New(api.Options{StorePath: e.dbPath, ConfigPath: filepath.Join(filepath.Dir(e.dbPath), "config.toml"), TmuxCommand: tmux})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	parent := pendParent(t, e.resumeEnv)
+	t.Setenv("AGENT_DIRECTOR_INSTANCE_ID", parent)
+	checkSource := e.unchangedRow(t, p.ResumeFrom)
+	resume := api.CapturedResumeDelegateForTest(c, time.Now().Add(15*time.Second))
+	t.Setenv("AGENT_DIRECTOR_INSTANCE_ID", "changed-parent")
+	res, err := resume(p, "claude")
+	if err != nil || res.InstanceID != p.InstanceID || res.PreTrust != "skipped" {
+		t.Fatalf("real adoption = %+v, %v", res, err)
+	}
+	checkSource()
+	row := e.columns(t, p.InstanceID)
+	if row.State != store.StatePending || row.SessionID != e.source.SessionID || row.JSONLPath != e.source.JSONLPath || row.ParentID != parent {
+		t.Fatalf("Target did not adopt Source under the original caller: %+v", row)
+	}
+	argvs := rlSocketArgvs(t, logPath)
+	if len(argvs) != 3 || !isLookupOn(argvs[0], e.socket) || !isLookupOn(argvs[1], e.socket) {
+		t.Fatalf("want two lookups and one create: %q", argvs)
+	}
+	create := argvs[2]
+	// tmux can insert a shell wrapper to clear inherited account settings.
+	// Check the receiver's complete Claude command prefix inside that argv.
+	if !containsRun(create, []string{"-S", e.socket, "new-session"}) || !containsRun(create, []string{"-s", e.row.Name}) ||
+		!containsRun(create, []string{"claude", "--resume", e.source.SessionID, "--settings"}) ||
+		!containsRun(create, []string{"-e", "AGENT_DIRECTOR_INSTANCE_ID=" + p.InstanceID}) ||
+		!containsRun(create, []string{"-e", "RESUME_FIXTURE=on"}) || rlEnvEntries(create, "SOURCE_ONLY=") != 0 {
+		t.Errorf("wrong Target identity or adopted command: %q", create)
+	}
+}
+
+// E9: the original budget must end a stalled probe. An exited probe whose
+// descendant holds stdout must instead hit the shorter pipe-cleanup bound.
+func TestResumeDelegationProbeCleanup(t *testing.T) {
+	// Serial: delegateEnv owns HOME and the shared trail.
+	for _, kind := range []string{"resume-probe-stalled", "resume-probe-pipes"} {
+		t.Run(kind, func(t *testing.T) {
+			e := newDelegateEnv(t)
+			p := e.adoption(t)
+			self, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir, err := os.MkdirTemp("", "probe-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(dir)
+			socket := filepath.Join(dir, "control")
+			listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			// The probe receives no environment. Supply only the isolated
+			// test runner's setup after probeScript checks that boundary.
+			body := fmt.Sprintf("TMPDIR=%s AGENT_DIRECTOR_TEST_SANDBOX=1 AD_DJ_HOLDER_KIND=%s AD_DJ_HOLDER_PATH=%s GORACE=atexit_sleep_ms=0 exec %s -test.run='^TestBusySendResourceHolderProcess$'",
+				delegateQuote(dir), kind, delegateQuote(socket), delegateQuote(self))
+			path := e.ready(t, "probe", 1, []string{"codex"}, "", true, e.probeScript(body))
+			e.run(t, func(resumedelegate.Request) ([]byte, bool, error) { return delegateResult(p.InstanceID), true, nil })
+			check := e.untouched(t)
+			budget, cause := time.Second, context.DeadlineExceeded
+			if kind == "resume-probe-pipes" {
+				budget, cause = 10*time.Second, exec.ErrWaitDelay
+			}
+			start := time.Now()
+			deadline := start.Add(budget)
+			_, err = api.CapturedResumeDelegateForTest(e.c, deadline)(p, "codex")
+			elapsed := time.Since(start)
+			check()
+			e.assertProbes(t, path)
+			assertOneName(t, err, "ErrInternal")
+			e.assertDescription(t, err, apitest.DescResumeNoDelegateStarted(), e.home, path, socket, self, `["resume_from"]`)
+			if !errors.Is(err, cause) || api.ErrDetails(err) != nil || len(e.calls) != 0 || elapsed > 3*time.Second ||
+				(kind == "resume-probe-stalled" && elapsed < budget) {
+				t.Errorf("probe %s returned %v after %v, calls %v", kind, err, elapsed, e.paths)
+			}
+			// The fixture queues its identity before blocking. Read through
+			// EOF without sending release: a surviving holder keeps it open.
+			readExit := func(want string, parent int) int {
+				t.Helper()
+				limit := time.Now().Add(time.Second)
+				if err := listener.SetDeadline(limit); err != nil {
+					t.Fatal(err)
+				}
+				conn, err := listener.AcceptUnix()
+				if err != nil {
+					t.Fatalf("%s did not report in: %v", want, err)
+				}
+				defer conn.Close()
+				if err := conn.SetReadDeadline(limit); err != nil {
+					t.Fatal(err)
+				}
+				b, err := io.ReadAll(conn)
+				var event resumeTransportEvent
+				if err != nil || json.Unmarshal(b, &event) != nil || event.Kind != want || event.ParentPID != parent || event.PID <= 0 {
+					t.Fatalf("missing exit of %s under %d: %q / %v", want, parent, b, err)
+				}
+				return event.PID
+			}
+			pid := readExit(kind, os.Getpid())
+			if kind == "resume-probe-pipes" {
+				readExit("resume-pipe-holder", pid)
+			}
+		})
 	}
 }

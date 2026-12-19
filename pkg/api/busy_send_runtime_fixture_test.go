@@ -251,7 +251,10 @@ func resumeTransportProcess(t *testing.T, kind, path string) {
 		t.Fatal(err)
 	}
 	event := resumeTransportEvent{Kind: kind, PID: os.Getpid(), ParentPID: os.Getppid()}
-	if kind != "resume-pipe-holder" {
+	// Probe scenes must reuse the control socket and pipe holder, without
+	// expecting a resume request on the capability-only entry.
+	probe := kind == "resume-probe-stalled" || kind == "resume-probe-pipes"
+	if !probe && kind != "resume-pipe-holder" {
 		event.Request, err = resumedelegate.DecodeRequest(os.Stdin)
 		if err != nil {
 			t.Fatal(err)
@@ -291,11 +294,19 @@ func resumeTransportProcess(t *testing.T, kind, path string) {
 			}
 		}
 	}
-	var command [1]byte
-	if _, err := io.ReadFull(conn, command[:]); err != nil {
-		return
+	if probe {
+		// A parseable prefix alone cannot qualify before exit and pipe EOF.
+		if _, err := fmt.Fprintln(os.Stdout, `["resume_from"]`); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if kind == "resume-stalled" || command[0] == 'r' {
+	var command [1]byte
+	if kind != "resume-probe-pipes" {
+		if _, err := io.ReadFull(conn, command[:]); err != nil {
+			return
+		}
+	}
+	if kind == "resume-stalled" || kind == "resume-probe-stalled" || command[0] == 'r' {
 		return
 	}
 	self, err := os.Executable()

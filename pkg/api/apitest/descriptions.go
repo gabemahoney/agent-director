@@ -52,6 +52,8 @@ type DescCase struct {
 	MustNot []string
 	Forbid  []string
 
+	exact          string // a fixed complete description, including punctuation
+	prefix         string // a fixed introduction followed by a variable cause
 	allowRetryKill bool
 	unanswered     bool
 	heldRetry      bool     // after plain spawn's "duplicate session" carries its retry sentence like an unanswered case and names the instance id (the vanished holder, DescSessionCreateFailed with Duplicate; b.1qq)
@@ -157,8 +159,8 @@ func concatForms(lists ...[]form) []form {
 	return out
 }
 
-// AssertDescription checks an error description against case c: every
-// required phrase present; none of c's must-not phrases, no session-ending
+// AssertDescription checks the exact text or prefix when the case pins one,
+// every required phrase, none of c's must-not phrases, no session-ending
 // command form (SR-1.4; "retry kill later" excepted for an ErrTmuxKillFailed
 // case only), no tmux attach command (attach-session, tmux attach), no
 // opt-in spelling (SR-6.8; except the exact namespace-repair human pointer
@@ -207,6 +209,12 @@ func AssertAgentTextCase(t testing.TB, what, text string, c DescCase) {
 // checks use the original text. label names the text in failures.
 func checkPhrases(t testing.TB, label, text string, c DescCase, forbid ...string) {
 	t.Helper()
+	if c.exact != "" && text != c.exact {
+		t.Errorf("%s: got %q, want %q", label, text, c.exact)
+	}
+	if c.prefix != "" && !strings.HasPrefix(text, c.prefix) {
+		t.Errorf("%s: missing prefix %q in %q", label, c.prefix, text)
+	}
 	for _, p := range c.Require {
 		if !strings.Contains(text, p) {
 			t.Errorf("%s: missing required phrase %q in %q", label, p, text)
