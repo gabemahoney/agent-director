@@ -30,8 +30,12 @@ func TestOperationalContextSharesOwner(t *testing.T) {
 	c, _ := newTestClient(t)
 	a := c.WithOperationalContext(context.Background(), "cli", "get")
 	b := a.WithOperationalContext(context.Background(), "mcp", "status")
-	if _, err := b.GetMany(nil); err != nil {
+	got, err := b.GetMany([]string{"missing-operational-context"})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(got.Spawns) != 0 || !reflect.DeepEqual(got.NotFound, []string{"missing-operational-context"}) {
+		t.Fatalf("open view get-many = %+v; want no spawns and the missing id", got)
 	}
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
