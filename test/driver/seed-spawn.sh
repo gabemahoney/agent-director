@@ -3,6 +3,9 @@
 # Fixture catalogue: docs/architecture.md, "Docker lifecycle seed fixture".
 # Cache only the executable from the image's immutable source; each call seeds
 # the caller's reset store. No schema SQL or test case definitions live here.
+# PARAMS_JSON may include Agent (e.g. "cursor"); omitted or empty keeps the
+# factory's default Claude behavior. Agent is forwarded unchanged to WithAgent
+# so provider, coverage, capabilities and routes come from the shared factory.
 set -euo pipefail
 [[ ${AGENT_DIRECTOR_TEST_HARNESS:-} == 1 ]] || { echo 'Docker harness required' >&2; exit 1; }
 [[ $# == 2 ]] || { echo 'usage: seed-spawn.sh DB PARAMS_JSON' >&2; exit 1; }

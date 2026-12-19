@@ -1,0 +1,21 @@
+#!/bin/bash
+# Reusable Docker create-failure fixture; register in architecture-test-harness.md.
+# Future Docker cases requiring an applied failed-create restore must reuse
+# this wrapper. Select only for the invoking AD command:
+# PATH=/opt/driver/fail-create-tmux:/opt/driver/stand-in-claude:$PATH \
+#   FAIL_CREATE_RECEIPT=<case-owned-file> agent-director resume ...
+# Each new-session appends exactly "new-session\n" to FAIL_CREATE_RECEIPT,
+# then exits 71 with empty stdout and an unrecognized harmless diagnostic.
+# This selects CreateFailed / ErrTmuxSessionCreate, never timeout, duplicate
+# name, missing executable, or a process exiting after successful creation.
+# Controls must stay outside AGENT_DIRECTOR_: AD strips that namespace from
+# tmux clients. All lookup, inspection and cleanup calls use real tmux.
+for arg in "$@"; do
+    [[ "$arg" == "--" ]] && break
+    if [[ "$arg" == "new-session" ]]; then
+        printf '%s\n' new-session >>"${FAIL_CREATE_RECEIPT:?case-owned receipt required}"
+        printf '%s\n' 'fixture injected create fault' >&2
+        exit 71
+    fi
+done
+exec /usr/bin/tmux "$@"
