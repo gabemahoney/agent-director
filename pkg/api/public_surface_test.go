@@ -133,6 +133,7 @@ var aliasTargets = map[string]reflect.Type{
 	"LaunchOwner": reflect.TypeFor[api.LaunchOwner](), "ProcessIdentity": reflect.TypeFor[api.ProcessIdentity](),
 	"PaneIntent": reflect.TypeFor[api.PaneIntent](), "PaneCheck": reflect.TypeFor[api.PaneCheck](),
 	"ResumePrior": reflect.TypeFor[api.ResumePrior](), "CondResult": reflect.TypeFor[api.CondResult](),
+	"ResumeSession":         reflect.TypeFor[api.ResumeSession](),
 	"ProvisionalTranscript": reflect.TypeFor[api.ProvisionalTranscript](), "SessionHistoryEntry": reflect.TypeFor[api.SessionHistoryEntry](),
 	"InputDeliveryBackend": reflect.TypeFor[api.InputDeliveryBackend](), "InputDeliverySession": reflect.TypeFor[api.InputDeliverySession](),
 	"InputDeliveryIdentity": reflect.TypeFor[api.InputDeliveryIdentity](), "InputDeliveryAttempt": reflect.TypeFor[api.InputDeliveryAttempt](),
