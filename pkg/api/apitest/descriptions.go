@@ -54,6 +54,7 @@ type DescCase struct {
 
 	exact          string // a fixed complete description, including punctuation
 	prefix         string // a fixed introduction followed by a variable cause
+	exactCommand   string // one documented command permitted only in the exact text
 	allowRetryKill bool
 	unanswered     bool
 	heldRetry      bool     // after plain spawn's "duplicate session" carries its retry sentence like an unanswered case and names the instance id (the vanished holder, DescSessionCreateFailed with Duplicate; b.1qq)
@@ -171,6 +172,11 @@ func AssertDescription(t testing.TB, desc string, c DescCase, forbid ...string) 
 	t.Helper()
 	label := "description case " + strconv.Quote(c.Name)
 	checkPhrases(t, label, desc, c, forbid...)
+	if c.exact != "" && desc == c.exact && c.exactCommand != "" {
+		// Cursor recovery documents this command; an altered message or
+		// another command still fails equality and the normal form checks.
+		desc = strings.Replace(desc, c.exactCommand, "", 1)
+	}
 	if c.allowRetryKill {
 		desc = strings.ReplaceAll(desc, retryKillLater, "")
 	}
@@ -210,7 +216,7 @@ func AssertAgentTextCase(t testing.TB, what, text string, c DescCase) {
 func checkPhrases(t testing.TB, label, text string, c DescCase, forbid ...string) {
 	t.Helper()
 	if c.exact != "" && text != c.exact {
-		t.Errorf("%s: got %q, want %q", label, text, c.exact)
+		t.Errorf("%s: text %q does not exactly equal %q", label, text, c.exact)
 	}
 	if c.prefix != "" && !strings.HasPrefix(text, c.prefix) {
 		t.Errorf("%s: missing prefix %q in %q", label, c.prefix, text)

@@ -117,9 +117,7 @@ func checkCodexResumeGoal(client CodexGoalEnvironment, in CodexGoalInput, readFi
 		}
 		home = filepath.Join(launchHome, ".codex")
 	} else if !filepath.IsAbs(home) {
-		// CODEX_HOME is canonicalized against the process's initial cwd, not
-		// a config layer or the resolved --cd directory.
-		home = filepath.Join(base, home)
+		return codexGoalExcluded("home_unknown")
 	}
 	home, ok = codexGoalDirectory(home)
 	if !ok {

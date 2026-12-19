@@ -195,7 +195,7 @@ const (
 // Check it with AssertAgentTextCase.
 func DescReuseRecourse(site RecourseSite) DescCase {
 	req := map[RecourseSite][]string{
-		RecourseGoDoc: {sameIDOptIn, "(SpawnParams.ReuseFinished", goDocAgent, noMemory},
+		RecourseGoDoc: {sameIDOptIn, "(SpawnParams.ReuseFinished", goDocAgent},
 		RecourseTSREADME: {
 			"(../../docs/caller-contract.md#transcript-recovery)",
 			"`ResumeFromDetails` identifies a Source refusal",
@@ -204,6 +204,9 @@ func DescReuseRecourse(site RecourseSite) DescCase {
 	}[site]
 	if req == nil {
 		panic("apitest: unknown RecourseSite")
+	}
+	if site == RecourseGoDoc {
+		req = append(req, noMemory)
 	}
 	return DescCase{
 		Name:    "recovery recourse, reuse",

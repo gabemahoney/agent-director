@@ -1787,11 +1787,13 @@ Codex Start's reason for not being watched:
 
 Location is uncertain with a custom SQLite home: nonblank `CODEX_SQLITE_HOME`,
 `sqlite_home` in arguments or readable configuration, or a selected profile.
-It is also uncertain when the saved transcript lies outside the resolved
-Codex home's `sessions` folder or the launch server's environment cannot be
-read. A launch socket with no running tmux server gives `resume_goal`,
-including the first resume after a host restart. The check starts no server
-to change that result. No goal row, or a passing status such as `active`,
+It is also uncertain with a nonempty, non-absolute composed `CODEX_HOME`,
+when the saved transcript is missing or lies outside the resolved Codex home's
+`sessions` folder, or when the launch server's environment cannot be read.
+Allowing [resume](#transcript-recovery) without checking a recorded path does
+not qualify it for readiness watching. A launch socket with no running tmux
+server gives `resume_goal`, including the first resume after a host restart.
+The check starts no server to change that result. No goal row, or a passing status such as `active`,
 permits watching; it does not immediately make the row `waiting`.
 
 A caller unable to read panes stops waiting for `waiting` on
@@ -2588,11 +2590,19 @@ session with its recorded agent. [Resume From](#launch-end-resume-and-reuse)
 selects the Source's current session under the checks below.
 Cursor is covered by [Cursor operation boundaries](#cursor-operation-boundaries).
 Neither form selects an older session from `prior_sessions`, even if its file
-exists. For ordinary resume, no current `session_id` gives `ErrNoSessionId`
-before transcript lookup. Otherwise, Claude tries the current `jsonl_path` and, after any stat
-failure or when no path is recorded, recomputes the current session's path
-from the row's cwd and config directory. Codex tries only its current recorded
-path. These session/transcript refusals write and launch nothing.
+exists. For ordinary resume, no current `session_id` gives `ErrNoSessionId` before transcript
+lookup. Claude tries the current `jsonl_path` and, after any stat failure or
+when no path is recorded, recomputes the current session's path from the row's
+cwd and config directory.
+
+A Codex row with a nonempty recorded `jsonl_path` proceeds to launch
+`codex resume <session_id>` without checking that file. Codex locates the
+current session, including a compressed rollout; agent-director builds no
+replacement path. Success confirms launch, not that Codex loaded the session.
+If Codex cannot find the session, `resume` succeeds, then Codex exits and the
+row goes `missing`, or `ended` when an end report was recorded. This is not a
+synchronous `ErrJsonlMissing`. Follow [Codex exit handling](#when-a-codex-agent-exits)
+before starting fresh. Other resume guards still apply.
 
 For a distinct Source, the ordinary Target checks run first: parameter
 validation, existence, delivery/default validation, capability, finished state,
@@ -2700,14 +2710,16 @@ continues. Or, for Claude and Codex, spawn the same id with `reuse_finished`,
 the row's agent and an existing `cwd`, which starts a fresh conversation. A
 Cursor row follows the error's fresh-recovery advice instead.
 
-When the current candidates fail, `ErrJsonlNeverWritten` means the recorded
-path is empty and visible current-life history is empty. An archived entry
-for the current session itself does not count as visible history. Otherwise
-the refusal is `ErrJsonlMissing`. Ordinary resume's description lists only
-current-session attempts with source `persisted` or `fallback`, never `history`;
-adoption's description identifies the Source without listing paths. A Codex
-row with no current path and visible history gets `ErrJsonlMissing` with zero tries and
-an explanation that no transcript path is recorded for the current session.
+When Claude's current candidates fail, or a Codex row has no recorded path,
+`ErrJsonlNeverWritten` means the recorded path and visible current-life history
+are empty. An archived entry for the current session itself does not count as
+visible history. Otherwise the refusal is `ErrJsonlMissing`. Ordinary resume lists only
+current-session attempts with source `persisted` or `fallback`, never
+`history`; adoption identifies the Source without listing paths.
+An empty Codex path with visible history gives
+`ErrJsonlMissing` with zero tries and an explanation that no transcript path
+is recorded for the current session. These session/transcript refusals write
+and launch nothing.
 
 Same-agent reuse retains earlier sessions. If its new session records no
 transcript, `get` can report `transcript_status: rotated` and `resume` can

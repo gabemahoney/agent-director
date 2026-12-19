@@ -4,9 +4,9 @@ package api_test
 // (SR-8.7; b.1ba, b.v2c, b.5jm, b.nje), through the real store (whose read
 // keeps the current-id entry, so the rule is pkg/api's): the persisted path,
 // the CLAUDE_CONFIG_DIR-aware current-session fallback, and refusals that
-// never select older history (SR-6.8.9). A Codex row's check (SR-7.4)
-// tries only its current recorded path,
-// and never a path composed from its cwd and session id. Which CLAUDE_CONFIG_DIR
+// never select older history (SR-6.8.9). b.erq: Codex resumes the current
+// session by ID even when its nonempty recorded path is gone; it never
+// composes a path from its cwd and session id. Which CLAUDE_CONFIG_DIR
 // values are usable is internal/spawn's TestConfigDirUsable.
 
 import (
@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -179,7 +178,6 @@ func (historyErrStore) ListSessionHistory(string, int64) ([]api.SessionHistoryEn
 // naming the paths tried in order, with no tmux call and the row unchanged.
 func TestResumeTranscript(t *testing.T) {
 	t.Parallel()
-	fallback := func(e *histEnv) string { return "fallback " + e.recomputed(histCurrent) }
 	cases := []histCase{
 		{name: "persisted current wins over older transcript", allow: []string{"Read(/notes/persisted)"}, row: histRow{persisted: "present", entries: []histEntry{{id: "sess-older", onDisk: true}}}, want: histCurrent},
 		{name: "NULL path heals via config dir", allow: []string{"Read(/notes/fallback)"}, row: histRow{cfg: "dir", current: true}, want: histCurrent},
@@ -190,6 +188,9 @@ func TestResumeTranscript(t *testing.T) {
 		{name: "NULL path only current-id history is never written", row: histRow{entries: []histEntry{{id: histCurrent, onDisk: true}}}, wantErr: api.ErrJsonlNeverWritten},
 		{name: "NULL path only earlier-life history is never written", row: histRow{life: 1, entries: []histEntry{{id: "sess-older", onDisk: true}}}, wantErr: api.ErrJsonlNeverWritten},
 		{name: "rotation refuses older on-disk sessions", row: histRow{persisted: "present", state: store.StateWaiting}, hooks: true, wantErr: api.ErrJsonlMissing},
+		// b.erq P35: a missing rollout is not a refusal or a fresh conversation.
+		{name: "codex missing rollout without history resumes missing row", row: histRow{agent: "codex", persisted: "rotted", state: store.StateMissing}, want: histCurrent},
+		{name: "cursor missing protected transcript still refuses", row: histRow{agent: "cursor", persisted: "rotted"}, wantErr: api.ErrJsonlMissing},
 		{name: "codex current wins over older rollout", row: histRow{agent: "codex", persisted: "present", entries: []histEntry{{id: "sess-older", onDisk: true}}}, want: histCurrent},
 		{name: "codex replays unrelated stored arguments", row: histRow{agent: "codex", persisted: "present", args: `["--remote","ws://x","--model","gpt"]`}, want: histCurrent, wantPass: []string{"--remote", "ws://x", "--model", "gpt"}},
 		{name: "codex NULL path never written", row: histRow{agent: "codex", current: true}, wantErr: api.ErrJsonlNeverWritten},
@@ -203,20 +204,14 @@ func TestResumeTranscript(t *testing.T) {
 		}
 
 		for _, persisted := range []string{"", "rotted"} {
-			cases = append(cases, histCase{name: agent + " missing current " + persisted + " never opens older history after folder change",
+			tc := histCase{name: agent + " missing current " + persisted + " never opens older history after folder change",
 				row:     histRow{agent: agent, persisted: persisted, cfg: "dir", current: agent == "codex", entries: []histEntry{{id: "sess-newer", age: 1, recomputedOnDisk: true}, {id: "sess-older", age: 2, onDisk: true}}},
-				wantErr: api.ErrJsonlMissing, named: func(e *histEnv) []string {
-					var paths []string
-					if persisted != "" {
-						paths = append(paths, "persisted "+e.persistedPath())
-					}
-					if agent == "claude" {
-						paths = append(paths, fallback(e))
-					} else if persisted == "" {
-						paths = append(paths, "no transcript path is recorded for the current session")
-					}
-					return paths
-				}})
+				wantErr: api.ErrJsonlMissing}
+			if agent == "codex" && persisted != "" {
+				// b.erq: retain the row and latest ID; Codex locates its own rollout.
+				tc.want, tc.wantErr = histCurrent, nil
+			}
+			cases = append(cases, tc)
 		}
 	}
 
@@ -237,8 +232,6 @@ type histCase struct {
 	historyErr bool // the history read fails
 	want       string
 	wantErr    error // when want is ""
-	// named paths must appear in this order; notNamed must not appear.
-	named, notNamed func(e *histEnv) []string
 	// wantPass is the pass-through arguments a Codex relaunch carries before any `--`; nil skips the check.
 	wantPass []string
 }
@@ -271,6 +264,18 @@ func runHistCase(t *testing.T, tc histCase) {
 		}
 	}
 	before := e.env.columns(t, e.id)
+	history, err := apitest.ReadSessionHistoryAllLives(e.env.dbPath, e.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.env.store.afterMove(func() {
+		if row := e.env.columns(t, e.id); row.State != store.StatePending || row.SessionID != before.SessionID {
+			t.Fatalf("guarded move lost the current session: %+v", row)
+		}
+		if len(e.env.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
+			t.Fatal("create preceded the guarded pending move")
+		}
+	})
 	var trustBefore []byte
 	if e.cfgDir != "" {
 		trustBefore, _ = os.ReadFile(filepath.Join(e.cfgDir, ".claude.json"))
@@ -281,17 +286,26 @@ func runHistCase(t *testing.T, tc histCase) {
 	}
 	mark := trailMark(t)
 
-	_, err := api.Resume(s, e.env.rec, e.env.pc, e.env.cfg, e.env.storeID, e.env.clock.Now, e.env.lg,
+	res, err := api.Resume(s, e.env.rec, e.env.pc, e.env.cfg, e.env.storeID, e.env.clock.Now, e.env.lg,
 		api.ResumeParams{InstanceID: e.id, Allow: tc.allow, Delivery: ordinaryDelivery(tc.row.agent)})
 
+	if got, readErr := apitest.ReadSessionHistoryAllLives(e.env.dbPath, e.id); readErr != nil || !reflect.DeepEqual(got, history) {
+		t.Fatalf("resume changed saved history: %+v, %v; want %+v", got, readErr, history)
+	}
 	if tc.want != "" {
 		if err != nil {
 			t.Fatalf("Resume: %v; want relaunch of %s", err, tc.want)
+		}
+		if res.InstanceID != e.id {
+			t.Errorf("resumed instance = %q; want saved row %q", res.InstanceID, e.id)
 		}
 		// One create, on the row's recorded socket, resumes the chosen session.
 		c := e.env.rec.SocketCallsOf(tmux.CallCreate)
 		if len(c) != 1 || c[0].Socket != e.env.socket {
 			t.Fatalf("creates = %+v; want one on %s", c, e.env.socket)
+		}
+		if c[0].Token == "" || c[0].Token != e.env.store.moveToken {
+			t.Fatal("create did not use the guarded move's new launch token")
 		}
 		if sid, ok := resumedSession(t, c[0].Command, e.codex); !ok || sid != tc.want {
 			t.Errorf("create runs %q; want %s resuming %s", c[0].Command, map[bool]string{false: "claude --resume", true: "codex resume"}[e.codex], tc.want)
@@ -313,6 +327,11 @@ func runHistCase(t *testing.T, tc histCase) {
 		if c := e.env.columns(t, e.id); c.State != store.StatePending || c.SessionID != before.SessionID {
 			t.Errorf("row {state %v, session %v}; want pending, %v kept", c.State, c.SessionID, before.SessionID)
 		}
+		after := e.env.columns(t, e.id)
+		if !reflect.DeepEqual([]any{after.CWD, after.Agent, after.AgentArgs, after.ExtraEnv, after.JSONLPath, after.LifeNumber},
+			[]any{before.CWD, before.Agent, before.AgentArgs, before.ExtraEnv, before.JSONLPath, before.LifeNumber}) {
+			t.Errorf("resume changed saved intent or life: before %+v; after %+v", before, after)
+		}
 		assertResumeEvents(t, mark, e.id, "ad.resume.moved_to_pending")
 		if l := pendTrail(t, "ad.resume.moved_to_pending", e.id); len(l) == 1 {
 			assertAPITrailStr(t, l[0], "session_id", before.SessionID.(string))
@@ -325,37 +344,35 @@ func runHistCase(t *testing.T, tc histCase) {
 	if errors.Is(err, api.ErrJsonlMissing) && errors.Is(err, api.ErrJsonlNeverWritten) {
 		t.Errorf("err %v matches both ErrJsonlMissing and ErrJsonlNeverWritten", err)
 	}
-	msg, last := err.Error(), -1
-	if !tc.historyErr && strings.Contains(msg, "history ") {
-		t.Errorf("refusal includes historical attempts: %s", msg)
-	}
-	if e.codex && strings.Contains(msg, "fallback ") {
-		t.Errorf("Codex refusal includes a recomputed candidate: %s", msg)
-	}
-	for _, h := range tc.row.entries {
-		if h.id != histCurrent && strings.Contains(msg, h.id) {
-			t.Errorf("refusal names older session %q: %s", h.id, msg)
-		}
-	}
-	if tc.named != nil {
-		for _, p := range tc.named(e) {
-			i := strings.Index(msg, p)
-			if i < 0 {
-				t.Errorf("err %q does not name %q", msg, p)
-				continue
+	// b.erq: shared description cases retain full-string refusal equality.
+	if errors.Is(err, api.ErrJsonlMissing) || errors.Is(err, api.ErrJsonlNeverWritten) {
+		desc := apitest.DescResumeCursorTranscriptMissing()
+		if tc.row.agent != "cursor" {
+			var attempts []apitest.TranscriptAttempt
+			persisted, _ := before.JSONLPath.(string)
+			for _, candidate := range []struct{ source, path string }{
+				{"persisted", persisted},
+				{"fallback", e.recomputed(before.SessionID.(string))},
+			} {
+				if candidate.path == "" || (candidate.source == "fallback" && e.codex) {
+					continue
+				}
+				_, statErr := os.Stat(candidate.path)
+				attempts = append(attempts, apitest.TranscriptAttempt{Source: candidate.source, Path: candidate.path, Err: statErr})
 			}
-			if i < last {
-				t.Errorf("err %q names %q out of order", msg, p)
-			}
-			last = i
-		}
-	}
-	if tc.notNamed != nil {
-		for _, p := range tc.notNamed(e) {
-			if strings.Contains(msg, p) {
-				t.Errorf("err %q names %q; want it outside the visible history", msg, p)
+			desc = apitest.DescResumeTranscriptMissing(attempts...)
+			if errors.Is(err, api.ErrJsonlNeverWritten) {
+				desc = apitest.DescResumeTranscriptNeverWritten(e.id, before.SessionID.(string), attempts...)
 			}
 		}
+		token, _ := before.LaunchToken.(string)
+		forbid := []string{token, e.env.storeID}
+		for _, h := range tc.row.entries {
+			if h.id != before.SessionID {
+				forbid = append(forbid, h.id)
+			}
+		}
+		apitest.AssertDescription(t, err.Error(), desc, forbid...)
 	}
 	if n, s := len(e.env.rec.Calls()), len(e.env.rec.SocketCalls()); n != 0 || s != 0 {
 		t.Errorf("tmux calls = %d name-based, %d socket; want none on refusal", n, s)

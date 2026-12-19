@@ -446,11 +446,15 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 //     session gives ErrSessionInUse.
 //     The early read avoids transcript/tmux work; the pending claim checks
 //     again under the store's write lock. History never blocks a resume.
-//  11. For ordinary resume, Cursor validates only its saved protected
-//     gateway transcript, with no synthesized or older fallback. Other agents: JSONL must exist → otherwise
-//     ErrJsonlMissing. Pure os.Stat pre-flight; no read. Candidate
-//     resolution follows a strict precedence (decision of record,
-//     bug b.1ba):
+//  11. For ordinary resume, Cursor validates only its saved protected gateway transcript, with no
+//     synthesized or older fallback. Codex with a nonempty recorded jsonl_path
+//     delegates current-session lookup to codex resume <session id>, without
+//     statting that path: Codex may have compressed the rollout. A session
+//     Codex cannot find fails after launch, not as a transcript refusal here.
+//     Claude: JSONL must exist → otherwise ErrJsonlMissing, unless the
+//     never-written classification below applies. Pure os.Stat pre-flight;
+//     no read. Candidate resolution follows a strict precedence (decision
+//     of record, bug b.1ba):
 //     a. The persisted jsonl_path is tried first, if non-empty. If its
 //     os.Stat succeeds it wins outright — no fallback is computed.
 //     b. If jsonl_path is NULL/empty OR its os.Stat fails for ANY
@@ -475,9 +479,10 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 //     history (current life's entries minus the current session) is empty;
 //     ErrJsonlMissing covers every other case. Both messages report only
 //     current-session attempts, with sources persisted and fallback.
-//     A codex row tries only its current recorded path: no Claude path is
-//     built. With no recorded path and visible history, ErrJsonlMissing
-//     explains that the current session has no recorded transcript path.
+//     A Codex row with no recorded path makes no stat attempt and builds no
+//     Claude path. Visible history gives ErrJsonlMissing, explaining that the
+//     current session has no recorded transcript path; otherwise it gets
+//     ErrJsonlNeverWritten.
 //
 // Resume From defers session selection until the Target's lookup and exit
 // checks pass. It checks the Source's current session instead (resumeSource).
@@ -627,7 +632,14 @@ func checkResumeHolder(s ResumeStore, targetID, sessionID, from string) error {
 // the Source's resolved account folder. Ordinary resume keeps its lazy
 // HOME lookup and its existing diagnostics.
 func resumeTranscript(s ResumeStore, row Spawn, accountFolder string) (string, error) {
-	// Resolve the transcript path against a strict precedence (bug b.1ba):
+	// Codex locates the current session by ID, even if it compressed away
+	// the recorded rollout. Empty paths keep their classification below.
+	codex := row.Agent == store.AgentCodex
+	if codex && row.JSONLPath != "" {
+		return row.JSONLPath, nil
+	}
+
+	// Resolve Claude's transcript path against a strict precedence (bug b.1ba):
 	// the persisted jsonl_path wins if it stats successfully; otherwise a
 	// CLAUDE_CONFIG_DIR-aware fallback is recomputed from the row's
 	// ExtraEnv and stat'd. The fallback fires on ANY stat failure of the
@@ -645,12 +657,6 @@ func resumeTranscript(s ResumeStore, row Spawn, accountFolder string) (string, e
 			})
 		}
 	}
-
-	// A Codex row never recomputes a path: Codex's transcript path is not
-	// derived from the cwd and the session id, and there is no Claude config
-	// dir to look under. Its only candidate is the current session's
-	// persisted jsonl_path (SR-7.4).
-	codex := row.Agent == store.AgentCodex
 
 	// Fallback: recompute from the persisted CLAUDE_CONFIG_DIR (bug b.1ba)
 	// — fall back to ~/.claude via spawn.JsonlPath when the value is not
@@ -705,8 +711,8 @@ func resumeTranscript(s ResumeStore, row Spawn, accountFolder string) (string, e
 	// narrow and specific: the persisted jsonl_path was NULL/empty (the
 	// SessionStart hook found no file), AND the visible history — the current
 	// life's entries minus the entry for the row's current session id — is
-	// empty, so there is nothing to have lost. A persisted-but-rotted path, or
-	// a row whose visible history is non-empty, is the classic ErrJsonlMissing.
+	// empty, so there is nothing to have lost. A Claude persisted-but-rotted
+	// path, or a row reaching this check with visible history, is ErrJsonlMissing.
 	if row.JSONLPath == "" && len(history) == 0 {
 		return "", fmt.Errorf(
 			"%w: spawn %s session %s has produced no transcript on disk (tried %s)",
@@ -1346,6 +1352,11 @@ func launchInProgressError(row Spawn) error {
 // The Source keeps its session and its own busy-send conversation. Only
 // adoption refusals carry resume_from in their details. Recovery instructions
 // for the Target's missing session or transcript apply to ordinary resume.
+// Codex with a nonempty recorded transcript path delegates lookup to
+// codex resume <session id> without statting the path, so a compressed-away
+// rollout can still resume. Success confirms launch, not session loading;
+// if Codex cannot find the session and exits, recovery later marks the row
+// missing, or ended when its end report was recorded.
 // Cursor loads the saved latest session asynchronously, with no fresh fallback;
 // returning does not confirm runtime, load or requested mode success.
 // The instance_id is preserved; the result returns it and
@@ -1576,9 +1587,10 @@ func launchInProgressError(row Spawn) error {
 //   - ErrCwdNotADirectory: the row's saved cwd is not a directory. Nothing is
 //     written or launched; the way on is ErrCwdNotFound's.
 //   - [ErrJsonlMissing]: the latest protected Cursor transcript is unavailable,
-//     or no other-agent current-session transcript path stats successfully.
+//     Claude's current-session paths fail unless ErrJsonlNeverWritten applies,
+//     or a Codex row has no recorded path and has visible current-life history.
 //     Claude tries the recorded path and its config-dir-aware recomputation;
-//     Codex tries only the recorded path. Ordinary resume names each current-session
+//     Codex makes no stat attempt. Ordinary resume names each current-session
 //     attempt and its source. Older sessions remain listed for inspection
 //     only, even if their transcripts exist. To recover, spawn again with the
 //     same id, opting in to reuse
@@ -1588,7 +1600,8 @@ func launchInProgressError(row Spawn) error {
 //     the call. Resume never chooses an older session. An agent switch or switch back
 //     starts a new life with no memory of the earlier one.
 //   - [ErrJsonlNeverWritten]: the recorded path and visible history are empty,
-//     and no current-session candidate exists. To recover, spawn again with
+//     and, for Claude, its recomputed current-session path fails its stat check.
+//     To recover, spawn again with
 //     the same id, opting in to reuse
 //     (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent,
 //     which get shows) for a fresh conversation in the retained life.

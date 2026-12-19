@@ -389,7 +389,7 @@ func TestAdviceFollow_B4_NoSessionIdSpawnWithReuse(t *testing.T) {
 	}
 }
 
-// TestAdviceFollow_B5_JsonlMissingSpawnWithReuse: resume refuses a row whose transcript is gone; spawn the id with reuse.
+// TestAdviceFollow_B5_JsonlMissingSpawnWithReuse: resume refuses an unavailable transcript; spawn the id with reuse.
 // B5 (Go doc of ErrJsonlMissing): "the recourse is to spawn again with the same id, opting in to reuse (SpawnParams.ReuseFinished, --reuse-finished) and passing the row's agent (SpawnParams.Agent, --agent; get shows it)"
 func TestAdviceFollow_B5_JsonlMissingSpawnWithReuse(t *testing.T) {
 	// Serial: it checks every record written to the shared trail since its mark.
@@ -398,7 +398,13 @@ func TestAdviceFollow_B5_JsonlMissingSpawnWithReuse(t *testing.T) {
 	for _, agent := range advResumeRowAgents {
 		t.Run(agent+" row", func(t *testing.T) {
 			e := newKillEnv(t)
-			r := e.seedReusable(t, agentGone, reuseRowSpec{Age: rlkSettled(e), Opts: agentRowOpts(agent)})
+			opts := agentRowOpts(agent)
+			if agent == "codex" {
+				// b.erq P35: nonempty missing paths resume; an empty path with
+				// seedReusable's visible history still refuses with ErrJsonlMissing.
+				opts = append(opts, apitest.WithJsonlPath(""))
+			}
+			r := e.seedReusable(t, agentGone, reuseRowSpec{Age: rlkSettled(e), Opts: opts})
 			if err := os.Remove(r.JSONLPath); err != nil {
 				t.Fatalf("remove transcript: %v", err)
 			}

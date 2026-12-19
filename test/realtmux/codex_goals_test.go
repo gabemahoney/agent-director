@@ -50,6 +50,14 @@ func TestCodexGoalEnvironmentRealCreate(t *testing.T) {
 			home: selected, reason: "resume_goal", cause: "goal_paused",
 		},
 		{
+			// b.erq P40: the final composed value matters, even without row ExtraEnv.
+			// The guessed location holds an active goal that would wrongly pass.
+			name:   "selected_client_relative_home",
+			client: map[string]string{"CODEX_HOME": "old-user/.codex"}, selectors: []string{"CODEX_HOME"},
+			want: map[string]string{"HOME": oldUser, "CODEX_HOME": "old-user/.codex", "CODEX_SQLITE_HOME": ""},
+			home: old, reason: "resume_goal", cause: "home_unknown",
+		},
+		{
 			name:  "extra_over_global",
 			extra: map[string]string{"CODEX_HOME": selected},
 			want:  map[string]string{"HOME": oldUser, "CODEX_HOME": selected, "CODEX_SQLITE_HOME": ""},

@@ -25,6 +25,7 @@ func TestCodexReadinessContractDiagnostic(t *testing.T) {
 		{retainedV37TestProfile(t), &retainedV37CallerContractPin, "retainedV37CallerContractPin"},
 		{retainedV38TestProfile(t), &retainedV38CallerContractPin, "retainedV38CallerContractPin"},
 		{retainedV39TestProfile(t), &retainedV39CallerContractPin, "retainedV39CallerContractPin"},
+		{retainedV40TestProfile(t), &retainedV40CallerContractPin, "retainedV40CallerContractPin"},
 		{currentTestProfile(t), &callerContractPin, "callerContractPin"},
 	} {
 		t.Run(tc.profile.ID, func(t *testing.T) {
@@ -83,14 +84,19 @@ func currentTestProfile(t *testing.T) Profile {
 	return sectionTestProfile(t, currentProfileID, contractInputs, "../../../docs/caller-contract.md")
 }
 
-func retainedV38TestProfile(t *testing.T) Profile {
+func retainedV40TestProfile(t *testing.T) Profile {
 	t.Helper()
-	return sectionTestProfile(t, retainedV38ProfileID, retainedV38ContractInputs, "testdata/contracts/v38-caller-contract.md")
+	return sectionTestProfile(t, retainedV40ProfileID, retainedV40ContractInputs, "testdata/contracts/v40-caller-contract.md")
 }
 
 func retainedV39TestProfile(t *testing.T) Profile {
 	t.Helper()
 	return sectionTestProfile(t, retainedV39ProfileID, retainedV39ContractInputs, "testdata/contracts/v39-caller-contract.md")
+}
+
+func retainedV38TestProfile(t *testing.T) Profile {
+	t.Helper()
+	return sectionTestProfile(t, retainedV38ProfileID, retainedV38ContractInputs, "testdata/contracts/v38-caller-contract.md")
 }
 
 func retainedV37TestProfile(t *testing.T) Profile {
@@ -111,7 +117,7 @@ func sectionTestProfile(t *testing.T, id string, sources map[string]string, path
 }
 
 func TestCodexReadinessSectionBoundaries(t *testing.T) {
-	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), currentTestProfile(t)} {
+	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), retainedV40TestProfile(t), currentTestProfile(t)} {
 		t.Run(base.ID, func(t *testing.T) {
 			if err := base.Validate(); err != nil {
 				t.Fatal(err)
@@ -244,7 +250,7 @@ func TestCodexReadinessSectionBoundaries(t *testing.T) {
 }
 
 func TestCodexReadinessSharedLifecycleContract(t *testing.T) {
-	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), currentTestProfile(t)} {
+	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), retainedV40TestProfile(t), currentTestProfile(t)} {
 		t.Run(base.ID, func(t *testing.T) {
 			if err := base.Validate(); err != nil {
 				t.Fatal(err)
@@ -312,7 +318,7 @@ func TestCodexReadinessResumeFromContract(t *testing.T) {
 }
 
 func TestCodexReadinessSectionProfileFormats(t *testing.T) {
-	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), currentTestProfile(t)} {
+	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), retainedV40TestProfile(t), currentTestProfile(t)} {
 		t.Run(base.ID, func(t *testing.T) {
 			for _, mode := range []string{"missing-bytes", "hash-mismatch", "missing-doc-hash", "extra-input", "missing-source", "wrong-source", "budget", "wrong-id"} {
 				t.Run(mode, func(t *testing.T) {
@@ -360,7 +366,7 @@ func TestCodexReadinessSectionProfileFormats(t *testing.T) {
 }
 
 func TestCodexReadinessSectionProfileOfflineMutation(t *testing.T) {
-	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), currentTestProfile(t)} {
+	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), retainedV40TestProfile(t), currentTestProfile(t)} {
 		t.Run(base.ID, func(t *testing.T) {
 			for _, tc := range []struct {
 				name, heading, want string

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/spawn"
+	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
@@ -654,6 +656,67 @@ func TestCodexPathNamingNothingLeavesThePendingRowMissing(t *testing.T) {
 	}
 	if got := readRow(t, f.DBPath, id); got.State != "missing" || got.SessionID != nil {
 		t.Errorf("row after the sweep: state %v, session_id %v; want missing and no session", got.State, got.SessionID)
+	}
+}
+
+// b.erq P35: a missing recorded rollout reaches Codex; exit 1 without hooks
+// is observed through generic liveness after grace, keeping the saved session.
+func TestCodexResumeMissingRolloutExitWithoutHooks(t *testing.T) {
+	f := newCodexFix(t)
+	unsetEnv(t, codexHookEnv)
+	// Hold the stand-in until create/label has completed, then fail startup.
+	gate := filepath.Join(t.TempDir(), "exit-gate")
+	if err := syscall.Mkfifo(gate, 0600); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := os.OpenFile(gate, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close() //nolint:errcheck
+	standIn := program(t, "codex", "#!/bin/bash\n"+codexSharedBlock+"read -r _ < "+strconv.Quote(gate)+"\nexit 1\n")
+	f.useCodexPath(t, standIn)
+	id, session := newInstanceID("cx-resume"), newInstanceID("sess")
+	path := codexfix.RolloutPath(t, t.TempDir(), session, false)
+	if _, err := apitest.SeedSpawn(f.DBPath, id, store.StateEnded, f.CWD, "", session, false,
+		apitest.WithAgent("codex"), apitest.WithNoSubagentTracking(), apitest.WithNoPreTrust(),
+		apitest.WithTmuxSocket(f.Socket), apitest.WithJsonlPath(path)); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := f.API.Resume(api.ResumeParams{InstanceID: id})
+	if err != nil || res.InstanceID != id {
+		t.Fatalf("resume missing recorded rollout = %+v, %v; want saved conversation launched", res, err)
+	}
+	rec := codexRecordOf(f.root, id)
+	rec.waitRecorded(t)
+	if resumed, ok := rec.launch(t).Resume(); !ok || resumed.SessionID != session {
+		t.Fatalf("resume argv = %q; want current session %q", rec.nulList(t, "argv"), session)
+	}
+	row := readRow(t, f.DBPath, id)
+	st, err := store.Open(f.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close() //nolint:errcheck
+	readiness, found, err := spawn.ReadCodexReadinessRecord(st.StoreID(), row.LaunchToken.(string))
+	if err != nil || !found || readiness != (spawn.CodexReadinessRecord{Reason: "resume_goal"}) {
+		t.Fatalf("qualified missing-path readiness = %+v,%v,%v; want unwatched resume_goal", readiness, found, err)
+	}
+	if row.State != store.StatePending || row.SessionID != session || row.JSONLPath != path {
+		t.Fatalf("resumed row = %+v; want pending with saved session and path", row)
+	}
+	if _, err := writer.WriteString("exit\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitPidGone(t, rec.pid(t))
+	if got, err := f.API.Get(id); err != nil || got.State != store.StatePending {
+		t.Fatalf("read inside grace = %+v,%v; want pending", got, err)
+	}
+	agePendingLaunch(t, f.DBPath, id, 10*time.Minute)
+	got, err := f.API.Get(id)
+	if err != nil || got.State != store.StateMissing || got.SessionID != session || got.JSONLPath != path || readRow(t, f.DBPath, id).EndReportedAt != nil {
+		t.Fatalf("read after failed startup and grace = %+v,%v; want missing, saved session/path and no end report", got, err)
 	}
 }
 
