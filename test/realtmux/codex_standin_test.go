@@ -33,6 +33,8 @@ const (
 	codexVersionExitEnv      = "AD_CODEX_VERSION_EXIT"
 	codexReadinessModeEnv    = "AD_CODEX_READINESS_MODE"
 	codexReadinessReleaseEnv = "AD_CODEX_READINESS_RELEASE_FILE"
+	codexGoalStatusEnv       = "AD_CODEX_GOAL_STATUS"
+	codexAppServerRecordEnv  = "AD_CODEX_APP_SERVER_RECORD_FILE"
 
 	codexSharedBegin = "# >>> shared with test/realtmux/codex_standin_test.go"
 	codexSharedEnd   = "# <<< shared with test/realtmux/codex_standin_test.go"
@@ -49,13 +51,77 @@ const (
 // supplied log_dir (which must exist), never a product readiness record.
 // AD_CODEX_READINESS_MODE defaults to emit; delay waits at most 30 seconds on
 // an absolute release-file barrier, withhold stays live, and exit ends after
-// capture with no marker or hook. Reuse these controls in every readiness test.
+// capture with no marker or hook. App-server uses AD_CODEX_GOAL_STATUS (none
+// or a camelCase wire status), with no database; AD_CODEX_GOAL_MODE selects
+// result/error/malformed/hang/exit. An optional AD_CODEX_APP_SERVER_RECORD_FILE
+// records RPC identity and explicitly named synthetic environment keys. Reuse
+// these controls in readiness tests.
 const codexSharedBlock = codexSharedBegin + `
 # An exact version probe has no identity and no launch-side effects.
 if [[ $# == 1 && "$1" == --version ]]; then
     printf '%s\n' "${AD_CODEX_VERSION-codex-cli 0.166.0}"
     exit "${AD_CODEX_VERSION_EXIT:-0}"
 fi
+# b.xdb: helpers have no AD identity; app-server must never enter pane capture.
+for arg in "$@"; do
+    [[ "$arg" != -- ]] || break
+    [[ "$arg" == app-server ]] || continue
+    exec python3 -c '
+import json
+import os
+import signal
+import sys
+
+initialized = False
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    record = os.environ.get("AD_CODEX_APP_SERVER_RECORD_FILE", "")
+    if record:
+        with open(record, "a") as out:
+            keys = os.environ.get("AD_CODEX_APP_SERVER_RECORD_ENV_KEYS", "").split(",")
+            out.write(json.dumps({"method": method, "params": request.get("params"), "pid": os.getpid(), "argv": sys.argv[1:], "environment": {key: os.environ[key] for key in keys if key and key in os.environ}}) + "\n")
+    if method == "initialize":
+        result = {"userAgent": os.environ.get("AD_CODEX_VERSION", "codex-cli 0.166.0")}
+    elif method == "initialized":
+        initialized = True
+        continue
+    elif method == "thread/goal/get" and initialized:
+        barrier = os.environ.get("AD_CODEX_GOAL_RELEASE_FIFO", "")
+        if barrier:
+            with open(barrier) as release:
+                release.read(1)
+        mode = os.environ.get("AD_CODEX_GOAL_MODE", "result")
+        if mode == "exit":
+            sys.exit(0)
+        if mode == "hang":
+            signal.pause()
+            sys.exit(1)
+        if mode == "malformed":
+            print("not-json", flush=True)
+            continue
+        if mode == "error":
+            print(json.dumps({"id": request["id"], "error": {"code": -32603, "message": "fixture error"}}), flush=True)
+            continue
+        if mode != "result":
+            sys.exit(97)
+        status = os.environ.get("AD_CODEX_GOAL_STATUS", "none")
+        goal = None if status == "none" else {"threadId": request["params"]["threadId"], "status": status, "objective": "fixture goal"}
+        control = os.environ.get("AD_CODEX_GOAL_FILE", "")
+        if control:
+            with open(control) as source:
+                fixture = json.load(source)
+            if fixture["threadId"] != request["params"]["threadId"]:
+                print(json.dumps({"id": request["id"], "error": {"code": -32600, "message": "fixture thread not found"}}), flush=True)
+                continue
+            goal = fixture["goal"]
+        result = {"goal": goal}
+    else:
+        print(json.dumps({"id": request.get("id"), "error": {"code": -32601, "message": "unexpected fixture method"}}), flush=True)
+        continue
+    print(json.dumps({"id": request["id"], "result": result}), flush=True)
+' "$@"
+done
 # Only Docker defines the launch-only Droid checks. Version probes skip them.
 if declare -F __stand_in_codex_droid_checks >/dev/null; then
     __stand_in_codex_droid_checks "$@"
@@ -171,7 +237,7 @@ func (r codexRecord) nulList(t testing.TB, name string) []string {
 	t.Helper()
 	data, err := os.ReadFile(r.path(name))
 	if err != nil {
-		t.Fatalf("read the stand-in's %s: %v", name, err)
+		t.Fatalf("read the stand-in's %s failed (values withheld)", name)
 	}
 	s := strings.TrimSuffix(string(data), "\x00")
 	if s == "" {

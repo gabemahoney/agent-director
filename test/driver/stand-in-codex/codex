@@ -29,6 +29,14 @@
 # ignore the release file. pid means capture complete, never marker emitted.
 # The supplied -c log_dir folder must already exist. No product readiness
 # record is written here; launch capture is test evidence only.
+# b.xdb: app-server speaks stdio JSONL, before any identity-dependent capture.
+# AD_CODEX_GOAL_STATUS is none (default), active, paused, blocked, usageLimited,
+# budgetLimited or complete. No goal database is opened. AD_CODEX_GOAL_MODE is
+# result (default), error, malformed, hang or exit. Optional absolute
+# AD_CODEX_APP_SERVER_RECORD_FILE records RPC methods/params/PID/argv and only
+# the synthetic environment keys in AD_CODEX_APP_SERVER_RECORD_ENV_KEYS.
+# AD_CODEX_GOAL_RELEASE_FIFO blocks a get until the caller releases its FIFO.
+# AD_CODEX_GOAL_FILE selects a caller-owned JSON threadId/goal response fixture.
 #
 # What it records, in ${AD_CODEX_RECORD_DIR:-/tmp/stand-in-codex}/<id>/ where
 # <id> is AGENT_DIRECTOR_INSTANCE_ID (nothing is recorded when it is unset or
@@ -136,6 +144,66 @@ if [[ $# == 1 && "$1" == --version ]]; then
     printf '%s\n' "${AD_CODEX_VERSION-codex-cli 0.166.0}"
     exit "${AD_CODEX_VERSION_EXIT:-0}"
 fi
+# b.xdb: helpers have no AD identity; app-server must never enter pane capture.
+for arg in "$@"; do
+    [[ "$arg" != -- ]] || break
+    [[ "$arg" == app-server ]] || continue
+    exec python3 -c '
+import json
+import os
+import signal
+import sys
+
+initialized = False
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    record = os.environ.get("AD_CODEX_APP_SERVER_RECORD_FILE", "")
+    if record:
+        with open(record, "a") as out:
+            keys = os.environ.get("AD_CODEX_APP_SERVER_RECORD_ENV_KEYS", "").split(",")
+            out.write(json.dumps({"method": method, "params": request.get("params"), "pid": os.getpid(), "argv": sys.argv[1:], "environment": {key: os.environ[key] for key in keys if key and key in os.environ}}) + "\n")
+    if method == "initialize":
+        result = {"userAgent": os.environ.get("AD_CODEX_VERSION", "codex-cli 0.166.0")}
+    elif method == "initialized":
+        initialized = True
+        continue
+    elif method == "thread/goal/get" and initialized:
+        barrier = os.environ.get("AD_CODEX_GOAL_RELEASE_FIFO", "")
+        if barrier:
+            with open(barrier) as release:
+                release.read(1)
+        mode = os.environ.get("AD_CODEX_GOAL_MODE", "result")
+        if mode == "exit":
+            sys.exit(0)
+        if mode == "hang":
+            signal.pause()
+            sys.exit(1)
+        if mode == "malformed":
+            print("not-json", flush=True)
+            continue
+        if mode == "error":
+            print(json.dumps({"id": request["id"], "error": {"code": -32603, "message": "fixture error"}}), flush=True)
+            continue
+        if mode != "result":
+            sys.exit(97)
+        status = os.environ.get("AD_CODEX_GOAL_STATUS", "none")
+        goal = None if status == "none" else {"threadId": request["params"]["threadId"], "status": status, "objective": "fixture goal"}
+        control = os.environ.get("AD_CODEX_GOAL_FILE", "")
+        if control:
+            with open(control) as source:
+                fixture = json.load(source)
+            if fixture["threadId"] != request["params"]["threadId"]:
+                print(json.dumps({"id": request["id"], "error": {"code": -32600, "message": "fixture thread not found"}}), flush=True)
+                continue
+            goal = fixture["goal"]
+        result = {"goal": goal}
+    else:
+        print(json.dumps({"id": request.get("id"), "error": {"code": -32601, "message": "unexpected fixture method"}}), flush=True)
+        continue
+    print(json.dumps({"id": request["id"], "result": result}), flush=True)
+' "$@"
+done
 # Only Docker defines the launch-only Droid checks. Version probes skip them.
 if declare -F __stand_in_codex_droid_checks >/dev/null; then
     __stand_in_codex_droid_checks "$@"

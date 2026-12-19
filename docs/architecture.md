@@ -1826,7 +1826,7 @@ in `init`. The verb registry
 | `internal/mcp` | Stdio MCP server. `server.go` handles JSON-RPC framing (initialize, tools/list, tools/call) and optional standard instructions/current-client initialization observation through `Options`/`NewWithOptions`; default `New` omits instructions. Future consumers MUST reuse these owners. `dispatch.go::LiveDispatcher` holds a single `*pkg/api.Client` and routes each tool call to the corresponding `Client` method — no business logic of its own. Before routing, `checkParamNames` refuses an argument that is not one of the verb's manifest params with `ErrInvalidFlags` (naming the new key when the argument is an old name, see [Refusal of old names](#refusal-of-old-names)); every manifest param of every exposed verb is decoded through `decodeParams`, which refuses a wrongly typed value with `ErrInvalidFlags` too (see [Parameter names and unknown arguments](#parameter-names-and-unknown-arguments)). `expire`'s `older_than` is parsed with `pkg/api.ParseOlderThan`, the parser the CLI shares, and a value it rejects is `ErrInvalidFlags`. `classifyDispatchError` delegates to `errnames.Classify`. | stdlib; `pkg/api`; `pkg/api/manifest`; `pkg/api/errnames`. | `internal/store`; `internal/config`; `internal/tmux`; `internal/spawn`; `cmd/*`. |
 | `internal/oldnames` | The one table of the old, Claude-named public names (`Table`, one `Entry{Surface, Old, New}` per name and surface: the CLI, MCP, config and template surfaces), `Find` (exact for CLI and MCP names, letter-case-blind for config and template names, as the TOML decoder matches them), the refusal texts (`Entry.FlagText`, `KeyText`, `ConfigText`) and `RefuseFlag`, which turns the flag package's unknown-flag error into the refusal. **Must use:** every surface that refuses an old name builds its refusal from this table (see [Refusal of old names](#refusal-of-old-names)). | stdlib only (`errors`, `flag`, `strings`): a leaf package. | Every other package of the module. |
 | `pkg/api/manifest` | Defines and exposes the canonical CLI/MCP verb manifest used to keep the CLI surface, MCP tool surface, and docs in lock-step. Also holds `ReuseOptInSpelling`, the reuse opt-in's one spelling in shared advice, which `internal/spawn` builds its retry sentences on, and `TmuxSessionNameSpelling`, the session-name param's, which `pkg/api`'s list hint and `internal/spawn`'s `ErrTmuxSessionNameEmpty` description build on (see [`pkg/api/manifest` — Verb Registry](#pkgapimanifest--verb-registry)). | stdlib only — leaf package. | `internal/store`, `internal/config`, `cmd/*`, raw `database/sql`, SQL strings. The manifest is the source of truth; consumers depend on *it*, never the other way around. |
-| `internal/spawn` | Owns the parameter-resolution → validation → defaults → launch pipeline (SRD §7) and the provider-only [Codex resume goal check](#codex-resume-goal-check). Fresh supported native composer launches also use `internal/inputdelivery` preparation and its saved ordinary-input eligibility; see [Ordinary input delivery](#ordinary-input-delivery). On ordinary spawns, `ApplyDefaults` makes the collision pre-check's one `SpawnState` read and returns an `IDCheck`. Opted-in explicit-id reuse makes one early `ReadForReuse` before `Validate`; `ApplyDefaults` consumes its saved answer through `reusePreCheck`, preserving collision and read-error precedence (see [Collision pre-check](#collision-pre-check)). Builds env maps and composes Claude/Codex settings, the Cursor gateway argv and the pane-only launch adapter (see [Per-agent launch composition](#per-agent-launch-composition)). Plain spawn's `Launch` resolves the launch socket and mints the launch token (`launchid.go`: `ResolveLaunchSocket`, `ResolveScanSocket`, `NewLaunchToken`, and `ResolveQuerySocket` for a query on a row that records no socket), inserts the `pending` row with launch start, token and socket, creates and labels the session through the shared create-and-label step (`createlabel.go`: `LaunchTmux`, `CreateRequest`, `CreateAndLabel`, `CreateOutcome` / `CreateKind`), maps its failures in one place (`launch_errors.go`: `plainSpawnCreateError`, retaining a local HOME preparation cause for [HOME normalization](#pkgapi-client-lifecycle) and using the exported description builders shared by every launch verb for transport failures, `TmuxUnavailableError` (also the label scan's), `LaunchTimeoutError`, `UnlabelledSessionError`, `CreateFailedError` (with `InstanceCreateFailedError`, its form led by the instance id, for plain spawn's held name whose holder vanished) and the row sentence `RowStaysPending`, with the retry sentences `LaunchRetryRule`, `ReuseRetry` and `PlainSpawnCollides` and `ReuseOptIn`, the reuse opt-in in its one spelling, built on `manifest.ReuseOptInSpelling`; "duplicate session" is no verb error there but a `*HeldNameError` handed to `pkg/api`'s held-name path) and makes the conditional identity write (`RecordLaunchIdentity`, shared with resume and reuse). Every launch records its own process as the row's launch owner and ends that hold when it ends (`launch_owner.go`: `CurrentLaunchOwner`, `LaunchOwnerAlive`, `ReleaseLaunchOwner`, b.kdf; see "v6 columns" under [`internal/store`](#internalstore)). The one composition step for a resolved request is `ComposeLaunch` (`compose.go`): the `CreateRequest`, the row's request fields and, for a Codex launch, the pre-trust outcome its argv was built for (`ComposedLaunch{Create, Row, PreTrust}`), with no write or tmux call (Cursor verifies the selected gateway executable), shared by plain spawn's insert and reuse's reset; the parent id comes from `ParentIDFromEnv()` (the caller's `AGENT_DIRECTOR_INSTANCE_ID`), the one derivation used by the insert, the reset and resume's move. Every launch uses the shared pre-trust step `RunPreTrust` (`pretrust.go`), which plain spawn runs before its insert, reuse before its reset and resume before its move to `pending`; for a Claude agent it is `PreTrust`, whose read-modify-write of `.claude.json` runs under Claude Code's own lock on that file, taken by `lockConfig` (`configlock.go`), which waits for a held lock for at most `[pre_trust] lock_wait_seconds`, with bases from `lock_retry_first_delay_ms` and `lock_retry_max_delay_ms`; `PreTrust` passes the config table through `preTrustCwd`, which passes all three effective durations to `lockConfig`; for a Codex agent it is the outcome `CodexPreTrust` decided during composition, which touches no file and takes no lock; Cursor grants no trust and reports `failed` by default or `skipped` for `no_pre_trust`; pane-only agents always skip without a trust write; see [Workspace-trust pre-write](#workspace-trust-pre-write). The agent is part of this stage: `Resolve` merges it and the inherited-arguments owner, `Validate` runs the agent checks in a fixed order, `ComposeLaunch` sets the row's agent and starts the pane command with the Claude/Codex program (`claudeProgram(cfg)` in `launch.go`, `codexProgram(cfg)` in `codexlaunch.go`) or the Cursor gateway (`composeCursorCommand` in `cursorlaunch.go`), with pane-only agents dispatched through their adapter; a row whose agent is outside the valid set fails composition with `store.ErrRowAgentInvalid` (see [The agent: resolution, ownership and checks](#the-agent-resolution-ownership-and-checks) and [Per-agent launch composition](#per-agent-launch-composition)). The advice helpers that name an agent are `AgentSpelling`, `ReuseSpawn`, `ReuseRetry` and `ReservedHomeAlternative`. Resume's launch uses the same pieces: `ResolveRowLaunchSocket` (the row's recorded socket), `ComposeRelaunch` (the `ComposedRelaunch{Create, PreTrust}`, with no tmux call or write) and `Relaunch` (`CreateAndLabel` on that request). Reuse for every agent uses `ResolveRowLaunchSocket`, `ComposeLaunch` and `CreateAndLabel`. Cursor resume uses only the latest saved session through the shared gateway. Cursor same-agent reuse starts fresh within the current life; switches to/from Cursor start a new life, including switchback, through the shared finished-row path. The clock and the start-time reader are passed in. See [Launch identity](#launch-identity) and [Reuse of a finished id](#reuse-of-a-finished-id). | stdlib; `internal/config`; `internal/store`; `internal/inputdelivery` (native launch preparation; see [Ordinary input delivery](#ordinary-input-delivery)); `internal/tmux`; `internal/probe` (`SelfPIDNamespace` only, for the launch owner); `pkg/api/manifest` (`ReuseOptInSpelling` and `TmuxSessionNameSpelling` only); `github.com/google/uuid` for UUID4 minting and thread parsing; `database/sql` and `modernc.org/sqlite` only for the provider read in `codexgoalstore.go`; `github.com/BurntSushi/toml` for provider configuration; `internal/cursorenv`; `golang.org/x/sys/unix` (`Access`, for `CwdEnterError`) | Raw `database/sql` outside that provider read; direct access to agent-director SQLite outside `internal/store`; hook-handling code; MCP framing; ad-hoc subprocess management outside `internal/tmux`. |
+| `internal/spawn` | Owns the parameter-resolution → validation → defaults → launch pipeline (SRD §7) and the provider-only [Codex resume goal check](#codex-resume-goal-check). Fresh supported native composer launches also use `internal/inputdelivery` preparation and its saved ordinary-input eligibility; see [Ordinary input delivery](#ordinary-input-delivery). On ordinary spawns, `ApplyDefaults` makes the collision pre-check's one `SpawnState` read and returns an `IDCheck`. Opted-in explicit-id reuse makes one early `ReadForReuse` before `Validate`; `ApplyDefaults` consumes its saved answer through `reusePreCheck`, preserving collision and read-error precedence (see [Collision pre-check](#collision-pre-check)). Builds env maps and composes Claude/Codex settings, the Cursor gateway argv and the pane-only launch adapter (see [Per-agent launch composition](#per-agent-launch-composition)). Plain spawn's `Launch` resolves the launch socket and mints the launch token (`launchid.go`: `ResolveLaunchSocket`, `ResolveScanSocket`, `NewLaunchToken`, and `ResolveQuerySocket` for a query on a row that records no socket), inserts the `pending` row with launch start, token and socket, creates and labels the session through the shared create-and-label step (`createlabel.go`: `LaunchTmux`, `CreateRequest`, `CreateAndLabel`, `CreateOutcome` / `CreateKind`), maps its failures in one place (`launch_errors.go`: `plainSpawnCreateError`, retaining a local HOME preparation cause for [HOME normalization](#pkgapi-client-lifecycle) and using the exported description builders shared by every launch verb for transport failures, `TmuxUnavailableError` (also the label scan's), `LaunchTimeoutError`, `UnlabelledSessionError`, `CreateFailedError` (with `InstanceCreateFailedError`, its form led by the instance id, for plain spawn's held name whose holder vanished) and the row sentence `RowStaysPending`, with the retry sentences `LaunchRetryRule`, `ReuseRetry` and `PlainSpawnCollides` and `ReuseOptIn`, the reuse opt-in in its one spelling, built on `manifest.ReuseOptInSpelling`; "duplicate session" is no verb error there but a `*HeldNameError` handed to `pkg/api`'s held-name path) and makes the conditional identity write (`RecordLaunchIdentity`, shared with resume and reuse). Every launch records its own process as the row's launch owner and ends that hold when it ends (`launch_owner.go`: `CurrentLaunchOwner`, `LaunchOwnerAlive`, `ReleaseLaunchOwner`, b.kdf; see "v6 columns" under [`internal/store`](#internalstore)). The one composition step for a resolved request is `ComposeLaunch` (`compose.go`): the `CreateRequest`, the row's request fields and, for a Codex launch, the pre-trust outcome its argv was built for (`ComposedLaunch{Create, Row, PreTrust}`), with no write or tmux call (Cursor verifies the selected gateway executable), shared by plain spawn's insert and reuse's reset; the parent id comes from `ParentIDFromEnv()` (the caller's `AGENT_DIRECTOR_INSTANCE_ID`), the one derivation used by the insert, the reset and resume's move. Every launch uses the shared pre-trust step `RunPreTrust` (`pretrust.go`), which plain spawn runs before its insert, reuse before its reset and resume before its move to `pending`; for a Claude agent it is `PreTrust`, whose read-modify-write of `.claude.json` runs under Claude Code's own lock on that file, taken by `lockConfig` (`configlock.go`), which waits for a held lock for at most `[pre_trust] lock_wait_seconds`, with bases from `lock_retry_first_delay_ms` and `lock_retry_max_delay_ms`; `PreTrust` passes the config table through `preTrustCwd`, which passes all three effective durations to `lockConfig`; for a Codex agent it is the outcome `CodexPreTrust` decided during composition, which touches no file and takes no lock; Cursor grants no trust and reports `failed` by default or `skipped` for `no_pre_trust`; pane-only agents always skip without a trust write; see [Workspace-trust pre-write](#workspace-trust-pre-write). The agent is part of this stage: `Resolve` merges it and the inherited-arguments owner, `Validate` runs the agent checks in a fixed order, `ComposeLaunch` sets the row's agent and starts the pane command with the Claude/Codex program (`claudeProgram(cfg)` in `launch.go`, `codexProgram(cfg)` in `codexlaunch.go`) or the Cursor gateway (`composeCursorCommand` in `cursorlaunch.go`), with pane-only agents dispatched through their adapter; a row whose agent is outside the valid set fails composition with `store.ErrRowAgentInvalid` (see [The agent: resolution, ownership and checks](#the-agent-resolution-ownership-and-checks) and [Per-agent launch composition](#per-agent-launch-composition)). The advice helpers that name an agent are `AgentSpelling`, `ReuseSpawn`, `ReuseRetry` and `ReservedHomeAlternative`. Resume's launch uses the same pieces: `ResolveRowLaunchSocket` (the row's recorded socket), `ComposeRelaunch` (the `ComposedRelaunch{Create, PreTrust}`, with no tmux call or write) and `Relaunch` (`CreateAndLabel` on that request). Reuse for every agent uses `ResolveRowLaunchSocket`, `ComposeLaunch` and `CreateAndLabel`. Cursor resume uses only the latest saved session through the shared gateway. Cursor same-agent reuse starts fresh within the current life; switches to/from Cursor start a new life, including switchback, through the shared finished-row path. The clock and the start-time reader are passed in. See [Launch identity](#launch-identity) and [Reuse of a finished id](#reuse-of-a-finished-id). | stdlib; `internal/config`; `internal/store`; `internal/inputdelivery` (native launch preparation; see [Ordinary input delivery](#ordinary-input-delivery)); `internal/tmux`; `internal/probe` (`SelfPIDNamespace` only, for the launch owner); `pkg/api/manifest` (`ReuseOptInSpelling` and `TmuxSessionNameSpelling` only); `github.com/google/uuid` for UUID4 minting and thread parsing; `internal/launchenv` for private pinned exec; `internal/cursorenv`; `golang.org/x/sys/unix` (`Access`, for `CwdEnterError`) | Raw `database/sql`; direct access to agent-director SQLite outside `internal/store`; hook-handling code; MCP framing; ad-hoc subprocess management outside `internal/tmux`. |
 | `internal/tmux` | Thin client over the tmux binary, built only by `New(binary, Timeouts)` (`""` = tmux on `PATH`). Its socket-specific `LaunchEnvironment` shares the invocation and client-environment filter; see [Codex resume goal check](#codex-resume-goal-check). **Phase 1 call set (SR-2.1, Appendix F.1)**, every call taking the socket: `Lookup` (the one-invocation lookup: the server identity read `display-message -p 'ad-server<TAB>#{pid}<TAB>#{start_time}'`, then the session listing with labels, then the three `@ad_owner` scope reads; LFR H5; b.47f. The identity read answers on a server with no sessions too (tmux's `exit-empty` off), so every answer names the server that gave it. `parseLookup` takes the first line as the identity line, exactly `ad-server`, the decimal pid and the decimal start time, tab separated; then the session lines, whose pid and start time must equal the identity line's; then the scope section (LFR H6). A first line that is not an identity line, empty output included, or a session line that disagrees with it makes the answer malformed, `FailUnrecognized`), `ListPanes` (`list-panes -a`), `KillPane` (by pane id), `KillSessionID` (by session id), `SendKeysPane` (by pane id: the text call `send-keys -t <pane id> -l -- <text>`, then an optional separate `send-keys -t <pane id> Enter`; the `--` makes a text starting with `-` literal, never read as a send-keys flag; a text ending in `;` is typed whole, by the argv escape below), `CapturePaneID` (by pane id), `SetLabel` (label by id: the session label by session id and the pane label by pane id) and `NewSession` (the create with its chained `@ad_owner` and `@ad_pane` labels). **Key send (b.9o4)**, an addition beside the SR-2.1 calls, not one of them, also taking the socket: `SendKeyPane` (one named key by pane id, or encoded Claude Enter sent literally with `-l --`; see [typed transport](#ordinary-input-delivery); call kind `CallSendKey`, "key send"; `pause`'s composer clear, `send-keys`' named keys (b.146 rule 8) and Claude typed Enter; the argument comes from the calling code's fixed key names or Enter encoding, never caller text passed through) and `SendKeyPaneRepeat` (the same send with `-N <count>`, one call however many presses, the same call kind and the action timeout; a Codex row's `pause` sends `C-u` 127 times this way, and a count below 1 is sent as 1). **Terminal read:** `PaneTerminalRaw(socket, paneID, maxWait)` (`CallPaneTerminal`, "pane terminal read", bounded Action timeout) reads the pane's terminal mode; it implements the optional `api.PaneTerminalTmux` capability; see [Ordinary input delivery](#ordinary-input-delivery). **Label form (SR-3.4, SR-3.5):** `ad1 <token> <$N> <instance id> <store id>`, five fields. The store id is the writing store's `store_meta.store_id`, which callers pass from `(*store.Store).StoreID()`; it is the last field, so the instance id is everything between the third and the last space and may contain spaces. `NewSession` and `SetLabel` both take the token, the instance id and the store id; the chain passes only the instance id through the format escape below. **Pane label (SR-2.1, SR-3.5):** every created pane carries the per-pane user option `@ad_pane` = `<token> <pane id>`, so a launch whose create reply was lost can later find its own pane by token, whatever the base-index or window layout. The create sets it with a second chained step, `; set-option -p -F -t =<name>: @ad_pane '<token> #{pane_id}'`, after the `@ad_owner` step; each `;` is its own argv element on the argv route, or a separator in the stdin configuration group for forwarded values or long creates (see [Launch identity](#launch-identity)); a name for which `NeedsLabelByID` holds gets neither chained step. A failure of either chained step is the create's `FailLabel` (tmux stops the chain at the first failing step). `SetLabel(socket, sessionID, paneID, token, instanceID, storeID)` sets both labels in one invocation, `set-option -t <$N> @ad_owner '<label>' ; set-option -p -t <%N> @ad_pane '<token> <%N>'`, with the session and pane ids from the create reply; a failure may leave the session labelled and its pane not. Only the new session's one pane is labelled: a pane split from it later has no value. **Pane listing:** `ListPanes` reads `#{@ad_pane}` as the sixth and last field, the value being everything after the fifth tab, so a tab inside it cannot shift the other fields. `Pane.AdPane` is the token only when the value is exactly `<16 lowercase hex token> <pane id>` and that pane id equals the line's own `%N` (`classifyPaneLabel`); anything else gives `""`, so a window, session, global or server value borrowed through the format, which names another pane or none, never counts (the scope guard of SR-3.6). Caveat: on tmux 3.3a a server-scope `@ad_pane` (`set-option -s`) is listed on every pane in place of its own value, so while one exists only the pane that value names can report a token and every other pane reads `""`; no other pane is matched, but a pane reading `""` then does not show that its label is gone. The raw value never leaves the client, and a malformed listing's `CallError.FirstLine` is its first line cut before the pane label field (`paneListingFirstLine`). The lookup does not read `@ad_pane`. `kill`'s adoption of a lost create reply (SR-3.6) is its first reader; it also exists for the leftover-pane check (SR-3.7) and the no-pane row check (SR-11.3). A value in any other form, a four-field one included, parses as no label (`LabelNone`), except that a four-field value whose instance id ends in a space and 16 lowercase hex reads as a shorter id plus that word as its store id; and `Label.StoreID` is set only on a valid label. Typed results and failures: `Call`, `Failure`, `CallError`, `LookupAnswer`, `Session`, `Label` / `LabelKind`, `CreateReply`, `Pane`, `Timeouts`. **Argv escape (`invoke.go`):** tmux splits its argv into commands at every element ending in `;`, before any option parsing and so even after `--`: the `;` is dropped and the element ends its command, so a caller value ending in `;` followed by more elements would run those as a tmux command of the caller's choosing (`kill-server`, `run-shell <shell command>`). An element ending in `\;` is instead one argument with that backslash removed. `commandArgv(cmds ...[]string)` builds every call's argv after `-u -S <socket>` from a list of commands: a standalone `;` only between commands, and every element of every command passed through `escapeFinalSemicolon` (one backslash before a final `;`). On the argv route every value (session name, cwd, `-e` entry, the agent's command with its claude arguments at spawn and at resume, send-keys text, label values, targets) reaches its tmux command as one argument, a final `;` included, and never ends that command. The escape covers only this split: what the command then does with the argument is unchanged (format expansion is the format escape's job, below). The chain target `=<name>:` ends in `:`, so it is never escaped, and tmux matches it against the stored, unescaped name. The socket is not escaped: tmux's own option parsing consumes `-S <socket>` before the split. `HasSession` builds its argv the same way. **Must use:** every tmux call composes its argv through `commandArgv`, socket-taking calls by passing one `[]string` per command to `invoke` (`runAction`, `runData`); never put a `;` separator or a value into a tmux argv by hand. **Format escape (`create.go`):** tmux expands formats in some arguments before using them: `new-session`'s `-c` cwd (twice, by the command and again at the pane spawn, both times from the raw argument), its `-s` name, and every `set-option -F` value. In a format, `#(<cmd>)` runs `<cmd>` through the shell on the tmux server, and `#{…}` and aliases such as `#S` are replaced, so a raw cwd holding them would run a command, or start the agent in another directory, at spawn and on every resume. `escapeFormat(text)` returns text that expands back to exactly itself: each run of `#` is doubled (`##` expands to `#`), except a run directly before `[`, which tmux copies through unchanged as a style, so doubling it would add `#`. `createCommands` sends `-c` as `escapeFormat(cwd)` and the `@ad_owner` value's instance id through it, so spawn and resume start the agent in the cwd exactly as given and run nothing in it; the cwd stored on the row and reported by agent-director is the unescaped one. On the argv route the two escapes compose: `escapeFormat` adds or removes no `;`, and tmux drops the argv escape's backslash before it expands the format, so a cwd `/a#;` is sent as `/a##\;` and expands to `/a#;`. Not escaped: the `-s` name, which never holds `#` (spawn refuses one, and a default name keeps only `[A-Za-z0-9_-]`); the `-e` entries and the agent's command, which tmux does not expand; and the client's own fixed formats (`#{session_id}`, `#{pane_id}`, the identity read's, the reply and listing formats). **Must use:** every caller-controlled value in a tmux argument that tmux format-expands goes through `escapeFormat`; never double `#` by hand. Mechanics: every call runs `-u -S <socket>` first; targets are ids only (never a name or pattern); each call class (query, action, create) has its own timeout, plus the pipe-close wait (`Timeouts.WaitDelay`); data is parsed only from standard output of an exit-0 call; replies are recognised only from the first line of standard error; the client's environment has every `AGENT_DIRECTOR_*` variable and host-only key (currently `OPENROUTER_API_KEY`) removed, for every call and agent. `HasSession`'s runner receives the same filtered environment. `exec.go` owns stdout, stderr and stdin; close-on-exec active and retained read handles exist before launch. A single supervisor anchors the existing pipe wait to observed process exit or the earlier context deadline; collection and supervision join before finalization. On Linux and Darwin, a timer-closed stream may drain through real EOF only after its original collector joins and nonblocking poll reports HUP without error or invalid-descriptor flags. Both streams must be complete and error-free. Zero wait never drains; other platforms stay conservative. Held, incomplete or errored output remains `RunPipesCut`; complete output supplies positive completeness evidence under SR-2.4. Every caller must reuse this runner; the 1500 ms query and 100 ms pipe-close defaults and configured bounds remain unchanged. Socket-taking tmux calls fail with `*CallError`; `PaneTerminalRaw` can also return a device-open or termios error. Labels reach callers only classified (the raw value never leaves the client) and recognised replies only as a `Failure`; the one exception is an unrecognised reply, whose first line (trimmed, at most 200 bytes) is carried in `CallError.FirstLine`. Stdin creates withhold that diagnostic (see [Launch identity](#launch-identity)); launch-environment reads supply fixed text and never expose environment output through `FirstLine` (see [Codex resume goal check](#codex-resume-goal-check)). **Launch preflight:** future launch paths must use `spawn.CheckCreateSize` with the complete request and production client before files, trust or row mutation. It delegates to `Client.CheckNewSessionSize`; `CheckLaunchSize` supplies a default client and empty metadata for direct checks. Shared `createClientCommand` selects transport and builds the full client vector; `prepareCreateEnvironment` and `createPaneCommand` keep filtering, overrides and unset wrappers identical at preflight and create. `checkExecSize` uses saturating byte arithmetic and value-free `LaunchSizeError`; reuse these helpers rather than duplicate estimates. A positive budget is an internal test seam only. See [Launch identity](#launch-identity) for bounds and failure ordering. **Socket resolution (RN-5):** `ResolveSocket(create)` resolves the socket as tmux does (`TMUX`, then `TMUX_TMPDIR`, then `/tmp`, with tmux's per-user directory checks) and `EnsureSocketDir(socket)` creates only a missing per-user directory; refusals are `*SocketDirError` (with `SocketDirReason`), matching `ErrTmuxNotAvailable`. **Must use** `tmux.NeedsLabelByID(name)` to decide whether a session name (one containing `$` or `\`) must be labelled by id rather than by the chain; never re-implement that test. The client receives its timeouts and pipe-close wait from `pkg/api` at construction, never from `internal/config` (see [`[tmux]` timing settings](#tmux-timing-settings)); the package defines no defaults. The runner seam types (`Invocation`, `RunStatus`, `RunResult`, `Runner`) are exported for replay tests; tests install a runner only through the test-only `NewWithRunner` in `export_test.go`. The one name-based method left is `HasSession`; the name-based kill, send and capture are removed (every verb targets ids only). `HasSession` is kept on the client and on `api.TmuxClient` and matches by prefix; no verb uses it, and none may (`resume` judges its row with the lookup). `StripANSI` post-processes captures. **Shared lookup (SR-3.3, SR-3.4, SR-3.10, Appendix F.2):** `Lookup` / `Classify` in `lookup.go`, `lookup_class.go`, `lookup_holder.go` and `lookup_server.go` turn one lookup answer and a row's `Launch` into a verdict; see [Shared tmux lookup](#shared-tmux-lookup). Beside it: `unusable.go` (the unusable-name guard `Unusable`, and `RewrittenIn`), `agent_process.go` (agent-process selection `SelectAgentProcess`, judgement `JudgeProcess` and `KnownStartTime`), `pane_token.go` (`PaneByToken`, a pane found by its `@ad_pane` token), `sweep.go` (the multi-socket sweep `Sweep`, built by `NewSweep`, under one tmux budget) and `starting_session.go` (the session-age helper `SessionAge` and the starting-session rule `StartingSession`; see [Starting-session rule](#starting-session-rule-starting_sessiongo)). | stdlib (`bytes`, `context`, `errors`, `fmt`, `io`, `io/fs`, `os`, `os/exec`, `path/filepath`, `regexp`, `slices`, `sort`, `strconv`, `strings`, `sync`, `sync/atomic`, `syscall`, `time`, `unicode`, `unicode/utf8`); `golang.org/x/sys/unix`; `internal/cursorenv`; `internal/hostenv` | `internal/config` (see [`[tmux]` timing settings](#tmux-timing-settings)); `internal/probe` (the lookup's `ProcChecker` is satisfied structurally); template and store packages; shell processes (`/bin/sh`); anything other than direct `exec.Command`. |
 | `internal/hook` | Reads lifecycle payload JSON from stdin with a 32 MiB cap (1 MiB for PermissionRequest), classifies per SRD §5.2, and writes the row only through the gated store writes: a hook applies only when its parent process (`getppid()` and that pid's start time, captured once at entry) is the row's recorded pane process; otherwise it changes nothing and, for a state-tracking hook, writes one `ad.hook.ignored` (SR-22.9; see [Hooks move a row only for its own agent](#hooks-move-a-row-only-for-its-own-agent)). A subagent's or in-process teammate's SessionStart or SessionEnd (non-empty `agent_id`) is decided from the payload before any write and ignored as `subagent_event`. Main Claude end effects each recheck their entry receipt and predecessor history in their own transaction; the wake touch holds the write lock (see [Claude end-report correlation](#claude-end-report-correlation)). The main agent's current idle-prompt Notification (`notification_type` `idle_prompt`, no `agent_id`) is written through `ApplyHookWaitingIfWorking`, which returns a `working` row, or a relayed `check_permission` row none of whose requests holds it (`holdsRowSQL`; see the [row-hold rule](caller-contract.md#permission-row-holds)), to `waiting`, soft-refreshes any other, and records `idle_since` (b.svb, b.146 problem 3; see "The idle-prompt Notification" in [Event → state mapping](#event--state-mapping-srd-52)). A relayed PermissionRequest is `runRelay`'s alone: its first write records the request and the move to `check_permission` in one transaction, and it writes an answer only once confirmed in the store (b.146 step 2; see [Permission relay](#permission-relay)). On a relay-on agent a `PostToolUse` or `PostToolUseFailure` carrying a `tool_use_id` (matching no Claude or Codex request, which records none; b.wbs), the main agent's `Stop`, `StopFailure` or idle-prompt Notification, and a Claude subagent's `SubagentStop` first prove permission requests' dialogs gone (`proveRequestsGone`, through `ProveRequestsGone`; the `Stop`, `StopFailure` or idle prompt only durably eligible main requests recorded before the hook started, b.omt, the `SubagentStop` only that subagent's, b.wbs; b.146 step 2c, see "The dialog hold" under [Permission relay](#permission-relay)); then such a `PostToolUse` or `PostToolUseFailure` closes the fallen-back request with that id (`closeToolRan`, through `CloseToolRanRequests`, each relay hook judged by `HandleConfig.RelayHookGone`; b.146 rule 13), and a terminal SessionEnd's move to `ended` closes the row's open requests and running subagent entries and, on a non-Cursor row, proves every request gone, in the same transaction (the store's `applyEndedTransition`; b.146 rule 12; see [The dialog hold](#the-dialog-hold-step-2c)). A SessionStart that arrives before its launch's identity write waits for it until the launch start plus the pending grace period or 540 s after it began waiting (`sessionStartWaitCap`), whichever comes first, re-reading the row every 250 ms on the injected clock, before its final gated write (`recordSessionStart`, `waitForLaunchIdentity` in `handler.go`; see [Hooks move a row only for its own agent](#hooks-move-a-row-only-for-its-own-agent)). `HandleNoExecForm` (`noexec.go`) is the no-verb run's side: it takes the raw stdin bytes, writes `ad.hook.ignored` `no_exec_form` when they are a hook payload, and opens no store. For a `pending` row's SessionStart refused with `pid_mismatch`, and only then, `emitIgnored` reads the parent's own parent pid once (`ParentProc.PPID`) and, when it is the pane process, writes `ad.hook.pane_is_grandparent`; no read feeds the gate's decision (see "Pane is the hook's grandparent" in [Hooks move a row only for its own agent](#hooks-move-a-row-only-for-its-own-agent)). Subagent capture (`subagent.go`; see [Subagent capture](#subagent-capture)): `SubagentStart` and `SubagentStop` are known soft refreshes that `Handle` routes to the store's one-transaction subagent write, and an `Agent`-tool `PreToolUse`, `PostToolUse` or `PostToolUseFailure` and a main-agent `Stop` or `StopFailure` (with any `background_tasks` snapshot) follow their applied row write with a gated entry transaction; the receipt time of every such write is the hook's start instant (`HandleConfig.Start`), and the store reads no clock. The classifier is agent-aware: `ClassifyEvent(agent, raw)` picks the Claude, Codex or Cursor table, the agent coming only from the hook's own `--agent` argument (`ResolveAgent`; an invalid value is a hook failure through `failClosed`), and its Cursor result requires the registered current-launch binding plus CLI-injected `HandleConfig.VerifyCursor` (nil/error rejects), and its result carries the flags the handler follows, among them `SubagentCapture` (Claude only), `EndReport` and `HealsTranscript`; a Codex `SessionEnd` without `agent_id` is an end report (`applyEndReport`, through the store's `ApplyHookEndReport`) and an applied Claude or Codex hook without `agent_id` may heal the row's transcript path (`healHookTranscript`, through `HealJsonlPath`); the grandparent advice follows the row's agent (`paneIsGrandparentAdviceFor`). See [The agent-aware hook classifier](#the-agent-aware-hook-classifier). Claude's busy-send route is `busy_send_claude.go` ([The Claude route](#the-claude-route)). Exits 0 (state-tracking fail-open), except `ErrRewake` for a wake prompt written whole. | stdlib; `internal/cursorpolicy`; `internal/store`; `internal/busysend` (the Claude route); `internal/contextsource` (Claude capacity); `internal/trail`; `internal/config` (the `config.Relay` settings type and pure bounded-seconds conversion; the cmd-side wrapper loads config); `github.com/google/uuid`. The parent-process readers arrive as `HandleConfig.ParentPID` / `ParentProc`, the wait's clock and grace period as `HandleConfig.Now` and `HandleConfig.PendingGrace` (a `time.Duration`, so the package reads no `[tmux]` setting), and the relay hook's start, per-hook timeout (its `--timeout` argument) and own process identity as `HandleConfig.Start`, `RelayTimeout` and `Self` (`Start`, the hook process's first clock reading, is also a `Stop`'s, idle prompt's or `SubagentStop`'s `turn_end` cut, b.omt, and the receipt time of every subagent write), and the PostToolUse close's judge of a relay hook as `HandleConfig.RelayHookGone` (`pkg/api.RelayHookGone` with the per-OS readers, the hook's own pid namespace, `time.Now` and the effective relay window: `hookRelayHookGone`; nil closes nothing), all wired by `cmd/agent-director`; the wait sleeps on `HandleConfig.Clock` (the relay poll's `PollClock`). | `internal/spawn`; `internal/tmux`; `internal/probe`; `golang.org/x/sys/unix`; tmux calls and process ancestry walks in Claude/Codex callbacks. Callback parent readers stay injected through `HandleConfig`; Cursor pane verification stays in CLI-injected `VerifyCursor`. |
 
@@ -2967,10 +2967,6 @@ agent-director's database. Its callers use typed methods on a `*store.Store`,
 never that database's `*sql.DB`, SQL strings or driver errors:
 
 > No SQL against agent-director's database outside `internal/store`; callers use typed query primitives only.
-
-The [Codex resume goal check](#codex-resume-goal-check) has a separate,
-confined read-only path in `internal/spawn/codexgoalstore.go` for Codex's
-provider store. This exception permits no other direct database access.
 
 The feature-owned `notes`, `relay_off_prompts` and `relay_off_prompt_times`
 tables are outside this schema and the permanent core;
@@ -6067,7 +6063,13 @@ The checker reuses the following adapters and guarded stores:
   `provenance_conflict`, a watched current-launch record read through
   [the shared record reader](#per-agent-launch-composition), a recorded pane
   identity from launch or adoption, and positive evidence from
-  `inputdelivery.CodexReady` on that launch's `codex-log/codex-tui.log`.
+  `inputdelivery.CodexReady` on that launch's TUI log. Current-token native
+  authority from `ReadInputLaunch` selects its established EvidenceDir only
+  when store, instance, agent, life, socket and any bound pane identity match;
+  otherwise a missing native record uses `codex-log/codex-tui.log`. A read
+  error or invalid authority withholds readiness. The read has a one-second
+  child deadline, shortened by any caller deadline, and schedules no later
+  promotion. This bounds the added read, not the whole public call or list.
   `tmux.JudgeProcess` must then find that exact pane PID alive at its recorded
   start time; descendants, screen text and elapsed time supply no evidence.
   Retain one `CodexReadinessSample` across these observations. The writer
@@ -9701,6 +9703,11 @@ passes; the resolved absolute program and checked bytes travel in `Resolved`
 to the composer. The overlay keeps the launch-file privacy and reclamation
 path below.
 
+The goal getter must reuse `ExactProbeCommand` for an exact environment,
+preserving absent keys, and `RunProbeAndReap` to distinguish helper failure
+from unproved process-group cleanup. These share the probe's filtering,
+output and deadline owners; do not add independent subprocess management.
+
 OpenCode's adapter composes `<program> --model openrouter/<id>` and writes no
 launch files. It supplies nonsecret `OPENCODE_CONFIG_CONTENT`: only OpenRouter
 enabled, normal `edit: ask` / `bash: ask`, `autoupdate: false`, and the provider's
@@ -9731,21 +9738,29 @@ values. Other agents do not use readiness preparation.
 and version observation, using the shared probe primitives above with a
 two-second deadline and 4096-byte output bound. Its `ProgramVersion` carries
 the resolved executable into the launch and, through
-`CreateRequest.ProgramVersion`, into `inputdelivery.PrepareWithVersion`;
-failed observations also prevent a second probe. The readiness-qualified set
-contains only the whole trimmed successful output `codex-cli 0.166.0`.
-Other or unsuccessful observations record `version_unqualified` and skip
-the resume goal check. A qualified resume calls the single
-[goal check](#codex-resume-goal-check) once: pass remains watched; any
-nonempty result becomes exactly `resume_goal`, without its internal cause.
+`CreateRequest.ProgramVersion`, into `inputdelivery.PrepareWithReadiness`;
+failed observations also prevent a second probe. Readiness watches any resolved
+executable regardless of version-probe output; an unresolved executable records
+`executable_unavailable`. Retained `version_unqualified` records remain readable,
+but new Starts never produce that reason. A resume calls the single
+[goal check](#codex-resume-goal-check) once: pass remains watched; uncertainty
+becomes `resume_goal`, without its internal cause. Unproved helper cleanup is
+fatal before launch files, pre-trust or pending-state mutation.
 Native input's separate 0.159.2 qualification is unchanged.
+
+The TUI marker is experimental, retained under the approved provider-interface
+exception because research found no documented interactive ready-for-input
+signal across Codex 0.166–0.179. If Codex removes it, automatic readiness fails
+safe: rows remain pending for a person. It is not a stable provider contract.
 
 `CodexReadinessRecord` describes `codex-readiness.json` in
 `ComposedLaunch.Files` or `ComposedRelaunch.Files` for one store ID and launch
 token: `watched=true` requires an empty `reason`; `watched=false` requires a
-nonempty reason, an open string. A watched launch also describes `codex-log/` in
-the composition's `Directories` and passes `codexSettingsInput.LogDir` to
-`CodexSettingsArgs`.
+nonempty reason, an open string. A watched launch describes a fallback
+`codex-log/` directory and passes `codexSettingsInput.LogDir` to
+`CodexSettingsArgs`. Native preparation instead shares its existing EvidenceDir
+log with readiness, preserving the persisted native Launch/Capability shape
+and writer/intent locks. The unused fallback directory may remain empty.
 Composition runs no process and writes no file. Its generated environment
 stays separate from saved `ExtraEnv` caller/template intent, so replay cannot
 accumulate directives; the logging rules live in
@@ -9957,56 +9972,105 @@ pre-trust outcome at the same two entry points.
 ### Codex resume goal check
 
 `spawn.CheckCodexResumeGoal` (`internal/spawn/codexgoals.go` and
-`codexgoalstore.go`) is the single reusable check of Codex's undocumented,
-version-pinned goal store. Callers must qualify Codex 0.166.0 separately and
-reuse this check rather than add a resolver or store reader.
-`ResolveCodexResumeReadiness` calls it only after that qualification.
+`codexgoalrpc.go`) owns the documented `thread/goal/get` adapter. Callers must
+reuse it rather than read Codex configuration or databases themselves.
+`CodexGoalInput` carries the resolved program, prospective resume arguments,
+thread ID, cwd and selected environment. `CodexGoalResult` carries an empty
+reason for pass, `resume_goal` for uncertainty, or a fatal cleanup error.
+Diagnostic causes contain no raw provider output, values, paths or goal text.
 
-`CodexGoalInput` describes the prospective resume: saved `ExtraEnv`, `CWD`,
-canonical thread `SessionID` and `TranscriptPath`, replayed `Args` from
-`CodexRelaunchArgs`, actual launch `Socket` and the creating process's
-`ClientEnv`. `CodexGoalResult.Reason` is empty for pass or `resume_goal` for
-exclusion; `Cause` is a fixed internal diagnostic containing no paths, raw
-errors, environment/configuration values or goal text. Missing environment
-capability (`CodexGoalEnvironment`) is uncertainty, not permission to guess.
+**Must use:** `tmux.Client.LaunchEnvironment` with a nil names slice to select
+one complete environment snapshot. Explicit extras win over filtered client
+values selected by `update-environment`, then globals; empty and absent remain
+distinct. A typed no-server/no-socket result on the selected socket uses the
+filtered creating environment plus extras without starting a server. Denied,
+timed-out, malformed or unsupported reads remain uncertain. The helper removes
+AD identity and host-only credential entries and applies the launch's BASH_ENV
+policy. The same selected map reaches the actual pane through the pinned
+create path below; it never enters saved ExtraEnv.
 
-**Must use:** `tmux.Client.LaunchEnvironment` for the launch socket's globals
-and `update-environment` composition. Explicit `extra_env` wins, then selected
-filtered client values or their explicit absence, then globals. Empty values
-remain distinct from unset values. This reader reuses tmux's invocation,
-query timeout and create-environment filter; it parses the server's output as
-data, never shell code, and creates no server or session. Failed or unsupported
-reads, including no running server on that socket or nonliteral update
-selectors, yield `resume_goal`.
+`ReadCodexArgs` projects supported config and feature options into
+`codex --strict-config … --enable goals app-server`. Only the lookup helper
+enables goals: it omits explicit Goals toggles from that projection, retains
+raw config and unrelated feature options, and appends its own public enable.
+The saved arguments and pane feature settings stay unchanged. Managed
+force-off and every lookup error still give `resume_goal`, without parsing
+error prose or skipping the getter. Unsupported argument contexts fail safe
+instead of guessing equivalent config loading. Codex owns configuration and
+storage resolution, including custom SQLite homes. The owned stdio exchange
+is initialize → initialized → thread/goal/get; it never loads or resumes a
+thread, mutates a goal or starts a turn. The app-server launcher remains
+experimental: losing it withholds resume readiness with `resume_goal` and
+leaves the row pending for a person. The accepted
+[paused-goal/config-disabled limit](caller-contract.md#pending-rows-and-startup-screens)
+can exclude a pane that would show no goal dialog.
 
-The composed nonempty `CODEX_HOME`, else `HOME/.codex`, selects the home;
-a relative `CODEX_HOME` resolves against the saved folder. `ReadCodexArgs`
-reads the replayed options to select the effective folder (`-C` / `--cd`
-relative to the saved folder). Unresolved directories, a transcript not
-canonically beneath that home's `sessions`, nonblank `CODEX_SQLITE_HOME`, an
-argument setting `sqlite_home` or a selected profile make location unknown.
-A `sqlite_home` key or malformed TOML in a readable listed system, home or
-working-folder/ancestor configuration file also makes location unknown.
-Absent or unreadable listed files are skipped.
-`codexgoals.go` owns the complete path/option list; no fallback store search is
-allowed.
+An explicit null goal or `active`, `budgetLimited` or `complete` passes.
+Paused, blocked, usage-limited, unknown or malformed answers do not. The
+parser checks correlation and thread identity, rejects duplicate members,
+and keeps a pass provisional through exit and complete final-output validation.
+Well-formed notifications and additive fields are allowed. Exchange, clean
+exit, forced process-group cleanup and pipe closure are bounded at 10 seconds,
+6 seconds, 2 seconds and 200 milliseconds respectively. Unproved cleanup is
+fatal before any launch mutation. A pass is a snapshot, not protection against
+concurrent goal changes or other startup views.
 
-Only `<composed Codex home>/goals_1.sqlite` is opened. One read transaction
-validates the qualified `thread_goals` column shapes and makes one
-parameter-bound thread lookup, checking typed row values. It uses ordinary
-`mode=ro` locking with zero busy timeout and no retry, closing all handles
-before return and any later launch. It never creates a store, writes goal
-data or main-file bytes, migrates, repairs, changes journal mode or checkpoints.
-Ordinary WAL/SHM coordination is allowed; `immutable` and `nolock` reads are
-forbidden because they can lose committed WAL evidence.
+### Private pinned launch environment
 
-`paused`, `blocked` and `usage_limited` yield `resume_goal`, as do unknown
-location and missing, busy, unusable or undecodable store data. Other decodable
-statuses (`active`, `budget_limited`, `complete`) or no matching row pass.
-A pass describes the observed snapshot, not a reservation against concurrent
-goal changes or proof against other startup views. The check uses no
-agent-director store opener, changes no rows, interprets no readiness record,
-launches nothing and types no input.
+`internal/launchenv` owns the private adapter protocol. Launchers must reuse
+`Build`, `CaptureExecutable` and `Dispatch`; tmux callers must reuse
+`NewSessionWithPinnedEnvironment` and `CheckPinnedNewSessionSize`, which share
+the final preparation and size accounting. Never put selected environment
+values in a pane command. Resume captures the adapter-capable running image
+once before launch files or pending mutation, using retained-generation
+capture. No PATH or installed-binary fallback is allowed. A loose build's
+captured path remains mutable. Library embedders without an adapter-capable
+image refuse this path. Only the AD CLI registers adapter capability.
+Tests use the [adapter fixture](architecture-test-harness.md#adapter-capable-test-processes).
+
+Linux capture inspects ELF metadata and refuses `PT_INTERP`, non-ELF images
+and open/read/parse/close failures with `launchenv.UnavailableError` and its
+fixed message, before composing launch files or transporting aliases.
+Release Linux binaries are static.
+
+The argv carries the private `__ad_private_launch_env_v1` marker,
+alias-to-target name mappings, a separator and the original provider argv.
+Selected environment values travel only as private new-session `-e` entries
+on the tmux client's stdin. Neither these values nor their assignments enter
+the bootstrap argv or retained `pane_start_command`; provider arguments keep
+their ordinary visibility. No payload file is created, and the selected
+snapshot never enters AD records. Shared size checks account for aliases,
+both argv vectors and envp.
+
+On macOS, `Build` prefixes the adapter vector with protected `/bin/sh -p`.
+The fixed positional exec preserves arguments and PID; the protected launch
+bounds `DYLD_` controls with SIP on, and `-p` suppresses shell startup
+environment processing. There is no guarantee with SIP off, and this route
+is not yet proven on a real Mac ([follow-up](https://github.com/gabemahoney/agent-director/issues/126)).
+The shared preflight/final size owner charges this prefix too. Other
+platforms are outside the [release matrix](#supported-platforms-v1); their
+direct adapter route claims no loader protection.
+
+`Dispatch` is the first branch of CLI main, before ordinary configuration,
+store, trail or version setup. Go runtime and linked package initialization
+still precede it. Bootstrap GODEBUG, GOMEMLIMIT, GOGC, GOMAXPROCS and
+GOTRACEBACK are supplied neutral values; selected originals are restored only
+to the provider. These Go controls supplement the platform startup bounds
+above.
+
+The adapter rebuilds envp from only the selected targets plus fresh TMUX,
+TMUX_PANE and TERM. Late globals and bootstrap aliases do not reach the
+provider; selected PATH/SHELL/PWD and explicit empty values survive.
+`syscall.Exec` preserves PID and treats paths containing `=` as opaque.
+Malformed payloads or failed exec exit 126 with a fixed redacted refusal,
+without ordinary CLI fallthrough. Missing adapter capability refuses before
+launch files or pending mutation.
+
+Aliases remain in the tmux session environment for the session lifetime,
+subject to the existing same-user environment and tmux debug-log boundary.
+The adapter does not erase that environment or protect additional panes
+created by an operator. AD creates no additional panes on this path. Never
+log the selected map or copy session environment values into diagnostics.
 
 ### Shared agent argument readers and resume extraction
 
@@ -11768,7 +11832,7 @@ before its move and returns `ErrTmuxSessionCreate`, leaving the row untouched.
 Earlier read-only pre-launch lookups still apply.
 
 `CheckCreateSize` must use `normalizeClaudeConfigEnv` before measuring a
-Claude request, matching normalization after `PrepareWithVersion` and charging
+Claude request, matching normalization after `PrepareWithReadiness` and charging
 the empty selection's unset wrapper (see [Workspace-trust pre-write](#workspace-trust-pre-write)).
 
 `tmux.Client.CheckNewSessionSize` measures the actual configured tmux binary,
@@ -12690,7 +12754,7 @@ the settings, pre-trust and the row all carry it, and a tmux server
 started with another environment cannot give the pane another file. A
 key in `extra_env` always wins, an empty value meaning unset. The saved
 selection retains that empty marker. **Must use:** early size checks and
-`CreateAndLabel` after `inputdelivery.PrepareWithVersion` must call
+`CreateAndLabel` after `inputdelivery.PrepareWithReadiness` must call
 `normalizeClaudeConfigEnv` (`internal/spawn/env.go`). It copies a Claude
 request's environment, removes the empty selector and adds it to `UnsetEnv`,
 preserving existing unsets and the nil-list fallback to `ExcludeEnv`.
@@ -12759,7 +12823,7 @@ launch's or row's extra env decides whether to use it with
 the value a claude launch runs under reads the launch's or row's extra
 env: `launchExtraEnv` is the only reader of agent-director's own
 `CLAUDE_CONFIG_DIR` for this, besides the context statuslines
-(`contextsettings.go`) and `inputdelivery.PrepareWithVersion`, so a resume's launch
+(`contextsettings.go`) and `inputdelivery.PrepareWithReadiness`, so a resume's launch
 environment and pre-trust follow its row. No reader derives
 a path from an `extra_env` `HOME`: it is a reserved key (see [Reserved
 `HOME` in `extra_env`](#reserved-home-in-extra_env-bnas)), so do not add
@@ -13822,7 +13886,7 @@ Enter-retry advice. `sendKeysAction` records possible paste delivery as
 
 `ComposeLaunch` sets `CreateRequest.OrdinaryInputSafe` from
 `inputdelivery.SafeArgs`; relaunches do not acquire a fresh-composer contract.
-`CreateAndLabel` calls `inputdelivery.PrepareWithVersion` before starting tmux.
+`CreateAndLabel` calls `inputdelivery.PrepareWithReadiness` before starting tmux.
 After checking safe fresh-launch arguments and valid store/token identity,
 it reuses `CreateRequest.ProgramVersion`, including unsuccessful observations;
 only an absent observation calls `ObserveProgramVersion`.
@@ -13841,7 +13905,7 @@ environment when set, otherwise process HOME, through
 `CLAUDE_CONFIG_DIR` comes from the launch environment (an explicit empty
 value wins), otherwise this process's environment. An empty selection uses
 `<effective-home>/.claude` only for keybindings and transcript inspection.
-`PrepareWithVersion` pins `HOME` and returns the selection, including an empty marker,
+`PrepareWithReadiness` pins `HOME` and returns the selection, including an empty marker,
 which `normalizeClaudeConfigEnv` must turn into a true pane unset before
 creation. Exporting the derived inspection root would relocate the global
 `.claude.json`; leaving the selector to tmux could launch under a different
@@ -20892,11 +20956,13 @@ another process (a Codex row's takes no lock), at most `[pre_trust] lock_wait_se
 [Workspace-trust pre-write](#workspace-trust-pre-write)), is separate
 and comes on top.
 
-Codex readiness preparation adds one bounded version probe and, when qualified,
-up to two goal-environment queries. `resumeDelegateBudget` reserves
-`2Q + 2W + 3 s` for them (the probe has a two-second limit and bounded pipe
-close), alongside its existing store/pre-trust/return allowances. Discovery
-and setup spend the same captured outer deadline; no phase resets it.
+Codex readiness preparation adds one bounded version probe and, when an
+executable resolves, up to two goal-environment queries and the goal helper.
+`resumeDelegateBudget` reserves `2Q + 2W + 3 s + CodexGoalTimeout` for them
+(the probe has a two-second limit and bounded pipe close), alongside its
+existing store/pre-trust/return allowances. The helper allowance covers
+exchange, exit and cleanup as described in the [goal check](#codex-resume-goal-check).
+Discovery and setup spend the same captured outer deadline; no phase resets it.
 
 ### Switching Resume
 
@@ -27145,8 +27211,8 @@ Reuse `RuleSet(id)` for valid rules and `ReadEnv(t, path)` for environment captu
 
 ### codexfix: Codex's own files and launch command (reusable test fixture)
 
-`internal/testsupport/codexfix` owns Codex file paths, goal-store fixtures and
-launch-command readers, so tests reuse provider shapes rather than rebuild them.
+`internal/testsupport/codexfix` owns Codex file paths, launch-command readers
+and goal-query fixtures, so tests reuse provider shapes rather than rebuild them.
 
 - `RolloutPath(t, codexHome, sessionID, present, content ...[]byte) string` returns the rollout
   (transcript) path Codex gives `sessionID` under `codexHome`:
@@ -27160,31 +27226,17 @@ launch-command readers, so tests reuse provider shapes rather than rebuild them.
   `t.TempDir()`. A Codex folder is always under a temp directory in a test,
   never `~/.codex`.
 
-It is a leaf package using the existing TOML decoder, SQLite driver and UUID
-library. It imports no production or other test-support package (`storefix`
-imports it, never the reverse), and no production package imports it.
+It is a leaf package using the existing TOML decoder and UUID library.
+It imports no production or other test-support package (`storefix` imports
+it, never the reverse), and no production package imports it.
 
 **Must use:** a test that needs a Codex rollout path, present or not (the
 transcript path of a Codex hook, the path a Codex row records or heals),
 builds it with `codexfix.RolloutPath` or `TempRolloutPath`; do not format a
 rollout file name by hand, and do not point a test at a real Codex folder.
 
-**Goal stores** (`goals.go`). `SeedGoalStore(codexHome, threadID, status)`
-returns the created `goals_1.sqlite` path and an error, closing its connection
-before return. It owns the `rust-v0.166.0` `thread_goals` DDL and creates a WAL
-store with the chosen status, or no row for `NoGoal` (`"none"`). Supply a
-canonical thread UUID and an explicit absolute, caller-owned temporary Codex
-home; it reads no ambient home and never overwrites an existing database.
-`UpdateGoalStatusWAL(path, threadID, status)` commits a status change with
-automatic checkpointing disabled and returns a retained writer's close
-function and an error. Close that writer before cleaning up the fixture;
-consumers own directory cleanup.
-
-**Must use:** Go goal-store tests reuse these seed/WAL controls and the rollout
-helpers above, never duplicate the schema or copy live databases. For committed
-WAL visibility, assert that the reader sees the updated status while the main
-file still holds the seed's bytes. Contention uses
-[`sqlitelockfix`](#storefix-seeders-reusable-test-fixtures).
+[Goal-query and mixed-reader registrations](architecture-test-harness.md#codex-goal-query-and-mixed-reader-fixtures-reusable-test-fixtures)
+live in the test-harness reference.
 
 **A captured turn end** (`rollout_turn.go`). `ErroredTurn` is a
 `RolloutTurn`: a Codex 0.159.2 rollout trimmed from a real turn that ended
@@ -31615,9 +31667,7 @@ in-process.  A thin CLI wrapper is the minimal seam that avoids duplicating
 store-schema knowledge and state-machine details in a second language.
 
 **Seeding sources.** The CLI seeds agent-director stores through `pkg/api/apitest`
-(`SeedSpawn` and its options), Codex goal stores through
-[`codexfix.SeedGoalStore`](#codexfix-codexs-own-files-and-launch-command-reusable-test-fixture),
-and fake-tmux tables through
+(`SeedSpawn` and its options) and fake-tmux tables through
 `internal/testsupport/faketmuxfix` with label values from `tmuxfix`'s
 builders; it copies no schema and writes no row or label by hand. It is not
 linked into the production binary and adds no product verb.
@@ -31644,7 +31694,7 @@ emptiness on success means a non-empty stderr is an unambiguous failure signal.
 | `seed-permission-request` | `--store`, `--spawn-id`, `--tool`, `--created-ago-seconds` (backdates `created_at`; past the relay window the request has fallen back), `--hook-gone-ago-seconds` (records `hook_gone_at` that long ago), both through `apitest.AgePermissionRequest` | `{"request_id": <number>, "request_token": "..."}` |
 | `seed-template` | `--templates-dir`, `--name`, `--body` | `{"path": "..."}` |
 | `seed-empty-store` | `--store` | `{"path": "..."}` |
-| `seed-codex-goal` | Required: `--codex-home` (absolute caller-owned temporary home), `--thread-id` (canonical UUID), `--status` (`active`, `paused`, `blocked`, `usage_limited`, `budget_limited`, `complete`, or `none` for no row); no positional arguments | `{"path": ".../goals_1.sqlite"}` |
+| `seed-codex-goal` | [Flags and required use](architecture-test-harness.md#synthetic-codex-goal-responses) | Defined in the linked contract. |
 | `seed-droid-guard` | `--root` (caller-owned fixture directory) | `{"list": "...", "config": "..."}`: Path List and its `[launch]` config line through `droidfix.CreateGuard`; built CLI calls use their real Guard. |
 | `seed-row-session` | `--store`, `--id`, `--capture` (the row's pane's capture text; empty uses the fake's default), `--tables-dir` (default `$FAKE_TMUX_TABLES`, else the table beside the socket) | `{"socket": "...", "session_id": "...", "pane_id": "...", "table": "..."}` |
 | `seed-read-surface-store` | `--store`, `--writer-pid` (long-lived caller; b.3ie: the read-surface goldens' store, through `apitest.SeedReadSurfaceStore`) | `{"ids": [...], "settled": {"<raw state>": "<settled state>", ...}, "settled_confirmations": {"<id>": {...}, ...}}`: the row ids in seeding order; per raw state, the settled state its rows were scrambled to, which a read with a settle time reports; and per row the state record that read reports (`apitest.ReadSurfaceSettledConfirmation`) |
@@ -31653,10 +31703,6 @@ emptiness on success means a non-empty stderr is an unambiguous failure signal.
 | `seed-subagent` | `--store`, `--instance-id` (an existing row; both required, else exit 1 with `<flags>: required` on stderr and nothing written), `--subagent-id` (a UUID when empty), `--state`, `--close-reason`, `--session-id`, `--type`, `--description`, `--model`, `--tool-use-id`, `--run-mode` (each applied when non-empty), `--parent-type` and `--parent-id` (both or neither), `--first-started-at-ms`, `--started-at-ms`, `--stopped-at-ms`, `--lost-at-ms` (each applied when given), `--confirmed` (default true: a record; false: an unconfirmed observation that `list-subagents` never returns), all through `apitest.SeedSubagent` | `{"instance_id": "...", "subagent_id": "..."}` |
 | `seed-pause-surface` | `--store` (created when missing), `--id`, `--shape` (an `apitest.PauseSurfaces` name: `not_waiting`, `exit_uncertain`, `failed_cause`), all through `apitest.SeedPauseSurface` | `{"instance_id": "...", "err_details": {...}}`: the shape's exact `err_details` |
 | `json-schema` | — | machine-readable result-shape map for all subcommands |
-
-**Must use:** TypeScript and Docker goal-store fixtures use `seed-codex-goal`,
-available through the existing `/work/source/bin/ts-helper` Docker route.
-The caller supplies the isolated home and owns its cleanup.
 
 **Must use:** TypeScript Droid launch fixtures use `seed-droid-guard` for
 their Path List/config line; the caller owns the root and its cleanup.

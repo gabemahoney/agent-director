@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gabemahoney/agent-director/internal/launchenv"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
@@ -25,6 +26,11 @@ func TestLongLaunchProcessDelivery(t *testing.T) {
 				unsetEnv(t, codexHookEnv, "CODEX_HOME")
 				stub := program(t, "recording-agent", codexStubScript)
 				f := newSpawnFix(t, "[launch]\nclaude_path = "+strconv.Quote(stub)+"\ncodex_path = "+strconv.Quote(stub))
+				var adapter string
+				if shape == "codex-arg" && verb == "resume" {
+					// b.xdb: reach the long-create checks through the real adapter.
+					adapter = useCodexEnvironmentAdapter(t)
+				}
 				payload := strings.Repeat("x", 30000)
 				p := api.SpawnParams{InstanceID: newInstanceID("long"), Agent: "claude", AgentArgs: []string{"--append-system-prompt", payload}}
 				if shape == "codex-arg" {
@@ -63,6 +69,22 @@ func TestLongLaunchProcessDelivery(t *testing.T) {
 				}
 				r := codexRecordOf(root, p.InstanceID)
 				r.waitRecorded(t)
+				if adapter != "" {
+					row := readRow(t, f.DBPath, p.InstanceID)
+					pane, ok := row.PaneID.(string)
+					if !ok {
+						t.Fatal("long Codex resume did not record a pane")
+					}
+					start := f.format(t, pane, "#{pane_start_command}")
+					if !strings.Contains(start, adapter) || !strings.Contains(start, launchenv.Marker) || !strings.Contains(start, launchenv.AliasPrefix) {
+						t.Fatal("long Codex resume did not use the built adapter and aliases")
+					}
+					// The transformed pane command must still cross the 8192-byte
+					// argv route boundary with the full 30000-byte operand present.
+					if len(start) <= 8192 || !strings.Contains(start, payload) {
+						t.Fatalf("long adapter command lost its operand/boundary: bytes=%d", len(start))
+					}
+				}
 				if shape == "claude-env" {
 					if got, ok := r.env(t, "LONG_LAUNCH_VALUE"); !ok || got != payload {
 						t.Fatalf("launched process env: present=%v bytes=%d; want exact 30000 bytes", ok, len(got))

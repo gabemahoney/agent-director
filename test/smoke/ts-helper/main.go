@@ -27,8 +27,9 @@
 //	                     default; --subagent-id is generated if empty).
 //	seed-template        Write a .toml template file.
 //	seed-empty-store     Initialise a fresh SQLite store.
-//	seed-codex-goal      Create a qualified WAL goal fixture at --codex-home,
-//	                     for --thread-id and --status (none means no row).
+//	seed-codex-goal      Write the shared stand-in JSON goal response at --codex-home,
+//	                     for --thread-id and camelCase --status (none means null);
+//	                     pass its path through AD_CODEX_GOAL_FILE.
 //	seed-row-session     Write a seeded row's own labelled session and pane
 //	                     into test/fake-tmux's table for the row's socket
 //	                     (--capture sets the pane's capture text;
@@ -630,7 +631,7 @@ func cmdSeedEmptyStore(args []string, stdout, stderr io.Writer) int {
 // result fields and their JSON types.  This is intentionally a simple
 // observability aid rather than a full JSON Schema document.
 var resultSchemas = map[string]map[string]string{
-	"seed-codex-goal":       {"path": "string"},
+	"seed-codex-goal":       {"path": "string"}, // shared stand-in JSON response, not a Codex store
 	"seed-droid-guard":      {"list": "string", "config": "string"},
 	"install-write-failure": {"handle": "string"},
 	"remove-write-failure":  {"handle": "string"},

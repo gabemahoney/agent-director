@@ -19,21 +19,37 @@ type createSizeChecker interface {
 	CheckNewSessionSize(string, string, string, map[string]string, []string, string, string, string, []string, []string, []string, uint64) error
 }
 
+type pinnedCreateSizeChecker interface {
+	CheckPinnedNewSessionSize(string, string, string, map[string]string, []string, string, string, string, string, []string, []string, []string, uint64) error
+}
+
 // CheckCreateSize checks the complete composed request before files, pre-trust
 // and the row mutation. The client, when supplied, provides its actual binary;
 // injected doubles without an exec use the default tmux binary. Native
 // preparation still needs the defensive check at create.
 func CheckCreateSize(req CreateRequest, clients ...LaunchTmux) error {
 	req = normalizeClaudeConfigEnv(req)
+	unset := req.UnsetEnv
+	if unset == nil {
+		unset = req.ExcludeEnv
+	}
+	if req.PinnedEnvironment {
+		var checker pinnedCreateSizeChecker = new(tmux.Client)
+		if len(clients) > 0 {
+			if actual, ok := clients[0].(pinnedCreateSizeChecker); ok {
+				checker = actual
+			}
+		}
+		if err := checker.CheckPinnedNewSessionSize(req.Socket, req.Name, req.CWD, req.Env, req.Command, req.EnvironmentAdapter, req.Token, req.InstanceID, req.StoreID, req.ExcludeEnv, unset, req.ForwardEnv, 0); err != nil {
+			return &LaunchPreflightError{cause: err}
+		}
+		return nil
+	}
 	var checker createSizeChecker = new(tmux.Client)
 	if len(clients) > 0 {
 		if actual, ok := clients[0].(createSizeChecker); ok {
 			checker = actual
 		}
-	}
-	unset := req.UnsetEnv
-	if unset == nil {
-		unset = req.ExcludeEnv
 	}
 	if err := checker.CheckNewSessionSize(req.Socket, req.Name, req.CWD, req.Env, req.Command, req.Token, req.InstanceID, req.StoreID, req.ExcludeEnv, unset, req.ForwardEnv, 0); err != nil {
 		return &LaunchPreflightError{cause: err}

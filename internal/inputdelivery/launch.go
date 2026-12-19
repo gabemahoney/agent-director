@@ -49,6 +49,13 @@ func Prepare(id Identity, command []string, env map[string]string, safe bool, pe
 // Callers must launch observed.Program when resolution succeeded, even when
 // the version is unsupported by native input delivery.
 func PrepareWithVersion(id Identity, command []string, env map[string]string, safe bool, observed *ProgramVersion, persistence ...Persistence) ([]string, map[string]string, error) {
+	return PrepareWithReadiness(id, command, env, safe, observed, false, persistence...)
+}
+
+// PrepareWithReadiness enables startup logging alongside native input logging.
+// Both readers use the existing EvidenceDir: changing the strict persisted
+// capability shape or its native log/lock paths would break older AD readers.
+func PrepareWithReadiness(id Identity, command []string, env map[string]string, safe bool, observed *ProgramVersion, readiness bool, persistence ...Persistence) ([]string, map[string]string, error) {
 	if len(command) == 0 {
 		return nil, nil, fmt.Errorf("missing agent command")
 	}
@@ -120,6 +127,13 @@ func PrepareWithVersion(id Identity, command []string, env map[string]string, sa
 			m.Safe = codexManagedComposerSafe()
 			m.KeymapPinned = true
 			envs["RUST_LOG"] = "off,codex_tui=info"
+			if readiness {
+				if value, explicit := env["RUST_LOG"]; explicit {
+					envs["RUST_LOG"] = value
+				} else {
+					envs["RUST_LOG"] += ",codex_tui::app::startup=info"
+				}
+			}
 		} else {
 			m.SessionID = uuid.NewString()
 			home, e := effectiveHome(envs)
@@ -259,9 +273,25 @@ func ProbeCommand(ctx context.Context, program string, args []string, env map[st
 	return command
 }
 
+// ExactProbeCommand uses only the supplied prospective provider environment.
+// Unlike ProbeCommand's overlay, absent keys remain absent. Reuse the same
+// identity/host-credential exclusion policy for both helper forms.
+func ExactProbeCommand(ctx context.Context, program string, args []string, env map[string]string) *exec.Cmd {
+	command := exec.CommandContext(ctx, program, args...)
+	command.WaitDelay = probeWaitDelay
+	command.Env = make([]string, 0, len(env))
+	for key, value := range env {
+		if !probeIdentityKey(key) && !hostenv.IsCredential(key) {
+			command.Env = append(command.Env, key+"="+value)
+		}
+	}
+	return command
+}
+
 // ProgramVersion is one bounded observation of the launch executable. Program
 // is absolute when resolution succeeded; Output is the whole trimmed stdout
-// only after a successful probe and cleanup. Empty Output never qualifies.
+// only after a successful probe and cleanup. Empty Output never qualifies for
+// native input; it does not disqualify startup readiness.
 type ProgramVersion struct {
 	Program string
 	Output  string

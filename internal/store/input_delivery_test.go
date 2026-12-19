@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/inputdelivery"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
@@ -38,10 +40,21 @@ type inputStoreFixture struct {
 
 func newInputStore(t *testing.T, leaveUnbound ...bool) *inputStoreFixture {
 	t.Helper()
+	return newInputStoreWithNativePreparation(t, false, leaveUnbound...)
+}
+
+// The compatibility case authors its record through the candidate's real
+// native preparation; other persistence tests retain their focused seed.
+func newInputStoreWithNativePreparation(t *testing.T, prepare bool, leaveUnbound ...bool) *inputStoreFixture {
+	t.Helper()
 	s, path := storefix.OpenTempStore(t)
 	li := store.LaunchIdentity{Token: "fedcba9876543210", Socket: apitest.TestSocket, PaneID: apitest.TestPaneID, PanePID: apitest.TestPanePID, PaneStarttime: apitest.LinuxProcStarttime}
+	seedIdentity := li
+	if prepare {
+		seedIdentity.PaneID, seedIdentity.PanePID, seedIdentity.PaneStarttime = "", 0, ""
+	}
 	session := uuid.NewString()
-	id, err := apitest.SeedSpawn(path, "", store.StatePending, t.TempDir(), "off", session, false, apitest.WithAgent(store.AgentCodex), apitest.WithLaunchIdentity(li), apitest.WithLifeNumber(2))
+	id, err := apitest.SeedSpawn(path, "", store.StatePending, t.TempDir(), "off", session, false, apitest.WithAgent(store.AgentCodex), apitest.WithLaunchIdentity(seedIdentity), apitest.WithLifeNumber(2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,12 +69,29 @@ func newInputStore(t *testing.T, leaveUnbound ...bool) *inputStoreFixture {
 		t.Fatal(err)
 	}
 	f := &inputStoreFixture{s: s, path: path, rollout: filepath.Join(t.TempDir(), "rollout.jsonl"), meta: append(meta, '\n')}
-	if err := s.CreateInputLaunch(context.Background(), l); err != nil {
-		t.Fatal(err)
+	if prepare {
+		observed := &inputdelivery.ProgramVersion{Program: "/synthetic/codex", Output: "codex-cli 0.159.2"}
+		if _, _, err := inputdelivery.PrepareWithVersion(i, []string{observed.Program}, map[string]string{"BASH_ENV": ""}, true, observed, s); err != nil {
+			t.Fatal(err)
+		}
+		if result, err := s.RecordLaunchIdentity(id, row.RowVersion, li.Token, li); err != nil || result != store.CondApplied {
+			t.Fatalf("publish native pane identity: %v, %v", result, err)
+		}
+		row, err = s.GetSpawn(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err := s.CreateInputLaunch(context.Background(), l); err != nil {
+			t.Fatal(err)
+		}
 	}
 	committed, err := s.ReadInputLaunch(context.Background(), li.Token)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if prepare {
+		t.Cleanup(func() { _ = os.RemoveAll(committed.EvidenceDir) })
 	}
 	i.PaneID, i.PID, i.Starttime = li.PaneID, li.PanePID, li.PaneStarttime
 	g := inputdelivery.Guard{Identity: i, RowVersion: row.RowVersion, PermissionEpoch: row.PermissionEpoch, State: row.State, SessionID: session}
@@ -519,6 +549,53 @@ func TestInputDeliveryCommitFailureAndCancellation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// b.xdb/R2-1: actual candidate native records remain readable by the strict
+// base wire decoder, retaining the original evidence/lock directory.
+func TestInputDeliveryNativeBaseReaderCompatibility(t *testing.T) {
+	t.Parallel()
+	f := newInputStoreWithNativePreparation(t, true)
+	var data []byte
+	if err := f.raw(t).QueryRow(`SELECT record FROM input_launches WHERE store_id=? AND launch_token=?`, f.l.Identity.StoreID, f.l.Identity.Token).Scan(&data); err != nil {
+		t.Fatal(err)
+	}
+	base, err := codexfix.DecodeBaseLaunch(data)
+	if err != nil {
+		t.Fatalf("candidate native launch rejected by fe283988 strict decoder: %v", err)
+	}
+	if base.EvidenceDir != f.l.EvidenceDir || base.Capability.Version != "0.159.2" || !base.Capability.KeymapPinned {
+		t.Fatal("base reader lost native capability or retained evidence directory")
+	}
+	reopened, err := store.Open(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	l, err := reopened.ReadInputLaunch(context.Background(), f.l.Identity.Token)
+	if err != nil || l == nil {
+		t.Fatalf("read legacy launch = %+v, %v", l, err)
+	}
+	if l.EvidenceDir != f.l.EvidenceDir {
+		t.Fatalf("native evidence directory changed: got %q; want %q", l.EvidenceDir, f.l.EvidenceDir)
+	}
+	t.Run("readiness uses retained evidence directory", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("native Codex readiness is supported on Linux")
+		}
+		path := filepath.Join(l.EvidenceDir, "codex-tui.log")
+		if err := os.WriteFile(path, []byte("tui startup initial frame scheduled\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		session, err := (inputdelivery.Native{Store: reopened, Guard: f.g}).Open(l.Identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		if ready, err := session.Ready(l.Identity); err != nil || !ready {
+			t.Fatalf("legacy evidence log readiness = %v, %v; want ready", ready, err)
+		}
+	})
 }
 
 func TestInputDeliveryCorruptCurrentAndHistoryRefuse(t *testing.T) {

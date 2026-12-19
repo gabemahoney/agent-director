@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"path/filepath"
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/inputdelivery"
+	"github.com/gabemahoney/agent-director/internal/inputjournal"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/tmux"
@@ -49,7 +51,40 @@ func (r *activeReadStore) checkReadiness(checked *activeCheckedRow) bool {
 		var dir string
 		dir, err = spawn.LaunchDirectory(s.StoreID(), id.Token)
 		if err == nil {
-			ready, err = inputdelivery.CodexReady(filepath.Join(dir, "codex-log", "codex-tui.log"))
+			logPath := filepath.Join(dir, "codex-log", "codex-tui.log")
+			// Native launches keep their established log and lock directory and
+			// persisted wire shape, so old AD processes can still deliver input.
+			// Only current-token SQLite authority selects that shared log; a file
+			// left by another launch must not redirect startup readiness.
+			if native, ok := r.source.(interface {
+				ReadInputLaunch(context.Context, string) (*inputjournal.Launch, error)
+			}); ok {
+				var launch *inputjournal.Launch
+				// Match proof-only observation's one-second ceiling: ordinary
+				// read surfaces may supply Background. The store's contextual
+				// read boundary bounds pool admission and SQL; a tighter caller
+				// deadline still wins. readerLockWait is only a write-lock policy.
+				ctx, cancel := context.WithTimeout(r.ctx, time.Second)
+				launch, err = native.ReadInputLaunch(ctx, id.Token)
+				if err == nil {
+					err = ctx.Err()
+				}
+				cancel()
+				if err == nil && launch != nil {
+					i := launch.Identity
+					if inputjournal.ValidateLaunch(*launch) != nil || launch.Blocker != "" ||
+						i.StoreID != s.StoreID() || i.Token != id.Token || i.InstanceID != row.InstanceID ||
+						i.Agent != store.AgentCodex || i.LifeNumber != row.LifeNumber || i.Socket != id.Socket ||
+						(i.PaneID != "" && (i.PaneID != id.PaneID || i.PID != id.PanePID || i.Starttime != id.PaneStarttime)) {
+						err = inputjournal.ErrInvalidState
+					} else {
+						logPath = filepath.Join(launch.EvidenceDir, "codex-tui.log")
+					}
+				}
+			}
+			if err == nil {
+				ready, err = inputdelivery.CodexReady(logPath)
+			}
 		}
 	}
 	if err == nil {

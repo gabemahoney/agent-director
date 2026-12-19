@@ -1,14 +1,187 @@
 package tmux_test
 
 import (
+	"encoding/json"
+	"errors"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/launchenv"
+	"github.com/gabemahoney/agent-director/internal/spawn"
+	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/clibuild"
+	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 )
+
+// b.xdb/b.9zc: real environment selection classifies cold absence, rather
+// than replacing the entire goal checker with a passing mock or a database.
+func TestCodexGoalEnvironmentNoServer(t *testing.T) {
+	// Serial: supplies the process-wide built CLI adapter for pinned composition.
+	adapter := filepath.Join(t.TempDir(), "agent-director")
+	if err := clibuild.Build(adapter); err != nil {
+		t.Fatalf("build adapter failed (%T)", err)
+	}
+	t.Cleanup(launchenv.SetAdapterExecutableForTest(adapter))
+	for _, stage := range []string{"options", "globals"} {
+		for _, tc := range []struct {
+			name    string
+			result  tmux.RunResult
+			watched bool
+		}{
+			{"no server", exited(1, "", "no server running on "+testSocket+"\n"), true},
+			{"no socket", exited(1, "", "error connecting to "+testSocket+" (No such file or directory)\n"), true},
+			{"denied", exited(1, "", "error connecting to "+testSocket+" (Permission denied)\n"), false},
+			{"timeout", timedOut(), false},
+			{"unknown", exited(1, "", "synthetic-private-unknown"), false},
+		} {
+			t.Run(stage+"/"+tc.name, func(t *testing.T) {
+				p := codexfix.NewGoalProgram(t, "result", "none")
+				root := t.TempDir()
+				script := []tmux.RunResult{tc.result}
+				if stage == "globals" {
+					script = append([]tmux.RunResult{exitZero("update-environment\n")}, script...)
+				}
+				client, runner := newScripted(t, script...)
+				cfg := config.Default()
+				cfg.Launch.CodexPath = p.Path
+				in := spawn.RelaunchInput{Row: store.Spawn{Agent: store.AgentCodex, CWD: root, NoPreTrust: true, ExtraEnv: map[string]string{"HOME": root, "CODEX_HOME": root}}, SessionID: "019f0000-0000-7000-8000-0000000000aa", StoreID: "0123456789abcdef", Token: "fedcba9876543210", Socket: testSocket}
+				prepared := spawn.ResolveCodexResumeReadiness(in, cfg, client, nil)
+				composed, err := spawn.ComposeRelaunch(prepared, cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var record spawn.CodexReadinessRecord
+				found := false
+				for _, file := range composed.Files {
+					if filepath.Base(file.Path) == "codex-readiness.json" {
+						found = true
+						if err := json.Unmarshal(file.Content, &record); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				want := spawn.CodexReadinessRecord{Watched: true}
+				if !tc.watched {
+					want = spawn.CodexReadinessRecord{Reason: "resume_goal"}
+				}
+				if !found || record != want {
+					t.Fatal("resume readiness preparation differs (values withheld)")
+				}
+				if len(runner.Calls()) != len(script) {
+					t.Fatal("selection made unexpected tmux calls")
+				}
+				if tc.watched {
+					if got := p.Observations(t); len(got) != 4 {
+						t.Fatalf("no-goal getter exchange has %d records", len(got))
+					}
+				} else if _, err := os.Stat(p.Record); !os.IsNotExist(err) {
+					t.Fatal("uncertain environment invoked the getter")
+				}
+				if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+					t.Fatal("goal query wrote provider files")
+				}
+			})
+		}
+	}
+}
+
+// b.xdb: a complete snapshot retains explicit empty values and selected unsets.
+func TestLaunchEnvironmentCompleteSnapshot(t *testing.T) {
+	t.Parallel()
+	client, rec := newScripted(t, exitZero("update-environment[0] REMOVED_SELECTOR\nupdate-environment[1] EMPTY_SELECTOR\n"), exitZero("HOME=\"/server\"; export HOME;\nSELECTED_ACCOUNT=\"synthetic-private-account\"; export SELECTED_ACCOUNT;\nREMOVED_SELECTOR=\"stale\"; export REMOVED_SELECTOR;\nEMPTY_SELECTOR=\"stale\"; export EMPTY_SELECTOR;\n"))
+	got, err := client.LaunchEnvironment(testSocket, []string{"EMPTY_SELECTOR="}, map[string]string{"CODEX_HOME": "/explicit"}, nil)
+	want := map[string]string{"HOME": "/server", "SELECTED_ACCOUNT": "synthetic-private-account", "EMPTY_SELECTOR": "", "CODEX_HOME": "/explicit"}
+	if err != nil || !maps.Equal(got, want) {
+		t.Fatalf("complete snapshot differs (names=%d, error type %T)", len(got), err)
+	}
+	if len(rec.Calls()) != 2 {
+		t.Fatal("unexpected environment calls")
+	}
+}
+
+// b.xdb/2b: the names-only adapter transform preserves '=' paths and argv,
+// keeps all values on private stdin, and neutralizes bootstrap runtime controls.
+func TestPinLaunchEnvironment(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, program, first string }{
+		{"ordinary executable", "/provider/codex", "resume"},
+		{"equals in executable path", "/provider/warm=false/codex", "resume"},
+		{"equals in first argument", "/provider/codex", "FIRST=value"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, rec := newScripted(t, exitZero(tmuxfix.CreateReplyLine(tmuxfix.RecordedCreate)))
+			const secret = "b-xdb-synthetic-secret-11"
+			const adapter = "/adapter/agent-director"
+			selected := map[string]string{"OPENAI_API_KEY": secret, "EMPTY": "", "GOMEMLIMIT": "selected-original"}
+			before := maps.Clone(selected)
+			provider := []string{tc.program, tc.first, "", "a=b", "two words", "$literal; value"}
+			_, err := client.NewSessionWithPinnedEnvironment(testSocket, "private", "/work", selected, provider, adapter, tmuxfix.Token, "row", tmuxfix.StoreID, nil, nil, nil)
+			if err != nil {
+				t.Fatalf("pinned create failed (%T)", err)
+			}
+			calls := rec.Calls()
+			if len(calls) != 1 {
+				t.Fatalf("create calls=%d", len(calls))
+			}
+			inv := calls[0]
+			if strings.Contains(strings.Join(inv.Args, "\x00"), secret) || strings.Contains(strings.Join(inv.Env, "\x00"), secret) || !slices.Contains(inv.Args, "source-file") {
+				t.Fatal("selected value entered client argv or private stdin was bypassed")
+			}
+			logical := maps.Clone(selected)
+			logical["AGENT_DIRECTOR_INSTANCE_ID"] = "row"
+			argv, wire, err := launchenv.Build(adapter, slices.Clone(provider), logical)
+			if err != nil {
+				t.Fatalf("expected adapter vector failed (%T)", err)
+			}
+			// This table uses no quotes/control bytes: existing serialization
+			// tests own the general tmux grammar and injection boundaries.
+			pane := "'" + strings.Join(argv, "' '") + "'"
+			input := string(inv.Stdin)
+			if !strings.Contains(input, "'--' "+pane+" ; ") || strings.Contains(pane, secret) {
+				t.Fatal("pane/adapter command changed argv or exposed a selected value")
+			}
+			for name, value := range wire {
+				if !strings.Contains(input, "'-e' '"+name+"="+value+"'") {
+					t.Fatalf("private environment entry missing for name %s", name)
+				}
+			}
+			if strings.Count(input, secret) != 1 || strings.Contains(input, "'OPENAI_API_KEY="+secret+"'") || !maps.Equal(selected, before) {
+				t.Fatal("selection was not aliased or caller map changed")
+			}
+		})
+	}
+}
+
+// b.xdb/2b: an individually valid provider entry can exceed the entry cap
+// after alias expansion; early sizing and the final create must both refuse.
+func TestPinnedLaunchSizeAliasExpansion(t *testing.T) {
+	t.Parallel()
+	client, rec := newScripted(t)
+	const secret = "b-xdb-synthetic-secret-12"
+	env := map[string]string{"KEY": secret + strings.Repeat("x", 131067-len(secret))}
+	command := []string{"/provider/codex"}
+	if err := client.CheckNewSessionSize(testSocket, "private", "/work", env, command, tmuxfix.Token, "row", tmuxfix.StoreID, nil, nil, nil, 1<<30); err != nil {
+		t.Fatalf("ordinary entry boundary control refused (%T)", err)
+	}
+	err := client.CheckPinnedNewSessionSize(testSocket, "private", "/work", env, command, "/adapter/agent-director", tmuxfix.Token, "row", tmuxfix.StoreID, nil, nil, nil, 1<<30)
+	var size *tmux.LaunchSizeError
+	if !errors.As(err, &size) || size.Component != "environment entry" || size.Size <= size.Limit || strings.Contains(err.Error(), secret) {
+		t.Fatalf("alias expansion was not sized with a redacted typed refusal (%T)", err)
+	}
+	_, err = client.NewSessionWithPinnedEnvironment(testSocket, "private", "/work", env, command, "/adapter/agent-director", tmuxfix.Token, "row", tmuxfix.StoreID, nil, nil, nil)
+	var refused *tmux.CallError
+	if !errors.As(err, &refused) || !refused.BeforeCreate || strings.Contains(err.Error(), secret) || len(rec.Calls()) != 0 {
+		t.Fatalf("oversized final adapter vector reached tmux or lost refusal (%T)", err)
+	}
+}
 
 func TestLaunchEnvironmentDecoding(t *testing.T) {
 	t.Parallel()
@@ -46,7 +219,7 @@ func TestLaunchEnvironmentDecoding(t *testing.T) {
 			extra, environ := maps.Clone(tc.extra), slices.Clone(tc.client)
 			got, err := client.LaunchEnvironment(testSocket, tc.client, tc.extra, []string{"HOME", "CODEX_HOME", "CODEX_SQLITE_HOME"})
 			if err != nil || !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("environment = %#v, %v; want %#v", got, err, tc.want)
+				t.Fatalf("selected environment differs (names=%d, error type %T)", len(got), err)
 			}
 			if !reflect.DeepEqual(tc.extra, extra) || !reflect.DeepEqual(tc.client, environ) {
 				t.Fatal("inputs changed")
@@ -84,7 +257,7 @@ func TestLaunchEnvironmentFailures(t *testing.T) {
 				got, err := client.LaunchEnvironment(testSocket, []string{"HOME=plausible"}, map[string]string{"HOME": "plausible"}, []string{"HOME"})
 				ce := parseWantFailure(t, err, tmux.CallEnvironment, tc.failure)
 				if got != nil {
-					t.Fatalf("failed read returned evidence: %#v", got)
+					t.Fatalf("failed read returned %d environment names", len(got))
 				}
 				parseNoLeak(t, ce, []string{private})
 				if len(rec.Calls()) != len(script) {
@@ -131,7 +304,7 @@ func TestLaunchEnvironmentMalformed(t *testing.T) {
 			got, err := client.LaunchEnvironment(testSocket, nil, map[string]string{"HOME": "/plausible"}, []string{"HOME"})
 			ce := parseWantFailure(t, err, tmux.CallEnvironment, tmux.FailUnrecognized)
 			if got != nil {
-				t.Fatalf("malformed output returned evidence: %#v", got)
+				t.Fatalf("malformed output returned %d environment names", len(got))
 			}
 			parseNoLeak(t, ce, []string{private})
 			if len(rec.Calls()) != len(script) {
@@ -149,7 +322,7 @@ func TestLaunchEnvironmentClientPolicy(t *testing.T) {
 	client, rec := newScripted(t, exitZero("update-environment[0] OPENROUTER_API_KEY\nupdate-environment[1] AGENT_DIRECTOR_INSTANCE_ID\n"), exitZero("update=\"ignored\"; export update;\n"))
 	got, err := client.LaunchEnvironment(testSocket, []string{"OPENROUTER_API_KEY=synthetic-private-key", "AGENT_DIRECTOR_INSTANCE_ID=synthetic-private-director"}, nil, []string{"OPENROUTER_API_KEY", "AGENT_DIRECTOR_INSTANCE_ID"})
 	if err != nil || len(got) != 0 {
-		t.Fatalf("filtered selected variables = %#v, %v", got, err)
+		t.Fatalf("filtered selected variables differ (names=%d, error type %T)", len(got), err)
 	}
 	for _, inv := range rec.Calls() {
 		for _, kv := range inv.Env {

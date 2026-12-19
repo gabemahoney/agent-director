@@ -64,11 +64,11 @@ func loadForHome(root, home string) (_ Loaded, loadErr error) {
 		return l, errors.New("mismatched phase identity")
 	}
 	if b.Phase != "setup" {
-		if _, err := FindPhase(b.Phase); err != nil {
+		if _, err := FindPhase(b.Phase); err != nil && !(b.Phase == "version-unqualified" && b.Campaign.Contract.ID != currentProfileID) {
 			return l, fmt.Errorf("%w: unknown readiness phase", ErrMissing)
 		}
 	}
-	if b.Campaign.ID == "" || b.Campaign.CodexVersion != CodexVersion {
+	if b.Campaign.ID == "" || !providerVersionAllowed(b.Campaign.Contract, b.Campaign.CodexVersion) {
 		return l, ErrMissing
 	}
 	if b.Campaign.Home != home || b.Campaign.Store == "" || b.Campaign.StoreSchema <= 0 || b.Campaign.ClaudeVersion == "" || b.Campaign.ConfigOverlay == "" || b.Campaign.CodexSHA256 == "" {

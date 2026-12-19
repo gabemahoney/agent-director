@@ -1188,6 +1188,20 @@ For the required Claude setting, see [Delivery Setting](#delivery-setting).
 For launch limits and preflight recovery, see
 [Launch size and representation](#launch-size-and-representation).
 
+A Codex resume needing a pinned provider environment refuses if the process
+lacks the private launch adapter. An in-process Go embedding of `pkg/api`
+currently lacks it; use the agent-director CLI, MCP or TypeScript client,
+which all use the AD binary. On Linux, a dynamically linked, unreadable or
+non-ELF agent-director startup binary is also refused before launch-file
+preparation or alias transport. These refusals are classified as `ErrInternal`,
+with the fixed diagnostic `private launch environment adapter unavailable`. No agent starts,
+no launch files are written and the row does not move to `pending`. See
+[operator recovery](operator-actions.md#a-codex-row-stays-pending-or-goes-missing-for-another-reason).
+
+On macOS, private startup runs through the protected `/bin/sh -p`. There is
+no guarantee with SIP off, and this route is not yet proven on a real Mac;
+see the [native macOS validation follow-up](https://github.com/gabemahoney/agent-director/issues/126).
+
 If this process lacks a covered conversation's provider, `resume` transparently
 delegates the call to the newest compatible retained installed version
 that covers it, independently of the published version or rollback. Results
@@ -1737,20 +1751,32 @@ the existing recovery rules. See
 `readiness_unavailable`, an open string giving the current raw-`pending`
 Codex Start's reason for not being watched:
 
-- `version_unqualified`: the version did not qualify, including an unsuccessful
-  version probe. This takes precedence on resume; no goal check runs.
-- `resume_goal`: a qualified resume has a `paused`, `blocked` or `usage_limited`
-  goal, or cannot rule one out. This includes an unknown goal location, a
-  missing, unopenable or busy store, an incompatible schema or an undecodable row.
+- `executable_unavailable`: no Codex program resolved.
+- `resume_goal`: a resume has a paused, blocked or usage-limited goal, or
+  the intended provider context or goal query cannot be established.
+- `version_unqualified`: a retained Start record excluded by version
+  qualification. New Starts do not produce this reason; callers can still
+  see it on launches prepared by an older agent-director process.
 
-Location is uncertain with a custom SQLite home: nonblank `CODEX_SQLITE_HOME`,
-`sqlite_home` in arguments or readable configuration, or a selected profile.
-It is also uncertain when the saved transcript lies outside the resolved
-Codex home's `sessions` folder or the launch server's environment cannot be
-read. A launch socket with no running tmux server gives `resume_goal`,
-including the first resume after a host restart. The check starts no server
-to change that result. No goal row, or a passing status such as `active`,
-permits watching; it does not immediately make the row `waiting`.
+Readiness has no Codex version pin. It uses an **experimental** TUI log
+marker because Codex exposes no documented ready-for-input signal. If Codex
+removes or changes that marker, automatic startup readiness stops: the row
+stays `pending` for a person instead of guessing `waiting`.
+
+The resume check uses `thread/goal/get` through the **experimental**
+`codex app-server` launcher. If that launcher or query fails or changes,
+`resume_goal` withholds automatic readiness. The check reads no Codex
+database directly and starts no conversation turn. An explicit null goal,
+or an active, budget-limited or complete goal, permits watching; it does
+not immediately make the row `waiting`. A launch socket with no running
+tmux server does not by itself exclude readiness. If helper cleanup cannot
+be verified, resume fails before changing the row or launching anything.
+
+Only the lookup helper enables goals; the pane keeps its own feature
+settings. A managed force-off or any lookup error gives `resume_goal`.
+A thread with a paused goal while goals are off in the pane's configuration
+also goes to a person with `resume_goal`, even though the TUI would show no
+goal dialog.
 
 A caller unable to read panes stops waiting for `waiting` on
 `readiness_unavailable` and hands the row to a person or an LLM. The field
@@ -1778,9 +1804,7 @@ prove the earlier prompt finished. Send results keep their
   Codex's hooks browser, where text and Enter act on that view.
 - Another live Codex process outside this row writing the resumed conversation
   can leave this launch in a read-only view.
-- Another process can change a goal between the check and Codex reading it. Cloud or
-  platform-managed settings agent-director cannot read can also keep the
-  goal elsewhere while an old store remains in the resolved Codex home.
+- Another process can change a goal between the check and Codex reading it.
 
 agent-director neither detects nor prevents these cases. A person who opened
 a pane view must close it before callers send.

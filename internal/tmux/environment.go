@@ -1,6 +1,8 @@
 package tmux
 
 import (
+	"errors"
+	"maps"
 	"strconv"
 	"strings"
 )
@@ -18,6 +20,15 @@ import (
 func (c *Client) LaunchEnvironment(socket string, environ []string, extra map[string]string, names []string) (map[string]string, error) {
 	options, err := c.readEnvironmentData(socket, []string{"show-options", "-g", "update-environment"})
 	if err != nil {
+		// A full prospective snapshot also supports the first create on a cold
+		// socket. Never confuse denied, timed-out or unreadable with absent.
+		var failure *CallError
+		if names == nil && errors.As(err, &failure) && failure.Socket == socket &&
+			(failure.Failure == FailNoServer || failure.Failure == FailNoSocket) {
+			out := FilterCreateEnvironment(environ)
+			maps.Copy(out, extra)
+			return out, nil
+		}
 		return nil, err
 	}
 	selected, ok := parseUpdateEnvironment(string(options))
@@ -28,6 +39,13 @@ func (c *Client) LaunchEnvironment(socket string, environ []string, extra map[st
 	// Parse that encoding as data, never as shell text.
 	raw, err := c.readEnvironmentData(socket, []string{"show-environment", "-gs"})
 	if err != nil {
+		var failure *CallError
+		if names == nil && errors.As(err, &failure) && failure.Socket == socket &&
+			(failure.Failure == FailNoServer || failure.Failure == FailNoSocket) {
+			out := FilterCreateEnvironment(environ)
+			maps.Copy(out, extra)
+			return out, nil
+		}
 		return nil, err
 	}
 	globals, ok := parseGlobalEnvironment(string(raw), names)
@@ -52,7 +70,30 @@ func (c *Client) LaunchEnvironment(socket string, environ []string, extra map[st
 			globals[key] = value
 		}
 	}
+	if names == nil {
+		for key := range selected {
+			delete(globals, key)
+			if value, set := client[key]; set {
+				globals[key] = value
+			}
+		}
+		maps.Copy(globals, extra)
+	}
 	return globals, nil
+}
+
+// FilterCreateEnvironment applies the creating client's shared environment
+// policy without consulting tmux. A returned map is private, invocation-owned
+// data: never persist or log it. Use for cold-server prospective environments.
+func FilterCreateEnvironment(environ []string) map[string]string {
+	out := make(map[string]string)
+	for _, entry := range clientEnv(environ) {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok {
+			out[key] = value
+		}
+	}
+	return out
 }
 
 func (c *Client) readEnvironmentData(socket string, command []string) ([]byte, error) {
@@ -136,7 +177,7 @@ func parseGlobalEnvironment(text string, names []string) (map[string]string, boo
 			} else if ch == '$' || ch == '`' || ch == 0 {
 				return nil, false
 			}
-			if wanted[name] {
+			if names == nil || wanted[name] {
 				value.WriteByte(ch)
 			}
 		}
@@ -148,7 +189,7 @@ func parseGlobalEnvironment(text string, names []string) (map[string]string, boo
 		if !valid {
 			return nil, false
 		}
-		if wanted[name] {
+		if names == nil || wanted[name] {
 			result[name] = value.String()
 		}
 	}

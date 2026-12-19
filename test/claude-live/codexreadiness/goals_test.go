@@ -43,7 +43,16 @@ func goalArgvChild(t *testing.T, native string, args ...string) (int, string, fu
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	cmd := exec.CommandContext(ctx, native, args...)
+	// b.xdb: the provider path may now hold the shared app-server stand-in.
+	// Run this binary's existing pipe-bound child mode with native-shaped argv;
+	// the provider path remains executable for actual goal preflight queries.
+	childExecutable, err := os.Executable()
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, childExecutable, args...)
+	cmd.Args[0] = native
 	cmd.Env = append(os.Environ(), "READINESS_GOAL_ARGV_CHILD=1")
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -1599,20 +1608,18 @@ func TestCodexReadinessGoalHelperIncomplete(t *testing.T) {
 }
 
 // goalEnvironmentFixture supplies only the launch environment; caller histories
-// still use the shared resolver and codexfix's real temporary SQLite store.
+// execute the product goal RPC against the shared stand-in response fixture (b.xdb).
 type goalEnvironmentFixture struct {
 	home, codexHome, socket string
 }
 
 func (f goalEnvironmentFixture) LaunchEnvironment(socket string, _ []string, extra map[string]string, names []string) (map[string]string, error) {
-	if socket != f.socket || !reflect.DeepEqual(names, []string{"HOME", "CODEX_HOME", "CODEX_SQLITE_HOME"}) && !reflect.DeepEqual(names, []string{"HOME", "CODEX_HOME"}) {
+	if socket != f.socket || names != nil && !reflect.DeepEqual(names, []string{"HOME", "CODEX_HOME", "CODEX_SQLITE_HOME"}) && !reflect.DeepEqual(names, []string{"HOME", "CODEX_HOME"}) {
 		return nil, errors.New("goal environment escaped its owned socket or name set")
 	}
-	values := map[string]string{"HOME": f.home, "CODEX_HOME": f.codexHome, "CODEX_SQLITE_HOME": ""}
-	for _, name := range names {
-		if value, ok := extra[name]; ok {
-			values[name] = value
-		}
+	values := map[string]string{"HOME": f.home, "CODEX_HOME": f.codexHome, "CODEX_SQLITE_HOME": "", "PATH": os.Getenv("PATH"), "AD_CODEX_GOAL_FILE": filepath.Join(f.codexHome, "ad-stand-in-goal.json")}
+	for name, value := range extra {
+		values[name] = value
 	}
 	return values, nil
 }

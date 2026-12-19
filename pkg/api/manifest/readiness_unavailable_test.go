@@ -7,6 +7,7 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api/manifest"
 )
 
+// b.xdb: current launches use executable/goal evidence; version reasons are legacy.
 func TestReadinessUnavailableField(t *testing.T) {
 	var description string
 	for _, name := range []string{"status", "get"} {
@@ -32,10 +33,11 @@ func TestReadinessUnavailableField(t *testing.T) {
 		}
 	}
 	for _, phrase := range []string{
-		"raw-pending Codex Start", "version_unqualified", "unsuccessful version probe",
-		"resume_goal", "paused, blocked or usage_limited goal", "custom SQLite home",
-		"missing/unopenable/busy store", "another schema or undecodable row",
-		"unreadable launch-socket server environment", "first resume after a host restart",
+		"raw-pending Codex Start", "executable_unavailable means no Codex program resolved",
+		"Legacy version_unqualified records remain readable; new Starts have no readiness version pin",
+		"resume_goal means a resume has a paused, blocked or usage-limited goal",
+		"or its intended provider context or documented app-server goal query could not establish otherwise",
+		"No running tmux server or absent launch socket alone does not exclude readiness",
 		"Open string", "Omitted without a current Start record reason", "watched/no-record Starts",
 		"other agents and rows that have left raw pending even during settling",
 		"stops waiting for waiting", "person or an LLM", "authorizes nothing",
@@ -43,6 +45,9 @@ func TestReadinessUnavailableField(t *testing.T) {
 		if !strings.Contains(description, phrase) {
 			t.Fatalf("description lacks %q", phrase)
 		}
+	}
+	if strings.Contains(description, "goals_1.sqlite") {
+		t.Fatal("readiness description still names the removed provider database")
 	}
 	for _, name := range []string{"list", "get-many"} {
 		verb, _ := manifest.Lookup(name)

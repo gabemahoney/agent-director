@@ -183,8 +183,9 @@ support and behaviour.
 `StatusResult` and `GetResult` also carry:
 
 - Optional `readiness_unavailable?: string`, a reason for the current
-  raw-pending Codex Start: `version_unqualified` or `resume_goal`, with other
-  values allowed. Omitted without a record reason. See the
+  raw-pending Codex Start: `executable_unavailable` or `resume_goal`, with other
+  values allowed, including `version_unqualified` on retained Start records.
+  Omitted without a record reason. See the
   [startup contract](../../docs/caller-contract.md#pending-rows-and-startup-screens)
   for its meaning and handoff action.
 - `process_liveness: ProcessLiveness` (`"alive" | "exited" | "unknown"`).

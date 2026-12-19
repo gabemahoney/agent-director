@@ -125,6 +125,7 @@ func TestBmazNativePreparationRequiredHome(t *testing.T) {
 
 // b.e37: exercise the three real launch paths with resolved/template-folded
 // arguments. A failed observation is still final, including for native input.
+// b.xdb: version mismatch/failure must still prepare and project readiness.
 func TestCodexReadinessLaunchClassification(t *testing.T) {
 	// Serial: each launch owns HOME and conflicting process/launch PATH values.
 	for _, origin := range []string{"fresh", "codex", "claude"} {
@@ -138,10 +139,11 @@ func TestCodexReadinessLaunchClassification(t *testing.T) {
 			{name: "template option value", output: "codex-cli 0.166.0", want: "watched", args: []string{"--profile", "offline"}, template: true},
 			{name: "template prompt", output: "codex-cli 0.166.0", want: "absent", args: []string{"explain this"}, template: true},
 			{name: "option shaped prompt", output: "codex-cli 0.166.0", want: "absent", args: []string{"--", "--model", "prompt"}},
-			{name: "unqualified", output: "codex-cli 0.166.1", want: "unwatched"},
-			{name: "failed", output: "codex-cli 0.166.0", status: "1", want: "unwatched"},
-			{name: "timeout", want: "unwatched", timeout: true},
-			{name: "native", output: "codex-cli 0.159.2", want: "unwatched"},
+			{name: "current version", output: "codex-cli 0.179.0", want: "watched"},
+			{name: "future version", output: "codex-cli 9.999.0", want: "watched"},
+			{name: "failed", output: "codex-cli 0.166.0", status: "1", want: "watched"},
+			{name: "timeout", want: "watched", timeout: true},
+			{name: "native", output: "codex-cli 0.159.2", want: "watched"},
 		} {
 			t.Run(origin+"/"+tc.name, func(t *testing.T) {
 				t.Setenv("HOME", t.TempDir())
@@ -230,9 +232,9 @@ func TestCodexReadinessLaunchClassification(t *testing.T) {
 					t.Fatal(err)
 				}
 				if tc.name == "native" {
+					// b.xdb/R2-1: readiness follows the existing native evidence path.
 					wantLog = filepath.Join(os.Getenv("HOME"), ".config", "agent-director", "input", e.storeID, creates[0].Token)
-					wantRust = "off,codex_tui=info"
-					if native == nil || native.Capability.Version != "0.159.2" || !native.Capability.KeymapPinned || !native.Capability.Safe || !keymap || vim {
+					if native == nil || native.Capability.Version != "0.159.2" || native.EvidenceDir != wantLog || !native.Capability.KeymapPinned || !native.Capability.Safe || !keymap || vim {
 						t.Fatalf("native configuration lost: %+v, keymap=%v vim=%v", native, keymap, vim)
 					}
 				} else if native != nil {
@@ -240,6 +242,12 @@ func TestCodexReadinessLaunchClassification(t *testing.T) {
 				}
 				if logDir != wantLog || creates[0].Envs["RUST_LOG"] != wantRust {
 					t.Fatalf("launch log_dir=%q RUST_LOG=%q; want %q, %q", logDir, creates[0].Envs["RUST_LOG"], wantLog, wantRust)
+				}
+				if tc.want == "watched" {
+					assertCodexReadinessTransition(t, e.st, e.pc, e.clock.Now, p.InstanceID, dir)
+				}
+				if tc.name == "native" {
+					assertNativeBaseReaderAndInput(t, e, p.InstanceID, creates[0].Token)
 				}
 			})
 		}
@@ -592,10 +600,11 @@ func TestDroidRulesReadAtEachLaunch(t *testing.T) {
 
 func TestPaneOnlyFilesBeforeStoreWrite(t *testing.T) {
 	// Serial: it owns HOME and observes writes on the fixture clock.
+	// b.xdb: current Codex versions prepare watched resources before any write.
 	for _, tc := range []struct{ name, agent, oldAgent, readiness string }{
 		{"droid", "droid", "droid", ""},
 		{"codex", "codex", "codex", "watched"},
-		{"unqualified codex", "codex", "codex", "unwatched"},
+		{"current codex", "codex", "codex", "watched"},
 		{"claude to codex", "codex", "claude", "watched"},
 	} {
 		agent := tc.agent
@@ -608,8 +617,8 @@ func TestPaneOnlyFilesBeforeStoreWrite(t *testing.T) {
 				e := newReuseEnv(t)
 				c, _ := e.paneOnlyClient(t, agent)
 				p := api.SpawnParams{Agent: agent, InstanceID: "lane-" + uuid.NewString()[:8], CWD: t.TempDir(), AgentArgs: []string{"--model", "model"}}
-				if tc.readiness == "unwatched" {
-					p.ExtraEnv = map[string]string{"AD_CODEX_VERSION": "codex-cli 0.166.1"}
+				if tc.name == "current codex" {
+					p.ExtraEnv = map[string]string{"AD_CODEX_VERSION": "codex-cli 0.179.0"}
 				}
 				w := &hookedReuseStore{st: e.st}
 				var before apitest.SpawnColumns

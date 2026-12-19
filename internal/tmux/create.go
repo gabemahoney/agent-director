@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/gabemahoney/agent-director/internal/cursorenv"
+	"github.com/gabemahoney/agent-director/internal/launchenv"
 )
 
 // createReplyFormat is the create's -P -F reply format (SR-2.1).
@@ -91,30 +92,32 @@ func (c *Client) NewSessionWithEnvExclusions(socket, name, cwd string, envs map[
 // NULs); larger creates use the same private stdin route. Route selection happens
 // once, before invoking tmux, without retrying a possibly created session.
 func (c *Client) NewSessionWithEnvPolicy(socket, name, cwd string, envs map[string]string, command []string, token, instanceID, storeID string, exclude, unset, forward []string) (CreateReply, error) {
-	chained := !NeedsLabelByID(name)
-	envs, environ, err := prepareCreateEnvironment(envs, exclude, forward)
-	if err != nil {
-		return CreateReply{}, err
+	return c.newSessionWithEnvPolicy(socket, name, cwd, envs, command, "", token, instanceID, storeID, exclude, unset, forward)
+}
+
+// NewSessionWithPinnedEnvironment carries selected values only as private
+// stdin aliases. The adapter rebuilds provider envp after tmux startup changes,
+// without placing the values in either exec argv or pane_start_command.
+func (c *Client) NewSessionWithPinnedEnvironment(socket, name, cwd string, envs map[string]string, command []string, adapter, token, instanceID, storeID string, exclude, unset, forward []string) (CreateReply, error) {
+	if adapter == "" {
+		return CreateReply{}, createRefusal((&launchenv.UnavailableError{}).Error())
 	}
+	return c.newSessionWithEnvPolicy(socket, name, cwd, envs, command, adapter, token, instanceID, storeID, exclude, unset, forward)
+}
+
+func (c *Client) newSessionWithEnvPolicy(socket, name, cwd string, envs map[string]string, command []string, adapter, token, instanceID, storeID string, exclude, unset, forward []string) (CreateReply, error) {
+	chained := !NeedsLabelByID(name)
 	// Native preparation can add argv/env after the caller's preflight. Reject
 	// that final vector before tmux can return a reply for a dead pane.
-	if err := checkLaunchSize(command, envs, environ, instanceID, unset, 0); err != nil {
-		return CreateReply{}, createRefusal(err.Error())
-	}
-	commands := createCommandsWithExclusions(name, cwd, envs, command, token, instanceID, storeID, chained, unset)
-	clientCommand, stdin := c.createClientCommand(socket, commands, len(forward) > 0)
-	if err := checkExecSize(clientCommand, environ, 0); err != nil {
+	prepared, err := c.prepareSessionCreate(socket, name, cwd, envs, command, adapter, token, instanceID, storeID, exclude, unset, forward, 0)
+	if err != nil {
 		return CreateReply{}, createRefusal(err.Error())
 	}
 	var res RunResult
-	if !stdin {
-		res = c.invokeEnv(CallCreate, socket, environ, commands...)
+	if prepared.input == nil {
+		res = c.invokeEnv(CallCreate, socket, prepared.environ, prepared.commands...)
 	} else {
-		input, err := createConfig(commands)
-		if err != nil {
-			return CreateReply{}, err
-		}
-		res = c.invokeInput(CallCreate, socket, environ, input, []string{"start-server"}, []string{"source-file", "-"})
+		res = c.invokeInput(CallCreate, socket, prepared.environ, prepared.input, []string{"start-server"}, []string{"source-file", "-"})
 		// source-file prefixes command failures with its input location. Only
 		// this transport accepts that prefix; no arbitrary diagnostic survives.
 		res = privateCreateResult(res, socket)
