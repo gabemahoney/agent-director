@@ -9907,7 +9907,8 @@ and the others call it.
   agent-director's settings win (Codex applies the last `-c` of a key and
   every `--enable` and `--disable` after every `-c`). A resume's argv is
   `<codex> resume <session id> [filtered args] <block>`, with no saved
-  prompt: nothing of agent-director's stands before `resume`. The block leaves out
+  prompt. This uses Codex's supported placement after `resume <session id>`,
+  including replayed `-i` after the id. The block leaves out
   `--no-daemon`, `--no-alt-screen`, `--dangerously-bypass-hook-trust` and
   `--enable write_stdin_approval` when the arguments already carry them
   before their first `--`, because Codex rejects a repeat of the first
@@ -9925,9 +9926,11 @@ and the others call it.
   (`codexQuotePath`) and the trust-hash computation (`codexHandlerHash`
   over `codexIdentityJSON`, which writes the identity JSON by hand
   because Go's `encoding/json` escapes characters Codex's does not).
-  `hooks.state` carries one hash per handler, at its real group and
-  handler position, so Codex lists every entry as trusted. The shell
-  quoting and the hash are the parts a Codex release can break
+  With pre-trust `ok`, the builder computes no trust keys or hashes and
+  emits no `hooks.state`, relying on the hook-trust bypass below.
+  With `skipped` or `failed`, `hooks.state` carries one hash per handler,
+  at its real group and handler position, so Codex lists every entry as trusted.
+  The shell quoting and the hash are the parts a Codex release can break
   silently, so they are checked against data Codex itself produced (see
   [Hook-trust golden data](#hook-trust-golden-data-reusable-test-data)).
 - **The question tool.** While `[defaults] disable_ask_user` is on, the
@@ -9998,6 +10001,11 @@ force-off and every lookup error still give `resume_goal`, without parsing
 error prose or skipping the getter. Unsupported argument contexts fail safe
 instead of guessing equivalent config loading. Codex owns configuration and
 storage resolution, including custom SQLite homes. The owned stdio exchange
+refuses a nonempty, non-absolute composed `CODEX_HOME` with `home_unknown`
+(`resume_goal`), before starting the helper. It never guesses a provider home
+from the saved cwd or restores the old rollout-path check. A fresh provider
+getter must locate the thread's rollout itself; thread-not-found and other
+lookup errors withhold watching. The exchange
 is initialize → initialized → thread/goal/get; it never loads or resumes a
 thread, mutates a goal or starts a turn. The app-server launcher remains
 experimental: losing it withholds resume readiness with `resume_goal` and
@@ -13033,9 +13041,8 @@ that reads and writes no file and takes no lock:
   latest spawn or reuse choice, held until the next spawn or reuse as for
   Claude): `skipped`.
 - The extra env sets `CODEX_HOME` to a value that is not an absolute
-  path (an empty value counts as unset): `failed`. Codex resolves a
-  relative value against its pane's cwd, which agent-director cannot
-  name for the caller, so it would trust against a folder it cannot see.
+  path (an empty value counts as unset): `failed`. The selected location
+  is unknown; agent-director does not resolve it against the pane's cwd.
 - Otherwise `ok`.
 
 On `ok` the launch's argv carries the folder trust for the launch's cwd
@@ -20626,12 +20633,9 @@ pre-trust, including a session-holder refusal, leaves that entry written, harmle
    rotated session id to point `--resume` at, nor does a spawn's or
    reuse's launch that never reported in and that a shared active check
    marked `missing` (the step-2 refusal of its `pending` row named this
-   recourse). For Claude/Codex, spawn again
-   with the same id, opting in to reuse with `reuse_finished`
-    (`--reuse-finished` on the CLI) and the row's agent (`--agent` on the
-   CLI; `get` shows it); the fresh conversation starts with no memory of the old
-   one. Cursor's no-session refusal uses the unique-id recovery above,
-   preserving the original row/session/transcript/artifacts rather than reuse.
+   recourse). Caller recovery is defined in
+   [Transcript recovery](caller-contract.md#transcript-recovery), with
+   Cursor's refusal using `cursorFreshRecovery` above.
    After the session-ID check, a non-empty `ResumeParams.Allow` on Codex or
    Cursor returns `ErrPermissionsUnsupported`. MUST reuse
    `spawn.RefuseCodexPermissions` / `spawn.RefuseCursorPermissions` here,
@@ -20722,41 +20726,39 @@ pre-trust, including a session-holder refusal, leaves that entry written, harmle
    existing latest protected file without creating or writing it. Failure gives
    `ErrJsonlMissing` with unique-id fresh recovery; no native DB or history is
    parsed. Success passes the saved current session directly to `resumeAfterJsonl`.
-   For Claude/Codex, JSONL transcript file exists on disk → otherwise `ErrJsonlMissing` or
-   `ErrJsonlNeverWritten` (see below). Pure `os.Stat` pre-flight; no read.
-   Candidate resolution uses only the current session, the latest reported
-   in the current life. Claude first stats its non-empty persisted
+   Codex with nonempty `JSONLPath` passes the current session id directly to
+   `resumeAfterJsonl`, without statting the path or looking for a compressed
+   sibling. Codex locates the session through `codex resume <session id>`.
+   A session it cannot find fails after launch: `resume` succeeds, then exit
+   recovery marks the row `missing`, or `ended` with an end report. See
+   [Transcript recovery](caller-contract.md#transcript-recovery) for the caller contract.
+   Claude requires a current-session path to pass `os.Stat` (no read),
+   otherwise `ErrJsonlMissing` or `ErrJsonlNeverWritten` (see below).
+   Claude first stats its non-empty persisted
    `jsonl_path`. A successful stat wins without recomputation. When the path
    is empty or stat fails for any reason, including permission errors or
    ENOTDIR, it stats the current session's path recomputed from the row's
    cwd and usable absolute `ExtraEnv["CLAUDE_CONFIG_DIR"]` (else `~/.claude`,
-   through `spawn.ConfigDirUsable`). Codex stats only its current recorded
-   path: no cwd-derived path and no Claude config directory.
+   through `spawn.ConfigDirUsable`). Codex with an empty recorded path makes
+   no stat attempt and goes directly to the classification below.
 
    No archived session is statted, recomputed or selected. There is no
    older-folder resume check: older sessions are never launch candidates,
    even if same-agent reuse retained history from another cwd/config folder.
    Future resume changes MUST keep the current session id and use the shared
-   [JSONL path resolver](#jsonl-path-resolver-internalspawnjsonlgo) for Claude/Codex
-   or protected Cursor access above; do not
+   [JSONL path resolver](#jsonl-path-resolver-internalspawnjsonlgo) for Claude,
+   session-ID delegation for Codex or protected Cursor access above; do not
    reintroduce a history walk. AD's guarantee covers its managed launches;
    it supplies no in-session picker and does not control the agent's picker.
    Whether the agent can reopen its session is the agent's capability.
 
-   When all current candidates fail, classification is unchanged:
+   When Claude's current candidates fail, or Codex has no recorded path:
    - `ErrJsonlNeverWritten`: persisted `jsonl_path` NULL/empty and visible
      history empty (an archived entry equal to the current id is excluded).
-      No transcript path is recorded in this life. Recovery is a
-     spawn again with the same id, opting in to reuse with `reuse_finished`
-     (`--reuse-finished` on the CLI), and the row's agent. The fresh
-     conversation starts with no memory of the old conversation.
    - `ErrJsonlMissing`: otherwise, even if a visible older transcript exists.
-     Recovery is the same fresh spawn, with no memory of the old conversation,
-     which cannot be resumed through agent-director afterwards.
 
-   For either Claude recovery, state
-   [delivery](caller-contract.md#delivery-setting) on the new call unless its
-   Template supplies it.
+   Caller recovery is defined in
+   [Transcript recovery](caller-contract.md#transcript-recovery).
 
    History is read only for classification, never statted for it. A
    same-agent reuse followed by a session with no transcript can therefore
@@ -22782,10 +22784,8 @@ It is a human's repair tool for a row nothing else removes (a row whose
 recorded tmux session name cannot be used, which `resume` and reuse
 refuse and `expire` keeps; docs/operator-actions.md gives the
 procedure), not a cleanup or recovery step: `expire` removes finished
-rows, and a finished id is spawned again with the reuse opt-in
-`reuse_finished` (`--reuse-finished` on the CLI).
-For Claude, state [delivery](caller-contract.md#delivery-setting) on that
-new call unless its Template supplies it.
+rows. Conversation recovery follows
+[Transcript recovery](caller-contract.md#transcript-recovery).
 
 ### Cron user invariant
 
@@ -22847,12 +22847,10 @@ reuse and switches follow the shared finished-row lifecycle.
    cannot be resumed until recovery moves it to `ended` or `missing`.
 2. **`resume`** — relaunches each finished row with its recorded agent in a
    fresh tmux session under the same `instance_id`, restoring saved environment.
-   Claude uses `claude --resume`; Codex uses its own resume command. Their
-   transcript is located by the
-   [pre-flight precedence](#verb-pkgapiresumego) (persisted `jsonl_path`,
-   then the current session's `CLAUDE_CONFIG_DIR`-aware recomputation for
-   Claude; Codex uses only the current recorded path). No history entry is
-   tried: only the latest reported session can recover across a reboot. Each
+   Claude uses `claude --resume`; Codex uses `codex resume <session id>`.
+   Their transcript checks and Codex's session-ID delegation follow the
+   [resume pre-flight](#verb-pkgapiresumego). Only the current session can
+   recover across a reboot; no history entry is tried. Each
    resumed row keeps its session id and history and follows the
    [resume startup rules](#verb-pkgapiresumego). For Codex, the
    [no-server goal-check limit](caller-contract.md#pending-rows-and-startup-screens)
@@ -22876,37 +22874,6 @@ For other agents:
 agent-director resume --instance-id <id>
 ```
 
-**`ErrJsonlNeverWritten` vs `ErrJsonlMissing` (b.v2c).** A resume can fail two
-ways for Claude/Codex, and the errors mean different things.
-For each Claude spawn/reuse recovery below, state
-[delivery](caller-contract.md#delivery-setting) on the new call unless its
-Template supplies it:
-
-- `ErrJsonlNeverWritten` — the row has a session id but no transcript path is
-  recorded in its current life (persisted `jsonl_path` NULL and an empty
-  visible history: no archived session of the current life other than the
-  row's current session id), and the current-session candidates failed the
-  pre-flight check. This includes a fresh Claude session before its first
-  user turn, when no `.jsonl` has been written. The finished row
-  cannot be messaged (`send-keys` refuses it). Recovery: spawn again with
-  the same id, opting in to reuse with `reuse_finished` (`--reuse-finished`
-  on the CLI); the fresh conversation starts with no memory of the old one.
-- `ErrJsonlMissing` — the persisted path was recorded and has since rotted, or
-  the visible history is non-empty while the current session's candidates
-  fail, even if an older transcript exists. The paths it names are only
-  the current session's; Codex can have zero tries when no current path is
-  recorded. Recovery: spawn again with
-  the same id, opting in to reuse with `reuse_finished` (`--reuse-finished`
-  on the CLI); the fresh conversation starts with no memory of the old conversation,
-  which cannot be resumed through
-  agent-director afterwards.
-
-`get`'s `transcript_status` field surfaces this distinction **before** a resume
-is attempted: `never_written`, `rotated` (the current life's visible history
-is non-empty, i.e. history exists under a different session id — see
-`prior_sessions`, which lists that visible history), `present`, or
-`no_session`.
-
 **Recovering a pre-v4 orphaned transcript (manual).** An earlier session
 reference can be absent because it predates archival or an archive failed
 open. Inspecting such a transcript is a manual operator task outside AD's
@@ -22917,42 +22884,16 @@ a row was never reused: same-agent reuse retains that number. A human
 may inspect an older transcript independently in the agent's own tools;
 agent-director offers no historical-session recovery verb.
 
-**Claude/Codex recovery is `find-missing` → `resume`, or a reuse.** `find-missing`
-then `resume` brings the conversation back. For either Claude route, state
-[delivery](caller-contract.md#delivery-setting) on the new call unless its
-Template supplies it. When `resume` cannot
-(`ErrNoSessionId`, `ErrJsonlNeverWritten`, `ErrJsonlMissing`, or
-`ErrReservedEnvKey` for a row whose stored `extra_env` sets `HOME` or
-has a malformed key; see [Reserved `HOME` in
-`extra_env`](#reserved-home-in-extra_env-bnas) and [Malformed
-`extra_env` keys](#malformed-extra_env-keys-bvpb)), the recovery is to
-spawn the id again, opting in to reuse with `reuse_finished`
-(`--reuse-finished` on the CLI), with an `extra_env` without the key the `ErrReservedEnvKey` description names:
-the agent starts a fresh conversation with no memory of the old conversation. Same-agent reuse keeps the life
-and inspectable history; only an agent switch starts a new life. Callers
-cannot delete a row (`delete` is on the
-operator tool only), and a human's `delete` is not a recovery step: it
-removes the row along with its `session_id`, labels and
-`extra_env`. (A resume that fails with
-`ErrJsonlMissing` names every transcript path it tried and its source,
-so the operator can diagnose *why* before deciding anything.)
+For refusal conditions and recovery, use
+[Transcript recovery](caller-contract.md#transcript-recovery); human-only
+inspection belongs in [Operator actions](operator-actions.md).
 
 **Autostart is the CALLER's responsibility.** agent-director does not
 watch for reboots and does not schedule anything itself. Its recovery
 contract **starts at** "the caller invokes `find-missing` then
-`resume`" for all agents. Cursor missing-latest recovery
-can use an explicit fresh unique id to preserve the original row, or fresh reuse
-under the current-life rules. Whatever triggers that sequence after a boot — a systemd
+`resume`" for all agents. Whatever triggers that sequence after a boot — a systemd
 unit, a startup script, a `find-missing` cron loop — is owned and
-operated by the caller, not by agent-director. Before giving up on a
-conversation after a failed resume, check `get`'s `transcript_status` and
-`prior_sessions`: `rotated` means the current life's visible history is
-non-empty, but `resume` tries only the current session. An older transcript
-can be inspected independently; it is never a resume candidate. `never_written`
-means no current transcript path or visible history is recorded in the current
-life; Claude resume still tries the current session's recomposed path. If no
-transcript is available, use a fresh reuse; Cursor's protected-path refusal is
-`ErrJsonlMissing`.
+operated by the caller, not by agent-director.
 
 ## Caller contract: tmux refusal classes
 
@@ -29745,8 +29686,10 @@ never its own phrases.
 **API:**
 
 - `AssertDescription(t, desc, c DescCase, forbid ...string)` checks an
-  error description. It requires every phrase of case `c` and rejects `c`'s
-  must-not phrases and forbidden values. It always rejects:
+  error description. It requires every phrase of case `c`, rejects its
+  must-not phrases and forbidden values, and checks complete byte-for-byte
+  equality when the case pins exact text. Subject to the exceptions below,
+  it rejects:
   - kill or pause named as a command to run;
   - the tmux commands `kill-session`, `kill-server` and `kill-pane`;
   - the tmux commands `attach-session` and `tmux attach` (whole words,
@@ -29758,7 +29701,11 @@ never its own phrases.
   - a label's raw value (`ad1 <16 hex> ...`);
   - every `forbid` value (empty values are ignored).
 
-  The one exception is `ErrTmuxKillFailed`'s "retry kill later".
+  Exceptions are `ErrTmuxKillFailed`'s "retry kill later," the shared
+  namespace-repair pointer, and the single documented kill command in
+  `DescResumeCursorTranscriptMissing`. The Cursor exception applies only
+  after the entire description matches its pinned text; additions,
+  truncation, case changes and other command forms still fail.
 - `AssertAgentText(t, what, text)` checks a text agents see that may name
   kill as a documented procedure, such as a manifest description or help.
   It rejects only `kill-session`, `kill-server`, `kill-pane`,
@@ -29992,6 +29939,16 @@ never its own phrases.
     lookup cases unchanged ("nothing was done"); only the pane refusals
     carry the verb's sentence.
   - Resume (`descriptions_resume.go`):
+
+    **Must use:** transcript-refusal tests assert descriptions through
+    `AssertDescription` with `DescResumeTranscriptMissing`,
+    `DescResumeTranscriptNeverWritten` or `DescResumeCursorTranscriptMissing`,
+    rather than matching local strings. The first two take ordered
+    `TranscriptAttempt` values (source, path and stat error); the never-written
+    case also takes the instance and session IDs. These cases pin complete
+    wording, including zero-attempt Codex refusals and Cursor's protected-transcript
+    recovery advice.
+
     - `DescResumeLaunchInProgress(LaunchInProgress{InstanceID, LaunchStart, NoSessionID})`:
       `ErrSpawnNotResumable` for a `pending` row. A zero `LaunchStart`
       requires "no launch start is recorded"; otherwise the start as RFC3339
@@ -30069,13 +30026,7 @@ never its own phrases.
       (pending included) and the lost race; `Code` is the quote a Markdown
       site puts around `pending` (a backtick), empty elsewhere. Claims that only a
       live row collides are must-nots.
-    - `DescReuseRecourse(site)`, with `RecourseSite` values `RecourseGoDoc`
-      and `RecourseTSREADME`: SR-18.4's recovery recourse in the site's
-      wording (the Go doc's "spawn again with the same id, opting in to
-      reuse" plus "(SpawnParams.ReuseFinished"; the TypeScript README's
-      "spawn the same `instance_id` again" with
-      "`reuse_finished: true`"), both with "no memory of the". Every
-      delete-then-spawn form is a must-not. It panics on any other site.
+    - `DescReuseRecourse(site)` checks recovery guidance for `RecourseGoDoc` or `RecourseTSREADME`. Go docs require the same-ID reuse recipe, `SpawnParams.ReuseFinished`, the row's agent and the no-memory statement. TypeScript README rows require links to Transcript recovery and Cursor operation boundaries. Both reject delete-then-spawn instructions; any other site panics.
     - `DescReuseDocsForbidden()`: the delete-then-spawn, stale-collision
       and history-by-life forms together, forbidden-only. Check it with
       `AssertMustNot`, as `TestRecoveryWordingScan` does.
@@ -31367,10 +31318,7 @@ each file's doc comments carry the detail.
     `readMD`). It fails when it did not reach every source named in
     `recoveryWordingSites`, so it cannot pass vacuously. It does not read
     `README.md` or this document.
-  - `TestRecoveryTSREADMERows` pins the TypeScript README's
-    `ErrNoSessionId` and `ErrJsonlMissing` rows
-    (`DescReuseRecourse(RecourseTSREADME)`) and its `ErrInstanceIdCollision` row
-    (`DescInstanceIDCollision` in the full form).
+  - `TestRecoveryTSREADMERows` checks the recovery-owner links in the TypeScript README's `ErrNoSessionId` and `ErrJsonlMissing` rows through `DescReuseRecourse(RecourseTSREADME)`, and its `ErrInstanceIdCollision` row through `DescInstanceIDCollision` in the full form.
   - `d.tableRow(name)` (an `mdDoc` method) returns the Markdown table row
     whose first cell is the code span `name`, and whether one exists.
   - The Go doc sites of SR-18.4 are pinned in

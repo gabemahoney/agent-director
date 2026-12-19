@@ -934,11 +934,9 @@ export interface GetResult {
   agent_args: string[];
   relay_mode: string;
   /**
-   * Current session's transcript path, persisted by its hooks; legacy rows may be empty.
-   * Resume tries it, then for Claude recomputes the current session's path from `cwd`
-   * and `session_id`, under a usable absolute `CLAUDE_CONFIG_DIR` from `extra_env`
-   * (otherwise `~/.claude`). Codex uses only its recorded path. Older sessions remain
-   * listed for inspection only and are never resume candidates.
+   * Current session's recorded transcript path; empty until a present path is recorded.
+   * For resume eligibility, current-session lookup and recovery, see
+   * [Transcript recovery](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#transcript-recovery).
    */
   jsonl_path: string;
   session_id: string;

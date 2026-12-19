@@ -67,6 +67,7 @@ func TestDescriptionMustNotIgnoresUUIDs(t *testing.T) {
 
 // b.ok5: UUID masking applies only to must-not phrases, never other checks.
 func TestDescriptionUUIDOtherChecks(t *testing.T) {
+	cursor := DescResumeCursorTranscriptMissing()
 	const id = "agent-43e305b5-dead-4122-8c47-c150b8e400f1"
 	for _, tc := range []struct {
 		name   string
@@ -75,6 +76,13 @@ func TestDescriptionUUIDOtherChecks(t *testing.T) {
 		forbid []string
 		want   string
 	}{
+		// b.erq: exact description cases reject additions, truncation and case changes.
+		{name: "exact value", text: "stable text", c: DescCase{exact: "stable text"}},
+		{name: "exact prefix", text: "extra stable text", c: DescCase{exact: "stable text"}, want: "does not exactly equal"},
+		{name: "exact suffix", text: "stable text extra", c: DescCase{exact: "stable text"}, want: "does not exactly equal"},
+		{name: "exact truncated", text: "stable", c: DescCase{exact: "stable text"}, want: "does not exactly equal"},
+		{name: "exact case", text: "Stable text", c: DescCase{exact: "stable text"}, want: "does not exactly equal"},
+		{name: "exact documented command", text: cursor.exact, c: cursor},
 		{name: "required value", text: id, c: DescCase{Require: []string{id}, requireFold: []string{strings.ToUpper(id)}}},
 		{name: "missing required value", text: "instance", c: DescCase{Require: []string{id}}, want: "missing required phrase"},
 		{name: "missing folded value", text: "instance", c: DescCase{requireFold: []string{id}}, want: "missing required phrase"},

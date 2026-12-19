@@ -85,6 +85,11 @@ func CheckCodexResumeGoal(client CodexGoalEnvironment, in CodexGoalInput) CodexG
 			return codexGoalExcluded("environment_unavailable")
 		}
 	}
+	// A relative provider home has no established equivalent between the
+	// app-server helper and resumed TUI. Never guess it from either cwd.
+	if home := in.Environment["CODEX_HOME"]; home != "" && !filepath.IsAbs(home) {
+		return codexGoalExcluded("home_unknown")
+	}
 	if in.Program == "" {
 		in.Program, err = inputdelivery.ResolveProgram("codex", in.Environment)
 		if err != nil {

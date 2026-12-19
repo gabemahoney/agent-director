@@ -118,6 +118,40 @@ func TestCodexResumeGoalRPCRealTmux(t *testing.T) {
 	}
 }
 
+// b.erq/b.xdb: a selected client value must not be resolved against a guessed
+// cwd, even when the server's default home and getter would permit watching.
+func TestCodexGoalSelectedClientRelativeHome(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real tmux selected provider home")
+	}
+	p := newStoppedCodexGoalPane(t, true)
+	const relative = "selected-relative-codex-home"
+	record := filepath.Join(t.TempDir(), "rpc.jsonl")
+	p.s.rt.must(t, "set-option", "-g", "update-environment", "CODEX_HOME")
+	p.s.rt.must(t, "set-environment", "-g", "CODEX_HOME", t.TempDir())
+	p.s.rt.must(t, "set-environment", "-g", codexAppServerRecordEnv, record)
+	p.s.rt.must(t, "set-environment", "-g", codexGoalStatusEnv, "none")
+	t.Setenv("CODEX_HOME", relative)
+	before := readRow(t, p.DBPath, p.s.ID)
+	if _, err := p.API.Resume(api.ResumeParams{InstanceID: p.s.ID}); err != nil {
+		t.Fatalf("relative-home resume: %s", describe(err))
+	}
+	p.rec.waitRecorded(t)
+	if _, err := os.Stat(record); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("relative home reached app-server: %v", err)
+	}
+	if !slices.Contains(p.rec.nulList(t, "env"), "CODEX_HOME="+relative) {
+		t.Fatal("pane did not retain selected client home")
+	}
+	status, err := p.API.Status(p.s.ID)
+	if err != nil || status.State != "pending" || status.ReadinessUnavailable != "resume_goal" {
+		t.Fatalf("relative-home readiness = %+v, %v; want pending/resume_goal", status, err)
+	}
+	if row := readRow(t, p.DBPath, p.s.ID); row.SessionID != p.sid || row.JSONLPath != p.rollout || row.AgentArgs != before.AgentArgs || row.ExtraEnv != before.ExtraEnv {
+		t.Fatal("relative-home refusal changed the saved conversation or intent")
+	}
+}
+
 // b.xdb Q2/2b: public Resume keeps an exact selected environment across late
 // globals, with values absent from tmux/pane/adapter argv and a PID-preserving exec.
 // The disabled-pane stand-in is transport evidence, not native Goals proof.

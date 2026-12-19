@@ -59,7 +59,17 @@ func TestCodexReadinessContractDiagnostic(t *testing.T) {
 // controls. The LoadProfile test below separately exercises packaged assets.
 func currentTestProfile(t *testing.T) Profile {
 	t.Helper()
-	return sectionTestProfile(t, currentProfileID, contractInputs, "../../../docs/caller-contract.md")
+	live := sectionTestProfile(t, currentProfileID, contractInputs, "../../../docs/caller-contract.md")
+	frozen := sectionTestProfile(t, currentProfileID, contractInputs, "testdata/contracts/v41-caller-contract.md")
+	if !bytes.Equal(live.CallerContract, frozen.CallerContract) {
+		t.Fatal("current caller contract differs from the frozen v41 copy")
+	}
+	return live
+}
+
+func retainedV40TestProfile(t *testing.T) Profile {
+	t.Helper()
+	return sectionTestProfile(t, retainedV40ProfileID, retainedV40ContractInputs, "testdata/contracts/v40-caller-contract.md")
 }
 
 // b.xdb: retain v39's exact contract and source identity for evidence only.
@@ -91,7 +101,7 @@ func sectionTestProfile(t *testing.T, id string, sources map[string]string, path
 }
 
 func TestCodexReadinessSectionBoundaries(t *testing.T) {
-	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), currentTestProfile(t)} {
+	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV40TestProfile(t), retainedV39TestProfile(t), currentTestProfile(t)} {
 		t.Run(base.ID, func(t *testing.T) {
 			if err := base.Validate(); err != nil {
 				t.Fatal(err)
@@ -224,7 +234,7 @@ func TestCodexReadinessSectionBoundaries(t *testing.T) {
 }
 
 func TestCodexReadinessSharedLifecycleContract(t *testing.T) {
-	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), currentTestProfile(t)} {
+	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV40TestProfile(t), retainedV39TestProfile(t), currentTestProfile(t)} {
 		t.Run(base.ID, func(t *testing.T) {
 			if err := base.Validate(); err != nil {
 				t.Fatal(err)
@@ -263,7 +273,7 @@ func TestCodexReadinessSharedLifecycleContract(t *testing.T) {
 }
 
 func TestCodexReadinessSectionProfileFormats(t *testing.T) {
-	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), currentTestProfile(t)} {
+	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV40TestProfile(t), retainedV39TestProfile(t), currentTestProfile(t)} {
 		t.Run(base.ID, func(t *testing.T) {
 			for _, mode := range []string{"missing-bytes", "hash-mismatch", "missing-doc-hash", "extra-input", "missing-source", "wrong-source", "budget", "wrong-id"} {
 				t.Run(mode, func(t *testing.T) {
@@ -311,7 +321,7 @@ func TestCodexReadinessSectionProfileFormats(t *testing.T) {
 }
 
 func TestCodexReadinessSectionProfileOfflineMutation(t *testing.T) {
-	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), currentTestProfile(t)} {
+	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV40TestProfile(t), retainedV39TestProfile(t), currentTestProfile(t)} {
 		t.Run(base.ID, func(t *testing.T) {
 			for _, tc := range []struct {
 				name, heading, want string

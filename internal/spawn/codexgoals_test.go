@@ -86,3 +86,40 @@ func TestCodexGoalSelectedContext(t *testing.T) {
 		t.Fatalf("query wrote provider files: %v, %v", entries, err)
 	}
 }
+
+// b.erq/b.xdb: preserve the non-absolute composed-home refusal before any
+// provider lookup, even when that lookup would return a passing null goal.
+func TestCodexGoalSelectedHome(t *testing.T) {
+	t.Parallel()
+	for _, home := range []string{"absolute", "relative", "~/.codex", " \t ", "", "unset"} {
+		t.Run(home, func(t *testing.T) {
+			p := codexfix.NewGoalProgram(t, "result", "none")
+			root := t.TempDir()
+			env := map[string]string{"HOME": root, "PATH": "/usr/bin:/bin"}
+			if home != "unset" {
+				env["CODEX_HOME"] = home
+			}
+			if home == "absolute" {
+				env["CODEX_HOME"] = root
+			}
+			before := maps.Clone(env)
+			client := &goalCheckEnvironment{env: env}
+			got := CheckCodexResumeGoal(client, CodexGoalInput{
+				Program: p.Path, CWD: root, SessionID: codexTestSession,
+				Socket: filepath.Join(root, "launch.sock"),
+			})
+			want := CodexGoalResult{Cause: "no_goal"}
+			if home != "absolute" && home != "" && home != "unset" {
+				want = codexGoalExcluded("home_unknown")
+				if _, err := os.Stat(p.Record); !os.IsNotExist(err) {
+					t.Fatalf("relative home reached provider lookup: %v", err)
+				}
+			} else if calls := p.Observations(t); len(calls) == 0 {
+				t.Fatal("usable home did not reach provider lookup")
+			}
+			if got != want || client.calls != 1 || !maps.Equal(env, before) {
+				t.Fatalf("home selection = %+v, calls %d; want %+v without environment mutation", got, client.calls, want)
+			}
+		})
+	}
+}

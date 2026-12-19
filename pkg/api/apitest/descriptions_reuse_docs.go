@@ -179,30 +179,33 @@ func DescInstanceIDCollision(s CollisionSite) DescCase {
 // RecourseSite selects the wording DescReuseRecourse requires.
 type RecourseSite int
 
-// The recourse sites: a Go doc names SpawnParams.ReuseFinished; the
-// TypeScript README spawns the same instance_id with reuse_finished.
+// The Go doc states same-ID reuse; the TypeScript README links to the recovery owners.
 const (
 	RecourseGoDoc RecourseSite = iota
 	RecourseTSREADME
 )
 
-// DescReuseRecourse is SR-18.4's recovery recourse at site: spawn again with
-// the same id, opting in to reuse by the site's spelling, an agent switch
-// having no memory of the earlier life; never delete-then-spawn. A Go
-// doc also says the spawn passes the row's agent (SR-4.4, P-66); the
-// TypeScript README's rows say it too, as "and the row's `agent`" after the opt-in.
-// Check it with AssertAgentTextCase.
+// DescReuseRecourse checks recovery guidance at site. Go docs state same-ID reuse,
+// the row's agent and no memory of the earlier conversation; TypeScript README rows
+// link to Transcript recovery and Cursor operation boundaries. Both reject
+// delete-then-spawn instructions. Check it with AssertAgentTextCase.
 func DescReuseRecourse(site RecourseSite) DescCase {
 	req := map[RecourseSite][]string{
-		RecourseGoDoc:    {sameIDOptIn, "(SpawnParams.ReuseFinished", goDocAgent},
-		RecourseTSREADME: {"spawn the same `instance_id` again", "`reuse_finished: true` and the row's `agent`"},
+		RecourseGoDoc: {sameIDOptIn, "(SpawnParams.ReuseFinished", goDocAgent},
+		RecourseTSREADME: {
+			"[Transcript recovery](../../docs/caller-contract.md#transcript-recovery)",
+			"[Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries)",
+		},
 	}[site]
 	if req == nil {
 		panic("apitest: unknown RecourseSite")
 	}
+	if site == RecourseGoDoc {
+		req = append(req, noMemory)
+	}
 	return DescCase{
 		Name:    "recovery recourse, reuse",
-		Require: append(req, noMemory),
+		Require: req,
 		MustNot: append([]string(nil), deleteThenSpawn...),
 	}
 }
