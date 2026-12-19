@@ -4795,6 +4795,14 @@ append-monotone measurement: adding a Message changes only ordinal digits
 in existing separators, while raw literals cannot cross digit/LF boundaries;
 existing matches remain and new fragments add no negative expansion.
 
+`BusySendWrapping.Escapes` in
+[`busy_send_capabilities.go`](../internal/store/busy_send_capabilities.go)
+defines the literal-escape size measure used for admission and packing.
+Claude's separate `claudeWakeSightingEscapes` table is recognition only:
+it changes no stored snapshot, size measure or limit. Sighting comparisons
+for Claude hooks must use `claudeWakeSightingMatches`; see
+[Take evidence](#the-claude-route).
+
 Later versions may store different numeric limits and prefix/suffix/escape
 literals within those meanings, and offer Steer Turn on a compatible route,
 including for a provider unknown to a retained sender. New modes, text kinds
@@ -11372,16 +11380,24 @@ the parent's `Stop` or `StopFailure` [turn-end evidence](#busy-send-admission-an
 prompt the only evidence that Claude took it is the main agent's own
 `UserPromptSubmit`, after its gated write applied (held
 included), whose sessions agree (`claudeCallbackSession`) and whose prompt
-`unwrapClaudeWake` unwraps exactly using the destination Launch's stored Wait
-Turn `Wrapping` or the captured image's compiled startup/resume alternatives.
-It requires one unambiguous body across those alternatives; a body showing
-an escaped or raw reserved closing tag gives none.
-`RecordBusySendSighting` (`busy_send_turns.go`) binds it in one durable
-transaction, under the gate and current Launch's full captured destination,
-to the one awaiting prompt whose
-re-rendered body is equal, across all of the Launch's hand-overs: `admitted`
-records that prompt's admission (`prompt_sighting`); `ambiguous` (two equal
-bodies, or one whose text is gone), `unmatched` and `stale` record nothing.
+`unwrapClaudeWake` extracts by removing the exact envelope from the destination
+Launch's stored Wait Turn `Wrapping` or the captured image's compiled
+startup/resume alternatives. It requires the same observed body across matching
+alternatives and rejects the raw or escaped literals in `Wrapping.Escapes`
+([Sighting limits](caller-contract.md#sighting-limits)). The observed body is
+never reverse-decoded.
+`RecordBusySendSighting` in
+[`busy_send_turns.go`](../internal/store/busy_send_turns.go) compares every
+awaiting candidate across the Launch's hand-overs in one durable transaction,
+under the gate and current Launch's full captured destination. For Claude on
+`claude_hooks`, `claudeWakeSightingMatches` compares each candidate's re-rendered
+raw body and fully sighting-escaped form with the observed body; other routes
+require byte equality. Matching both forms counts as one candidate. Exactly
+one matching candidate binds and records admission (`prompt_sighting`, outcome
+`admitted`). Two or more matches, or any candidate whose text is gone, give
+`ambiguous`; an exact match never takes precedence over another candidate's
+escaped match. Such collisions are the documented `duplicate_text` limit.
+`ambiguous`, `unmatched` and `stale` record nothing.
 A sighting lifts the awaiting gate. Through the shared
 [conjunction](#the-inbox-coordinator), a sighting after written output also
 secures order; a sighting first leaves custody for completion to release.

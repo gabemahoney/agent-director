@@ -68,7 +68,9 @@ const (
 // as the agent receives it: the fixed text around it and the substitutions
 // inside it. Its measure is what the prompt limit counts (SR-1.6, SR-2.3);
 // the route that delivers the body and the reader of the agent's own sighting
-// of it (SR-3.5) use the same definition.
+// of it (SR-3.5) use the same envelope and unrecoverable-escape definition.
+// Claude's additional sighting-only body escapes are separate: recognizing
+// them must not change a stored measure or admission limit.
 type BusySendWrapping struct {
 	Prefix, Suffix string
 	Escapes        []BusySendEscape
@@ -254,6 +256,28 @@ var claudeWakeWrapping = BusySendWrapping{
 		{Raw: "</system-reminder>", Escaped: "&lt;/system-reminder>"},
 		{Raw: "</task-notification>", Escaped: `<\/task-notification>`},
 	},
+}
+
+// Experimental, User-approved exception (U7, rule applied 2026-12-19):
+// Claude Code's undocumented wake renderer adds these body escapes (b.bb1's
+// 2.1.332 transcript). They are sighting evidence only, not a size measure:
+// changing BusySendWrapping.Escapes would change admission and packing.
+// NewReplacer replaces non-overlapping matches in the original body once;
+// it never re-escapes replacement output or removes literal backslashes.
+var claudeWakeSightingEscapes = strings.NewReplacer(
+	"<summary>", `<\summary>`,
+	"</summary>", `<\/summary>`,
+	"<system-reminder>", "&lt;system-reminder>",
+)
+
+// claudeWakeSightingMatches compares a retained candidate with the observed
+// body after the hook's exact envelope and unrecoverable-escape checks. Both
+// the raw and fully escaped forms count as one candidate; partial mixtures
+// match neither. RecordBusySendSighting must compare every awaiting candidate
+// before admitting one, because a literal escaped form can collide with a
+// different candidate's rendering.
+func claudeWakeSightingMatches(body, observed []byte) bool {
+	return bytes.Equal(body, observed) || claudeWakeSightingEscapes.Replace(string(body)) == string(observed)
 }
 
 // ClaudeRewakeMode keeps a Launch's limits but selects its callback's rendering.
