@@ -26,6 +26,8 @@ import (
 
 // delegateEnv adds only a scratch retained layout and transport observer to
 // resumeEnv; rows, clock, store and no-input recorder remain its shared fixtures.
+// Future delegation tests must reuse this assembly and its methods, including
+// assertDescription for errors with fixture-owned identities and secrets.
 // Callers are serial because the effective HOME is part of the public contract.
 type delegateEnv struct {
 	*resumeEnv
@@ -72,6 +74,7 @@ const acceptsAdoption = `printf '%s\n' '["resume_from"]'`
 func delegateQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // probeScript and assertProbes are the shared opt-in observer for ready.
+// Future capability probe tests must reuse this observer pair.
 // Record only the executable and framing verdict, never a leaked value.
 func (e *delegateEnv) probeScript(body string) []byte {
 	return []byte(`#!/bin/sh

@@ -304,8 +304,11 @@ Codex normally sends its first `SessionStart` at the first prompt, not when
 the screen opens. A fresh, reused or resumed row can already be `waiting` from
 [startup readiness](caller-contract.md#pending-rows-and-startup-screens),
 which creates no session ID, transcript or startup provenance. A fresh or
-reused row has none yet; an agent-director `resume` retains its session ID
-and history. The first real `SessionStart` records actual session, transcript
+reused row has none yet; an ordinary agent-director `resume` retains the
+row's current session ID and history. An admitted resume records whichever
+current session it selected; readiness adds no session facts. Claude
+[Resume From](usage.md#pause-and-resume) can select another row's session.
+The first real `SessionStart` records actual session, transcript
 and process facts under the normal hook rules, without archiving an unchanged
 resumed session or inventing fresh-startup provenance. A transcript path is
 recorded only when its file exists. Readiness fires no hook and does not

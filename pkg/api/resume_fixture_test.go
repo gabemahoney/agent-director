@@ -779,6 +779,8 @@ func resumeImage(t *testing.T, path string) map[string][]string {
 	return out
 }
 
+// assertResumeImage checks whole durable-store deltas against resumeImage.
+// Future restore tests must reuse this observer pair for refusal deltas.
 func assertResumeImage(t *testing.T, path string, before map[string][]string) {
 	t.Helper()
 	after := resumeImage(t, path)
@@ -804,6 +806,7 @@ func assertResumeFromError(t *testing.T, err error, name string, details any) {
 
 // resumeView reads only the stable conversation/history projection through the
 // public get mapper, avoiding an active-check write while observing a restore.
+// Future restore tests must reuse it for stable public projection checks.
 func resumeView(t *testing.T, e *resumeEnv, id string) []any {
 	t.Helper()
 	row, err := api.Get(e.st, api.RelayView{}, id)

@@ -307,6 +307,7 @@ func TestClosingWritesFailWhole(t *testing.T) {
 
 // failResumeSQL injects a real driver error before a selected statement.
 // Arm after the Target update to distinguish Source reads from Target reads.
+// Future scoped resume SQL fault tests must reuse it.
 func (f *v5Store) failResumeSQL(statement string) error {
 	f.t.Helper()
 	fault := errors.New("injected resume failure at " + statement)

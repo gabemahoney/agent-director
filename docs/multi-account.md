@@ -64,8 +64,12 @@ it securely, then pass it as `CLAUDE_CODE_OAUTH_TOKEN`. Do not substitute the
 short-lived token from a credentials file. See
 [Claude's setup-token reference](https://docs.claude.com/en/docs/claude-code/headless#setup-token).
 
-`resume` needs the current session's transcript on disk; changing an auth
-variable does not relocate it. Same-agent reuse starts a fresh conversation
+Ordinary `resume` needs the row's current session transcript on disk. Claude
+Resume From uses the Source's current transcript while keeping the Target's
+saved account selection. The rows must have equal agent kind, cwd and
+resolved account folder; see the [exact comparisons and refusals](caller-contract.md#transcript-recovery).
+Changing an auth variable does not relocate transcripts, and Resume From
+copies no Source account settings. Same-agent reuse starts a fresh conversation
 while keeping inspectable history. Switching agents starts a new life, and
 switching back does not restore the prior conversation. See
 [Transcript recovery](caller-contract.md#transcript-recovery).
@@ -107,8 +111,8 @@ The first start can take longer while Codex prepares the folder.
 Add agent-director's MCP and help entries
 [in each folder](settings.md#set-up-agent-director-in-a-codex-folder).
 Launch trust is described in [Pre-trust for Codex](settings.md#pre-trust-for-codex).
-Resume uses only the current session's recorded transcript path; see
-[Transcript recovery](caller-contract.md#transcript-recovery).
+Ordinary Codex resume uses only the recorded transcript path for the row's
+current session; see [Transcript recovery](caller-contract.md#transcript-recovery).
 
 ## Cursor configuration and data directories
 

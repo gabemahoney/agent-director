@@ -17,41 +17,62 @@ import (
 )
 
 func TestCodexReadinessContractDiagnostic(t *testing.T) {
-	kit := readinessKit(t)
-	path := filepath.Join(kit, "readiness/docs/caller-contract.md")
-	doc, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc = []byte(strings.Replace(string(doc), "## Ordinary text submission\n", "## Ordinary text submission\n\nChanged send contract.\n", 1))
-	putTestFile(t, path, doc)
-	_, err = LoadProfile(kit)
-	selected, selectErr := callerContractSectionsV37(doc)
-	if selectErr != nil {
-		t.Fatal(selectErr)
-	}
-	want := fmt.Sprintf("unsupported send contract: docs/caller-contract.md changed; profile %s; pin %s; actual sha256 %s; actual section sha256 %s; re-read the contract before updating the pin", currentProfileID, callerContractPin.Location, runner.Digest(doc), runner.Digest(selected))
-	if err == nil || err.Error() != want {
-		t.Fatalf("mismatch diagnostic = %v; want %s", err, want)
-	}
-	// b.gop: the captured location must identify the declaration, not the error.
-	file, line, ok := strings.Cut(callerContractPin.Location, ":")
-	n, parseErr := strconv.Atoi(line)
-	source, readErr := os.ReadFile("contract.go")
-	if !ok || file != "test/claude-live/codexreadiness/contract.go" || parseErr != nil || readErr != nil {
-		t.Fatalf("pin location %q: %v %v", callerContractPin.Location, parseErr, readErr)
-	}
-	lines := strings.Split(string(source), "\n")
-	if n <= 0 || n > len(lines) || !strings.Contains(lines[n-1], "var callerContractPin = reviewedContractPin(") {
-		t.Fatalf("pin location %q does not identify its declaration", callerContractPin.Location)
-	}
-	// Follow the diagnostic's update after reading the selected contract above.
-	// Change the oracle in memory only; no test rewrites repository files.
-	originalPin := callerContractPin
-	t.Cleanup(func() { callerContractPin = originalPin })
-	callerContractPin.SHA256 = runner.Digest(selected)
-	if _, err := LoadProfile(kit); err != nil {
-		t.Fatalf("reviewed pin update did not accept the named actual hash: %v", err)
+	for _, tc := range []struct {
+		profile     Profile
+		pin         *contractPin
+		declaration string
+	}{
+		{retainedV37TestProfile(t), &retainedV37CallerContractPin, "retainedV37CallerContractPin"},
+		{retainedV38TestProfile(t), &retainedV38CallerContractPin, "retainedV38CallerContractPin"},
+		{retainedV39TestProfile(t), &retainedV39CallerContractPin, "retainedV39CallerContractPin"},
+		{currentTestProfile(t), &callerContractPin, "callerContractPin"},
+	} {
+		t.Run(tc.profile.ID, func(t *testing.T) {
+			p := tc.profile
+			p.Inputs = maps.Clone(p.Inputs)
+			p.CallerContract = bytes.Replace(p.CallerContract, []byte("## Ordinary text submission\n"), []byte("## Ordinary text submission\n\nChanged send contract.\n"), 1)
+			p.Inputs[callerContractPath] = runner.Digest(p.CallerContract)
+			selected, selectErr := callerContractSectionsV37(p.CallerContract)
+			if selectErr != nil {
+				t.Fatal(selectErr)
+			}
+			want := fmt.Sprintf("unsupported send contract: docs/caller-contract.md changed; profile %s; pin %s; actual sha256 %s; actual section sha256 %s; re-read the contract before updating the pin", p.ID, tc.pin.Location, runner.Digest(p.CallerContract), runner.Digest(selected))
+			if err := p.Validate(); err == nil || err.Error() != want {
+				t.Fatalf("mismatch diagnostic = %v; want %s", err, want)
+			}
+			// b.gop: the captured location identifies this profile's declaration.
+			file, line, ok := strings.Cut(tc.pin.Location, ":")
+			n, parseErr := strconv.Atoi(line)
+			source, readErr := os.ReadFile("contract.go")
+			if !ok || file != "test/claude-live/codexreadiness/contract.go" || parseErr != nil || readErr != nil {
+				t.Fatalf("pin location %q: %v %v", tc.pin.Location, parseErr, readErr)
+			}
+			lines := strings.Split(string(source), "\n")
+			if n <= 0 || n > len(lines) || !strings.Contains(lines[n-1], "var "+tc.declaration+" = reviewedContractPin(") {
+				t.Fatalf("pin location %q does not identify its declaration", tc.pin.Location)
+			}
+			var kit string
+			if p.ID == currentProfileID {
+				kit = readinessKit(t)
+				putTestFile(t, filepath.Join(kit, "readiness", callerContractPath), p.CallerContract)
+				if _, err := LoadProfile(kit); err == nil || err.Error() != want {
+					t.Fatalf("kit mismatch diagnostic = %v; want %s", err, want)
+				}
+			}
+			// Follow the diagnostic only in memory and temporary kit files; retained
+			// profiles and repository documents are never rewritten by this control.
+			originalPin := *tc.pin
+			t.Cleanup(func() { *tc.pin = originalPin })
+			tc.pin.SHA256 = runner.Digest(selected)
+			if err := p.Validate(); err != nil {
+				t.Fatalf("reviewed pin update did not accept the named actual hash: %v", err)
+			}
+			if kit != "" {
+				if _, err := LoadProfile(kit); err != nil {
+					t.Fatalf("reviewed kit pin update: %v", err)
+				}
+			}
+		})
 	}
 }
 
@@ -65,6 +86,11 @@ func currentTestProfile(t *testing.T) Profile {
 func retainedV38TestProfile(t *testing.T) Profile {
 	t.Helper()
 	return sectionTestProfile(t, retainedV38ProfileID, retainedV38ContractInputs, "testdata/contracts/v38-caller-contract.md")
+}
+
+func retainedV39TestProfile(t *testing.T) Profile {
+	t.Helper()
+	return sectionTestProfile(t, retainedV39ProfileID, retainedV39ContractInputs, "testdata/contracts/v39-caller-contract.md")
 }
 
 func retainedV37TestProfile(t *testing.T) Profile {
@@ -85,7 +111,7 @@ func sectionTestProfile(t *testing.T, id string, sources map[string]string, path
 }
 
 func TestCodexReadinessSectionBoundaries(t *testing.T) {
-	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), currentTestProfile(t)} {
+	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), currentTestProfile(t)} {
 		t.Run(base.ID, func(t *testing.T) {
 			if err := base.Validate(); err != nil {
 				t.Fatal(err)
@@ -218,10 +244,14 @@ func TestCodexReadinessSectionBoundaries(t *testing.T) {
 }
 
 func TestCodexReadinessSharedLifecycleContract(t *testing.T) {
-	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), currentTestProfile(t)} {
+	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), currentTestProfile(t)} {
 		t.Run(base.ID, func(t *testing.T) {
 			if err := base.Validate(); err != nil {
 				t.Fatal(err)
+			}
+			resume := "Every `resume` continues the agent's own conversation: the same instance ID,\ncwd, session and transcript, with no startup prompt replayed."
+			if base.ID == currentProfileID {
+				resume = "An ordinary `resume` continues the agent's own conversation: the\nsame instance ID, cwd, session and transcript, with no startup prompt replayed."
 			}
 			// b.rzi review 1: these are real shared promises nested under busy-send
 			// headings. Rejection is required independently of the classification table.
@@ -230,7 +260,7 @@ func TestCodexReadinessSharedLifecycleContract(t *testing.T) {
 			}{
 				{
 					"resume-preserves-conversation",
-					"Every `resume` continues the agent's own conversation: the same instance ID,\ncwd, session and transcript, with no startup prompt replayed.",
+					resume,
 					"Every `resume` starts a new conversation with a new session and transcript.",
 				},
 				{
@@ -256,8 +286,33 @@ func TestCodexReadinessSharedLifecycleContract(t *testing.T) {
 	}
 }
 
+func TestCodexReadinessResumeFromContract(t *testing.T) {
+	base := currentTestProfile(t)
+	for _, from := range []string{
+		"the Target's busy-send conversation keeps",
+		"**Resume From** instead adopts another row's current session.",
+		"does not itself\nestablish startup readiness or report-in.",
+		"1. Target support: distinct Cursor and Codex adoption are unavailable",
+		"A distinct `resume_from` skips the Target's session-ID check",
+		"| `ErrResumeFromMismatch` | `ResumeFromMismatchDetails`:",
+	} {
+		t.Run(from, func(t *testing.T) {
+			if bytes.Count(base.CallerContract, []byte(from)) != 1 {
+				t.Fatal("Resume From paragraph changed; re-read its contract")
+			}
+			p := base
+			p.Inputs = maps.Clone(base.Inputs)
+			p.CallerContract = bytes.Replace(base.CallerContract, []byte(from), []byte("Changed Resume From contract."), 1)
+			p.Inputs[callerContractPath] = runner.Digest(p.CallerContract)
+			if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "; actual section sha256 ") {
+				t.Fatalf("Resume From text escaped the section pin: %v", err)
+			}
+		})
+	}
+}
+
 func TestCodexReadinessSectionProfileFormats(t *testing.T) {
-	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), currentTestProfile(t)} {
+	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), currentTestProfile(t)} {
 		t.Run(base.ID, func(t *testing.T) {
 			for _, mode := range []string{"missing-bytes", "hash-mismatch", "missing-doc-hash", "extra-input", "missing-source", "wrong-source", "budget", "wrong-id"} {
 				t.Run(mode, func(t *testing.T) {
@@ -305,7 +360,7 @@ func TestCodexReadinessSectionProfileFormats(t *testing.T) {
 }
 
 func TestCodexReadinessSectionProfileOfflineMutation(t *testing.T) {
-	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), currentTestProfile(t)} {
+	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), currentTestProfile(t)} {
 		t.Run(base.ID, func(t *testing.T) {
 			for _, tc := range []struct {
 				name, heading, want string

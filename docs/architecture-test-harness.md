@@ -2,7 +2,7 @@
 
 Reusable test fixtures and their required use.
 
-Run these tests serially and restore process-wide overrides with `t.Cleanup`.
+Run tests with process-wide overrides serially and restore them with `t.Cleanup`.
 Child helpers set their own lease-directory override when one is needed.
 
 ## Busy-send helper lease fixtures (reusable real-process fixture)
@@ -73,6 +73,48 @@ only a fixture row's raw lifecycle state, without a hook, evidence rebuild,
 launch-end cleanup or Held-wait refresh. Use it for deliberately inconsistent
 lifecycle snapshots retaining independently established delivery metadata;
 tests of real lifecycle effects use the guarded writers instead.
+
+### Source write exclusion
+
+**Must use:** `storefix.ProtectResumeSourceWrites(t, dbPath, instanceID)`
+(`internal/testsupport/storefix/lifecycle.go`) for store/API adoption tests
+that must reject Source-owned writes, including equal-value writes. Install
+it once after seeding the Source and lazy Notes table. It owns the table list,
+ownership joins and INSERT/UPDATE/DELETE triggers on the temporary database,
+across connections, allowing only derived family-column updates. Setup closes
+its connection; it is not a second store implementation. Store
+`protectResumeSource` and API `protectResumeSourceWrites` wrap it.
+
+### Frozen resume claims and faults
+
+**Must use:** store tests reuse `resumeClaim` / `v5Store.examineResume`
+(`internal/store/resume_move_test.go`) to freeze Target and Source snapshots
+and separate exit proofs before competing claims. `resumeClaim.prior`
+(`resume_restore_test.go`) captures original Target values, adding the nullable
+session/path only for adoption. `v5Store.failResumeSQL`
+(`store_errors_test.go`) injects a real scoped driver failure after the Target
+update, distinguishing Source reads from Target reads. `moveSpec` supports
+independently absent session/path; `endedBusySendInbox` accepts extra seed
+options. API seeders and delegation seams remain registered in the existing
+[resume fixture inventory](architecture.md#pkgapi-resume-fixture-package-internal-test-fixture).
+
+## Failed-create tmux wrapper
+
+**Must use:** future Docker cases needing a restore-eligible create failure
+reuse `test/driver/fail-create-tmux/tmux`. Select it only for the invoking AD
+command with `PATH=/opt/driver/fail-create-tmux:/opt/driver/stand-in-claude:$PATH`
+and required `FAIL_CREATE_RECEIPT` naming a case-owned output file.
+
+A `new-session` argument before `--` appends exactly `new-session\n` to the
+receipt, writes harmless unrecognized `fixture injected create fault` to
+stderr, leaves stdout empty and exits 71 promptly. Every other call forwards
+unchanged through `exec /usr/bin/tmux`. Controls stay outside the stripped
+`AGENT_DIRECTOR_` namespace. The receipt proves this create boundary was reached
+and failed determinately (`CreateFailed / ErrTmuxSessionCreate`), rather than
+timing out or creating an agent that exits before SessionStart. Restore
+assertions must still verify the applied outcome. Existing
+[delay/early-hook and lifecycle driver fixtures](architecture.md#docker-lifecycle-seed-fixture)
+retain their separate purposes.
 
 ## Store busy-send inbox fixtures (reusable test fixtures)
 
