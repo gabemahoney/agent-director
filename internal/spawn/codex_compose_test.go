@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/config"
@@ -216,16 +217,34 @@ func assertCodexSettings(t *testing.T, l codexfix.Launch, w codexWant) {
 	assertHelpEntry(t, l, w)
 	assertDenyGroup(t, l, w)
 
-	// b.erq P3: ok uses the documented bypass alone. Skipped/failed keep
-	// the exact captured state map, including help and question-tool hooks.
+	// b.erq P3: ok uses the documented bypass alone; skipped/failed retain state.
 	state, ok := l.State()
 	if w.preTrust == PreTrustOK {
 		if ok || len(l.Of(codexfix.KindState)) != 0 {
 			t.Errorf("pre-trust ok: hooks.state parts = %d; want none", len(l.Of(codexfix.KindState)))
 		}
 	} else {
-		if !ok || len(l.Of(codexfix.KindState)) != 1 || !maps.Equal(state, w.state) {
-			t.Errorf("pre-trust %s: hooks.state parts = %d, state = %v; want one with %v", w.preTrust, len(l.Of(codexfix.KindState)), state, w.state)
+		if !ok || len(l.Of(codexfix.KindState)) != 1 {
+			t.Fatalf("hooks.state parts = %d; want one", len(l.Of(codexfix.KindState)))
+		}
+		if w.state != nil {
+			if !maps.Equal(state, w.state) {
+				t.Errorf("pre-trust %s: hooks.state = %v; want %v", w.preTrust, state, w.state)
+			}
+		} else {
+			// b.erq: callers without captured hashes retain the original structural checks.
+			var wantKeys []string
+			for _, h := range l.Hooks() {
+				wantKeys = append(wantKeys, fmt.Sprintf("/<session-flags>/config.toml:%s:%d:%d", codexTestLabels[h.Event], h.Group, h.Handler))
+			}
+			if got := sorted(keysOf(state)); !slices.Equal(got, sorted(wantKeys)) {
+				t.Errorf("hooks.state keys = %v; want exactly the registered handlers %v", got, wantKeys)
+			}
+			for k, h := range state {
+				if len(h) != len("sha256:")+64 || !strings.HasPrefix(h, "sha256:") {
+					t.Errorf("hooks.state[%s] = %q; want sha256:<64 hex>", k, h)
+				}
+			}
 		}
 	}
 
