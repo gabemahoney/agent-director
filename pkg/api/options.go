@@ -22,7 +22,9 @@ type Options struct {
 	// A leading "~/" is tilde-expanded by New before the file is loaded.
 	// HOME must be nonempty and absolute for HOME-dependent paths. Absolute
 	// ConfigPath and StorePath work without usable HOME when no explicit
-	// config field needs it; unused store/log defaults are skipped.
+	// config field needs it. An overridden, omitted store default is skipped.
+	// An omitted diagnostic log default resolves with usable HOME and is
+	// disabled otherwise; explicit config fields are still validated.
 	ConfigPath string
 
 	// TmuxCommand overrides the tmux binary used for session management,

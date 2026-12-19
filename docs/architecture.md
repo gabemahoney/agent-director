@@ -2856,8 +2856,10 @@ row pending, while reuse attempts its conditional restore. A `[launch]` tilde re
 retains `ErrConfigMalformed` and its key-specific advice. The default
 `ConfigPath` refuses before any config read. Absolute `ConfigPath` and
 `StorePath` work without usable HOME when no explicit config field needs it:
-`config.LoadForClient` omits unused store/log defaults, but still checks
-explicit fields even if the store is overridden. Ordinary CLI/admin setup
+`config.LoadForClient` skips an omitted store default when `StorePath`
+overrides it. An omitted diagnostic log default resolves when HOME is usable
+and is disabled otherwise. Explicit fields are still checked even if the
+store is overridden. Ordinary CLI/admin setup
 uses `config.Load` and the default config path, so an absolute store override
 alone does not remove its HOME dependency. Admin errors use `details`.
 

@@ -86,9 +86,10 @@ public sentinel for this outcome.
 
 `New` can use absolute `Options.ConfigPath` and `Options.StorePath` with
 HOME unset, empty or relative. Only paths that need HOME require it:
-the default config path, `~/` values, relative config `db_path` or
-`error_log_path`, and defaults actually used. Unused store and log defaults
-do not require HOME. Explicit config fields are still checked even when
+the default config path, `~/` values and relative config `db_path` or
+`error_log_path`. An overridden, omitted store default is skipped. An omitted
+diagnostic log default resolves when HOME is usable and is disabled otherwise.
+Explicit config fields are still checked even when
 `StorePath` overrides the store. Later `Spawn` (reuse included), `Resume`
 and `MakeTemplate` calls may still need HOME. HOME refusals and structured
 error facts are in the [caller contract](../../docs/caller-contract.md#caller-contract).
