@@ -19,7 +19,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
-	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
@@ -44,7 +44,7 @@ func phaseFixture(t *testing.T) *exercise {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	c := Campaign{Schema: Schema, ID: "phase-test", Home: r.Home, Root: root, CWD: root, CodexHome: filepath.Join(r.Home, ".codex"), Store: "phase-store", CodexTemplate: "live-codex", ClaudeTemplate: "live-claude"}
+	c := Campaign{Schema: Schema, CodexVersion: CodexVersion, ID: "phase-test", Home: r.Home, Root: root, CWD: root, CodexHome: filepath.Join(r.Home, ".codex"), Store: "phase-store", CodexTemplate: "live-codex", ClaudeTemplate: "live-claude"}
 	if err := os.MkdirAll(c.CodexHome, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -1430,7 +1430,7 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 		"startup-trust-cap", "startup-trust-cap-answer", "startup-trust-deadline-draw", "startup-trust-deadline-answer", "startup-trust-deadline-reobserve", "startup-trust-waiting-reobserve",
 		"person-valid", "person-stale", "person-expired", "person-changed-launch", "person-abandoned",
 		"person-empty-drawn", "person-waiting-draw", "person-waiting-answer", "person-empty-cancel", "person-row-changed",
-		"startup-trust-repair", "startup-unsigned-repair", "startup-unsigned-ancestor", "startup-unsigned-cwd", "startup-version-pane", "startup-version-agent", "startup-trust-existing", "startup-trust-ancestor", "startup-trust-retain", "startup-trust-existing-folder",
+		"startup-trust-repair", "startup-unsigned-repair", "startup-unsigned-ancestor", "startup-unsigned-cwd", "startup-trust-existing", "startup-trust-ancestor", "startup-trust-retain", "startup-trust-existing-folder",
 	} {
 		t.Run(mode, func(t *testing.T) {
 			// TR-2q-1: exercise the callers which install/consume the guards.
@@ -1444,7 +1444,7 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 			reobserveHistory := mode == "startup-trust-stable" || mode == "startup-trust-reobserve" || mode == "startup-trust-same" || mode == "startup-trust-stale-copy" || strings.HasPrefix(mode, "startup-trust-cap") || strings.HasPrefix(mode, "startup-trust-deadline-") || mode == "startup-trust-waiting-reobserve" || mode == "startup-trust-sent-unconfirmed"
 			personCaller := strings.HasPrefix(mode, "person-") || strings.HasPrefix(mode, "startup-trust-")
 			caller := goalCaller || personCaller || startupCaller
-			nullAgent := personCaller && mode != "person-row-changed" || startupCaller && !startupPrompt && mode != "startup-version-agent"
+			nullAgent := personCaller && mode != "person-row-changed" || startupCaller && !startupPrompt
 			zeroCompletion := mode == "zero-limit" || mode == "zero-last"
 			pauseFailure := mode == "pause-error" || mode == "zero-pause-error"
 			endedFault := mode == "ended-turn" || mode == "waiting-ended-user"
@@ -1526,6 +1526,8 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 					if paneGoal {
 						e.c.CodexPath = filepath.Join(t.TempDir(), "codex")
 						e.resumeArgv = nil // read the actual pane-root procfs argv
+					} else {
+						e.c.CodexPath = filepath.Join(e.c.Root, "bin", "codex")
 					}
 				}
 				if startupCaller {
@@ -1544,8 +1546,7 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 							}
 							putTestFile(t, filepath.Join(base, ".codex/config.toml"), []byte("# unrelated configuration; never read or changed\n"))
 						}
-					} else if strings.HasPrefix(mode, "startup-version-") {
-						e.o.Phase = "version-unqualified"
+
 					} else if startupPrompt {
 						e.o.Phase = "startup-prompt"
 						e.o.Repair = false // First base-share send; no original attempt exists.
@@ -1678,7 +1679,7 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 			var processStart string
 			var resumePID int
 			var resumeStart string
-			var goalDB string
+			var goalFile string
 			var states []string
 			countsBefore, err := os.ReadFile(filepath.Join(e.c.Root, "counts.json"))
 			if err != nil {
@@ -1748,10 +1749,20 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 				goalStatus = "complete"
 			}
 			if goalCaller {
-				goalDB, err = codexfix.SeedGoalStore(e.c.CodexHome, callerThread, "complete")
-				if err != nil {
+				// b.xdb: the product preflight executes the shared app-server fixture.
+				raw, readErr := os.ReadFile("../../driver/stand-in-codex/codex")
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				if err := os.MkdirAll(filepath.Dir(e.c.CodexPath), 0700); err != nil {
 					t.Fatal(err)
 				}
+				writeErr := execfix.WriteFile(e.c.CodexPath, raw, 0700)
+				if writeErr != nil {
+					t.Fatal(writeErr)
+				}
+				goalFile = filepath.Join(e.c.CodexHome, "ad-stand-in-goal.json")
+				putTestJSON(t, goalFile, map[string]any{"threadId": callerThread, "goal": map[string]string{"threadId": callerThread, "status": "complete"}})
 			}
 			var lateBinding *goalLateBinding
 			if lateGoal {
@@ -1870,13 +1881,7 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 								if request.Params["status"] != goalStatus || request.Params["objective"] != "Readiness fixture "+e.r.Manifest.RunID {
 									return errors.New("goal caller sent another status/objective")
 								}
-								closeWriter, err := codexfix.UpdateGoalStatusWAL(goalDB, session, goalStatus)
-								if err != nil {
-									return err
-								}
-								if err := closeWriter(); err != nil {
-									return err
-								}
+								putTestJSON(t, goalFile, map[string]any{"threadId": session, "goal": map[string]string{"threadId": session, "status": goalStatus}})
 							}
 						}
 						if !reflect.DeepEqual(methods, []string{"initialize", "initialized", "thread/goal/set", "thread/goal/get"}) {
@@ -2108,9 +2113,6 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 						return err
 					}
 					readiness := spawn.CodexReadinessRecord{Watched: true}
-					if startupCaller && e.o.Phase == "version-unqualified" {
-						readiness = spawn.CodexReadinessRecord{Reason: "version_unqualified"}
-					}
 					if goalCaller && !completedGoal && verb == "resume" {
 						// Excluded Starts are unwatched. Publish the final record
 						// before acknowledging resume and releasing its collector.
@@ -2233,10 +2235,6 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 					}
 					if reobserveHistory && state == "waiting" {
 						_, err := io.WriteString(call.out, `{"state":"waiting","confirmations":{"state":{"source":"agent_log"}}}`)
-						return err
-					}
-					if startupCaller && e.o.Phase == "version-unqualified" {
-						_, err := io.WriteString(call.out, `{"state":"pending","readiness_unavailable":"version_unqualified"}`)
 						return err
 					}
 					if (mode == "lifecycle" || goalCaller && (!resumeDispatched || completedGoal)) && state == "waiting" {
@@ -2614,9 +2612,6 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 							return err
 						}
 						reason := ""
-						if e.o.Phase == "version-unqualified" {
-							reason = "version_unqualified"
-						}
 						_, err := fmt.Fprintf(call.out, `{"instance_id":%q,"state":"pending","readiness_unavailable":%q}`, instance, reason)
 						return err
 					}
@@ -3272,14 +3267,6 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 						}
 						if nullAgent && !personCaller && (o.PID != 0 || o.ProcessStart != "" || o.EndCause != "process_exited") {
 							t.Fatalf("no-hook startup fabricated an agent PID: %+v", o)
-						}
-					}
-					if e.o.Phase == "version-unqualified" {
-						if c.After.Record == nil || c.After.Record.Reason != "version_unqualified" || !c.Startup.Restored || c.Startup.WrapperRef == "" || len(c.Startup.Reads) != 3 {
-							t.Fatalf("version wrapper/reason/surfaces lost: %+v", c)
-						}
-						if !nullAgent && o.PID != processPID {
-							t.Fatal("normal version agent identity was not retained")
 						}
 					}
 					if !personCaller {

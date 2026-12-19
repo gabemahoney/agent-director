@@ -2,12 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gabemahoney/agent-director/internal/testsupport/sandboxguard"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
@@ -56,7 +60,7 @@ func TestMain(m *testing.M) {
 //	(d) json-schema:    well-formed JSON with an entry per subcommand.
 func TestDispatch(t *testing.T) {
 	const goalThreadID = "0198f9f5-1c00-7000-8000-000000000002"
-	for _, status := range []string{"paused", "none"} {
+	for _, status := range []string{"paused", "none", "usageLimited", "budgetLimited"} {
 		t.Run("a_success_seed_codex_goal_"+status, func(t *testing.T) {
 			codexHome := filepath.Join(t.TempDir(), "codex home with spaces")
 			var stdout, stderr bytes.Buffer
@@ -73,12 +77,14 @@ func TestDispatch(t *testing.T) {
 			if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 				t.Fatalf("stdout not valid JSON: %v; stdout: %q", err, line)
 			}
-			wantPath := filepath.Join(codexHome, "goals_1.sqlite")
+			wantPath := filepath.Join(codexHome, "ad-stand-in-goal.json")
 			if len(result) != 1 || result["path"] != wantPath {
 				t.Fatalf("result = %v; want only path=%q", result, wantPath)
 			}
-			if info, err := os.Stat(wantPath); err != nil || !info.Mode().IsRegular() {
-				t.Fatalf("returned path must name the created store: stat = %v, error = %v", info, err)
+			// b.xdb: exercise the generated response through the shared provider fixture.
+			assertGoalStandInResponse(t, wantPath, goalThreadID, status)
+			if _, err := os.Stat(filepath.Join(codexHome, "goals_1.sqlite")); !os.IsNotExist(err) {
+				t.Fatalf("SQL goal store was created: %v", err)
 			}
 		})
 	}
@@ -127,7 +133,7 @@ func TestDispatch(t *testing.T) {
 				t.Errorf("stderr = %q; want an error naming %q", stderr.String(), wantError)
 			}
 			for _, home := range []string{ambientCodex, filepath.Join(ambientHome, ".codex")} {
-				path := filepath.Join(home, "goals_1.sqlite")
+				path := filepath.Join(home, "ad-stand-in-goal.json")
 				if _, err := os.Stat(path); !os.IsNotExist(err) {
 					t.Errorf("default store %q must stay absent; stat error = %v", path, err)
 				}
@@ -677,4 +683,44 @@ func TestDispatch(t *testing.T) {
 			t.Errorf("seed-codex-goal result schema = %v; want only path:string", fields)
 		}
 	})
+}
+
+// b.xdb: the command output controls the actual shared app-server stand-in.
+func assertGoalStandInResponse(t *testing.T, path, thread, status string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "../../driver/stand-in-codex/codex", "--strict-config", "app-server")
+	cmd.Env = append(os.Environ(), "AD_CODEX_GOAL_FILE="+path)
+	cmd.Stdin = strings.NewReader(fmt.Sprintf(`{"id":1,"method":"initialize","params":{}}
+{"method":"initialized","params":{}}
+{"id":2,"method":"thread/goal/get","params":{"threadId":%q}}
+`, thread))
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("fixture app-server: %v", err)
+	}
+	lines := bytes.Split(bytes.TrimSpace(out), []byte("\n"))
+	if len(lines) != 2 {
+		t.Fatalf("RPC replies: %s", out)
+	}
+	var reply struct {
+		ID     int
+		Result struct {
+			Goal *struct {
+				ThreadID string `json:"threadId"`
+				Status   string
+			}
+		}
+	}
+	if err := json.Unmarshal(lines[1], &reply); err != nil || reply.ID != 2 {
+		t.Fatalf("goal reply: %s %v", lines[1], err)
+	}
+	if status == "none" {
+		if reply.Result.Goal != nil {
+			t.Fatal("expected explicit null goal")
+		}
+	} else if reply.Result.Goal == nil || reply.Result.Goal.ThreadID != thread || reply.Result.Goal.Status != status {
+		t.Fatalf("goal reply: %s", lines[1])
+	}
 }

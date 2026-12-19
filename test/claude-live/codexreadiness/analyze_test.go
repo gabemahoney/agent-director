@@ -161,7 +161,7 @@ func TestCodexReadinessSyntheticProfileControls(t *testing.T) {
 		{ID: retainedV36ProfileID, Inputs: retainedV36ContractInputs, PendingSeconds: 20},
 		retainedV37TestProfile(t),
 		retainedV38TestProfile(t),
-		retainedV39TestProfile(t),
+		retainedV40TestProfile(t), retainedV39TestProfile(t),
 		currentTestProfile(t),
 	} {
 		t.Run(profile.ID, func(t *testing.T) {

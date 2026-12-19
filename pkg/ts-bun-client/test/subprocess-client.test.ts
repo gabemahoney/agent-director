@@ -31,6 +31,9 @@ afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 test.each([
   ["success", { instance_id: "delegated", pre_trust: "skipped", future: false, nullable: null }, null],
   ["cover unavailable", { err_name: "ErrSpawnNotResumable", err_description: "no covering runtime", err_details: { cause: "covering_version_unavailable", provider: "codex" } }, ErrSpawnNotResumable],
+  // b.xdb/B4: the ordinary client preserves both preparation-refusal causes.
+  ["adapter unavailable", { err_name: "ErrInternal", err_description: "private launch environment adapter unavailable", err_details: { cause: "launch_adapter_unavailable" } }, ErrInternal],
+  ["goal cleanup unverified", { err_name: "ErrInternal", err_description: "Codex goal helper cleanup could not be verified; nothing was launched", err_details: { cause: "goal_helper_cleanup_unverified" } }, ErrInternal],
   ["unknown name", { err_name: "ErrFutureResume", err_description: "future refusal", err_details: { future: false, nullable: null } }, AgentDirectorError],
   ["unknown outcome", { err_name: "ErrInternal", err_description: "outcome unknown; check get" }, ErrInternal],
 ] as const)("delegated resume %s forwards its outcome and explicit false options", async (_label, payload, ctor) => {
@@ -50,6 +53,7 @@ esac
     expect(err).toBeInstanceOf(ctor);
     expect(err).toMatchObject({ verb: "resume", errName: payload.err_name, errDescription: payload.err_description,
       errDetails: "err_details" in payload ? payload.err_details : null });
+    expect((err as AgentDirectorError).errDetails).toEqual("err_details" in payload ? payload.err_details : null);
   } else {
     expect(await call).toEqual(payload);
   }

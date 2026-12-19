@@ -42,7 +42,7 @@ func (s *scriptedRunner) run(inv tmux.Invocation) tmux.RunResult {
 	n := len(s.calls)
 	s.calls = append(s.calls, inv)
 	if n >= len(s.script) {
-		s.t.Errorf("unscripted tmux call %d: %q", n+1, inv.Args)
+		s.t.Errorf("unscripted tmux call %d (argument count %d)", n+1, len(inv.Args))
 		return notStarted()
 	}
 	return s.script[n]

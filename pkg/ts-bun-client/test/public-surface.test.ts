@@ -211,6 +211,14 @@ test("public-surface: failure_reason is required and nullable on get/status only
   expect(interfaceBody(golden, "ListRow")).not.toMatch(/\bfailure_reason\b/);
 });
 
+// b.xdb/B4: regeneration must retain both actionable ErrInternal causes.
+test("public-surface: LaunchPreparationDetails distinguishes the two launch refusals", () => {
+  const body = interfaceBody(typesGolden(), "LaunchPreparationDetails").replace(/\/\*[\s\S]*?\*\//g, "").trim();
+  expect(body).toBe('cause: "launch_adapter_unavailable" | "goal_helper_cleanup_unverified";');
+  const index = fs.readFileSync(path.join(fixtureDir, "index.d.ts.golden"), "utf-8");
+  expect(index).toMatch(/export type \{[^}]*\bLaunchPreparationDetails\b[^}]*\} from "\.\/types\.js"/);
+});
+
 test("public-surface: pane-only reads retain optional integration_mode", () => {
   for (const iface of ["GetResult", "StatusResult", "ListRow"]) {
     expect(interfaceBody(typesGolden(), iface)).toMatch(/\bintegration_mode\?\s*:\s*"pane_only"\s*;/);

@@ -115,7 +115,7 @@ func execCLI(t *testing.T, o cliOpts, args ...string) (stdout, stderr string, co
 		}
 	}
 	if err := cmd.Start(); err != nil {
-		t.Fatalf("start %q: %v", args, err)
+		t.Fatalf("start CLI (argument count %d, error type %T)", len(args), err)
 	}
 	if in != nil {
 		_, _ = io.WriteString(in, o.stdin) // the process may already have exited
@@ -126,7 +126,7 @@ func execCLI(t *testing.T, o cliOpts, args ...string) (stdout, stderr string, co
 	err := cmd.Wait()
 	var exitErr *exec.ExitError
 	if err != nil && !errors.As(err, &exitErr) && ctx.Err() == nil {
-		t.Fatalf("run %q: %v", args, err)
+		t.Fatalf("run CLI (argument count %d, error type %T)", len(args), err)
 	}
 	return out.String(), errOut.String(), cmd.ProcessState.ExitCode(), ctx.Err() != nil
 }

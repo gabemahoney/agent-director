@@ -35,7 +35,7 @@ func CLI(args []string, out, errout io.Writer) int {
 	var o Options
 	f.StringVar(&o.Root, "run-root", "", "persistent private run root under the VM test root")
 	f.StringVar(&o.Backup, "backup", "", "new runner backup directory")
-	f.StringVar(&o.CodexSource, "codex-source", "", "explicit native 0.166.0 payload under the VM test root")
+	f.StringVar(&o.CodexSource, "codex-source", "", "explicit native Codex payload under the VM test root")
 	f.StringVar(&o.CodexSHA256, "codex-sha256", "", "expected native payload SHA256")
 	f.BoolVar(&o.Maintenance, "maintenance-window", false, "operator excluded retained-store writers")
 	f.StringVar(&o.Phase, "phase", "", "bounded phase from codex-readiness-registry")

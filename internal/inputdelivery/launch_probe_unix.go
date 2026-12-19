@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 // RunProbe runs a ProbeCommand in its own process group and kills that group
@@ -36,4 +37,36 @@ func RunProbe(command *exec.Cmd) (runErr, cleanupErr error) {
 		cleanupErr = nil
 	}
 	return runErr, cleanupErr
+}
+
+// ProbeCleanupTimeout bounds verification after a helper's group is killed.
+// Invocation budgets must include this allowance as well as their work/exit time.
+const ProbeCleanupTimeout = 2 * time.Second
+
+// RunProbeAndReap adds in-call group-exit verification to RunProbe. Use it
+// when a later launch depends on the helper having released all its resources.
+// A non-nil cleanup error is fatal: the caller must not start that launch.
+func RunProbeAndReap(command *exec.Cmd) (runErr, cleanupErr error) {
+	runErr, cleanupErr = RunProbe(command)
+	if cleanupErr != nil || command.Process == nil {
+		return runErr, cleanupErr
+	}
+	deadline := time.NewTimer(ProbeCleanupTimeout)
+	defer deadline.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		err := syscall.Kill(-command.Process.Pid, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			return runErr, nil
+		}
+		if err != nil {
+			return runErr, errors.New("helper group exit could not be verified")
+		}
+		select {
+		case <-deadline.C:
+			return runErr, errors.New("helper group exit could not be verified")
+		case <-tick.C:
+		}
+	}
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/resumedelegate"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
@@ -33,7 +34,7 @@ func resumeStandIn(t *testing.T, home string) (reply, received string) {
 	script := "#!/bin/sh\ncase \"$1\" in\n--install-version-facts|version-facts) printf '%s\\n' '" + string(encoded) + "';;\n--resume-delegation-job) cat >> '" + received + "'; cat '" + reply + "';;\n*) exit 71;;\nesac\n"
 	runtime, admin := filepath.Join(dir, "runtime"), filepath.Join(dir, "admin")
 	for _, path := range []string{runtime, admin} {
-		if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+		if err := execfix.WriteFile(path, []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -67,6 +68,9 @@ func TestResumeSurfaceForwarding(t *testing.T) {
 	}{
 		{"success", "result", `{"instance_id":"delegated-row","pre_trust":"skipped","future":false,"nullable":null,"large":9007199254740993}`, false},
 		{"cover unavailable", "error", `{"err_name":"ErrSpawnNotResumable","err_description":"no covering runtime","err_details":{"cause":"covering_version_unavailable","provider":"codex"}}`, true},
+		// b.xdb/B4: both preparation refusals retain their cause-only envelope.
+		{"adapter unavailable", "error", `{"err_name":"ErrInternal","err_description":"private launch environment adapter unavailable","err_details":{"cause":"launch_adapter_unavailable"}}`, true},
+		{"goal cleanup unverified", "error", `{"err_name":"ErrInternal","err_description":"Codex goal helper cleanup could not be verified; nothing was launched","err_details":{"cause":"goal_helper_cleanup_unverified"}}`, true},
 		{"unknown name", "error", `{"err_name":"ErrFutureResume","err_description":"future refusal","err_details":{"future":false,"nullable":null,"large":9007199254740993}}`, true},
 		{"unknown outcome", "error", `{"err_name":"ErrInternal","err_description":"outcome unknown; check get"}`, true},
 	} {

@@ -317,7 +317,7 @@ this is not a general schema migration or downgrade procedure.
 
 ## Codex readiness matrix
 
-This procedure covers Codex 0.166.0 readiness qualification. Historical campaign
+This procedure covers Codex readiness qualification. Historical campaign
 `cr-e37i` (`9cf94db0-b060-469b-88f9-2684c10fba3b`) measured candidate
 `7948d94e539ad415f53ebc3b6578e0fae74fa37c`, version
 `0.0.0-live.f58e28161fe7`, under `codex-0166-fallback-20s-v2`. Its original
@@ -392,10 +392,9 @@ store schema are distinct from the kit's base commit, snapshot tree, archive
 hash, diff hash and dirty flag. `qualification/source.json` identifies product
 build inputs separately from harness changes; `readiness/` pins the tested
 send contract. Changing those pins requires contract review. New readiness
-setup uses profile `codex-0166-fallback-20s-v40`; v39, v38, v37, v36, v35, v34,
-v33, v32, v31, v30, v29, v28, v27, v26, v25, v24, v23, v22, v21, v20, v19,
-v18, v17, v16, v15, v14, v13, v12, v11, v10, v9, v8, v7, v6 and v5 remain
-available for evidence loading.
+setup uses profile `codex-readiness-fallback-20s-v41`; v40, v39, v38, v37, v36, v35, v34, v33, v32,
+v31, v30, v29, v28, v27, v26, v25, v24, v23, v22, v21, v20, v19, v18, v17, v16,
+v15, v14, v13, v12, v11, v10, v9, v8, v7, v6 and v5 remain available for evidence loading.
 Retained cr-e37r, cr-e37q,
 cr-e37i and cr-e37d evidence validates under its recorded v4, v3, v2 and v1
 profiles, respectively, with original hashes and kit identities. Retained campaigns
@@ -461,12 +460,13 @@ and keep their original hashes and result behavior.
 ### Codex readiness setup
 
 The MI must authorize VM access and the live campaign, supply a native
-Linux/amd64 Codex 0.166.0 payload and its trusted SHA-256, and arrange Codex
+Linux/amd64 Codex payload and its trusted SHA-256, and arrange Codex
 subscription and Claude subscription logins in `/home/horde/ad-test/home`.
 Setup checks login status without retaining account output, reading credentials
 or spending authentication turns. It requires the shared preflight tools and
-the selected binary's whole version output `codex-cli 0.166.0`; an older
-recorded VM check establishes neither the current version nor a current login.
+nonempty version output from the selected binary. Later phases require that
+recorded version unchanged. An older VM check establishes neither the current
+version nor a current login.
 
 Templates have no executable field. Setup copies the hash-checked native
 payload to `<run-root>/bin/codex` and points the test installation's
@@ -488,7 +488,7 @@ fixture can run with no configuration at `/etc/codex/config.toml`,
 contents; a present or uncheckable checked layer stops before negative login
 or Start. Stop for the MI's environment decision if any checked layer exists
 or cannot be checked. Both the negative login check and template-based Start
-use the staged, hash-checked Codex 0.166.0 and the exact argument pair `-c`,
+use the staged, hash-checked Codex payload and the exact argument pair `-c`,
 `project_root_markers=[]`, bounding project discovery to the fixture CWD
 (`<run-root>/work`). An unrelated ancestor configuration, including the VM
 user's normal `~/.codex/config.toml`, does not block this invocation. Never
@@ -529,9 +529,9 @@ on the development host; all packaged executable calls run remotely under
 `ad-shell`, with the fixed test HOME:
 
 ```sh
-scp -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no /absolute/native-codex-0.166.0 ad-test:/home/horde/ad-test/ci-kit-KEY/codex-0.166.0
+scp -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no /absolute/native-codex ad-test:/home/horde/ad-test/ci-kit-KEY/codex-native
 ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live codex-readiness-registry'"
-ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live codex-readiness-setup --kit /home/horde/ad-test/ci-kit-KEY/kit --run-root /home/horde/ad-test/cr-KEY --evidence /home/horde/ad-test/cr-KEY-setup-1 --backup /home/horde/ad-test/cr-KEY-backup --codex-source /home/horde/ad-test/ci-kit-KEY/codex-0.166.0 --codex-sha256 TRUSTED_CODEX_SHA256 --maintenance-window --attempt setup-1'"
+ssh -F /home/horde/projects/agent-director-project/.ad-test-ssh/config -o RemoteCommand=none -o RequestTTY=no ad-test "/home/horde/ad-test/bin/ad-shell -c '/home/horde/ad-test/ci-kit-KEY/kit/bin/claude-live codex-readiness-setup --kit /home/horde/ad-test/ci-kit-KEY/kit --run-root /home/horde/ad-test/cr-KEY --evidence /home/horde/ad-test/cr-KEY-setup-1 --backup /home/horde/ad-test/cr-KEY-backup --codex-source /home/horde/ad-test/ci-kit-KEY/codex-native --codex-sha256 TRUSTED_CODEX_SHA256 --maintenance-window --attempt setup-1'"
 ```
 
 Require the setup verdict and retained version/login, schema, candidate and
@@ -560,7 +560,6 @@ campaign lock. Selection is a registry phase, not an arbitrary case list:
 | `pre-trust-off` | `pre-trust-off`, with bounded person continuation | 0 |
 | `not-signed-in` | `not-signed-in`, private empty-home negative fixture | 0 |
 | `startup-prompt` | `startup-prompt`, prompt in template arguments | 1 |
-| `version-unqualified` | `version-unqualified`, version-only wrapper | 0 |
 | `paused-goal` | `paused-goal-fixture`, `goal-resumed-resume-none` | 1 |
 | `completed-goal` | `completed-goal-fixture`, `goal-resumed-resume-none`, `goal-later-resume-none`, `goal-reused-reuse-codex-none` | 1 |
 | `cleanup` | Restore configuration after all cleanup obligations are resolved | 0 |
@@ -708,9 +707,9 @@ machine records determine readiness and no-input results in every case.
 `pre-trust-off` creates an exclusive `untrusted-ATTEMPT` folder with
 `.readiness-trust-root`, selects that project marker, and spawns with
 `--no-pre-trust`, without a Startup Prompt. It refuses pre-existing trust entries
-for that folder and saved ancestor decisions. The pinned 0.166.0 trust path
-distinguishes folder consent from hook trust; read-only/never flags remain in
-place. A startup composer can precede folder consent and proves no bypass.
+for that folder and saved ancestor decisions. Folder consent and hook trust
+are checked separately; read-only/never flags remain in place. A startup
+composer can precede folder consent and proves no bypass.
 Accepting trust may persist the owned project entry in Codex's configuration.
 After all owned exits, cleanup removes only its exact new trusted-only entry,
 preserving unrelated bytes; unexpected settings, encoding or concurrent change
@@ -786,15 +785,7 @@ Record, `readiness_unavailable` or generated Codex Log Folder. A missed state
 remains incomplete. The [shared through-exit check](#codex-readiness-evidence-and-verdicts)
 also applies to this one-prompt fixture.
 
-`version-unqualified` temporarily selects a run-owned wrapper through
-`launch.codex_path`. Only the single `--version` call returns `codex-cli 0.165.0`;
-all other arguments exec the real pinned 0.166.0 payload. Require
-`pending` on status/get/list/get-many and
-`readiness_unavailable: version_unqualified` on status/get/get-many only, with
-no waiting through the recorded bound. Retain wrapper/real hashes, configuration
-delta, kill and actual-exit evidence, and exact configuration restoration before
-another phase.
-For the three zero-prompt startup cases, an absent agent PID can use only the
+For the zero-prompt startup cases, an absent agent PID can use only the
 explicitly opted-in, same-launch pane PID/start plus `process_exited` and a fresh
 process-exit check. A recorded agent identity always takes precedence. Startup
 Prompt instead binds its late recorded agent before pause and exit checks; it
@@ -810,7 +801,7 @@ session ID/transcript, and applies the [shared through-exit check](#codex-readin
 The two fixtures never share a thread or use the Startup Prompt thread.
 The owned tmux keeper remains available across these pauses and resumes.
 
-Only then does the bounded local 0.166.0 `app-server` helper run in that fixture's
+Only then does the bounded local `app-server` helper run in that fixture's
 same home/CWD. It uses initialize (`experimentalApi=false`), initialized,
 `thread/goal/set` with explicit `paused` or `complete` and no `origin`, then
 `thread/goal/get`. Matching set/get receipts and helper exit must precede TUI
@@ -922,7 +913,7 @@ observed sidecars and total, bound to Start and charge. Traversal follows no
 symlinks, is nonrecursive, and is bounded to 256 entries and two seconds.
 Partial/unsafe/missing inventories cannot supply size coverage; this adds no
 turn. A complete inventory may observe sidecars absent; it must include the
-0.166.0 `codex-tui.log` and `logs_2.sqlite`. Export preserves original per-file
+provider's `codex-tui.log` and `logs_2.sqlite`. Export preserves original per-file
 bytes/total, Start/session, generated folder, capture window and completeness.
 Missing, failed or partial inventory is not zero. This bounded metadata inventory
 is neither an atomic disk snapshot nor a growth bound.
@@ -1092,9 +1083,9 @@ The same file-only command may run with copied inputs in a network-off scheduler
 never on the development host. It reruns the shared analyzer per campaign;
 duplicate imports add no sends or timing samples. Full PASS requires its complete
 passing four-kind immediate adjacency/first-read-path map and item-3 judgment,
-required pending/waiting observations and concurrent move, plus all eight added
+required pending/waiting observations and concurrent move, plus all seven added
 signals: `pre-trust-off/startup`, `not-signed-in/startup`, `startup-prompt/startup`,
-`version-unqualified/startup`, `paused-goal/fixture`, `paused-goal/resume`,
+`paused-goal/fixture`, `paused-goal/resume`,
 `completed-goal/fixture`, `completed-goal/item4`. The planned waiting-path prompt
 and zero-turn attempts retain separate roles and cannot fill an immediate slot.
 No second path tally overrides the shared judgment. Observed failures retain

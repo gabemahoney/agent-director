@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/inputdelivery"
+	"github.com/gabemahoney/agent-director/internal/launchenv"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"maps"
 	"strings"
 )
 
@@ -109,6 +111,9 @@ type ComposedRelaunch struct {
 // AGENT_DIRECTOR_INSTANCE_ID reaches the create argv exactly once,
 // as for a plain spawn (the client drops the environment's copy).
 func ComposeRelaunch(in RelaunchInput, cfg config.Config) (ComposedRelaunch, error) {
+	if in.codexReadiness != nil && in.codexReadiness.err != nil {
+		return ComposedRelaunch{}, in.codexReadiness.err
+	}
 	if err := launchAgentError(in.Row.Agent); err != nil {
 		return ComposedRelaunch{}, err
 	}
@@ -120,6 +125,18 @@ func ComposeRelaunch(in RelaunchInput, cfg config.Config) (ComposedRelaunch, err
 	r := relaunchResolved(in)
 
 	envs := composeEnv(r)
+	pinned := r.codexReadiness != nil && r.codexReadiness.environment != nil
+	adapter := ""
+	if pinned {
+		var err error
+		adapter, err = launchenv.CaptureExecutable()
+		if err != nil {
+			return ComposedRelaunch{}, err
+		}
+		selected := maps.Clone(r.codexReadiness.environment)
+		maps.Copy(selected, envs)
+		envs = selected
+	}
 	codexReadinessEnv(r, envs)
 	var command []string
 	var files []LaunchFile
@@ -182,16 +199,19 @@ func ComposeRelaunch(in RelaunchInput, cfg config.Config) (ComposedRelaunch, err
 		Files:       files,
 		Directories: directories,
 		Create: CreateRequest{
-			ProgramVersion: version,
-			Agent:          r.Agent,
-			Socket:         in.Socket,
-			Name:           r.TmuxSessionName,
-			CWD:            r.CWD,
-			Env:            envs,
-			Command:        command,
-			Token:          in.Token,
-			InstanceID:     r.InstanceID,
-			StoreID:        in.StoreID,
+			ProgramVersion:        version,
+			CodexReadinessWatched: r.codexReadiness != nil && r.codexReadiness.record.Watched,
+			PinnedEnvironment:     pinned,
+			EnvironmentAdapter:    adapter,
+			Agent:                 r.Agent,
+			Socket:                in.Socket,
+			Name:                  r.TmuxSessionName,
+			CWD:                   r.CWD,
+			Env:                   envs,
+			Command:               command,
+			Token:                 in.Token,
+			InstanceID:            r.InstanceID,
+			StoreID:               in.StoreID,
 		},
 		PreTrust: carried,
 	}, nil
