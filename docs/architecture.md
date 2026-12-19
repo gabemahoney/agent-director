@@ -2972,8 +2972,8 @@ The [Codex resume goal check](#codex-resume-goal-check) has a separate,
 confined read-only path in `internal/spawn/codexgoalstore.go` for Codex's
 provider store. This exception permits no other direct database access.
 
-The feature-owned `notes` table and the separately owned
-`relay_off_prompts` table are outside this schema and the permanent core;
+The feature-owned `notes`, `relay_off_prompts` and `relay_off_prompt_times`
+tables are outside this schema and the permanent core;
 see [Caller Notes](#caller-notes) and
 [Relay-off prompt storage](#relay-off-prompt-storage).
 
@@ -3324,7 +3324,7 @@ columns to this same list. None has a CHECK constraint or an index.
 | `pane_sender_pid`, `pane_sender_starttime`, `pane_sender_pidns` | INTEGER, TEXT, TEXT | a pane answer's intent | The process that sends the pane answer's key (`SendKeysEnv.Self`), judged as a relay hook is (`relayJudge.sender`); NULL when it could not read itself, and NULLed when it releases its intent. |
 | `pane_intent_at` | INTEGER (epoch ms) | a pane answer's intent | When the intent was written, read inside `RecordPaneIntent`'s transaction after its `PaneCheck` (so it is the commit's instant, not the call's start): the key of the sender's own later writes (`paneIntentOwnerSQL`) and the start of `paneIntentHold` for a sender that cannot be checked. NULLed with the sender when the intent is released; never cleared by age. |
 | `closed_at` | INTEGER (epoch ms) | a close of the Spawn's requests (`closeOrphanedRequests`): shared recovery's mark, waiting-keys pause, the terminal SessionEnd's move to `ended`, and resume's move to `pending` | When the close closed the request, which still awaited an answer when its Spawn was marked `missing` or ended, or when its finished Spawn was resumed (b.146 rule 12): an undecided one is also denied (`find_missing` for the mark, `ended` for the other closes); a decided one whose hook had not acked keeps its verdict. A closed request no longer awaits an answer (`PermissionRow.Closed`). NULL on every request no close closed; a decided pre-v7 request without an ack or completed pane answer is closed too, preserving its verdict. |
-| `proven_gone_at`, `proven_gone_how` | INTEGER (epoch ms), TEXT | a hook's proof (`ProveRequestsGone`, `internal/store/request_proof.go`), Claude batch proof (`ProveClaudeBatch`, `internal/store/claude_batch.go`), validated Cursor invocation proof (`CommitCursorProof`), a Cursor turn's end (`ProveCursorTurnEnded`), the PostToolUse close, a close of the Spawn's requests (`closeOrphanedRequests`), and `migrateV6toV7`'s phase 3 (`v7ProveFinishedSQL`) | When the agent proved the request's permission dialog gone (b.146 step 2c; see "Proofs by agent" under [The dialog hold](#the-dialog-hold-step-2c)), and how: `tool_ran` (a `PostToolUse`/`PostToolUseFailure` with its `tool_use_id`, which no Claude or Codex request records, b.wbs, or authenticated exact-request Cursor invocation proof under [Cursor authorization dataflow and authority](#cursor-authorization-dataflow-and-authority), where a failed MCP invocation proves only dialog closure; Codex has no tool-run proof), `tool_batch_end` (qualified main Claude batch evidence; see [Claude batch proof](#claude-batch-proof-reusable-component)), `turn_end` (the turn of the agent that asked ended after it was written; Claude's main-agent `Stop`, `StopFailure` or idle-prompt Notification, or Codex's main-agent `Stop` or `Interrupt`, proves a durably eligible request with no `agent_id` whose `created_at` is before the second the hook started, b.omt, and a Claude subagent's `SubagentStop` proves that subagent's requests (its `agent_id`) created before that second, b.wbs; on Cursor, the gateway proves every request of the completing prompt turn not already proven or closed, answered or not; pending tool proofs retain their flush path), `agent_gone` (on a non-Cursor row only: a close of its Spawn's requests, including the Codex move to `ended` after its verified process is gone and its end report is recorded, or the v6 → v7 hop on a row already `ended` or `missing`). The values are the `ProvenGone*` constants of `internal/store/permission.go`; `PermissionRow.ProvenGone` reports a proven request. Each is written once: a write never replaces an earlier proof. NULL until proven, every request recorded before v7 on a live row included; while NULL on a live relay-on Spawn, the request holds plain `send-keys` without a pane hash and `pause` (`ErrDialogMaybeOpen`), unless it is a Cursor request of an earlier launch (`PermissionRow.HoldsDialog`), and is never evicted at the cap (see "Cap-based GC"), and, while it also awaits an answer and meets the [owner rule](caller-contract.md#permission-row-holds), holds the row (the writes and reads the `holdsRowSQL` Must use entry under [v11 proof eligibility](#v11-columns-durable-main-turn-proof-eligibility) lists; b.omt). Once set, the request holds the row no longer, even while it still awaits an answer. |
+| `proven_gone_at`, `proven_gone_how` | INTEGER (epoch ms), TEXT | a hook's proof (`ProveRequestsGone`, `internal/store/request_proof.go`), Claude batch proof (`ProveClaudeBatch`, `internal/store/claude_batch.go`), validated Cursor invocation proof (`CommitCursorProof`), a Cursor turn's end (`ProveCursorTurnEnded`), the PostToolUse close, a close of the Spawn's requests (`closeOrphanedRequests`), and `migrateV6toV7`'s phase 3 (`v7ProveFinishedSQL`) | When the agent proved the request's permission dialog gone (b.146 step 2c; see "Proofs by agent" under [The dialog hold](#the-dialog-hold-step-2c)), and how: `tool_ran` (a `PostToolUse`/`PostToolUseFailure` with its `tool_use_id`, which no Claude or Codex request records, b.wbs, or authenticated exact-request Cursor invocation proof under [Cursor authorization dataflow and authority](#cursor-authorization-dataflow-and-authority), where a failed MCP invocation proves only dialog closure; Codex has no tool-run proof), `tool_batch_end` (qualified main Claude batch evidence; see [Claude batch proof](#claude-batch-proof-reusable-component)), `turn_end` (the turn of the agent that asked ended after it was written; Claude's main-agent `Stop`, `StopFailure` or idle-prompt Notification, or Codex's main-agent `Stop` or `Interrupt`, proves a durably eligible request with no `agent_id` under the `turn_end` ordering rule below, and a Claude subagent's `SubagentStop` proves only that subagent's requests under the same time cut; on Cursor, the gateway proves every request of the completing prompt turn not already proven or closed, answered or not; pending tool proofs retain their flush path), `agent_gone` (on a non-Cursor row only: a close of its Spawn's requests, including the Codex move to `ended` after its verified process is gone and its end report is recorded, or the v6 → v7 hop on a row already `ended` or `missing`). The values are the `ProvenGone*` constants of `internal/store/permission.go`; `PermissionRow.ProvenGone` reports a proven request. Each is written once: a write never replaces an earlier proof. NULL until proven, every request recorded before v7 on a live row included; while NULL on a live relay-on Spawn, the request holds plain `send-keys` without a pane hash and `pause` (`ErrDialogMaybeOpen`), unless it is a Cursor request of an earlier launch (`PermissionRow.HoldsDialog`), and is never evicted at the cap (see "Cap-based GC"), and, while it also awaits an answer and meets the [owner rule](caller-contract.md#permission-row-holds), holds the row (the writes and reads the `holdsRowSQL` Must use entry under [v11 proof eligibility](#v11-columns-durable-main-turn-proof-eligibility) lists; b.omt). Once set, the request holds the row no longer, even while it still awaits an answer. |
 | `spawns.idle_since` | TEXT (`CURRENT_TIMESTAMP`) | the idle-prompt Notification | When the main agent's idle-prompt Notification last landed; later hooks clear it except subagent lifecycle hooks and a state-preserving SessionStart (see [Event → state mapping](#event--state-mapping-srd-52)). |
 
 ### Caller Notes
@@ -8597,9 +8597,9 @@ A Displayed State changes none of this: it is never read by a guard.
   and the entries in `outstanding_prompts` with a nested request cover every request that holds the dialog
   (`PermissionRow.HoldsDialog`): not
   proven gone by the agent-specific proof rules of
-  [The dialog hold](#the-dialog-hold-step-2c), including "Proofs by agent"
-  (a `turn_end` proof covers only requests recorded before the second its
-  hook started, b.omt), and not a Cursor request of an earlier launch.
+  [The dialog hold](#the-dialog-hold-step-2c), including its `turn_end`
+  ordering rule, and not a Cursor request of an
+  earlier launch.
   Under ordinary raw-state reporting, for up to T a row can read `ended` or
   `missing` (see **Hooks out of a terminal state settle** above), with an
   open request in `permission_requests`, or `check_permission` with `[]`,
@@ -8762,7 +8762,8 @@ without settling: Native Subagent prompts can outlive the owner's main turn.
 ### Relay-off prompt storage
 
 `internal/store/relay_off_prompts.go` alone owns `relayOffPromptsTable`,
-`relayOffPromptsInstanceIndex` and `relayOffPromptsDDL`. The feature table
+`relayOffPromptsInstanceIndex`, `relayOffPromptsDDL` and the optional
+`relayOffPromptTimesTable` / `relayOffPromptTimesDDL`. The feature table
 `relay_off_prompts` contains a never-reused AUTOINCREMENT `record_id`,
 `instance_id` referencing `spawns` with `ON DELETE CASCADE`, nullable
 `launch_token`, `tool_name`, raw JSON text `tool_input` (`null` when absent),
@@ -8773,13 +8774,24 @@ Eligibility is true exactly when payload `agent_id` is absent/empty, through
 `RelayRequest.mainTurnEndEligible` under the write lock; that attribution
 stores SQL NULL, without inventing a child identity.
 
-Only an applied record write creates the table/index, inside its transaction.
+The companion `relay_off_prompt_times` has `record_id INTEGER PRIMARY KEY`
+referencing `relay_off_prompts(record_id) ON DELETE CASCADE` and `created_ms`,
+a non-null, nonnegative integer epoch-millisecond insert time. Its primary
+key supplies the lookup; it has no separate index.
+
+Only an applied record write creates these tables and index, in its transaction.
 Store open, fresh-store DDL, migrations, installer, schema version and
-core-identity checks neither create nor register it; older versions ignore it.
-Every other path treats absence as no records and never creates it.
+core-identity checks neither create nor register them. Schema stays v21,
+with no migration or backfill. Other paths never create either table:
+missing source means no records; missing companion table or row means
+the legacy time cut. Older v21 binaries keep the whole-second cut and can
+share the store: their inserts lack a companion and their deletes cascade it.
 **Must reuse:** `relayOffPromptsAbsent` on the caller's connection/context,
 inside its read transaction when present, never `s.db` while that transaction
-owns the connection. Errors and wrong object kinds are not absence.
+owns the connection. Relay-off source and precision readers MUST reuse
+its shared `relayOffTableAbsent` absence check.
+Only `sql.ErrNoRows` means table absence; wrong object kinds and read errors
+propagate, never falling back to the legacy cut.
 
 The complete writer inventory is:
 
@@ -8787,15 +8799,17 @@ The complete writer inventory is:
   ordinary `check_permission` transaction. Hook routing follows the
   environment's relay mode; only non-relayed Claude/Codex PermissionRequest
   reports record. `insertRelayOffPrompt` accepts stored Claude/Codex and
-  historical NULL/empty agents, creates the table, inserts with the row's
-  raw launch token, then deletes that instance's earlier-launch records
+  historical NULL/empty agents, creates both tables, inserts with the row's
+  raw launch token and pairs its `LastInsertId` with `nowMsSQL` sampled under
+  the same write lock, then deletes that instance's earlier-launch records
   with NULL-safe `IS NOT`. A refused gate creates nothing. The shared
   `applyHookTransitionResult` / `applyGatedHookWrite` retain state construction
   and outcomes; `execGatedHookEstablished` runs its optional `after` continuation
   only after the guarded UPDATE applies, on its connection. Its failure rolls
-  back the state, records, turn history, candidate publication, family and display
-  work together. Ordinary gated hook writes pass nil; `execBusySendEstablished`
-  delegates with an empty gate and nil continuation.
+  back the state, both records, first-use DDL, turn history, candidate
+  publication, family and display work together. Ordinary gated hook writes
+  pass nil; `execBusySendEstablished` delegates with an empty gate and nil
+  continuation.
 - `ProveRelayOffPromptsGone` deletes eligible current-launch records before
   the hook's state write. Main `Stop`, Claude main `StopFailure`, main idle-prompt
   Notification and Codex main `Interrupt` select eligible main records; Claude
@@ -8803,11 +8817,13 @@ The complete writer inventory is:
   ends independently recheck [end-report correlation](#claude-end-report-correlation)
   under the DELETE transaction's lock. Transcript recovery supplies no prompt
   proof. Tool-run proof is inapplicable. **Must reuse:** `RequestProof.turnEndCut`
-  for strictly before the hook-start second, and `readProofIDCut` for the newest matching ID read
-  before waiting for the write lock. Both cuts, source ownership, NULL-safe
-  `launch_token IS` and `hookGateSQL` remain in the DELETE. Same-second and
-  later-inserted records survive. No matching current-launch record means
-  no write, including no earlier-launch cleanup. The handler's optional
+  for the precision-aware hook-start cut, with a correlated primary-key
+  lookup of companion `created_ms`, and `readProofIDCut` for the newest
+  matching ID read before waiting for the write lock. Both cuts, source
+  ownership, NULL-safe `launch_token IS` and `hookGateSQL` remain in the DELETE.
+  The shared time rule and clock assumption are under
+  [The dialog hold](#the-dialog-hold-step-2c). No matching current-launch
+  record means no write, including no earlier-launch cleanup. The handler's optional
   `relayOffProver` and `proveRelayOffPromptsGone` reuse classification predicates;
   failure logs, retains records and continues the state write (fail-open).
 - `deleteRelayOffPrompts` removes all launches' records inside the applied
@@ -8819,6 +8835,8 @@ The complete writer inventory is:
   a new launch token hides them and its next record write cleans them.
   Codex SessionEnd alone remains an end report, not a terminal transition.
 - Deleting a spawn removes its records by the foreign-key cascade.
+
+Every source-record deletion above cascades to its precision companion.
 
 The handler's optional `relayOffRecorder` selects the atomic writer; narrow
 providers retain ordinary state reporting. `readPermissionPayload` is the
@@ -18360,14 +18378,13 @@ Residuals, accepted, while the request meets the [row-hold rule](caller-contract
   alone supplies no such proof. A qualified main Claude batch supplies
   separate [`tool_batch_end` proof](#claude-batch-proof-reusable-component),
   including after deny; it does not claim that a tool ran.
-- **The hook's start second.** A `turn_end` proof covers only requests
-  created before the second its hook process started (see "The `turn_end`
-  ordering rule" under "The dialog hold" below). A request recorded in the
-  second a `Stop`, `StopFailure`, idle prompt or `SubagentStop` started is therefore not
-  proven by it and holds until a later turn-end proof. And the hook process starts a little
-  after Claude Code sends the hook. A next-turn request recorded in that
-  gap, in an earlier second, could still be proven when the
-  [Claude end checks](#claude-end-report-correlation) lack ordering evidence.
+- **The hook's start and precision.** An equal-millisecond precise request,
+  or a same-second request without precision, stays unproven until a later
+  applicable proof (see "The `turn_end` ordering rule" under "The dialog
+  hold" below). The hook process also starts a little after Claude Code
+  sends the hook. A next-turn request recorded in that gap can satisfy the
+  time cut and be proven when the [Claude end checks](#claude-end-report-correlation)
+  lack ordering evidence.
 
 When the hook that would move the row is lost:
 
@@ -18652,9 +18669,8 @@ docs/engineering-guide.md).
   `Stop`/`Interrupt`, cover only requests with durable eligibility true AND
   `agent_id IS NULL`, recorded before the hook started. A Claude subagent's
   `SubagentStop` (`RequestProof.AgentID` set; b.wbs) covers instead
-  `pr.agent_id = ? AND pr.created_at < ?`: that subagent's requests
-  recorded before the hook started, whatever their verdict, never another
-  agent's; its UPDATE carries the same NULL-safe `agent IS NOT 'cursor'` as
+  only that subagent's requests under the shared time cut below, whatever
+  their verdict, never another agent's; its UPDATE carries the same NULL-safe `agent IS NOT 'cursor'` as
   `tool_ran`'s, so it proves nothing on a Cursor row. Other child/unknown-origin completion or
   session end proves nothing here, other than the gateway's turn-end
   retirement (see
@@ -18673,32 +18689,39 @@ docs/engineering-guide.md).
   after the last answer" above), whatever agent-director's records say of
   it.
 - **The `turn_end` ordering rule.** "Written before the hook started" is
-  two cuts, both applied by the write, to the main agent's and a
-  subagent's turn end alike. The first is the hook's
-  start (b.omt): `RequestProof.RecordedBefore`, `HandleConfig.Start` (the
-  hook process's first clock reading, in `runHook`), passed to SQL as the
-  store's `CURRENT_TIMESTAMP` text (`storeTimestamp`: UTC, whole seconds,
-  the form every request's `created_at` takes), so `pr.created_at < ?`
-  covers only a request created before the second the hook started. One
-  created in that second or later stays unproven until a later proof (the
-  safe direction), and a `turn_end` proof with no `RecordedBefore` is an
-  error (`errTurnEndNoStart`) that proves nothing. The cut is the start,
-  not the read, because a proof releases the row: an idle-prompt
-  Notification that runs late, its read landing after the next turn's
-  PermissionRequest, would otherwise prove that request gone with its
-  dialog up, and a subagent's working hook would then move the row to
-  `working`. The second is the read, taken before the write waits for the
-  lock: a request recorded while a `Stop`, `StopFailure`, idle prompt or `SubagentStop`
-  waits for the lock has a higher id and is not proven by it. Request ids
-  order requests by their first write. A main Claude proof also passes the
-  [end receipt and predecessor checks](#claude-end-report-correlation)
+  two cuts, retained in both the pre-write read and guarded write for main
+  and Claude subagent ends, including relay-off deletion. **Must reuse:**
+  `RequestProof.turnEndCut` and `readProofIDCut` for both sources.
+  The time bound is `RequestProof.RecordedBefore`, from `HandleConfig.Start`,
+  the hook process's first clock reading. `turnEndCut` uses the strict
+  millisecond comparison when precision exists: permission requests supply
+  `admitted_at` (written by v14+ inserts with `nowMsSQL`); relay-off prompts
+  supply their companion's `created_ms`. Only absent precision falls back
+  to `created_at` strictly before the hook's start second, using unchanged
+  `storeTimestamp` UTC text. A false precise comparison never falls back.
+  Earlier milliseconds in the same second qualify; equal milliseconds
+  remain unproven. Missing `RecordedBefore` is `errTurnEndNoStart` and
+  proves nothing.
+
+  This assumes a common nondecreasing host wall clock for SQLite inserts
+  and hook starts. A backward step can put a later row before the time
+  bound; no additional ordering mechanism prevents that. The bound is
+  the hook's start, never its later proof clock or read: a delayed idle
+  Notification must not prove the next turn's dialog gone just because its
+  read arrives after that request. The second cut is the maximum matching
+  ID read before waiting for the write lock; a row inserted after that
+  read has a higher ID and stays excluded by the final UPDATE or DELETE.
+  See [the millisecond model's scope and assumptions](../spec/tla/omt/README.md)
+  for the cut checks and their hook-start ordering limits.
+
+  A main Claude proof also passes the [end receipt and predecessor checks](#claude-end-report-correlation)
   under its own write lock. These cover recorded starts through pane input,
   forced delivery and transcript-recovery wakes alike. Missing ordering
   evidence retains the [delayed-event limits](caller-contract.md#lost-end-of-turn-reports).
   A resumed subagent's new requests must still follow its `SubagentStop`;
-  the main Claude receipt does not fence child ends. The whole-second
-  residual remains ("The hook's start second" under "The row after the
-  last answer" above).
+  the main Claude receipt does not fence child ends. Precision and
+  hook-start limits remain ("The hook's start and precision" under
+  "The row after the last answer" above).
 - **The hook side.** `Handle` calls `proveRequestsGone`
   (`internal/hook/handler.go`) on a relay-on agent as the first of an
   ordinary hook's writes, before `closeToolRan` and `applyOrdinaryHook`:
@@ -18799,7 +18822,7 @@ PostToolUse close or the v6 → v7 hop's `v7ProveFinishedSQL` (see "Must use: a 
 **Must use:** main Claude batch proof goes through `SampleClaudeBatch` and
 `ProveClaudeBatch` (`internal/store/claude_batch.go`), via the hook's optional
 `claudeBatchProver` interface. Do not add argument-based per-tool proof or
-extend `RequestProof.match` or its whole-second `turnEndCut` for this purpose.
+extend `RequestProof.match` or its `turnEndCut` for this purpose.
 The synchronous `PostToolBatch` barrier establishes that every call in the
 batch settled, including denied calls; input membership alone is not identity.
 
@@ -18874,8 +18897,8 @@ error is new.
   proven or not. It stays open until `record-pane-answer --as deny` (with the
   hash of a `read-pane`, once the hook has been gone 2 s) or a pane answer;
   the `Interrupt` that follows proves it gone (`turn_end`) but never closes
-  it, except that a request recorded in the second the Interrupt hook
-  started is not proven (the `turn_end` ordering rule above). A request
+  it, subject to the `turn_end` ordering rule above. An equal-millisecond
+  precise request or same-second legacy request remains unproven. A request
   closed while unproven keeps plain `send-keys` held
   (`ErrDialogMaybeOpen`) until a later turn end or a send with the pane's
   hash. Before the hook dies, rule 1 holds plain keys while it lives.
@@ -19467,7 +19490,7 @@ reserve; this repair imposes no shorter bound on those retained holds.
     so it no longer keeps the spawn off `working` in later turns, though it
     stays open (see "The row after the last answer" above, which lists the
     residuals: a subagent's request, a turn interrupted by the pane deny,
-    the hook's start second). A caller that follows
+    the hook's start and precision). A caller that follows
     the advice reads the pane first (a pane answer requires its hash) and,
     finding no prompt for the request, closes the record with
     `record-pane-answer` instead of typing. The record also closes with its
@@ -23481,8 +23504,7 @@ the section that describes it in detail.
     until the next turn ends (one end signal per turn);
   - Esc while a relay hook polls makes the request fall back and stay open
     until `record-pane-answer --as deny` or a pane answer (the Interrupt
-    proves it `turn_end` but never closes it, unless it was recorded in the
-    Interrupt hook's start second, when it proves nothing), and once it is
+    proves it `turn_end` subject to the time cut, but never closes it). Once
     closed unproven it keeps plain `send-keys` held until a later turn end
     or a send with the pane's hash;
   - a printing startup file makes Codex ignore the verdict and draw its own
@@ -23511,8 +23533,8 @@ the section that describes it in detail.
     agent-director is never proven by the main turn's end, so it holds the
     row's moves to `working` until `record-pane-answer`, its subagent's
     `SubagentStop` (Claude rows; b.wbs) or the row's end;
-  - for the proof's whole-second cut and delayed-hook limits, see
-    'The hook's start second' under
+  - for the proof's precision and delayed-hook limits, see
+    'The hook's start and precision' under
     [The row after the last answer](#the-row-after-the-last-answer-rule-9-problem-3);
   - once the row has moved on, a proven request that still awaits an
     answer is no longer in `get`'s or `get-many`'s `permission_requests`
@@ -25959,6 +25981,15 @@ copied from the bee's folder under its own pin list,
 `settle/PROVENANCE.txt`, not the main one. It is not wired into `make tla`
 or `ci/suite.tsv`; its jobs run on the scheduler by its own scripts.
 
+[`spec/tla/omt/`](../spec/tla/omt/README.md) is an unpinned run set for
+`OmtHold.tla`: strict millisecond turn-end proof, absent-precision fallback,
+main/child ownership and the pre-write ID ceiling. Its nondecreasing clock
+assumption and finite bounds are in the README. Nine expected-pass configurations,
+the slow-idle and whole-second red controls, and ten reachability probes
+use its explicit `TLA_SPEC_DIR` / `TLA_SUITE` overrides; the default suite
+does not discover them. `check-partitions.py` checks coverage of all precise
+row subsets. The README gives the scheduler commands.
+
 [`spec/tla/codex/`](../spec/tla/codex/README.md) holds bee b.ssz's check of
 the Codex design before the code of the find-missing and pause task and the
 permission relay task. It carries three models with Codex knobs, each a copy
@@ -26392,7 +26423,7 @@ No JVM, model checker, job image or real scheduler runs. The suite's files:
   missing cfg.
 - **`provenance_test.go`** checks:
   - every pin matches its file, and only `.gitattributes`,
-    `PROVENANCE.txt`, `ci/run_ci.sh`, `launch/`, `subagent/`, `settle/`
+    `PROVENANCE.txt`, `ci/run_ci.sh`, `launch/`, `subagent/`, `omt/`, `settle/`
     and `codex/` (each of the last two has its own pin list)
     are unpinned by `spec/tla/PROVENANCE.txt`;
   - `settle/PROVENANCE.txt` pins every other file under `settle/` with its
@@ -29387,6 +29418,8 @@ SQL, wire checkers or subprocess protocols:
   `TestMixedVersionStoreDriver` in `busy_send_mixed_version_test.go` supports
   `lifecycle-stage`, `lifecycle-publish` and `lifecycle-restore`, retaining
   the matching staged operation and checking the exact historical commit.
+  Historical builds reuse the shared
+  [store compatibility fixtures](architecture-test-harness.md#historical-store-and-relay-off-fixtures-reusable-test-fixtures).
 - `pkg/api/apitest`: `WithNotes` supplies `SeedSpawn`'s production
   `InsertPending` input, never raw Notes SQL. `NotesReadSeed` and
   `SeedNotesReadSurface` share paired empty/nonempty rows in every state.

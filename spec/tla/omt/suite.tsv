@@ -1,0 +1,22 @@
+# group	spec	cfg	cap_s	expect	tier	what	props
+ms_prompt	OmtHold	ms_prompt	1200	pass	fast	ms cut with prompt main end hooks and a concurrent Claude child	-
+ms_pnone	OmtHold	ms_slowidle_pnone	1200	pass	fast	slow reads and guarded-write races; precise rows none; all main eligibility assignments	-
+ms_p1	OmtHold	ms_slowidle_p1	1200	pass	fast	slow reads and guarded-write races; precise rows 1; all main eligibility assignments	-
+ms_p2	OmtHold	ms_slowidle_p2	1200	pass	fast	slow reads and guarded-write races; precise rows 2; all main eligibility assignments	-
+ms_p12	OmtHold	ms_slowidle_p12	1200	pass	fast	slow reads and guarded-write races; precise rows 12; all main eligibility assignments	-
+ms_p3	OmtHold	ms_slowidle_p3	1200	pass	fast	slow reads and guarded-write races; precise rows 3; all main eligibility assignments	-
+ms_p13	OmtHold	ms_slowidle_p13	1200	pass	fast	slow reads and guarded-write races; precise rows 13; all main eligibility assignments	-
+ms_p23	OmtHold	ms_slowidle_p23	1200	pass	fast	slow reads and guarded-write races; precise rows 23; all main eligibility assignments	-
+ms_p123	OmtHold	ms_slowidle_p123	1200	pass	fast	slow reads and guarded-write races; precise rows 123; all main eligibility assignments	-
+controls	OmtHold	lim_fix_slowidle	120	violation	fast	b.omt control: delayed idle read proves the next dialog; a child working write exposes it	WorkingTrue
+controls	OmtHold	lim_seconds_same_second	120	violation	fast	b.n2z control: the old whole-second cut misses a precise earlier-ms request	SameSecondReleased
+reachability	OmtHold	p_main_release	120	violation	fast	reachability: main_release	NeverHit
+reachability	OmtHold	p_child_release	120	violation	fast	reachability: child_release	NeverHit
+reachability	OmtHold	p_equal_held	120	violation	fast	reachability: equal_held	NeverHit
+reachability	OmtHold	p_legacy_held	120	violation	fast	reachability: legacy_held	NeverHit
+reachability	OmtHold	p_prior_second_release	120	violation	fast	reachability: prior_second_release	NeverHit
+reachability	OmtHold	p_ineligible_held	120	violation	fast	reachability: ineligible_held	NeverHit
+reachability	OmtHold	p_slow_read	120	violation	fast	reachability: slow_read	NeverHit
+reachability	OmtHold	p_write_race	120	violation	fast	reachability: write_race	NeverHit
+reachability	OmtHold	p_gate_revoked	120	violation	fast	reachability: gate_revoked	NeverHit
+reachability	OmtHold	p_later_held	120	violation	fast	reachability: later-ms same-second row held	NeverHit

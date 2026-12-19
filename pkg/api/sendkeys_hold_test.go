@@ -384,3 +384,103 @@ func TestUnknownOriginHoldAfterReopen(t *testing.T) {
 		}
 	}
 }
+
+// b.n2z: a same-second turn end releases a denied main request's dialog hold
+// for both plain send-keys and pause. Equality, later admission, live relay
+// and unanswered fallback retain their distinct refusals (no pane hash used).
+func TestSameSecondTurnEndReleasesSendKeysAndPause(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []string{"send-keys", "pause"} {
+		for _, tc := range []struct {
+			name           string
+			admittedMS     int
+			answered, live bool
+			wantProof      int64
+			wantErr        error
+		}{
+			{"denied before start", 100, true, false, 1, nil},
+			{"denied at start", 200, true, false, 0, api.ErrDialogMaybeOpen},
+			{"denied after start", 300, true, false, 0, api.ErrDialogMaybeOpen},
+			{"unanswered fallback before start", 100, false, false, 1, api.ErrRelayFallenBack},
+			{"live relay before start", 100, true, true, 1, api.ErrSendKeysWhileRelayed},
+		} {
+			t.Run(operation+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				p := newCodexPAEnv(t)
+				tok := storefix.TestRequestTokenA
+				pr := p.request(t, tok)
+				base := p.now.Truncate(time.Second)
+				if err := apitest.SetPermissionFacts(p.dbPath, pr.RequestID,
+					apitest.PermissionTimes(base, base.Add(time.Duration(tc.admittedMS)*time.Millisecond), base.Add(time.Hour),
+						pr.HookGoneAt, pr.FallbackAt, pr.FallbackBasis)); err != nil {
+					t.Fatal(err)
+				}
+				p.now = base.Add(time.Second)
+				if tc.answered {
+					p.withPermissionWriter(t, func() {
+						if ok, err := p.st.DecideRelayRequest(p.r.ID, tok, "deny", store.DecisionReasonOperator,
+							store.WriterProcessDecide, time.Time{}, store.DefaultLockWait); err != nil || !ok {
+							t.Fatalf("deny = %v, %v", ok, err)
+						}
+						if _, _, ok, err := p.st.AckRelayDecision(p.r.ID, tok, p.now, store.DefaultLockWait, nil); err != nil || !ok {
+							t.Fatalf("ack deny = %v, %v", ok, err)
+						}
+					})
+				}
+				if tc.live {
+					r7HookAlive(t, p)
+				}
+				proof := store.RequestProof{How: store.ProvenGoneTurnEnd, RecordedBefore: base.Add(200 * time.Millisecond), At: p.now}
+				if n := p.prove(t, proof); n != tc.wantProof {
+					t.Errorf("turn-end proof count = %d; want %d", n, tc.wantProof)
+				}
+				if a := apitest.ApplyAgentHook(t, p.dbPath, p.r.ID, "Interrupt", "", apitest.HookAgent(store.AgentCodex)); !a.Applied {
+					t.Fatalf("Interrupt not applied: %s", a.Reason)
+				}
+				pr = p.request(t, tok)
+				wantHow := ""
+				if tc.wantProof == 1 {
+					wantHow = store.ProvenGoneTurnEnd
+				}
+				if pr.ProvenGoneHow != wantHow || pr.ProvenGone() != (tc.wantProof == 1) || pr.AwaitsAnswer() == tc.answered {
+					t.Errorf("request proof/answer = %v/%q/%v; want %v/%q/%v", pr.ProvenGone(), pr.ProvenGoneHow,
+						pr.AwaitsAnswer(), tc.wantProof == 1, wantHow, !tc.answered)
+				}
+				if tc.answered && (pr.Decision != "deny" || pr.DeliveredAt.IsZero() || pr.ToolUseID != "") {
+					t.Fatalf("request = %+v; want a delivered deny with no tool_use_id", pr)
+				}
+				if tc.wantErr != nil {
+					var err error
+					if operation == "pause" {
+						run := p.pauseRun(t, false)
+						err = run.err
+						if len(run.calls) != 0 {
+							t.Errorf("held pause made %d tmux calls; want 0", len(run.calls))
+						}
+					} else {
+						run := p.sendKeysRun(p.plain("hi"))
+						err = run.err
+						if len(run.calls) != 0 {
+							t.Errorf("held send-keys made %d tmux calls; want 0", len(run.calls))
+						}
+					}
+					assertOneSentinel(t, err, tc.wantErr)
+					if tc.wantErr == api.ErrDialogMaybeOpen {
+						assertDialogMaybeOpen(t, err, tok, store.StateWaiting)
+					}
+					return
+				}
+				if operation == "pause" {
+					p.endAfterEnter(t, p.r)
+					if run := p.pauseRun(t, false); run.err != nil {
+						t.Fatalf("pause after same-second turn end: %v", run.err)
+					}
+					p.assertExitDelivered(t, p.r.Socket, p.r.Spawn.Identity.PaneID)
+					pauAssertState(t, p.killEnv, p.r.ID, store.StateEnded)
+				} else {
+					p.assertTyped(t)
+				}
+			})
+		}
+	}
+}
