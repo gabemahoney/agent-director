@@ -92,7 +92,7 @@ printf '%s' "$$" > "$part/pid"
 mv "$part" "$calls/$n"
 printf '%s\n' ` + quote(FailOutput) + ` >&2
 ` + signal + answer + "\n"
-	// b.xdb: exclude fork until the executable writer has closed.
+	// b.xdb: standard-library-only leaf; mirror execfix.WriteFile to prevent ETXTBSY.
 	syscall.ForkLock.RLock()
 	writeErr := os.WriteFile(g.Path+".new", []byte(script), 0700)
 	syscall.ForkLock.RUnlock()

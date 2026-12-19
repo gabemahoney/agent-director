@@ -62,6 +62,8 @@ if [[ $# == 1 && "$1" == --version ]]; then
     printf '%s\n' "${AD_CODEX_VERSION-codex-cli 0.166.0}"
     exit "${AD_CODEX_VERSION_EXIT:-0}"
 fi
+# Experimental codex app-server thread/goal/get fixture. Only live qualification in
+# test/claude-live/codexreadiness proves Codex still behaves this way, not passing fixture tests.
 # b.xdb: helpers have no AD identity; app-server must never enter pane capture.
 for arg in "$@"; do
     [[ "$arg" != -- ]] || break
@@ -141,6 +143,8 @@ if [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]]; then
 fi
 # Capture completion (pid) is not readiness. Early exit sends no end hook.
 [[ "${AD_CODEX_READINESS_MODE:-emit}" != exit ]] || exit 0
+# Experimental, undocumented TUI startup-marker fixture. Only live qualification in
+# test/claude-live/codexreadiness proves Codex still behaves this way, not passing fixture tests.
 # Parse actual argv and TOML, never shell-evaluate a setting. A foreground
 # helper preserves this pane's PID while it waits for the optional barrier.
 python3 - "$@" <<'PY_CODEX_READINESS' || exit 96

@@ -77,6 +77,8 @@ func prepareReadiness(t *testing.T, r killRow) string {
 	return filepath.Join(dir, "codex-log", "codex-tui.log")
 }
 
+// Experimental, undocumented TUI startup-marker fixture. Only live qualification in
+// test/claude-live/codexreadiness proves Codex still behaves this way, not passing fixture tests.
 func writeReadinessMarker(t *testing.T, path string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte("INFO codex_tui::app::startup: tui startup initial frame scheduled\n"), 0600); err != nil {

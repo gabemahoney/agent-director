@@ -27,10 +27,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 	"github.com/google/uuid"
 
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/inputdelivery"
+	"github.com/gabemahoney/agent-director/internal/launchenv"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
@@ -66,10 +68,7 @@ func TestBmazReuseTemplateRequiredHome(t *testing.T) {
 func bmazClaudeVersionProgram(t *testing.T) string {
 	t.Helper()
 	program := filepath.Join(t.TempDir(), "claude")
-	// b.xdb: exclude fork until the executable writer has closed.
-	syscall.ForkLock.RLock()
-	writeErr := os.WriteFile(program, []byte("#!/bin/sh\n[ \"$1\" = --version ] || exit 91\nprintf '%s\\n' '2.1.280 (Claude Code)'\n"), 0700)
-	syscall.ForkLock.RUnlock()
+	writeErr := execfix.WriteFile(program, []byte("#!/bin/sh\n[ \"$1\" = --version ] || exit 91\nprintf '%s\\n' '2.1.280 (Claude Code)'\n"), 0700)
 	if writeErr != nil {
 		t.Fatal(writeErr)
 	}
@@ -1940,4 +1939,52 @@ func mustTemplatesDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+// b.xdb/TR1: the shared fresh/reuse API boundary attaches adapter details even
+// when an ordinary create backend returns the defensive typed refusal.
+func TestSpawnAdapterUnavailableAtCreate(t *testing.T) {
+	// Serial: the fixture owns HOME and the shared trail.
+	for _, reuse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reuse=%t", reuse), func(t *testing.T) {
+			withTempHome(t)
+			e := newReuseEnv(t)
+			carrier := &selectedResumeTmux{Recorder: e.rec, createErr: &launchenv.UnavailableError{}}
+			cfg := filepath.Join(t.TempDir(), "config.toml")
+			if err := os.WriteFile(cfg, []byte("[defaults]\ninject_help_hook = false\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := api.New(api.Options{StorePath: e.dbPath, ConfigPath: cfg, TmuxClient: carrier})
+			if err != nil {
+				t.Fatalf("open create-refusal client failed (%T)", err)
+			}
+			t.Cleanup(func() { _ = c.Close() })
+			api.SetClockForTest(c, e.clock.Now)
+			api.SetProcCheckerForTest(c, e.pc)
+			params := api.SpawnParams{Agent: "claude", Delivery: ptr("busy_send"), InstanceID: "adapter-" + uuid.NewString(), CWD: t.TempDir(), NoPreTrust: true}
+			var before apitest.SpawnColumns
+			if reuse {
+				r := e.seedReusable(t, agentGone, reuseRowSpec{Age: time.Hour})
+				params = reuseParams(t, r, reuseRequest{NoPreTrust: true})
+				params.Delivery = ptr("busy_send")
+				before = e.columns(t, r.ID)
+			}
+			_, err = c.Spawn(params)
+			var unavailable *launchenv.UnavailableError
+			if !errors.As(err, &unavailable) || carrier.createCalls != 1 || len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
+				t.Fatalf("create refusal lost its identity or did not reach the backend (%T)", err)
+			}
+			assertLaunchPreparationRefusal(t, err, "launch_adapter_unavailable")
+			if reuse {
+				before.LaunchStartedAt = nil
+				before.RowVersion = before.RowVersion.(int64) + 2
+				e.assertRowUnchanged(t, params.InstanceID, before)
+			} else {
+				row := e.columns(t, params.InstanceID)
+				if row.State != store.StatePending || row.LaunchOwnerPID != nil || row.LaunchOwnerStarttime != nil || row.LaunchOwnerPIDNS != nil {
+					t.Fatal("fresh create refusal did not retain pending state and release the owner")
+				}
+			}
+		})
+	}
 }

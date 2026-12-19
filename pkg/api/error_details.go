@@ -5,7 +5,9 @@ import (
 	"errors"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/launchenv"
 	"github.com/gabemahoney/agent-director/internal/layout"
+	"github.com/gabemahoney/agent-director/internal/spawn"
 )
 
 // DetailedError is a verb error that carries err_details: an object of the
@@ -18,8 +20,8 @@ import (
 // PaneChangedDetails, PaneKeySentDetails, DialogMaybeOpenDetails,
 // PauseTimeoutDetails, TooManyIdsDetails, InvalidNotesDetails, RowChangedDetails,
 // CantSendDetails,
-// SendAcceptedForceFailedDetails, NotPausableDetails, NotResumableDetails or
-// SessionInUseDetails.
+// SendAcceptedForceFailedDetails, NotPausableDetails, NotResumableDetails,
+// SessionInUseDetails or LaunchPreparationDetails.
 // A delegated resume retains the recipient's raw details, including unknown
 // fields and explicit null.
 //
@@ -58,6 +60,36 @@ func ErrDetails(err error) any {
 		}{Reason: "no_home"}
 	}
 	return nil
+}
+
+// withLaunchPreparationDetails maps internal typed refusals at the API boundary
+// to the shared DetailedError envelope, preserving any details already present.
+func withLaunchPreparationDetails(err error) error {
+	var detailed *DetailedError
+	if err == nil || errors.As(err, &detailed) {
+		return err
+	}
+	var adapter *launchenv.UnavailableError
+	var cleanup *spawn.CodexGoalCleanupError
+	var cause string
+	switch {
+	case errors.As(err, &adapter):
+		cause = "launch_adapter_unavailable"
+	case errors.As(err, &cleanup):
+		cause = "goal_helper_cleanup_unverified"
+	default:
+		return err
+	}
+	return &DetailedError{Err: err, Details: LaunchPreparationDetails{Cause: cause}}
+}
+
+// LaunchPreparationDetails distinguishes ErrInternal's known launch refusals
+// from an unknown delegated outcome. Neither refusal starts an agent.
+type LaunchPreparationDetails struct {
+	// Cause is launch_adapter_unavailable or goal_helper_cleanup_unverified.
+	// Adapter availability requires an adapter-capable CLI image; unverified
+	// cleanup requires checking for a remaining helper group before retrying.
+	Cause string `json:"cause"`
 }
 
 // NotResumableDetails is resume's refusal when no retained installed version

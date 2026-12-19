@@ -781,6 +781,12 @@ Native Codex, Codex paste and Cursor gateway facts remain available through the 
 (`PaneKeySentDetails`: `key_sent` `true` and `request_token`). Read facts from
 `errDetails`, never from `errDescription`.
 
+Codex resume preparation refusals carry `LaunchPreparationDetails` in the
+generic `errDetails` record: `cause` is `"launch_adapter_unavailable"` or
+`"goal_helper_cleanup_unverified"`, both with `errName` `"ErrInternal"`. See
+the [resume contract](../../docs/caller-contract.md#launch-end-resume-and-reuse)
+for effects and retry rules.
+
 All classes below are exported from the package entry point. The tables name
 what to catch and any client-specific fields. Shared retry, escalation and
 refusal handling belong to the [caller contract](../../docs/caller-contract.md);
@@ -944,7 +950,7 @@ Each error's class is in the
 
 | Error | When it fires |
 |---|---|
-| `ErrInternal` | An otherwise unclassified failure; pane input may carry `PaneKeySentDetails`. |
+| `ErrInternal` | An otherwise unclassified failure, a resume preparation refusal with `LaunchPreparationDetails`, or pane input with `PaneKeySentDetails`. |
 | `ErrJSONMarshal` | The verb succeeded but its result could not be serialized. |
 | `ErrUnknownVerb` | The installed binary does not know the requested verb. |
 | `ErrTrailWrite` | Internal trail-writing failure; no client method returns it. |

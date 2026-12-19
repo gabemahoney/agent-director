@@ -10011,9 +10011,15 @@ parser checks correlation and thread identity, rejects duplicate members,
 and keeps a pass provisional through exit and complete final-output validation.
 Well-formed notifications and additive fields are allowed. Exchange, clean
 exit, forced process-group cleanup and pipe closure are bounded at 10 seconds,
-6 seconds, 2 seconds and 200 milliseconds respectively. Unproved cleanup is
-fatal before any launch mutation. A pass is a snapshot, not protection against
-concurrent goal changes or other startup views.
+6 seconds, 2 seconds and 200 milliseconds respectively. Unproved cleanup
+returns `spawn.CodexGoalCleanupError` before launch files or row mutation.
+The resume API boundary uses `withLaunchPreparationDetails` to wrap it in
+`DetailedError` carrying `LaunchPreparationDetails` with cause
+`goal_helper_cleanup_unverified`, keeping `ErrInternal`. The direct child
+has been reaped, but descendants or its group may remain or be uncheckable;
+inspect and remove remaining helpers before retrying. No TUI was launched.
+A pass is a snapshot, not protection against concurrent goal changes or
+other startup views.
 
 ### Private pinned launch environment
 
@@ -10029,9 +10035,14 @@ image refuse this path. Only the AD CLI registers adapter capability.
 Tests use the [adapter fixture](architecture-test-harness.md#adapter-capable-test-processes).
 
 Linux capture inspects ELF metadata and refuses `PT_INTERP`, non-ELF images
-and open/read/parse/close failures with `launchenv.UnavailableError` and its
-fixed message, before composing launch files or transporting aliases.
-Release Linux binaries are static.
+and open/read/parse/close failures with `launchenv.UnavailableError`.
+The shared `withLaunchPreparationDetails` wrapper at the spawn/resume API
+boundaries supplies `DetailedError` with `LaunchPreparationDetails` and cause
+`launch_adapter_unavailable`, keeping `ErrInternal`. Normal capture precedes
+launch-file preparation, pre-trust and the pending move; the goal lookup
+precedes capture and may have provider-side effects. Defensive create-boundary
+refusals retain the ordinary failed-launch restoration. Retry requires
+correcting the runtime or startup image first. Release Linux binaries are static.
 
 The argv carries the private `__ad_private_launch_env_v1` marker,
 alias-to-target name mappings, a separator and the original provider argv.
@@ -17459,6 +17470,12 @@ accessor returns the recipient's `json.RawMessage`, including explicit null,
 or nil for omitted details, rather than a local concrete details type.
 A CLI verb handler
 writes its error through `writeVerbError`, never its own envelope.
+
+`LaunchPreparationDetails.Cause` distinguishes the known
+[adapter](#private-pinned-launch-environment) and
+[helper-cleanup](#codex-resume-goal-check) refusals from a plain `ErrInternal`
+with no details and an unknown delegated outcome. `ErrDetails` reads the
+boundary's `DetailedError`; HOME remains its only direct fallback mapping.
 
 ### Success envelope
 

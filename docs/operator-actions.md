@@ -1168,16 +1168,31 @@ against a folder you accept that in.
   that runs Codex as a child is the `pid_mismatch` item above. A Claude row
   whose `[launch] claude_path` names no program goes `missing` the same way:
   check the path with `ls -l '<claude_path>'`, then fix or unset it.
-- **The private launch adapter is unavailable.** On Linux, an
-  environment-pinned resume refuses a dynamically linked, unreadable or
-  non-ELF agent-director startup binary with
-  `private launch environment adapter unavailable`. No agent starts and the
-  row does not move to `pending`; see the
-  [refusal contract](caller-contract.md#launch-end-resume-and-reuse).
+- **The private launch adapter is unavailable.** `ErrInternal` with
+  `err_details.cause: launch_adapter_unavailable` requires a corrected runtime
+  before retrying. An in-process Go embedding must use the CLI, MCP or
+  TypeScript client. On Linux, an environment-pinned resume refuses a
+  dynamically linked, unreadable or non-ELF agent-director startup binary.
   Use an agent-director release build, whose Linux binaries are static, or
   a readable, executable static custom ELF build. The startup binary here is
-  agent-director itself. For macOS, see the same contract's SIP-off and
-  real-Mac validation limits.
+  agent-director itself. The [refusal contract](caller-contract.md#launch-end-resume-and-reuse)
+  covers normal capture, late failed-launch restoration and the macOS limits.
+- **Goal-helper cleanup could not be verified.** `ErrInternal` with
+  `err_details.cause: goal_helper_cleanup_unverified` starts no agent TUI,
+  but lookup helper processes may remain. Inspect your user's processes:
+
+  ```sh
+  ps -u "$(id -u)" -o pid,ppid,pgid,lstart,comm
+  ```
+
+  Check a candidate with `ps -o pid,ppid,pgid,lstart,args -p '<candidate-pid>'`.
+  Identify this attempt's `codex app-server` helper and descendants before
+  ending any process. End only verified helper processes with
+  `kill '<verified-helper-pid>'`, then repeat the listing to check that their
+  process group is gone before retrying resume. If ownership or exit cannot
+  be established, stop for investigation. A retry cannot duplicate
+  a TUI from the refused attempt; see the
+  [refusal contract](caller-contract.md#launch-end-resume-and-reuse).
 - **The private launch adapter exits with a refusal.** An environment-pinned
   resume can show `__ad_private_launch_env_v1` and environment-name mappings
   in tmux's `pane_start_command`. These are private launch details, not a command to

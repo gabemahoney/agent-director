@@ -13,13 +13,13 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
@@ -1757,10 +1757,7 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(e.c.CodexPath), 0700); err != nil {
 					t.Fatal(err)
 				}
-				// b.xdb: exclude fork until the executable writer has closed.
-				syscall.ForkLock.RLock()
-				writeErr := os.WriteFile(e.c.CodexPath, raw, 0700)
-				syscall.ForkLock.RUnlock()
+				writeErr := execfix.WriteFile(e.c.CodexPath, raw, 0700)
 				if writeErr != nil {
 					t.Fatal(writeErr)
 				}

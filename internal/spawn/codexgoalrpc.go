@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os/exec"
 	"sync"
 	"time"
 
@@ -89,12 +90,28 @@ func codexGoalNotification(envelope map[string]json.RawMessage) bool {
 	return true
 }
 
+// CodexGoalCleanupError refuses resume when the helper's process group may
+// remain. It retains no provider output, environment values or paths.
+type CodexGoalCleanupError struct{}
+
+func (*CodexGoalCleanupError) Error() string {
+	return "Codex goal helper cleanup could not be verified; nothing was launched"
+}
+
 func runCodexGoal(program string, args []string, cwd string, env map[string]string, thread string) CodexGoalResult {
+	return runCodexGoalWithRunner(program, args, cwd, env, thread, inputdelivery.RunProbeAndReap)
+}
+
+// The per-call runner seam exercises cleanup refusals without leaving a helper
+// behind or replacing the production runner process-wide.
+// Cleanup-refusal tests must inject through runCodexGoalWithRunner per call without process-wide overrides.
+func runCodexGoalWithRunner(program string, args []string, cwd string, env map[string]string, thread string, run func(*exec.Cmd) (error, error)) CodexGoalResult {
 	ctx, cancel := context.WithTimeout(context.Background(), CodexGoalExchangeTimeout+CodexGoalExitTimeout)
 	defer cancel()
 	// Experimental: codex app-server hosts the documented thread/goal/get
-	// method, replacing AD's Codex-database reads under the User's option A on
-	// b.xdb. If Codex drops or changes this launcher, the goal check fails:
+	// method, replacing AD's Codex-database reads. Approved by horde_dev_pgm,
+	// 2026-12-19 (#horde ts 1797670372.606079), under the User's delegation of
+	// 2026-12-18 20:33 PT (b.xdb Q1). If Codex changes it, the goal check fails:
 	// Codex resumes get resume_goal and stay pending for a person.
 	// The helper alone enables Goals. A paused goal with Goals off in the
 	// pane's config still needs a person, even when that pane has no dialog.
@@ -130,14 +147,14 @@ func runCodexGoal(program string, args []string, cwd string, env map[string]stri
 			cancel()
 		}
 	}()
-	runErr, cleanupErr := inputdelivery.RunProbeAndReap(command)
+	runErr, cleanupErr := run(command)
 	close(done)
 	cancel()
 	_ = stdin.Close()
 	<-joined
 	goal := <-result
 	if cleanupErr != nil {
-		return CodexGoalResult{Fatal: errors.New("Codex goal helper cleanup could not be verified; nothing was launched")}
+		return CodexGoalResult{Fatal: &CodexGoalCleanupError{}}
 	}
 	if !output.complete() {
 		return codexGoalExcluded("rpc_trailing")

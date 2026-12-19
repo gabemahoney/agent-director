@@ -8,8 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
 	"testing"
+
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 )
 
 //go:embed runtime.js trace_lifecycle.c
@@ -75,10 +76,7 @@ func NewWithWorker(t testing.TB, worker bool, options ...WorkerOptions) Runtime 
 		t.Fatal(err)
 	}
 	raw = append([]byte("#!/usr/local/bin/node\nconst SETTINGS = JSON.parse(process.env.AD_CURSOR_FIX_SETTINGS || "+fmt.Sprintf("%q", r.settings(worker, options...))+");\n"), raw...)
-	// b.xdb: exclude fork until the executable writer has closed.
-	syscall.ForkLock.RLock()
-	writeErr := os.WriteFile(r.Program, raw, 0700)
-	syscall.ForkLock.RUnlock()
+	writeErr := execfix.WriteFile(r.Program, raw, 0700)
 	if writeErr != nil {
 		t.Fatal(writeErr)
 	}

@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -50,6 +51,7 @@ func TestResumeCodexGoalFatalCleanup(t *testing.T) {
 	if resultErr == nil || resultErr.Error() != "Codex goal helper cleanup could not be verified; nothing was launched" || strings.Contains(resultErr.Error()+stderr, "synthetic-private") || result != (api.ResumeResult{}) || stderr != "" || calls != 1 {
 		t.Fatalf("fatal cleanup boundary differs (error type %T, stderr bytes=%d, calls=%d)", resultErr, len(stderr), calls)
 	}
+	assertLaunchPreparationRefusal(t, resultErr, "goal_helper_cleanup_unverified")
 	e.assertResumeWroteNothing(t, before)
 	if w.moveToken != "" || !slices.Equal(callKinds(e.rec), []tmux.Call{tmux.CallLookup}) {
 		t.Fatal("fatal cleanup reached pending/create")
@@ -67,6 +69,8 @@ type selectedResumeTmux struct {
 	reads, privateCreates            int
 	checkedAdapters, createdAdapters []string
 	afterPreflight                   func()
+	preflightErr, createErr          error
+	createCalls                      int
 }
 
 func (c *selectedResumeTmux) LaunchEnvironment(_ string, _ []string, extra map[string]string, names []string) (map[string]string, error) {
@@ -87,8 +91,26 @@ func (c *selectedResumeTmux) NewSessionWithPinnedEnvironment(socket, name, cwd s
 	return c.NewSessionWithEnvPolicy(socket, name, cwd, env, command, token, id, storeID, exclude, unset, forward)
 }
 
+// All ordinary and pinned creates share the same per-call failure seam.
+func (c *selectedResumeTmux) NewSessionWithEnvPolicy(socket, name, cwd string, env map[string]string, command []string, token, id, storeID string, exclude, unset, forward []string) (tmux.CreateReply, error) {
+	c.createCalls++
+	if c.createErr != nil {
+		return tmux.CreateReply{}, c.createErr
+	}
+	return c.Recorder.NewSessionWithEnvPolicy(socket, name, cwd, env, command, token, id, storeID, exclude, unset, forward)
+}
+func (c *selectedResumeTmux) NewSession(socket, name, cwd string, env map[string]string, command []string, token, id, storeID string) (tmux.CreateReply, error) {
+	return c.NewSessionWithEnvPolicy(socket, name, cwd, env, command, token, id, storeID, nil, nil, nil)
+}
+func (c *selectedResumeTmux) NewSessionWithEnvExclusions(socket, name, cwd string, env map[string]string, command []string, token, id, storeID string, exclude []string) (tmux.CreateReply, error) {
+	return c.NewSessionWithEnvPolicy(socket, name, cwd, env, command, token, id, storeID, exclude, exclude, nil)
+}
+
 func (c *selectedResumeTmux) CheckPinnedNewSessionSize(socket, name, cwd string, env map[string]string, command []string, adapter, token, id, storeID string, exclude, unset, forward []string, budget uint64) error {
 	c.checkedAdapters = append(c.checkedAdapters, adapter)
+	if c.preflightErr != nil {
+		return c.preflightErr
+	}
 	if c.afterPreflight != nil {
 		c.afterPreflight()
 		c.afterPreflight = nil
@@ -192,16 +214,16 @@ func TestResumeCodexGoalSelectedEnvironment(t *testing.T) {
 	}
 }
 
-// b.xdb/2b/R3-2: missing capability or Linux startup image refusal precedes
-// launch resources, pre-trust, size checks, the pending move and every create.
+// b.xdb/2b/R3-2/TR1: capture/preflight refusals leave the row unchanged;
+// defensive private-create refusals restore it after the pending move.
 func TestResumeCodexGoalAdapterUnavailable(t *testing.T) {
 	// Serial: owns HOME, the adapter override and the trail-wide unchanged check.
 	variants := []clibuild.StartupImage{{Kind: "unregistered"}}
-	if runtime.GOOS == "linux" {
-		for _, image := range clibuild.StartupImages(t) {
-			if image.Kind != "built adapter" {
-				variants = append(variants, image)
-			}
+	for _, image := range clibuild.StartupImages(t) {
+		if image.Kind == "built adapter" {
+			variants = append(variants, clibuild.StartupImage{Kind: "pinned preflight", Path: image.Path}, clibuild.StartupImage{Kind: "private create", Path: image.Path})
+		} else if runtime.GOOS == "linux" {
+			variants = append(variants, image)
 		}
 	}
 	for _, tc := range variants {
@@ -223,15 +245,52 @@ func TestResumeCodexGoalAdapterUnavailable(t *testing.T) {
 			before := e.snapshotResume(t, r)
 			files := snapshotTrees(t, []string{home, provider})
 			carrier := &selectedResumeTmux{Recorder: e.rec, selected: map[string]string{"HOME": provider, "PATH": "/usr/bin:/bin"}}
+			checks, creates := 0, 0
+			switch tc.Kind {
+			case "pinned preflight":
+				carrier.preflightErr = &launchenv.UnavailableError{}
+				checks = 1
+			case "private create":
+				carrier.createErr = &launchenv.UnavailableError{}
+				checks, creates = 1, 1
+			}
 			result, err := api.Resume(w, carrier, e.pc, cfg, e.storeID, e.clock.Now, nil, api.ResumeParams{InstanceID: r.ID})
 			var unavailable *launchenv.UnavailableError
-			if !errors.As(err, &unavailable) || err.Error() != "private launch environment adapter unavailable" || result != (api.ResumeResult{}) || carrier.privateCreates != 0 || len(carrier.checkedAdapters) != 0 || w.moveToken != "" || len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
-				t.Fatalf("unavailable adapter was not an early fixed typed refusal (%T)", err)
+			if !errors.As(err, &unavailable) || !strings.Contains(err.Error(), "private launch environment adapter unavailable") || result != (api.ResumeResult{}) || carrier.privateCreates != creates || len(carrier.checkedAdapters) != checks || len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
+				t.Fatalf("adapter refusal boundary differs (%T; values withheld)", err)
 			}
-			e.assertResumeWroteNothing(t, before)
-			if diff := files.diff(snapshotTrees(t, []string{home, provider})); len(diff) != 0 {
-				t.Fatal("unavailable adapter changed launch/provider files")
+			assertLaunchPreparationRefusal(t, err, "launch_adapter_unavailable")
+			if creates == 0 {
+				if err.Error() != "private launch environment adapter unavailable" {
+					t.Fatal("early adapter refusal was reclassified as a size/preflight failure")
+				}
+				if w.moveToken != "" {
+					t.Fatal("early adapter refusal moved the row")
+				}
+				e.assertResumeWroteNothing(t, before)
+				if diff := files.diff(snapshotTrees(t, []string{home, provider})); len(diff) != 0 {
+					t.Fatal("early adapter refusal changed launch/provider files")
+				}
+			} else {
+				if w.moveToken == "" || carrier.createCalls != 1 {
+					t.Fatal("late refusal did not reach exactly one private create after the pending move")
+				}
+				want := before.cols
+				want.RowVersion = before.cols.RowVersion.(int64) + 2
+				if got := e.columns(t, r.ID); !reflect.DeepEqual(got, want) {
+					t.Fatal("late adapter refusal did not restore the original row (values withheld)")
+				}
+				assertResumeEvents(t, before.mark, r.ID, "ad.resume.moved_to_pending", "ad.resume.restored")
 			}
 		})
+	}
+}
+
+// b.xdb/B4: these refusals expose only their stable cause, never private errors.
+func assertLaunchPreparationRefusal(t *testing.T, err error, cause string) {
+	t.Helper()
+	assertOneName(t, err, "ErrInternal")
+	if api.ErrDetails(err) != (api.LaunchPreparationDetails{Cause: cause}) {
+		t.Fatalf("launch preparation details differ (error type %T; values withheld)", err)
 	}
 }

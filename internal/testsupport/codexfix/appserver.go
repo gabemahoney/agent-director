@@ -16,6 +16,8 @@ type GoalProgram struct{ Path, Record string }
 
 // NewGoalProgram reuses stand-in-codex for version, initialization and goal
 // replies. The proxy mutates only selected fault responses and records requests.
+// Experimental fixture for codex app-server thread/goal/get; only live qualification
+// in test/claude-live/codexreadiness proves Codex still behaves this way, not passing fixture tests.
 // Goal-protocol tests must reuse this fixture rather than create another peer.
 func NewGoalProgram(t testing.TB, mode, status string) GoalProgram {
 	t.Helper()
@@ -30,7 +32,7 @@ func NewGoalProgram(t testing.TB, mode, status string) GoalProgram {
 	standin := filepath.Join(filepath.Dir(source), "../../../test/driver/stand-in-codex/codex")
 	proxy := filepath.Join(filepath.Dir(source), "goal_proxy.py")
 	script := "#!/bin/sh\nif [ \"$#\" -eq 1 ] && [ \"$1\" = --version ]; then exec " + quote(standin) + " \"$@\"; fi\nexec /usr/bin/python3 " + quote(proxy) + " " + quote(string(config)) + " " + quote(standin) + " \"$@\"\n"
-	// b.xdb: exclude fork until the executable writer has closed.
+	// b.xdb: this leaf imports no test-support packages; mirror execfix.WriteFile to prevent ETXTBSY.
 	syscall.ForkLock.RLock()
 	writeErr := os.WriteFile(p.Path, []byte(script), 0700)
 	syscall.ForkLock.RUnlock()

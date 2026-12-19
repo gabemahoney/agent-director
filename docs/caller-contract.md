@@ -1188,19 +1188,29 @@ For the required Claude setting, see [Delivery Setting](#delivery-setting).
 For launch limits and preflight recovery, see
 [Launch size and representation](#launch-size-and-representation).
 
-A Codex resume needing a pinned provider environment refuses if the process
-lacks the private launch adapter. An in-process Go embedding of `pkg/api`
-currently lacks it; use the agent-director CLI, MCP or TypeScript client,
-which all use the AD binary. On Linux, a dynamically linked, unreadable or
-non-ELF agent-director startup binary is also refused before launch-file
-preparation or alias transport. These refusals are classified as `ErrInternal`,
-with the fixed diagnostic `private launch environment adapter unavailable`. No agent starts,
-no launch files are written and the row does not move to `pending`. See
+A Codex resume needing a pinned provider environment returns `ErrInternal`
+with `err_details.cause: launch_adapter_unavailable` if the private launch
+adapter is unavailable. In-process Go embeddings of `pkg/api` currently
+lack it. Linux also refuses a dynamically linked, unreadable or non-ELF
+agent-director startup binary. Normal adapter capture leaves the saved row
+unchanged, writes no AD launch files and starts no agent TUI; the goal lookup
+may already have had provider-side effects. A late defensive refusal during
+launch follows the [ordinary failed-launch restore](#transcript-recovery);
+check the reported row outcome and `get` before retrying.
+This refusal is not transient: correct the runtime first. Use the
+agent-director CLI, MCP or TypeScript client, or replace the Linux startup
+binary with a readable, executable static build. See
 [operator recovery](operator-actions.md#a-codex-row-stays-pending-or-goes-missing-for-another-reason).
 
 On macOS, private startup runs through the protected `/bin/sh -p`. There is
-no guarantee with SIP off, and this route is not yet proven on a real Mac;
-see the [native macOS validation follow-up](https://github.com/gabemahoney/agent-director/issues/126).
+no guarantee with SIP off, and this route is not yet proven on a real Mac.
+
+`ErrInternal` with `err_details.cause: goal_helper_cleanup_unverified` means
+the goal lookup helper's process group may remain or could not be checked.
+The saved row is unchanged, no AD launch files are written and no agent TUI
+was launched. A retry cannot duplicate a TUI from this attempt, but first
+have an operator inspect and remove any remaining lookup helper processes;
+see [operator recovery](operator-actions.md#a-codex-row-stays-pending-or-goes-missing-for-another-reason).
 
 If this process lacks a covered conversation's provider, `resume` transparently
 delegates the call to the newest compatible retained installed version
@@ -1221,7 +1231,9 @@ evidence that no covering version exists. A pre-start failure reports that no
 delegate started. If a delegate started but supplied no usable response,
 plain `ErrInternal` without `err_details` means the outcome is unknown: a
 Launch may exist. Check `get` and do not automatically retry. The original
-process never falls back locally or tries another delegate.
+process never falls back locally or tries another delegate. This differs
+from the preparation refusals with `err_details.cause`
+`launch_adapter_unavailable` or `goal_helper_cleanup_unverified`.
 
 `resume` returns `ErrSessionInUse` when another live row records the session;
 see [Transcript recovery](#transcript-recovery) for recovery and guard limits.
@@ -1769,8 +1781,9 @@ The resume check uses `thread/goal/get` through the **experimental**
 database directly and starts no conversation turn. An explicit null goal,
 or an active, budget-limited or complete goal, permits watching; it does
 not immediately make the row `waiting`. A launch socket with no running
-tmux server does not by itself exclude readiness. If helper cleanup cannot
-be verified, resume fails before changing the row or launching anything.
+tmux server does not by itself exclude readiness. Unverified helper cleanup
+returns the [preparation refusal](#launch-end-resume-and-reuse)
+`ErrInternal` with `err_details.cause: goal_helper_cleanup_unverified`.
 
 Only the lookup helper enables goals; the pane keeps its own feature
 settings. A managed force-off or any lookup error gives `resume_goal`.
@@ -3657,13 +3670,15 @@ supplies neither ACP approval authority nor proof.
   error's `data`, and the TypeScript client's `errDetails`):
   `ErrRelayFallenBack`, `ErrPaneAnswerInProgress`, `ErrClaimTooSoon`,
   `ErrPaneChanged`, `ErrDialogMaybeOpen`, `ErrTooManyIds`, `ErrStoreOpen`,
-  [`ErrPauseTimeout`](#when-pause-cannot-confirm-exit), `ErrSessionInUse`, and an `ErrInternal`
+  [`ErrPauseTimeout`](#when-pause-cannot-confirm-exit), `ErrSessionInUse`,
+  [resume preparation refusals](#launch-end-resume-and-reuse), and an `ErrInternal`
   from a pane answer whose key was sent (`key_sent` true: read the pane before you
   send anything again). Read facts from it, never from the description; a
   caller that does not use it ignores it.
 
 | Error | `err_details` |
 |---|---|
+| `ErrInternal` (Codex resume preparation) | `cause: "launch_adapter_unavailable"` or `"goal_helper_cleanup_unverified"`; effects and retry rules are in [Launch end, resume and reuse](#launch-end-resume-and-reuse). |
 | `ErrSessionInUse` | Required `session_id` (the target's current session), `holder_instance_id` and `holder_state` (one of the five raw live states in [Transcript recovery](#transcript-recovery)). One observed holder, selected by instance-id order; not a lease or proof of process liveness. |
 | `ErrStoreOpen` | `reason: "no_home"` when a required HOME-relative path cannot resolve because HOME is unset, empty or relative; check the [launch row consequences](#transcript-recovery) before retrying. Admin client setup carries this object in `details`, without an `err_details` field. |
 | `ErrRelayFallenBack` | The request's `get-permission` fields; `state`; `open_requests`, the agent's other requests awaiting an answer, oldest first, each with `request_token`, `tool_name`, `requested_at`, `delivery`, `hook_alive` and `pane_answer` (`[]` for none, `null` when unreadable). |

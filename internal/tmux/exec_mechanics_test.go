@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 )
@@ -52,10 +53,7 @@ func execFakeInput(t *testing.T, stdout, stderr, input, body string) (bin, dir s
 	bin = filepath.Join(dir, "tmux")
 	script := "#!/bin/sh\nD='" + dir + "'\n" + `IFS= read -r identity < "/proc/$$/stat"
 printf "%s\n" "$identity" > "$D/client-$$"` + "\n" + execCollectorHandshake + "\ncase \" $* \" in *' source-file - '*) " + input + " ;; esac\n" + body + "\n"
-	// b.xdb: exclude fork until the executable writer has closed.
-	syscall.ForkLock.RLock()
-	writeErr := os.WriteFile(bin, []byte(script), 0o755)
-	syscall.ForkLock.RUnlock()
+	writeErr := execfix.WriteFile(bin, []byte(script), 0o755)
 	if writeErr != nil {
 		t.Fatal(writeErr)
 	}
@@ -236,10 +234,7 @@ printf "%s\n" "$identity" > "$D/ready-$$"
 IFS= read -r released <&4
 exit 0
 `
-	// b.xdb: exclude fork until the executable writer has closed.
-	syscall.ForkLock.RLock()
-	writeErr := os.WriteFile(filepath.Join(dir, "hold"), []byte(script), 0755)
-	syscall.ForkLock.RUnlock()
+	writeErr := execfix.WriteFile(filepath.Join(dir, "hold"), []byte(script), 0755)
 	if writeErr != nil {
 		release.Close()
 		t.Fatal(writeErr)
@@ -1121,7 +1116,7 @@ func TestExecBinaryNotRunIsUnavailable(t *testing.T) {
 	notExec := filepath.Join(dir, "not-executable")
 	notProgram := filepath.Join(dir, "not-a-program")
 	for path, mode := range map[string]os.FileMode{notExec: 0o644, notProgram: 0o755} {
-		if err := os.WriteFile(path, []byte("no shebang, not a program\n"), mode); err != nil {
+		if err := execfix.WriteFile(path, []byte("no shebang, not a program\n"), mode); err != nil {
 			t.Fatal(err)
 		}
 	}

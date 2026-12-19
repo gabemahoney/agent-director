@@ -15,6 +15,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/cursortranscript"
+	"github.com/gabemahoney/agent-director/internal/launchenv"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/tmux"
@@ -467,7 +468,8 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 // examined, and followed by one ad.launch.name_held). Every refusal before
 // the move writes nothing: no move, no parent id, no trust entry, no
 // ad.resume.* event.
-func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, storeID string, now func() time.Time, lg *log.Logger, params ResumeParams, calls ...resumeCall) (ResumeResult, error) {
+func resumeImpl(s ResumeStore, t ResumeTmux, pc ProcChecker, cfg config.Config, storeID string, now func() time.Time, lg *log.Logger, params ResumeParams, calls ...resumeCall) (_ ResumeResult, err error) {
+	defer func() { err = withLaunchPreparationDetails(err) }()
 	if lg == nil {
 		lg = log.New(io.Discard, "", 0)
 	}
@@ -922,6 +924,10 @@ func resumeAfterJsonl(d resumeDeps, row Spawn, sessionID string) (ResumeResult, 
 		req.Env["AGENT_DIRECTOR_CURSOR_STORE_PATH"] = path
 	}
 	if err := spawn.CheckCreateSize(req, d.t); err != nil {
+		var adapter *launchenv.UnavailableError
+		if errors.As(err, &adapter) {
+			return ResumeResult{}, err
+		}
 		return ResumeResult{}, fmt.Errorf("%w: %w", tmux.ErrTmuxSessionCreate, err)
 	}
 	if err := spawn.PrepareLaunchFiles(spawn.ComposedLaunch{

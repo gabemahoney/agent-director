@@ -60,7 +60,7 @@ const retainedProfileID = "codex-0166-fallback-20s-v1"
 // selector. Codex send behavior, the 20-second budget, ResultMatches and the
 // five source inputs are unchanged. New setup uses v40; retain v39, v38 and v37's
 // section pins and v36 through v1's whole-file maps.
-var callerContractPin = reviewedContractPin("f91d6dc848fdf3b3e7728913089504915f426c09b88fc7f9945f293844e319f3")
+var callerContractPin = reviewedContractPin("b7415836550da5197ae8fa6d48b5d83585c502653c1e310f49e02d78c03585de")
 
 // Preserve v39 evidence independently of the current profile.
 var retainedV39CallerContractPin = reviewedContractPin("9ec44f0053b307c824711300c53320481ba9a7a48c2006c67d1fa48ac24de625")

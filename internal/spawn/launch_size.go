@@ -1,6 +1,11 @@
 package spawn
 
-import "github.com/gabemahoney/agent-director/internal/tmux"
+import (
+	"errors"
+
+	"github.com/gabemahoney/agent-director/internal/launchenv"
+	"github.com/gabemahoney/agent-director/internal/tmux"
+)
 
 // LaunchPreflightError marks a refusal before the launch-row mutation. The API
 // maps a caller's fresh/reused request to ErrInvalidFlags and saved resume
@@ -41,6 +46,10 @@ func CheckCreateSize(req CreateRequest, clients ...LaunchTmux) error {
 			}
 		}
 		if err := checker.CheckPinnedNewSessionSize(req.Socket, req.Name, req.CWD, req.Env, req.Command, req.EnvironmentAdapter, req.Token, req.InstanceID, req.StoreID, req.ExcludeEnv, unset, req.ForwardEnv, 0); err != nil {
+			var adapter *launchenv.UnavailableError
+			if errors.As(err, &adapter) {
+				return err
+			}
 			return &LaunchPreflightError{cause: err}
 		}
 		return nil

@@ -1415,6 +1415,11 @@ export interface PaneChangedDetails {
     n_lines: number;
     request_token?: string;
 }
+/** ErrInternal's known launch refusal; neither cause starts an agent. */
+export interface LaunchPreparationDetails {
+    /** Adapter availability needs an adapter-capable CLI image; check for a remaining helper group before retrying cleanup. */
+    cause: "launch_adapter_unavailable" | "goal_helper_cleanup_unverified";
+}
 /** No retained compatible version covers this conversation; nothing changed. */
 export interface NotResumableDetails {
     cause: "covering_version_unavailable";

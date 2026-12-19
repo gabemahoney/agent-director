@@ -232,7 +232,7 @@ fi
 mv "$part" "$calls/$n"
 ` + lock + answer + "\n"
 	tmp := p.Path + ".new"
-	// b.xdb: exclude fork until the executable writer has closed.
+	// b.xdb: standard-library-only leaf; mirror execfix.WriteFile to prevent ETXTBSY.
 	syscall.ForkLock.RLock()
 	writeErr := os.WriteFile(tmp, []byte(script), 0o700)
 	syscall.ForkLock.RUnlock()

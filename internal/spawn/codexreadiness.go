@@ -17,8 +17,10 @@ import (
 )
 
 const (
-	codexReadinessFile        = "codex-readiness.json"
-	codexLogDirectory         = "codex-log"
+	codexReadinessFile = "codex-readiness.json"
+	codexLogDirectory  = "codex-log"
+	// Experimental, like inputdelivery.CodexReady: a module rename loses the marker,
+	// leaving rows pending for a person; see CodexReady's rationale.
 	codexReadinessDirective   = "codex_tui::app::startup=info"
 	codexReadinessRecordLimit = 4096
 )
@@ -95,7 +97,7 @@ func ResolveCodexResumeReadiness(in RelaunchInput, cfg config.Config, client Cod
 		}
 		goal := check(client, goalInput)
 		if goal.Fatal != nil {
-			p.err = errors.New("Codex goal helper cleanup could not be verified; nothing was launched")
+			p.err = &CodexGoalCleanupError{}
 		}
 		if goal.Reason != "" {
 			p.record = CodexReadinessRecord{Reason: "resume_goal"}

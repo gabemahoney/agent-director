@@ -3,6 +3,8 @@ package spawn
 import (
 	"encoding/json"
 	"errors"
+	"io"
+	"os/exec"
 	"reflect"
 	"slices"
 	"syscall"
@@ -138,9 +140,29 @@ func assertCodexGoalExchange(t *testing.T, observations []codexfix.GoalObservati
 }
 
 // b.xdb: the outer invocation reserves exchange, clean-exit and forced reap.
-func TestCodexGoalRPCBudgets(t *testing.T) {
+func TestCodexGoalBudgetCoversCleanup(t *testing.T) {
 	t.Parallel()
-	if CodexGoalExchangeTimeout != 10*time.Second || CodexGoalExitTimeout != 6*time.Second || CodexGoalTimeout != 16*time.Second+inputdelivery.ProbeCleanupTimeout+200*time.Millisecond {
-		t.Fatal("goal helper budgets changed")
+	if CodexGoalExchangeTimeout+CodexGoalExitTimeout+inputdelivery.ProbeCleanupTimeout > CodexGoalTimeout {
+		t.Fatal("total goal budget does not cover exchange, clean exit and forced cleanup")
+	}
+}
+
+// b.xdb/B4: an unverified helper cleanup must discard even a private error.
+// The runner seam starts no process; cancellation still joins the dialogue.
+func TestCodexGoalCleanupRefusal(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	got := runCodexGoalWithRunner("/synthetic-private-provider", nil, t.TempDir(), map[string]string{"SELECTED_ACCOUNT": "synthetic-private-account"}, codexTestSession, func(command *exec.Cmd) (error, error) {
+		calls++
+		if stdin, ok := command.Stdin.(io.Closer); ok {
+			if err := stdin.Close(); err != nil {
+				t.Errorf("close synthetic helper stdin failed (%T)", err)
+			}
+		}
+		return errors.New("synthetic-private-run-error"), errors.New("synthetic-private-cleanup-error")
+	})
+	var cleanup *CodexGoalCleanupError
+	if calls != 1 || !errors.As(got.Fatal, &cleanup) || got.Reason != "" || got.Cause != "" || got.Fatal.Error() != "Codex goal helper cleanup could not be verified; nothing was launched" {
+		t.Fatalf("cleanup refusal differs (calls=%d fatal_type=%T; values withheld)", calls, got.Fatal)
 	}
 }

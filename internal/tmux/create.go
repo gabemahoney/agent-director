@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/gabemahoney/agent-director/internal/cursorenv"
@@ -100,7 +101,7 @@ func (c *Client) NewSessionWithEnvPolicy(socket, name, cwd string, envs map[stri
 // without placing the values in either exec argv or pane_start_command.
 func (c *Client) NewSessionWithPinnedEnvironment(socket, name, cwd string, envs map[string]string, command []string, adapter, token, instanceID, storeID string, exclude, unset, forward []string) (CreateReply, error) {
 	if adapter == "" {
-		return CreateReply{}, createRefusal((&launchenv.UnavailableError{}).Error())
+		return CreateReply{}, &launchenv.UnavailableError{}
 	}
 	return c.newSessionWithEnvPolicy(socket, name, cwd, envs, command, adapter, token, instanceID, storeID, exclude, unset, forward)
 }
@@ -111,6 +112,10 @@ func (c *Client) newSessionWithEnvPolicy(socket, name, cwd string, envs map[stri
 	// that final vector before tmux can return a reply for a dead pane.
 	prepared, err := c.prepareSessionCreate(socket, name, cwd, envs, command, adapter, token, instanceID, storeID, exclude, unset, forward, 0)
 	if err != nil {
+		var adapter *launchenv.UnavailableError
+		if errors.As(err, &adapter) {
+			return CreateReply{}, err
+		}
 		return CreateReply{}, createRefusal(err.Error())
 	}
 	var res RunResult

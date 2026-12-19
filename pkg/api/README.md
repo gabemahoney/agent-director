@@ -802,6 +802,8 @@ the object; `api.ErrDetails(err)` returns the `Details` of the first one in
 `err`'s chain. Delegated `resume` uses the [raw details described below](#errors).
 Without either, a required HOME-path refusal returns `{reason: "no_home"}`;
 unrelated errors return nil.
+Local launch-preparation refusals also carry a `DetailedError`, with
+[`LaunchPreparationDetails`](#errors).
 `ErrPaneChanged` (`PaneChangedDetails`),
 `ErrPaneAnswerInProgress` (`PaneAnswerInProgressDetails`),
 `ErrClaimTooSoon` (`ClaimTooSoonDetails`), `ErrDialogMaybeOpen`
@@ -838,6 +840,12 @@ Delegated `resume` preserves known `errors.Is` identity; its details remain raw
 `json.RawMessage` even for a known sentinel, including explicit null (nil means
 omitted). Decode those details instead of assuming the local concrete type;
 see [Covering-version resume](../../docs/architecture.md#covering-version-resume).
+
+For local Codex resume preparation refusals, `api.ErrDetails(err)` returns
+`api.LaunchPreparationDetails`. Its `Cause` is `"launch_adapter_unavailable"`
+or `"goal_helper_cleanup_unverified"`; both have wire name `ErrInternal`.
+Effects and retry rules are in the
+[resume contract](../../docs/caller-contract.md#launch-end-resume-and-reuse).
 
 For waiting uncovered agents, `ErrPauseTimeout` matches with `errors.Is`; `api.ErrDetails(err)`
 returns an `api.PauseTimeoutDetails` value after exit keys were sent but

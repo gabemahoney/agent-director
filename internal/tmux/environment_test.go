@@ -3,6 +3,7 @@ package tmux_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -336,5 +337,29 @@ func TestLaunchEnvironmentClientPolicy(t *testing.T) {
 		if inv.Stdin != nil {
 			t.Fatal("environment read supplied input")
 		}
+	}
+}
+
+// b.xdb/TR1: both the entry guard and adapter preparation preserve the typed
+// refusal; neither may turn it into a generic create failure or invoke tmux.
+func TestPinnedLaunchAdapterUnavailable(t *testing.T) {
+	t.Parallel()
+	for _, adapter := range []string{"", "relative-adapter"} {
+		t.Run(fmt.Sprintf("adapter=%q", adapter), func(t *testing.T) {
+			client, rec := newScripted(t)
+			env := map[string]string{"SELECTED_ACCOUNT": "synthetic-private-account"}
+			command := []string{"/provider/codex"}
+			preflight := client.CheckPinnedNewSessionSize(testSocket, "private", "/work", env, command, adapter, tmuxfix.Token, "row", tmuxfix.StoreID, nil, nil, nil, 0)
+			reply, create := client.NewSessionWithPinnedEnvironment(testSocket, "private", "/work", env, command, adapter, tmuxfix.Token, "row", tmuxfix.StoreID, nil, nil, nil)
+			for _, err := range []error{preflight, create} {
+				var unavailable *launchenv.UnavailableError
+				if !errors.As(err, &unavailable) || err.Error() != "private launch environment adapter unavailable" {
+					t.Fatalf("adapter refusal was not typed and redacted (%T)", err)
+				}
+			}
+			if reply != (tmux.CreateReply{}) || len(rec.Calls()) != 0 {
+				t.Fatal("unavailable adapter reached tmux or returned a create reply")
+			}
+		})
 	}
 }

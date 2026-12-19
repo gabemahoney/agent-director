@@ -6,6 +6,14 @@ Tests that change process-wide overrides must run serially and restore them
 with `t.Cleanup`.
 Child helpers set their own lease-directory override when one is needed.
 
+## Executable writers (reusable test fixture)
+
+Use `execfix.WriteFile` (`internal/testsupport/execfix/write.go`) to write executable
+fixtures: it holds ForkLock through close to prevent ETXTBSY from sibling forks.
+The leaf packages `codexfix` and `droidfix` keep equivalent locks locally.
+`codexfix` imports no test-support package and retains its existing TOML/UUID
+dependencies; `droidfix` is standard-library-only.
+
 ## Codex goal-query and mixed-reader fixtures (reusable test fixtures)
 
 ### Goal queries
@@ -15,6 +23,10 @@ Tests must reuse `codexfix.NewGoalProgram(t, mode, status)` and
 identity. `internal/testsupport/codexfix/appserver.go` wraps the shared
 stand-in with `goal_proxy.py` for protocol and exit faults; it creates no
 provider database.
+
+Cleanup-refusal tests must reuse `runCodexGoalWithRunner` in `internal/spawn`
+to inject a cleanup failure per call without leaving helper processes behind
+or replacing the production runner globally.
 
 ### Mixed readers
 

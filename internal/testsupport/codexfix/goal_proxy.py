@@ -1,4 +1,6 @@
 """Fault proxy around the one shared Codex stand-in; scheduler fixtures only."""
+# Experimental codex app-server thread/goal/get fixture. Only live qualification in
+# test/claude-live/codexreadiness proves Codex still behaves this way, not passing fixture tests.
 import json
 import os
 import signal

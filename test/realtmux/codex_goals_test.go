@@ -19,7 +19,9 @@ import (
 	"github.com/gabemahoney/agent-director/internal/launchenv"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 	"github.com/gabemahoney/agent-director/pkg/api"
+	"github.com/gabemahoney/agent-director/pkg/api/errnames"
 )
 
 // b.xdb: public Resume must apply goal RPC outcomes even when a real TUI
@@ -498,7 +500,8 @@ func TestCodexDynamicAdapterRefusedBeforeLaunch(t *testing.T) {
 		t.Skip("Linux ELF refusal through real tmux; no Darwin simulation")
 	}
 	p := newStoppedCodexGoalPane(t, false)
-	// Copy an actual dynamically linked ELF; never use a test binary as adapter.
+	// Copy a refusal-only dynamically linked ELF; it must be rejected before execution.
+	// Never use a test binary as adapter.
 	if !adapterHasInterpreter(t, "/bin/true") {
 		t.Fatal("dynamic fixture must contain PT_INTERP")
 	}
@@ -507,7 +510,7 @@ func TestCodexDynamicAdapterRefusedBeforeLaunch(t *testing.T) {
 		t.Fatal("read dynamic fixture failed")
 	}
 	dynamic := filepath.Join(t.TempDir(), "b-xdb-synthetic-secret-adapter")
-	if err := os.WriteFile(dynamic, image, 0700); err != nil {
+	if err := execfix.WriteFile(dynamic, image, 0700); err != nil {
 		t.Fatal("write dynamic fixture failed")
 	}
 	if !adapterHasInterpreter(t, dynamic) {
@@ -533,7 +536,8 @@ func TestCodexDynamicAdapterRefusedBeforeLaunch(t *testing.T) {
 	artifacts := homeTree(t, launchRoot)
 	_, err = client.Resume(api.ResumeParams{InstanceID: p.s.ID})
 	var unavailable *launchenv.UnavailableError
-	if !errors.As(err, &unavailable) || err.Error() != "private launch environment adapter unavailable" {
+	name, _ := errnames.Classify(err)
+	if !errors.As(err, &unavailable) || name != "ErrInternal" || api.ErrDetails(err) != (api.LaunchPreparationDetails{Cause: "launch_adapter_unavailable"}) || err.Error() != "private launch environment adapter unavailable" {
 		t.Errorf("dynamic adapter did not give the fixed typed refusal (error type %T)", err)
 	}
 	assertCodexGoalCallsStopped(t, readCodexGoalCalls(t, record), p.sid)

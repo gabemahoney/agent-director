@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/google/uuid"
@@ -68,10 +68,7 @@ echo "$s" > "$d/$n.exit"
 exit "$s"
 `
 	wrapper := filepath.Join(dir, "tmux-recorder")
-	// b.xdb: exclude fork until the executable writer has closed.
-	syscall.ForkLock.RLock()
-	writeErr := os.WriteFile(wrapper, []byte(script), 0o755)
-	syscall.ForkLock.RUnlock()
+	writeErr := execfix.WriteFile(wrapper, []byte(script), 0o755)
 	if writeErr != nil {
 		t.Fatalf("write recording wrapper: %v", writeErr)
 	}

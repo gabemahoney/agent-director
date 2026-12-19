@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -24,6 +23,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/testsupport/clibuild"
 	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
@@ -123,10 +123,7 @@ func adapterHasInterpreter(t *testing.T, path string) bool {
 func program(t *testing.T, name, script string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), name)
-	// b.xdb: exclude fork until the executable writer has closed.
-	syscall.ForkLock.RLock()
-	writeErr := os.WriteFile(p, []byte(script), 0o755)
-	syscall.ForkLock.RUnlock()
+	writeErr := execfix.WriteFile(p, []byte(script), 0o755)
 	if writeErr != nil {
 		t.Fatalf("write %s: %v", p, writeErr)
 	}

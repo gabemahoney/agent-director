@@ -1334,7 +1334,7 @@ export interface SetNotesResult {
 // err_details shapes
 //
 // AgentDirectorError.errDetails carries one of these for the errors that give
-// facts as fields (an ErrInternal included: PaneKeySentDetails); it is null for
+// facts as fields (ErrInternal includes PaneKeySentDetails and LaunchPreparationDetails); it is null for
 // every other error.
 // ---------------------------------------------------------------------------
 
@@ -1513,6 +1513,12 @@ export interface SubmissionUnconfirmedDetails {
 export interface PaneChangedDetails {
   n_lines: number;
   request_token?: string;
+}
+
+/** ErrInternal's known launch refusal; neither cause starts an agent. */
+export interface LaunchPreparationDetails {
+  /** Adapter availability needs an adapter-capable CLI image; check for a remaining helper group before retrying cleanup. */
+  cause: "launch_adapter_unavailable" | "goal_helper_cleanup_unverified";
 }
 
 /** No retained compatible version covers this conversation; nothing changed. */

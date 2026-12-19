@@ -19,6 +19,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/probe"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 	"github.com/gabemahoney/agent-director/test/claude-live/internal/bindingfix"
@@ -38,7 +39,7 @@ func goalArgvChild(t *testing.T, native string, args ...string) (int, string, fu
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(native, raw, 0700); err != nil {
+		if err := execfix.WriteFile(native, raw, 0700); err != nil {
 			t.Fatal(err)
 		}
 	}

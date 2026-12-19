@@ -187,6 +187,10 @@ func CreateAndLabel(t LaunchTmux, req CreateRequest) CreateOutcome {
 		reply, err = t.NewSession(req.Socket, req.Name, req.CWD, req.Env, req.Command, req.Token, req.InstanceID, req.StoreID)
 	}
 	if err != nil {
+		var adapter *launchenv.UnavailableError
+		if errors.As(err, &adapter) {
+			return CreateOutcome{Kind: CreateFailed, BeforeCreate: true, PreparationErr: err}
+		}
 		ce := asCallError(tmux.CallCreate, err)
 		if ce.Failure == tmux.FailLabel {
 			return labelByID(t, req, reply)

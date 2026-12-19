@@ -50,6 +50,7 @@ func StartupImages(t testing.TB) []StartupImage {
 }
 
 // withELFInterpreter changes only a program-header type in a real ELF image.
+// This metadata-only refusal image must never be executed.
 func withELFInterpreter(t testing.TB, executable string) string {
 	t.Helper()
 	data, err := os.ReadFile(executable)

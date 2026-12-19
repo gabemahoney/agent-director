@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -17,6 +16,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/droidfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
@@ -45,10 +45,7 @@ func newSpawnFix(t *testing.T, extraConfig ...string) *spawnFix {
 	t.Setenv("HOME", home)
 	unsetEnv(t, "CLAUDE_CONFIG_DIR")
 	stubDir := t.TempDir()
-	// b.xdb: exclude fork until the executable writer has closed.
-	syscall.ForkLock.RLock()
-	writeErr := os.WriteFile(filepath.Join(stubDir, "claude"), []byte("#!/bin/sh\nexec sleep 3600\n"), 0o755)
-	syscall.ForkLock.RUnlock()
+	writeErr := execfix.WriteFile(filepath.Join(stubDir, "claude"), []byte("#!/bin/sh\nexec sleep 3600\n"), 0o755)
 	if writeErr != nil {
 		t.Fatalf("write stand-in claude: %v", writeErr)
 	}
@@ -103,7 +100,7 @@ func TestPaneOnlySpawnEnvironmentExclusion(t *testing.T) {
 					t.Setenv(codexRecordDirEnv, t.TempDir())
 					unsetEnv(t, codexHookEnv)
 					stub := filepath.Join(t.TempDir(), "stand-in")
-					if err := os.WriteFile(stub, []byte(codexStubScript), 0700); err != nil {
+					if err := execfix.WriteFile(stub, []byte(codexStubScript), 0700); err != nil {
 						t.Fatal(err)
 					}
 					guard := droidfix.NewGuard(t)

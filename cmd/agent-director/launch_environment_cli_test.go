@@ -6,10 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"syscall"
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/launchenv"
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 	"github.com/gabemahoney/agent-director/pkg/api/manifest"
 )
 
@@ -42,10 +42,7 @@ func TestPrivateLaunchEnvironmentCLI(t *testing.T) {
 				}
 			}
 			program := filepath.Join(programDir, "observe")
-			// b.xdb: exclude fork until the executable writer has closed.
-			syscall.ForkLock.RLock()
-			writeErr := os.WriteFile(program, []byte(script), 0700)
-			syscall.ForkLock.RUnlock()
+			writeErr := execfix.WriteFile(program, []byte(script), 0700)
 			if writeErr != nil {
 				t.Fatal("prepare provider observation program")
 			}

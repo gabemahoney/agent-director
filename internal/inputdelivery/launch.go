@@ -131,6 +131,8 @@ func PrepareWithReadiness(id Identity, command []string, env map[string]string, 
 				if value, explicit := env["RUST_LOG"]; explicit {
 					envs["RUST_LOG"] = value
 				} else {
+					// Experimental; see CodexReady's rationale. A module rename loses
+					// the marker, leaving rows pending for a person.
 					envs["RUST_LOG"] += ",codex_tui::app::startup=info"
 				}
 			}
