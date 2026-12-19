@@ -12,7 +12,8 @@ import (
 // reuse's documentation (Epic 17 Task 4): the reuse parameter text
 // (DescReuseFinishedParam, SR-18.10), the history-by-life forbidden forms
 // (DescReuseHistoryByLife, SR-18.16), the collision text
-// (DescInstanceIDCollision, SR-18.9), the recovery recourse (DescReuseRecourse, SR-18.4), and the
+// (DescInstanceIDCollision, SR-18.9), the recovery recourse (DescReuseRecourse,
+// SR-18.4; README contract pointer per the 2026-12-19 MI decision), and the
 // three forbidden lists together (DescReuseDocsForbidden), which
 // AssertMustNot checks over any text, Go source and Markdown included.
 
@@ -180,29 +181,33 @@ func DescInstanceIDCollision(s CollisionSite) DescCase {
 type RecourseSite int
 
 // The recourse sites: a Go doc names SpawnParams.ReuseFinished; the
-// TypeScript README spawns the same instance_id with reuse_finished.
+// TypeScript README points at the caller contract for ordinary Target recovery.
 const (
 	RecourseGoDoc RecourseSite = iota
 	RecourseTSREADME
 )
 
-// DescReuseRecourse is SR-18.4's recovery recourse at site: spawn again with
-// the same id, opting in to reuse by the site's spelling, an agent switch
-// having no memory of the earlier life; never delete-then-spawn. A Go
-// doc also says the spawn passes the row's agent (SR-4.4, P-66); the
-// TypeScript README's rows say it too, as "and the row's `agent`" after the opt-in.
+// DescReuseRecourse pins SR-18.4's Go doc recourse: spawn again with the same
+// id, opting in to reuse, passing the row's agent (SR-4.4, P-66), with no
+// memory of the earlier life. Under the 2026-12-19 MI decision, README rows
+// instead link to the caller contract and distinguish Source refusals from
+// ordinary Target recovery. Neither site may prescribe delete-then-spawn.
 // Check it with AssertAgentTextCase.
 func DescReuseRecourse(site RecourseSite) DescCase {
 	req := map[RecourseSite][]string{
-		RecourseGoDoc:    {sameIDOptIn, "(SpawnParams.ReuseFinished", goDocAgent},
-		RecourseTSREADME: {"spawn the same `instance_id` again", "`reuse_finished: true` and the row's `agent`"},
+		RecourseGoDoc: {sameIDOptIn, "(SpawnParams.ReuseFinished", goDocAgent, noMemory},
+		RecourseTSREADME: {
+			"(../../docs/caller-contract.md#transcript-recovery)",
+			"`ResumeFromDetails` identifies a Source refusal",
+			"ordinary Target recovery",
+		},
 	}[site]
 	if req == nil {
 		panic("apitest: unknown RecourseSite")
 	}
 	return DescCase{
 		Name:    "recovery recourse, reuse",
-		Require: append(req, noMemory),
+		Require: req,
 		MustNot: append([]string(nil), deleteThenSpawn...),
 	}
 }
