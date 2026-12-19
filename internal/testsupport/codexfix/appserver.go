@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -29,8 +30,12 @@ func NewGoalProgram(t testing.TB, mode, status string) GoalProgram {
 	standin := filepath.Join(filepath.Dir(source), "../../../test/driver/stand-in-codex/codex")
 	proxy := filepath.Join(filepath.Dir(source), "goal_proxy.py")
 	script := "#!/bin/sh\nif [ \"$#\" -eq 1 ] && [ \"$1\" = --version ]; then exec " + quote(standin) + " \"$@\"; fi\nexec /usr/bin/python3 " + quote(proxy) + " " + quote(string(config)) + " " + quote(standin) + " \"$@\"\n"
-	if err := os.WriteFile(p.Path, []byte(script), 0700); err != nil {
-		t.Fatal(err)
+	// b.xdb: exclude fork until the executable writer has closed.
+	syscall.ForkLock.RLock()
+	writeErr := os.WriteFile(p.Path, []byte(script), 0700)
+	syscall.ForkLock.RUnlock()
+	if writeErr != nil {
+		t.Fatal(writeErr)
 	}
 	return p
 }

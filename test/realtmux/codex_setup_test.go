@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -175,8 +176,12 @@ func installBinary(t testing.TB, built, home string) string {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		t.Fatalf("make the install directory: %v", err)
 	}
-	if err := os.WriteFile(dst, data, 0o755); err != nil {
-		t.Fatalf("install the CLI: %v", err)
+	// b.xdb: exclude fork until the executable writer has closed.
+	syscall.ForkLock.RLock()
+	writeErr := os.WriteFile(dst, data, 0o755)
+	syscall.ForkLock.RUnlock()
+	if writeErr != nil {
+		t.Fatalf("install the CLI: %v", writeErr)
 	}
 	return dst
 }

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -67,8 +68,12 @@ echo "$s" > "$d/$n.exit"
 exit "$s"
 `
 	wrapper := filepath.Join(dir, "tmux-recorder")
-	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
-		t.Fatalf("write recording wrapper: %v", err)
+	// b.xdb: exclude fork until the executable writer has closed.
+	syscall.ForkLock.RLock()
+	writeErr := os.WriteFile(wrapper, []byte(script), 0o755)
+	syscall.ForkLock.RUnlock()
+	if writeErr != nil {
+		t.Fatalf("write recording wrapper: %v", writeErr)
 	}
 	return newClientWith(wrapper, clientTimeouts), &callLog{dir: dir}
 }

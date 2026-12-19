@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -193,8 +194,12 @@ func codexReadinessCountingWrapper(t *testing.T) (program, count string) {
 	program, count = filepath.Join(t.TempDir(), "codex"), filepath.Join(t.TempDir(), "probes")
 	script := "#!/bin/sh\nif [ \"$#\" -eq 1 ] && [ \"$1\" = --version ]; then printf 'probe\\n' >> \"$PROBE_COUNT\"; fi\nexec '" +
 		strings.ReplaceAll(codexReadinessStandIn(t), "'", "'\\''") + "' \"$@\"\n"
-	if err := os.WriteFile(program, []byte(script), 0700); err != nil {
-		t.Fatal(err)
+	// b.xdb: exclude fork until the executable writer has closed.
+	syscall.ForkLock.RLock()
+	writeErr := os.WriteFile(program, []byte(script), 0700)
+	syscall.ForkLock.RUnlock()
+	if writeErr != nil {
+		t.Fatal(writeErr)
 	}
 	return program, count
 }

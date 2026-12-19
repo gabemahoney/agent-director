@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/launchenv"
@@ -41,7 +42,11 @@ func TestPrivateLaunchEnvironmentCLI(t *testing.T) {
 				}
 			}
 			program := filepath.Join(programDir, "observe")
-			if err := os.WriteFile(program, []byte(script), 0700); err != nil {
+			// b.xdb: exclude fork until the executable writer has closed.
+			syscall.ForkLock.RLock()
+			writeErr := os.WriteFile(program, []byte(script), 0700)
+			syscall.ForkLock.RUnlock()
+			if writeErr != nil {
 				t.Fatal("prepare provider observation program")
 			}
 			first := "resume"

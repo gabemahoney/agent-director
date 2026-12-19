@@ -232,8 +232,12 @@ fi
 mv "$part" "$calls/$n"
 ` + lock + answer + "\n"
 	tmp := p.Path + ".new"
-	if err := os.WriteFile(tmp, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
+	// b.xdb: exclude fork until the executable writer has closed.
+	syscall.ForkLock.RLock()
+	writeErr := os.WriteFile(tmp, []byte(script), 0o700)
+	syscall.ForkLock.RUnlock()
+	if writeErr != nil {
+		t.Fatal(writeErr)
 	}
 	if err := os.Rename(tmp, p.Path); err != nil {
 		t.Fatal(err)

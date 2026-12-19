@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -122,8 +123,12 @@ func adapterHasInterpreter(t *testing.T, path string) bool {
 func program(t *testing.T, name, script string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
-		t.Fatalf("write %s: %v", p, err)
+	// b.xdb: exclude fork until the executable writer has closed.
+	syscall.ForkLock.RLock()
+	writeErr := os.WriteFile(p, []byte(script), 0o755)
+	syscall.ForkLock.RUnlock()
+	if writeErr != nil {
+		t.Fatalf("write %s: %v", p, writeErr)
 	}
 	return p
 }

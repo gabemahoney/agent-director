@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1756,8 +1757,12 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(e.c.CodexPath), 0700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(e.c.CodexPath, raw, 0700); err != nil {
-					t.Fatal(err)
+				// b.xdb: exclude fork until the executable writer has closed.
+				syscall.ForkLock.RLock()
+				writeErr := os.WriteFile(e.c.CodexPath, raw, 0700)
+				syscall.ForkLock.RUnlock()
+				if writeErr != nil {
+					t.Fatal(writeErr)
 				}
 				goalFile = filepath.Join(e.c.CodexHome, "ad-stand-in-goal.json")
 				putTestJSON(t, goalFile, map[string]any{"threadId": callerThread, "goal": map[string]string{"threadId": callerThread, "status": "complete"}})

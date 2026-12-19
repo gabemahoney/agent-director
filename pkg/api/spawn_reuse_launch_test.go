@@ -66,8 +66,12 @@ func TestBmazReuseTemplateRequiredHome(t *testing.T) {
 func bmazClaudeVersionProgram(t *testing.T) string {
 	t.Helper()
 	program := filepath.Join(t.TempDir(), "claude")
-	if err := os.WriteFile(program, []byte("#!/bin/sh\n[ \"$1\" = --version ] || exit 91\nprintf '%s\\n' '2.1.280 (Claude Code)'\n"), 0700); err != nil {
-		t.Fatal(err)
+	// b.xdb: exclude fork until the executable writer has closed.
+	syscall.ForkLock.RLock()
+	writeErr := os.WriteFile(program, []byte("#!/bin/sh\n[ \"$1\" = --version ] || exit 91\nprintf '%s\\n' '2.1.280 (Claude Code)'\n"), 0700)
+	syscall.ForkLock.RUnlock()
+	if writeErr != nil {
+		t.Fatal(writeErr)
 	}
 	return program
 }

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -44,8 +45,12 @@ func newSpawnFix(t *testing.T, extraConfig ...string) *spawnFix {
 	t.Setenv("HOME", home)
 	unsetEnv(t, "CLAUDE_CONFIG_DIR")
 	stubDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(stubDir, "claude"), []byte("#!/bin/sh\nexec sleep 3600\n"), 0o755); err != nil {
-		t.Fatalf("write stand-in claude: %v", err)
+	// b.xdb: exclude fork until the executable writer has closed.
+	syscall.ForkLock.RLock()
+	writeErr := os.WriteFile(filepath.Join(stubDir, "claude"), []byte("#!/bin/sh\nexec sleep 3600\n"), 0o755)
+	syscall.ForkLock.RUnlock()
+	if writeErr != nil {
+		t.Fatalf("write stand-in claude: %v", writeErr)
 	}
 	t.Setenv("PATH", stubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	cfgPath := filepath.Join(home, ".config", "agent-director", "config.toml")

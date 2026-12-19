@@ -74,7 +74,7 @@ func TestCodexGoalRPC(t *testing.T) {
 				wantReason = ""
 			}
 			if got.Fatal != nil || got.Reason != wantReason || !slices.Equal(paneArgs, before) {
-				t.Fatal("goal outcome or original pane intent differs (values withheld)")
+				t.Fatalf("goal outcome differs (reason=%q cause=%q fatal_type=%T argv_unchanged=%t)", got.Reason, got.Cause, got.Fatal, slices.Equal(paneArgs, before))
 			}
 			if (tc.mode == "error" || tc.mode == "thread-not-found" || tc.mode == "managed-disabled" || tc.mode == "clear-error" || tc.mode == "message-free-error") && got.Cause != "rpc_get" {
 				t.Fatal("RPC error did not retain the generic lookup exclusion")
