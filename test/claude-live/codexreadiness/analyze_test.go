@@ -161,13 +161,18 @@ func TestCodexReadinessSyntheticProfileControls(t *testing.T) {
 		{ID: retainedV36ProfileID, Inputs: retainedV36ContractInputs, PendingSeconds: 20},
 		retainedV37TestProfile(t),
 		retainedV38TestProfile(t),
-		retainedV39TestProfile(t),
-		retainedV40TestProfile(t),
+		retainedV40TestProfile(t), retainedV39TestProfile(t),
+		retainedV41TestProfile(t),
 		currentTestProfile(t),
 	} {
 		t.Run(profile.ID, func(t *testing.T) {
 			f := specimenFor(t, "cr-e37i-fresh-ordinary-1")
 			rebindSyntheticProfile(t, f, profile, "synthetic-profile-control")
+			if profile.ID == currentProfileID || profile.ID == retainedV41ProfileID {
+				// b.erq: retaining v41 must preserve b.xdb's provider acceptance.
+				f.b.Campaign.CodexVersion = "codex-cli 0.179.0"
+				f.Put(f.command(t, "codex-version").Stdout, []byte("codex-cli 0.179.0\n"))
+			}
 			f.save()
 			l, err := Load(f.Root)
 			if err != nil || !reflect.DeepEqual(l.Bundle.Campaign.Contract, profile) {
@@ -177,7 +182,28 @@ func TestCodexReadinessSyntheticProfileControls(t *testing.T) {
 			requireStatus(t, r, "not_completed")
 			result(t, r, "fresh-ordinary/item1", "not_completed")
 			result(t, r, "fresh-ordinary/item2", "pass")
-			if profile.ID == currentProfileID {
+			if profile.ID == currentProfileID || profile.ID == retainedV41ProfileID {
+				// b.erq: the retired phase stays absent from v41's qualification
+				// requirements and rejected by both loading and startup analysis.
+				q := Qualify([]string{f.Root}, nil, f.b.Campaign.ID, f.b.Campaign.ID)
+				result(t, Report{Verdict: q.Verdict}, "SR-7.2/startup-prompt/startup", "not_completed")
+				for _, row := range q.Verdict.Results {
+					if row.SignalID == "SR-7.2/version-unqualified/startup" {
+						t.Fatal("unpinned readiness acquired a retired qualification requirement")
+					}
+				}
+				phase, manifestPhase := f.b.Phase, f.m.Phase
+				f.b.Phase, f.m.Phase = "version-unqualified", "codex-readiness-version-unqualified"
+				f.save()
+				if _, err := Load(f.Root); err == nil || err.Error() != ErrMissing.Error()+": unknown readiness phase" {
+					t.Fatalf("retired phase load = %v", err)
+				}
+				f.b.Phase, f.m.Phase = phase, manifestPhase
+				startup := startupSpecimen(t, "version-unqualified").loaded(t)
+				startup.Bundle.Campaign.Contract = profile
+				if err := checkStartup(startup, startup.Bundle.Cases[0]); err == nil || err.Error() != "v40 has no version-unqualified startup phase" {
+					t.Fatalf("retired startup phase = %v", err)
+				}
 				// b.jf1: copying the counter source into a kit is insufficient
 				// if the tested product was built from different writer bytes.
 				f.b.Product.Files["internal/store/codex_turn.go"] = strings.Repeat("0", 64)

@@ -49,7 +49,7 @@ func checkPrerequisites(l Loaded) error {
 			data, err := l.read(command.Stdout)
 			problems = append(problems, err)
 			if err == nil {
-				version = version || len(command.Argv) == 2 && command.Argv[0] == l.Bundle.Campaign.CodexPath && command.Argv[1] == "--version" && strings.TrimSpace(string(data)) == CodexVersion
+				version = version || len(command.Argv) == 2 && command.Argv[0] == l.Bundle.Campaign.CodexPath && command.Argv[1] == "--version" && strings.TrimSpace(string(data)) == l.Bundle.Campaign.CodexVersion
 			}
 		case "codex-login-status-redacted":
 			var status struct {

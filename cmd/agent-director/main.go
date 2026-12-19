@@ -24,6 +24,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/helptext"
 	"github.com/gabemahoney/agent-director/internal/hook"
+	"github.com/gabemahoney/agent-director/internal/launchenv"
 	"github.com/gabemahoney/agent-director/internal/probe"
 	"github.com/gabemahoney/agent-director/internal/resumedelegate"
 	"github.com/gabemahoney/agent-director/internal/spawn"
@@ -1011,6 +1012,10 @@ func runOrdinary() int {
 var teardownDiagnostics io.Writer = os.Stderr
 
 func main() {
+	if handled, code := launchenv.Dispatch(os.Args[1:]); handled {
+		os.Exit(code)
+	}
+	launchenv.RegisterCLI()
 	clisetup.EnsureOwnerUmask()
 	// The installation handshake must also bypass audit-worker teardown:
 	// constructing the default trail would introduce a filesystem participant.

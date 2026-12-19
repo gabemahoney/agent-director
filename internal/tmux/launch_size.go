@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/gabemahoney/agent-director/internal/cursorenv"
+	"github.com/gabemahoney/agent-director/internal/launchenv"
 )
 
 const (
@@ -61,24 +62,81 @@ func CheckLaunchSize(command []string, envs map[string]string, instanceID string
 // known environment/runtime budget, so those remain a conservative estimate.
 // Forwarded values stay within this package and never enter a refusal.
 func (c *Client) CheckNewSessionSize(socket, name, cwd string, envs map[string]string, command []string, token, instanceID, storeID string, exclude, unset, forward []string, budget uint64) error {
+	_, err := c.prepareSessionCreate(socket, name, cwd, envs, command, "", token, instanceID, storeID, exclude, unset, forward, budget)
+	return err
+}
+
+// CheckPinnedNewSessionSize measures the exact private client, alias-bearing
+// adapter exec and original provider exec before any launch resource is written.
+// The same preparation owns the final create after native settings are added.
+func (c *Client) CheckPinnedNewSessionSize(socket, name, cwd string, envs map[string]string, command []string, adapter, token, instanceID, storeID string, exclude, unset, forward []string, budget uint64) error {
+	if adapter == "" {
+		return &launchenv.UnavailableError{}
+	}
+	_, err := c.prepareSessionCreate(socket, name, cwd, envs, command, adapter, token, instanceID, storeID, exclude, unset, forward, budget)
+	return err
+}
+
+type sessionCreate struct {
+	commands [][]string
+	environ  []string
+	input    []byte
+}
+
+func (c *Client) prepareSessionCreate(socket, name, cwd string, envs map[string]string, command []string, adapter, token, instanceID, storeID string, exclude, unset, forward []string, budget uint64) (sessionCreate, error) {
 	envs, environ, err := prepareCreateEnvironment(envs, exclude, forward)
 	if err != nil {
-		return err
+		return sessionCreate{}, err
+	}
+	paneEnviron := environ
+	if adapter != "" {
+		selected := maps.Clone(envs)
+		if selected == nil {
+			selected = make(map[string]string)
+		}
+		selected[instanceIDEnv] = instanceID
+		// The selected snapshot may contain warm-server globals absent from
+		// the creating client's environment. They can coexist with aliases
+		// in the bootstrap, so charge both copies without transporting both.
+		ambient := make(map[string]string)
+		for _, entry := range environ {
+			key, value, _ := strings.Cut(entry, "=")
+			ambient[key] = value
+		}
+		maps.Copy(ambient, selected)
+		paneEnviron = sortedEnvFlags(ambient)
+		// Fresh terminal identity is bounded by the shared overhead reserve;
+		// never charge or restore a snapshot's stale pane identity.
+		provider := maps.Clone(selected)
+		for _, key := range []string{"TMUX", "TMUX_PANE", "TERM"} {
+			provider[key] = ""
+		}
+		if err := checkExecSize(command, sortedEnvFlags(provider), budget); err != nil {
+			return sessionCreate{}, err
+		}
+		command, envs, err = launchenv.Build(adapter, command, selected)
+		if err != nil {
+			return sessionCreate{}, err
+		}
+		// The adapter resets envp completely. Build owns any platform startup
+		// bridge, so no separate unset wrapper is needed or left uncharged.
+		unset = nil
 	}
 	commands := createCommandsWithExclusions(name, cwd, envs, command, token, instanceID, storeID, !NeedsLabelByID(name), unset)
-	clientCommand, stdin := c.createClientCommand(socket, commands, len(forward) > 0)
+	clientCommand, stdin := c.createClientCommand(socket, commands, adapter != "" || len(forward) > 0)
 	if err := checkExecSize(clientCommand, environ, budget); err != nil {
-		return err
+		return sessionCreate{}, err
 	}
-	if err := checkLaunchSize(command, envs, environ, instanceID, unset, budget); err != nil {
-		return err
+	if err := checkLaunchSize(command, envs, paneEnviron, instanceID, unset, budget); err != nil {
+		return sessionCreate{}, err
 	}
+	prepared := sessionCreate{commands: commands, environ: environ}
 	if stdin {
 		// The client vector no longer contains metadata on the stdin route.
 		// Check its representability now too, before files/trust/row changes.
-		_, err = createConfig(commands)
+		prepared.input, err = createConfig(commands)
 	}
-	return err
+	return prepared, err
 }
 
 func checkLaunchSize(command []string, envs map[string]string, environ []string, instanceID string, unset []string, budget uint64) error {

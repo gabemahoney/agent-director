@@ -11,7 +11,8 @@ import (
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
-const currentProfileID = "codex-0166-fallback-20s-v41"
+const currentProfileID = "codex-readiness-fallback-20s-v42"
+const retainedV41ProfileID = "codex-readiness-fallback-20s-v41"
 const retainedV40ProfileID = "codex-0166-fallback-20s-v40"
 const retainedV39ProfileID = "codex-0166-fallback-20s-v39"
 const retainedV38ProfileID = "codex-0166-fallback-20s-v38"
@@ -53,13 +54,17 @@ const retainedV3ProfileID = "codex-0166-fallback-20s-v3"
 const retainedV2ProfileID = "codex-0166-fallback-20s-v2"
 const retainedProfileID = "codex-0166-fallback-20s-v1"
 
-// v41 reviews b.erq P36's experimental Codex C-u draft clear, which relies
-// on undocumented Codex composer behavior. The User kept it on 2026-12-18;
-// if C-u fails to clear the draft, pause can return ErrPauseTimeout. This sits
-// on v40's reviewed contract. The v37 selector, Codex send behavior, 20-second
-// budget, ResultMatches and five source inputs are unchanged. New setup uses
-// v41; retain v40 through v37's section pins and v36 through v1's whole-file maps.
-var callerContractPin = reviewedContractPin("b56d9e782b565a791b593f6da6c72338e660139f8da9a1ad9f0e2560c044f2c8")
+// v42 adds b.erq P36's experimental Codex C-u draft-clear paragraph on top
+// of b.xdb's v41. The clear relies on undocumented Codex composer behavior;
+// the User kept it on 2026-12-18. If C-u fails to clear the draft, pause can
+// return ErrPauseTimeout. The v37 selector, Codex send behavior, 20-second
+// budget, readiness and five source inputs remain unchanged. Retain main
+// 60a1df54's v41 and all earlier profiles for evidence only.
+var callerContractPin = reviewedContractPin("cff77d287c67889f4875a09270f0385fad484a9c5fc2b4a59b1276f4ee642665")
+
+// Keep main 60a1df54's exact v41 section profile (b.xdb) for evidence only.
+// Its selector/classification remains callerContractSectionsV37.
+var retainedV41CallerContractPin = reviewedContractPin("cb3bf58f14a1f6335ad8270cefbfe93681ba8f97631f595e126644e4a909b4e3")
 
 // Keep main e400ec90's exact v40 section profile (b.erq) for evidence only.
 // Its selector/classification remains callerContractSectionsV37.
@@ -79,6 +84,15 @@ var retainedV37CallerContractPin = reviewedContractPin("b69b160198f918d8a29bc101
 
 // Source inputs remain pinned whole, separately from the document section pin.
 var contractInputs = map[string]string{
+	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "3aab97f33d3a47f7db983e0a557ee8a431bd86245805688872b7369d5eecbbe4",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+	"internal/store/codex_turn.go":          "8637dbda99f7a5455f8e1548d99b584168ae30ddceaf9fafc81cebac12f6a672",
+}
+
+// V41's source inputs remain pinned whole, independently of future setup.
+var retainedV41ContractInputs = map[string]string{
 	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
 	"pkg/api/sendkeys_legacy_submission.go": "3aab97f33d3a47f7db983e0a557ee8a431bd86245805688872b7369d5eecbbe4",
@@ -613,7 +627,9 @@ func (p Profile) validateCallerContract() error {
 		return errors.New("caller contract bytes do not match whole-file provenance")
 	}
 	pin := callerContractPin
-	if p.ID == retainedV40ProfileID {
+	if p.ID == retainedV41ProfileID {
+		pin = retainedV41CallerContractPin
+	} else if p.ID == retainedV40ProfileID {
 		pin = retainedV40CallerContractPin
 	} else if p.ID == retainedV39ProfileID {
 		pin = retainedV39CallerContractPin
@@ -622,7 +638,7 @@ func (p Profile) validateCallerContract() error {
 	} else if p.ID == retainedV37ProfileID {
 		pin = retainedV37CallerContractPin
 	}
-	// V37 through v41 share the same reviewed selector/classification. Each
+	// V37 through v42 share the same reviewed selector/classification. Each
 	// retained profile recomputes its section digest from whole-file-bound bytes.
 	selected, err := callerContractSectionsV37(p.CallerContract)
 	sectionHash := runner.Digest(selected)
@@ -637,9 +653,11 @@ func (p Profile) validateCallerContract() error {
 }
 
 func (p Profile) Validate() error {
-	if p.ID == currentProfileID || p.ID == retainedV40ProfileID || p.ID == retainedV39ProfileID || p.ID == retainedV38ProfileID || p.ID == retainedV37ProfileID {
+	if p.ID == currentProfileID || p.ID == retainedV41ProfileID || p.ID == retainedV40ProfileID || p.ID == retainedV39ProfileID || p.ID == retainedV38ProfileID || p.ID == retainedV37ProfileID {
 		inputs := contractInputs
-		if p.ID == retainedV40ProfileID {
+		if p.ID == retainedV41ProfileID {
+			inputs = retainedV41ContractInputs
+		} else if p.ID == retainedV40ProfileID {
 			inputs = retainedV40ContractInputs
 		} else if p.ID == retainedV39ProfileID {
 			inputs = retainedV39ContractInputs
@@ -775,7 +793,7 @@ func (p Profile) ResultMatches(path, form string, c runner.Command, data []byte)
 	}
 	// b.jf1: profiles before v22 described waiting transport success only.
 	// Manual input keeps its narrower result contract in every profile.
-	if form != "ordinary" || path == "waiting" && p.ID != currentProfileID && p.ID != retainedV40ProfileID && p.ID != retainedV39ProfileID && p.ID != retainedV38ProfileID && p.ID != retainedV37ProfileID && p.ID != retainedV36ProfileID && p.ID != retainedV35ProfileID && p.ID != retainedV34ProfileID && p.ID != retainedV33ProfileID && p.ID != retainedV32ProfileID && p.ID != retainedV31ProfileID && p.ID != retainedV30ProfileID && p.ID != retainedV29ProfileID && p.ID != retainedV28ProfileID && p.ID != retainedV27ProfileID && p.ID != retainedV26ProfileID && p.ID != retainedV25ProfileID && p.ID != retainedV24ProfileID && p.ID != retainedV23ProfileID && p.ID != retainedV22ProfileID {
+	if form != "ordinary" || path == "waiting" && p.ID != currentProfileID && p.ID != retainedV41ProfileID && p.ID != retainedV40ProfileID && p.ID != retainedV39ProfileID && p.ID != retainedV38ProfileID && p.ID != retainedV37ProfileID && p.ID != retainedV36ProfileID && p.ID != retainedV35ProfileID && p.ID != retainedV34ProfileID && p.ID != retainedV33ProfileID && p.ID != retainedV32ProfileID && p.ID != retainedV31ProfileID && p.ID != retainedV30ProfileID && p.ID != retainedV29ProfileID && p.ID != retainedV28ProfileID && p.ID != retainedV27ProfileID && p.ID != retainedV26ProfileID && p.ID != retainedV25ProfileID && p.ID != retainedV24ProfileID && p.ID != retainedV23ProfileID && p.ID != retainedV22ProfileID {
 		return false
 	}
 	var name string

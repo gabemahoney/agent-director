@@ -92,8 +92,12 @@ printf '%s' "$$" > "$part/pid"
 mv "$part" "$calls/$n"
 printf '%s\n' ` + quote(FailOutput) + ` >&2
 ` + signal + answer + "\n"
-	if err := os.WriteFile(g.Path+".new", []byte(script), 0700); err != nil {
-		return err
+	// b.xdb: standard-library-only leaf; mirror execfix.WriteFile to prevent ETXTBSY.
+	syscall.ForkLock.RLock()
+	writeErr := os.WriteFile(g.Path+".new", []byte(script), 0700)
+	syscall.ForkLock.RUnlock()
+	if writeErr != nil {
+		return writeErr
 	}
 	return os.Rename(g.Path+".new", g.Path)
 }

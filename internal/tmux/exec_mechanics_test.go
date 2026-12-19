@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 )
@@ -52,8 +53,9 @@ func execFakeInput(t *testing.T, stdout, stderr, input, body string) (bin, dir s
 	bin = filepath.Join(dir, "tmux")
 	script := "#!/bin/sh\nD='" + dir + "'\n" + `IFS= read -r identity < "/proc/$$/stat"
 printf "%s\n" "$identity" > "$D/client-$$"` + "\n" + execCollectorHandshake + "\ncase \" $* \" in *' source-file - '*) " + input + " ;; esac\n" + body + "\n"
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
+	writeErr := execfix.WriteFile(bin, []byte(script), 0o755)
+	if writeErr != nil {
+		t.Fatal(writeErr)
 	}
 	t.Cleanup(func() {
 		for _, pid := range execPids(filepath.Join(dir, "gc")) {
@@ -232,9 +234,10 @@ printf "%s\n" "$identity" > "$D/ready-$$"
 IFS= read -r released <&4
 exit 0
 `
-	if err := os.WriteFile(filepath.Join(dir, "hold"), []byte(script), 0755); err != nil {
+	writeErr := execfix.WriteFile(filepath.Join(dir, "hold"), []byte(script), 0755)
+	if writeErr != nil {
 		release.Close()
-		t.Fatal(err)
+		t.Fatal(writeErr)
 	}
 	t.Cleanup(func() {
 		pids := execPids(filepath.Join(dir, "gc"))
@@ -1113,7 +1116,7 @@ func TestExecBinaryNotRunIsUnavailable(t *testing.T) {
 	notExec := filepath.Join(dir, "not-executable")
 	notProgram := filepath.Join(dir, "not-a-program")
 	for path, mode := range map[string]os.FileMode{notExec: 0o644, notProgram: 0o755} {
-		if err := os.WriteFile(path, []byte("no shebang, not a program\n"), mode); err != nil {
+		if err := execfix.WriteFile(path, []byte("no shebang, not a program\n"), mode); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -240,11 +240,11 @@ func (e *exercise) pausedGoalResume(ctx context.Context, id string, baseline Cap
 	return e.killCase(ctx, &c, e.c, index, "paused-goal")
 }
 
-// setGoal is the sole local mutation adapter, pinned to 0.166.0. No request
+// setGoal is the sole local mutation adapter, bound to the recorded provider. No request
 // loads a thread or creates/continues a turn. Origin is deliberately omitted.
 // Future goal cases and tests must reuse this rather than adding another RPC adapter.
 func (e *exercise) setGoal(ctx context.Context, before Capture, status string) (rpc GoalRPC) {
-	rpc = GoalRPC{Version: CodexVersion, Thread: before.Identity.Session, Home: e.c.CodexHome, CWD: e.c.CWD, Status: status, Before: before, Ref: "raw/goal-rpc.json", Objective: "Readiness fixture " + e.r.Manifest.RunID}
+	rpc = GoalRPC{Version: e.c.CodexVersion, Thread: before.Identity.Session, Home: e.c.CodexHome, CWD: e.c.CWD, Status: status, Before: before, Ref: "raw/goal-rpc.json", Objective: "Readiness fixture " + e.r.Manifest.RunID}
 	defer func() {
 		if err := e.r.Evidence.JSON(rpc.Ref, rpc); err != nil {
 			rpc.Problem = errors.Join(errors.New(rpc.Problem), err).Error()
@@ -299,7 +299,7 @@ func (e *exercise) setGoal(ctx context.Context, before Capture, status string) (
 				}
 				valid := response.Error == nil
 				if method == "initialize" {
-					valid = valid && strings.Contains(response.Result.UserAgent, "0.166.0")
+					valid = valid && strings.Contains(response.Result.UserAgent, strings.TrimPrefix(rpc.Version, "codex-cli "))
 				} else {
 					goal := response.Result.Goal
 					valid = valid && goal != nil && goal.Thread == rpc.Thread && goal.Status == status && goal.Objective == rpc.Objective
@@ -386,7 +386,7 @@ func checkGoalRPC(l Loaded, rpc GoalRPC) error {
 	} else {
 		problems = append(problems, fmt.Errorf("%w: goal helper after boundary not performed", ErrMissing))
 	}
-	if rpc.Version != CodexVersion || rpc.Home != l.Bundle.Campaign.CodexHome || rpc.CWD != l.Bundle.Campaign.CWD || !canonicalThread(rpc.Thread) || rpc.Before.IdentityRef != "" && rpc.Thread != rpc.Before.Identity.Session || rpc.Status != "paused" && rpc.Status != "complete" || rpc.Objective != "Readiness fixture "+l.Bundle.RunID {
+	if rpc.Version != l.Bundle.Campaign.CodexVersion || rpc.Home != l.Bundle.Campaign.CodexHome || rpc.CWD != l.Bundle.Campaign.CWD || !canonicalThread(rpc.Thread) || rpc.Before.IdentityRef != "" && rpc.Thread != rpc.Before.Identity.Session || rpc.Status != "paused" && rpc.Status != "complete" || rpc.Objective != "Readiness fixture "+l.Bundle.RunID {
 		problems = append(problems, errors.New("local goal RPC version/home/thread/status binding mismatch"))
 	}
 	if !reflect.DeepEqual(rpc.Command.Argv, []string{l.Bundle.Campaign.CodexPath, "app-server"}) || !commandOK(rpc.Command) || !rpc.Exited || rpc.Command.PID <= 0 || rpc.Command.ProcessStart == "" || rpc.ExitedAt.Before(rpc.Command.Ended) || rpc.Command.Started.Before(rpc.Before.Ended) || afterObserved && rpc.After.Started.Before(rpc.ExitedAt) {
@@ -472,7 +472,7 @@ func checkGoalRPC(l Loaded, rpc GoalRPC) error {
 		} else if response.Error != nil {
 			problems = append(problems, fmt.Errorf("%w: local goal protocol error code %d", ErrMissing, response.Error.Code))
 		} else if i == 0 {
-			if !strings.Contains(response.Result.UserAgent, "0.166.0") {
+			if !strings.Contains(response.Result.UserAgent, strings.TrimPrefix(rpc.Version, "codex-cli ")) {
 				problems = append(problems, errors.New("local goal initialize version mismatch"))
 			}
 		} else if goal := response.Result.Goal; goal == nil || goal.Thread != rpc.Thread || goal.Status != rpc.Status || goal.Objective != rpc.Objective {
@@ -720,8 +720,8 @@ func (e *exercise) goalLocation(before Capture, ref string) (GoalPreflight, erro
 		}
 		client = tmux.New("", tmux.Timeouts{Query: cfg.Tmux.EffectiveQueryTimeout(), WaitDelay: cfg.Tmux.EffectivePipeCloseWait()})
 	}
-	// E2's sole resolver/store reader retains no environment/config contents.
-	proof.Result = spawn.CheckCodexResumeGoal(client, spawn.CodexGoalInput{Args: codexFixtureArgs(), CWD: e.c.CWD, SessionID: before.Identity.Session, TranscriptPath: before.Identity.Transcript, Socket: e.r.Socket, ClientEnv: e.r.Commands.Environment})
+	// b.xdb: reuse the product RPC adapter with the selected program, no SQL.
+	proof.Result = spawn.CheckCodexResumeGoal(client, spawn.CodexGoalInput{Program: e.c.CodexPath, Args: codexFixtureArgs(), CWD: e.c.CWD, SessionID: before.Identity.Session, TranscriptPath: before.Identity.Transcript, Socket: e.r.Socket, ClientEnv: e.r.Commands.Environment})
 	proof.Ended = e.r.Now().UTC()
 	return proof, e.r.Evidence.JSON(ref, proof)
 }

@@ -100,10 +100,11 @@ type RolloutObservation struct {
 // ends. Its durable projection contains aggregate counts, never their paths,
 // session IDs, headers, messages or goals.
 type rolloutObserver struct {
-	baseline RolloutBaseline
-	ref      string
-	start    runner.Command
-	files    map[string]RolloutFile
+	providerVersion string // invocation-selected; empty is the retained fixture default
+	baseline        RolloutBaseline
+	ref             string
+	start           runner.Command
+	files           map[string]RolloutFile
 
 	// inventoryContext is a test seam; nil in production.
 	inventoryContext func(context.Context, time.Duration) (context.Context, context.CancelFunc)
@@ -167,7 +168,7 @@ func resolvedRolloutHome(values map[string]string, cwd string) (string, string, 
 // resulting command is memory-only, so it adds no foreground product operation
 // between that Start and its immediate send.
 func (e *exercise) observeStart(ctx context.Context, campaign Campaign, id, label string, extra map[string]string, resume *Capture) (*rolloutObserver, error) {
-	observer := &rolloutObserver{ref: "raw/" + label + "-rollout-baseline.json"}
+	observer := &rolloutObserver{providerVersion: codexRelease(campaign), ref: "raw/" + label + "-rollout-baseline.json"}
 	observer.baseline = RolloutBaseline{Version: rolloutObservationVersion, Store: campaign.Store, Instance: id, Socket: e.r.Socket, CWD: campaign.CWD, Home: campaign.CodexHome, Owner: uint32(os.Geteuid())}
 	client := e.goalEnvironment
 	if client == nil {
@@ -395,7 +396,7 @@ func observeRollouts(ctx context.Context, o *rolloutObserver, baseline bool, now
 			problem("rollout header unavailable or exceeds bound")
 			continue
 		}
-		if !canonicalThread(candidate.Session) || candidate.Version != "0.166.0" || candidate.Created.IsZero() || candidate.Created.After(v.Until) {
+		if !canonicalThread(candidate.Session) || candidate.Version != o.providerRelease() || candidate.Created.IsZero() || candidate.Created.After(v.Until) {
 			problem("owned rollout header or creation time unverifiable")
 			continue
 		}
@@ -723,7 +724,7 @@ func checkRolloutObservation(l Loaded, c Case, cap Capture, absent bool) error {
 	}
 	boundRolloutSeen := cap.RolloutRef == ""
 	for _, candidate := range v.Candidates {
-		if candidate.CWD != cwd || candidate.Version != "0.166.0" || !canonicalThread(candidate.Session) || candidate.Created.IsZero() || candidate.Created.After(v.Until) || candidate.File.Inode == 0 {
+		if candidate.CWD != cwd || candidate.Version != codexRelease(l.Bundle.Campaign) || !canonicalThread(candidate.Session) || candidate.Created.IsZero() || candidate.Created.After(v.Until) || candidate.File.Inode == 0 {
 			problems = append(problems, errors.New("attributed rollout metadata contradicts the Start"))
 			continue
 		}
@@ -782,4 +783,11 @@ func checkRolloutObservation(l Loaded, c Case, cap Capture, absent bool) error {
 		problems = append(problems, ErrMissing)
 	}
 	return errors.Join(problems...)
+}
+
+func (o *rolloutObserver) providerRelease() string {
+	if o.providerVersion != "" {
+		return o.providerVersion
+	}
+	return strings.TrimPrefix(CodexVersion, "codex-cli ")
 }

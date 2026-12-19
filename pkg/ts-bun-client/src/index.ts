@@ -160,6 +160,7 @@ export type {
   SendAcceptedForceFailedDetails,
   NotPausableDetails,
   NotResumableDetails,
+  LaunchPreparationDetails,
   SessionInUseDetails,
 } from "./types.js";
 

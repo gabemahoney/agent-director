@@ -4,6 +4,7 @@
 package codexreadiness
 
 import (
+	"strings"
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/spawn"
@@ -12,6 +13,8 @@ import (
 )
 
 const Schema = 1
+
+// Historical capture version and synthetic fixture default; current setup records its selected program.
 const CodexVersion = "codex-cli 0.166.0"
 const PollInterval = 250 * time.Millisecond
 const CaseLimit = 100 * time.Second
@@ -193,3 +196,10 @@ type Provenance struct {
 	Kit      runner.Kit                  `json:"kit"`
 	Product  qualification.ProductSource `json:"product"`
 }
+
+// b.xdb: v41 and later record the selected provider; older profiles retain their pin.
+func providerVersionAllowed(profile Profile, version string) bool {
+	return version != "" && (profile.ID == currentProfileID || profile.ID == retainedV41ProfileID || version == CodexVersion)
+}
+
+func codexRelease(c Campaign) string { return strings.TrimPrefix(c.CodexVersion, "codex-cli ") }
