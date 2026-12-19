@@ -224,6 +224,125 @@ func readBusySendTablesButAdmission(t *testing.T, path string) map[string][][]an
 	return tables
 }
 
+// b.cvv post-interface coverage: only a whole raw or measured escaped body
+// admits the unique candidate; literal double matches count once.
+func TestBusySendSightingExtraWakeEscapes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, text, observed string
+		admitted             bool
+	}{
+		{"summary", "<summary>x</summary>", `<\summary>x<\/summary>`, true},
+		{"opening-reminder", "<system-reminder>", "&lt;system-reminder>", true},
+		{"fully-escaped", "<summary><system-reminder>x</summary>", `<\summary>&lt;system-reminder>x<\/summary>`, true},
+		{"raw-compatibility", "<summary><system-reminder>x</summary>", "<summary><system-reminder>x</summary>", true},
+		{"literal-double-match", `<\summary>`, `<\summary>`, true},
+		{"only-summary-escaped", "<summary><system-reminder>x</summary>", `<\summary><system-reminder>x<\/summary>`, false},
+		{"only-reminder-escaped", "<summary><system-reminder>x</summary>", "<summary>&lt;system-reminder>x</summary>", false},
+		{"only-one-occurrence-escaped", "<summary><summary>", `<\summary><summary>`, false},
+		// b.cvv: an already-escaped literal must not accept another backslash.
+		{"reescaped-literal", `<\summary>`, `<\\summary>`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in := newBusySendInbox(t, tc.text)
+			h := in.claim(t, time.Time{}, false)
+			issued := in.issue(t, h, 0, h.Revision)
+			in.complete(t, h, 0, issued.Revision, store.BusySendOutputComplete, "", true)
+			final, err := in.s.ReadBusySendResult(in.pair.CallerUUID, in.pair.DeliveryRequestID)
+			if err != nil || final.Result == nil || !final.Result.Final {
+				t.Fatalf("completed Result = %+v, %v; want Final", final, err)
+			}
+			before := readBusySendTables(t, in.path)
+			want := store.BusySendSightingResult{Outcome: store.BusySendSightingUnmatched}
+			if tc.admitted {
+				want = store.BusySendSightingResult{Outcome: store.BusySendSightingAdmitted, HandoverID: h.HandoverID}
+			}
+			if got := in.sight(t, in.sighting(t, []byte(busySendBody(tc.observed)))); got != want {
+				t.Fatalf("sighting = %+v; want %+v", got, want)
+			}
+			if !tc.admitted && !reflect.DeepEqual(before, readBusySendTables(t, in.path)) {
+				t.Error("unmatched mixture changed the store")
+			}
+			awaiting, order := int64(1), store.BusySendOrderKind("")
+			if tc.admitted {
+				awaiting, order = 0, store.BusySendOrderOrderedAcceptance
+			}
+			if got := in.awaiting(t); got != awaiting {
+				t.Errorf("awaiting = %d; want %d", got, awaiting)
+			}
+			got, err := in.s.ReadBusySendHandover(context.Background(), h.HandoverID)
+			if err != nil || len(got.Prompts) != 1 || got.Open == tc.admitted || got.Prompts[0].OrderKind != order ||
+				got.Prompts[0].Transport != store.BusySendTransportWritten {
+				t.Errorf("hand-over = %+v, %v; want written, order %q, open %t", got, err, order, !tc.admitted)
+			}
+			if got, err := in.s.ReadBusySendResult(in.pair.CallerUUID, in.pair.DeliveryRequestID); err != nil || !reflect.DeepEqual(got, final) {
+				t.Errorf("sighting changed Final Result: %+v, %v; want %+v", got, err, final)
+			}
+		})
+	}
+}
+
+// b.cvv: a synthetic non-Claude-hooks route must retain byte-exact matching.
+// The final raw sighting proves the refusal was not a stale destination gate.
+func TestBusySendSightingOtherRouteExactText(t *testing.T) {
+	t.Parallel()
+	in := newBusySendInbox(t, "<summary>")
+	if err := apitest.SeedBusySendRoute(in.path, in.id, string(store.BusySendRouteCodexAppServer), ""); err != nil {
+		t.Fatal(err)
+	}
+	in.dest.RouteKind = store.BusySendRouteCodexAppServer
+	h := in.claim(t, time.Time{}, false)
+	issued := in.issue(t, h, 0, h.Revision)
+	in.complete(t, h, 0, issued.Revision, store.BusySendOutputComplete, "", true)
+	before := readBusySendTables(t, in.path)
+	if got := in.sight(t, in.sighting(t, []byte(busySendBody(`<\summary>`)))); got != (store.BusySendSightingResult{Outcome: store.BusySendSightingUnmatched}) {
+		t.Fatalf("escaped sighting on another route = %+v; want unmatched", got)
+	}
+	if !reflect.DeepEqual(before, readBusySendTables(t, in.path)) {
+		t.Error("unmatched sighting on another route changed the store")
+	}
+	if got := in.awaiting(t); got != 1 {
+		t.Errorf("awaiting after escaped sighting = %d; want 1", got)
+	}
+	want := store.BusySendSightingResult{Outcome: store.BusySendSightingAdmitted, HandoverID: h.HandoverID}
+	if got := in.sight(t, in.sighting(t, h.Prompts[0].Body)); got != want {
+		t.Fatalf("raw sighting on another route = %+v; want %+v", got, want)
+	}
+	if got := in.awaiting(t); got != 0 {
+		t.Errorf("awaiting after raw sighting = %d; want 0", got)
+	}
+}
+
+// b.cvv post-interface coverage: exact equality cannot win over a different
+// candidate's escaped match, regardless of their enumeration order.
+func TestBusySendSightingExtraWakeEscapeCollision(t *testing.T) {
+	t.Parallel()
+	for _, literalFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("literal-first=%t", literalFirst), func(t *testing.T) {
+			t.Parallel()
+			padding := strings.Repeat("x", 5000) // one Message per prompt
+			texts := []string{padding + "<summary>", padding + `<\summary>`}
+			if literalFirst {
+				slices.Reverse(texts)
+			}
+			in, h, revision := newBusySendIssuedPair(t, texts, false)
+			in.complete(t, h, 1, revision, store.BusySendOutputComplete, "", true)
+			before := readBusySendTables(t, in.path)
+			got := in.sight(t, in.sighting(t, []byte(busySendBody(padding+`<\summary>`))))
+			if got != (store.BusySendSightingResult{Outcome: store.BusySendSightingAmbiguous}) {
+				t.Fatalf("collision = %+v; want ambiguous, bound to neither candidate", got)
+			}
+			if !reflect.DeepEqual(before, readBusySendTables(t, in.path)) {
+				t.Error("ambiguous sighting changed the store")
+			}
+			if got := in.awaiting(t); got != 1 {
+				t.Errorf("awaiting = %d; want one hand-over with both prompts awaiting", got)
+			}
+		})
+	}
+}
+
 // TestBusySendSightingBindsOnlyItsPrompt (SR-3.3, SR-3.5; Research
 // t1.p8z.9e): the agent's own sighting of an issued prompt's exact body, in
 // the current Launch, session and connection, is that prompt's take evidence,
@@ -290,6 +409,12 @@ func TestBusySendSightingBindsOnlyItsPrompt(t *testing.T) {
 // zero is not exit evidence.
 func TestBusySendSightingRefusals(t *testing.T) {
 	t.Parallel()
+	expirePrompt := func(index int) func(*testing.T, *busySendInbox, *store.BusySendHandover) {
+		return func(t *testing.T, in *busySendInbox, h *store.BusySendHandover) {
+			setBusySendFact(t, in.path, `UPDATE busy_send_messages SET retention = 'expired', expired_at_ms = 1, text = NULL,
+			    text_sha256 = NULL, result_class = NULL, result_reason = NULL WHERE message_id = ?`, h.Prompts[index].MessageIDs[0])
+		}
+	}
 	set := func(q string) func(*testing.T, *busySendInbox, *store.BusySendHandover) {
 		return func(t *testing.T, in *busySendInbox, _ *store.BusySendHandover) {
 			setBusySendFact(t, in.path, q, in.id)
@@ -305,10 +430,12 @@ func TestBusySendSightingRefusals(t *testing.T) {
 	}{
 		{name: "two awaiting prompts with this body", texts: []string{busySendTwoPrompts[0], busySendTwoPrompts[0]},
 			want: store.BusySendSightingAmbiguous, awaiting: 1},
-		{name: "a candidate's text is gone", change: func(t *testing.T, in *busySendInbox, h *store.BusySendHandover) {
-			setBusySendFact(t, in.path, `UPDATE busy_send_messages SET retention = 'expired', expired_at_ms = 1, text = NULL,
-			    text_sha256 = NULL, result_class = NULL, result_reason = NULL WHERE message_id = ?`, h.Prompts[0].MessageIDs[0])
-		}, want: store.BusySendSightingAmbiguous, awaiting: 1},
+		{name: "a candidate's text is gone", change: expirePrompt(0), want: store.BusySendSightingAmbiguous, awaiting: 1},
+		// b.cvv: an escaped match cannot bypass another incomparable candidate.
+		{name: "text gone beside an escaped match", texts: []string{strings.Repeat("s", 5000) + "<summary>", busySendTwoPrompts[1]},
+			change: expirePrompt(1), edit: func(s *store.BusySendSighting) {
+				s.Body = []byte(busySendBody(strings.Repeat("s", 5000) + `<\summary>`))
+			}, want: store.BusySendSightingAmbiguous, awaiting: 1},
 		{name: "a body that is not exactly a prompt's", edit: func(s *store.BusySendSighting) { s.Body = s.Body[:len(s.Body)-1] },
 			want: store.BusySendSightingUnmatched, awaiting: 1},
 		{name: "a gate that does not hold", edit: func(s *store.BusySendSighting) {
