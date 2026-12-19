@@ -220,18 +220,20 @@ func TestCodexRelayFailsClosed(t *testing.T) {
 
 // TestCodexHookProvesRequestsGone: later main-agent turn ends prove main-agent
 // requests gone; subagent lifecycle hooks prove neither request origin gone.
+// b.n2z: explicit admission at S+100 ms makes earlier/equal/later cuts deterministic.
 func TestCodexHookProvesRequestsGone(t *testing.T) {
+	base := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	cases := []struct {
-		name       string
-		agent      string // the row's agent and the hook's --agent
-		fixture    string
-		agentID    string // the request's agent_id
-		first      bool   // the hook fires before the request is recorded
-		sameSecond bool   // the hook started in the second the request was recorded
-		relayOff   bool
-		foreign    bool
-		want       string // proven_gone_how; "" unproven
-		wantState  string
+		name      string
+		agent     string // the row's agent and the hook's --agent
+		fixture   string
+		agentID   string // the request's agent_id
+		first     bool   // the hook fires before the request is recorded
+		startMS   int    // a same-second hook start; zero uses the next second
+		relayOff  bool
+		foreign   bool
+		want      string // proven_gone_how; "" unproven
+		wantState string
 	}{
 		{name: "Interrupt after a main-agent request", agent: "codex", fixture: "interrupt.json",
 			want: store.ProvenGoneTurnEnd, wantState: store.StateWaiting},
@@ -239,9 +241,17 @@ func TestCodexHookProvesRequestsGone(t *testing.T) {
 			want: store.ProvenGoneTurnEnd, wantState: store.StateWaiting},
 		{name: "Interrupt before the request", agent: "codex", fixture: "interrupt.json", first: true, wantState: store.StateCheckPermission},
 		{name: "Stop before the request", agent: "codex", fixture: "stop.json", first: true, wantState: store.StateCheckPermission},
-		{name: "Interrupt started in the request's second", agent: "codex", fixture: "interrupt.json", sameSecond: true,
+		{name: "Interrupt after same-second admission", agent: "codex", fixture: "interrupt.json", startMS: 200,
+			want: store.ProvenGoneTurnEnd, wantState: store.StateWaiting},
+		{name: "Interrupt at equal admission", agent: "codex", fixture: "interrupt.json", startMS: 100,
 			wantState: store.StateWaiting},
-		{name: "Stop started in the request's second", agent: "codex", fixture: "stop.json", sameSecond: true,
+		{name: "Interrupt before later admission", agent: "codex", fixture: "interrupt.json", startMS: 50,
+			wantState: store.StateWaiting},
+		{name: "Stop after same-second admission", agent: "codex", fixture: "stop.json", startMS: 200,
+			want: store.ProvenGoneTurnEnd, wantState: store.StateWaiting},
+		{name: "Stop at equal admission", agent: "codex", fixture: "stop.json", startMS: 100,
+			wantState: store.StateWaiting},
+		{name: "Stop before later admission", agent: "codex", fixture: "stop.json", startMS: 50,
 			wantState: store.StateWaiting},
 		{name: "marked Interrupt", agent: "codex", fixture: "interrupt-subagent.json", wantState: store.StateCheckPermission},
 		{name: "Interrupt after a subagent's request", agent: "codex", fixture: "interrupt.json", agentID: cxSubagentID,
@@ -266,7 +276,15 @@ func TestCodexHookProvesRequestsGone(t *testing.T) {
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			id := "cx-proof-" + string(rune('a'+i))
-			st, _ := cxRelayRow(t, id, tc.agent, store.StateWorking)
+			st, path := cxRelayRow(t, id, tc.agent, store.StateWorking)
+			record := func() {
+				req := cxSeedRequest(t, st, id, tc.agentID)
+				if err := apitest.SetPermissionFacts(path, req.RequestID,
+					apitest.PermissionTimes(base, base.Add(100*time.Millisecond), req.SettledAt,
+						req.HookGoneAt, req.FallbackAt, req.FallbackBasis)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			parent := cxRelayParent(t, st, id, tc.agent)
 			if tc.foreign {
 				parent = codexParent(foreignParent(t, st, id))
@@ -277,19 +295,21 @@ func TestCodexHookProvesRequestsGone(t *testing.T) {
 			}
 			hc := hookConfig(env, parent)
 			hc.RelayHookGone = func(store.PermissionRow) bool { return false } // its relay hook may still answer
-			var req store.PermissionRow
-			if !tc.first {
-				req = cxSeedRequest(t, st, id, tc.agentID)
-				hc.Start = req.CreatedAt.Add(time.Second)
-				if tc.sameSecond {
-					hc.Start = req.CreatedAt.Truncate(time.Second).Add(999 * time.Millisecond)
-				}
+			hc.Start = base.Add(time.Second)
+			hookClock(t, hc).Advance(base.Add(time.Hour).Sub(hc.Now()))
+			if tc.startMS != 0 {
+				hc.Start = base.Add(time.Duration(tc.startMS) * time.Millisecond)
+			}
+			if tc.first {
+				hc.Start = base.Add(50 * time.Millisecond)
+			} else {
+				record()
 			}
 
 			ssgHandleWith(t, st, hc, string(readPayloadFixture(t, "codex/"+tc.fixture)), newSilentLogger())
 
 			if tc.first {
-				req = cxSeedRequest(t, st, id, tc.agentID)
+				record()
 			}
 			pr := onlyRequest(t, st, id)
 			if pr.ProvenGoneHow != tc.want || pr.ProvenGone() != (tc.want != "") {

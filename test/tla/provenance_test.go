@@ -31,9 +31,9 @@ func pinLines(t *testing.T, prov string) map[string]string {
 
 // TestProvenancePinsEveryVendoredFile checks every pin line of PROVENANCE.txt
 // against the file's SHA-256, and that only the repo's own files are unpinned:
-// three named files plus the unpinned run sets (launch/, subagent/). The b.3ie
-// model (settle/) and the b.ssz Codex models (codex/) each have their own pin
-// list.
+// three named files plus the unpinned run sets (launch/, subagent/, omt/).
+// The b.3ie model (settle/) and the b.ssz Codex models (codex/) each have their
+// own pin list.
 func TestProvenancePinsEveryVendoredFile(t *testing.T) {
 	tree := filepath.Join(repoRoot(t), "spec", "tla")
 	prov := readFile(t, filepath.Join(tree, "PROVENANCE.txt"))
@@ -47,7 +47,7 @@ func TestProvenancePinsEveryVendoredFile(t *testing.T) {
 			return err
 		}
 		rel, _ := filepath.Rel(tree, p)
-		if _, ok := pins[rel]; !ok && !strings.HasPrefix(rel, "launch/") && !strings.HasPrefix(rel, "subagent/") && !strings.HasPrefix(rel, "settle/") && !strings.HasPrefix(rel, "codex/") {
+		if _, ok := pins[rel]; !ok && !strings.HasPrefix(rel, "launch/") && !strings.HasPrefix(rel, "subagent/") && !strings.HasPrefix(rel, "settle/") && !strings.HasPrefix(rel, "codex/") && !strings.HasPrefix(rel, "omt/") {
 			unpinned = append(unpinned, rel)
 		}
 		return nil

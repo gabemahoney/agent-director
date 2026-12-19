@@ -222,36 +222,59 @@ func TestCodexEscWhilePolling(t *testing.T) {
 	p.assertTyped(t)
 }
 
-// TestCodexEscWhilePollingSameSecondResidual (F5, residual): when the Interrupt
-// hook starts in the second request A was recorded, the turn_end proof's cut
-// (created_at before the hook's start second) leaves A unproven. The row still
-// moves to waiting, A stays fallen back, then, once recorded at the pane,
-// ErrDialogMaybeOpen (not proven gone) until the next turn end proves it.
-func TestCodexEscWhilePollingSameSecondResidual(t *testing.T) {
+// b.n2z: an Interrupt at admission equality leaves the request unproven;
+// one later in the same second proves it, but never answers a fallen-back request.
+func TestCodexEscWhilePollingAdmissionBoundary(t *testing.T) {
 	t.Parallel()
-	tok := storefix.TestRequestTokenA
-	p := newCodexPAEnv(t)
-	p.pc.Set(relayEnvHook.PID, procfix.Gone())
-	sameSecond := store.RequestProof{How: store.ProvenGoneTurnEnd, RecordedBefore: p.request(t, tok).CreatedAt}
-
-	if n := p.prove(t, sameSecond); n != 0 {
-		t.Fatalf("an Interrupt started in A's second proved %d; want none", n)
+	for _, tc := range []struct {
+		name      string
+		startMS   int
+		wantProof int64
+	}{
+		{"equal admission", 100, 0},
+		{"earlier admission", 200, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tok := storefix.TestRequestTokenA
+			p := newCodexPAEnv(t)
+			p.pc.Set(relayEnvHook.PID, procfix.Gone())
+			pr := p.request(t, tok)
+			base := p.now.Truncate(time.Second)
+			if err := apitest.SetPermissionFacts(p.dbPath, pr.RequestID,
+				apitest.PermissionTimes(base, base.Add(100*time.Millisecond), pr.SettledAt,
+					pr.HookGoneAt, pr.FallbackAt, pr.FallbackBasis)); err != nil {
+				t.Fatal(err)
+			}
+			p.now = base.Add(time.Second)
+			proof := store.RequestProof{How: store.ProvenGoneTurnEnd, RecordedBefore: base.Add(time.Duration(tc.startMS) * time.Millisecond), At: p.now}
+			if n := p.prove(t, proof); n != tc.wantProof {
+				t.Errorf("Interrupt proof count = %d; want %d", n, tc.wantProof)
+			}
+			pr = p.request(t, tok)
+			wantHow := ""
+			if tc.wantProof == 1 {
+				wantHow = store.ProvenGoneTurnEnd
+			}
+			if pr.ProvenGoneHow != wantHow || pr.ProvenGone() != (tc.wantProof == 1) {
+				t.Errorf("request proof = %v/%q; want %v/%q", pr.ProvenGone(), pr.ProvenGoneHow, tc.wantProof == 1, wantHow)
+			}
+			if a := apitest.ApplyAgentHook(t, p.dbPath, p.r.ID, "Interrupt", "", apitest.HookAgent("codex")); !a.Applied {
+				t.Fatalf("Interrupt not applied: %s", a.Reason)
+			}
+			if got := p.codexState(t); got != store.StateWaiting {
+				t.Fatalf("row after the Interrupt = %q; want %q", got, store.StateWaiting)
+			}
+			assertOneSentinel(t, p.sendKeys(p.plain("hi")), api.ErrRelayFallenBack)
+			p.now = p.now.Add(time.Minute) // injected time past record-pane-answer's 2 s guard
+			if _, err := p.recordPaneAnswer(p.outside(tok, "deny")); err != nil {
+				t.Fatalf("record-pane-answer: %v", err)
+			}
+			if tc.wantProof == 0 {
+				assertDialogMaybeOpen(t, p.sendKeys(p.plain("hi")), tok, store.StateWaiting)
+				p.mainAgentStop(t) // a later turn's end supplies the missing proof
+			}
+			p.assertTyped(t)
+		})
 	}
-	if a := apitest.ApplyAgentHook(t, p.dbPath, p.r.ID, "Interrupt", "", apitest.HookAgent("codex")); !a.Applied {
-		t.Fatalf("Interrupt not applied: %s", a.Reason)
-	}
-
-	if got := p.codexState(t); got != store.StateWaiting {
-		t.Fatalf("row after the Interrupt = %q; want %q", got, store.StateWaiting)
-	}
-	assertOneSentinel(t, p.sendKeys(p.plain("hi")), api.ErrRelayFallenBack)
-	p.now = p.now.Add(time.Minute) // past the 2 s the first refusal's hook_gone_at needs
-	if _, err := p.recordPaneAnswer(p.outside(tok, "deny")); err != nil {
-		t.Fatalf("record-pane-answer: %v", err)
-	}
-	assertDialogMaybeOpen(t, p.sendKeys(p.plain("hi")), tok, store.StateWaiting)
-
-	p.mainAgentStop(t) // the next turn's end
-
-	p.assertTyped(t)
 }

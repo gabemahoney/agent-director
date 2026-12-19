@@ -498,7 +498,8 @@ See [A request of a finished spawn is closed](permissions.md#a-request-of-a-fini
 For tokenless Claude/Codex relay-off prompts, main `Stop`, Claude main
 `StopFailure`, main idle-prompt `Notification`, and Codex main `Interrupt`
 prove only eligible main-agent prompts recorded strictly before the hook's
-start second. Same-second prompts survive. Claude main ends must also pass
+start, subject to the [precision and clock limits](caller-contract.md#lost-end-of-turn-reports).
+Claude main ends must also pass
 the [current-turn checks](caller-contract.md#lost-end-of-turn-reports).
 Startup readiness and transcript recovery supply no prompt proof.
 These reports do not prove Native Subagent prompts gone. Claude
