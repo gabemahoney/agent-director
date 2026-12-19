@@ -11,7 +11,8 @@ import (
 	"github.com/gabemahoney/agent-director/test/claude-live/runner"
 )
 
-const currentProfileID = "codex-0166-fallback-20s-v38"
+const currentProfileID = "codex-0166-fallback-20s-v39"
+const retainedV38ProfileID = "codex-0166-fallback-20s-v38"
 const retainedV37ProfileID = "codex-0166-fallback-20s-v37"
 const retainedV36ProfileID = "codex-0166-fallback-20s-v36"
 const retainedV35ProfileID = "codex-0166-fallback-20s-v35"
@@ -50,11 +51,16 @@ const retainedV3ProfileID = "codex-0166-fallback-20s-v3"
 const retainedV2ProfileID = "codex-0166-fallback-20s-v2"
 const retainedProfileID = "codex-0166-fallback-20s-v1"
 
-// v38 reviews b.syg's covered-Claude compaction waits and admission exception
-// with the unchanged v37 section selector. Codex send behavior, the 20-second
-// budget, ResultMatches and the five source inputs are unchanged. New setup
-// uses v38; retain v37's section pin and v36 through v1's whole-file maps.
-var callerContractPin = reviewedContractPin("2d1325a071ff5c619a16ddd0285695a60d3d67886c41674311dc347384678c81")
+// v39 reviews b.n2z's strict millisecond turn-end cut, fallback when precision
+// is absent and nondecreasing-clock assumption with the unchanged v37 section
+// selector. Codex send behavior, the 20-second budget, ResultMatches and the
+// five source inputs are unchanged. New setup uses v39; retain v38 and v37's
+// section pins and v36 through v1's whole-file maps.
+var callerContractPin = reviewedContractPin("9ec44f0053b307c824711300c53320481ba9a7a48c2006c67d1fa48ac24de625")
+
+// Keep main a25e0f77's exact v38 section profile (b.syg) for evidence only.
+// Its selector/classification remains callerContractSectionsV37.
+var retainedV38CallerContractPin = reviewedContractPin("2d1325a071ff5c619a16ddd0285695a60d3d67886c41674311dc347384678c81")
 
 // Keep main cbb71a6e's exact v37 section profile (b.rzi) for evidence only.
 // Its selector/classification remains callerContractSectionsV37.
@@ -62,6 +68,15 @@ var retainedV37CallerContractPin = reviewedContractPin("b69b160198f918d8a29bc101
 
 // Source inputs remain pinned whole, separately from the document section pin.
 var contractInputs = map[string]string{
+	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
+	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
+	"pkg/api/sendkeys_legacy_submission.go": "3aab97f33d3a47f7db983e0a557ee8a431bd86245805688872b7369d5eecbbe4",
+	"pkg/api/input_admission.go":            "1d8057d3075c8f18f88a6d19b190ef6290cda4c75614e87a64d718a59a5e59db",
+	"internal/store/codex_turn.go":          "8637dbda99f7a5455f8e1548d99b584168ae30ddceaf9fafc81cebac12f6a672",
+}
+
+// V38's source inputs remain pinned whole, independently of future setup.
+var retainedV38ContractInputs = map[string]string{
 	"pkg/api/sendkeys.go":                   "ef3e0bd10ebae1f049bd8f8347df47ea7bf3b88273b09533a8ab4890514fe2d4",
 	"pkg/api/sendkeys_trail.go":             "731ad93a28c2e01df7e5ee41e50ab515a55f6428ea4786a0bbe731ccbbe8b54f",
 	"pkg/api/sendkeys_legacy_submission.go": "3aab97f33d3a47f7db983e0a557ee8a431bd86245805688872b7369d5eecbbe4",
@@ -569,11 +584,14 @@ func (p Profile) validateCallerContract() error {
 		return errors.New("caller contract bytes do not match whole-file provenance")
 	}
 	pin := callerContractPin
+	if p.ID == retainedV38ProfileID {
+		pin = retainedV38CallerContractPin
+	}
 	if p.ID == retainedV37ProfileID {
 		pin = retainedV37CallerContractPin
 	}
-	// V37 and v38 share the same reviewed selector/classification. Retaining
-	// v37 still recomputes its section digest from its whole-file-bound bytes.
+	// V37 through v39 share the same reviewed selector/classification. Retained
+	// profiles still recompute their section digest from whole-file-bound bytes.
 	selected, err := callerContractSectionsV37(p.CallerContract)
 	sectionHash := runner.Digest(selected)
 	if err != nil || sectionHash != pin.SHA256 {
@@ -587,8 +605,11 @@ func (p Profile) validateCallerContract() error {
 }
 
 func (p Profile) Validate() error {
-	if p.ID == currentProfileID || p.ID == retainedV37ProfileID {
+	if p.ID == currentProfileID || p.ID == retainedV38ProfileID || p.ID == retainedV37ProfileID {
 		inputs := contractInputs
+		if p.ID == retainedV38ProfileID {
+			inputs = retainedV38ContractInputs
+		}
 		if p.ID == retainedV37ProfileID {
 			inputs = retainedV37ContractInputs
 		}
@@ -719,7 +740,7 @@ func (p Profile) ResultMatches(path, form string, c runner.Command, data []byte)
 	}
 	// b.jf1: profiles before v22 described waiting transport success only.
 	// Manual input keeps its narrower result contract in every profile.
-	if form != "ordinary" || path == "waiting" && p.ID != currentProfileID && p.ID != retainedV37ProfileID && p.ID != retainedV36ProfileID && p.ID != retainedV35ProfileID && p.ID != retainedV34ProfileID && p.ID != retainedV33ProfileID && p.ID != retainedV32ProfileID && p.ID != retainedV31ProfileID && p.ID != retainedV30ProfileID && p.ID != retainedV29ProfileID && p.ID != retainedV28ProfileID && p.ID != retainedV27ProfileID && p.ID != retainedV26ProfileID && p.ID != retainedV25ProfileID && p.ID != retainedV24ProfileID && p.ID != retainedV23ProfileID && p.ID != retainedV22ProfileID {
+	if form != "ordinary" || path == "waiting" && p.ID != currentProfileID && p.ID != retainedV38ProfileID && p.ID != retainedV37ProfileID && p.ID != retainedV36ProfileID && p.ID != retainedV35ProfileID && p.ID != retainedV34ProfileID && p.ID != retainedV33ProfileID && p.ID != retainedV32ProfileID && p.ID != retainedV31ProfileID && p.ID != retainedV30ProfileID && p.ID != retainedV29ProfileID && p.ID != retainedV28ProfileID && p.ID != retainedV27ProfileID && p.ID != retainedV26ProfileID && p.ID != retainedV25ProfileID && p.ID != retainedV24ProfileID && p.ID != retainedV23ProfileID && p.ID != retainedV22ProfileID {
 		return false
 	}
 	var name string
