@@ -26,6 +26,51 @@ type retryStopStore struct {
 	t                *testing.T
 }
 
+// b.6pa: without an injected Now, a historical receipt timestamp must not
+// expire the main Stop writer before its first uncontended attempt.
+func TestStopRetryWithoutNowIgnoresHistoricalStart(t *testing.T) {
+	const id = "stop-without-now"
+	st, _ := ssgSeed(t, id, store.StateWorking, wakeSession, apitest.WithBusySendCapabilities(nil))
+	parent := agentParent(t, st, id)
+	before := mustGetSpawn(t, st, id)
+	hc := hookConfig(envHook(id, ""), parent)
+	hc.Now = nil
+	hc.Start = time.UnixMilli(1790000010000)
+	gate := store.HookGate{Event: "Stop", ParentPID: parent.PID, ParentStart: parent.Start, SessionID: wakeSession}
+	res := hook.ClassifyResult{Agent: store.AgentClaude, EventName: "Stop", NewState: store.StateWaiting}
+	outcome, applied, err := hook.ApplyOrdinaryHookWithStopRetryForTest(context.Background(), st, hc, hc.Start, id, gate, res, "", false)
+	if err != nil || outcome != store.UpsertUpdated || !applied.Applied {
+		t.Errorf("uncontended Stop = %s, %+v, %v; want an applied update", outcome, applied, err)
+	}
+	after := mustGetSpawn(t, st, id)
+	if after.RowVersion <= before.RowVersion || after.State != store.StateWaiting {
+		t.Errorf("Stop row version/state = %d/%s; before %d/%s; want a newer waiting row", after.RowVersion, after.State, before.RowVersion, before.State)
+	}
+}
+
+// b.6pa TR7: a supplied clock's already-expired budget must not be renewed.
+func TestStopRetryWithNowKeepsExpiredStart(t *testing.T) {
+	const id = "stop-with-expired-now"
+	st, _ := ssgSeed(t, id, store.StateWorking, wakeSession, apitest.WithBusySendCapabilities(nil))
+	parent := agentParent(t, st, id)
+	before := mustGetSpawn(t, st, id)
+	hc := hookConfig(envHook(id, ""), parent)
+	hc.Start = hc.Now().Add(-hook.StopWriteWaitCapForTest - time.Second)
+	gate := store.HookGate{Event: "Stop", ParentPID: parent.PID, ParentStart: parent.Start, SessionID: wakeSession}
+	res := hook.ClassifyResult{Agent: store.AgentClaude, EventName: "Stop", NewState: store.StateWaiting}
+	outcome, applied, err := hook.ApplyOrdinaryHookWithStopRetryForTest(context.Background(), st, hc, hc.Start, id, gate, res, "", false)
+	if !errors.Is(err, context.DeadlineExceeded) || outcome != store.UpsertError || applied.Applied {
+		t.Errorf("expired Stop = %s, %+v, %v; want deadline error and no application", outcome, applied, err)
+	}
+	after := mustGetSpawn(t, st, id)
+	if after.RowVersion != before.RowVersion || after.State != before.State {
+		t.Errorf("expired Stop changed row version/state = %d/%s; want %d/%s", after.RowVersion, after.State, before.RowVersion, before.State)
+	}
+	if sleeps := hookClock(t, hc).Sleeps(); len(sleeps) != 0 {
+		t.Errorf("expired Stop slept: %v", sleeps)
+	}
+}
+
 // b.6pa CR2: concrete Handle wiring must install the deadline/cleanup branch,
 // survive a real failed attempt, and cut a native wait shorter than its allowance.
 func TestConcreteStopRetryProductionWiring(t *testing.T) {

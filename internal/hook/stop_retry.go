@@ -8,8 +8,9 @@ import (
 )
 
 // stopWriteWaitCap leaves 60 s of headroom under both Claude's default command
-// hook timeout and Codex's default Stop timeout (600 s). Count from hook entry,
-// including parsing and sampling, so a retry never renews the hook's lifetime.
+// hook timeout and Codex's default Stop timeout (600 s). With Now supplied,
+// count from hook entry, including parsing and sampling. Otherwise anchor once
+// at this wrapper's entry on time.Now. A retry never renews either lifetime.
 const stopWriteWaitCap = 540 * time.Second
 
 // Cursor's gateway owns a five-second report deadline (cursorhost/report.go).
@@ -31,6 +32,11 @@ func applyOrdinaryHookWithStopRetry(ctx context.Context, st HookStore, hc Handle
 		clock = DefaultPollClock()
 	}
 	now := hc.clock()
+	if hc.Now == nil {
+		// Start can be an independent receipt timestamp without an injected
+		// clock; use the same real clock for both ends of this budget instead.
+		start = now()
+	}
 	cap := stopWriteWaitCap
 	if res.Agent == store.AgentCursor {
 		cap = cursorStopWriteWaitCap

@@ -296,7 +296,7 @@ func TestCodexHookProvesRequestsGone(t *testing.T) {
 			hc := hookConfig(env, parent)
 			hc.RelayHookGone = func(store.PermissionRow) bool { return false } // its relay hook may still answer
 			hc.Start = base.Add(time.Second)
-			hookClock(t, hc).Advance(base.Add(time.Hour).Sub(hc.Now()))
+			hookClock(t, hc).Advance(base.Add(2 * time.Second).Sub(hc.Now()))
 			if tc.startMS != 0 {
 				hc.Start = base.Add(time.Duration(tc.startMS) * time.Millisecond)
 			}
@@ -306,7 +306,11 @@ func TestCodexHookProvesRequestsGone(t *testing.T) {
 				record()
 			}
 
+			before := len(readTrailLines(t, trailFile()))
 			ssgHandleWith(t, st, hc, string(readPayloadFixture(t, "codex/"+tc.fixture)), newSilentLogger())
+			if tc.fixture == "stop.json" && !tc.foreign {
+				assertStr(t, hookFiredAt(t, before), "upsert_outcome", string(store.UpsertUpdated))
+			}
 
 			if tc.first {
 				record()
