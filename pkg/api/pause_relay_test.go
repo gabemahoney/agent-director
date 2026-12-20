@@ -8,6 +8,7 @@ package api_test
 // proven gone, pauses as before. Fixture: pane_answer_fixture_test.go.
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -335,7 +336,8 @@ func TestPauseRelayGuardScope(t *testing.T) {
 			}
 			e.store.failPermissionRequests(nil)
 
-			_, err := e.pause(pauseParams(r))
+			// b.srk: the busy Codex case uses a budget for all its store calls.
+			_, err := e.pauseWithin(context.Background(), kpBudget, pauseParams(r))
 
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("Pause = %v; want %v", err, tc.want)

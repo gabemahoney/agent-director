@@ -3,7 +3,9 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"reflect"
 	"runtime"
 	"strconv"
+	"syscall"
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/store"
@@ -20,11 +23,8 @@ import (
 	"github.com/gabemahoney/agent-director/pkg/api"
 )
 
-// exitLeaseResource extends the reusable holdBusyResource child fixture with
-// the production helper acquisition seam. Identity/namespace are synthetic,
-// as in HO13; lock ownership and release at child exit are real kernel facts.
-// Reuses the causal lock barrier registered in docs/architecture.md under
-// "pkg/api resume fixture"; the helper-lease kind needs the same registration.
+// exitLeaseResource adds the production helper-lease seam to holdBusyResource;
+// identities are synthetic, while lock ownership and causal release are real.
 type exitLeaseResource struct {
 	Directory, DBPath, StoreID, LaunchID string
 	Issuer                               store.BusySendIssuer
@@ -87,9 +87,90 @@ func unknownExitLease(t *testing.T, directory string, s *store.Store, launchID s
 	}
 }
 
-// exitLeaseRefusal pins amendment A byte for byte, independently of the
-// production refusal builder. Held, unknown and pre-fix absent evidence keep
-// HO13's human repair pointer; none may become a running-process refusal.
+// bu3sRenumberLeaseDevice models the old mount's persisted device number,
+// changing only bytes 8:16 on the original inode (b.u3s).
+func bu3sRenumberLeaseDevice(t *testing.T, path string) {
+	t.Helper()
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) < 16 {
+		t.Fatalf("read lease record: %v, %d bytes", err, len(data))
+	}
+	stat := before.Sys().(*syscall.Stat_t)
+	want := bytes.Clone(data)
+	binary.LittleEndian.PutUint64(want[8:16], uint64(stat.Dev)^0x0f)
+	file, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, writeErr := file.WriteAt(want[8:16], 8)
+	closeErr := file.Close()
+	if writeErr != nil || n != 8 || closeErr != nil {
+		t.Fatalf("rewrite device: wrote %d bytes, %v; close: %v", n, writeErr, closeErr)
+	}
+	after, err := os.Stat(path)
+	if err != nil || !os.SameFile(before, after) || after.Mode() != before.Mode() || after.Size() != before.Size() {
+		t.Fatalf("device substitution changed inode, mode or size: %v", err)
+	}
+	if after.Sys().(*syscall.Stat_t).Uid != stat.Uid {
+		t.Fatal("device substitution changed owner")
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("device substitution changed other record bytes: %v", err)
+	}
+}
+
+// exitLeaseEvidence reuses the registered holder/tombstone publisher; renumbered
+// released cases supply independent literal-v1 bytes before device substitution.
+func exitLeaseEvidence(t *testing.T, directory string, s *store.Store, launchID string, issuer store.BusySendIssuer, evidence string, renumbered bool) {
+	t.Helper()
+	switch evidence {
+	case "unknown guard":
+		unknownExitLease(t, directory, s, launchID, issuer)
+		return
+	case "absent guard":
+		return
+	}
+	p := store.BusySendLaunchProcess{Role: issuer.Role, PID: issuer.PID, StartTime: issuer.StartTime, PIDNamespace: issuer.PIDNamespace}
+	path := store.BusySendHelperLeasePathForTest(s.Path(), s.StoreID(), launchID, p)
+	want := store.BusySendLeaseReleased
+	if evidence == "tombstone" {
+		s.TombstoneBusySendHelperLease(context.Background(), launchID, p)
+	} else {
+		stop := holdExitLease(t, directory, s, launchID, issuer)
+		if evidence == "held" {
+			want = store.BusySendLeaseHeld
+		} else {
+			stop() // Reap the holder before touching its released record.
+			if renumbered {
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stat := info.Sys().(*syscall.Stat_t)
+				record := make([]byte, 24)
+				copy(record[:8], "ADBSL001")
+				binary.LittleEndian.PutUint64(record[8:16], uint64(stat.Dev))
+				binary.LittleEndian.PutUint64(record[16:24], stat.Ino)
+				if err := os.WriteFile(path, record, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	if got := s.ProbeBusySendHelperLease(launchID, p); got != want {
+		t.Fatalf("control: %s lease before device substitution = %s; want %s", evidence, got, want)
+	}
+	if renumbered {
+		bu3sRenumberLeaseDevice(t, path)
+	}
+}
+
+// exitLeaseRefusal independently pins the exact unverifiable-helper refusal,
+// including HO13's human repair pointer for held, unknown and absent evidence.
 func exitLeaseRefusal(verb, id string, pid int) string {
 	description := fmt.Sprintf("an owned helper process (pid %d) of the agent's Launch cannot be checked", pid)
 	clears := `once that process can be checked gone; if its recorded pid namespace is gone, as after a container or pod restart, a human can clear it with agent-director-admin forget-pid-namespace (docs/operator-actions.md "After a container or pod restart")`
@@ -167,8 +248,26 @@ func TestBusySendExitLeaseMaintenanceFailure(t *testing.T) {
 // after the holder child exits, without forget-pid-namespace. Held, unknown
 // and absent cases guard every refusal's no-write promise (TR1).
 func TestBusySendExitLeaseLifecycle(t *testing.T) {
-	// Serial: it replaces the process-wide lease directory and exit namespace reader.
-	for _, evidence := range []string{"released", "held", "absent guard", "unknown guard"} {
+	// Serial: replaces the process-wide lease directory and exit namespace reader.
+	runExitLeaseLifecycle(t, false)
+}
+
+// b.u3s: renumbered legacy leases and tombstones recover; held helpers retain
+// their exact refusals, custody and no-write guarantees.
+func TestBu3sResumeAfterRestartWithRenumberedDevice(t *testing.T) {
+	// Serial: replaces the process-wide lease directory and exit namespace reader.
+	runExitLeaseLifecycle(t, true)
+}
+
+// runExitLeaseLifecycle shares all outcome assertions across matching-device
+// controls and the b.u3s device-renumbering cases.
+func runExitLeaseLifecycle(t *testing.T, renumbered bool) {
+	t.Helper()
+	evidenceStates := []string{"released", "held", "absent guard", "unknown guard"}
+	if renumbered {
+		evidenceStates = []string{"released", "tombstone", "held"}
+	}
+	for _, evidence := range evidenceStates {
 		t.Run(evidence, func(t *testing.T) {
 			for _, verb := range []lcVerb{lcResume, lcReuse, lcDelete} {
 				t.Run(verb.name, func(t *testing.T) {
@@ -177,49 +276,49 @@ func TestBusySendExitLeaseLifecycle(t *testing.T) {
 					issuer.PIDNamespace = exitOldNamespace
 					l := newLifecycleEnv(t, killRowSpec{State: store.StateWaiting, NoSession: true}, procfix.Gone(), issuer)
 					launch := currentLaunch(t, l.dbPath, l.r.ID)
-					if evidence == "unknown guard" {
-						unknownExitLease(t, directory, l.st, launch.ID, issuer)
-					} else if evidence != "absent guard" {
-						stop := holdExitLease(t, directory, l.st, launch.ID, issuer)
-						if evidence == "released" {
-							stop() // Wait/reap before the first lifecycle call: the lease is released.
-						}
-					}
+					exitLeaseEvidence(t, directory, l.st, launch.ID, issuer, evidence, renumbered)
 					l.endBySessionEnd(t, l.r.killRow)
-					before := l.snapshot(t)
-					fence := storefix.ReadLaunchFence(t, l.st, launch.ID)
+					before, fence := l.snapshot(t), storefix.ReadLaunchFence(t, l.st, launch.ID)
 					issued, held := lcLookup(t, l.c, "lc-0"), l.held(t)
 
 					err := verb.run(t, l, l.c)
-					if evidence != "released" {
-						if err == nil || err.Error() != exitLeaseRefusal(verb.name, l.r.ID, issuer.PID) {
-							t.Fatalf("%s with %s = %v; want %s", verb.name, evidence, err, exitLeaseRefusal(verb.name, l.r.ID, issuer.PID))
+					if evidence != "released" && evidence != "tombstone" {
+						if want := exitLeaseRefusal(verb.name, l.r.ID, issuer.PID); err == nil || err.Error() != want {
+							t.Fatalf("%s with %s lease = %v; want %s", verb.name, evidence, err, want)
 						}
+						// Delete's per-id result is an err_name string, not a wrapped error.
 						if verb.name != "delete" {
 							assertOneName(t, err, verb.refusal)
-							if got := api.ErrDetails(err); got != nil {
-								t.Errorf("err_details = %+v; want absent", got)
-							}
 						}
-						if after := l.snapshot(t); !reflect.DeepEqual(after, before) {
-							t.Error("refusal changed the row, delivery facts or tmux creates")
+						if got := api.ErrDetails(err); got != nil {
+							t.Errorf("err_details = %+v; want absent", got)
 						}
-						if after := storefix.ReadLaunchFence(t, l.st, launch.ID); !reflect.DeepEqual(after, fence) {
-							t.Error("refusal changed the recorded helper identity or launch fence")
+						if !reflect.DeepEqual(l.snapshot(t), before) || !reflect.DeepEqual(storefix.ReadLaunchFence(t, l.st, launch.ID), fence) {
+							t.Error("lease refusal changed row, delivery, creates or launch fence")
 						}
+						if len(l.rec.SocketCallsOf(tmux.CallKillPane))+len(l.rec.SocketCallsOf(tmux.CallKillSession)) != 0 {
+							t.Error("lease refusal attempted process teardown")
+						}
+						trailVerb := verb.name
+						if trailVerb == "reuse" {
+							trailVerb = "spawn"
+						}
+						assertExitRefusedTrail(t, l.r.ID, trailVerb, "owned_process_unverifiable", "helper", float64(issuer.PID), exitOldNamespace, exitNewNamespace)
 					} else {
 						if err != nil {
-							t.Fatalf("first plain %s after helper exit: %v; want automatic recovery", verb.name, err)
+							t.Fatalf("first %s with %s lease: %v; want automatic recovery", verb.name, evidence, err)
 						}
 						l.assertRetired(t, verb, l.c, issued, held, before.facts.Binding)
 						if verb.name != "delete" {
 							row, err := l.st.GetSpawn(l.r.ID)
 							if err != nil || row.State != store.StatePending || len(l.rec.SocketCallsOf(tmux.CallCreate)) != 1 {
-								t.Fatalf("automatic %s row = %+v, %v; want pending and exactly one launch", verb.name, row, err)
+								t.Fatalf("automatic %s row = %+v, %v; want pending and exactly one create", verb.name, row, err)
 							}
 							if verb.name == "resume" && row.SessionID != l.r.Spawn.SessionID {
-								t.Error("automatic resume lost the saved conversation")
+								t.Error("resume lost the saved conversation")
 							}
+						} else {
+							l.assertNoTmuxCall(t)
 						}
 					}
 					l.assertNoInput(t)
@@ -235,8 +334,26 @@ func TestBusySendExitLeaseLifecycle(t *testing.T) {
 // a signal or a running-helper poll, including unknown evidence (TR1).
 // Released evidence completes the pause.
 func TestBusySendExitLeasePause(t *testing.T) {
-	// Serial: it replaces pause hooks, the lease directory and exit namespace reader.
-	for _, evidence := range []string{"released", "held", "absent guard", "unknown guard"} {
+	// Serial: replaces pause hooks, the lease directory and exit namespace reader.
+	runExitLeasePause(t, false)
+}
+
+// b.u3s: renumbered released/tombstoned leases establish keyless shutdown;
+// a held foreign helper still refuses without signalling or writing.
+func TestBu3sPauseWithRenumberedLeaseDevice(t *testing.T) {
+	// Serial: replaces pause hooks, the lease directory and exit namespace reader.
+	runExitLeasePause(t, true)
+}
+
+// runExitLeasePause shares keyless-pause assertions across matching-device
+// controls and b.u3s, retaining all original absent/unknown guards.
+func runExitLeasePause(t *testing.T, renumbered bool) {
+	t.Helper()
+	evidenceStates := []string{"released", "held", "absent guard", "unknown guard"}
+	if renumbered {
+		evidenceStates = []string{"released", "tombstone", "held"}
+	}
+	for _, evidence := range evidenceStates {
 		t.Run(evidence, func(t *testing.T) {
 			directory := exitLeaseDirectory(t)
 			e := newKeylessEnv(t, killRowSpec{State: store.StateWaiting})
@@ -244,43 +361,37 @@ func TestBusySendExitLeasePause(t *testing.T) {
 			issuer.PIDNamespace = exitOldNamespace
 			e.issueHelper(t, issuer)
 			launch := currentLaunch(t, e.dbPath, e.r.ID)
-			if evidence == "unknown guard" {
-				unknownExitLease(t, directory, e.st, launch.ID, issuer)
-			} else if evidence != "absent guard" {
-				stop := holdExitLease(t, directory, e.st, launch.ID, issuer)
-				if evidence == "released" {
-					stop()
-				}
-			}
+			exitLeaseEvidence(t, directory, e.st, launch.ID, issuer, evidence, renumbered)
 			e.pc.Set(e.r.AgentPID, procfix.Gone())
 			if _, err := e.st.EndBusySendLaunch(e.r.ID, e.r.Spawn.Identity.Token); err != nil {
 				t.Fatal(err)
 			}
-			e.atSleep = func() { t.Fatal("cross-namespace helper took the running-helper polling path") }
+			e.atSleep = func() { t.Fatal("foreign helper entered running-helper polling") }
 			held := e.held(t)
 			before, cols := busyFacts(t, e.dbPath, e.r.ID), e.columns(t, e.r.ID)
 			fence := storefix.ReadLaunchFence(t, e.st, launch.ID)
 
 			_, err := e.c.Pause(context.Background(), api.PauseParams{InstanceID: e.r.ID})
-			if evidence == "released" {
-				if err != nil {
-					t.Fatalf("first pause after helper exit: %v; want verified shutdown", err)
-				}
-				e.assertEnded(t)
-				if cause, open := e.launchEnd(t); cause != "process_exited" || open {
-					t.Errorf("Launch End = %q, open = %t; want process_exited, false", cause, open)
-				}
-			} else {
+			if evidence != "released" && evidence != "tombstone" {
 				assertOneName(t, err, "ErrSpawnNotPausable")
 				if want := exitLeaseRefusal("pause", e.r.ID, issuer.PID); err.Error() != want {
 					t.Errorf("pause refusal = %q; want %q", err, want)
 				}
 				if got := jsonOf(t, api.ErrDetails(err)); got != `{"cause":"owned_process_unverifiable","signal_sent":false}` {
-					t.Errorf("pause err_details = %s; want unchanged unverifiable cause, signal_sent false", got)
+					t.Errorf("pause err_details = %s; want owned_process_unverifiable, signal_sent false", got)
 				}
 				if !reflect.DeepEqual(busyFacts(t, e.dbPath, e.r.ID), before) || !reflect.DeepEqual(e.columns(t, e.r.ID), cols) ||
 					!reflect.DeepEqual(storefix.ReadLaunchFence(t, e.st, launch.ID), fence) {
-					t.Error("refused pause wrote lifecycle, process or delivery facts")
+					t.Error("lease pause refusal changed lifecycle, process or delivery facts")
+				}
+				assertExitRefusedTrail(t, e.r.ID, "pause", "owned_process_unverifiable", "helper", float64(issuer.PID), exitOldNamespace, exitNewNamespace)
+			} else {
+				if err != nil {
+					t.Fatalf("pause with %s lease: %v; want verified shutdown", evidence, err)
+				}
+				e.assertEnded(t)
+				if cause, open := e.launchEnd(t); cause != "process_exited" || open {
+					t.Errorf("Launch End = %q, open = %t; want process_exited, false", cause, open)
 				}
 			}
 			e.assertSignals(t, 0)
@@ -331,21 +442,73 @@ func TestBusySendExitLeaseTombstone(t *testing.T) {
 // TestBusySendExitLeaseKillInformational: b.tdz keeps kill's successful
 // process teardown separate from a held foreign helper's exit refusal.
 func TestBusySendExitLeaseKillInformational(t *testing.T) {
-	// Serial: it replaces the process-wide lease directory and exit namespace reader.
-	directory := exitLeaseDirectory(t)
-	issuer := lcHelper
-	issuer.PIDNamespace = exitOldNamespace
-	l := newLifecycleEnv(t, killRowSpec{State: store.StateWaiting}, procfix.Gone(), issuer)
-	launch := currentLaunch(t, l.dbPath, l.r.ID)
-	holdExitLease(t, directory, l.st, launch.ID, issuer)
-	l.setAfterCall(tmux.CallKillPane, procfix.Gone(), l.r.AgentPID)
-	if res, err := l.c.Kill(api.KillParams{InstanceID: l.r.ID}); err != nil || !res.KillSent {
-		t.Fatalf("kill with a held foreign lease = %+v, %v; want successful teardown", res, err)
+	// Serial: replaces the process-wide lease directory and exit namespace reader.
+	runExitLeaseKill(t, false)
+}
+
+// b.u3s: kill's teardown still succeeds with a held foreign helper; only
+// released/tombstoned evidence permits it to lift custody after renumbering.
+func TestBu3sKillWithRenumberedLeaseDevice(t *testing.T) {
+	// Serial: replaces the process-wide lease directory and exit namespace reader.
+	runExitLeaseKill(t, true)
+}
+
+// runExitLeaseKill retains the original held-helper teardown scenario and
+// shares its checks with b.u3s released, tombstoned and held evidence.
+func runExitLeaseKill(t *testing.T, renumbered bool) {
+	t.Helper()
+	evidenceStates := []string{"held"}
+	if renumbered {
+		evidenceStates = []string{"released", "tombstone", "held"}
 	}
-	assertExitRefusedTrail(t, l.r.ID, "kill", "owned_process_unverifiable", "helper", float64(issuer.PID), exitOldNamespace, exitNewNamespace)
-	fence := storefix.ReadLaunchFence(t, l.st, launch.ID)
-	if !fence.Ended || len(fence.Prompts) != 1 || !fence.Prompts[0].Fenced {
-		t.Errorf("after informational kill: %+v; want logical end with old custody still fenced", fence)
+	for _, evidence := range evidenceStates {
+		t.Run(evidence, func(t *testing.T) {
+			directory := exitLeaseDirectory(t)
+			issuer := lcHelper
+			issuer.PIDNamespace = exitOldNamespace
+			l := newLifecycleEnv(t, killRowSpec{State: store.StateWaiting}, procfix.Gone(), issuer)
+			launch := currentLaunch(t, l.dbPath, l.r.ID)
+			exitLeaseEvidence(t, directory, l.st, launch.ID, issuer, evidence, renumbered)
+			if renumbered {
+				// Separate prior logical End's finalization from physical exit.
+				if _, err := l.st.EndBusySendLaunch(l.r.ID, l.r.Spawn.Identity.Token); err != nil {
+					t.Fatal(err)
+				}
+			}
+			l.setAfterCall(tmux.CallKillPane, procfix.Gone(), l.r.AgentPID)
+			cols, held, issued := l.columns(t, l.r.ID), l.held(t), lcLookup(t, l.c, "lc-0")
+			fence := storefix.ReadLaunchFence(t, l.st, launch.ID)
+
+			res, err := l.c.Kill(api.KillParams{InstanceID: l.r.ID})
+			if err != nil || !res.KillSent {
+				t.Fatalf("kill with %s lease = %+v, %v; want successful teardown", evidence, res, err)
+			}
+			after := storefix.ReadLaunchFence(t, l.st, launch.ID)
+			if !after.Ended {
+				t.Error("kill did not record logical Launch End")
+			}
+			if evidence == "held" {
+				assertExitRefusedTrail(t, l.r.ID, "kill", "owned_process_unverifiable", "helper", float64(issuer.PID), exitOldNamespace, exitNewNamespace)
+				if (renumbered && !reflect.DeepEqual(after, fence)) || len(after.Prompts) != 1 || !after.Prompts[0].Fenced {
+					t.Errorf("held-helper custody changed: %+v; want logical end with original fence", after)
+				}
+			} else {
+				if len(after.Prompts) != 0 {
+					t.Errorf("kill retained unestablished custody after helper release: %+v", after.Prompts)
+				}
+				drainTrail(t)
+				if records := pendTrail(t, "ad.launch.exit_refused", l.r.ID); len(records) != 0 {
+					t.Errorf("kill refused released helper evidence: %+v", records)
+				}
+			}
+			if !reflect.DeepEqual(l.columns(t, l.r.ID), cols) || (renumbered &&
+				(!reflect.DeepEqual(l.held(t), held) || !reflect.DeepEqual(lcLookup(t, l.c, "lc-0"), issued))) {
+				t.Error("kill changed row state, Held Messages or the issued Result")
+			}
+			if len(l.rec.SocketCallsOf(tmux.CallKillPane)) != 1 || len(l.rec.SocketCallsOf(tmux.CallKillSession)) != 1 || len(l.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
+				t.Error("kill did not perform exactly one pane/session teardown with no create")
+			}
+			l.assertNoInput(t)
+		})
 	}
-	l.assertNoInput(t)
 }

@@ -60,7 +60,10 @@ func (s *Store) TakeBusySendHelperLease(launchID string, issuer BusySendIssuer) 
 }
 
 // ProbeBusySendHelperLease reads existing evidence beside the physical store.
-// It creates nothing. A copied or unreadable record supplies no exit proof.
+// It creates nothing. A copy with a different inode or an unreadable record
+// supplies no exit proof. All store sharers must use the same kernel and
+// filesystem inodes; cross-filesystem copies with equal inode numbers and
+// block-level clones are outside this setup.
 func (s *Store) ProbeBusySendHelperLease(launchID string, process BusySendLaunchProcess) BusySendLeaseState {
 	return probeBusySendHelperLease(s.Path(), s.StoreID(), launchID, process)
 }
