@@ -168,11 +168,6 @@ func TestCodexReadinessSyntheticProfileControls(t *testing.T) {
 		t.Run(profile.ID, func(t *testing.T) {
 			f := specimenFor(t, "cr-e37i-fresh-ordinary-1")
 			rebindSyntheticProfile(t, f, profile, "synthetic-profile-control")
-			if profile.ID == currentProfileID || profile.ID == retainedV41ProfileID {
-				// b.erq: retaining v41 must preserve b.xdb's provider acceptance.
-				f.b.Campaign.CodexVersion = "codex-cli 0.179.0"
-				f.Put(f.command(t, "codex-version").Stdout, []byte("codex-cli 0.179.0\n"))
-			}
 			f.save()
 			l, err := Load(f.Root)
 			if err != nil || !reflect.DeepEqual(l.Bundle.Campaign.Contract, profile) {
