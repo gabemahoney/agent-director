@@ -90,7 +90,7 @@ func TestGetReportsUnprovenRequests(t *testing.T) {
 	acked := p.now
 	p.now = p.now.Add(time.Minute)
 
-	row, err := api.Get(p.st, p.view(), p.r.ID)
+	row, err := api.Get(p.reads(), p.view(), p.r.ID)
 
 	if err != nil {
 		t.Fatalf("Get: %v", err)
@@ -113,17 +113,17 @@ func TestGetReportsUnprovenRequests(t *testing.T) {
 		t.Errorf("B in permission_requests = %s; want the same facts as in unproven_requests %s (one read)", open, jsonOf(t, b))
 	}
 
-	c, err := api.GetPermission(p.st, p.view(), api.GetPermissionParams{RequestToken: tokC})
+	c, err := api.GetPermission(p.reads(), p.view(), api.GetPermissionParams{RequestToken: tokC})
 	if err != nil || c.ProvenGoneAt == nil || c.ProvenGoneAt.UnixMilli() != proof.At.UnixMilli() || c.ProvenGoneHow == nil ||
 		*c.ProvenGoneHow != store.ProvenGoneToolRan || c.UnprovenSince != nil {
 		t.Errorf("get-permission C = %s, %v; want proven tool_ran at %v, unproven_since null", jsonOf(t, c), err, proof.At)
 	}
-	ga, err := api.GetPermission(p.st, p.view(), api.GetPermissionParams{RequestToken: tokA})
+	ga, err := api.GetPermission(p.reads(), p.view(), api.GetPermissionParams{RequestToken: tokA})
 	if err != nil || ga.ProvenGoneAt != nil || ga.UnprovenSince == nil || ga.UnprovenSince.UnixMilli() != acked.UnixMilli() {
 		t.Errorf("get-permission A = %s, %v; want unproven since %v", jsonOf(t, ga), err, acked)
 	}
 
-	listed, err := api.List(p.st, p.view(), api.ListParams{})
+	listed, err := api.List(p.reads(), p.view(), api.ListParams{})
 	if err != nil || len(listed.Spawns) != 1 {
 		t.Fatalf("List = %+v, %v; want the one row", listed.Spawns, err)
 	}
@@ -139,7 +139,7 @@ func TestGetReportsUnprovenRequests(t *testing.T) {
 	}
 
 	r7End(t, p)
-	ended, err := api.Get(p.st, p.view(), p.r.ID)
+	ended, err := api.Get(p.reads(), p.view(), p.r.ID)
 	if err != nil || ended.UnprovenRequests == nil || len(ended.UnprovenRequests) != 0 {
 		t.Errorf("Get of the ended row = unproven_requests %v, %v; want []", ended.UnprovenRequests, err)
 	}
@@ -168,7 +168,7 @@ func TestAskUserRowWithRequestOpen(t *testing.T) {
 		t.Fatalf("AskUserQuestion's PreToolUse = %+v, %v; want applied", applied, err)
 	}
 
-	row, err := api.Get(p.st, p.view(), p.r.ID)
+	row, err := api.Get(p.reads(), p.view(), p.r.ID)
 
 	if err != nil || row.State != store.StateAskUser {
 		t.Fatalf("Get = state %q, %v; want ask_user", row.State, err)
@@ -180,12 +180,12 @@ func TestAskUserRowWithRequestOpen(t *testing.T) {
 		t.Errorf("get unproven_requests = %v; want [A]", got)
 	}
 	assertOutstanding(t, row, paSubagentID, "open")
-	listed, err := api.List(p.st, p.view(), api.ListParams{})
+	listed, err := api.List(p.reads(), p.view(), api.ListParams{})
 	if err != nil || len(listed.Spawns) != 1 || listed.Spawns[0].InstanceID != p.r.ID || listed.Spawns[0].State != store.StateAskUser {
 		t.Fatalf("List = %+v, %v; want the one row, ask_user", listed.Spawns, err)
 	}
 	apitest.CheckLightListRow(t, paJSON(t, listed.Spawns[0]))
-	a, err := api.GetPermission(p.st, p.view(), api.GetPermissionParams{RequestToken: tokA})
+	a, err := api.GetPermission(p.reads(), p.view(), api.GetPermissionParams{RequestToken: tokA})
 	if err != nil || a.Decision != nil || a.ProvenGoneAt != nil {
 		t.Errorf("get-permission A = %s, %v; want undecided, not proven gone", jsonOf(t, a), err)
 	}
@@ -210,7 +210,7 @@ func TestOutstandingPromptAnswerKinds(t *testing.T) {
 			if err != nil || !ok {
 				t.Fatalf("RecordPaneIntent = %v, %v", ok, err)
 			}
-			row, err := api.Get(p.st, p.view(), p.r.ID)
+			row, err := api.Get(p.reads(), p.view(), p.r.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -225,7 +225,7 @@ func TestOutstandingPromptAnswerKinds(t *testing.T) {
 			p := newPAEnvAgent(t, tc.agent, tc.subagent)
 			read := func(kind string) {
 				t.Helper()
-				row, err := api.Get(p.st, p.view(), p.r.ID)
+				row, err := api.Get(p.reads(), p.view(), p.r.ID)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -264,7 +264,7 @@ func TestOutstandingPromptLegacyAndEmptyRows(t *testing.T) {
 	e := newLegacyRelayEnv(t, 0)
 	// This legacy request records no hook identity; observe it without a
 	// liveness sweep of the decide fixture's unrecorded agent process.
-	row, err := api.Get(e.s, api.RelayView{Now: func() time.Time { return e.now }, Window: time.Hour}, e.id)
+	row, err := api.Get(e.reads(), api.RelayView{Now: func() time.Time { return e.now }, Window: time.Hour}, e.id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ func TestOutstandingPromptLegacyAndEmptyRows(t *testing.T) {
 				}
 			}
 			st := openDB(t, dbPath)
-			row, err := api.Get(st, api.RelayView{}, id)
+			row, err := api.Get(readStoreForTest(st), api.RelayView{}, id)
 			if err != nil || row.State != tc.state {
 				t.Fatalf("Get = state %q, %v; want %q", row.State, err, tc.state)
 			}
@@ -306,7 +306,7 @@ func TestOutstandingPromptCursorCurrentLaunch(t *testing.T) {
 	p := newPAEnvAgent(t, store.AgentCursor, paSubagentID)
 	// The synthetic binding prepares request facts, not a running gateway.
 	view := api.RelayView{Now: func() time.Time { return p.now }, Window: time.Hour}
-	row, err := api.Get(p.st, view, p.r.ID)
+	row, err := api.Get(p.reads(), view, p.r.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestOutstandingPromptCursorCurrentLaunch(t *testing.T) {
 	if err := apitest.SetPermissionFacts(p.dbPath, pr.RequestID, apitest.PermissionOwner("earlier-launch", pr.OwnerPermissionEpoch)); err != nil {
 		t.Fatal(err)
 	}
-	row, err = api.Get(p.st, view, p.r.ID)
+	row, err = api.Get(p.reads(), view, p.r.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -66,7 +66,7 @@ func TestCodexReadinessNativeAuthority(t *testing.T) {
 			reads := 0
 			// Alter only the returned prepared record: lower-level store validation
 			// must not reject the variant before the API authority guard sees it.
-			s := &readinessWriteStore{Store: e.st, nativeRead: func(ctx context.Context, token string) (*inputdelivery.Launch, error) {
+			s := &readinessWriteStore{Store: e.reads(), nativeRead: func(ctx context.Context, token string) (*inputdelivery.Launch, error) {
 				reads++
 				if err := ctx.Err(); err != nil {
 					return nil, err

@@ -83,7 +83,7 @@ func TestPauseCodexResumedReadinessBeforeFirstInput(t *testing.T) {
 				t.Cleanup(func() { _ = os.RemoveAll(dir) })
 				assertReadiness(t, e.storeID, row.Identity.Token, "watched")
 				writeReadinessMarker(t, filepath.Join(dir, "codex-log", "codex-tui.log"))
-				got, err := api.Get(e.st, api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
+				got, err := api.Get(e.reads(), api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
 				if err != nil || got.State != "waiting" {
 					t.Fatalf("readiness=%+v %v", got, err)
 				}
@@ -209,7 +209,7 @@ func TestPauseCodexReadinessBeforeFirstInput(t *testing.T) {
 			e := newKillEnv(t)
 			r := e.seedRow(t, readinessSpec(e))
 			writeReadinessMarker(t, prepareReadiness(t, r))
-			got, err := api.Get(e.st, api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
+			got, err := api.Get(e.reads(), api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
 			if err != nil || got.State != "waiting" {
 				t.Fatalf("readiness=%+v %v", got, err)
 			}
@@ -373,7 +373,7 @@ func TestPauseCodexPreCheckLostRace(t *testing.T) {
 			t.Errorf("GetSpawn: %v", err)
 			return
 		}
-		if res, err := e.st.SetLivenessNoteIfSameLife(r.ID, row.Snapshot, "written between pause's read and the move"); err != nil || res != store.CondApplied {
+		if res, err := readStoreForTest(e.st).SetLivenessNoteIfSameLife(r.ID, row.Snapshot, "written between pause's read and the move"); err != nil || res != store.CondApplied {
 			t.Errorf("versioned write = %v, %v; want applied", res, err)
 		}
 		mark = trailMark(t)
@@ -431,7 +431,7 @@ func TestPauseCodexWait(t *testing.T) {
 					t.Errorf("GetSpawn: %v", err)
 					return
 				}
-				if res, err := e.st.SetLivenessNoteIfSameLife(r.ID, row.Snapshot, "written between the poll's read and the move"); err != nil || res != store.CondApplied {
+				if res, err := readStoreForTest(e.st).SetLivenessNoteIfSameLife(r.ID, row.Snapshot, "written between the poll's read and the move"); err != nil || res != store.CondApplied {
 					t.Errorf("versioned write = %v, %v; want applied", res, err)
 				}
 				*mark = trailMark(t)
@@ -553,7 +553,7 @@ func TestPauseCodexWaitRecoveryMissing(t *testing.T) {
 					// Even a recorded process exit cannot turn a tmux-based mark
 					// into evidence that recovery ended this launch's process.
 					exit := store.ProcessExit{PID: r.AgentPID, Start: row.Identity.PaneStarttime, AtMillis: e.clock.Now().UnixMilli()}
-					if _, res, _, err := e.st.RecoveryWrites(row).MarkMissingIfSameLifeFrom(r.ID, row.Snapshot, store.EvidenceTmux, exit); err != nil || res != store.CondApplied {
+					if _, res, _, err := readStoreForTest(e.st).RecoveryWrites(row).MarkMissingIfSameLifeFrom(r.ID, row.Snapshot, store.EvidenceTmux, exit); err != nil || res != store.CondApplied {
 						return false, fmt.Sprintf("tmux missing = %v, %v", res, err)
 					}
 				}
@@ -705,7 +705,7 @@ func (e *killEnv) codexOtherLaunch(t *testing.T, r killRow, reuse bool) (bool, s
 	if err != nil {
 		return false, err.Error()
 	}
-	if _, res, err := e.st.MarkEndedIfSameLife(r.ID, row.Snapshot); err != nil || res != store.CondApplied {
+	if _, res, err := readStoreForTest(e.st).MarkEndedIfSameLife(r.ID, row.Snapshot); err != nil || res != store.CondApplied {
 		return false, fmt.Sprintf("move to ended = %v, %v", res, err)
 	}
 	if row, err = e.st.GetSpawn(r.ID); err != nil {

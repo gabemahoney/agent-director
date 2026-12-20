@@ -26854,16 +26854,8 @@ context; never substitute context cancellation or deadline expiry for the cutoff
 
 <a id="store-zero-wait-test-budget"></a>
 
-Real-store tests whose zero-wait execution time is incidental MUST reuse
-`Store.WithImmediateWorkBudgetForTest(d)` rather than depend on wall-clock
-speed. A positive `d` replaces the execution budget for zero-wait writes and
-single-row reads on this borrowed view; a non-positive value restores the
-one-second default. Collection reads have no fixed execution budget.
-The view shares its owner's pool: never `Close` it. Derived views, including
-`WithContext`, retain the override; production never sets it. It changes neither
-`connGrab` admission, the zero SQLite lock allowance, positive or
-`DefaultLockWait` waits, nor enclosing deadlines. Never use it to test the
-production one-second allowance itself.
+For Store and Client test-budget views, see the
+[test-harness registration](architecture-test-harness.md#zero-wait-execution-budget-views-reusable-test-fixtures).
 
 Observe progress with the shared finite watchdog and a final predicate check
 (`waitRequestTerminal`); await guard results without non-blocking samples or

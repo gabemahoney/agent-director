@@ -28,6 +28,8 @@ func TestCursorReadsWithBlockedTrail(t *testing.T) {
 		verb := tc.verb
 		t.Run(fmt.Sprintf("%s/caller=%s", verb, tc.callerContext), func(t *testing.T) {
 			e, c, b, token := cursorReadLaunch(t)
+			// b.p85: pin production return timing and the original caller deadline.
+			api.SetImmediateWorkBudgetForTest(c, 0)
 			e.pc.Set(b.GatewayPID, procfix.Gone())
 			e.pc.Set(b.RuntimePID, procfix.Alive(b.RuntimeStart))
 			before := e.columns(t, b.InstanceID)

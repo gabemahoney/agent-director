@@ -6,13 +6,18 @@ package api_test
 // (apitest.CheckDisplayedStateContract). Other states can have open prompts.
 
 import (
+	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/sqliteobserve"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
@@ -57,6 +62,29 @@ func TestPermissionRequestStaysCheckPermission(t *testing.T) {
 					e.id, token = id, seed.RequestToken
 				}
 				c := needsIntelligenceClient(t, e, 0, timeout)
+				var inStatus, statusPermissionRead atomic.Bool
+				stop, err := api.ObserveClientSQLiteForTest(c, func(d driver.Driver) driver.Driver {
+					return sqliteobserve.Wrap(d, sqliteobserve.Hooks{Before: func(ctx context.Context, q string) error {
+						// b.p85: Status also needs the incidental read allowance.
+						if inStatus.Load() && strings.HasPrefix(q, "SELECT ") && strings.Contains(q, "FROM permission_requests pr") && strings.Contains(q, "WHERE pr.instance_id = ?") {
+							statusPermissionRead.Store(true)
+							if deadline, ok := ctx.Deadline(); !ok || !deadline.After(time.Now().Add(1100*time.Millisecond)) {
+								t.Errorf("Status permission SQL deadline = %v (bounded=%v); want more than 1.1s", deadline, ok)
+							}
+						}
+						return nil
+					}})
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					if err := stop(ctx); err != nil {
+						t.Error(err)
+					}
+				})
 				first := time.Duration(config.DefaultNeedsIntelligenceTimeoutSeconds) * time.Second
 				if timeout > 0 {
 					first = time.Duration(timeout) * time.Second
@@ -64,9 +92,15 @@ func TestPermissionRequestStaysCheckPermission(t *testing.T) {
 				for _, wait := range []time.Duration{first, 24 * time.Hour} {
 					e.now = start.Add(wait)
 					label := fmt.Sprintf("wait %s", wait)
+					statusPermissionRead.Store(false)
+					inStatus.Store(true)
 					st, err := c.Status(e.id)
+					inStatus.Store(false)
 					if err != nil {
 						t.Fatal(err)
+					}
+					if !statusPermissionRead.Load() {
+						t.Error("Status never reached its permission SQL")
 					}
 					apitest.CheckRealStateWire(t, label+" status", zpvJSON(t, st), "status", store.StateCheckPermission, "")
 					row, err := c.Get(e.id)

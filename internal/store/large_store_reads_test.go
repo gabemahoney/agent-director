@@ -32,10 +32,11 @@ var fd9Historical struct {
 }
 
 type fd9Store struct {
-	s     *store.Store
-	path  string
-	ids   []string
-	owner *testing.T
+	s        *store.Store
+	path     string
+	ids      []string
+	owner    *testing.T
+	deadline time.Time
 }
 
 func newFD9Store(t *testing.T) fd9Store {
@@ -81,6 +82,7 @@ func newFD9Store(t *testing.T) fd9Store {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	f.deadline, _ = ctx.Deadline()
 	f.s = f.s.WithContext(ctx)
 	t.Cleanup(cancel)
 	t.Cleanup(func() { _ = f.s.Close() })
@@ -102,9 +104,13 @@ func fd9ParkedRead[T any](t *testing.T, f fd9Store, match func(string) bool, bef
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	// The shared handle outlives subcases. Attach replacement-DB cleanup to
 	// its owning test, while stopping callbacks after each individual read.
-	stop := store.ObservePromptRowsForTest(f.owner, f.s, f.path, before, func(_ context.Context, q string, err error) {
+	stop := store.ObservePromptRowsForTest(f.owner, f.s, f.path, before, func(ctx context.Context, q string, err error) {
 		if err == nil && match(q) {
 			once.Do(func() {
+				// b.p85: incidental-work views must not hide a fixed collection deadline.
+				if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(f.deadline) {
+					t.Errorf("collection SQL deadline = %v (bounded=%v); want caller deadline %v", deadline, ok, f.deadline)
+				}
 				close(entered)
 				start := time.Now()
 				timer := time.AfterFunc(delay, unblock)

@@ -61,7 +61,7 @@ func TestAdviceFollow_F8_ListNegativeLimit(t *testing.T) {
 	}
 
 	for _, f := range []struct{ limit, rows int }{{0, 2}, {1, 1}} {
-		res, err := api.List(e.st, api.RelayView{}, api.ListParams{Limit: f.limit})
+		res, err := api.List(e.reads(), api.RelayView{}, api.ListParams{Limit: f.limit})
 		if err != nil || len(res.Spawns) != f.rows {
 			t.Errorf("list with limit %d = %d rows, %v; want %d rows", f.limit, len(res.Spawns), err, f.rows)
 		}
