@@ -54,7 +54,7 @@ func TestListFilters(t *testing.T) {
 	s, _ := apitest.SeedListFixture(t)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res, err := api.List(s, api.RelayView{}, tc.p)
+			res, err := api.List(readStoreForTest(s), api.RelayView{}, tc.p)
 			if err != nil {
 				t.Fatalf("List: %v", err)
 			}
@@ -208,7 +208,7 @@ func TestListShowsRowAgent(t *testing.T) {
 		{[]string{"only=codex"}, []string{"row-codex"}},
 		{[]string{"team=core", "only=claude"}, []string{"row-claude"}},
 	} {
-		res, err := api.List(s, api.RelayView{}, api.ListParams{Labels: tc.labels})
+		res, err := api.List(readStoreForTest(s), api.RelayView{}, api.ListParams{Labels: tc.labels})
 		if err != nil {
 			t.Fatalf("List(labels %v): %v", tc.labels, err)
 		}
@@ -224,7 +224,7 @@ func TestListShowsRowAgent(t *testing.T) {
 			t.Errorf("List(labels %v) = %v; want %v", tc.labels, ids, tc.want)
 		}
 	}
-	res, err := api.List(s, api.RelayView{}, api.ListParams{})
+	res, err := api.List(readStoreForTest(s), api.RelayView{}, api.ListParams{})
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
@@ -335,7 +335,7 @@ func TestListFinalRefreshBusyKeepsCompleteRow(t *testing.T) {
 	sort.Strings(wantIDs)
 	for _, id := range wantIDs {
 		// No process checker: this baseline cannot supply list's probe.
-		row, err := api.Get(e.st, api.RelayView{Now: view.Now}, id)
+		row, err := api.Get(e.reads(), api.RelayView{Now: view.Now}, id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -344,7 +344,7 @@ func TestListFinalRefreshBusyKeepsCompleteRow(t *testing.T) {
 		}
 		expected[id] = row
 	}
-	s := &finalRefreshBusyStore{Store: e.st}
+	s := &finalRefreshBusyStore{Store: e.reads()}
 	_, _, committed := apitest.RepeatUntilCommitted(func() bool {
 		before := s.refreshes
 		got, err := api.List(s, view, api.ListParams{Labels: []string{"team=recovery"}})
@@ -384,7 +384,7 @@ func TestListFinalRefreshBusyKeepsCompleteRow(t *testing.T) {
 	// get cannot supply or redate the process confirmation missing from list.
 	getAt := listAt.Add(time.Minute)
 	for _, id := range wantIDs {
-		got, err := api.Get(e.st, api.RelayView{Now: func() time.Time { return getAt }}, id)
+		got, err := api.Get(e.reads(), api.RelayView{Now: func() time.Time { return getAt }}, id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -420,7 +420,7 @@ func TestListRecoversDeadAgentBeforeGet(t *testing.T) {
 	var saved store.Spawn
 	attempts, _, _ := apitest.RepeatUntilCommitted(func() bool {
 		var err error
-		listed, err = api.List(e.st, api.RelayView{Procs: e.pc, Now: func() time.Time { return listAt }},
+		listed, err = api.List(e.reads(), api.RelayView{Procs: e.pc, Now: func() time.Time { return listAt }},
 			api.ListParams{State: []string{store.StateWorking}, Labels: []string{"team=recovery"}, Limit: 1})
 		if err != nil || listed.Spawns == nil || len(listed.Spawns) != 1 || listed.Spawns[0].InstanceID != r.ID {
 			t.Fatalf("list lost selected row under original filter/limit: %+v, %v", listed, err)
@@ -433,7 +433,7 @@ func TestListRecoversDeadAgentBeforeGet(t *testing.T) {
 	})
 	getAt := listAt.Add(time.Minute)
 	readback := api.RelayView{Now: func() time.Time { return getAt }} // no Procs or other recovery provider
-	got, err := api.Get(e.st, readback, r.ID)
+	got, err := api.Get(e.reads(), readback, r.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +451,7 @@ func TestListRecoversDeadAgentBeforeGet(t *testing.T) {
 	}
 	// The same get cannot recover an unselected dead agent: neither the list
 	// filter nor the later read may silently broaden the recovery scope.
-	untouched, err := api.Get(e.st, readback, control.ID)
+	untouched, err := api.Get(e.reads(), readback, control.ID)
 	if err != nil || untouched.State != store.StateWorking || untouched.EndedAt != nil ||
 		untouched.ProcessLiveness != store.ProcessUnknown ||
 		conf(untouched.Confirmations.ProcessLiveness) != unknownRecord(store.ReasonNoEvidence) ||

@@ -142,7 +142,7 @@ type Client struct {
 	closed                bool
 }
 
-// readStore returns the Store for Client Get, GetMany, List and Status reads:
+// readStore returns the Store for Client Get, GetMany, List, Status and GetPermission reads:
 // c.st itself unless a test set a positive incidental read budget (b.p85).
 // See docs/architecture-test-harness.md "Zero-wait execution budget views".
 func (c *Client) readStore() *store.Store {

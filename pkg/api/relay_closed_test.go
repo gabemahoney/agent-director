@@ -37,7 +37,7 @@ var (
 		if err != nil {
 			t.Fatalf("GetSpawn: %v", err)
 		}
-		if _, res, err := e.s.MarkMissingIfSameLife(e.id, sp.Snapshot); err != nil || res != store.CondApplied {
+		if _, res, err := readStoreForTest(e.s).MarkMissingIfSameLife(e.id, sp.Snapshot); err != nil || res != store.CondApplied {
 			t.Fatalf("mark = %v, %v", res, err)
 		}
 	}
@@ -163,7 +163,7 @@ func TestClosedRequestDelivery(t *testing.T) {
 			if _, _, ack, err := e.s.AckRelayDecision(e.id, storefix.TestRequestTokenA, e.now, store.DefaultLockWait, nil); err != nil || ack {
 				t.Fatalf("closed request acquired new acknowledgement: %v %v", ack, err)
 			}
-			res := e.getPermission(t, e.s)
+			res := e.getPermission(t, e.reads())
 			fromGet := e.listed(t)
 
 			if res.Delivery != tc.want || aliveIs(res.HookAlive) != tc.alive || !res.ConfirmBy.Equal(e.settled) {

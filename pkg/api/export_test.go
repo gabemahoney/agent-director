@@ -252,7 +252,7 @@ func SetStoreContextForTest(c *Client, ctx context.Context) (restore func()) {
 	return func() { c.st = original }
 }
 
-// SetImmediateWorkBudgetForTest sets c's Get/GetMany/List/Status incidental read
+// SetImmediateWorkBudgetForTest sets c's Get/GetMany/List/Status/GetPermission incidental read
 // budget; d <= 0 uses production. Public Client tests must reuse it, and tests
 // pinning the production allowance must opt out with d <= 0 (b.p85).
 // Configure before any call, observer or worker; restore only after joining work.

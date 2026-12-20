@@ -18,6 +18,7 @@ import (
 
 // b.xdb/R3-1: acquire the actual competing pool lease precisely at readiness's
 // launch read. The response must return while that connection remains held.
+// b.p85: the held-pool admission and caller-deadline controls read through the owner.
 func TestCodexReadinessPoolAdmissionBounded(t *testing.T) {
 	// Serial: real deadline/lease bounds run outside the parallel fixture wave.
 	for _, verb := range []string{"status", "get", "list", "sweep", "sweep tighter deadline"} {

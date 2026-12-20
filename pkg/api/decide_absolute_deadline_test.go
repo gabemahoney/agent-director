@@ -56,7 +56,7 @@ func TestDecideAbsoluteContextSurvivesParkedPhase(t *testing.T) {
 	if _, _, err := e.decideWith(t, e.s, "allow", ptr(int64(5000)), nil); err != nil {
 		t.Fatalf("deliberate fresh-budget decision: %v", err)
 	}
-	got := e.getPermission(t, e.s)
+	got := e.getPermission(t, e.reads())
 	if got.Decision == nil || *got.Decision != "allow" || got.RequestToken != storefix.TestRequestTokenA {
 		t.Fatalf("public inspection after fresh-budget call=%+v", got)
 	}

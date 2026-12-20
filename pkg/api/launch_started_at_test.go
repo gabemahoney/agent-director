@@ -370,8 +370,8 @@ func TestLaunchStartedAtStatusNarrowRead(t *testing.T) {
 		wantMillis int64
 		wantJSON   string
 	}{
-		{"real store", s, "narrow-pending", launchFracMillis, launchFracJSON},
-		{"real store, labels unparsable", s, "narrow-bad-labels", launchFracMillis, launchFracJSON},
+		{"real store", readStoreForTest(s), "narrow-pending", launchFracMillis, launchFracJSON},
+		{"real store, labels unparsable", readStoreForTest(s), "narrow-bad-labels", launchFracMillis, launchFracJSON},
 		{"GetSpawnState only", stateOnlyStore{state: store.StatePending}, "narrow-pending", 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

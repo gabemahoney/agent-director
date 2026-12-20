@@ -36,7 +36,7 @@ func TestClaudeContextOnDemandHistoryAndCapacity(t *testing.T) {
 		for _, view := range []interface {
 			api.StatusStore
 			api.GetStore
-		}{s, s.WithCursorMissingReads(nil)} {
+		}{readStoreForTest(s), readStoreForTest(s).WithCursorMissingReads(nil)} {
 			status, err := api.Status(view, api.RelayView{}, id)
 			if err != nil {
 				t.Fatal(err)
@@ -93,7 +93,7 @@ func TestClaudeVisibleChildUsesOwnTranscriptAndCapacity(t *testing.T) {
 				want = child.Expected
 			}
 			assertContext(t, result.Subagents[0].Context, want)
-			status, err := api.Status(s, api.RelayView{}, id)
+			status, err := api.Status(readStoreForTest(s), api.RelayView{}, id)
 			if err != nil {
 				t.Fatal(err)
 			}

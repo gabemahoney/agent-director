@@ -419,7 +419,7 @@ func TestResumeLostReplyPublicationPreservesSuccess(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, res, err := e.st.MarkMissingIfSameLife(r.ID, row.Snapshot); err != nil || res != store.CondApplied {
+					if _, res, err := readStoreForTest(e.st).MarkMissingIfSameLife(r.ID, row.Snapshot); err != nil || res != store.CondApplied {
 						t.Fatalf("finish replaced launch=%v,%v", res, err)
 					}
 					row, err = e.st.GetSpawn(r.ID)
@@ -501,7 +501,7 @@ func TestResumeLostReplyPublicationPreservesSuccess(t *testing.T) {
 					e.pc.Set(srv.PID, procfix.Alive(apitest.LinuxProcStarttime))
 					e.pc.Set(created.Panes[0].PID, procfix.Alive(apitest.DarwinProcStarttime))
 					e.rec.SetCapture(e.socket, created.Panes[0].ID, "launch awaiting report-in")
-					if got, err := api.Get(e.st, api.RelayView{}, r.ID); err != nil || got.State != store.StatePending {
+					if got, err := api.Get(e.reads(), api.RelayView{}, r.ID); err != nil || got.State != store.StatePending {
 						t.Fatalf("inspection get=%+v,%v", got, err)
 					}
 					if got, err := e.c.ReadPane(api.ReadPaneParams{InstanceID: r.ID}); err != nil || got.Pane != "launch awaiting report-in" {

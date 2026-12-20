@@ -138,7 +138,7 @@ func assertCodexReadinessTransition(t *testing.T, st *store.Store, pc *procfix.C
 	}
 	pc.Set(before.Identity.PanePID, procfix.Alive(before.Identity.PaneStarttime))
 	view := api.RelayView{Procs: pc, Now: now}
-	if got, err := api.Get(st, view, id); err != nil || got.State != "pending" || got.ReadinessUnavailable != "" {
+	if got, err := api.Get(readStoreForTest(st), view, id); err != nil || got.State != "pending" || got.ReadinessUnavailable != "" {
 		t.Fatalf("before marker: %+v, %v; want pending without readiness_unavailable", got, err)
 	}
 	logDir := filepath.Join(dir, "codex-log")
@@ -150,7 +150,7 @@ func assertCodexReadinessTransition(t *testing.T, st *store.Store, pc *procfix.C
 		logDir = native.EvidenceDir
 	}
 	writeReadinessMarker(t, filepath.Join(logDir, "codex-tui.log"))
-	got, err := api.Get(st, view, id)
+	got, err := api.Get(readStoreForTest(st), view, id)
 	if err != nil || got.State != "waiting" || got.FamilyState != "waiting" || got.ReadinessUnavailable != "" {
 		t.Fatalf("own marker and live process: %+v, %v; want waiting without readiness_unavailable", got, err)
 	}

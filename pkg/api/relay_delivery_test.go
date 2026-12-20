@@ -59,6 +59,9 @@ type relayEnv struct {
 	settled time.Time
 }
 
+// reads borrows a fresh incidental read view; reuse readStoreForTest's rules.
+func (e *relayEnv) reads() *store.Store { return readStoreForTest(e.s) }
+
 // newRelayEnv seeds a relayEnv whose hook recorded identity hook and runs
 // alive with that identity.
 func newRelayEnv(t *testing.T, hook store.ProcessIdentity) *relayEnv {
@@ -116,11 +119,11 @@ func (e *relayEnv) getPermission(t *testing.T, s api.GetPermissionStore) api.Get
 // and returns get's sole open request (nil when no request awaits an answer).
 func (e *relayEnv) listed(t *testing.T) *api.PermissionRequestInfo {
 	t.Helper()
-	row, err := api.Get(e.s, e.view(), e.id)
+	row, err := api.Get(e.reads(), e.view(), e.id)
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	res, err := api.List(e.s, e.view(), api.ListParams{})
+	res, err := api.List(e.reads(), e.view(), api.ListParams{})
 	if err != nil || len(res.Spawns) != 1 {
 		t.Fatalf("List = %+v, %v; want the one row", res.Spawns, err)
 	}
@@ -215,7 +218,7 @@ func TestDeliveryRule14Table(t *testing.T) {
 			}
 
 			fromGet := e.listed(t)
-			res := e.getPermission(t, e.s)
+			res := e.getPermission(t, e.reads())
 
 			if res.Delivery != tc.want || aliveIs(res.HookAlive) != tc.alive || !res.ConfirmBy.Equal(e.settled) ||
 				res.ToolUseID == nil || *res.ToolUseID != "toolu_01" {
@@ -268,7 +271,7 @@ func TestReaderJudgesTheHookBeforeItsRecord(t *testing.T) {
 		t.Fatalf("decide: %v", err)
 	}
 	reads := 0
-	res := e.getPermission(t, getPermissionReadsTwice{Store: e.s, reads: &reads, between: func() {
+	res := e.getPermission(t, getPermissionReadsTwice{Store: e.reads(), reads: &reads, between: func() {
 		if _, _, ok, err := e.s.AckRelayDecision(e.id, storefix.TestRequestTokenA, e.now, store.DefaultLockWait, nil); err != nil || !ok {
 			t.Errorf("the hook's ack = %v, %v", ok, err)
 		}
@@ -340,7 +343,7 @@ func TestOutstandingPromptsShareFirstFallback(t *testing.T) {
 	}
 	e.pc.Set(relayEnvHook.PID, procfix.Gone())
 	attempts, elapsed, committed := apitest.RepeatUntilCommitted(func() bool {
-		row, err := api.Get(e.s, e.view(), e.id)
+		row, err := api.Get(e.reads(), e.view(), e.id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -412,7 +415,7 @@ func TestOutstandingPromptsAckBetweenSamples(t *testing.T) {
 		t.Fatalf("decide = %v, %v", ok, err)
 	}
 	acked := false
-	s := &readLeaseStore{observationReader: e.s, afterFirst: func() error {
+	s := &readLeaseStore{observationReader: e.reads(), afterFirst: func() error {
 		_, _, ok, err := e.s.AckRelayDecision(e.id, storefix.TestRequestTokenA, e.now, store.DefaultLockWait, nil)
 		if err != nil || !ok {
 			return fmt.Errorf("ack = %v, %v", ok, err)
@@ -421,7 +424,7 @@ func TestOutstandingPromptsAckBetweenSamples(t *testing.T) {
 		e.pc.Set(relayEnvHook.PID, procfix.Gone())
 		return nil
 	}}
-	row, err := api.Get(&ackBetweenSamplesFamilyStore{readLeaseStore: s, family: e.s}, e.view(), e.id)
+	row, err := api.Get(&ackBetweenSamplesFamilyStore{readLeaseStore: s, family: e.reads()}, e.view(), e.id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +483,7 @@ func (s *familyBoundaryStore) ReadFamilyPrompts(id string, wait time.Duration) (
 func TestFamilyPromptsReadAfterOwnRequests(t *testing.T) {
 	t.Parallel()
 	e := newRelayEnvAgent(t, relayEnvHook, store.AgentCodex)
-	s := &familyBoundaryStore{narrowRecoveryStore: &narrowRecoveryStore{s: e.s}, beforeFamily: func() {
+	s := &familyBoundaryStore{narrowRecoveryStore: &narrowRecoveryStore{s: e.reads()}, beforeFamily: func() {
 		if ok, err := e.s.DecidePermissionRequest(e.id, storefix.TestRequestTokenA, "allow", "", store.WriterProcessDecide); err != nil || !ok {
 			t.Fatalf("decide = %v, %v", ok, err)
 		}
@@ -515,7 +518,7 @@ func TestFamilyPromptsUseFinalRelayOffContainer(t *testing.T) {
 	t.Parallel()
 	e := newRelayEnv(t, relayEnvHook)
 	offPermission(t, e.s, e.dbPath, e.id, true)
-	s := &familyBoundaryStore{narrowRecoveryStore: &narrowRecoveryStore{s: e.s}, afterFamily: func() {
+	s := &familyBoundaryStore{narrowRecoveryStore: &narrowRecoveryStore{s: e.reads()}, afterFamily: func() {
 		if err := storefix.WithSeedPane(e.dbPath, e.id, func(gate store.HookGate) error {
 			gate.Event = "SubagentStop"
 			n, err := e.s.ProveRelayOffPromptsGone(e.id, gate, store.RequestProof{
@@ -581,7 +584,7 @@ func TestFamilyPromptReadFailures(t *testing.T) {
 	t.Parallel()
 	e := newRelayEnv(t, relayEnvHook)
 	wantErr := fmt.Errorf("family read: %w", sql.ErrConnDone)
-	s := &familyBoundaryStore{narrowRecoveryStore: &narrowRecoveryStore{s: e.s}, familyErr: wantErr}
+	s := &familyBoundaryStore{narrowRecoveryStore: &narrowRecoveryStore{s: e.reads()}, familyErr: wantErr}
 	list, err := api.List(s, e.view(), api.ListParams{})
 	if err != wantErr || jsonOf(t, list) != `{"spawns":[]}` {
 		t.Errorf("family List failure = %s, %v; want original error and empty list", jsonOf(t, list), err)
@@ -928,7 +931,7 @@ func TestFamilyPromptsAbsentCapability(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			s := &narrowRecoveryStore{s: e.s}
+			s := &narrowRecoveryStore{s: e.reads()}
 			list, err := api.List(s, e.view(), api.ListParams{})
 			if err != nil || len(list.Spawns) != 1 || list.Spawns[0].InstanceID != e.id || list.Spawns[0].State != state {
 				t.Fatalf("custom List = %+v, %v", list, err)
@@ -982,7 +985,7 @@ func TestFamilyPromptsDoNotRecordDescendantFallback(t *testing.T) {
 		t.Fatalf("fixture already has fallback facts: %+v", before)
 	}
 	// b.p85: direct public reads have incidental work too; never close this view.
-	readStore := p.st.WithImmediateWorkBudgetForTest(30 * time.Second)
+	readStore := p.reads()
 	readAncestor := func(many bool, wantGone *time.Time) {
 		t.Helper()
 		var row api.SpawnRow
@@ -1033,6 +1036,7 @@ func TestFamilyPromptsDoNotRecordDescendantFallback(t *testing.T) {
 // with the request fallen back and no hook_gone_at; list returns a Light Row.
 // All write none; once the lock is free a reader records hook_gone_at, and
 // later readers report that first instant.
+// b.p85: the held-writer reads and their elapsed bounds keep production Stores.
 func TestReadersNeverWaitForTheWriteLock(t *testing.T) {
 	t.Parallel()
 	p := newPAEnv(t)
@@ -1156,6 +1160,7 @@ func TestReadersNeverWaitForTheWriteLock(t *testing.T) {
 // get-permission has read the request, the reader does not wait for it: it
 // returns at once with the request fallen back and no hook_gone_at, having
 // written none; once the connection is free a reader records it.
+// b.p85: keep the slow owning Store for this held-pool deadline control.
 func TestReaderSkipsHookGoneWhileTheConnectionIsHeld(t *testing.T) {
 	t.Parallel()
 	e := newRelayEnv(t, relayEnvHook)
@@ -1310,7 +1315,7 @@ func TestReadersSkipFallbackWritesThatStoreNothing(t *testing.T) {
 				// race under load, so it repeats at the same injected time until
 				// its write is stored (t2.sp6.2z.rd PM-E2); read 2 runs once.
 				tries, elapsed, ok := apitest.RepeatUntilCommitted(func() bool {
-					s = &readLeaseStore{observationReader: e.s}
+					s = &readLeaseStore{observationReader: e.reads()}
 					if err := tc.read(e, s); err != nil {
 						t.Fatalf("read %d: %v", i+1, err)
 					}
@@ -1367,7 +1372,7 @@ func TestPreV7RequestsFallBackByTime(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetSpawn: %v", err)
 		}
-		if _, res, err := s.MarkMissingIfSameLife("id-d-1", sp.Snapshot); err != nil || res != store.CondApplied {
+		if _, res, err := readStoreForTest(s).MarkMissingIfSameLife("id-d-1", sp.Snapshot); err != nil || res != store.CondApplied {
 			t.Fatalf("mark = %v, %v", res, err)
 		}
 	}
@@ -1405,7 +1410,7 @@ func TestPreV7RequestsFallBackByTime(t *testing.T) {
 			view := api.RelayView{Procs: procfix.New(), PIDNamespace: func() (string, bool) { return relayNS, true },
 				Now: func() time.Time { return now }, Window: window}
 
-			res, err := api.GetPermission(s, view, api.GetPermissionParams{RequestToken: storefix.TestRequestTokenA})
+			res, err := api.GetPermission(readStoreForTest(s), view, api.GetPermissionParams{RequestToken: storefix.TestRequestTokenA})
 
 			if err != nil || res.Delivery != tc.want || res.HookAlive != nil || !res.ConfirmBy.Equal(confirmBy) {
 				t.Errorf("get-permission = delivery %q, hook_alive %s, confirm_by %v, %v; want %q, null, %v",
@@ -1425,13 +1430,13 @@ func TestDeliveryFactsOnTheWire(t *testing.T) {
 	t.Parallel()
 	e := newRelayEnv(t, store.ProcessIdentity{})
 	fromGet := e.listed(t)
-	row, err := api.Get(e.s, e.view(), e.id)
+	row, err := api.Get(e.reads(), e.view(), e.id)
 	if err != nil || len(row.UnprovenRequests) != 1 {
 		t.Fatalf("Get = unproven_requests %+v, %v; want request A", row.UnprovenRequests, err)
 	}
 	facts := []string{"delivery", "confirm_by", "hook_alive", "hook_gone_at", "attempted_decision", "attempted_at", "tool_use_id",
 		"pane_answer", "pane_as", "proven_gone_at", "proven_gone_how", "unproven_since"}
-	for name, v := range map[string]any{"get-permission": e.getPermission(t, e.s), "get's request": fromGet,
+	for name, v := range map[string]any{"get-permission": e.getPermission(t, e.reads()), "get's request": fromGet,
 		"get's unproven request": row.UnprovenRequests[0]} {
 		var m map[string]any
 		if err := json.Unmarshal([]byte(jsonOf(t, v)), &m); err != nil {
@@ -1525,7 +1530,7 @@ func TestRelayNarrowReadPersistsHookLoss(t *testing.T) {
 			e := newRelayEnv(t, relayEnvHook)
 			e.pc.Set(relayEnvHook.PID, procfix.Gone())
 			before := e.request(t)
-			s := &narrowRecoveryStore{s: e.s}
+			s := &narrowRecoveryStore{s: e.reads()}
 			readAt := e.now
 			var row api.SpawnRow
 			var err error
@@ -1570,7 +1575,7 @@ func TestRelayNarrowReadPersistsLateHookLoss(t *testing.T) {
 			e := newRelayEnv(t, relayEnvHook)
 			readAt := e.now
 			before := map[string]store.PermissionRow{storefix.TestRequestTokenA: e.request(t)}
-			s := &narrowRecoveryStore{s: e.s}
+			s := &narrowRecoveryStore{s: e.reads()}
 			admitted := false
 			s.beforeRefresh = func() {
 				if len(s.recorded) != 0 {
@@ -1656,7 +1661,7 @@ func TestListPersistsFallbackBeforeGet(t *testing.T) {
 			listAt := e.now
 			var stored store.PermissionRow
 			tries, elapsed, committed := apitest.RepeatUntilCommitted(func() bool {
-				rows, err := api.List(e.s, e.view(), api.ListParams{})
+				rows, err := api.List(e.reads(), e.view(), api.ListParams{})
 				if err != nil || len(rows.Spawns) != 1 || rows.Spawns[0].InstanceID != e.id || rows.Spawns[0].State != state {
 					t.Fatalf("list = %+v, %v; want %s in %s", rows.Spawns, err, e.id, state)
 				}
@@ -1669,7 +1674,7 @@ func TestListPersistsFallbackBeforeGet(t *testing.T) {
 			}
 
 			e.now = listAt.Add(time.Minute)
-			row, err := api.Get(e.s, e.view(), e.id)
+			row, err := api.Get(e.reads(), e.view(), e.id)
 			if err != nil || row.State != state || len(row.UnprovenRequests) != 1 {
 				t.Fatalf("get readback = %+v, %v; want one unproven request in %s", row, err, state)
 			}

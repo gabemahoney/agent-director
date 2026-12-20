@@ -186,7 +186,7 @@ func TestPauseUncoveredCodexChangedBeforeSignal(t *testing.T) {
 					identity := row.Identity
 					identity.PanePID++
 					e.pc.Set(identity.PanePID, procfix.Alive(identity.PaneStarttime))
-					if res, _, err := e.st.AdoptIdentityIfSameLife(e.r.ID, row.Snapshot, identity); err != nil || res != store.CondApplied {
+					if res, _, err := readStoreForTest(e.st).AdoptIdentityIfSameLife(e.r.ID, row.Snapshot, identity); err != nil || res != store.CondApplied {
 						t.Fatalf("identity change = %v, %v; want applied", res, err)
 					}
 				}

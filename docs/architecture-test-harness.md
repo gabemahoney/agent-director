@@ -8,9 +8,11 @@ Child helpers set their own lease-directory override when one is needed.
 
 ## Zero-wait execution budget views (reusable test fixtures)
 
-- Public Client tests MUST reuse the 30 s incidental zero-wait default for `Get`, `GetMany`, `List` and `Status` in the `pkg/api` test binary; normal builds use production timing.
+- Public Client tests MUST reuse the 30 s incidental zero-wait default for `Get`, `GetMany`, `List`, `Status` and `GetPermission` in the `pkg/api` test binary; normal builds use production timing.
   Production-timing pins MUST call [`api.SetImmediateWorkBudgetForTest(c, 0)`](../pkg/api/export_test.go) before any work; see its configure/restore rules and [`readStore`](../pkg/api/client.go).
-- Direct-Store tests whose zero-wait execution time is incidental MUST follow [Store test operation budgets](#store-test-operation-budgets-reusable-test-fixture) and the [`Store.WithImmediateWorkBudgetForTest(d)`](../internal/store/lockwait.go) doc comment's ownership rules.
+- Direct-Store tests in `pkg/api` whose zero-wait time is incidental MUST read through [`readStoreForTest(owner)`](../pkg/api/get_test.go) or the fixture's [`reads()`](../pkg/api/kill_fixture_test.go); production-timing or contention pins MUST read through the owner.
+  Each call returns a fresh borrowed view: never `Close` it or cache it across `store.ObserveSQLiteForTest` installation or stop; owners keep `Close` and observers.
+- Direct-Store tests in `internal/store` whose zero-wait execution time is incidental MUST follow [Store test operation budgets](#store-test-operation-budgets-reusable-test-fixture) and the [`Store.WithImmediateWorkBudgetForTest(d)`](../internal/store/lockwait.go) doc comment's ownership rules.
 
 Collection-execution pins MUST still assert that the SQL context keeps only the caller's deadline, if any.
 

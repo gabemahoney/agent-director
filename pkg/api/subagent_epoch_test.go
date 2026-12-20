@@ -74,7 +74,7 @@ func TestSubagentEpochDecideAndReaders(t *testing.T) {
 			api.SetSelfPIDNSForTest(c, func() (string, bool) { return relayNS, true })
 			checkReads := func(delivery string) {
 				t.Helper()
-				one, err := api.Get(p.st, p.view(), p.r.ID)
+				one, err := api.Get(p.reads(), p.view(), p.r.ID)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -96,7 +96,7 @@ func TestSubagentEpochDecideAndReaders(t *testing.T) {
 						t.Errorf("child in unproven_requests = %+v; want %s, live, no proof", child, delivery)
 					}
 				}
-				pr, err := api.GetPermission(p.st, p.view(), api.GetPermissionParams{RequestToken: token})
+				pr, err := api.GetPermission(p.reads(), p.view(), api.GetPermissionParams{RequestToken: token})
 				if err != nil || pr.Delivery != delivery || pr.ProvenGoneAt != nil || aliveIs(pr.HookAlive) != "true" {
 					t.Errorf("GetPermission = %+v, %v; want %s with no proof", pr, err, delivery)
 				}
