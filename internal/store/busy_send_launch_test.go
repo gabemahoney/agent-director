@@ -1331,9 +1331,11 @@ func TestBusySendAdoptionPublishesCandidate(t *testing.T) {
 				row := busyLaunchRow(t, s, id)
 				var res CondResult
 				if recovery == "same-life" {
-					res, _, e = s.AdoptIdentityIfSameLife(id, row.Snapshot, testPane())
+					// b.svg: execution time is incidental; keep zero-wait admission.
+					res, _, e = s.WithImmediateWorkBudgetForTest(30*time.Second).AdoptIdentityIfSameLife(id, row.Snapshot, testPane())
 				} else if recovery == "recovery" {
-					res, _, e = s.RecoveryWrites(row).AdoptIdentityIfSameLife(id, row.Snapshot, testPane())
+					// b.svg: execution time is incidental; keep zero-wait admission.
+					res, _, e = s.WithImmediateWorkBudgetForTest(30*time.Second).RecoveryWrites(row).AdoptIdentityIfSameLife(id, row.Snapshot, testPane())
 				} else {
 					res, e = s.AdoptIdentityIfUnchanged(id, row.Snapshot, testPane())
 				}

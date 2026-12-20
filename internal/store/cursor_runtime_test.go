@@ -451,7 +451,7 @@ func TestCursorBindingDatabaseFailureIsObservable(t *testing.T) {
 	for _, operation := range []string{"registration", "session", "retirement"} {
 		t.Run(operation, func(t *testing.T) {
 			f, row, b := cursorRowBinding(t)
-			if err := f.s.Close(); err != nil {
+			if err := f.owner.Close(); err != nil {
 				t.Fatal(err)
 			}
 			var applied bool

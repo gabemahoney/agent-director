@@ -567,6 +567,8 @@ func TestCodexReadinessWriteOutcomes(t *testing.T) {
 			f, id, parent := readinessRow(t, apitest.WithDisplayObservation(storedIdleScreen))
 			row := stampEvidence(t, f, id)
 			before, ancestor, mark := hgRawRow(t, f, id), hgRawRow(t, f, parent), store.TrailMark(t)
+			// b.svg: deadline, busy and commit-outcome cells keep the production budget.
+			f.s = f.s.WithImmediateWorkBudgetForTest(0)
 			s, release := f.s, func() {}
 			injected, hit := errors.New("readiness injected failure"), false
 			switch cut {

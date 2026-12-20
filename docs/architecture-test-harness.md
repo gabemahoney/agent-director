@@ -166,3 +166,17 @@ nil options retain the ordinary NULL pane-start default. `newCompactionInbox`
 in `busy_send_compaction_test.go` supplies `WithLaunchIdentity` for direct
 hold APIs, and `compactionGate` asserts the recorded PID/start/token/session
 without repairing the row.
+
+## Store test operation budgets (reusable test fixture)
+
+External store tests must reuse `newV5Store` in
+`internal/store/spawn_v5_read_test.go`. Its `s` view gives incidental bounded
+zero-wait work 30 seconds; only `owner` controls `Close`. Subjects whose result
+depends on the operation deadline or commit-outcome classification must restore
+the production budget with `WithImmediateWorkBudgetForTest(0)` before installing
+observers.
+
+For incidental work on independently opened handles, use
+`WithImmediateWorkBudgetForTest(30 * time.Second)` at the operation, after any
+observer replaces the pool. See
+[budget-view semantics](architecture.md#store-zero-wait-test-budget).

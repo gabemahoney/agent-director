@@ -318,14 +318,16 @@ func TestBtdzBusySendLeaseGCReferencesAndLocks(t *testing.T) {
 	s.TombstoneBusySendHelperLease(context.Background(), records.oldLaunch, p)
 	s.TombstoneBusySendHelperLease(context.Background(), "orphan", p)
 	stop := startLeaseChild(t, leaseConfig(s, dir, "live-orphan", p))
-	if err := s.GCBusySendHelperLeases(context.Background()); err != nil {
+	// b.svg: execution time is incidental; keep zero-wait admission.
+	if err := s.WithImmediateWorkBudgetForTest(30 * time.Second).GCBusySendHelperLeases(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	wantLeaseState(t, s, records.oldLaunch, p, BusySendLeaseReleased)
 	wantLeaseState(t, s, "orphan", p, BusySendLeaseAbsent)
 	wantLeaseState(t, s, "live-orphan", p, BusySendLeaseHeld)
 	stop()
-	if err := s.GCBusySendHelperLeases(context.Background()); err != nil {
+	// b.svg: execution time is incidental; keep zero-wait admission.
+	if err := s.WithImmediateWorkBudgetForTest(30 * time.Second).GCBusySendHelperLeases(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	wantLeaseState(t, s, "live-orphan", p, BusySendLeaseAbsent)
@@ -375,7 +377,8 @@ func TestBtdzBusySendLeaseGCTemporaryFiles(t *testing.T) {
 			t.Errorf("GC changed protected entry %s: %q (%v)", path, data, err)
 		}
 	}
-	if err := s.GCBusySendHelperLeases(context.Background()); err != nil {
+	// b.svg: execution time is incidental; keep zero-wait admission.
+	if err := s.WithImmediateWorkBudgetForTest(30 * time.Second).GCBusySendHelperLeases(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	check(unlocked, false)
@@ -388,7 +391,8 @@ func TestBtdzBusySendLeaseGCTemporaryFiles(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.GCBusySendHelperLeases(context.Background()); err != nil {
+	// b.svg: execution time is incidental; keep zero-wait admission.
+	if err := s.WithImmediateWorkBudgetForTest(30 * time.Second).GCBusySendHelperLeases(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	check(held, false)
@@ -468,7 +472,8 @@ func TestBtdzBusySendLeaseGCInodeSwap(t *testing.T) {
 				}
 				swapped = true
 			}))
-			if err := s.GCBusySendHelperLeases(context.Background()); err != nil {
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			if err := s.WithImmediateWorkBudgetForTest(30 * time.Second).GCBusySendHelperLeases(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if !swapped {
