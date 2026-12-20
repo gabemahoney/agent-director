@@ -25,6 +25,12 @@ func DescResumeCannotServeProvider() DescCase {
 		exact: "resume: this runtime cannot serve the covered provider; nothing was written or launched"}
 }
 
+// DescResumeFromCodexGap states the current scope of Codex session adoption.
+func DescResumeFromCodexGap() DescCase {
+	return DescCase{Name: "Codex Resume From gap",
+		exact: "ErrAgentCapabilityUnsupported: Resume From is not available for Codex Targets yet"}
+}
+
 // DescResumeFromMismatch names only the differing launch context fields, in order.
 func DescResumeFromMismatch(fields ...string) DescCase {
 	return DescCase{Name: "ErrResumeFromMismatch",

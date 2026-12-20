@@ -840,7 +840,7 @@ func (d resumeDeps) resumeSource(target Spawn, from string) (*store.ResumeSource
 	}
 	if target.Agent == config.AgentCodex {
 		return nil, &DetailedError{
-			Err:     fmt.Errorf("%w: Resume From is unavailable for Codex targets in this runtime", ErrAgentCapabilityUnsupported),
+			Err:     fmt.Errorf("%w: Resume From is not available for Codex Targets yet", ErrAgentCapabilityUnsupported),
 			Details: details,
 		}
 	}
@@ -1518,7 +1518,8 @@ func launchInProgressError(row Spawn) error {
 //     other refusal below and before anything is written or launched.
 //   - [ErrAgentCapabilityUnsupported]: the row's agent is pane-only and
 //     cannot be resumed, or the Target does not support Resume From. Cursor
-//     binds its protected transcript to one instance and life.
+//     binds its protected transcript to one instance and life; Resume From
+//     is not available for Codex Targets yet.
 //   - [ErrResumeFromMismatch]: the rows' launch contexts differ.
 //     [ResumeFromMismatchDetails] identifies the Source and differing parts.
 //   - [ErrSpawnNotFound]: no row exists for the Target or named Source, or the Target was

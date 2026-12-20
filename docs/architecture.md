@@ -20547,7 +20547,7 @@ transcript; a nonempty, distinct `resume_from` selects the Source row's current
 session and resolved transcript. Empty and self selectors are ordinary resume.
 Neither mode walks history or selects an archived transcript. This runtime
 supports adoption for Claude Targets; Cursor's protected transcript is bound
-to its instance and life, and Codex adoption is not available in this runtime.
+to its instance and life, and Resume From is not available for Codex Targets yet.
 `resume` takes no agent input: it
 relaunches the row's own agent (`ComposeRelaunch` reads `Row.Agent`), and
 the advice it gives names that agent. Claude/Codex reuse advice uses

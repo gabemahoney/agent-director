@@ -2655,7 +2655,8 @@ follows those Target checks; the recipient applies the remaining checks.
 Otherwise, agent-director checks in order:
 
 1. Target support: distinct Cursor and Codex adoption are unavailable in this
-   runtime (`ErrAgentCapabilityUnsupported`); ordinary resume remains supported.
+   release; see [Resume From gaps](#cursor-operation-boundaries)
+   (`ErrAgentCapabilityUnsupported`).
 2. Source existence in this store (`ErrSpawnNotFound`).
 3. Equal Launch Context: agent kind, cleaned absolute cwd and resolved absolute
    Account Folder (`ErrResumeFromMismatch`). The Account Folder is the saved
@@ -2875,7 +2876,11 @@ a directory returns `ErrCwdNotFound` or `ErrCwdNotADirectory` (see
 returns `ErrJsonlMissing` before row or launch changes. Older sessions are
 never candidates, even when their native storage or transcripts exist.
 
-A distinct `resume_from` returns `ErrAgentCapabilityUnsupported` with
+Resume From is not available for Codex Targets yet
+([Codex Resume From support](https://github.com/gabemahoney/agent-director/issues/132)).
+Ordinary Codex resume is unaffected.
+
+A distinct `resume_from` on a Cursor Target returns `ErrAgentCapabilityUnsupported` with
 `{"resume_from":"source-a"}` after the ordinary Target checks. Cursor's
 protected transcript is bound to one instance and life; adoption requires
 [Cursor Resume From support](https://github.com/gabemahoney/agent-director/issues/125).
@@ -3823,7 +3828,7 @@ supplies neither ACP approval authority nor proof.
 | `ErrSpawnNotFound` | Adoption only: `ResumeFromDetails`, exactly `{"resume_from":"source-a"}`. Source row not found in this store; use an existing Source agent ID, never a raw session ID. Ordinary Target not-found has no details. |
 | `ErrNoSessionId` | Adoption only: `ResumeFromDetails`. Source has no current session; use a Source with a recorded current session. Ordinary resume has no details. |
 | `ErrJsonlMissing`, `ErrJsonlNeverWritten` | Adoption only: `ResumeFromDetails`. Source current transcript is unavailable or never written under the [transcript rule](#transcript-recovery); restore its availability or choose an eligible Source, then retry. These errors without details concern ordinary resume. Source failure does not authorize fresh Target reuse. |
-| `ErrAgentCapabilityUnsupported` | Adoption only: `ResumeFromDetails`. Distinct Cursor or Codex adoption is unavailable in this runtime; use supported Claude Targets. Ordinary capability refusals have no such details. [Cursor's gap](#cursor-operation-boundaries) does not affect ordinary resume. |
+| `ErrAgentCapabilityUnsupported` | Adoption only: `ResumeFromDetails`; see [Resume From gaps](#cursor-operation-boundaries). Use Claude Targets for adoption. Ordinary capability refusals have no such details. |
 | `ErrResumeFromMismatch` | `ResumeFromMismatchDetails`: `{"resume_from":"source-a","differs":["agent","cwd","account_folder"]}`, containing only the parts that differ, always in that order. No paths or environment values. Choose a Source with matching Launch Context. |
 | `ErrSpawnNotResumable` | `NotResumableDetails`, keyed by `cause`: `{"cause":"covering_version_unavailable","provider":"codex"}` keeps its existing shape, with no `resume_from`; install a compatible covering version and retry. `{"cause":"covering_version_lacks_resume_from","provider":"codex","resume_from":"source-a"}`: retry the same call when the covering runtime supports it. `{"cause":"resume_from_changed","resume_from":"source-a"}`: retry the same call. `{"cause":"resume_from_launch_not_gone","resume_from":"source-a"}`: end the Source's earlier launch or wait for it to end, then retry the same call. The last two omit `provider`; ordinary Target state, changed-row and exit refusals have no adoption details. |
 | `ErrStoreOpen` | `reason: "no_home"` when a required HOME-relative path cannot resolve because HOME is unset, empty or relative; check the [launch row consequences](#transcript-recovery) before retrying. Admin client setup carries this object in `details`, without an `err_details` field. |

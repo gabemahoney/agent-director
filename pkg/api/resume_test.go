@@ -1313,12 +1313,19 @@ func TestResumeFromOrdinaryEquivalence(t *testing.T) {
 // session-id lookup. A live Source with no current session fails at that guard.
 func TestResumeFromSessionSelection(t *testing.T) {
 	t.Parallel()
-	for _, scene := range []string{"empty_target", "source_missing", "session_not_row", "source_empty_ended", "source_empty_live", "cursor"} {
+	for _, scene := range []string{"empty_target", "source_missing", "session_not_row", "source_empty_ended", "source_empty_live", "cursor", "codex"} {
 		t.Run(scene, func(t *testing.T) {
 			e := newResumeEnv(t)
 			opts := []apitest.SpawnOption{apitest.WithNoPreTrust()}
 			if scene == "cursor" {
 				opts = append(opts, apitest.WithAgent(store.AgentCursor))
+			}
+			if scene == "codex" {
+				opts = append(opts, codexRowOpts(seedCodexFolder(t, t.TempDir()).env())...)
+				e.cfg.Launch.CodexPath = codexReadinessStandIn(t)
+				e.goal = func(spawn.CodexGoalEnvironment, spawn.CodexGoalInput) spawn.CodexGoalResult {
+					return spawn.CodexGoalResult{}
+				}
 			}
 			a := e.seedRow(t, resumableSpec{NoSession: true, Opts: opts})
 			b := e.seedSource(t, a)
@@ -1338,12 +1345,12 @@ func TestResumeFromSessionSelection(t *testing.T) {
 				b = e.seedRow(t, resumableSpec{CWD: a.CWD, NoSession: true, State: state, Opts: []apitest.SpawnOption{apitest.WithNoPreTrust()}})
 				from = b.ID
 				want = "ErrNoSessionId"
-			case "cursor":
+			case "cursor", "codex":
 				want = "ErrAgentCapabilityUnsupported"
 			}
 			before := resumeImage(t, e.dbPath)
 			res, err := e.resume(a.ID, api.ResumeParams{ResumeFrom: from, Delivery: func() *string {
-				if scene == "cursor" {
+				if scene == "cursor" || scene == "codex" {
 					return nil
 				}
 				return ptr("busy_send")
@@ -1353,7 +1360,11 @@ func TestResumeFromSessionSelection(t *testing.T) {
 					t.Error("empty Source session queried a holder")
 				}
 				assertResumeFromError(t, err, want, api.ResumeFromDetails{ResumeFrom: from})
+				if scene == "codex" {
+					apitest.AssertDescription(t, err.Error(), apitest.DescResumeFromCodexGap())
+				}
 				assertResumeImage(t, e.dbPath, before)
+				rstAssertRow(t, e, b.ID, b.Before)
 				if e.store.moveToken != "" || len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
 					t.Error("refusal reached claim/create")
 				}

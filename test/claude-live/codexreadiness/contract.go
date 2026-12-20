@@ -74,8 +74,10 @@ func (p Profile) capabilities() profileCapabilities {
 // v42 combines Resume From's shared lifecycle, startup and refusal contracts
 // with v41's readiness and provider-owned goal lookup. The v37 selector,
 // 20-second budget, ResultMatches and five source inputs remain unchanged.
-// AD-1 adds no Codex Resume From readiness case. Retain v41 and earlier profiles.
-var callerContractPin = reviewedContractPin("2ece3366d08aa2c4e0e4fd3fc681d016020bea5d8439b3f3b84db5335ef72771")
+// Codex Targets are refused, so this adds no Codex Resume From readiness case.
+// The Codex Follow-up's contract change takes its own re-pin and review.
+// Retain v41 and earlier profiles.
+var callerContractPin = reviewedContractPin("f9a57b41d99d3c694033b37e9bd5e18a20cadb15b0edbcb5ddceb2ad18135a17")
 
 // Keep main 60a1df54's exact v41 section profile for evidence only.
 // Its selector/classification remains callerContractSectionsV37.
