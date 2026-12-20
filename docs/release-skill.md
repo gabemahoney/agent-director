@@ -342,12 +342,12 @@ Three distinct coherence sites cover three distinct failure modes:
 | `coherence.tarball-version` (SR-11.2) | post-pack | "does the packed tarball carry the bumped version?" — tarball content check. |
 
 **`notes`** — Generates `dist/release-notes.md` from
-`git log <prev-tag>..HEAD`, grouped by Idea or Bug ID, for inclusion in the
+`git log <prev-tag>..HEAD`, grouped by bee ID or GitHub issue scope, for inclusion in the
 GitHub Release body.
 
 ### Release notes phase
 
-- `notes.generate` — walks `git log <prev-tag>..HEAD` on the release branch, groups commits by the Idea's or Bug's ID in the subject (see docs/engineering-guide.md "11. Commit subjects"), renders markdown. Heredoc-safe: commit message bytes pass through verbatim (no shell expansion, no string interpolation).
+- `notes.generate` — walks `git log <prev-tag>..HEAD` on the release branch and renders markdown, grouping subjects with `type(b.<id>)` or `type(#N)` by their scope. Grouping is best-effort: unmatched subjects appear under "Other changes". Other contributors choose their subjects and trailers; grouping imposes no format requirement (see docs/engineering-guide.md "11. Commit subjects" for the policy). Heredoc-safe: commit message bytes pass through verbatim (no shell expansion, no string interpolation).
 - `notes.write-preview` (dry-run only) — pipes `notes.generate` output into `dist/release-notes-preview.md` for operator inspection. The file is never committed, staged, or pushed.
 - `--release` mode — notes are computed and passed directly to `gh release create --notes-file -` in the publish phase. They do NOT touch the repo at any point.
 
