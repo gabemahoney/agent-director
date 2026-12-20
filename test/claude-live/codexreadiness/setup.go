@@ -137,7 +137,7 @@ func loadCampaignAt(scope, root string) (Campaign, error) {
 	if err := readJSON(root, "campaign.json", &c); err != nil {
 		return c, err
 	}
-	if c.Schema != Schema || c.Root != root || c.Home != filepath.Join(scope, "home") || c.ID == "" || c.Store == "" || c.CodexVersion != CodexVersion {
+	if c.Schema != Schema || c.Root != root || c.Home != filepath.Join(scope, "home") || c.ID == "" || c.Store == "" || !providerVersionAllowed(c.Contract, c.CodexVersion) {
 		return c, errors.New("incomplete or incompatible readiness campaign")
 	}
 	if c.CodexPath != filepath.Join(root, "bin/codex") || c.CWD != filepath.Join(root, "work") || privateRootAt(scope, c.Backup) != nil || c.CodexTemplate != "live-"+c.ID+"-codex" || c.ClaudeTemplate != "live-"+c.ID+"-claude" {
@@ -233,8 +233,8 @@ func Setup(ctx context.Context, r *runner.Run, o Options) (c Campaign, err error
 		return c, err
 	}
 	c.CodexVersion = strings.TrimSpace(string(version))
-	if c.CodexVersion != CodexVersion {
-		return c, errors.New("selected binary is not exactly codex-cli 0.166.0")
+	if c.CodexVersion == "" {
+		return c, errors.New("selected binary returned no provider version")
 	}
 	if err = r.CodexSubscription(ctx, c.CodexPath); err != nil {
 		return c, err
@@ -467,7 +467,7 @@ func verifyCampaign(ctx context.Context, r *runner.Run, c Campaign, o Options) e
 		return errors.New("signed-in Codex home changed")
 	}
 	_, v, err := r.Commands.Run(ctx, "codex-version", 10*time.Second, c.CodexPath, "--version")
-	if err != nil || strings.TrimSpace(string(v)) != CodexVersion {
+	if err != nil || strings.TrimSpace(string(v)) != c.CodexVersion {
 		return errors.New("Codex version gate failed")
 	}
 	if err = r.CodexSubscription(ctx, c.CodexPath); err != nil {

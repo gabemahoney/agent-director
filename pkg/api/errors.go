@@ -195,11 +195,14 @@ var ErrSessionInUse = errors.New("ErrSessionInUse")
 // switch back starts a new life with no memory of the earlier one.
 var ErrNoSessionId = errors.New("ErrNoSessionId")
 
-// ErrJsonlMissing is returned by resume when no current-session transcript
-// candidate stats successfully, unless ErrJsonlNeverWritten applies. Claude
-// tries the recorded jsonl_path and a path recomputed from cwd, session_id
-// and a usable absolute CLAUDE_CONFIG_DIR (otherwise ~/.claude). Codex tries
-// only its recorded path. Cursor instead validates its one saved protected
+// ErrJsonlMissing is returned by resume when Claude's current-session paths
+// fail, unless ErrJsonlNeverWritten applies, or a Codex row has no recorded
+// path and has visible current-life history. Claude tries the recorded
+// jsonl_path and a path recomputed from cwd, session_id and a usable absolute
+// CLAUDE_CONFIG_DIR (otherwise ~/.claude). Codex with a nonempty recorded path
+// delegates lookup to codex resume <session id> without statting the path;
+// failure to load that session happens after launch, not as this error.
+// Cursor instead validates its one saved protected
 // gateway transcript and returns this error for a missing or unsafe reference;
 // it never synthesizes a path or reads native storage. Cursor recovery can
 // preserve the artifacts and spawn a new instance_id for a fresh conversation;
@@ -216,11 +219,11 @@ var ErrNoSessionId = errors.New("ErrNoSessionId")
 // a new life with no memory of the earlier one.
 var ErrJsonlMissing = errors.New("ErrJsonlMissing")
 
-// ErrJsonlNeverWritten is returned by resume when the row has a current
-// session_id, no current-session candidate exists, the recorded jsonl_path
-// is empty and the visible history is empty. Visible history is the current
-// life's entries minus the entry for the row's current session id. This
-// classification applies to Claude/Codex; Cursor uses ErrJsonlMissing for an
+// ErrJsonlNeverWritten is returned by resume when a Claude or Codex row has a
+// current session_id, an empty recorded jsonl_path and empty visible history;
+// Claude's recomputed current-session path must also fail its stat check.
+// Visible history is the current life's entries minus the entry for the
+// row's current session id. Cursor uses ErrJsonlMissing for an
 // unavailable protected reference. Listed older history makes a missing current
 // transcript ErrJsonlMissing even if no older transcript exists on disk.
 // To recover, spawn again with the same id, opting in to reuse

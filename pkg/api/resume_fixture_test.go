@@ -572,7 +572,7 @@ func rstOneCreate(t *testing.T, e *resumeEnv) tmuxfix.SocketCall {
 	t.Helper()
 	creates := e.rec.SocketCallsOf(tmux.CallCreate)
 	if len(creates) != 1 || creates[0].Socket != e.socket {
-		t.Fatalf("create calls = %+v; want exactly one on %s", creates, e.socket)
+		t.Fatalf("create count=%d; want exactly one on the owned socket (values withheld)", len(creates))
 	}
 	return creates[0]
 }

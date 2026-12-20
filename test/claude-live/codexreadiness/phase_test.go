@@ -19,7 +19,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
-	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
@@ -44,7 +44,7 @@ func phaseFixture(t *testing.T) *exercise {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	c := Campaign{Schema: Schema, ID: "phase-test", Home: r.Home, Root: root, CWD: root, CodexHome: filepath.Join(r.Home, ".codex"), Store: "phase-store", CodexTemplate: "live-codex", ClaudeTemplate: "live-claude"}
+	c := Campaign{Schema: Schema, CodexVersion: CodexVersion, ID: "phase-test", Home: r.Home, Root: root, CWD: root, CodexHome: filepath.Join(r.Home, ".codex"), Store: "phase-store", CodexTemplate: "live-codex", ClaudeTemplate: "live-claude"}
 	if err := os.MkdirAll(c.CodexHome, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -1212,50 +1212,103 @@ type readinessCall struct {
 	delay   time.Duration
 	elapsed *time.Duration
 	cleanup bool
+	timing  *readinessTiming
+}
+
+type readinessTiming struct {
+	label                  string
+	started, queued, ended time.Time
+	handler                time.Duration
 }
 
 func driveReadiness(t *testing.T, e *exercise, run func(context.Context) error, command func(readinessCall) error, onSleep ...func(readinessCall) (time.Duration, bool, error)) error {
 	t.Helper()
-	// Race measurements for t3.hm7.64.7m.h9 reached 3.16s per history on
-	// a quiet scheduler host. Allow roughly 10x for shared-host contention;
-	// these wall-clock bounds detect hangs, not readiness performance.
+	// b.3az: these bounds detect hangs, not readiness performance. The history
+	// includes load-sensitive real child, SQLite and evidence work between waits.
 	// Cleanup has a separate production context, but stays within outerBound.
-	const historyBound, callBound, outerBound = 30 * time.Second, 20 * time.Second, 45 * time.Second
+	const historyBound, callBound, outerBound = 180 * time.Second, 20 * time.Second, 225 * time.Second
+	historyCause, callCause, outerCause := errors.New("history context expired"), errors.New("call context expired"), errors.New("outer context expired")
 	historyStarted := time.Now()
-	barriers, stopBarriers := context.WithTimeoutCause(context.Background(), outerBound, errors.New("outer context expired"))
+	barriers, stopBarriers := context.WithTimeoutCause(context.Background(), outerBound, outerCause)
 	defer stopBarriers()
-	ctx, cancel := context.WithTimeoutCause(barriers, historyBound, errors.New("history context expired"))
+	ctx, cancel := context.WithTimeoutCause(barriers, historyBound, historyCause)
 	defer cancel()
-	historyDeadline, _ := ctx.Deadline()
+	// Command limits shorten deadlines; only independent cleanup lacks this mark.
+	type historyContextKey struct{}
+	ctx = context.WithValue(ctx, historyContextKey{}, true)
 	calls := make(chan readinessCall)
 	barrierFailures := make(chan error, 1)
+	var timingMu sync.Mutex
+	var timings []*readinessTiming
+	var handlerTotal, sleepHookTotal time.Duration
+	breakdown := func() string {
+		timingMu.Lock()
+		defer timingMu.Unlock()
+		at := time.Now()
+		var records strings.Builder
+		for id, timing := range timings {
+			end := timing.ended
+			if end.IsZero() {
+				end = at
+			}
+			queued, stage := timing.queued, "acknowledgement"
+			if queued.IsZero() || queued.After(end) {
+				queued, stage = end, "queue"
+			}
+			fmt.Fprintf(&records, "{id=%d %s stage=%s complete=%t queue=%s handler=%s ack=%s} ", id+1, timing.label, stage, !timing.ended.IsZero(), queued.Sub(timing.started), timing.handler, end.Sub(queued))
+		}
+		wall := at.Sub(historyStarted)
+		// Acknowledgement waits overlap handler work and other actors' waits.
+		// Only the serial callbacks are disjoint shares of the history wall time.
+		return fmt.Sprintf("history elapsed=%s/%s; handler_total=%s sleep_hook_total=%s other_wall=%s (between-call work and coordination; ack overlaps handler; waits overlap across calls); per_call=[%s]", wall, historyBound, handlerTotal, sleepHookTotal, wall-handlerTotal-sleepHookTotal, records.String())
+	}
 	invoke := func(parent context.Context, argv []string, out, errout io.Writer, sleep bool, delay time.Duration) error {
 		callStarted := time.Now()
-		deadline, _ := parent.Deadline()
-		callCtx, stop := context.WithTimeoutCause(parent, callBound, errors.New("call context expired"))
+		shutdown, stopShutdown := context.WithCancelCause(parent)
+		defer stopShutdown(nil)
+		callCtx, stop := context.WithTimeoutCause(shutdown, callBound, callCause)
 		defer stop()
-		stopOnShutdown := context.AfterFunc(barriers, stop)
+		stopOnShutdown := context.AfterFunc(barriers, func() { stopShutdown(outerCause) })
 		defer stopOnShutdown()
 		// The command owns a private buffer. A timed-out acknowledgement may
 		// return without racing Commands' read of its retained output buffer.
 		var output, errorOutput bytes.Buffer
 		elapsed := 10 * time.Millisecond
-		c := readinessCall{ctx: callCtx, parent: parent, argv: argv, out: &output, errout: &errorOutput, done: make(chan error, 1), sleep: sleep, delay: delay, elapsed: &elapsed, cleanup: deadline.After(historyDeadline)}
+		c := readinessCall{ctx: callCtx, parent: parent, argv: argv, out: &output, errout: &errorOutput, done: make(chan error, 1), sleep: sleep, delay: delay, elapsed: &elapsed, cleanup: parent.Value(historyContextKey{}) == nil}
 		label := fmt.Sprintf("command %v", argv)
 		if sleep {
 			label = fmt.Sprintf("sleep %s (cleanup=%t)", delay, c.cleanup)
 		}
+		c.timing = &readinessTiming{label: label, started: callStarted}
+		timingMu.Lock()
+		timings = append(timings, c.timing)
+		timingMu.Unlock()
+		defer func() {
+			timingMu.Lock()
+			c.timing.ended = time.Now()
+			timingMu.Unlock()
+		}()
 		failed := func(stage string) error {
 			cause := context.Cause(callCtx)
-			if barriers.Err() != nil {
-				cause = context.Cause(barriers)
-			}
-			err := fmt.Errorf("driver %s for %s: %w (cause=%v; call elapsed=%s/%s, history elapsed=%s/%s; contexts: call=%v, history=%v, outer=%v)", stage, label, callCtx.Err(), cause, time.Since(callStarted), callBound, time.Since(historyStarted), historyBound, callCtx.Err(), ctx.Err(), barriers.Err())
-			if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
-				select {
-				case barrierFailures <- err:
-				default:
+			var kind string
+			switch cause {
+			case callCause:
+				kind = "driver command acknowledgement timeout"
+				if sleep {
+					kind = "missed causal barrier"
 				}
+			case historyCause:
+				kind = "driver history budget timeout"
+			case outerCause:
+				kind = "driver outer budget timeout"
+			default:
+				// A phase's own cancellation/deadline is not a driver failure.
+				return callCtx.Err()
+			}
+			err := fmt.Errorf("%s: stage=%s for %s: %w (cause=%v; call elapsed=%s/%s; contexts: call=%v, history=%v, outer=%v)", kind, stage, label, callCtx.Err(), cause, time.Since(callStarted), callBound, callCtx.Err(), ctx.Err(), barriers.Err())
+			select {
+			case barrierFailures <- err:
+			default:
 			}
 			return err
 		}
@@ -1266,7 +1319,7 @@ func driveReadiness(t *testing.T, e *exercise, run func(context.Context) error, 
 		}
 		select {
 		case err := <-c.done:
-			if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+			if errors.Is(callCtx.Err(), context.DeadlineExceeded) || context.Cause(callCtx) == outerCause {
 				return failed("acknowledgement")
 			}
 			if out != nil {
@@ -1307,21 +1360,33 @@ func driveReadiness(t *testing.T, e *exercise, run func(context.Context) error, 
 		case err := <-finished:
 			select {
 			case failure := <-barrierFailures:
-				t.Fatalf("missed causal barrier: %v; last command=%v, problems=%+v", failure, lastCommand, e.r.Manifest.Problems)
+				t.Fatalf("%v; %s; last command=%v, problems=%+v", failure, breakdown(), lastCommand, e.r.Manifest.Problems)
 			default:
 			}
 			if timedOut || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				t.Fatalf("driver history exceeded %s: cause=%v, history elapsed=%s; last command=%v, problems=%+v", historyBound, context.Cause(ctx), time.Since(historyStarted), lastCommand, e.r.Manifest.Problems)
+				kind := "driver history budget timeout"
+				if context.Cause(ctx) == outerCause {
+					kind = "driver outer budget timeout"
+				}
+				t.Fatalf("%s: cause=%v; %s; last command=%v, problems=%+v", kind, context.Cause(ctx), breakdown(), lastCommand, e.r.Manifest.Problems)
 			}
 			return err
 		case <-barriers.Done():
 			cancel()
-			t.Fatalf("driver did not finish within the %s test bound: cause=%v, history elapsed=%s; last command=%v, pending sleeps=%d", outerBound, context.Cause(barriers), time.Since(historyStarted), lastCommand, len(waiting))
+			var firstFailure error
+			select {
+			case firstFailure = <-barrierFailures:
+			default:
+			}
+			t.Fatalf("driver outer budget timeout: limit=%s cause=%v first_failure=%v; %s; last command=%v, pending sleeps=%d", outerBound, context.Cause(barriers), firstFailure, breakdown(), lastCommand, len(waiting))
 		case <-watchdog:
 			// Allow only the remainder of outerBound for cleanup to drain.
 			watchdog, timedOut = nil, true
 			cancel()
 		case c := <-calls:
+			timingMu.Lock()
+			c.timing.queued = time.Now()
+			timingMu.Unlock()
 			if err := c.ctx.Err(); err != nil {
 				c.done <- err
 				continue
@@ -1330,7 +1395,12 @@ func driveReadiness(t *testing.T, e *exercise, run func(context.Context) error, 
 				// Caller histories can publish a person answer at the actual file
 				// wait, or release a stop grace after its poller has stopped.
 				if len(onSleep) != 0 {
+					started := time.Now()
 					advance, handled, err := onSleep[0](c)
+					timingMu.Lock()
+					c.timing.handler = time.Since(started)
+					sleepHookTotal += c.timing.handler
+					timingMu.Unlock()
 					if handled {
 						clock.Advance(advance)
 						c.done <- err
@@ -1368,7 +1438,12 @@ func driveReadiness(t *testing.T, e *exercise, run func(context.Context) error, 
 				}
 			} else {
 				lastCommand = append([]string(nil), c.argv...)
+				started := time.Now()
 				err := command(c)
+				timingMu.Lock()
+				c.timing.handler = time.Since(started)
+				handlerTotal += c.timing.handler
+				timingMu.Unlock()
 				clock.Advance(*c.elapsed)
 				c.done <- err
 			}
@@ -1430,7 +1505,7 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 		"startup-trust-cap", "startup-trust-cap-answer", "startup-trust-deadline-draw", "startup-trust-deadline-answer", "startup-trust-deadline-reobserve", "startup-trust-waiting-reobserve",
 		"person-valid", "person-stale", "person-expired", "person-changed-launch", "person-abandoned",
 		"person-empty-drawn", "person-waiting-draw", "person-waiting-answer", "person-empty-cancel", "person-row-changed",
-		"startup-trust-repair", "startup-unsigned-repair", "startup-unsigned-ancestor", "startup-unsigned-cwd", "startup-version-pane", "startup-version-agent", "startup-trust-existing", "startup-trust-ancestor", "startup-trust-retain", "startup-trust-existing-folder",
+		"startup-trust-repair", "startup-unsigned-repair", "startup-unsigned-ancestor", "startup-unsigned-cwd", "startup-trust-existing", "startup-trust-ancestor", "startup-trust-retain", "startup-trust-existing-folder",
 	} {
 		t.Run(mode, func(t *testing.T) {
 			// TR-2q-1: exercise the callers which install/consume the guards.
@@ -1444,7 +1519,7 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 			reobserveHistory := mode == "startup-trust-stable" || mode == "startup-trust-reobserve" || mode == "startup-trust-same" || mode == "startup-trust-stale-copy" || strings.HasPrefix(mode, "startup-trust-cap") || strings.HasPrefix(mode, "startup-trust-deadline-") || mode == "startup-trust-waiting-reobserve" || mode == "startup-trust-sent-unconfirmed"
 			personCaller := strings.HasPrefix(mode, "person-") || strings.HasPrefix(mode, "startup-trust-")
 			caller := goalCaller || personCaller || startupCaller
-			nullAgent := personCaller && mode != "person-row-changed" || startupCaller && !startupPrompt && mode != "startup-version-agent"
+			nullAgent := personCaller && mode != "person-row-changed" || startupCaller && !startupPrompt
 			zeroCompletion := mode == "zero-limit" || mode == "zero-last"
 			pauseFailure := mode == "pause-error" || mode == "zero-pause-error"
 			endedFault := mode == "ended-turn" || mode == "waiting-ended-user"
@@ -1526,6 +1601,8 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 					if paneGoal {
 						e.c.CodexPath = filepath.Join(t.TempDir(), "codex")
 						e.resumeArgv = nil // read the actual pane-root procfs argv
+					} else {
+						e.c.CodexPath = filepath.Join(e.c.Root, "bin", "codex")
 					}
 				}
 				if startupCaller {
@@ -1544,8 +1621,7 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 							}
 							putTestFile(t, filepath.Join(base, ".codex/config.toml"), []byte("# unrelated configuration; never read or changed\n"))
 						}
-					} else if strings.HasPrefix(mode, "startup-version-") {
-						e.o.Phase = "version-unqualified"
+
 					} else if startupPrompt {
 						e.o.Phase = "startup-prompt"
 						e.o.Repair = false // First base-share send; no original attempt exists.
@@ -1678,7 +1754,7 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 			var processStart string
 			var resumePID int
 			var resumeStart string
-			var goalDB string
+			var goalFile string
 			var states []string
 			countsBefore, err := os.ReadFile(filepath.Join(e.c.Root, "counts.json"))
 			if err != nil {
@@ -1748,10 +1824,20 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 				goalStatus = "complete"
 			}
 			if goalCaller {
-				goalDB, err = codexfix.SeedGoalStore(e.c.CodexHome, callerThread, "complete")
-				if err != nil {
+				// b.xdb: the product preflight executes the shared app-server fixture.
+				raw, readErr := os.ReadFile("../../driver/stand-in-codex/codex")
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				if err := os.MkdirAll(filepath.Dir(e.c.CodexPath), 0700); err != nil {
 					t.Fatal(err)
 				}
+				writeErr := execfix.WriteFile(e.c.CodexPath, raw, 0700)
+				if writeErr != nil {
+					t.Fatal(writeErr)
+				}
+				goalFile = filepath.Join(e.c.CodexHome, "ad-stand-in-goal.json")
+				putTestJSON(t, goalFile, map[string]any{"threadId": callerThread, "goal": map[string]string{"threadId": callerThread, "status": "complete"}})
 			}
 			var lateBinding *goalLateBinding
 			if lateGoal {
@@ -1870,13 +1956,7 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 								if request.Params["status"] != goalStatus || request.Params["objective"] != "Readiness fixture "+e.r.Manifest.RunID {
 									return errors.New("goal caller sent another status/objective")
 								}
-								closeWriter, err := codexfix.UpdateGoalStatusWAL(goalDB, session, goalStatus)
-								if err != nil {
-									return err
-								}
-								if err := closeWriter(); err != nil {
-									return err
-								}
+								putTestJSON(t, goalFile, map[string]any{"threadId": session, "goal": map[string]string{"threadId": session, "status": goalStatus}})
 							}
 						}
 						if !reflect.DeepEqual(methods, []string{"initialize", "initialized", "thread/goal/set", "thread/goal/get"}) {
@@ -2108,9 +2188,6 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 						return err
 					}
 					readiness := spawn.CodexReadinessRecord{Watched: true}
-					if startupCaller && e.o.Phase == "version-unqualified" {
-						readiness = spawn.CodexReadinessRecord{Reason: "version_unqualified"}
-					}
 					if goalCaller && !completedGoal && verb == "resume" {
 						// Excluded Starts are unwatched. Publish the final record
 						// before acknowledging resume and releasing its collector.
@@ -2233,10 +2310,6 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 					}
 					if reobserveHistory && state == "waiting" {
 						_, err := io.WriteString(call.out, `{"state":"waiting","confirmations":{"state":{"source":"agent_log"}}}`)
-						return err
-					}
-					if startupCaller && e.o.Phase == "version-unqualified" {
-						_, err := io.WriteString(call.out, `{"state":"pending","readiness_unavailable":"version_unqualified"}`)
 						return err
 					}
 					if (mode == "lifecycle" || goalCaller && (!resumeDispatched || completedGoal)) && state == "waiting" {
@@ -2614,9 +2687,6 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 							return err
 						}
 						reason := ""
-						if e.o.Phase == "version-unqualified" {
-							reason = "version_unqualified"
-						}
 						_, err := fmt.Fprintf(call.out, `{"instance_id":%q,"state":"pending","readiness_unavailable":%q}`, instance, reason)
 						return err
 					}
@@ -3272,14 +3342,6 @@ func TestCodexReadinessDriverHistories(t *testing.T) {
 						}
 						if nullAgent && !personCaller && (o.PID != 0 || o.ProcessStart != "" || o.EndCause != "process_exited") {
 							t.Fatalf("no-hook startup fabricated an agent PID: %+v", o)
-						}
-					}
-					if e.o.Phase == "version-unqualified" {
-						if c.After.Record == nil || c.After.Record.Reason != "version_unqualified" || !c.Startup.Restored || c.Startup.WrapperRef == "" || len(c.Startup.Reads) != 3 {
-							t.Fatalf("version wrapper/reason/surfaces lost: %+v", c)
-						}
-						if !nullAgent && o.PID != processPID {
-							t.Fatal("normal version agent identity was not retained")
 						}
 					}
 					if !personCaller {

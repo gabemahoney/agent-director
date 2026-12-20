@@ -226,20 +226,18 @@ func codexEntries(in codexSettingsInput) []codexEventEntry {
 //	--no-daemon
 //	--no-alt-screen
 //	-c hooks.<Event>=[...]   one per event in codexHookEvents
-//	-c hooks.state={"<key>"={trusted_hash="sha256:..."},...}
+//	-c hooks.state={"<key>"={trusted_hash="sha256:..."},...}   only without PreTrustOK
 //	-c tui.disable_paste_burst=true
 //	--enable write_stdin_approval
 //	-c projects={"<cwd>"={trust_level="trusted"}}   only with PreTrustOK
 //	--dangerously-bypass-hook-trust                 only with PreTrustOK
 //	-c tools.experimental_request_user_input.enabled=false   only with QuestionOff, last
 //
-// less what in omits. The hooks.state value has one entry per handler of
-// every event, at its real group and handler position, each hash as
-// codexHandlerHash computes it: with those, Codex lists every entry trusted
-// and the bypass is not needed for them; it is passed with the folder trust
-// only on an ok pre-trust, as the launch's choice not to stop at Codex's
-// review dialogs. The question-off setting stands last so nothing after it
-// can turn the question tool back on. It does no I/O.
+// less what in omits. An ok pre-trust relies on the hook-trust bypass and
+// computes no trust keys or hashes. Otherwise, hooks.state has one entry per
+// handler of every event, at its real group and handler position, each hash
+// as codexHandlerHash computes it. The question-off setting stands last so
+// nothing after it can turn the question tool back on. It does no I/O.
 func CodexSettingsArgs(in codexSettingsInput) []string {
 	var out []string
 	if !in.OmitNoDaemon {
@@ -252,14 +250,18 @@ func CodexSettingsArgs(in codexSettingsInput) []string {
 	entries := codexEntries(in)
 	for _, e := range entries {
 		out = append(out, "-c", "hooks."+string(e.Event)+"="+codexEventTOML(e))
-		for gi, g := range e.Groups {
-			for hi, h := range g.Handlers {
-				key := codexEntryKey(e.Event, gi, hi)
-				state = append(state, tomlQuote(key)+`={trusted_hash=`+tomlQuote(codexHandlerHash(e.Event, g, h))+`}`)
+		if !in.PreTrustOK {
+			for gi, g := range e.Groups {
+				for hi, h := range g.Handlers {
+					key := codexEntryKey(e.Event, gi, hi)
+					state = append(state, tomlQuote(key)+`={trusted_hash=`+tomlQuote(codexHandlerHash(e.Event, g, h))+`}`)
+				}
 			}
 		}
 	}
-	out = append(out, "-c", "hooks.state={"+strings.Join(state, ",")+"}")
+	if !in.PreTrustOK {
+		out = append(out, "-c", "hooks.state={"+strings.Join(state, ",")+"}")
+	}
 	out = append(out, "-c", codexConfigKeyPasteBurst+"=true")
 	if !in.OmitWriteStdin {
 		out = append(out, codexOptEnable, codexFeatureWriteStdin)

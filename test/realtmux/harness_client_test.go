@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/google/uuid"
@@ -67,8 +68,9 @@ echo "$s" > "$d/$n.exit"
 exit "$s"
 `
 	wrapper := filepath.Join(dir, "tmux-recorder")
-	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
-		t.Fatalf("write recording wrapper: %v", err)
+	writeErr := execfix.WriteFile(wrapper, []byte(script), 0o755)
+	if writeErr != nil {
+		t.Fatalf("write recording wrapper: %v", writeErr)
 	}
 	return newClientWith(wrapper, clientTimeouts), &callLog{dir: dir}
 }

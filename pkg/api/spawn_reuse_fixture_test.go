@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 	"github.com/google/uuid"
 
 	"github.com/gabemahoney/agent-director/internal/spawn"
@@ -193,8 +194,9 @@ func codexReadinessCountingWrapper(t *testing.T) (program, count string) {
 	program, count = filepath.Join(t.TempDir(), "codex"), filepath.Join(t.TempDir(), "probes")
 	script := "#!/bin/sh\nif [ \"$#\" -eq 1 ] && [ \"$1\" = --version ]; then printf 'probe\\n' >> \"$PROBE_COUNT\"; fi\nexec '" +
 		strings.ReplaceAll(codexReadinessStandIn(t), "'", "'\\''") + "' \"$@\"\n"
-	if err := os.WriteFile(program, []byte(script), 0700); err != nil {
-		t.Fatal(err)
+	writeErr := execfix.WriteFile(program, []byte(script), 0700)
+	if writeErr != nil {
+		t.Fatal(writeErr)
 	}
 	return program, count
 }

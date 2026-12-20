@@ -199,9 +199,15 @@ func qualifyForHome(roots, sourceRoots []string, matrixCampaign, otherCampaign, 
 	}
 	q.Verdict.RunID = q.OtherCampaign
 	q.Verdict.Candidate = other.Verdict.Candidate
+	q.Verdict.ProviderVersion = other.Campaign.CodexVersion
 	add("items-1-5", "shared complete matrix analyzer passes, including its four-kind immediate adjacency/path map and item-3 obligations", matrix.Coverage, reportFailure(matrix), matrixCampaignRefs(matrix)...)
 	add("other-cases", "selected other-case analyzer passes with original attempt history and cleanup", other.Verdict.Status, reportFailure(other), matrixCampaignRefs(other)...)
-	for _, id := range []string{"pre-trust-off/startup", "not-signed-in/startup", "startup-prompt/startup", "version-unqualified/startup", "paused-goal/fixture", "paused-goal/resume", "completed-goal/fixture", "completed-goal/item4"} {
+	signals := []string{"pre-trust-off/startup", "not-signed-in/startup", "startup-prompt/startup", "paused-goal/fixture", "paused-goal/resume", "completed-goal/fixture", "completed-goal/item4"}
+	// b.xdb: only historical campaigns require the retired version-exclusion phase.
+	if other.Campaign.Contract.ID != currentProfileID {
+		signals = append(signals, "version-unqualified/startup")
+	}
+	for _, id := range signals {
 		result, found := reportSignal(other, id)
 		var err error
 		if !found || result.Status == "not_completed" {
@@ -698,7 +704,7 @@ func WriteQualification(destination string, q QualificationReport) error {
 
 func releaseContent(q QualificationReport) string {
 	var text strings.Builder
-	fmt.Fprintf(&text, "Unpublished readiness qualification handoff\nStatus: %s; scope: %s\nCodex: %s; polling: %d ms\nConvention: %s\n", q.Verdict.Status, q.Scope, CodexVersion, q.PollMilliseconds, q.TimeConvention)
+	fmt.Fprintf(&text, "Unpublished readiness qualification handoff\nStatus: %s; scope: %s\nCodex: %s; polling: %d ms\nConvention: %s\n", q.Verdict.Status, q.Scope, q.Verdict.ProviderVersion, q.PollMilliseconds, q.TimeConvention)
 	text.WriteString("Figures below retain their source-run/build identities; inventories are bounded metadata observations, not atomic snapshots or growth bounds.\n")
 	matrix := q.Runs[q.MatrixCampaign]
 	other := q.Runs[q.OtherCampaign]
@@ -751,7 +757,7 @@ func validateSizeExport(l Loaded, c Case) error {
 		files[file.Name] = true
 	}
 	if !files["codex-tui.log"] || !files["logs_2.sqlite"] {
-		return errors.New("exported 0.166.0 inventory omits its generated log or logs database")
+		return errors.New("exported provider inventory omits its generated log or logs database")
 	}
 	return nil
 }

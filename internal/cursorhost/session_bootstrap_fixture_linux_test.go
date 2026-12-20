@@ -31,7 +31,8 @@ func postBootstrapCursorSessionWithInput(t *testing.T, relay, initial string, op
 }
 
 // postBootstrapCursorSessionWithOptions passes options' test hooks to Run; the
-// fixture sets the runtime, initial prompt, MCP executable and its own observers.
+// fixture sets the runtime, initial prompt and MCP executable, and composes its
+// controller observers with the caller's hooks.
 func postBootstrapCursorSessionWithOptions(t *testing.T, options Options, relay, initial string, opener func(string, store.CursorRuntime) (*transcript, error), starter inputStarter, guidance ...bool) *cursorSession {
 	t.Helper()
 	e := newRequestEnv(t, relay, "synthetic-session-1")
@@ -116,7 +117,8 @@ func postBootstrapCursorSessionWithOptions(t *testing.T, options Options, relay,
 	queueEnabled := make(chan struct{}, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), protocolWait)
 	defer cancel()
-	options.Runtime, options.mcpExecutable, options.InitialPrompt, options.beforeControllerCleanup = e.runtime.Program, mcpExecutable, initial, c.observeControllerReturn
+	options.Runtime, options.mcpExecutable, options.InitialPrompt = e.runtime.Program, mcpExecutable, initial
+	c.observeController(&options)
 	options.afterStartupQueueEnabled = func() {
 		select {
 		case queueEnabled <- struct{}{}:

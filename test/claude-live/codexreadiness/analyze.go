@@ -151,7 +151,7 @@ func analyzeForHome(roots []string, complete bool, home string) Report {
 		report.Sources = append(report.Sources, Provenance{b.Attempt, root, b.Kit, b.Product})
 		if report.Campaign.ID == "" {
 			report.Campaign = b.Campaign
-			report.Verdict = runner.Verdict{Schema: runner.Schema, RunID: b.Campaign.ID, Phase: "codex-readiness", Candidate: l.Manifest.Candidate, ProviderVersion: CodexVersion}
+			report.Verdict = runner.Verdict{Schema: runner.Schema, RunID: b.Campaign.ID, Phase: "codex-readiness", Candidate: l.Manifest.Candidate, ProviderVersion: b.Campaign.CodexVersion}
 		} else if !reflect.DeepEqual(report.Campaign, b.Campaign) {
 			add(b.Attempt, b.Phase, verdictResult("provenance/"+b.Attempt, "one compatible campaign", b.Campaign.ID, errors.New("incompatible run/product/provider evidence")))
 			continue

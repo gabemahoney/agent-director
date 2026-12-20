@@ -183,8 +183,9 @@ support and behaviour.
 `StatusResult` and `GetResult` also carry:
 
 - Optional `readiness_unavailable?: string`, a reason for the current
-  raw-pending Codex Start: `version_unqualified` or `resume_goal`, with other
-  values allowed. Omitted without a record reason. See the
+  raw-pending Codex Start: `executable_unavailable` or `resume_goal`, with other
+  values allowed, including `version_unqualified` on retained Start records.
+  Omitted without a record reason. See the
   [startup contract](../../docs/caller-contract.md#pending-rows-and-startup-screens)
   for its meaning and handoff action.
 - `process_liveness: ProcessLiveness` (`"alive" | "exited" | "unknown"`).
@@ -780,6 +781,12 @@ Native Codex, Codex paste and Cursor gateway facts remain available through the 
 (`PaneKeySentDetails`: `key_sent` `true` and `request_token`). Read facts from
 `errDetails`, never from `errDescription`.
 
+Codex resume preparation refusals carry `LaunchPreparationDetails` in the
+generic `errDetails` record: `cause` is `"launch_adapter_unavailable"` or
+`"goal_helper_cleanup_unverified"`, both with `errName` `"ErrInternal"`. See
+the [resume contract](../../docs/caller-contract.md#launch-end-resume-and-reuse)
+for effects and retry rules.
+
 All classes below are exported from the package entry point. The tables name
 what to catch and any client-specific fields. Shared retry, escalation and
 refusal handling belong to the [caller contract](../../docs/caller-contract.md);
@@ -872,8 +879,8 @@ and [Settings](../../docs/settings.md). Request handling is in
 | `ErrPauseTimeout` | Exit input was sent but `ended` was not observed; carries `PauseTimeoutDetails`. |
 | `ErrSpawnNotResumable` | The row is live, including `pending`, or changed during resume. |
 | `ErrSessionInUse` | Another live row in the same store records the target's current session; see [Transcript recovery](../../docs/caller-contract.md#transcript-recovery) for the resume guard and its limits. |
-| `ErrNoSessionId` | The spawn has no `session_id`, so there is nothing to resume. For any agent, spawn the same `instance_id` again with `reuse_finished: true` and the row's `agent` (`get` shows it), starting a fresh conversation with no memory of the old conversation. For Claude, also supply `delivery` on the call or in the named Template; other agents omit it. See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery). For an artifact-preserving fresh generated-ID alternative, follow [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries). |
-| `ErrJsonlMissing` | The current session's transcript is unavailable. Cursor requires its protected gateway transcript; native session availability is decided later during load. Older sessions are never tried. For any agent, spawn the same `instance_id` again with `reuse_finished: true` and the row's `agent` (`get` shows it), starting a fresh conversation with no memory of the old conversation. For Claude, also supply `delivery` on the call or in the named Template; other agents omit it. See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery). For an artifact-preserving fresh generated-ID alternative, follow [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries). |
+| `ErrNoSessionId` | The spawn has no `session_id`. For recovery, see [Transcript recovery](../../docs/caller-contract.md#transcript-recovery) and [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries). |
+| `ErrJsonlMissing` | See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery) for refusal conditions and recovery, and [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries) for protected-transcript recovery. |
 | `ErrListInvalidLabel` | A label filter is not in `key=value` form. |
 | `ErrProbeUnsupported` | Retained error class; no current verb returns it. |
 
@@ -943,7 +950,7 @@ Each error's class is in the
 
 | Error | When it fires |
 |---|---|
-| `ErrInternal` | An otherwise unclassified failure; pane input may carry `PaneKeySentDetails`. |
+| `ErrInternal` | An otherwise unclassified failure, a resume preparation refusal with `LaunchPreparationDetails`, or pane input with `PaneKeySentDetails`. |
 | `ErrJSONMarshal` | The verb succeeded but its result could not be serialized. |
 | `ErrUnknownVerb` | The installed binary does not know the requested verb. |
 | `ErrTrailWrite` | Internal trail-writing failure; no client method returns it. |

@@ -1,36 +1,60 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"slices"
 
-	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
+	"github.com/google/uuid"
 )
 
-// cmdSeedCodexGoal shares the qualified fixture with Go tests. Docker callers
-// use /work/source/bin/ts-helper; no live Codex home or default is permitted.
+// b.xdb: seed only the shared stand-in app-server response, never Codex SQL.
+// Callers pass the returned path as AD_CODEX_GOAL_FILE before spawn/resume.
 func cmdSeedCodexGoal(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("seed-codex-goal", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	home := fs.String("codex-home", "", "absolute caller-owned temporary Codex home (required)")
+	home := fs.String("codex-home", "", "absolute caller-owned temporary fixture folder (required)")
 	thread := fs.String("thread-id", "", "canonical thread UUID (required)")
-	status := fs.String("status", "", "active|paused|blocked|usage_limited|budget_limited|complete|none (required; none creates no row)")
+	status := fs.String("status", "", "none|active|paused|blocked|usageLimited|budgetLimited|complete (required)")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
+	fail := func(err error) int { printError(stderr, err); return 1 }
 	if *home == "" || *thread == "" || *status == "" || fs.NArg() != 0 {
-		printError(stderr, errors.New("--codex-home, --thread-id and --status are required; no positional arguments"))
-		return 1
+		return fail(errors.New("--codex-home, --thread-id and --status are required; no positional arguments"))
 	}
-	path, err := codexfix.SeedGoalStore(*home, *thread, *status)
+	if !filepath.IsAbs(*home) {
+		return fail(errors.New("codex home must be absolute"))
+	}
+	id, err := uuid.Parse(*thread)
+	if err != nil || id.String() != *thread {
+		return fail(errors.New("thread ID must be a canonical UUID"))
+	}
+	if !slices.Contains([]string{"none", "active", "paused", "blocked", "usageLimited", "budgetLimited", "complete"}, *status) {
+		return fail(fmt.Errorf("invalid goal status %q", *status))
+	}
+	var goal any
+	if *status != "none" {
+		goal = map[string]string{"threadId": *thread, "status": *status, "objective": "Synthetic readiness fixture"}
+	}
+	data, err := json.Marshal(map[string]any{"threadId": *thread, "goal": goal})
 	if err != nil {
-		printError(stderr, err)
-		return 1
+		return fail(err)
 	}
-	if err := printResult(stdout, map[string]string{"path": path}); err != nil {
-		printError(stderr, err)
-		return 1
+	if err = os.MkdirAll(*home, 0700); err != nil {
+		return fail(err)
+	}
+	path := filepath.Join(*home, "ad-stand-in-goal.json")
+	if err = os.WriteFile(path, append(data, '\n'), 0600); err != nil {
+		return fail(err)
+	}
+	if err = printResult(stdout, map[string]string{"path": path}); err != nil {
+		return fail(err)
 	}
 	return 0
 }

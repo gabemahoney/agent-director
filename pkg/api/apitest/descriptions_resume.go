@@ -1,6 +1,7 @@
 package apitest
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -202,5 +203,52 @@ func DescResumeInstanceIDControlChar(id string) DescCase {
 			"no tmux call was made and nothing was written",
 		},
 		Forbid: []string{id, strings.Trim(strconv.Quote(id), `"`)},
+	}.PointsToOperatorActions()
+}
+
+// TranscriptAttempt is one expected resume pre-flight candidate and its stat error.
+type TranscriptAttempt struct {
+	Source string
+	Path   string
+	Err    error
+}
+
+func transcriptAttempts(attempts []TranscriptAttempt) string {
+	if len(attempts) == 0 {
+		return "no transcript path is recorded for the current session"
+	}
+	parts := make([]string, 0, len(attempts))
+	for _, attempt := range attempts {
+		parts = append(parts, fmt.Sprintf("%s %s (%v)", attempt.Source, attempt.Path, attempt.Err))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// DescResumeTranscriptMissing pins b.erq's retained Claude/Codex refusal in full.
+// Tests of this refusal's description must use this case with AssertDescription instead of local string checks.
+func DescResumeTranscriptMissing(attempts ...TranscriptAttempt) DescCase {
+	return DescCase{
+		Name:  "ErrJsonlMissing, current-session transcript unavailable",
+		exact: "ErrJsonlMissing: " + transcriptAttempts(attempts),
+	}
+}
+
+// DescResumeTranscriptNeverWritten pins b.erq's empty-path/no-history refusal in full.
+// Tests of this refusal's description must use this case with AssertDescription instead of local string checks.
+func DescResumeTranscriptNeverWritten(instanceID, sessionID string, attempts ...TranscriptAttempt) DescCase {
+	return DescCase{
+		Name:  "ErrJsonlNeverWritten, no visible transcript history",
+		exact: fmt.Sprintf("ErrJsonlNeverWritten: spawn %s session %s has produced no transcript on disk (tried %s)", instanceID, sessionID, transcriptAttempts(attempts)),
+	}
+}
+
+// DescResumeCursorTranscriptMissing pins b.erq's protected-transcript refusal,
+// including its recovery advice, independently of production error constants.
+// Tests of this refusal's description must use this case with AssertDescription instead of local string checks.
+func DescResumeCursorTranscriptMissing() DescCase {
+	return DescCase{
+		Name:         "ErrJsonlMissing, protected Cursor transcript unavailable",
+		exact:        `ErrJsonlMissing: latest protected Cursor transcript unavailable; preserve the original row, session, transcript and saved artifacts; reconcile any surviving launch before starting another: use agent-director get --instance-id <id> and, while the row is live, follow agent-director kill --instance-id <id> and its live-row advice; missing state or a finished-row kill no-op is not proof of exit; if public operations cannot resolve survivors, STOP and ask a human to follow ` + OperatorActionsDoc + `#inspect-and-end-a-session-by-hand before any fresh launch; only if the intended account and configuration can be preserved, from the intended project directory run agent-director spawn --agent cursor --cwd "$PWD" for a fresh conversation with an automatically generated unique instance_id; before running, add caller-known supported extra_env (CLI: repeat --extra-env KEY=VALUE) or --template NAME carrying that intent, keeping HOME unchanged; no selection is valid only for intended personal login without custom configuration/data; directories do not isolate account credentials; if intent is unavailable or reconstructing it requires protected data, STOP and ask a human; do not read or edit the protected saved environment or drop credential intent to retry personally`,
+		exactCommand: "agent-director kill --instance-id <id>",
 	}.PointsToOperatorActions()
 }

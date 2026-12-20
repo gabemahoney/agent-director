@@ -905,6 +905,7 @@ func TestCursorRotationFailureRefusesEveryHeldInput(t *testing.T) {
 
 func TestCursorRotationRepeatedControlsPreserveFirstDeadline(t *testing.T) {
 	// Serial: actual three-second controller cancellation deadline and isolated processes.
+	// b.owd: compare each alias's selected deadline, not Run's cleanup duration.
 	for _, phase := range []string{"new", "mode"} {
 		t.Run(phase, func(t *testing.T) {
 			var c *cursorSession
@@ -916,18 +917,16 @@ func TestCursorRotationRepeatedControlsPreserveFirstDeadline(t *testing.T) {
 				c = postBootstrapCursorSession(t, "off", "")
 				c.e.runtime.Configure(t, cursorfix.Scenario{SessionID: "synthetic-session-1", WaitForNew: true})
 			}
-			first := time.Now()
 			c.keys(t, "/new\r")
 			c.wait(t, "fresh request", func() bool { return rotationNewCount(c, t) == 2 })
 			c.keys(t, "deadline-held\r")
 			c.wait(t, "held", func() bool { return rotationRecordCount(c, t, "input_held") == 1 })
-			// Repeat aliases under finite ordinary-input pressure at half the original budget.
-			timer := time.NewTimer(time.Until(first.Add(1500 * time.Millisecond)))
-			<-timer.C
+			// The held record orders ordinary-input pressure before the aliases.
 			c.keys(t, strings.Repeat("/clear\r/new\r", 20))
-			c.awaitFailure(t, time.Until(first.Add(cancelWait+time.Second)))
-			elapsed := time.Since(first)
-			if elapsed > cancelWait+time.Second || elapsed < cancelWait-100*time.Millisecond {
+			c.awaitFailure(t, testWaitBudget(cursorProgressWatchdog))
+			first := c.checkCancellationDeadline(t, true)
+			elapsed := c.checkControllerTimeout(t).Sub(first.at)
+			if elapsed < cancelWait-100*time.Millisecond {
 				t.Fatalf("cancel bound changed: %s", elapsed)
 			}
 			if rotationNewCount(c, t) != 2 {
