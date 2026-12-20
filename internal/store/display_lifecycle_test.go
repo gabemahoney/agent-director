@@ -377,7 +377,8 @@ func TestStoredNeedsIntelligenceEndsAtFirstRead(t *testing.T) {
 	ordinary := store.DisplayDetail{State: store.StateCheckPermission}
 	mark := store.TrailMark(t)
 	if got := commitUnlessBusy(t, func() (store.DisplayDetail, error) {
-		d, _, err := s.ObserveNeedsIntelligence(row, samples, now, settle)
+		// b.svg: execution time is incidental; keep zero-wait admission.
+		d, _, err := s.WithImmediateWorkBudgetForTest(30*time.Second).ObserveNeedsIntelligence(row, samples, now, settle)
 		return d, err
 	}); got != ordinary {
 		t.Fatalf("first read=%+v; want %+v at once", got, ordinary)
@@ -396,7 +397,8 @@ func TestStoredNeedsIntelligenceEndsAtFirstRead(t *testing.T) {
 	release := apitest.HoldWriteLock(t, path, time.Minute)
 	defer release()
 	for _, at := range []time.Time{now.Add(time.Millisecond), now.Add(24 * time.Hour)} {
-		if got, _, err := s.ObserveNeedsIntelligence(after, samples, at, settle); err != nil || got != ordinary {
+		// b.svg: execution time is incidental; keep zero-wait admission.
+		if got, _, err := s.WithImmediateWorkBudgetForTest(30*time.Second).ObserveNeedsIntelligence(after, samples, at, settle); err != nil || got != ordinary {
 			t.Fatalf("read at %s=%+v %v; want %+v without a write", at, got, err, ordinary)
 		}
 	}
@@ -607,6 +609,8 @@ func TestDisplayObservationFailedCommitClaimsNoPeerRecord(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, path, id, observe, records := tc.setup(t)
+			// b.svg: pin the production commit-outcome classification for this caller.
+			s = s.WithImmediateWorkBudgetForTest(0)
 			row, err := s.GetSpawnSettled(id, store.SettleRead{})
 			if err != nil {
 				t.Fatal(err)
@@ -629,7 +633,8 @@ func TestDisplayObservationFailedCommitClaimsNoPeerRecord(t *testing.T) {
 				return nil
 			}, func(_ context.Context, q string, err error) {
 				if q == "ROLLBACK" && err == nil && failed.Load() && peerStarted.CompareAndSwap(false, true) {
-					peerOut, peerErr = observe(peer, row)
+					// b.svg: the successful peer is independent of the injected caller.
+					peerOut, peerErr = observe(peer.WithImmediateWorkBudgetForTest(30*time.Second), row)
 					close(peerDone)
 				}
 			})
@@ -861,6 +866,8 @@ func TestDisplayRecordCommitUncertainty(t *testing.T) {
 				lost := errors.New("display commit reply lost")
 				var fired atomic.Bool
 				var winner store.Spawn
+				// b.svg: unconfirmed-commit classification keeps the production budget.
+				f.s = f.s.WithImmediateWorkBudgetForTest(0)
 				store.ObserveDecisionBoundaryForTest(t, f.s, f.path, func(_ context.Context, q string) error {
 					if q == "COMMIT" && cut == "rolled back" && fired.CompareAndSwap(false, true) {
 						return lost
@@ -871,7 +878,8 @@ func TestDisplayRecordCommitUncertainty(t *testing.T) {
 						return nil
 					}
 					if cut == "newer record" {
-						out, err := observe(other, read(other), now.Add(time.Second))
+						// b.svg: the successful competing writer has incidental execution time.
+						out, err := observe(other.WithImmediateWorkBudgetForTest(30*time.Second), read(other), now.Add(time.Second))
 						if err != nil || !out.Committed {
 							t.Fatalf("newer record failed: %+v %v", out, err)
 						}

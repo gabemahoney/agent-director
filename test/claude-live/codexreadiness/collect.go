@@ -302,7 +302,7 @@ func ReadRollout(c Campaign, i Identity) ([]byte, error) {
 	f := os.NewFile(uintptr(fd), i.Transcript)
 	defer f.Close()
 	header, _, err := readRolloutHeaderFile(ctx, f, fileMetadata(st), rolloutReadLimit)
-	if err != nil || header.Session != i.Session || header.CWD != c.CWD || header.Version != "0.166.0" {
+	if err != nil || header.Session != i.Session || header.CWD != c.CWD || header.Version != codexRelease(c) {
 		return nil, errors.New("rollout header does not identify the owned conversation")
 	}
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
@@ -324,8 +324,8 @@ func ReadRollout(c Campaign, i Identity) ([]byte, error) {
 			Version string `json:"cli_version"`
 		} `json:"payload"`
 	}
-	if json.Unmarshal(first, &meta) != nil || meta.Type != "session_meta" || meta.Payload.ID != i.Session || meta.Payload.CWD != c.CWD || meta.Payload.Version != "0.166.0" {
-		return nil, fmt.Errorf("rollout metadata does not match the owned 0.166.0 conversation")
+	if json.Unmarshal(first, &meta) != nil || meta.Type != "session_meta" || meta.Payload.ID != i.Session || meta.Payload.CWD != c.CWD || meta.Payload.Version != codexRelease(c) {
+		return nil, fmt.Errorf("rollout metadata does not match the owned provider conversation")
 	}
 	return b, nil
 }

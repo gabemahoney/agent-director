@@ -627,6 +627,7 @@ func TestCursorRotationRetiresPermissionPlanCallbacksAndChoices(t *testing.T) {
 
 func TestCursorRotationCommittedHookStallDoesNotLoseShutdownIdentity(t *testing.T) {
 	// Serial: actual after-COMMIT subprocess stays blocked through Run's return.
+	// b.owd: retain the first control's exact deadline independently of cleanup.
 	for _, control := range []string{"exit", "pause", "interrupt", "timeout", "death"} {
 		t.Run(control, func(t *testing.T) {
 			i := &completeInput{ready: make(chan struct{})}
@@ -649,7 +650,6 @@ func TestCursorRotationCommittedHookStallDoesNotLoseShutdownIdentity(t *testing.
 			}
 			c.e.runtime.Configure(t, cursorfix.Scenario{SessionID: "synthetic-session-1", WaitForNew: true})
 			dir := rotationBarrier(t, "after")
-			first := time.Now()
 			i.emit(terminalInput{text: "/new"})
 			c.wait(t, "new pending", func() bool { return rotationNewCount(c, t) == 2 })
 			i.submit(t, c, "unreleased-hook-held")
@@ -701,15 +701,16 @@ func TestCursorRotationCommittedHookStallDoesNotLoseShutdownIdentity(t *testing.
 				if (err == nil) != intentional {
 					t.Errorf("shutdown outcome %s: %v", control, err)
 				}
-				t.Logf("first-control elapsed=%s; outcome=%v", time.Since(first), err)
-			case <-time.After(time.Until(first.Add(cancelWait + time.Second))):
-				t.Fatal("stalled hook extended original first-control bound")
+				t.Logf("shutdown outcome=%v", err)
+			case <-time.After(testWaitBudget(cursorProgressWatchdog)):
+				t.Fatal("stalled hook prevented shutdown progress")
 			}
-			if time.Since(first) > cancelWait+time.Second {
-				t.Error("shutdown exceeded original observer allowance")
-			}
-			if control == "timeout" && time.Since(first) < cancelWait-100*time.Millisecond {
-				t.Error("timeout did not retain original budget")
+			first := c.checkCancellationDeadline(t, control == "exit" || control == "pause")
+			c.controllerOutcome(t)
+			if control == "timeout" {
+				if elapsed := c.checkControllerTimeout(t).Sub(first.at); elapsed < cancelWait-100*time.Millisecond {
+					t.Error("timeout did not retain original budget")
+				}
 			}
 			if _, err := os.Stat(filepath.Join(dir, "release")); !os.IsNotExist(err) {
 				t.Fatalf("report barrier released before Run exited: %v", err)

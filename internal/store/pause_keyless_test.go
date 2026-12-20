@@ -37,7 +37,8 @@ func TestMarkKeylessPauseEndedGuards(t *testing.T) {
 				if tc == "unattributed missing" {
 					src = ""
 				}
-				if _, res, _, err := in.s.RecoveryWrites(row).MarkMissingIfSameLifeFrom(in.id, row.Snapshot, src, exit); err != nil || res != store.CondApplied {
+				// b.svg: execution time is incidental; keep zero-wait admission.
+				if _, res, _, err := in.s.WithImmediateWorkBudgetForTest(30*time.Second).RecoveryWrites(row).MarkMissingIfSameLifeFrom(in.id, row.Snapshot, src, exit); err != nil || res != store.CondApplied {
 					t.Fatalf("mark missing = %v, %v; want applied", res, err)
 				}
 			}
@@ -50,7 +51,8 @@ func TestMarkKeylessPauseEndedGuards(t *testing.T) {
 				} else {
 					identity.PaneStarttime = "different-process-start"
 				}
-				if res, _, err := in.s.AdoptIdentityIfSameLife(in.id, row.Snapshot, identity); err != nil || res != store.CondApplied {
+				// b.svg: execution time is incidental; keep zero-wait admission.
+				if res, _, err := in.s.WithImmediateWorkBudgetForTest(30*time.Second).AdoptIdentityIfSameLife(in.id, row.Snapshot, identity); err != nil || res != store.CondApplied {
 					t.Fatalf("adopt replacement process = %v, %v; want applied", res, err)
 				}
 			case "malformed state":

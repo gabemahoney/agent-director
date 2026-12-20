@@ -467,5 +467,5 @@ func (c *Client) List(params ListParams) (ListResult, error) {
 	if err != nil {
 		return ListResult{Spawns: []ListRow{}}, err
 	}
-	return listFiltered(c.st, c.relayView(), filters)
+	return listFiltered(c.readStore(), c.relayView(), filters)
 }

@@ -293,7 +293,7 @@ func TestClaudeTurnSharedRecoveryFirstCall(t *testing.T) {
 					}
 					// This existing narrow seam omits ClaudeTurnSamples and
 					// EndClaudeTurnSample; clearing Procs alone cannot fence recovery.
-					got, callErr := api.Get(&narrowRecoveryStore{s: e.st}, api.RelayView{Now: e.clock.Now}, r.ID)
+					got, callErr := api.Get(&narrowRecoveryStore{s: e.reads()}, api.RelayView{Now: e.clock.Now}, r.ID)
 					if callErr != nil || got.State != state {
 						t.Fatalf("passive get after list = %s, %v; want %s", got.State, callErr, state)
 					}

@@ -27,10 +27,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 	"github.com/google/uuid"
 
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/inputdelivery"
+	"github.com/gabemahoney/agent-director/internal/launchenv"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
@@ -66,8 +68,9 @@ func TestBmazReuseTemplateRequiredHome(t *testing.T) {
 func bmazClaudeVersionProgram(t *testing.T) string {
 	t.Helper()
 	program := filepath.Join(t.TempDir(), "claude")
-	if err := os.WriteFile(program, []byte("#!/bin/sh\n[ \"$1\" = --version ] || exit 91\nprintf '%s\\n' '2.1.280 (Claude Code)'\n"), 0700); err != nil {
-		t.Fatal(err)
+	writeErr := execfix.WriteFile(program, []byte("#!/bin/sh\n[ \"$1\" = --version ] || exit 91\nprintf '%s\\n' '2.1.280 (Claude Code)'\n"), 0700)
+	if writeErr != nil {
+		t.Fatal(writeErr)
 	}
 	return program
 }
@@ -125,6 +128,7 @@ func TestBmazNativePreparationRequiredHome(t *testing.T) {
 
 // b.e37: exercise the three real launch paths with resolved/template-folded
 // arguments. A failed observation is still final, including for native input.
+// b.xdb: version mismatch/failure must still prepare and project readiness.
 func TestCodexReadinessLaunchClassification(t *testing.T) {
 	// Serial: each launch owns HOME and conflicting process/launch PATH values.
 	for _, origin := range []string{"fresh", "codex", "claude"} {
@@ -138,10 +142,11 @@ func TestCodexReadinessLaunchClassification(t *testing.T) {
 			{name: "template option value", output: "codex-cli 0.166.0", want: "watched", args: []string{"--profile", "offline"}, template: true},
 			{name: "template prompt", output: "codex-cli 0.166.0", want: "absent", args: []string{"explain this"}, template: true},
 			{name: "option shaped prompt", output: "codex-cli 0.166.0", want: "absent", args: []string{"--", "--model", "prompt"}},
-			{name: "unqualified", output: "codex-cli 0.166.1", want: "unwatched"},
-			{name: "failed", output: "codex-cli 0.166.0", status: "1", want: "unwatched"},
-			{name: "timeout", want: "unwatched", timeout: true},
-			{name: "native", output: "codex-cli 0.159.2", want: "unwatched"},
+			{name: "current version", output: "codex-cli 0.179.0", want: "watched"},
+			{name: "future version", output: "codex-cli 9.999.0", want: "watched"},
+			{name: "failed", output: "codex-cli 0.166.0", status: "1", want: "watched"},
+			{name: "timeout", want: "watched", timeout: true},
+			{name: "native", output: "codex-cli 0.159.2", want: "watched"},
 		} {
 			t.Run(origin+"/"+tc.name, func(t *testing.T) {
 				t.Setenv("HOME", t.TempDir())
@@ -230,9 +235,9 @@ func TestCodexReadinessLaunchClassification(t *testing.T) {
 					t.Fatal(err)
 				}
 				if tc.name == "native" {
+					// b.xdb/R2-1: readiness follows the existing native evidence path.
 					wantLog = filepath.Join(os.Getenv("HOME"), ".config", "agent-director", "input", e.storeID, creates[0].Token)
-					wantRust = "off,codex_tui=info"
-					if native == nil || native.Capability.Version != "0.159.2" || !native.Capability.KeymapPinned || !native.Capability.Safe || !keymap || vim {
+					if native == nil || native.Capability.Version != "0.159.2" || native.EvidenceDir != wantLog || !native.Capability.KeymapPinned || !native.Capability.Safe || !keymap || vim {
 						t.Fatalf("native configuration lost: %+v, keymap=%v vim=%v", native, keymap, vim)
 					}
 				} else if native != nil {
@@ -240,6 +245,12 @@ func TestCodexReadinessLaunchClassification(t *testing.T) {
 				}
 				if logDir != wantLog || creates[0].Envs["RUST_LOG"] != wantRust {
 					t.Fatalf("launch log_dir=%q RUST_LOG=%q; want %q, %q", logDir, creates[0].Envs["RUST_LOG"], wantLog, wantRust)
+				}
+				if tc.want == "watched" {
+					assertCodexReadinessTransition(t, e.st, e.pc, e.clock.Now, p.InstanceID, dir)
+				}
+				if tc.name == "native" {
+					assertNativeBaseReaderAndInput(t, e, p.InstanceID, creates[0].Token)
 				}
 			})
 		}
@@ -554,7 +565,7 @@ func TestDroidRulesReadAtEachLaunch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, applied, err := e.st.MarkMissingIfSameLife(first.InstanceID, first.Snapshot); err != nil || applied != store.CondApplied {
+	if _, applied, err := readStoreForTest(e.st).MarkMissingIfSameLife(first.InstanceID, first.Snapshot); err != nil || applied != store.CondApplied {
 		t.Fatalf("finish first launch: %v, %v", applied, err)
 	}
 	writeRules(droidfix.RuleSet("second"))
@@ -592,10 +603,11 @@ func TestDroidRulesReadAtEachLaunch(t *testing.T) {
 
 func TestPaneOnlyFilesBeforeStoreWrite(t *testing.T) {
 	// Serial: it owns HOME and observes writes on the fixture clock.
+	// b.xdb: current Codex versions prepare watched resources before any write.
 	for _, tc := range []struct{ name, agent, oldAgent, readiness string }{
 		{"droid", "droid", "droid", ""},
 		{"codex", "codex", "codex", "watched"},
-		{"unqualified codex", "codex", "codex", "unwatched"},
+		{"current codex", "codex", "codex", "watched"},
 		{"claude to codex", "codex", "claude", "watched"},
 	} {
 		agent := tc.agent
@@ -608,8 +620,8 @@ func TestPaneOnlyFilesBeforeStoreWrite(t *testing.T) {
 				e := newReuseEnv(t)
 				c, _ := e.paneOnlyClient(t, agent)
 				p := api.SpawnParams{Agent: agent, InstanceID: "lane-" + uuid.NewString()[:8], CWD: t.TempDir(), AgentArgs: []string{"--model", "model"}}
-				if tc.readiness == "unwatched" {
-					p.ExtraEnv = map[string]string{"AD_CODEX_VERSION": "codex-cli 0.166.1"}
+				if tc.name == "current codex" {
+					p.ExtraEnv = map[string]string{"AD_CODEX_VERSION": "codex-cli 0.179.0"}
 				}
 				w := &hookedReuseStore{st: e.st}
 				var before apitest.SpawnColumns
@@ -1927,4 +1939,52 @@ func mustTemplatesDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+// b.xdb/TR1: the shared fresh/reuse API boundary attaches adapter details even
+// when an ordinary create backend returns the defensive typed refusal.
+func TestSpawnAdapterUnavailableAtCreate(t *testing.T) {
+	// Serial: the fixture owns HOME and the shared trail.
+	for _, reuse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reuse=%t", reuse), func(t *testing.T) {
+			withTempHome(t)
+			e := newReuseEnv(t)
+			carrier := &selectedResumeTmux{Recorder: e.rec, createErr: &launchenv.UnavailableError{}}
+			cfg := filepath.Join(t.TempDir(), "config.toml")
+			if err := os.WriteFile(cfg, []byte("[defaults]\ninject_help_hook = false\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := api.New(api.Options{StorePath: e.dbPath, ConfigPath: cfg, TmuxClient: carrier})
+			if err != nil {
+				t.Fatalf("open create-refusal client failed (%T)", err)
+			}
+			t.Cleanup(func() { _ = c.Close() })
+			api.SetClockForTest(c, e.clock.Now)
+			api.SetProcCheckerForTest(c, e.pc)
+			params := api.SpawnParams{Agent: "claude", Delivery: ptr("busy_send"), InstanceID: "adapter-" + uuid.NewString(), CWD: t.TempDir(), NoPreTrust: true}
+			var before apitest.SpawnColumns
+			if reuse {
+				r := e.seedReusable(t, agentGone, reuseRowSpec{Age: time.Hour})
+				params = reuseParams(t, r, reuseRequest{NoPreTrust: true})
+				params.Delivery = ptr("busy_send")
+				before = e.columns(t, r.ID)
+			}
+			_, err = c.Spawn(params)
+			var unavailable *launchenv.UnavailableError
+			if !errors.As(err, &unavailable) || carrier.createCalls != 1 || len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
+				t.Fatalf("create refusal lost its identity or did not reach the backend (%T)", err)
+			}
+			assertLaunchPreparationRefusal(t, err, "launch_adapter_unavailable")
+			if reuse {
+				before.LaunchStartedAt = nil
+				before.RowVersion = before.RowVersion.(int64) + 2
+				e.assertRowUnchanged(t, params.InstanceID, before)
+			} else {
+				row := e.columns(t, params.InstanceID)
+				if row.State != store.StatePending || row.LaunchOwnerPID != nil || row.LaunchOwnerStarttime != nil || row.LaunchOwnerPIDNS != nil {
+					t.Fatal("fresh create refusal did not retain pending state and release the owner")
+				}
+			}
+		})
+	}
 }

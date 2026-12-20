@@ -522,7 +522,7 @@ func TestBusySendClaudeRecoveryClaimHolds(t *testing.T) {
 				t.Fatalf("before recovery = %+v, %v; want covered Held 1/Awaiting 0", facts, err)
 			}
 			before := busyFacts(t, e.dbPath, r.ID)
-			observed := &recoveryWakeStore{Store: e.st}
+			observed := &recoveryWakeStore{Store: e.reads()}
 			got, err := api.Get(observed, api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
 			if err != nil || got.State != store.StateWaiting || got.Confirmations.State.Source == nil || *got.Confirmations.State.Source != "transcript" {
 				t.Fatalf("recovery under %s = %s, %+v, %v; want waiting/transcript", hold, got.State, got.Confirmations.State, err)

@@ -86,7 +86,7 @@ func TestIdleScreenTurnAndAdoptionResetBaseline(t *testing.T) {
 				case "turn", "held-turn":
 					codexHook(t, e.s, e.dbPath, e.id, "PreToolUse", codexfix.ErroredTurn.TurnID, store.StateWorking)
 				case "adopt", "find-missing-adopt":
-					if cr, err := e.s.SetLivenessNoteIfSameLife(e.id, before.Snapshot, "unverified"); err != nil || cr != store.CondApplied {
+					if cr, err := readStoreForTest(e.s).SetLivenessNoteIfSameLife(e.id, before.Snapshot, "unverified"); err != nil || cr != store.CondApplied {
 						t.Fatalf("liveness note: %v %v", cr, err)
 					}
 				}
@@ -112,7 +112,7 @@ func TestIdleScreenTurnAndAdoptionResetBaseline(t *testing.T) {
 						t.Fatalf("adoption: %v %v", cr, err)
 					}
 				case "find-missing-adopt":
-					if cr, _, err := e.s.AdoptIdentityIfSameLife(e.id, kept.Snapshot, kept.Identity); err != nil || cr != store.CondApplied {
+					if cr, _, err := readStoreForTest(e.s).AdoptIdentityIfSameLife(e.id, kept.Snapshot, kept.Identity); err != nil || cr != store.CondApplied {
 						t.Fatalf("find-missing adoption: %v %v", cr, err)
 					}
 				}
@@ -356,7 +356,7 @@ func TestIdleScreenTerminalExitIsImmediate(t *testing.T) {
 			}
 		}},
 		{store.StateMissing, func(t *testing.T, e *paneEnv) {
-			if _, res, err := e.s.MarkMissingIfSameLife(e.id, e.row(t).Snapshot); err != nil || res != store.CondApplied {
+			if _, res, err := readStoreForTest(e.s).MarkMissingIfSameLife(e.id, e.row(t).Snapshot); err != nil || res != store.CondApplied {
 				t.Fatalf("missing=%v %v", res, err)
 			}
 		}},
@@ -459,6 +459,7 @@ func TestIdleScreenFamilyIsBinaryAndDetailChildLocal(t *testing.T) {
 // (a hook moving the raw state on), keeps the displayed episode until a read,
 // which clears it with one exit to the new state at that read. A request that
 // has fallen back reads check_permission with no Displayed State (b.zpv).
+// b.p85: held-writer and commit-refusal classification retain production reads.
 func TestIdleScreenRawMoveSettlesOut(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{store.StateWaiting, store.StateCheckPermission} {

@@ -726,14 +726,13 @@ export interface StatusResult {
      * set, a row that left raw pending can still read pending without it for up to settle_ms.
      */
     launch_started_at?: string | null;
-    /** Current raw-pending Codex Start cannot be watched; version_unqualified includes probe failure.
-     * resume_goal: a qualified resume has a paused, blocked or usage_limited goal, or cannot
-     * rule one out: unknown location (including a custom SQLite home), missing/unopenable/busy
-     * store, another schema or undecodable row. Unreadable launch-socket server environment
-     * also gives resume_goal, including no server on the first resume after a host restart.
-     * Open string; omitted without a current record reason or after raw pending, even during
-     * settling. Grants no authority; see
-     * docs/caller-contract.md#pending-rows-and-startup-screens for handoff. */
+    /** Current raw-pending Codex Start cannot be watched. executable_unavailable means
+     * no Codex program resolved. resume_goal means a paused/blocked/usage-limited goal,
+     * or uncertainty about the intended provider context or app-server goal query.
+     * Cold launch sockets alone do not exclude readiness. New Starts have no version
+     * pin; legacy version_unqualified records remain readable. Open string; omitted
+     * without a current record reason or after raw pending, even during settling.
+     * Grants no authority; see docs/caller-contract.md#pending-rows-and-startup-screens. */
     readiness_unavailable?: string;
     /** A covered row's published Agent Defaults; omitted for an uncovered row. */
     agent_defaults?: AgentDefaults;
@@ -872,11 +871,9 @@ export interface GetResult {
     agent_args: string[];
     relay_mode: string;
     /**
-     * Current session's transcript path, persisted by its hooks; legacy rows may be empty.
-     * Resume tries it, then for Claude recomputes the current session's path from `cwd`
-     * and `session_id`, under a usable absolute `CLAUDE_CONFIG_DIR` from `extra_env`
-     * (otherwise `~/.claude`). Codex uses only its recorded path. Older sessions remain
-     * listed for inspection only and are never resume candidates.
+     * Current session's recorded transcript path; empty until a present path is recorded.
+     * For resume eligibility, current-session lookup and recovery, see
+     * [Transcript recovery](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#transcript-recovery).
      */
     jsonl_path: string;
     session_id: string;
@@ -910,14 +907,13 @@ export interface GetResult {
      * set, a row that left raw pending can still read pending without it for up to settle_ms.
      */
     launch_started_at?: string | null;
-    /** Current raw-pending Codex Start cannot be watched; version_unqualified includes probe failure.
-     * resume_goal: a qualified resume has a paused, blocked or usage_limited goal, or cannot
-     * rule one out: unknown location (including a custom SQLite home), missing/unopenable/busy
-     * store, another schema or undecodable row. Unreadable launch-socket server environment
-     * also gives resume_goal, including no server on the first resume after a host restart.
-     * Open string; omitted without a current record reason or after raw pending, even during
-     * settling. Grants no authority; see
-     * docs/caller-contract.md#pending-rows-and-startup-screens for handoff. */
+    /** Current raw-pending Codex Start cannot be watched. executable_unavailable means
+     * no Codex program resolved. resume_goal means a paused/blocked/usage-limited goal,
+     * or uncertainty about the intended provider context or app-server goal query.
+     * Cold launch sockets alone do not exclude readiness. New Starts have no version
+     * pin; legacy version_unqualified records remain readable. Open string; omitted
+     * without a current record reason or after raw pending, even during settling.
+     * Grants no authority; see docs/caller-contract.md#pending-rows-and-startup-screens. */
     readiness_unavailable?: string;
     /**
      * RFC3339 timestamp of the first check that noted this live row (left it
@@ -1416,6 +1412,11 @@ export interface SubmissionUnconfirmedDetails {
 export interface PaneChangedDetails {
     n_lines: number;
     request_token?: string;
+}
+/** ErrInternal's known launch refusal; neither cause starts an agent. */
+export interface LaunchPreparationDetails {
+    /** Adapter availability needs an adapter-capable CLI image; check for a remaining helper group before retrying cleanup. */
+    cause: "launch_adapter_unavailable" | "goal_helper_cleanup_unverified";
 }
 /** No retained compatible version covers this conversation; nothing changed. */
 export interface NotResumableDetails {

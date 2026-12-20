@@ -174,3 +174,80 @@ func TestNotesHeredocSurvivesVerbatim(t *testing.T) {
 		}
 	}
 }
+
+// TestNotesScopeGrouping_b_fe7 covers both scope forms and best-effort fallback
+// for b.fe7, including repeated scopes and a contributor's arbitrary trailer.
+func TestNotesScopeGrouping_b_fe7(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow: runs bun and git")
+	}
+	if _, err := exec.LookPath("bun"); err != nil {
+		t.Fatal("bun must be on PATH to verify release-notes scope grouping")
+	}
+
+	mainRepo := repoRoot(t)
+	ephemeralRepo := t.TempDir()
+	gitCmd(t, ephemeralRepo, "init")
+	gitCmd(t, ephemeralRepo, "config", "user.email", "test@example.com")
+	gitCmd(t, ephemeralRepo, "config", "user.name", "Test User")
+	gitCmd(t, ephemeralRepo, "config", "commit.gpgsign", "false")
+	const coauthor = "Co-authored-by: Codex <noreply@openai.com>"
+	gitCmd(t, ephemeralRepo, "commit", "--allow-empty", "-m", "Baseline outside the range\n\n"+coauthor)
+	gitCmd(t, ephemeralRepo, "tag", "v0.0.1")
+
+	subjects := []string{
+		"fix(b.fe7): preserve bee grouping",
+		"fix(#94): recognize issue scopes",
+		"docs(b.fe7): explain bee scopes",
+		"docs(#94): explain issue scopes",
+		"A contributor chooses a free-form subject",
+	}
+	bullets := make([]string, len(subjects))
+	for i, subject := range subjects {
+		trailers := coauthor
+		if i == len(subjects)-1 {
+			// A scope in the body must not change subject-based grouping.
+			trailers = "Custom-Reference: fix(#94): chosen by the contributor\n" + trailers
+		}
+		gitCmd(t, ephemeralRepo, "commit", "--allow-empty", "-m", subject+"\n\n"+trailers)
+		cmd := exec.Command("git", "rev-parse", "HEAD")
+		cmd.Dir = ephemeralRepo
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("read fixture commit SHA: %v", err)
+		}
+		sha := strings.TrimSpace(string(out))
+		if len(sha) < 7 {
+			t.Fatalf("invalid fixture commit SHA: %q", sha)
+		}
+		bullets[i] = "- " + subject + " (`" + sha[:7] + "`)"
+	}
+
+	scriptPath := filepath.Join("pkg", "ts-bun-client", "scripts", "generate-release-notes.ts")
+	cmd := exec.Command("bun", "run", scriptPath, "--from", "v0.0.1", "--repo-root", ephemeralRepo)
+	cmd.Dir = mainRepo
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("generate-release-notes.ts: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+	}
+
+	output := stdout.String()
+	if !strings.HasPrefix(output, "# Release notes: v0.0.1..HEAD\n\nGenerated ") {
+		t.Fatalf("unexpected release-notes preamble:\n%s", output)
+	}
+	_, sections, ok := strings.Cut(output, "\n## ")
+	if !ok {
+		t.Fatalf("missing release-notes sections:\n%s", output)
+	}
+	// Git walks newest first; groups retain their first appearance and order.
+	want := strings.Join([]string{
+		"## #94", "", bullets[3], bullets[1], "",
+		"## b.fe7", "", bullets[2], bullets[0], "",
+		"## Other changes", "", bullets[4], "", "",
+	}, "\n")
+	if got := "## " + sections; got != want {
+		t.Fatalf("release-notes scope grouping mismatch\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}

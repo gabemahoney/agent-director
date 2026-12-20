@@ -214,7 +214,7 @@ func TestProcessLivenessOnCheckedReads(t *testing.T) {
 			if tc.after != nil {
 				tc.after(t, e, r)
 			}
-			before, err := api.Status(e.st, api.RelayView{}, r.ID)
+			before, err := api.Status(e.reads(), api.RelayView{}, r.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -224,7 +224,7 @@ func TestProcessLivenessOnCheckedReads(t *testing.T) {
 			beforeProcess := storedProcess(t, e.st, r.ID)
 			now := e.clock.Now()
 			view := api.RelayView{Procs: e.pc, Now: func() time.Time { return now }}
-			reads := readMain(t, e.st, view, r.ID)
+			reads := readMain(t, e.reads(), view, r.ID)
 			if tc.moved {
 				assertProcess(t, reads[1:], tc.state, store.ProcessUnknown, unknownRecord(store.ReasonNoEvidence))
 				reads = reads[:1]
@@ -246,7 +246,7 @@ func TestProcessLivenessOnCheckedReads(t *testing.T) {
 				t.Errorf("process_evidence %q -> %q; want nothing written", beforeProcess, stored)
 			}
 			// A later read with no check reports what was persisted.
-			after := readMain(t, e.st, api.RelayView{}, r.ID)
+			after := readMain(t, e.reads(), api.RelayView{}, r.ID)
 			switch {
 			case tc.stored:
 				assertProcess(t, after, tc.state, tc.value, tc.record(now))
@@ -298,7 +298,7 @@ func TestProcessRecordKeepsTheLastValueAcrossAnUnreadableCheck(t *testing.T) {
 							t.Fatal(err)
 						}
 					} else {
-						assertProcess(t, readMain(t, e.st, api.RelayView{Procs: e.pc, Now: func() time.Time { return now }}, r.ID), store.StateWorking, store.ProcessAlive, want)
+						assertProcess(t, readMain(t, e.reads(), api.RelayView{Procs: e.pc, Now: func() time.Time { return now }}, r.ID), store.StateWorking, store.ProcessAlive, want)
 					}
 					sp, err := e.st.GetSpawn(r.ID)
 					if err != nil {
@@ -310,7 +310,7 @@ func TestProcessRecordKeepsTheLastValueAcrossAnUnreadableCheck(t *testing.T) {
 					}
 					// Stored-only reads at a later clock neither probe nor redate either time.
 					before := sp.ProcessEvidence
-					assertProcess(t, readMain(t, e.st, api.RelayView{Now: func() time.Time { return now.Add(time.Hour) }}, r.ID), store.StateWorking, store.ProcessAlive, want)
+					assertProcess(t, readMain(t, e.reads(), api.RelayView{Now: func() time.Time { return now.Add(time.Hour) }}, r.ID), store.StateWorking, store.ProcessAlive, want)
 					if after := storedProcess(t, e.st, r.ID); after != before {
 						t.Errorf("stored-only read changed process evidence: %s -> %s", before, after)
 					}
@@ -356,7 +356,7 @@ func TestProcessRecordTokenOwnershipOnCheckedReads(t *testing.T) {
 						if tc.valid {
 							value, record = store.ProcessAlive, confirmed(first, store.EvidenceTmux)
 						}
-						assertProcess(t, readMain(t, e.st, api.RelayView{}, r.ID), store.StateWorking, value, record)
+						assertProcess(t, readMain(t, e.reads(), api.RelayView{}, r.ID), store.StateWorking, value, record)
 						if storedProcess(t, e.st, r.ID) != before {
 							t.Error("stored-only reads changed the prior record")
 						}
@@ -385,7 +385,7 @@ func TestProcessRecordTokenOwnershipOnCheckedReads(t *testing.T) {
 								t.Fatal(err)
 							}
 						} else {
-							assertProcess(t, readMain(t, e.st, api.RelayView{Procs: e.pc, Now: func() time.Time { return now }}, r.ID), store.StateWorking, value, record)
+							assertProcess(t, readMain(t, e.reads(), api.RelayView{Procs: e.pc, Now: func() time.Time { return now }}, r.ID), store.StateWorking, value, record)
 						}
 						sp, err := e.st.GetSpawn(r.ID)
 						if err != nil {
@@ -394,7 +394,7 @@ func TestProcessRecordTokenOwnershipOnCheckedReads(t *testing.T) {
 						if v, got := sp.ProcessConfirmation(); v != value || got != want {
 							t.Errorf("durable checked process record = %s %+v; want %s %+v", v, got, value, want)
 						}
-						assertProcess(t, readMain(t, e.st, api.RelayView{Now: func() time.Time { return now.Add(time.Hour) }}, r.ID), store.StateWorking, value, record)
+						assertProcess(t, readMain(t, e.reads(), api.RelayView{Now: func() time.Time { return now.Add(time.Hour) }}, r.ID), store.StateWorking, value, record)
 						if storedProcess(t, e.st, r.ID) != sp.ProcessEvidence {
 							t.Error("later stored-only reads changed process evidence")
 						}
@@ -451,7 +451,7 @@ func TestStateRecordTokenOwnershipOnStoredReads(t *testing.T) {
 					if tc.valid {
 						want = "confirmed|" + confAt(first) + "|agent_event|" + confAt(first.Add(time.Second)) + "|-"
 					}
-					for _, read := range readMain(t, e.st, api.RelayView{}, r.ID, settle...) {
+					for _, read := range readMain(t, e.reads(), api.RelayView{}, r.ID, settle...) {
 						if read.state != store.StateWorking || conf(read.records.State) != want {
 							t.Errorf("%s stored state record = %s %s; want working %s", read.verb, read.state, conf(read.records.State), want)
 						}
@@ -549,7 +549,7 @@ func TestTerminalMovesNeverReportAlive(t *testing.T) {
 	probe := func(t *testing.T, e *killEnv, r killRow) time.Time {
 		t.Helper()
 		at := e.clock.Now()
-		reads := readMain(t, e.st, api.RelayView{Procs: e.pc, Now: func() time.Time { return at }}, r.ID)
+		reads := readMain(t, e.reads(), api.RelayView{Procs: e.pc, Now: func() time.Time { return at }}, r.ID)
 		if reads[0].process != store.ProcessAlive {
 			t.Fatalf("setup read: process_liveness %s; want alive", reads[0].process)
 		}
@@ -583,7 +583,7 @@ func TestTerminalMovesNeverReportAlive(t *testing.T) {
 				t.Fatal("the end is not after the alive record; the check would be vacuous")
 			}
 			for _, view := range []api.RelayView{{}, {Procs: e.pc, Now: func() time.Time { return end.Add(time.Minute) }}} {
-				assertProcess(t, readMain(t, e.st, view, r.ID), store.StateEnded, store.ProcessExited, exited(end))
+				assertProcess(t, readMain(t, e.reads(), view, r.ID), store.StateEnded, store.ProcessExited, exited(end))
 			}
 		})
 	}
@@ -597,7 +597,7 @@ func TestTerminalMovesNeverReportAlive(t *testing.T) {
 		if _, err := e.pause(pauseParams(r)); err != nil {
 			t.Fatalf("Pause: %v", err)
 		}
-		assertProcess(t, readMain(t, e.st, api.RelayView{}, r.ID), store.StateEnded, store.ProcessUnknown, unknownRecord(store.ReasonNoEvidence))
+		assertProcess(t, readMain(t, e.reads(), api.RelayView{}, r.ID), store.StateEnded, store.ProcessUnknown, unknownRecord(store.ReasonNoEvidence))
 	})
 
 	for _, agent := range []string{store.AgentClaude, store.AgentCodex} {
@@ -615,6 +615,7 @@ func TestTerminalMovesNeverReportAlive(t *testing.T) {
 				e.clock.Advance(time.Minute)
 				gone := e.clock.Now()
 				var release func()
+				// b.p85: this held-after-mark cell pins production reads on the owner.
 				s := &markThenLockStore{Store: e.st, after: func() { release = apitest.HoldWriteLock(t, e.dbPath, time.Minute) }}
 				if verb == "find-missing" {
 					s.Store = fmStore(e.st)
@@ -633,7 +634,7 @@ func TestTerminalMovesNeverReportAlive(t *testing.T) {
 					t.Fatal("no mark ran; the check would be vacuous")
 				}
 				release()
-				assertProcess(t, readMain(t, e.st, api.RelayView{}, r.ID), want, store.ProcessExited, exited(gone))
+				assertProcess(t, readMain(t, e.reads(), api.RelayView{}, r.ID), want, store.ProcessExited, exited(gone))
 			})
 		}
 	}
@@ -646,11 +647,11 @@ func TestTerminalMovesNeverReportAlive(t *testing.T) {
 		e.pc.Set(r.AgentPID, procfix.Gone())
 		e.clock.Advance(time.Minute)
 		gone := e.clock.Now()
-		got, err := api.Status(legacyMarkStore{e.st}, api.RelayView{Procs: e.pc, Now: func() time.Time { return gone }}, r.ID)
+		got, err := api.Status(legacyMarkStore{e.reads()}, api.RelayView{Procs: e.pc, Now: func() time.Time { return gone }}, r.ID)
 		if err != nil || got.State != store.StateMissing || conf(got.Confirmations.ProcessLiveness) != exited(gone) {
 			t.Errorf("Status = %s %s, %v; want missing, exited %s", got.State, conf(got.Confirmations.ProcessLiveness), err, exited(gone))
 		}
-		assertProcess(t, readMain(t, e.st, api.RelayView{}, r.ID), store.StateMissing, store.ProcessExited, exited(gone))
+		assertProcess(t, readMain(t, e.reads(), api.RelayView{}, r.ID), store.StateMissing, store.ProcessExited, exited(gone))
 	})
 
 	for _, tc := range []struct {
@@ -668,7 +669,7 @@ func TestTerminalMovesNeverReportAlive(t *testing.T) {
 				t.Fatal(err)
 			}
 			exit := store.ProcessExit{PID: r.AgentPID, Start: r.AgentStart, AtMillis: at.UnixMilli()}
-			if _, res, recorded, err := e.st.RecoveryWrites(sp).MarkMissingIfSameLifeFrom(r.ID, sp.Snapshot, store.EvidenceProcess, exit); err != nil || res != store.CondApplied || !recorded {
+			if _, res, recorded, err := readStoreForTest(e.st).RecoveryWrites(sp).MarkMissingIfSameLifeFrom(r.ID, sp.Snapshot, store.EvidenceProcess, exit); err != nil || res != store.CondApplied || !recorded {
 				t.Fatalf("interfering mark = %v, %v, %v", res, recorded, err)
 			}
 		}, store.StateMissing, store.ProcessExited,
@@ -698,14 +699,14 @@ func TestTerminalMovesNeverReportAlive(t *testing.T) {
 					t.Fatal(err)
 				}
 				// The probe cleared the note; put one back so the next read clears it again.
-				if res, err := e.st.SetLivenessNoteIfSameLife(r.ID, sp.Snapshot, "probe_eacces"); err != nil || res != store.CondApplied {
+				if res, err := readStoreForTest(e.st).SetLivenessNoteIfSameLife(r.ID, sp.Snapshot, "probe_eacces"); err != nil || res != store.CondApplied {
 					t.Fatalf("SetLivenessNoteIfSameLife = %v, %v", res, err)
 				}
 				e.clock.Advance(time.Minute)
 			}
 			at := e.clock.Now()
 			moved := at.Add(time.Second)
-			s := &interleavedWritesStore{RecoveryWrites: e.st.RecoveryWrites(), verdict: func() { tc.interfere(t, e, r, moved) }}
+			s := &interleavedWritesStore{RecoveryWrites: e.reads().RecoveryWrites(), verdict: func() { tc.interfere(t, e, r, moved) }}
 			got, err := api.Status(s, api.RelayView{Procs: e.pc, Now: func() time.Time { return at }}, r.ID)
 			if s.verdict != nil {
 				t.Fatal("the read cleared no note; the interleaving never ran")
@@ -714,7 +715,7 @@ func TestTerminalMovesNeverReportAlive(t *testing.T) {
 				t.Errorf("Status = %s %s %s, %v; want %s %s %s", got.State, got.ProcessLiveness, conf(got.Confirmations.ProcessLiveness), err,
 					tc.state, tc.value, tc.response(at, moved))
 			}
-			assertProcess(t, readMain(t, e.st, api.RelayView{}, r.ID), tc.state, tc.value, tc.later(moved))
+			assertProcess(t, readMain(t, e.reads(), api.RelayView{}, r.ID), tc.state, tc.value, tc.later(moved))
 		})
 	}
 }
@@ -771,7 +772,7 @@ func TestProcessRecordBindsToTheReadsOwnWrites(t *testing.T) {
 				if tc.turn {
 					codexHook(t, e.st, e.dbPath, r.ID, "UserPromptSubmit", "turn-1", store.StateWorking)
 					// The hook cleared the note; put it back so the sweep's note write stays a no-op.
-					if res, err := e.st.SetLivenessNoteIfSameLife(r.ID, get().Snapshot, "probe_eacces"); err != nil || res != store.CondApplied {
+					if res, err := readStoreForTest(e.st).SetLivenessNoteIfSameLife(r.ID, get().Snapshot, "probe_eacces"); err != nil || res != store.CondApplied {
 						t.Fatalf("SetLivenessNoteIfSameLife = %v, %v", res, err)
 					}
 				}
@@ -794,7 +795,7 @@ func TestProcessRecordBindsToTheReadsOwnWrites(t *testing.T) {
 					}
 					if tc.turn {
 						codexHook(t, e.st, e.dbPath, r.ID, "UserPromptSubmit", "turn-2", store.StateWorking)
-					} else if _, _, err := e.st.ObserveIdleScreen(before, store.PaneSample{SHA256: "interleaved"}, e.clock.Now(), time.Minute, store.SettleRead{}); err != nil {
+					} else if _, _, err := readStoreForTest(e.st).ObserveIdleScreen(before, store.PaneSample{SHA256: "interleaved"}, e.clock.Now(), time.Minute, store.SettleRead{}); err != nil {
 						t.Fatalf("ObserveIdleScreen: %v", err)
 					}
 					if after := get(); after.ObservationVersion != before.ObservationVersion+1 || after.ProcessEvidence != before.ProcessEvidence ||
@@ -832,7 +833,7 @@ func TestProcessRecordBindsToTheReadsOwnWrites(t *testing.T) {
 				if check.ProcessLiveness != value || conf(check.Confirmations.ProcessLiveness) != record {
 					t.Errorf("Sweep process_liveness %s %s; want %s %s", check.ProcessLiveness, conf(check.Confirmations.ProcessLiveness), value, record)
 				}
-				assertProcess(t, readMain(t, e.st, api.RelayView{}, r.ID), store.StateWorking, value, later)
+				assertProcess(t, readMain(t, e.reads(), api.RelayView{}, r.ID), store.StateWorking, value, later)
 			})
 		}
 	}
@@ -869,7 +870,7 @@ func TestStateAttemptBindsToTheExaminedValue(t *testing.T) {
 			e := newRelayEnv(t, relayEnvHook)
 			timeoutDeny(t, e.s, e.id, storefix.TestRequestTokenA)
 			e.pc.Set(relayEnvHook.PID, procfix.Gone())
-			stored, err := api.Status(e.s, api.RelayView{}, e.id)
+			stored, err := api.Status(e.reads(), api.RelayView{}, e.id)
 			if err != nil || stored.Confirmations.State.ConfirmedAt == nil {
 				t.Fatalf("setup: %+v %v; want a confirmed check_permission record", stored, err)
 			}
@@ -883,7 +884,7 @@ func TestStateAttemptBindsToTheExaminedValue(t *testing.T) {
 				}
 				e.now = confirmedAt.Add(-time.Minute)
 			}
-			s := &repairBusyStore{Store: e.s}
+			s := &repairBusyStore{Store: e.reads()}
 			if tc == "a hook commits working first" {
 				s.before = func() {
 					if err := storefix.WithSeedPane(e.dbPath, e.id, func(gate store.HookGate) error {
@@ -959,13 +960,13 @@ func TestCheckedReadOutcomes(t *testing.T) {
 	for _, a := range []string{"liveness", "cursor_gateway", "codex_readiness", "codex_turn", "claude_turn", "transcript", "permission_read", "permission_repair", "display", "permission_fallback"} {
 		finished = append(finished, a+"=inapplicable")
 	}
-	got := api.ActiveCheckOutcomesForTest(context.Background(), e.st, api.RelayView{}, []api.Spawn{ended.Spawn})
+	got := api.ActiveCheckOutcomesForTest(context.Background(), e.reads(), api.RelayView{}, []api.Spawn{ended.Spawn})
 	if strings.Join(got[ended.ID], " ") != strings.Join(finished, " ") {
 		t.Errorf("finished row outcomes %v; want %v", got[ended.ID], finished)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	got = api.ActiveCheckOutcomesForTest(ctx, e.st, api.RelayView{}, []api.Spawn{live.Spawn})
+	got = api.ActiveCheckOutcomesForTest(ctx, e.reads(), api.RelayView{}, []api.Spawn{live.Spawn})
 	if want := append(adapters, "remaining=cancelled"); strings.Join(got[live.ID], " ") != strings.Join(want, " ") {
 		t.Errorf("canceled read's outcomes %v; want %v", got[live.ID], want)
 	}
@@ -992,7 +993,7 @@ func TestOneRowsFailedProcessRecordSparesAnother(t *testing.T) {
 	e := newKillEnv(t)
 	busy, fine := e.seedRow(t, killRowSpec{State: store.StateWorking}), e.seedRow(t, killRowSpec{State: store.StateWaiting})
 	now := e.clock.Now()
-	list, err := api.List(&busyProcessRecordStore{Store: e.st, busy: busy.ID}, api.RelayView{Procs: e.pc, Now: func() time.Time { return now }}, api.ListParams{})
+	list, err := api.List(&busyProcessRecordStore{Store: e.reads(), busy: busy.ID}, api.RelayView{Procs: e.pc, Now: func() time.Time { return now }}, api.ListParams{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1013,7 +1014,7 @@ func TestOneRowsFailedProcessRecordSparesAnother(t *testing.T) {
 		}
 	}
 	// With no process checker, get cannot supply the record list must commit.
-	row, err := api.Get(e.st, api.RelayView{}, fine.ID)
+	row, err := api.Get(e.reads(), api.RelayView{}, fine.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1071,7 +1072,7 @@ func TestProcessRecordTakesTheJudgementTime(t *testing.T) {
 			e := newKillEnv(t)
 			r := e.seedRow(t, killRowSpec{State: store.StateWorking, Agent: agent})
 			clock := &judgedClock{t: e.clock.Now()}
-			if _, err := api.Status(e.st, api.RelayView{Procs: judgingChecker{e.pc, r.AgentPID, clock}, Now: clock.now}, r.ID); err != nil {
+			if _, err := api.Status(e.reads(), api.RelayView{Procs: judgingChecker{e.pc, r.AgentPID, clock}, Now: clock.now}, r.ID); err != nil {
 				t.Fatal(err)
 			}
 			sp, err := e.st.GetSpawn(r.ID)

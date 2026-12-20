@@ -1188,6 +1188,30 @@ For the required Claude setting, see [Delivery Setting](#delivery-setting).
 For launch limits and preflight recovery, see
 [Launch size and representation](#launch-size-and-representation).
 
+A Codex resume needing a pinned provider environment returns `ErrInternal`
+with `err_details.cause: launch_adapter_unavailable` if the private launch
+adapter is unavailable. In-process Go embeddings of `pkg/api` currently
+lack it. Linux also refuses a dynamically linked, unreadable or non-ELF
+agent-director startup binary. Normal adapter capture leaves the saved row
+unchanged, writes no AD launch files and starts no agent TUI; the goal lookup
+may already have had provider-side effects. A late defensive refusal during
+launch follows the [ordinary failed-launch restore](#transcript-recovery);
+check the reported row outcome and `get` before retrying.
+This refusal is not transient: correct the runtime first. Use the
+agent-director CLI, MCP or TypeScript client, or replace the Linux startup
+binary with a readable, executable static build. See
+[operator recovery](operator-actions.md#a-codex-row-stays-pending-or-goes-missing-for-another-reason).
+
+On macOS, private startup runs through the protected `/bin/sh -p`. There is
+no guarantee with SIP off, and this route is not yet proven on a real Mac.
+
+`ErrInternal` with `err_details.cause: goal_helper_cleanup_unverified` means
+the goal lookup helper's process group may remain or could not be checked.
+The saved row is unchanged, no AD launch files are written and no agent TUI
+was launched. A retry cannot duplicate a TUI from this attempt, but first
+have an operator inspect and remove any remaining lookup helper processes;
+see [operator recovery](operator-actions.md#a-codex-row-stays-pending-or-goes-missing-for-another-reason).
+
 If this process lacks a covered conversation's provider, `resume` transparently
 delegates the call to the newest compatible retained installed version
 that covers it, independently of the published version or rollback. Results
@@ -1207,7 +1231,9 @@ evidence that no covering version exists. A pre-start failure reports that no
 delegate started. If a delegate started but supplied no usable response,
 plain `ErrInternal` without `err_details` means the outcome is unknown: a
 Launch may exist. Check `get` and do not automatically retry. The original
-process never falls back locally or tries another delegate.
+process never falls back locally or tries another delegate. This differs
+from the preparation refusals with `err_details.cause`
+`launch_adapter_unavailable` or `goal_helper_cleanup_unverified`.
 
 `resume` returns `ErrSessionInUse` when another live row records the session;
 see [Transcript recovery](#transcript-recovery) for recovery and guard limits.
@@ -1737,20 +1763,36 @@ the existing recovery rules. See
 `readiness_unavailable`, an open string giving the current raw-`pending`
 Codex Start's reason for not being watched:
 
-- `version_unqualified`: the version did not qualify, including an unsuccessful
-  version probe. This takes precedence on resume; no goal check runs.
-- `resume_goal`: a qualified resume has a `paused`, `blocked` or `usage_limited`
-  goal, or cannot rule one out. This includes an unknown goal location, a
-  missing, unopenable or busy store, an incompatible schema or an undecodable row.
+- `executable_unavailable`: no Codex program resolved.
+- `resume_goal`: a resume has a paused, blocked or usage-limited goal, or
+  the intended provider context or goal query cannot be established.
+- `version_unqualified`: a retained Start record excluded by version
+  qualification. New Starts do not produce this reason; callers can still
+  see it on launches prepared by an older agent-director process.
 
-Location is uncertain with a custom SQLite home: nonblank `CODEX_SQLITE_HOME`,
-`sqlite_home` in arguments or readable configuration, or a selected profile.
-It is also uncertain when the saved transcript lies outside the resolved
-Codex home's `sessions` folder or the launch server's environment cannot be
-read. A launch socket with no running tmux server gives `resume_goal`,
-including the first resume after a host restart. The check starts no server
-to change that result. No goal row, or a passing status such as `active`,
-permits watching; it does not immediately make the row `waiting`.
+Readiness has no Codex version pin. It uses an **experimental** TUI log
+marker because Codex exposes no documented ready-for-input signal. If Codex
+removes or changes that marker, automatic startup readiness stops: the row
+stays `pending` for a person instead of guessing `waiting`.
+
+The resume check uses `thread/goal/get` through the **experimental**
+`codex app-server` launcher. If that launcher or query fails or changes,
+`resume_goal` withholds automatic readiness. The check reads no Codex
+database directly and starts no conversation turn. An explicit null goal,
+or an active, budget-limited or complete goal, permits watching; it does
+not immediately make the row `waiting`. A launch socket with no running
+tmux server does not by itself exclude readiness. Unverified helper cleanup
+returns the [preparation refusal](#launch-end-resume-and-reuse)
+`ErrInternal` with `err_details.cause: goal_helper_cleanup_unverified`.
+
+Only the lookup helper enables goals; the pane keeps its own feature
+settings. A managed force-off or any lookup error gives `resume_goal`.
+A nonempty, non-absolute composed `CODEX_HOME` also gives `resume_goal`;
+its location is uncertain. Codex owns session lookup, including compressed
+rollouts. If it cannot find the thread, the getter error gives `resume_goal`.
+A thread with a paused goal while goals are off in the pane's configuration
+also goes to a person with `resume_goal`, even though the TUI would show no
+goal dialog.
 
 A caller unable to read panes stops waiting for `waiting` on
 `readiness_unavailable` and hands the row to a person or an LLM. The field
@@ -1778,9 +1820,7 @@ prove the earlier prompt finished. Send results keep their
   Codex's hooks browser, where text and Enter act on that view.
 - Another live Codex process outside this row writing the resumed conversation
   can leave this launch in a read-only view.
-- Another process can change a goal between the check and Codex reading it. Cloud or
-  platform-managed settings agent-director cannot read can also keep the
-  goal elsewhere while an old store remains in the resolved Codex home.
+- Another process can change a goal between the check and Codex reading it.
 
 agent-director neither detects nor prevents these cases. A person who opened
 a pane view must close it before callers send.
@@ -2545,10 +2585,18 @@ For Claude and Codex, `resume` continues only the row's current session with its
 Cursor is covered by [Cursor operation boundaries](#cursor-operation-boundaries).
 It never selects an older session from `prior_sessions`, even if its file
 exists. No current `session_id` gives `ErrNoSessionId` before transcript
-lookup. Otherwise, Claude tries the current `jsonl_path` and, after any stat
-failure or when no path is recorded, recomputes the current session's path
-from the row's cwd and config directory. Codex tries only its current recorded
-path. These session/transcript refusals write and launch nothing.
+lookup. Claude tries the current `jsonl_path` and, after any stat failure or
+when no path is recorded, recomputes the current session's path from the row's
+cwd and config directory.
+
+A Codex row with a nonempty recorded `jsonl_path` proceeds to launch
+`codex resume <session_id>` without checking that file. Codex locates the
+current session, including a compressed rollout; agent-director builds no
+replacement path. Success confirms launch, not that Codex loaded the session.
+If Codex cannot find the session, `resume` succeeds, then Codex exits and the
+row goes `missing`, or `ended` when an end report was recorded. This is not a
+synchronous `ErrJsonlMissing`. Follow [Codex exit handling](#when-a-codex-agent-exits)
+before starting fresh. Other resume guards still apply.
 
 The agent's own picker (`/resume`) can leave two rows recording one session.
 For every agent, `resume` refuses with `ErrSessionInUse` when another
@@ -2594,13 +2642,15 @@ continues. Or, for Claude and Codex, spawn the same id with `reuse_finished`,
 the row's agent and an existing `cwd`, which starts a fresh conversation. A
 Cursor row follows the error's fresh-recovery advice instead.
 
-When the current candidates fail, `ErrJsonlNeverWritten` means the recorded
-path is empty and visible current-life history is empty. An archived entry
-for the current session itself does not count as visible history. Otherwise
-the refusal is `ErrJsonlMissing`: its tries contain only current-session paths
-with source `persisted` or `fallback`, never `history`. A Codex row with no
-current path and visible history gets `ErrJsonlMissing` with zero tries and
-an explanation that no transcript path is recorded for the current session.
+When Claude's current candidates fail, or a Codex row has no recorded path,
+`ErrJsonlNeverWritten` means the recorded path and visible current-life history
+are empty. An archived entry for the current session itself does not count as
+visible history. Otherwise the refusal is `ErrJsonlMissing`: its tries contain
+only current-session paths with source `persisted` or `fallback`, never
+`history`. An empty Codex path with visible history gives
+`ErrJsonlMissing` with zero tries and an explanation that no transcript path
+is recorded for the current session. These session/transcript refusals write
+and launch nothing.
 
 Same-agent reuse retains earlier sessions. If its new session records no
 transcript, `get` can report `transcript_status: rotated` and `resume` can
@@ -3271,6 +3321,12 @@ rest of the draft and the `/exit` to the agent as a prompt, the row goes
 `working`, and `pause` returns `ErrPauseTimeout`. Follow the
 [inspection procedure](#when-pause-cannot-confirm-exit) before further input.
 
+Clearing a waiting Codex draft before `/exit` is experimental, because no
+documented Codex key or command guarantees that clear: `pause` sends `C-u`.
+If `C-u` fails to clear the draft, `pause` can submit the remaining text
+together with `/exit` as a prompt and return `ErrPauseTimeout`. Follow the
+[inspection procedure](#when-pause-cannot-confirm-exit) before further input.
+
 ## Launch size and representation
 
 Long launches pass through tmux's stdin transport when needed. The 8192-byte
@@ -3633,13 +3689,15 @@ supplies neither ACP approval authority nor proof.
   error's `data`, and the TypeScript client's `errDetails`):
   `ErrRelayFallenBack`, `ErrPaneAnswerInProgress`, `ErrClaimTooSoon`,
   `ErrPaneChanged`, `ErrDialogMaybeOpen`, `ErrTooManyIds`, `ErrStoreOpen`,
-  [`ErrPauseTimeout`](#when-pause-cannot-confirm-exit), `ErrSessionInUse`, and an `ErrInternal`
+  [`ErrPauseTimeout`](#when-pause-cannot-confirm-exit), `ErrSessionInUse`,
+  [resume preparation refusals](#launch-end-resume-and-reuse), and an `ErrInternal`
   from a pane answer whose key was sent (`key_sent` true: read the pane before you
   send anything again). Read facts from it, never from the description; a
   caller that does not use it ignores it.
 
 | Error | `err_details` |
 |---|---|
+| `ErrInternal` (Codex resume preparation) | `cause: "launch_adapter_unavailable"` or `"goal_helper_cleanup_unverified"`; effects and retry rules are in [Launch end, resume and reuse](#launch-end-resume-and-reuse). |
 | `ErrSessionInUse` | Required `session_id` (the target's current session), `holder_instance_id` and `holder_state` (one of the five raw live states in [Transcript recovery](#transcript-recovery)). One observed holder, selected by instance-id order; not a lease or proof of process liveness. |
 | `ErrStoreOpen` | `reason: "no_home"` when a required HOME-relative path cannot resolve because HOME is unset, empty or relative; check the [launch row consequences](#transcript-recovery) before retrying. Admin client setup carries this object in `details`, without an `err_details` field. |
 | `ErrRelayFallenBack` | The request's `get-permission` fields; `state`; `open_requests`, the agent's other requests awaiting an answer, oldest first, each with `request_token`, `tool_name`, `requested_at`, `delivery`, `hook_alive` and `pane_answer` (`[]` for none, `null` when unreadable). |

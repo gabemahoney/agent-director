@@ -1080,14 +1080,15 @@ against a folder you accept that in.
   For a replacement launch, explicitly supply `extra_env.RUST_LOG` as
   [Readiness launch settings](settings.md#readiness-launch-settings) describes,
   using the live-row sequence above to stop the old launch first.
-- **`codex` or `codex_path` is missing, too old, or does not qualify.** The
+- **`codex` or `codex_path` is missing or too old.** The
   program the launch runs is not there, so the pane ends and the row goes
   `missing`; or it is older than the minimum in
   [Requirements](install.md#requirements) and does not understand the launch's
   settings, so its pane shows an error or the agent never reports.
-  `readiness_unavailable: version_unqualified` means readiness qualification
-  failed, including an unsuccessful version probe; more waiting does not
-  qualify this launch. Select the executable using the
+  `readiness_unavailable: executable_unavailable` means no executable resolved.
+  A retained `version_unqualified` reason belongs to a Start prepared by an
+  older agent-director process; new Starts have no readiness version pin.
+  Select the executable using the
   [`[launch] codex_path` rule](configuration.md#keys). For a no-prompt spawn
   or finished-ID reuse, and for every resume, substitute that rule's selected
   PATH in this lookup:
@@ -1161,8 +1162,8 @@ against a folder you accept that in.
 
   Keep the selected runtime's existing login and intended `CODEX_HOME`; omit
   that assignment only for a deliberate default-folder login. Compare the
-  version with [Readiness launch settings](settings.md#readiness-launch-settings).
-  The check does not change this launch's qualification; inspect its owned
+  version with [Requirements](install.md#requirements).
+  The check does not change this launch; inspect its owned
   pane before answering any startup choice.
 
   Fix: install Codex at the minimum version, or set `[launch] codex_path` to
@@ -1170,6 +1171,39 @@ against a folder you accept that in.
   that runs Codex as a child is the `pid_mismatch` item above. A Claude row
   whose `[launch] claude_path` names no program goes `missing` the same way:
   check the path with `ls -l '<claude_path>'`, then fix or unset it.
+- **The private launch adapter is unavailable.** `ErrInternal` with
+  `err_details.cause: launch_adapter_unavailable` requires a corrected runtime
+  before retrying. An in-process Go embedding must use the CLI, MCP or
+  TypeScript client. On Linux, an environment-pinned resume refuses a
+  dynamically linked, unreadable or non-ELF agent-director startup binary.
+  Use an agent-director release build, whose Linux binaries are static, or
+  a readable, executable static custom ELF build. The startup binary here is
+  agent-director itself. The [refusal contract](caller-contract.md#launch-end-resume-and-reuse)
+  covers normal capture, late failed-launch restoration and the macOS limits.
+- **Goal-helper cleanup could not be verified.** `ErrInternal` with
+  `err_details.cause: goal_helper_cleanup_unverified` starts no agent TUI,
+  but lookup helper processes may remain. Inspect your user's processes:
+
+  ```sh
+  ps -u "$(id -u)" -o pid,ppid,pgid,lstart,comm
+  ```
+
+  Check a candidate with `ps -o pid,ppid,pgid,lstart,args -p '<candidate-pid>'`.
+  Identify this attempt's `codex app-server` helper and descendants before
+  ending any process. End only verified helper processes with
+  `kill '<verified-helper-pid>'`, then repeat the listing to check that their
+  process group is gone before retrying resume. If ownership or exit cannot
+  be established, stop for investigation. A retry cannot duplicate
+  a TUI from the refused attempt; see the
+  [refusal contract](caller-contract.md#launch-end-resume-and-reuse).
+- **The private launch adapter exits with a refusal.** An environment-pinned
+  resume can show `__ad_private_launch_env_v1` and environment-name mappings
+  in tmux's `pane_start_command`. These are private launch details, not a command to
+  replay. Exit 126 with `agent-director: private launch environment refused`
+  means the adapter could not validate its input or exec the provider.
+  Inspect the owned pane and configured executable; preserve the intended
+  account and configuration. Do not copy session environment values into
+  diagnostics. Follow the live-row sequence before replacing the launch.
 - **The group folder is missing, not signed in, or under the system temp
   folder.** A `CODEX_HOME` in `extra_env` that is not an existing folder, or one
   with no login, leaves Codex at its sign-in or error screen: the row stays

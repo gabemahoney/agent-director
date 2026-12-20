@@ -315,6 +315,8 @@ func TestGetManyDoesNotWaitForWriter(t *testing.T) {
 	t.Parallel()
 	e := newPaneEnv(t, paneSpec{agent: store.AgentClaude, opts: []apitest.SpawnOption{apitest.WithNotes("committed active-row Notes\n雪")}})
 	c := e.client(t, apitest.ConfigKeys{StoreBusyTimeoutMs: 10000})
+	// b.p85: this held-writer return bound must keep production execution time.
+	api.SetImmediateWorkBudgetForTest(c, 0)
 	before := e.row(t)
 	release := apitest.HoldWriteLock(t, e.dbPath, time.Minute)
 	start := time.Now()
@@ -363,6 +365,8 @@ func TestGetManyStopsAnUnansweringSocket(t *testing.T) {
 			other := e.addRow(t, store.AgentCodex, fmbSocket(1), "%9", 4345)
 			ids := []string{shared[0], other, shared[1], shared[2]}
 			c := e.client(t, apitest.ConfigKeys{IdleScreenTimeoutSeconds: 60})
+			// b.p85: keep production reads while pinning each id's own budget.
+			api.SetImmediateWorkBudgetForTest(c, 0)
 			_, _, baselined := apitest.RepeatUntilCommitted(func() bool {
 				e.rec.Reset()
 				if _, err := c.GetMany(ids); err != nil {

@@ -123,6 +123,9 @@ type killEnv struct {
 	rows, nextPID int
 }
 
+// reads borrows a fresh incidental read view; reuse readStoreForTest's rules.
+func (e *killEnv) reads() *store.Store { return readStoreForTest(e.st) }
+
 // newKillEnv builds a killEnv over a fresh store, with TMUX unset and
 // TestMain's TMUX_TMPDIR (apiTmuxTmpdir), whose per-user socket directory
 // exists. It sets no environment, so its test may run in parallel; the

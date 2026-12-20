@@ -48,6 +48,7 @@ func beginCursorLoadWithOptions(t *testing.T, scenario cursorfix.Scenario, optio
 	}
 	c := &cursorSession{e: e, master: master, pane: &observedWire{}, done: make(chan error, 1)}
 	options.Runtime = e.runtime.Program
+	c.observeController(&options)
 	// The same behavioral test also runs against the pre-load controller via a source overlay.
 	if field := reflect.ValueOf(&options).Elem().FieldByName("LoadSession"); field.IsValid() {
 		field.SetString("synthetic-session-1")
@@ -382,6 +383,8 @@ func TestCursorLoadWithheldReplyExpiresOriginalProtocolBound(t *testing.T) {
 }
 
 func TestCursorLoadCanceledReplyCannotPublish(t *testing.T) {
+	// b.owd: observe control selection before releasing the reply; cleanup is
+	// guarded only for progress, and runtime death selects no control deadline.
 	for _, phase := range []string{"load", "mode"} {
 		t.Run(phase, func(t *testing.T) {
 			for _, control := range []string{"interrupt", "exit", "runtime death"} {
@@ -425,6 +428,7 @@ func TestCursorLoadCanceledReplyCannotPublish(t *testing.T) {
 							v = terminalInput{text: "/exit"}
 						}
 						input.emit(v)
+						c.wait(t, "load cancellation deadline selected", c.hasCancellationDeadline)
 					}
 					// Epoch retirement happens synchronously in the mailbox before the peer is released.
 					release := c.e.runtime.NewRelease
@@ -437,8 +441,12 @@ func TestCursorLoadCanceledReplyCannotPublish(t *testing.T) {
 					select {
 					case <-c.done:
 						c.ended = true
-					case <-time.After(cancelWait + time.Second):
+					case <-time.After(testWaitBudget(cursorProgressWatchdog)):
 						t.Fatal("canceled load not bounded")
+					}
+					c.controllerOutcome(t)
+					if control != "runtime death" {
+						c.checkCancellationDeadline(t, false)
 					}
 					for _, r := range c.records(t) {
 						if r.Kind == "session_loaded" || r.Kind == "submission_dispatched" {
@@ -584,6 +592,8 @@ func (c *cursorSession) assertLoadUnpublished(t *testing.T, input *completeInput
 }
 
 func TestCursorLoadSuccessfulReplyWriterControl(t *testing.T) {
+	// b.owd: publication cancellation and Run cleanup have progress watchdogs;
+	// the first control's own snapshot checks its exact cancellation deadline.
 	for _, control := range []string{"interrupt", "exit", "runtime death", "release"} {
 		t.Run(control, func(t *testing.T) {
 			input := &completeInput{ready: make(chan struct{})}
@@ -594,7 +604,6 @@ func TestCursorLoadSuccessfulReplyWriterControl(t *testing.T) {
 			if input.admit() || len(c.prompts(t)) != 0 {
 				t.Fatal("uncommitted load admitted input")
 			}
-			started := time.Now()
 			if control == "runtime death" {
 				if err := syscall.Kill(w.binding.RuntimePID, syscall.SIGKILL); err != nil {
 					t.Fatal(err)
@@ -609,7 +618,7 @@ func TestCursorLoadSuccessfulReplyWriterControl(t *testing.T) {
 			if control != "release" {
 				select {
 				case <-w.ctx.Done():
-				case <-time.After(cancelWait + time.Second):
+				case <-time.After(testWaitBudget(cursorProgressWatchdog)):
 					t.Fatal("publication context ignored control or runtime death while writer held")
 				}
 			}
@@ -632,7 +641,11 @@ func TestCursorLoadSuccessfulReplyWriterControl(t *testing.T) {
 				}
 				c.stop(t)
 			} else {
-				c.awaitFailure(t, time.Until(started.Add(cancelWait+time.Second)))
+				c.awaitFailure(t, testWaitBudget(cursorProgressWatchdog))
+				c.controllerOutcome(t)
+				if control != "runtime death" {
+					c.checkCancellationDeadline(t, false)
+				}
 				c.assertLoadUnpublished(t, input, w.prefix)
 			}
 			reader, err := store.Open(c.e.path)

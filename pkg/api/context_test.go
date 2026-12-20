@@ -63,7 +63,7 @@ func TestContextRequiresCurrentFreshWriter(t *testing.T) {
 				s = openDB(t, db)
 			} else {
 				s, id, path = seedContext(t, sample, opts...)
-				baseline, err := api.Status(s, api.RelayView{}, id)
+				baseline, err := api.Status(readStoreForTest(s), api.RelayView{}, id)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -99,7 +99,7 @@ func TestContextRequiresCurrentFreshWriter(t *testing.T) {
 			for _, view := range []interface {
 				api.StatusStore
 				api.GetStore
-			}{s, s.WithCursorMissingReads(nil)} {
+			}{readStoreForTest(s), readStoreForTest(s).WithCursorMissingReads(nil)} {
 				status, err := api.Status(view, api.RelayView{}, id)
 				if err != nil {
 					t.Fatal(err)
@@ -151,7 +151,7 @@ func TestContextReaders(t *testing.T) {
 		t.Run(sample.Name, func(t *testing.T) {
 			t.Parallel()
 			s, id, _ := seedContext(t, sample)
-			got, err := api.Status(s, api.RelayView{}, id)
+			got, err := api.Status(readStoreForTest(s), api.RelayView{}, id)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -207,7 +207,7 @@ func TestContextUnreadableEvidenceKeepsReadSuccessful(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got, err := api.Status(s, api.RelayView{}, id)
+			got, err := api.Status(readStoreForTest(s), api.RelayView{}, id)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -223,7 +223,7 @@ func TestContextTranscriptSizeBoundaries(t *testing.T) {
 			t.Run(fmt.Sprintf("%s%+d", boundary, offset), func(t *testing.T) {
 				sample := contextfix.Padded(t, "writer", boundary, offset)
 				s, id, _ := seedContext(t, sample)
-				got, err := api.Status(s, api.RelayView{}, id)
+				got, err := api.Status(readStoreForTest(s), api.RelayView{}, id)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -245,11 +245,11 @@ func TestContextAPIConsistencyAndRefresh(t *testing.T) {
 			sample := contextfix.Must(t, name)
 			s, id, path := seedContext(t, sample)
 			// The missing-runtime wrapper must retain the same context projection.
-			wrapped := s.WithCursorMissingReads(nil)
+			wrapped := readStoreForTest(s).WithCursorMissingReads(nil)
 			for _, view := range []interface {
 				api.StatusStore
 				api.GetStore
-			}{s, wrapped} {
+			}{readStoreForTest(s), wrapped} {
 				got, err := api.Status(view, api.RelayView{}, id)
 				if err != nil {
 					t.Fatal(err)
@@ -281,12 +281,12 @@ func TestContextAPIConsistencyAndRefresh(t *testing.T) {
 				if err := os.WriteFile(path, gap.Transcript, 0600); err != nil {
 					t.Fatal(err)
 				}
-				got, err := api.Status(s, api.RelayView{}, id)
+				got, err := api.Status(readStoreForTest(s), api.RelayView{}, id)
 				if err != nil {
 					t.Fatal(err)
 				}
 				assertContext(t, got.Context, gap.Expected)
-				row, err := api.Get(s, api.RelayView{}, id)
+				row, err := api.Get(readStoreForTest(s), api.RelayView{}, id)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -294,7 +294,7 @@ func TestContextAPIConsistencyAndRefresh(t *testing.T) {
 				if err := os.WriteFile(path, sample.Transcript, 0600); err != nil {
 					t.Fatal(err)
 				}
-				got, err = api.Status(s, api.RelayView{}, id)
+				got, err = api.Status(readStoreForTest(s), api.RelayView{}, id)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -312,12 +312,12 @@ func TestContextDoesNotBorrowArchivedSession(t *testing.T) {
 	sample.SessionID = "current-session-without-evidence"
 	sample.Transcript = nil
 	s, id, _ := seedContext(t, sample, apitest.WithLifeNumber(3), apitest.WithSessionHistory(apitest.SessionHistorySeed{SessionID: oldSession, JSONLPath: archived, Life: 2}))
-	row, err := api.Get(s, api.RelayView{}, id)
+	row, err := api.Get(readStoreForTest(s), api.RelayView{}, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertContext(t, row.Context, json.RawMessage(contextfix.UnknownJSON))
-	status, err := api.Status(s, api.RelayView{}, id)
+	status, err := api.Status(readStoreForTest(s), api.RelayView{}, id)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -215,7 +215,7 @@ func TestPackageStatusJudgesHookWithCallersView(t *testing.T) {
 	var got api.StatusResult
 	read := func() (string, api.StateDetail, error) {
 		var err error
-		got, err = api.Status(e.s, e.view(), e.id)
+		got, err = api.Status(e.reads(), e.view(), e.id)
 		return got.State, got.StateDetail, err
 	}
 	before, err := e.s.GetSpawn(e.id)
@@ -372,7 +372,7 @@ func TestFallbackNoRequestOrTrustworthyClock(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				row, err := api.Get(s, api.RelayView{Now: func() time.Time { return displayAt.Add(24 * time.Hour) }}, id)
+				row, err := api.Get(readStoreForTest(s), api.RelayView{Now: func() time.Time { return displayAt.Add(24 * time.Hour) }}, id)
 				_ = s.Close()
 				if err != nil || row.State != state || row.StateDetail != (api.StateDetail{}) {
 					t.Fatalf("silence/relay off changed the row: %+v %v", row, err)

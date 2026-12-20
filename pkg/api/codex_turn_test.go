@@ -286,7 +286,7 @@ func TestCodexTurnRolloutReader(t *testing.T) {
 			s, dbPath := storefix.OpenTempStore(t)
 			id := uuid.NewString()
 			seedCodexTurn(t, s, dbPath, id, tc.rollout(t), "")
-			state, family, err := codexTurnReads[0].read(s, id)
+			state, family, err := codexTurnReads[0].read(readStoreForTest(s), id)
 			if err != nil || state != tc.want || family != tc.want {
 				t.Errorf("status state/family_state = %q/%q, %v; want %q/%q", state, family, err, tc.want, tc.want)
 			}
@@ -317,6 +317,7 @@ func (f failingTurnEnder) EndCodexTurnSample(store.CodexTurnSample, time.Duratio
 // error), a read whose rollout ends the row's turn returns at once, with no
 // error and the state as read (working), and writes nothing; once the store
 // works the next read ends the turn.
+// b.p85: the held-writer fail-open and elapsed controls keep production Stores.
 func TestCodexTurnEndFailsOpen(t *testing.T) {
 	t.Parallel()
 	failures := []struct {
@@ -457,7 +458,7 @@ func TestCodexTurnStaleTurnKeepsWorking(t *testing.T) {
 			mark := trailMark(t)
 
 			for _, r := range codexTurnReads {
-				if state, family, err := r.read(s, id); err != nil || state != store.StateWorking || family != store.StateWorking {
+				if state, family, err := r.read(readStoreForTest(s), id); err != nil || state != store.StateWorking || family != store.StateWorking {
 					t.Errorf("%s state/family_state = %q/%q, %v; want working/working", r.name, state, family, err)
 				}
 			}
@@ -496,7 +497,7 @@ func TestCodexTurnEndParentFamilyState(t *testing.T) {
 			}
 			path := codexfix.TempRolloutPath(t, codexfix.ErroredTurn.SessionID, true, codexfix.ErroredTurn.Started())
 			seedCodexTurn(t, s, dbPath, child, path, parent)
-			if _, family, err := codexTurnReads[0].read(s, parent); err != nil || family != store.StateWorking {
+			if _, family, err := codexTurnReads[0].read(readStoreForTest(s), parent); err != nil || family != store.StateWorking {
 				t.Fatalf("parent family_state during the turn = %q, %v; want working", family, err)
 			}
 			if err := os.WriteFile(path, codexfix.ErroredTurn.Ended(), 0o600); err != nil {
@@ -511,17 +512,17 @@ func TestCodexTurnEndParentFamilyState(t *testing.T) {
 			if !first.child && first.read.name != "list" {
 				want = store.StateWorking
 			}
-			if _, family, err := first.read.read(s, id); err != nil || family != want {
+			if _, family, err := first.read.read(readStoreForTest(s), id); err != nil || family != want {
 				t.Errorf("first read (%s) family_state = %q, %v; want %s", first.name, family, err, want)
 			}
 			if state := mustGetSpawnState(t, s, child); state != want {
 				t.Fatalf("child after %s = %s; want %s", first.name, state, want)
 			}
-			if _, family, err := codexTurnReads[0].read(s, child); err != nil || family != store.StateWaiting {
+			if _, family, err := codexTurnReads[0].read(readStoreForTest(s), child); err != nil || family != store.StateWaiting {
 				t.Fatalf("selected child read = %q, %v; want waiting", family, err)
 			}
 			for _, r := range codexTurnReads {
-				if state, family, err := r.read(s, parent); err != nil || state != store.StateWaiting || family != store.StateWaiting {
+				if state, family, err := r.read(readStoreForTest(s), parent); err != nil || state != store.StateWaiting || family != store.StateWaiting {
 					t.Errorf("parent %s state/family_state = %q/%q, %v; want waiting/waiting", r.name, state, family, err)
 				}
 			}
@@ -611,7 +612,7 @@ func TestCodexTurnListFixedMembership(t *testing.T) {
 			for _, row := range selected {
 				wanted[row.InstanceID] = true
 			}
-			got, err := api.List(s, api.RelayView{}, api.ListParams{State: []string{store.StateWorking}, Limit: limit})
+			got, err := api.List(readStoreForTest(s), api.RelayView{}, api.ListParams{State: []string{store.StateWorking}, Limit: limit})
 			if err != nil || len(got.Spawns) != len(selected) {
 				t.Fatalf("list=%+v err=%v selected=%+v", got, err, selected)
 			}

@@ -13,6 +13,7 @@ import (
 
 // The shared stand-in's version controls exercise the production observation
 // boundary. Fault wrappers and child cleanup remain in inputdelivery's fixture.
+// b.xdb: a resolved executable is watched regardless of its version response.
 func TestResolveCodexReadinessVersion(t *testing.T) {
 	program, err := filepath.Abs("../../test/driver/stand-in-codex/codex")
 	if err != nil {
@@ -21,17 +22,17 @@ func TestResolveCodexReadinessVersion(t *testing.T) {
 	qualified := "codex-cli 0.166.0"
 	for _, tc := range []struct {
 		name, output, status string
-		watched              bool
 	}{
-		{"default", qualified, "0", true},
-		{"trimmed", " \t" + qualified + "\r\n ", "0", true},
-		{"at limit", qualified + strings.Repeat(" ", 4095-len(qualified)), "0", true},
-		{"over limit", qualified + strings.Repeat(" ", 4096-len(qualified)), "0", false},
-		{"native version", "codex-cli 0.159.2", "0", false},
-		{"future version", "codex-cli 0.166.1", "0", false},
-		{"extra output", qualified + "\nextra", "0", false},
-		{"empty", "", "0", false},
-		{"failure despite matching stdout", qualified, "1", false},
+		{"default", qualified, "0"},
+		{"trimmed", " \t" + qualified + "\r\n ", "0"},
+		{"at limit", qualified + strings.Repeat(" ", 4095-len(qualified)), "0"},
+		{"over limit", qualified + strings.Repeat(" ", 4096-len(qualified)), "0"},
+		{"native version", "codex-cli 0.159.2", "0"},
+		{"current version", "codex-cli 0.179.0", "0"},
+		{"future version", "codex-cli 9.999.0", "0"},
+		{"extra output", qualified + "\nextra", "0"},
+		{"empty", "", "0"},
+		{"failure despite matching stdout", qualified, "1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -44,10 +45,7 @@ func TestResolveCodexReadinessVersion(t *testing.T) {
 			cfg.Launch.CodexPath = program
 			r := codexResolved(codexIn{extraEnv: env})
 			got := ResolveCodexReadiness(r, cfg)
-			want := CodexReadinessRecord{Reason: "version_unqualified"}
-			if tc.watched {
-				want = CodexReadinessRecord{Watched: true}
-			}
+			want := CodexReadinessRecord{Watched: true}
 			if got.codexReadiness == nil || got.codexReadiness.record != want || got.codexReadiness.version.Program != program {
 				t.Fatalf("readiness=%+v; want record=%+v, program=%s", got.codexReadiness, want, program)
 			}

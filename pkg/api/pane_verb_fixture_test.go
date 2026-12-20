@@ -662,7 +662,7 @@ func (e *killEnv) rowWriteAfter(t *testing.T, call tmux.Call, r killRow) {
 		if err != nil {
 			return false, err.Error()
 		}
-		res, err := e.st.SetLivenessNoteIfSameLife(r.ID, row.Snapshot, "changed between the row read and the send")
+		res, err := readStoreForTest(e.st).SetLivenessNoteIfSameLife(r.ID, row.Snapshot, "changed between the row read and the send")
 		if err != nil || res != store.CondApplied {
 			return false, fmt.Sprintf("condition result %d (CondApplied %d), %v", res, store.CondApplied, err)
 		}
@@ -674,7 +674,7 @@ func (e *killEnv) rowWriteAfter(t *testing.T, call tmux.Call, r killRow) {
 		agent := tmux.SelectAgentProcess(tmux.ProcIdentity{PID: row.PID, Starttime: row.ProcStarttime},
 			tmux.ProcIdentity{PID: row.Identity.PanePID, Starttime: row.Identity.PaneStarttime}).Identity
 		if rec, ok := row.ProcessEvidenceAfter(store.ProcessAttempt{PID: agent.PID, Start: agent.Starttime, Value: store.ProcessAlive}, e.clock.Now().UnixMilli()); ok {
-			if res, err := e.st.RecordProcessEvidence(row, rec); err != nil || res != store.CondApplied {
+			if res, err := readStoreForTest(e.st).RecordProcessEvidence(row, rec); err != nil || res != store.CondApplied {
 				return false, fmt.Sprintf("process record %d, %v", res, err)
 			}
 		}

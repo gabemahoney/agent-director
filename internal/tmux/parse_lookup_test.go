@@ -39,7 +39,7 @@ func parseNoLeak(t *testing.T, ce *tmux.CallError, values []string) {
 	t.Helper()
 	for _, v := range slices.Concat(values, []string{tmuxfix.StoreID, tmuxfix.OtherStoreID}) {
 		if strings.Contains(ce.FirstLine, v) || strings.Contains(ce.Error(), v) {
-			t.Errorf("CallError leaks label value or store id %q: FirstLine %q, Error %q", v, ce.FirstLine, ce.Error())
+			t.Errorf("CallError leaked a protected value (value bytes=%d, first-line bytes=%d, message bytes=%d)", len(v), len(ce.FirstLine), len(ce.Error()))
 		}
 	}
 }

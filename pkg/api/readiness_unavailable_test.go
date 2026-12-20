@@ -51,7 +51,7 @@ func TestReadinessUnavailableSurfaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(batch.NotFound, []string{"missing-readiness"}) || len(batch.Spawns) != len(ids) {
-		t.Fatalf("batch = %+v", batch)
+		t.Fatalf("batch membership differs (spawns=%d missing=%d)", len(batch.Spawns), len(batch.NotFound))
 	}
 	for i, id := range ids {
 		get, err := c.Get(id)
@@ -95,13 +95,14 @@ func assertUnavailable(t *testing.T, value any, state, reason string) {
 		want = `"` + reason + `"`
 	}
 	if string(obj["readiness_unavailable"]) != want || string(obj["state"]) != `"`+state+`"` {
-		t.Fatalf("projection = %s; want state=%s reason=%q (empty=absent)", jsonOf(t, value), state, reason)
+		t.Fatal("readiness/state projection differs (values withheld)")
 	}
 }
 
+// b.xdb/TR1-1: witness a nonempty reason before applying each exclusion.
 func TestReadinessUnavailableOmissions(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"mismatch", "failed", "resume-goal", "watched", "resume-watched", "waiting", "working", "ask_user", "check_permission", "ended", "missing", "claude", "cursor", "droid", "no-token", "legacy-resume", "old-token", "other-store", "malformed", "settling"} {
+	for _, name := range []string{"mismatch", "failed", "unavailable", "resume-goal", "watched", "resume-watched", "waiting", "working", "ask_user", "check_permission", "ended", "missing", "claude", "cursor", "droid", "no-token", "legacy-resume", "old-token", "other-store", "malformed", "settling"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := newKillEnv(t)
@@ -110,20 +111,15 @@ func TestReadinessUnavailableOmissions(t *testing.T) {
 			switch name {
 			case "waiting", "working", "ask_user", "check_permission", "ended", "missing":
 				state = name
-			case "claude", "cursor", "droid":
-				opts = append(opts, apitest.WithAgent(name))
-			case "no-token":
-				opts = append(opts, apitest.WithNoLaunchToken(), apitest.WithPID(apitest.TestPanePID), apitest.WithProcStarttime(apitest.LinuxProcStarttime))
 			case "settling":
 				state = "waiting"
-				opts = append(opts, apitest.WithSettle("pending", e.clock.Now().UnixMilli()))
 			}
 			resumed := name == "resume-goal" || name == "resume-watched" || name == "legacy-resume" || name == "old-token" || name == "waiting" || name == "settling"
 			if resumed {
 				opts = append(opts, apitest.WithSessionHistory(apitest.SessionHistorySeed{SessionID: "prior"}))
 			}
 			spec := readinessSpec(e, opts...)
-			spec.State = state
+			spec.CWD = t.TempDir()
 			if resumed {
 				spec.SessionID = "resumed-session"
 			}
@@ -132,12 +128,12 @@ func TestReadinessUnavailableOmissions(t *testing.T) {
 			}
 			r := e.seedRow(t, spec)
 			dir := ""
-			if name != "legacy-resume" && name != "no-token" {
+			if name != "legacy-resume" {
 				var err error
-				mode := "mismatch"
-				if name == "failed" || name == "watched" || name == "resume-watched" {
+				mode := "unavailable"
+				if name == "mismatch" || name == "failed" || name == "unavailable" || name == "watched" || name == "resume-watched" {
 					mode = name
-				} else if resumed {
+				} else if name == "resume-goal" || name == "waiting" || name == "settling" {
 					mode = "resume-goal"
 				}
 				dir, err = apitest.PrepareCodexReadiness(e.dbPath, r.ID, mode)
@@ -145,6 +141,24 @@ func TestReadinessUnavailableOmissions(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			}
+			if dir != "" {
+				record, found, err := spawn.ReadCodexReadinessRecord(r.StoreID, r.Token)
+				watched := name == "mismatch" || name == "failed" || name == "watched" || name == "resume-watched"
+				if err != nil || !found || record.Watched != watched || (record.Reason == "") != watched {
+					t.Fatalf("readiness precondition differs (watched=%t error type %T)", watched, err)
+				}
+				if !watched {
+					// This real public read precedes state/agent/token/path changes.
+					baseline, err := api.Get(e.reads(), api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
+					if err != nil {
+						t.Fatalf("read readiness witness (%T)", err)
+					}
+					assertUnavailable(t, baseline, "pending", record.Reason)
+				}
+			}
+			if err := apitest.ExcludeReadinessRow(e.dbPath, r.ID, name, e.clock.Now().UnixMilli()); err != nil {
+				t.Fatalf("apply readiness exclusion (%T)", err)
 			}
 			switch name {
 			case "old-token", "other-store":
@@ -179,16 +193,17 @@ func TestReadinessUnavailableOmissions(t *testing.T) {
 					reported = "pending"
 				}
 				reason := ""
-				if name == "mismatch" || name == "failed" {
-					reason = "version_unqualified"
-				} else if name == "resume-goal" {
+				// b.xdb: these resolved executables are watched without a reason.
+				if name == "resume-goal" {
 					reason = "resume_goal"
+				} else if name == "unavailable" {
+					reason = "executable_unavailable"
 				}
 				assertUnavailable(t, got, reported, reason)
 			}
 			after := readinessRow(t, e, r.ID)
 			if after.State != before.State || after.RowVersion != before.RowVersion || after.Identity != before.Identity {
-				t.Fatalf("projection moved row: before=%+v after=%+v", before, after)
+				t.Fatal("projection changed state, version or launch identity")
 			}
 			assertReadinessNoInput(t, e)
 		})

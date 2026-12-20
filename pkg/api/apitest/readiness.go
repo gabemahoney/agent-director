@@ -9,7 +9,69 @@ import (
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 )
+
+// ExcludeReadinessRow changes an existing, initially pending Codex fixture only
+// after its nonempty reason was witnessed. State changes reuse the gated seed
+// writer; impossible-in-place agent/token variants keep the permanent core
+// aligned as SeedSpawn does, so unrelated core guards cannot hide the omission.
+func ExcludeReadinessRow(dbPath, id, exclusion string, nowMillis int64) error {
+	switch exclusion {
+	case "waiting", "working", "ask_user", "check_permission", "ended", "missing", "settling":
+		s, err := store.Open(dbPath)
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+		state := exclusion
+		if exclusion == "settling" {
+			state = store.StateWaiting
+		}
+		if err := storefix.WithSeedPane(dbPath, id, func(gate store.HookGate) error {
+			return storefix.SeedAgentWrites(s, gate, id, "", state)
+		}); err != nil {
+			return err
+		}
+		if exclusion == "settling" {
+			return SetSettle(dbPath, id, store.StatePending, nowMillis)
+		}
+		return SetSettle(dbPath, id, state, 0)
+	case "claude", "cursor", "droid", "no-token":
+		raw, err := openRawStore(dbPath)
+		if err != nil {
+			return err
+		}
+		defer raw.Close()
+		tx, err := raw.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if exclusion == "no-token" {
+			_, err = tx.Exec(`UPDATE spawns SET pid=pane_pid,proc_starttime=pane_starttime,launch_token=NULL,tmux_socket=NULL,tmux_server_pid=NULL,tmux_server_started=NULL,tmux_server_starttime=NULL,pane_id=NULL,pane_pid=NULL,pane_starttime=NULL WHERE instance_id=?`, id)
+			if err == nil {
+				_, err = tx.Exec(`UPDATE busy_send_launches SET launch_token=NULL WHERE instance_id=? AND phase='current'`, id)
+			}
+		} else {
+			_, err = tx.Exec(`UPDATE spawns SET agent=? WHERE instance_id=?`, exclusion, id)
+			if err == nil {
+				_, err = tx.Exec(`UPDATE busy_conversations SET provider=? WHERE conversation_id=(SELECT busy_conversation_id FROM spawns WHERE instance_id=?)`, exclusion, id)
+			}
+			if err == nil {
+				_, err = tx.Exec(`UPDATE busy_send_launches SET provider=? WHERE instance_id=? AND phase='current'`, exclusion, id)
+			}
+			if err == nil {
+				err = seedAgentCoverage(tx, id, &spawnOpts{})
+			}
+		}
+		if err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	return nil
+}
 
 // ReadinessSurfaceCase is one row in the shared CLI/MCP/Go/TS field fixture.
 type ReadinessSurfaceCase struct {
@@ -27,15 +89,16 @@ func SeedReadinessSurface(dbPath string, writerPID int) ([]ReadinessSurfaceCase,
 		return nil, err
 	}
 	var cases []ReadinessSurfaceCase
-	for i, mode := range []string{"mismatch", "failed", "resume-goal", "watched", "resume-watched", "prompt", "absent", "legacy-resume", "waiting"} {
+	for i, mode := range []string{"mismatch", "failed", "unavailable", "resume-goal", "watched", "resume-watched", "prompt", "absent", "legacy-resume", "waiting"} {
 		state, reason := "pending", ""
 		if mode == "waiting" {
 			state = "waiting"
 		}
-		if mode == "mismatch" || mode == "failed" {
-			reason = "version_unqualified"
-		} else if mode == "resume-goal" {
+		// b.xdb: version mismatch/failure no longer makes a Start unavailable.
+		if mode == "resume-goal" {
 			reason = "resume_goal"
+		} else if mode == "unavailable" {
+			reason = "executable_unavailable"
 		}
 		id := "readiness-" + mode
 		opts := append(append([]SpawnOption{}, live...), WithAgent("codex"), WithNoPane())
@@ -64,7 +127,7 @@ func SeedReadinessSurface(dbPath string, writerPID int) ([]ReadinessSurfaceCase,
 // PrepareCodexReadiness reuses the shared stand-in's real version probe and
 // production launch preparation. All readiness surface tests must use this
 // fixture rather than encoding a Readiness Record. HOME must be test-owned.
-// mode is mismatch, failed, watched, prompt, resume-goal or resume-watched;
+// mode is mismatch, failed, unavailable, watched, prompt, resume-goal or resume-watched;
 // resume modes replace only the goal result. The row itself is unchanged.
 func PrepareCodexReadiness(dbPath, id, mode string) (string, error) {
 	s, err := store.Open(dbPath)
@@ -84,8 +147,12 @@ func PrepareCodexReadiness(dbPath, id, mode string) (string, error) {
 	p := spawn.SpawnParams{Agent: store.AgentCodex, InstanceID: id, CWD: row.CWD, RelayMode: "off", NoPreTrust: true,
 		ExtraEnv: map[string]string{"AD_CODEX_VERSION": "codex-cli 0.166.0", "AD_CODEX_VERSION_EXIT": "0"}}
 	switch mode {
+	case "unavailable":
+		// b.xdb: a bare name absent from the selected PATH cannot resolve.
+		cfg.Launch.CodexPath = "synthetic-missing-codex-b-xdb"
+		p.ExtraEnv["PATH"] = row.CWD
 	case "mismatch":
-		p.ExtraEnv["AD_CODEX_VERSION"] = "codex-cli 0.166.1"
+		p.ExtraEnv["AD_CODEX_VERSION"] = "codex-cli 0.179.0"
 	case "failed":
 		p.ExtraEnv["AD_CODEX_VERSION_EXIT"] = "1"
 	case "watched", "resume-goal", "resume-watched":
