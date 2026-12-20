@@ -21,6 +21,7 @@ import (
 
 func TestCursorRecoveryCompletionCannotRestartCancellationDeadline(t *testing.T) {
 	// Serial: actual Run/report subprocess and verified runtime set environment.
+	// b.owd: retain the first selection and primary timeout across slow cleanup.
 	if testing.Short() {
 		t.Skip("exercises the real three-second cancellation deadline")
 	}
@@ -73,12 +74,8 @@ func TestCursorRecoveryCompletionCannotRestartCancellationDeadline(t *testing.T)
 	case <-time.After(testWaitBudget(time.Second)):
 		t.Fatal("actual recovery report did not complete before superseding control")
 	}
-	// Deliberately spend part of the original budget at the post-await barrier.
-	// A reset at the second control would now exceed the original bound below.
-	if delay := time.Until(first.Add(1500 * time.Millisecond)); delay > 0 {
-		timer := time.NewTimer(delay)
-		<-timer.C
-	}
+	// The post-report barrier orders the repeat; deadline equality detects renewal
+	// without spending a host-scheduled interval inside the product's allowance.
 	i.emit(terminalInput{interrupt: true})
 	close(resume)
 	select {
@@ -86,9 +83,11 @@ func TestCursorRecoveryCompletionCannotRestartCancellationDeadline(t *testing.T)
 	case <-time.After(testWaitBudget(time.Second)):
 		t.Fatal("superseding control did not reach protected Sync")
 	}
-	err := c.awaitFailure(t, time.Until(first.Add(cancelWait+time.Second)))
-	elapsed := time.Since(first)
-	if elapsed > cancelWait+time.Second || elapsed < cancelWait-100*time.Millisecond {
+	err := c.awaitFailure(t, testWaitBudget(cursorProgressWatchdog))
+	snapshot := c.checkCancellationDeadline(t, true)
+	snapshot.anchor(t, first)
+	elapsed := c.checkControllerTimeout(t).Sub(first)
+	if elapsed < cancelWait-100*time.Millisecond {
 		t.Fatalf("original cancellation deadline lost: %s: %v", elapsed, err)
 	}
 	if !strings.Contains(err.Error(), "timed out") {
