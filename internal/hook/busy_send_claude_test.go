@@ -569,17 +569,25 @@ func TestClaudeWakeDeliversHeldPrompts(t *testing.T) {
 // for "write"); turnEnd, when set, runs first, and an error it returns replaces
 // the store's call (errNotApplied: a write that did not apply). commits keeps
 // each issue commit's error; issued records refs only for successful commits.
+// b.cvv: sightings observes results from the real store without replacing it.
 type failRouteFacts struct {
 	*store.Store
-	n       int
-	fired   bool
-	before  func()
-	read    func(context.Context)
-	readErr error
-	steps   []string
-	turnEnd func(step string, te store.BusySendTurnEnd) error
-	commits []error
-	issued  []store.BusySendPromptRef
+	n         int
+	fired     bool
+	before    func()
+	read      func(context.Context)
+	readErr   error
+	steps     []string
+	turnEnd   func(step string, te store.BusySendTurnEnd) error
+	commits   []error
+	issued    []store.BusySendPromptRef
+	sightings []store.BusySendSightingResult
+}
+
+func (s *failRouteFacts) RecordBusySendSighting(ctx context.Context, req store.BusySendSighting) (store.BusySendSightingResult, error) {
+	out, err := s.Store.RecordBusySendSighting(ctx, req)
+	s.sightings = append(s.sightings, out)
+	return out, err
 }
 
 func (s *failRouteFacts) CommitBusySendIssue(ctx context.Context, req store.BusySendIssueRequest) (store.BusySendIssue, error) {
@@ -1717,6 +1725,296 @@ func TestClaudeForceSightingAfterCallReturn(t *testing.T) {
 			facts, err := apitest.ReadBusySendFacts(e.db, e.id)
 			if err != nil || facts.Conversations[0].Defaults != defaults {
 				t.Errorf("Agent Defaults read back %+v, %v; want %+v", facts.Conversations, err, defaults)
+			}
+		})
+	}
+}
+
+// b.cvv: measured extra wake escapes must secure order after complete output;
+// the four documented unrecoverable texts must still hold the follower.
+func TestClaudeWakeEscapedSighting(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		observed   []string
+		admitted   bool
+	}{
+		{"summary", "<summary>x</summary>", []string{`<\summary>x<\/summary>`}, true},
+		{"opening-reminder", "<system-reminder>", []string{"&lt;system-reminder>"}, true},
+		// b.cvv: additional forms recorded in Claude Code 2.1.345 wake transcripts.
+		{"command-name-open", "<command-name>", []string{`<\command-name>`}, true},
+		{"command-name-close", "</command-name>", []string{`<\/command-name>`}, true},
+		{"local-command-caveat-open", "<local-command-caveat>", []string{`<\local-command-caveat>`}, true},
+		{"local-command-stdout-open", "<local-command-stdout>", []string{`<\local-command-stdout>`}, true},
+		// b.cvv: measured, Claude Code 2.1.352, job j20261219213646-b5b2a4.
+		{"summary-attribute", `<summary a="1">`, []string{`<\summary a="1">`}, true},
+		{"summary-newline", "<summary\n>", []string{"<\\summary\n>"}, true},
+		{
+			"all-measured-2-1-352-tags-and-shapes",
+			"<summary>x</summary><status></status><task-id></task-id><tool-use-id></tool-use-id>" +
+				"<task-type></task-type><output-file></output-file><task-notification>" +
+				"<local-command-stdout></local-command-stdout><local-command-stderr></local-command-stderr>" +
+				"<local-command-caveat></local-command-caveat><bash-input></bash-input>" +
+				"<command-name></command-name><command-message></command-message><tick></tick>" +
+				"<fork-boilerplate></fork-boilerplate><mcp-polling-update></mcp-polling-update><system-reminder>" +
+				"<Summary></SUMMARY>< summary><summary/><summary a=\"1\"><summary\n>" +
+				`\<summary><summary><summary></summary></summary><summary`,
+			[]string{`<\summary>x<\/summary><\status><\/status><\task-id><\/task-id><\tool-use-id><\/tool-use-id>` +
+				`<\task-type><\/task-type><\output-file><\/output-file><\task-notification>` +
+				`<\local-command-stdout><\/local-command-stdout><\local-command-stderr><\/local-command-stderr>` +
+				`<\local-command-caveat><\/local-command-caveat><\bash-input><\/bash-input>` +
+				`<\command-name><\/command-name><\command-message><\/command-message><\tick><\/tick>` +
+				`<\fork-boilerplate><\/fork-boilerplate><\mcp-polling-update><\/mcp-polling-update>&lt;system-reminder>` +
+				"<\\Summary><\\/SUMMARY><\\ summary><\\summary/><\\summary a=\"1\"><\\summary\n>" +
+				`\<\summary><\summary><\summary><\/summary><\/summary><\summary`},
+			true,
+		},
+		{"summary-opening-space", "< summary>", []string{`<\ summary>`}, true},
+		{"summary-case", "<Summary>", []string{`<\Summary>`}, true},
+		{"closing-reminder", "</system-reminder>", []string{"</system-reminder>", "&lt;/system-reminder>"}, false},
+		{"closing-notification", "</task-notification>", []string{"</task-notification>", `<\/task-notification>`}, false},
+		{"literal-escaped-reminder", "&lt;/system-reminder>", []string{"&lt;/system-reminder>"}, false},
+		{"literal-escaped-notification", `<\/task-notification>`, []string{`<\/task-notification>`}, false},
+	} {
+		for _, route := range []string{"file", "force", "startup", "resume"} {
+			t.Run(tc.name+"/"+route, func(t *testing.T) {
+				var e *wakeEnv
+				switch route {
+				case "startup":
+					e = newWakeEnv(t, store.StatePending, apitest.WithTurnStarts(0), apitest.WithRawAgentArgs(`["--model","opus"]`))
+				case "resume":
+					e = newResumedWakeEnv(t)
+				default:
+					e = newWakeEnv(t, store.StateWaiting)
+				}
+				e.tick(0)
+				seam := &failRouteFacts{Store: e.st}
+				e.seam = seam
+				e.admit(t, "first", tc.text)
+				var force store.BusySendForceClaim
+				if route == "force" {
+					force = e.force(t)
+				}
+				const separator = "[agent-director: message 1 of 1]\n"
+				body := separator + tc.text
+				if route == "startup" || route == "resume" {
+					hc := startupRewakeConfig(t, e)
+					stdout, stderr := &bytes.Buffer{}, &wakeStderr{keep: -1}
+					hc.Stderr = stderr
+					payload := e.payload(t, "session-start-startup.json", map[string]any{
+						"source": route, "transcript_path": writeTranscript(t, wakeSession),
+					})
+					err := hook.Handle(context.Background(), bytes.NewReader(payload), stdout, seam, hc, newSilentLogger())
+					if err != hook.ErrRewake || stdout.Len() != 0 || stderr.String() != body {
+						t.Fatalf("SessionStart: err=%v stdout=%q stderr=%q; want complete original body %q", err, stdout.String(), stderr.String(), body)
+					}
+				} else if got := e.wake(t); got != body {
+					t.Fatalf("wake = %q; want original body %q", got, body)
+				}
+				if len(seam.issued) != 1 {
+					t.Fatalf("issued = %v; want one prompt", seam.issued)
+				}
+				if route == "force" {
+					if f := e.endCall(t, force); f.Outcome != store.BusySendForcePending || f.Reason != store.BusySendForceAwaitingAdmission {
+						t.Fatalf("force call end = %+v; want pending awaiting_admission", f)
+					}
+					e.inCall(force, 20*time.Second)
+				}
+				final := e.result(t, "first")
+				if !final.Final {
+					t.Fatalf("complete output Result = %+v; want Final", final)
+				}
+				e.admit(t, "follower", "next")
+				e.assertHeld(t, "follower", store.BusySendWaitHandoverInProgress)
+				if got := e.observe(t).AwaitingTurnStart; got != 1 {
+					t.Fatalf("before sighting awaiting = %d; want 1", got)
+				}
+				for _, observed := range tc.observed {
+					prompt := claudeWake(separator + observed)
+					if route == "startup" || route == "resume" {
+						prompt = claudeStartupWake(route, separator+observed)
+					}
+					e.fire(t, e.payload(t, "user-prompt-submit.json", map[string]any{"prompt": prompt}))
+					wantAwaiting, wantOrder := int64(1), store.BusySendOrderKind("")
+					if tc.admitted {
+						wantAwaiting, wantOrder = 0, store.BusySendOrderOrderedAcceptance
+						want := store.BusySendSightingResult{Outcome: store.BusySendSightingAdmitted,
+							HandoverID: seam.issued[0].HandoverID, PromptIndex: 0}
+						if !reflect.DeepEqual(seam.sightings, []store.BusySendSightingResult{want}) {
+							t.Errorf("sighting = %+v; want %+v (prompt_sighting)", seam.sightings, want)
+						}
+					} else if len(seam.sightings) != 0 {
+						t.Errorf("unrecoverable text reached sighting matcher: %+v; want no sighting", seam.sightings)
+					}
+					if got := e.observe(t).AwaitingTurnStart; got != wantAwaiting {
+						t.Errorf("after %q awaiting = %d; want %d", observed, got, wantAwaiting)
+					}
+					h, err := e.st.ReadBusySendHandover(context.Background(), seam.issued[0].HandoverID)
+					if err != nil || len(h.Prompts) != 1 || h.Prompts[0].Transport != store.BusySendTransportWritten ||
+						h.Prompts[0].OrderKind != wantOrder || h.Open == tc.admitted {
+						t.Errorf("after %q hand-over = %+v, %v; want written, order %q, open %t", observed, h, err, wantOrder, !tc.admitted)
+					}
+					if got := e.result(t, "first"); !reflect.DeepEqual(got, final) {
+						t.Errorf("sighting changed Final Result: %+v; want %+v", got, final)
+					}
+					if route == "force" {
+						outcome, reason := store.BusySendForcePending, store.BusySendForceAwaitingAdmission
+						if tc.admitted {
+							outcome, reason = store.BusySendForceHandedOver, store.BusySendForceAdmitted
+						}
+						if f := e.forceResult(t, force); f.Outcome != outcome || f.Reason != reason ||
+							!reflect.DeepEqual(f.CarriedResults, []store.BusySendResult{final}) {
+							t.Errorf("force = %+v; want %s %s carrying unchanged Final Result", f, outcome, reason)
+						}
+					}
+				}
+				e.tick(time.Second)
+				e.fire(t, e.payload(t, "stop.json", nil))
+				want := ""
+				if tc.admitted {
+					want = separator + "next"
+				}
+				if got := e.wake(t); got != want {
+					t.Errorf("next eligible wake = %q; want %q", got, want)
+				}
+				if tc.admitted {
+					e.assertRaced(t, "follower")
+				} else {
+					e.assertHeld(t, "follower", store.BusySendWaitHandoverInProgress)
+				}
+			})
+		}
+	}
+}
+
+// b.cvv: a measured escape and an exact literal match are two candidate
+// identities, even when the exact one is enumerated first. Bind neither.
+func TestClaudeWakeEscapedSightingCollision(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, escaped string
+		literalFirst       bool
+	}{
+		{"literal-first=false", "<summary>", `<\summary>`, false},
+		{"literal-first=true", "<summary>", `<\summary>`, true},
+		{"command-name/literal-first=false", "<command-name>", `<\command-name>`, false},
+		{"command-name/literal-first=true", "<command-name>", `<\command-name>`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newWakeEnv(t, store.StateWorking)
+			seam := &failRouteFacts{Store: e.st}
+			e.seam = seam
+			texts := []string{tc.raw, tc.escaped}
+			if tc.literalFirst {
+				slices.Reverse(texts)
+			}
+			var before []store.BusySendHandover
+			var finals []store.BusySendResult
+			for i, text := range texts {
+				request := fmt.Sprint(i)
+				e.admitAs(t, request, text, store.BusySendSteerTurn, true)
+				if got, want := e.steer(t), "[agent-director: message 1 of 1]\n"+text; got != want {
+					t.Fatalf("steer = %q; want %q", got, want)
+				}
+				if len(seam.issued) != i+1 {
+					t.Fatalf("issued = %v; want %d prompts", seam.issued, i+1)
+				}
+				h, err := e.st.ReadBusySendHandover(context.Background(), seam.issued[i].HandoverID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before = append(before, h)
+				finals = append(finals, e.result(t, request))
+			}
+			if got := e.observe(t).AwaitingTurnStart; got != 2 {
+				t.Fatalf("before collision awaiting = %d; want 2", got)
+			}
+			e.fire(t, e.payload(t, "user-prompt-submit.json", map[string]any{
+				"prompt": claudeWake("[agent-director: message 1 of 1]\n" + tc.escaped),
+			}))
+			want := []store.BusySendSightingResult{{Outcome: store.BusySendSightingAmbiguous}}
+			if !reflect.DeepEqual(seam.sightings, want) {
+				t.Errorf("collision sighting = %+v; want %+v", seam.sightings, want)
+			}
+			if got := e.observe(t).AwaitingTurnStart; got != 2 {
+				t.Errorf("collision awaiting = %d; want both prompts still awaiting (2)", got)
+			}
+			for i, prior := range before {
+				h, err := e.st.ReadBusySendHandover(context.Background(), prior.HandoverID)
+				if err != nil || !reflect.DeepEqual(h, prior) {
+					t.Errorf("collision changed hand-over %d: %+v, %v; before %+v", i, h, err, prior)
+				}
+				if got := e.result(t, fmt.Sprint(i)); !reflect.DeepEqual(got, finals[i]) {
+					t.Errorf("collision changed Result %d: %+v; want %+v", i, got, finals[i])
+				}
+			}
+		})
+	}
+}
+
+// b.cvv: preserve singleton exact literals and reject differences outside
+// the measured escape set; leave ForceSightingNeedsExactText's cases intact.
+func TestClaudeWakeEscapedSightingExactness(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, observed string
+		admitted             bool
+	}{
+		{"literal-summary", `<\summary>`, `<\summary>`, true},
+		{"literal-opening-reminder", "&lt;system-reminder>", "&lt;system-reminder>", true},
+		{"raw-summary", "<summary>x</summary>", "<summary>x</summary>", true},
+		{"changed-backslash-position", "<summary>", `<sum\mary>`, false},
+		{"different-tag", "<status>", `<\summary>`, false},
+		{"extra-character", "<summary>", `<\summary>x`, false},
+		{"unmeasured-entity", "<ordinary>", "&lt;ordinary>", false},
+		// b.cvv: measured, Claude Code 2.1.352, job j20261219213646-b5b2a4.
+		{"summaryx-escaped", "<summaryx>", `<\summaryx>`, false},
+		{"summaryx-raw", "<summaryx>", "<summaryx>", true},
+		{"summary-hyphen-escaped", "<summary-x>", `<\summary-x>`, false},
+		{"summary-hyphen-raw", "<summary-x>", "<summary-x>", true},
+		{"summary-case-escaped-admitted", "<Summary>", `<\Summary>`, true},
+		{"summary-case-raw", "<Summary>", "<Summary>", true},
+		{"summary-end-escaped-admitted", "<summary", `<\summary`, true},
+		{"summary-end-raw", "<summary", "<summary", true},
+		{"result-added-backslash", "<result>", `<\result>`, false},
+		{"result-raw", "<result>", "<result>", true},
+		{"bash-stdout-added-backslash", "<bash-stdout>", `<\bash-stdout>`, false},
+		{"bash-stdout-raw", "<bash-stdout>", "<bash-stdout>", true},
+		{"command-args-added-backslash", "<command-args>", `<\command-args>`, false},
+		{"command-args-raw", "<command-args>", "<command-args>", true},
+		{"remote-review-added-backslash", "<remote-review>", `<\remote-review>`, false},
+		{"remote-review-raw", "<remote-review>", "<remote-review>", true},
+		// b.cvv: accept only a complete measured rendering.
+		{"only-one-new-tag-escaped", "<command-name><local-command-caveat>", `<\command-name><local-command-caveat>`, false},
+		{"local-command-stdout-close", "</local-command-stdout>", `<\/local-command-stdout>`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newWakeEnv(t, store.StateWaiting)
+			seam := &failRouteFacts{Store: e.st}
+			e.seam = seam
+			e.admit(t, "first", tc.text)
+			const separator = "[agent-director: message 1 of 1]\n"
+			if got := e.wake(t); got != separator+tc.text {
+				t.Fatalf("wake = %q; want original text %q", got, separator+tc.text)
+			}
+			e.admit(t, "follower", "next")
+			e.fire(t, e.payload(t, "user-prompt-submit.json", map[string]any{"prompt": claudeWake(separator + tc.observed)}))
+			awaiting := int64(1)
+			want := store.BusySendSightingResult{Outcome: store.BusySendSightingUnmatched}
+			if tc.admitted {
+				awaiting = 0
+				want = store.BusySendSightingResult{Outcome: store.BusySendSightingAdmitted, HandoverID: seam.issued[0].HandoverID}
+			}
+			if !reflect.DeepEqual(seam.sightings, []store.BusySendSightingResult{want}) || e.observe(t).AwaitingTurnStart != awaiting {
+				t.Errorf("sighting = %+v, awaiting = %d; want %+v, %d", seam.sightings, e.observe(t).AwaitingTurnStart, want, awaiting)
+			}
+			e.fire(t, e.payload(t, "stop.json", nil))
+			wantBody := ""
+			if tc.admitted {
+				wantBody = separator + "next"
+			}
+			if got := e.wake(t); got != wantBody {
+				t.Errorf("follower wake = %q; want %q", got, wantBody)
+			}
+			if !tc.admitted {
+				e.assertHeld(t, "follower", store.BusySendWaitHandoverInProgress)
 			}
 		})
 	}
