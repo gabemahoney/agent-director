@@ -75,7 +75,7 @@ var (
 		if err != nil {
 			t.Fatalf("GetSpawn: %v", err)
 		}
-		if _, res, err := p.st.MarkMissingIfSameLife(p.r.ID, sp.Snapshot); err != nil || res != store.CondApplied {
+		if _, res, err := readStoreForTest(p.st).MarkMissingIfSameLife(p.r.ID, sp.Snapshot); err != nil || res != store.CondApplied {
 			t.Fatalf("mark = %v, %v", res, err)
 		}
 	}

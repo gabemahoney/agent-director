@@ -372,7 +372,7 @@ func TestBusySendCoveredAdmission(t *testing.T) {
 	if err := apitest.SeedBusySendReservation(e.dbPath, r.ID, 1000, held); err != nil {
 		t.Fatal(err)
 	}
-	out, err := api.Get(e.st, api.RelayView{}, r.ID)
+	out, err := api.Get(e.reads(), api.RelayView{}, r.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

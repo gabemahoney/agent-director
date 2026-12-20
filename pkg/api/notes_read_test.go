@@ -146,8 +146,17 @@ func TestNotesClientReadSurfaces(t *testing.T) {
 	}
 	slices.Reverse(ids)
 	var notesReads atomic.Int32
+	var historyPhase atomic.Int32 // batch, then one phase per single Get
+	historyRead := make([]atomic.Bool, len(want)+1)
 	stop, err := api.ObserveClientSQLiteForTest(c, func(d driver.Driver) driver.Driver {
-		return sqliteobserve.Wrap(d, sqliteobserve.Hooks{Before: func(_ context.Context, q string) error {
+		return sqliteobserve.Wrap(d, sqliteobserve.Hooks{Before: func(ctx context.Context, q string) error {
+			// b.p85: incidental history work must not inherit the production second.
+			if strings.HasPrefix(q, "SELECT session_id,") && strings.Contains(q, "FROM session_history") {
+				historyRead[historyPhase.Load()].Store(true)
+				if deadline, ok := ctx.Deadline(); !ok || !deadline.After(time.Now().Add(1100*time.Millisecond)) {
+					t.Errorf("Notes phase %d history SQL deadline = %v (bounded=%v); want more than 1.1s", historyPhase.Load(), deadline, ok)
+				}
+			}
 			if strings.HasPrefix(q, "SELECT s.busy_conversation_id, candidate.conversation_id") {
 				notesReads.Add(1)
 			}
@@ -170,7 +179,8 @@ func TestNotesClientReadSurfaces(t *testing.T) {
 		t.Fatalf("Notes reads=%d; want one per found row (%d)", notesReads.Load(), len(want))
 	}
 	found := []string{}
-	for _, row := range many.Spawns {
+	for i, row := range many.Spawns {
+		historyPhase.Store(int32(i + 1))
 		found = append(found, row.InstanceID)
 		one, err := c.Get(row.InstanceID)
 		if err != nil || one.Notes == nil || row.Notes == nil || *row.Notes != want[row.InstanceID] || *one.Notes != *row.Notes {
@@ -183,7 +193,11 @@ func TestNotesClientReadSurfaces(t *testing.T) {
 	if notesReads.Load() != 2*int32(len(want)) {
 		t.Fatalf("Notes reads=%d; want %d", notesReads.Load(), 2*len(want))
 	}
-
+	for i := range historyRead {
+		if !historyRead[i].Load() {
+			t.Errorf("Notes phase %d never reached its session-history SQL", i)
+		}
+	}
 }
 
 // b.oxn: observe the actual Notes SELECT, not an earlier generic row failure.
@@ -464,6 +478,8 @@ func TestNotesClientUnavailable(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := notesClient(t, path)
+			// b.p85: this read deliberately waits for its production deadline.
+			api.SetImmediateWorkBudgetForTest(c, 0)
 			held := make(chan struct{})
 			var entered atomic.Bool
 			stop, err := api.ObserveClientSQLiteForTest(c, func(d driver.Driver) driver.Driver {

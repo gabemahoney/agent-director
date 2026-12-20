@@ -876,7 +876,7 @@ func TestAdviceFollow_F7_DecideFinishedSpawnNothingRecorded(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetSpawn: %v", err)
 		}
-		if _, res, err := s.MarkMissingIfSameLife("id-d-1", sp.Snapshot); err != nil || res != store.CondApplied {
+		if _, res, err := readStoreForTest(s).MarkMissingIfSameLife("id-d-1", sp.Snapshot); err != nil || res != store.CondApplied {
 			t.Fatalf("mark = %v, %v", res, err)
 		}
 	}
@@ -1014,7 +1014,7 @@ func TestAdviceFollow_E8_PausePostTextInspectBeforeRetry(t *testing.T) {
 	if in.box != exitText || len(in.submitted) != 0 {
 		t.Fatalf("after failed pause: typed %q, submitted %q; want unsubmitted /exit", in.box, in.submitted)
 	}
-	row, err := api.Get(e.st, e.env.Relay, r.ID)
+	row, err := api.Get(e.reads(), e.env.Relay, r.ID)
 	if err != nil || row.State != store.StateWaiting {
 		t.Fatalf("get after failed pause = %+v, %v; want waiting", row, err)
 	}
@@ -1251,7 +1251,7 @@ func TestAdviceFollow_E17_CodexFallbackTransportUncertain(t *testing.T) {
 				}
 				adviceAssertAdvice(t, err, api.ErrSubmissionUnconfirmed, "do not automatically replay text or Enter")
 				adviceAssertAdvice(t, err, api.ErrSubmissionUnconfirmed, "inspect get or status and escalate if submission remains unknown")
-				row, getErr := api.Get(e.st, e.env.Relay, r.ID)
+				row, getErr := api.Get(e.reads(), e.env.Relay, r.ID)
 				if getErr != nil || row.State != store.StatePending {
 					t.Fatalf("inspect Get=%+v, %v", row, getErr)
 				}

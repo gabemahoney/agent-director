@@ -59,7 +59,7 @@ func TestAdviceFollow_E10_ClaimTooSoonRetryAtNotBefore(t *testing.T) {
 			p := tc.env(t)
 			want := p.now.Add(2 * time.Second)
 			if !tc.gone {
-				res, err := api.GetPermission(p.st, p.view(), api.GetPermissionParams{RequestToken: tok})
+				res, err := api.GetPermission(p.reads(), p.view(), api.GetPermissionParams{RequestToken: tok})
 				if err != nil || res.Delivery != api.DeliveryNotConfirmed {
 					t.Fatalf("get-permission = %+v, %v; want not_confirmed", res, err)
 				}

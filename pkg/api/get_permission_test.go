@@ -39,7 +39,7 @@ func TestGetPermission(t *testing.T) {
 					t.Fatalf("DecidePermissionRequest = %v, %v", ok, err)
 				}
 			}
-			got, err := api.GetPermission(s, api.RelayView{}, api.GetPermissionParams{RequestToken: storefix.TestRequestTokenA})
+			got, err := api.GetPermission(readStoreForTest(s), api.RelayView{}, api.GetPermissionParams{RequestToken: storefix.TestRequestTokenA})
 			if err != nil {
 				t.Fatalf("GetPermission: %v", err)
 			}
@@ -90,7 +90,7 @@ func TestGetPermissionNotFound(t *testing.T) {
 			t.Errorf("GetPermission(%s) err = %v; want ErrPermissionRequestNotFound", tok, err)
 		}
 	}
-	if got, err := api.GetPermission(s, api.RelayView{}, api.GetPermissionParams{RequestToken: storefix.TestRequestTokenB}); err != nil || got.Decision != nil {
+	if got, err := api.GetPermission(readStoreForTest(s), api.RelayView{}, api.GetPermissionParams{RequestToken: storefix.TestRequestTokenB}); err != nil || got.Decision != nil {
 		t.Errorf("open row = %+v, %v; want readable and undecided", got, err)
 	}
 }

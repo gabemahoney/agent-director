@@ -139,5 +139,5 @@ func (c *Client) GetPermission(params GetPermissionParams) (GetPermissionResult,
 	if err := c.checkClosed(); err != nil {
 		return GetPermissionResult{}, err
 	}
-	return GetPermission(c.st, c.relayView(), params)
+	return GetPermission(c.readStore(), c.relayView(), params)
 }

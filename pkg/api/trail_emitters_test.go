@@ -215,7 +215,7 @@ func TestObserveIdleScreenUnderCancelledContext(t *testing.T) {
 	rows := make([]store.Spawn, observations)
 	for i := range envs {
 		e := newPaneEnv(t, paneSpec{agent: store.AgentClaude})
-		if out, err := e.s.ObserveIdleScreenOutcome(e.row(t), sample, e.now, time.Minute, store.SettleRead{}); err != nil || !out.Committed {
+		if out, err := readStoreForTest(e.s).ObserveIdleScreenOutcome(e.row(t), sample, e.now, time.Minute, store.SettleRead{}); err != nil || !out.Committed {
 			t.Fatalf("baseline sample: committed %v, err %v", out.Committed, err)
 		}
 		e.now = e.now.Add(time.Minute)
@@ -391,7 +391,7 @@ func TestPauseCodexTerminalReportingBounded(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						out, err := e.st.ObserveIdleScreenOutcome(row, store.PaneSample{SHA256: "same-pane"}, at, time.Minute, store.SettleRead{})
+						out, err := readStoreForTest(e.st).ObserveIdleScreenOutcome(row, store.PaneSample{SHA256: "same-pane"}, at, time.Minute, store.SettleRead{})
 						if err != nil || !out.Committed {
 							t.Fatalf("display setup: %+v, %v", out, err)
 						}

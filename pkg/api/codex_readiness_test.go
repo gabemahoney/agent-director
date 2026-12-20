@@ -161,7 +161,7 @@ func TestCodexReadinessRefreshStopsAtNewStart(t *testing.T) {
 	r := e.seedRow(t, readinessSpec(e))
 	writeReadinessMarker(t, prepareReadiness(t, r))
 	newPID := e.newPID()
-	s := &readinessWriteStore{Store: e.st, after: func() {
+	s := &readinessWriteStore{Store: e.reads(), after: func() {
 		// A reuse publishes another Start before readiness's refresh.
 		cursorReadSQL(t, e.dbPath, "UPDATE spawns SET state='pending', launch_token=?, life_number=life_number+1, row_version=row_version+1, pid=NULL, proc_starttime=NULL, pane_pid=?, launch_started_at=0 WHERE instance_id=?", newToken(), newPID, r.ID)
 	}}
@@ -178,7 +178,7 @@ func TestCodexReadinessFirstSessionStart(t *testing.T) {
 	r := e.seedRow(t, readinessSpec(e))
 	writeReadinessMarker(t, prepareReadiness(t, r))
 	view := api.RelayView{Procs: e.pc, Now: e.clock.Now}
-	if got, err := api.Get(e.st, view, r.ID); err != nil || got.State != "waiting" {
+	if got, err := api.Get(e.reads(), view, r.ID); err != nil || got.State != "waiting" {
 		t.Fatalf("readiness=%+v %v", got, err)
 	}
 	session := uuid.NewString()
@@ -191,7 +191,7 @@ func TestCodexReadinessFirstSessionStart(t *testing.T) {
 	}
 	for _, ev := range []struct{ event, state string }{{"UserPromptSubmit", "working"}, {"Stop", "waiting"}} {
 		readinessHook(t, e, r, ev.event, session, path)
-		if got, err := api.Get(e.st, view, r.ID); err != nil || got.State != ev.state {
+		if got, err := api.Get(e.reads(), view, r.ID); err != nil || got.State != ev.state {
 			t.Fatalf("%s=%+v %v", ev.event, got, err)
 		}
 	}
@@ -272,7 +272,7 @@ func TestCodexReadinessEligibility(t *testing.T) {
 			writeReadinessMarker(t, p)
 			tc.change(t, e, r, p)
 			before := readinessRow(t, e, r.ID)
-			s := &readinessWriteStore{Store: e.st}
+			s := &readinessWriteStore{Store: e.reads()}
 			out := api.ActiveCheckOutcomesForTest(context.Background(), s, api.RelayView{Procs: e.pc, Now: e.clock.Now}, []api.Spawn{before})
 			if !slices.Contains(out[r.ID], "codex_readiness="+tc.outcome) || s.calls != 0 {
 				t.Fatalf("readiness outcomes=%v writes=%d", out, s.calls)
@@ -434,7 +434,7 @@ func TestCodexReadinessFailedWrites(t *testing.T) {
 			e := newKillEnv(t)
 			r := e.seedRow(t, readinessSpec(e))
 			writeReadinessMarker(t, prepareReadiness(t, r))
-			s := &readinessWriteStore{Store: e.st, fail: tc.err}
+			s := &readinessWriteStore{Store: e.reads(), fail: tc.err}
 			out := api.ActiveCheckOutcomesForTest(context.Background(), s, api.RelayView{Procs: e.pc, Now: e.clock.Now}, []api.Spawn{r.Spawn})
 			if s.calls != 1 || !slices.Contains(out[r.ID], "codex_readiness="+tc.outcome) {
 				t.Fatalf("attempts=%d outcomes=%v", s.calls, out)
@@ -459,10 +459,10 @@ func TestCodexReadinessUnavailableProvider(t *testing.T) {
 			e := newKillEnv(t)
 			r := e.seedRow(t, readinessSpec(e))
 			writeReadinessMarker(t, prepareReadiness(t, r))
-			var source any = e.st
+			var source any = e.reads()
 			view := api.RelayView{Now: e.clock.Now}
 			if mode == "narrow store" {
-				source = struct{ codexTurnStore }{e.st}
+				source = struct{ codexTurnStore }{e.reads()}
 				view.Procs = e.pc
 			}
 			out := api.ActiveCheckOutcomesForTest(context.Background(), source, view, []api.Spawn{r.Spawn})
@@ -483,7 +483,7 @@ func TestCodexReadinessStaleSample(t *testing.T) {
 			r := e.seedRow(t, readinessSpec(e))
 			writeReadinessMarker(t, prepareReadiness(t, r))
 			var newer api.Spawn
-			s := &readinessWriteStore{Store: e.st, before: func(sample store.CodexReadinessSample) {
+			s := &readinessWriteStore{Store: e.reads(), before: func(sample store.CodexReadinessSample) {
 				if sample.Snapshot != r.Spawn.Snapshot || sample.Identity != r.Spawn.Identity {
 					t.Fatal("sample was replaced before write")
 				}
@@ -495,7 +495,7 @@ func TestCodexReadinessStaleSample(t *testing.T) {
 				case "new Start":
 					cursorReadSQL(t, e.dbPath, "UPDATE spawns SET launch_token=?,life_number=life_number+1,row_version=row_version+1 WHERE instance_id=?", newToken(), r.ID)
 				case "liveness":
-					if res, err := e.st.SetLivenessNoteIfSameLife(r.ID, sample.Snapshot, "probe_eacces"); err != nil || res != store.CondApplied {
+					if res, err := readStoreForTest(e.st).SetLivenessNoteIfSameLife(r.ID, sample.Snapshot, "probe_eacces"); err != nil || res != store.CondApplied {
 						t.Fatalf("liveness=%v %v", res, err)
 					}
 				case "observation":

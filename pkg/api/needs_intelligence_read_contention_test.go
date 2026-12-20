@@ -193,6 +193,7 @@ func readUnderLease(t *testing.T, leased <-chan struct{}, release func(), read f
 // needs_intelligence display (b.zpv), skips it when the connection is leased,
 // answers check_permission with no Displayed State, and persists and records
 // nothing.
+// b.p85: keep production reads while the observation connection is leased.
 func TestNeedsIntelligenceSamplingSkipsLeasedConnection(t *testing.T) {
 	// Serial: the relay fixture reuses row ids in the shared trail.
 	for _, backend := range []string{"store", "cursor missing view"} {
@@ -276,6 +277,7 @@ func TestNeedsIntelligenceSamplingSkipsLeasedConnection(t *testing.T) {
 
 // t2.sp6.rk.1k review b5a9c71c: list --state needs_intelligence never waits
 // for a dropped row's requests, and matches no row (b.zpv).
+// b.p85: keep production reads while the selected-row connection is leased.
 func TestListStateFilterSkipsLeasedConnection(t *testing.T) {
 	t.Parallel()
 	e := newRelayEnv(t, relayEnvHook)
@@ -296,6 +298,7 @@ func TestListStateFilterSkipsLeasedConnection(t *testing.T) {
 // read and one write attempt; after it is busy they attempt no other write. A
 // get whose hook is alive writes no hook_gone_at and gives its read to the
 // observation.
+// b.p85: keep production reads for the held-writer attempt-count control.
 func TestHeldWriteLockReadsWriteOnce(t *testing.T) {
 	t.Parallel()
 	get := func(e *relayEnv, s *readLeaseStore) error {

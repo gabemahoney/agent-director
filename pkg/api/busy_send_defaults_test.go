@@ -82,7 +82,7 @@ func TestBusySendResumeDefaults(t *testing.T) {
 	}
 	defaults := func(t *testing.T, e *killEnv, id string) string {
 		t.Helper()
-		out, err := api.Get(e.st, api.RelayView{}, id)
+		out, err := api.Get(e.reads(), api.RelayView{}, id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -198,7 +198,7 @@ func TestBusySendResumeDefaults(t *testing.T) {
 			t.Fatalf("allow lost alongside Agent Defaults: %+v", settings)
 		}
 		// Confirm From Transcripts on changes no capability (SR-4.5; E5 decision 4).
-		if out, err := api.Get(e.st, api.RelayView{}, r.ID); err != nil {
+		if out, err := api.Get(e.reads(), api.RelayView{}, r.ID); err != nil {
 			t.Fatal(err)
 		} else if raw, _ := jsonField(t, out, "delivery_capabilities"); string(raw) != busyCapabilitiesJSON {
 			t.Errorf("delivery_capabilities with confirm_from_transcripts on = %s; want %s", raw, busyCapabilitiesJSON)
