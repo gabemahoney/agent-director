@@ -774,7 +774,7 @@ func checkStartup(l Loaded, c Case) error {
 			add(ErrMissing)
 		}
 	case "version-unqualified":
-		if l.Bundle.Campaign.Contract.ID == currentProfileID {
+		if l.Bundle.Campaign.Contract.ID == currentProfileID || l.Bundle.Campaign.Contract.ID == retainedV41ProfileID {
 			return errors.New("v40 has no version-unqualified startup phase")
 		}
 		add(checkExcludedSamples(l, c, "version_unqualified"))

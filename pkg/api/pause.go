@@ -624,6 +624,14 @@ func (r *pauseRun) exit(t PauseTmux, env PauseEnv, params PauseParams) (sent boo
 		r.clearPresses = codexLineClearPresses
 	}
 	if row.Agent == store.AgentCodex {
+		// Experimental (b.erq P36): Codex documents `/exit` and Enter, but no
+		// key or command that clears a composer draft. The C-u clear before
+		// `/exit` relies on undocumented composer behavior: the native lane pins
+		// C-u to kill_line_start, and other launches use their effective keymap
+		// (C-u is Codex's default). The User approved keeping it, marked
+		// experimental, on 2026-12-18, because losing it breaks pause quietly.
+		// If C-u fails to clear the draft, the remaining text and /exit can be
+		// submitted together as a prompt, causing ErrPauseTimeout instead of exit.
 		r.clearPresses = codexLineClearPresses
 		r.codex, r.launch = true, launchOf(row)
 	}

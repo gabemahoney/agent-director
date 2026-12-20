@@ -179,6 +179,7 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 		retainedV37TestProfile(t),
 		retainedV38TestProfile(t),
 		retainedV40TestProfile(t), retainedV39TestProfile(t),
+		retainedV41TestProfile(t),
 		currentTestProfile(t),
 	}
 	for _, original := range profiles {
@@ -186,8 +187,8 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 			if err := original.Validate(); err != nil {
 				t.Fatal(err)
 			}
-			// b.xdb: current profiles admit a new provider, historical ones keep their evidence pin.
-			if providerVersionAllowed(original, "codex-cli 0.179.0") != (original.ID == currentProfileID) || !providerVersionAllowed(original, CodexVersion) {
+			// b.xdb: v41 and later admit a new provider; older profiles keep their evidence pin.
+			if providerVersionAllowed(original, "codex-cli 0.179.0") != (original.ID == currentProfileID || original.ID == retainedV41ProfileID) || !providerVersionAllowed(original, CodexVersion) {
 				t.Fatal("provider/profile attribution changed")
 			}
 
@@ -198,7 +199,7 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 				want       bool
 			}{
 				{"pending", "ordinary", true},
-				{"waiting", "ordinary", original.ID == currentProfileID || original.ID == retainedV40ProfileID || original.ID == "codex-0166-fallback-20s-v22" || original.ID == "codex-0166-fallback-20s-v23" || original.ID == "codex-0166-fallback-20s-v24" || original.ID == "codex-0166-fallback-20s-v25" || original.ID == "codex-0166-fallback-20s-v26" || original.ID == "codex-0166-fallback-20s-v27" || original.ID == "codex-0166-fallback-20s-v28" || original.ID == "codex-0166-fallback-20s-v29" || original.ID == "codex-0166-fallback-20s-v30" || original.ID == "codex-0166-fallback-20s-v31" || original.ID == "codex-0166-fallback-20s-v32" || original.ID == "codex-0166-fallback-20s-v33" || original.ID == "codex-0166-fallback-20s-v34" || original.ID == "codex-0166-fallback-20s-v35" || original.ID == "codex-0166-fallback-20s-v36" || original.ID == "codex-0166-fallback-20s-v37" || original.ID == "codex-0166-fallback-20s-v38" || original.ID == "codex-0166-fallback-20s-v39"},
+				{"waiting", "ordinary", original.ID == currentProfileID || original.ID == retainedV41ProfileID || original.ID == retainedV40ProfileID || original.ID == "codex-0166-fallback-20s-v22" || original.ID == "codex-0166-fallback-20s-v23" || original.ID == "codex-0166-fallback-20s-v24" || original.ID == "codex-0166-fallback-20s-v25" || original.ID == "codex-0166-fallback-20s-v26" || original.ID == "codex-0166-fallback-20s-v27" || original.ID == "codex-0166-fallback-20s-v28" || original.ID == "codex-0166-fallback-20s-v29" || original.ID == "codex-0166-fallback-20s-v30" || original.ID == "codex-0166-fallback-20s-v31" || original.ID == "codex-0166-fallback-20s-v32" || original.ID == "codex-0166-fallback-20s-v33" || original.ID == "codex-0166-fallback-20s-v34" || original.ID == "codex-0166-fallback-20s-v35" || original.ID == "codex-0166-fallback-20s-v36" || original.ID == "codex-0166-fallback-20s-v37" || original.ID == "codex-0166-fallback-20s-v38" || original.ID == "codex-0166-fallback-20s-v39"},
 				{"pending", "manual", false},
 				{"waiting", "manual", false},
 			} {
@@ -254,7 +255,7 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 					}
 				})
 			}
-			if original.ID != currentProfileID && original.ID != retainedV40ProfileID && original.ID != retainedV39ProfileID && original.ID != retainedV38ProfileID && original.ID != retainedV37ProfileID {
+			if original.ID != currentProfileID && original.ID != retainedV41ProfileID && original.ID != retainedV40ProfileID && original.ID != retainedV39ProfileID && original.ID != retainedV38ProfileID && original.ID != retainedV37ProfileID {
 				mixed := original
 				mixed.CallerContract = []byte("unexpected section-profile payload")
 				if err := mixed.Validate(); err == nil || err.Error() != "unexpected caller contract bytes for whole-file profile" {
@@ -1201,6 +1202,7 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 						retainedV37TestProfile(t),
 						retainedV38TestProfile(t),
 						retainedV40TestProfile(t), retainedV39TestProfile(t),
+						retainedV41TestProfile(t),
 					} {
 						t.Run(profile.ID, func(t *testing.T) {
 							if err := profile.Validate(); err != nil {
