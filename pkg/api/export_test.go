@@ -249,6 +249,17 @@ func SetStoreContextForTest(c *Client, ctx context.Context) (restore func()) {
 	return func() { c.st = original }
 }
 
+// SetImmediateWorkBudgetForTest borrows a zero-wait execution-budget view for c.
+// Public Client tests must reuse it for incidental zero-wait work, never when
+// testing the production one-second allowance.
+// Configure only while no Client work runs; restore before observer teardown and
+// Close, and never close the borrowed view (b.p85).
+func SetImmediateWorkBudgetForTest(c *Client, d time.Duration) (restore func()) {
+	original := c.st
+	c.st = original.WithImmediateWorkBudgetForTest(d)
+	return func() { c.st = original }
+}
+
 // ObserveClientSQLiteForTest reuses the registered real-driver boundary on
 // this Client's owning store; no global observer or replacement store is used.
 // Must use: a public Client boundary test observes SQLite through this seam,

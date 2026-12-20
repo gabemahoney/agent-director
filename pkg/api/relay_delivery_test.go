@@ -702,6 +702,82 @@ func familyPromptsAvailability(t *testing.T, slow bool) {
 						return paJSON(t, rows), err
 					}
 				}
+				free := make(chan struct{})
+				elapsed := make(chan time.Duration, 1)
+				var once sync.Once
+				release := func() { once.Do(func() { close(free) }) }
+				t.Cleanup(release)
+				var injected, zeroBusy, watchdogReleased atomic.Bool
+				var phase atomic.Int32 // baseline, injected, read-again
+				var permissionRead [3]atomic.Bool
+				var readWG sync.WaitGroup
+				var watchdog *time.Timer
+				stop, err := api.ObserveClientSQLiteForTest(c, func(d driver.Driver) driver.Driver {
+					return sqliteobserve.Wrap(d, sqliteobserve.Hooks{Before: func(ctx context.Context, q string) error {
+						// b.p85: pin every phase's real incidental read without sleeping.
+						if strings.HasPrefix(q, "SELECT ") && strings.Contains(q, "FROM permission_requests pr") &&
+							strings.Contains(q, "WHERE pr.instance_id = ?") {
+							current := phase.Load()
+							permissionRead[current].Store(true)
+							entered := time.Now()
+							if deadline, ok := ctx.Deadline(); !ok || !deadline.After(entered.Add(1100*time.Millisecond)) {
+								t.Errorf("phase %d permission SQL deadline = %v (bounded=%v); want more than 1.1s from query entry", current, deadline, ok)
+							}
+						}
+						if strings.HasPrefix(q, "PRAGMA busy_timeout = ") {
+							zeroBusy.Store(q == "PRAGMA busy_timeout = 0")
+						}
+						if phase.Load() == 1 && strings.HasPrefix(q, "WITH RECURSIVE family_prompt_source(") && injected.CompareAndSwap(false, true) {
+							if !zeroBusy.Load() {
+								return errors.New("Family read did not use zero SQLite busy timeout")
+							}
+							if !slow {
+								return busyErr
+							}
+							// b.p85: a larger incidental budget must not hide a bounded Family scan.
+							if deadline, ok := ctx.Deadline(); ok {
+								t.Errorf("Family SQL acquired a fixed execution deadline: %v", deadline)
+							}
+							start := time.Now()
+							timer := time.NewTimer(1250 * time.Millisecond)
+							defer timer.Stop()
+							select {
+							case <-timer.C:
+							case <-free:
+							}
+							elapsed <- time.Since(start)
+						}
+						return nil
+					}})
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					release()
+					if watchdog != nil {
+						watchdog.Stop()
+					}
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					if err := stop(ctx); err != nil {
+						t.Error(err)
+					}
+					if watchdogReleased.Load() {
+						t.Error("watchdog released slow Family query")
+					}
+				}()
+				// b.p85: observe the owning Store before borrowing its budget view.
+				// LIFO cleanup joins Client calls, restores the owner, then stops observation.
+				restoreBudget := api.SetImmediateWorkBudgetForTest(c, 30*time.Second)
+				defer restoreBudget()
+				defer func() {
+					release()
+					readWG.Wait()
+					if err := api.WaitClientStoreForTest(c, r.ID, 10*time.Second); err != nil {
+						t.Errorf("join Client store before restoring budget: %v", err)
+					}
+				}()
 				baseline, err := read()
 				if err != nil {
 					t.Fatal(err)
@@ -748,58 +824,11 @@ func familyPromptsAvailability(t *testing.T, slow bool) {
 						}
 					}
 				}
-				free := make(chan struct{})
-				elapsed := make(chan time.Duration, 1)
-				var once sync.Once
-				release := func() { once.Do(func() { close(free) }) }
-				t.Cleanup(release)
-				var injected, zeroBusy, watchdogReleased atomic.Bool
-				var watchdog *time.Timer
 				if slow {
 					watchdog = time.AfterFunc(30*time.Second, func() { watchdogReleased.Store(true); release() })
 					defer watchdog.Stop()
 				}
-				stop, err := api.ObserveClientSQLiteForTest(c, func(d driver.Driver) driver.Driver {
-					return sqliteobserve.Wrap(d, sqliteobserve.Hooks{Before: func(_ context.Context, q string) error {
-						if strings.HasPrefix(q, "PRAGMA busy_timeout = ") {
-							zeroBusy.Store(q == "PRAGMA busy_timeout = 0")
-						}
-						if strings.HasPrefix(q, "WITH RECURSIVE family_prompt_source(") && injected.CompareAndSwap(false, true) {
-							if !zeroBusy.Load() {
-								return errors.New("Family read did not use zero SQLite busy timeout")
-							}
-							if !slow {
-								return busyErr
-							}
-							start := time.Now()
-							timer := time.NewTimer(1250 * time.Millisecond)
-							defer timer.Stop()
-							select {
-							case <-timer.C:
-							case <-free:
-							}
-							elapsed <- time.Since(start)
-						}
-						return nil
-					}})
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() {
-					release()
-					if watchdog != nil {
-						watchdog.Stop()
-					}
-					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-					defer cancel()
-					if err := stop(ctx); err != nil {
-						t.Error(err)
-					}
-					if watchdogReleased.Load() {
-						t.Error("watchdog released slow Family query")
-					}
-				}()
+				phase.Store(1)
 				var got map[string]any
 				if slow {
 					type result struct {
@@ -807,7 +836,12 @@ func familyPromptsAvailability(t *testing.T, slow bool) {
 						err   error
 					}
 					done := make(chan result, 1)
-					go func() { value, err := read(); done <- result{value, err} }()
+					readWG.Add(1)
+					go func() {
+						defer readWG.Done()
+						value, err := read()
+						done <- result{value, err}
+					}()
 					select {
 					case result := <-done:
 						got, err = result.value, result.err
@@ -866,9 +900,15 @@ func familyPromptsAvailability(t *testing.T, slow bool) {
 				if err := api.WaitClientStoreForTest(c, r.ID, 10*time.Second); err != nil {
 					t.Fatalf("join released Family read: %v", err)
 				}
+				phase.Store(2)
 				got, err = read()
 				if err != nil || !reflect.DeepEqual(got, baseline) {
 					t.Errorf("read-again Family %s = %v, %v; want populated uncontended result: %v", verb, got, err, baseline)
+				}
+				for i, name := range []string{"baseline", "injected", "read-again"} {
+					if !permissionRead[i].Load() {
+						t.Errorf("%s never reached its non-Family permission SELECT", name)
+					}
 				}
 			})
 		}

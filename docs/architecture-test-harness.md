@@ -6,6 +6,15 @@ Tests that change process-wide overrides must run serially and restore them
 with `t.Cleanup`.
 Child helpers set their own lease-directory override when one is needed.
 
+## Zero-wait execution budget views (reusable test fixtures)
+
+Tests whose zero-wait execution time is incidental MUST reuse
+`Store.WithImmediateWorkBudgetForTest(d)` ([lockwait.go](../internal/store/lockwait.go)),
+or `api.SetImmediateWorkBudgetForTest(c, d)` ([export_test.go](../pkg/api/export_test.go))
+for a public Client; their doc comments give budget semantics, ownership and
+restore rules. Collection-execution pins MUST still assert that the SQL context
+keeps only the caller's deadline, if any.
+
 ## Executable writers (reusable test fixture)
 
 Use `execfix.WriteFile` (`internal/testsupport/execfix/write.go`) to write executable
