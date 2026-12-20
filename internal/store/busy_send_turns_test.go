@@ -234,6 +234,26 @@ func TestBusySendSightingExtraWakeEscapes(t *testing.T) {
 	}{
 		{"summary", "<summary>x</summary>", `<\summary>x<\/summary>`, true},
 		{"opening-reminder", "<system-reminder>", "&lt;system-reminder>", true},
+		// b.cvv: additional forms recorded in Claude Code 2.1.345 wake transcripts.
+		{"command-name-open", "<command-name>", `<\command-name>`, true},
+		{"command-name-close", "</command-name>", `<\/command-name>`, true},
+		{"local-command-caveat-open", "<local-command-caveat>", `<\local-command-caveat>`, true},
+		{"local-command-stdout-open", "<local-command-stdout>", `<\local-command-stdout>`, true},
+		{"all-measured-tags", "<summary>x</summary><system-reminder><command-name>x</command-name><local-command-caveat><local-command-stdout>", `<\summary>x<\/summary>&lt;system-reminder><\command-name>x<\/command-name><\local-command-caveat><\local-command-stdout>`, true},
+		// b.cvv: rule shape; probe-pending.
+		{"summary-attribute", `<summary a="1">`, `<\summary a="1">`, true},
+		{"summary-newline", "<summary\n>", "<\\summary\n>", true},
+		{"summaryx-escaped", "<summaryx>", `<\summaryx>`, false},
+		{"summaryx-raw", "<summaryx>", "<summaryx>", true},
+		{"summary-hyphen-escaped", "<summary-x>", `<\summary-x>`, false},
+		{"summary-hyphen-raw", "<summary-x>", "<summary-x>", true},
+		{"summary-case-escaped", "<Summary>", `<\Summary>`, false},
+		{"summary-case-raw", "<Summary>", "<Summary>", true},
+		{"summary-end-escaped", "<summary", `<\summary`, false},
+		{"summary-end-raw", "<summary", "<summary", true},
+		// b.cvv: accept only a complete measured rendering, with no guessed close entry.
+		{"only-one-new-tag-escaped", "<command-name><local-command-caveat>", `<\command-name><local-command-caveat>`, false},
+		{"unmeasured-stdout-close", "</local-command-stdout>", `<\/local-command-stdout>`, false},
 		{"fully-escaped", "<summary><system-reminder>x</summary>", `<\summary>&lt;system-reminder>x<\/summary>`, true},
 		{"raw-compatibility", "<summary><system-reminder>x</summary>", "<summary><system-reminder>x</summary>", true},
 		{"literal-double-match", `<\summary>`, `<\summary>`, true},
@@ -318,18 +338,26 @@ func TestBusySendSightingOtherRouteExactText(t *testing.T) {
 // candidate's escaped match, regardless of their enumeration order.
 func TestBusySendSightingExtraWakeEscapeCollision(t *testing.T) {
 	t.Parallel()
-	for _, literalFirst := range []bool{false, true} {
-		t.Run(fmt.Sprintf("literal-first=%t", literalFirst), func(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, escaped string
+		literalFirst       bool
+	}{
+		{"literal-first=false", "<summary>", `<\summary>`, false},
+		{"literal-first=true", "<summary>", `<\summary>`, true},
+		{"command-name/literal-first=false", "<command-name>", `<\command-name>`, false},
+		{"command-name/literal-first=true", "<command-name>", `<\command-name>`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			padding := strings.Repeat("x", 5000) // one Message per prompt
-			texts := []string{padding + "<summary>", padding + `<\summary>`}
-			if literalFirst {
+			texts := []string{padding + tc.raw, padding + tc.escaped}
+			if tc.literalFirst {
 				slices.Reverse(texts)
 			}
 			in, h, revision := newBusySendIssuedPair(t, texts, false)
 			in.complete(t, h, 1, revision, store.BusySendOutputComplete, "", true)
 			before := readBusySendTables(t, in.path)
-			got := in.sight(t, in.sighting(t, []byte(busySendBody(padding+`<\summary>`))))
+			got := in.sight(t, in.sighting(t, []byte(busySendBody(padding+tc.escaped))))
 			if got != (store.BusySendSightingResult{Outcome: store.BusySendSightingAmbiguous}) {
 				t.Fatalf("collision = %+v; want ambiguous, bound to neither candidate", got)
 			}

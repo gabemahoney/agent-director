@@ -1740,6 +1740,15 @@ func TestClaudeWakeEscapedSighting(t *testing.T) {
 	}{
 		{"summary", "<summary>x</summary>", []string{`<\summary>x<\/summary>`}, true},
 		{"opening-reminder", "<system-reminder>", []string{"&lt;system-reminder>"}, true},
+		// b.cvv: additional forms recorded in Claude Code 2.1.345 wake transcripts.
+		{"command-name-open", "<command-name>", []string{`<\command-name>`}, true},
+		{"command-name-close", "</command-name>", []string{`<\/command-name>`}, true},
+		{"local-command-caveat-open", "<local-command-caveat>", []string{`<\local-command-caveat>`}, true},
+		{"local-command-stdout-open", "<local-command-stdout>", []string{`<\local-command-stdout>`}, true},
+		{"all-measured-tags", "<summary>x</summary><system-reminder><command-name>x</command-name><local-command-caveat><local-command-stdout>", []string{`<\summary>x<\/summary>&lt;system-reminder><\command-name>x<\/command-name><\local-command-caveat><\local-command-stdout>`}, true},
+		// b.cvv: rule shape; probe-pending.
+		{"summary-attribute", `<summary a="1">`, []string{`<\summary a="1">`}, true},
+		{"summary-newline", "<summary\n>", []string{"<\\summary\n>"}, true},
 		{"closing-reminder", "</system-reminder>", []string{"</system-reminder>", "&lt;/system-reminder>"}, false},
 		{"closing-notification", "</task-notification>", []string{"</task-notification>", `<\/task-notification>`}, false},
 		{"literal-escaped-reminder", "&lt;/system-reminder>", []string{"&lt;/system-reminder>"}, false},
@@ -1859,13 +1868,21 @@ func TestClaudeWakeEscapedSighting(t *testing.T) {
 // b.cvv: a measured escape and an exact literal match are two candidate
 // identities, even when the exact one is enumerated first. Bind neither.
 func TestClaudeWakeEscapedSightingCollision(t *testing.T) {
-	for _, literalFirst := range []bool{false, true} {
-		t.Run(fmt.Sprintf("literal-first=%t", literalFirst), func(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, escaped string
+		literalFirst       bool
+	}{
+		{"literal-first=false", "<summary>", `<\summary>`, false},
+		{"literal-first=true", "<summary>", `<\summary>`, true},
+		{"command-name/literal-first=false", "<command-name>", `<\command-name>`, false},
+		{"command-name/literal-first=true", "<command-name>", `<\command-name>`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			e := newWakeEnv(t, store.StateWorking)
 			seam := &failRouteFacts{Store: e.st}
 			e.seam = seam
-			texts := []string{"<summary>", `<\summary>`}
-			if literalFirst {
+			texts := []string{tc.raw, tc.escaped}
+			if tc.literalFirst {
 				slices.Reverse(texts)
 			}
 			var before []store.BusySendHandover
@@ -1890,7 +1907,7 @@ func TestClaudeWakeEscapedSightingCollision(t *testing.T) {
 				t.Fatalf("before collision awaiting = %d; want 2", got)
 			}
 			e.fire(t, e.payload(t, "user-prompt-submit.json", map[string]any{
-				"prompt": claudeWake("[agent-director: message 1 of 1]\n" + `<\summary>`),
+				"prompt": claudeWake("[agent-director: message 1 of 1]\n" + tc.escaped),
 			}))
 			want := []store.BusySendSightingResult{{Outcome: store.BusySendSightingAmbiguous}}
 			if !reflect.DeepEqual(seam.sightings, want) {
@@ -1926,6 +1943,18 @@ func TestClaudeWakeEscapedSightingExactness(t *testing.T) {
 		{"different-tag", "<status>", `<\summary>`, false},
 		{"extra-character", "<summary>", `<\summary>x`, false},
 		{"unmeasured-entity", "<ordinary>", "&lt;ordinary>", false},
+		// b.cvv: rule shape; probe-pending.
+		{"summaryx-escaped", "<summaryx>", `<\summaryx>`, false},
+		{"summaryx-raw", "<summaryx>", "<summaryx>", true},
+		{"summary-hyphen-escaped", "<summary-x>", `<\summary-x>`, false},
+		{"summary-hyphen-raw", "<summary-x>", "<summary-x>", true},
+		{"summary-case-escaped", "<Summary>", `<\Summary>`, false},
+		{"summary-case-raw", "<Summary>", "<Summary>", true},
+		{"summary-end-escaped", "<summary", `<\summary`, false},
+		{"summary-end-raw", "<summary", "<summary", true},
+		// b.cvv: accept only a complete measured rendering, with no guessed close entry.
+		{"only-one-new-tag-escaped", "<command-name><local-command-caveat>", `<\command-name><local-command-caveat>`, false},
+		{"unmeasured-stdout-close", "</local-command-stdout>", `<\/local-command-stdout>`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newWakeEnv(t, store.StateWaiting)
