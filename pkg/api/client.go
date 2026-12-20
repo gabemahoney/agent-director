@@ -20,6 +20,10 @@ import (
 // path the CLI uses. A leading "~/" is tilde-expanded at construction time.
 const defaultConfigPath = layout.DisplayConfigPath
 
+// defaultReadBudgetForTest is zero in every normal build; only the pkg/api
+// test binary's init in export_test.go sets it (b.p85).
+var defaultReadBudgetForTest time.Duration
+
 // TmuxClient is the client-level tmux injection point (Options.TmuxClient;
 // SRD Appendix F.3). Every socket-taking method takes the socket (SR-3.3)
 // and reports a failure as *TmuxCallError; an error of any other type from
@@ -123,6 +127,9 @@ type Client struct {
 	// namespace reader in production. Tests replace it per Client. nil
 	// records no sender, and the intent is then judged by its time.
 	paneSelf func() ProcessIdentity
+	// readBudgetForTest is test-only, captured at New and immutable while
+	// the Client is in use (b.p85).
+	readBudgetForTest time.Duration
 	// cursorMissingDeferred observes each lost Cursor launch's missing-row
 	// save that a status, get, get-many, list or find-missing check defers
 	// (activeReadStore.finish), with the launch's instance id and the deferred
@@ -133,6 +140,16 @@ type Client struct {
 	cursorMissingDeferred func(instanceID string, err error)
 	mu                    sync.Mutex
 	closed                bool
+}
+
+// readStore returns the Store for Client Get, GetMany, List and Status reads:
+// c.st itself unless a test set a positive incidental read budget (b.p85).
+// See docs/architecture-test-harness.md "Zero-wait execution budget views".
+func (c *Client) readStore() *store.Store {
+	if c.readBudgetForTest <= 0 {
+		return c.st
+	}
+	return c.st.WithImmediateWorkBudgetForTest(c.readBudgetForTest)
 }
 
 // relayView is the RelayView of the Client's reads, find-missing and decide:
@@ -326,19 +343,20 @@ func New(opts Options) (_ *Client, err error) {
 	}
 
 	c := &Client{
-		home:         home,
-		homeErr:      homeErr,
-		configPath:   cfgPath,
-		tmuxCommand:  opts.TmuxCommand,
-		resumeRunner: runResumeDelegate,
-		st:           st,
-		tmuxClient:   tc,
-		cfg:          cfg,
-		logger:       logger,
-		now:          time.Now,
-		procChecker:  probe.NewProcChecker(),
-		sleep:        time.Sleep,
-		selfPIDNS:    probe.SelfPIDNamespace,
+		home:              home,
+		homeErr:           homeErr,
+		configPath:        cfgPath,
+		tmuxCommand:       opts.TmuxCommand,
+		resumeRunner:      runResumeDelegate,
+		st:                st,
+		readBudgetForTest: defaultReadBudgetForTest,
+		tmuxClient:        tc,
+		cfg:               cfg,
+		logger:            logger,
+		now:               time.Now,
+		procChecker:       probe.NewProcChecker(),
+		sleep:             time.Sleep,
+		selfPIDNS:         probe.SelfPIDNamespace,
 	}
 	c.paneSelf = func() ProcessIdentity { return selfIdentity(c.procChecker, c.selfPIDNS) }
 	return c, nil

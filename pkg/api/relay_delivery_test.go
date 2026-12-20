@@ -688,6 +688,9 @@ func familyPromptsAvailability(t *testing.T, slow bool) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				// b.p85: configure the Client before observing or starting its reads.
+				restoreBudget := api.SetImmediateWorkBudgetForTest(c, 30*time.Second)
+				defer restoreBudget()
 				api.SetSelfPIDNSForTest(c, func() (string, bool) { return relayNS, true })
 				read := func() (map[string]any, error) {
 					switch verb {
@@ -767,10 +770,7 @@ func familyPromptsAvailability(t *testing.T, slow bool) {
 						t.Error("watchdog released slow Family query")
 					}
 				}()
-				// b.p85: observe the owning Store before borrowing its budget view.
-				// LIFO cleanup joins Client calls, restores the owner, then stops observation.
-				restoreBudget := api.SetImmediateWorkBudgetForTest(c, 30*time.Second)
-				defer restoreBudget()
+				// b.p85: join Client and Store work before stopping observation or restoring the field.
 				defer func() {
 					release()
 					readWG.Wait()
@@ -981,6 +981,8 @@ func TestFamilyPromptsDoNotRecordDescendantFallback(t *testing.T) {
 	if !before.HookGoneAt.IsZero() || !before.FallbackAt.IsZero() || before.FallbackBasis != "" {
 		t.Fatalf("fixture already has fallback facts: %+v", before)
 	}
+	// b.p85: direct public reads have incidental work too; never close this view.
+	readStore := p.st.WithImmediateWorkBudgetForTest(30 * time.Second)
 	readAncestor := func(many bool, wantGone *time.Time) {
 		t.Helper()
 		var row api.SpawnRow
@@ -992,7 +994,7 @@ func TestFamilyPromptsDoNotRecordDescendantFallback(t *testing.T) {
 			}
 			row = res.Spawns[0]
 		} else {
-			row, err = api.Get(p.st, p.view(), parent)
+			row, err = api.Get(readStore, p.view(), parent)
 		}
 		if err != nil || row.State != store.StateEnded || len(row.OutstandingPrompts) != 0 || len(row.FamilyOutstandingPrompts) != 1 {
 			t.Fatalf("ancestor reading = %+v, %v", row, err)
@@ -1011,7 +1013,7 @@ func TestFamilyPromptsDoNotRecordDescendantFallback(t *testing.T) {
 		}
 	}
 	attempts, elapsed, committed := apitest.RepeatUntilCommitted(func() bool {
-		if _, err := api.Get(p.st, p.view(), p.r.ID); err != nil {
+		if _, err := api.Get(readStore, p.view(), p.r.ID); err != nil {
 			t.Fatal(err)
 		}
 		return !p.request(t, storefix.TestRequestTokenA).HookGoneAt.IsZero()
@@ -1042,6 +1044,8 @@ func TestReadersNeverWaitForTheWriteLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// b.p85: GetMany's one-second return bound must keep production execution time.
+	api.SetImmediateWorkBudgetForTest(c, 0)
 	api.SetSelfPIDNSForTest(c, func() (string, bool) { return relayNS, true })
 	slow, err := store.OpenWithBusyTimeout(e.dbPath, config.MaxStoreBusyTimeoutMs)
 	if err != nil {

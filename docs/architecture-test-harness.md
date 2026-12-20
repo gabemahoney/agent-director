@@ -8,12 +8,11 @@ Child helpers set their own lease-directory override when one is needed.
 
 ## Zero-wait execution budget views (reusable test fixtures)
 
-Tests whose zero-wait execution time is incidental MUST reuse
-`Store.WithImmediateWorkBudgetForTest(d)` ([lockwait.go](../internal/store/lockwait.go)),
-or `api.SetImmediateWorkBudgetForTest(c, d)` ([export_test.go](../pkg/api/export_test.go))
-for a public Client; their doc comments give budget semantics, ownership and
-restore rules. Collection-execution pins MUST still assert that the SQL context
-keeps only the caller's deadline, if any.
+- Public Client tests MUST reuse the 30 s incidental zero-wait default for `Get`, `GetMany`, `List` and `Status` in the `pkg/api` test binary; normal builds use production timing.
+  Production-timing pins MUST call [`api.SetImmediateWorkBudgetForTest(c, 0)`](../pkg/api/export_test.go) before any work; see its configure/restore rules and [`readStore`](../pkg/api/client.go).
+- Direct-Store tests whose zero-wait execution time is incidental MUST reuse [`Store.WithImmediateWorkBudgetForTest(d)`](../internal/store/lockwait.go) views; follow its doc comment's ownership rules.
+
+Collection-execution pins MUST still assert that the SQL context keeps only the caller's deadline, if any.
 
 ## Executable writers (reusable test fixture)
 

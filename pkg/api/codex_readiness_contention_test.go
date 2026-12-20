@@ -95,6 +95,8 @@ func TestCodexReadinessClientOperationBounded(t *testing.T) {
 			r := e.seedRow(t, readinessSpec(e))
 			writeReadinessMarker(t, prepareReadiness(t, r))
 			c, _ := e.client(t)
+			// b.p85: pin the production SQL deadline, including caller clipping.
+			api.SetImmediateWorkBudgetForTest(c, 0)
 			before, err := apitest.ReadSpawnColumns(e.dbPath, r.ID)
 			if err != nil {
 				t.Fatal("read initial row")

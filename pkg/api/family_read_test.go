@@ -1283,6 +1283,8 @@ func TestFamilyClientReopenUsesDurableIndependentHistory(t *testing.T) {
 func TestFamilyCursorStoredMembershipWhileWriterHeld(t *testing.T) {
 	// Serial: deadline-sensitive held writer fixture runs outside the parallel wave.
 	e, c, b, _ := cursorReadLaunch(t)
+	// b.p85: the combined family reads must keep their production return bound.
+	api.SetImmediateWorkBudgetForTest(c, 0)
 	if _, err := apitest.SeedSpawn(e.dbPath, "family-parent", "waiting", "/family-parent", "", "", false, apitest.WithPID(b.RuntimePID), apitest.WithProcStarttime(b.RuntimeStart), apitest.WithNoPane()); err != nil {
 		t.Fatal(err)
 	}
