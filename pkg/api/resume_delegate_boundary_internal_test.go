@@ -13,8 +13,26 @@ import (
 	"github.com/gabemahoney/agent-director/internal/installversion"
 	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/resumedelegate"
+	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
+
+// b.xdb/CR1: even with short tmux/store/pre-trust waits, the parent cannot
+// cut off the getter's exchange, clean shutdown or process-group cleanup.
+func TestResumeDelegateBudgetIncludesCodexGoal(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Tmux.QueryTimeoutMs = 1
+	cfg.Tmux.ActionTimeoutMs = 1
+	cfg.Tmux.CreateTimeoutMs = 1
+	cfg.Tmux.PipeCloseWaitMs = 1
+	cfg.Store.BusyTimeoutMs = 1
+	cfg.PreTrust.LockWaitSeconds = 1
+	minimum := spawn.CodexGoalTimeout + 3*time.Second + 2*cfg.Tmux.EffectiveQueryTimeout() + 2*cfg.Tmux.EffectivePipeCloseWait()
+	if got := resumeDelegateBudget(cfg); got < minimum {
+		t.Fatalf("outer budget %s cuts off goal preparation allowance %s", got, minimum)
+	}
+}
 
 // b.j8z: the saturating sum must receive a bounded, positive pre-trust wait.
 func TestResumeDelegateBudgetGoLockWaitBounds(t *testing.T) {

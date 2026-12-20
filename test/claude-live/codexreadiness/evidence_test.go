@@ -178,8 +178,8 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 		{ID: "codex-0166-fallback-20s-v36", Inputs: retainedV36ContractInputs, PendingSeconds: 20},
 		retainedV37TestProfile(t),
 		retainedV38TestProfile(t),
-		retainedV39TestProfile(t),
-		retainedV40TestProfile(t),
+		retainedV40TestProfile(t), retainedV39TestProfile(t),
+		retainedV41TestProfile(t),
 		currentTestProfile(t),
 	}
 	for _, original := range profiles {
@@ -187,6 +187,12 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 			if err := original.Validate(); err != nil {
 				t.Fatal(err)
 			}
+			// b.xdb: provider independence remains part of v41 even after it is retained.
+			unpinned := original.ID == "codex-readiness-fallback-20s-v41" || original.ID == "codex-readiness-fallback-20s-v42"
+			if providerVersionAllowed(original, "codex-cli 0.179.0") != unpinned || !providerVersionAllowed(original, CodexVersion) {
+				t.Fatal("provider/profile attribution changed")
+			}
+
 			// b.jf1 changes only ordinary waiting uncertainty, from v22 on.
 			uncertain := []byte(`{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"waiting"}}`)
 			for _, tc := range []struct {
@@ -194,7 +200,7 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 				want       bool
 			}{
 				{"pending", "ordinary", true},
-				{"waiting", "ordinary", original.ID == "codex-0166-fallback-20s-v22" || original.ID == "codex-0166-fallback-20s-v23" || original.ID == "codex-0166-fallback-20s-v24" || original.ID == "codex-0166-fallback-20s-v25" || original.ID == "codex-0166-fallback-20s-v26" || original.ID == "codex-0166-fallback-20s-v27" || original.ID == "codex-0166-fallback-20s-v28" || original.ID == "codex-0166-fallback-20s-v29" || original.ID == "codex-0166-fallback-20s-v30" || original.ID == "codex-0166-fallback-20s-v31" || original.ID == "codex-0166-fallback-20s-v32" || original.ID == "codex-0166-fallback-20s-v33" || original.ID == "codex-0166-fallback-20s-v34" || original.ID == "codex-0166-fallback-20s-v35" || original.ID == "codex-0166-fallback-20s-v36" || original.ID == "codex-0166-fallback-20s-v37" || original.ID == "codex-0166-fallback-20s-v38" || original.ID == "codex-0166-fallback-20s-v39" || original.ID == "codex-0166-fallback-20s-v40" || original.ID == "codex-0166-fallback-20s-v41"},
+				{"waiting", "ordinary", original.ID == currentProfileID || original.ID == retainedV41ProfileID || original.ID == retainedV40ProfileID || original.ID == "codex-0166-fallback-20s-v22" || original.ID == "codex-0166-fallback-20s-v23" || original.ID == "codex-0166-fallback-20s-v24" || original.ID == "codex-0166-fallback-20s-v25" || original.ID == "codex-0166-fallback-20s-v26" || original.ID == "codex-0166-fallback-20s-v27" || original.ID == "codex-0166-fallback-20s-v28" || original.ID == "codex-0166-fallback-20s-v29" || original.ID == "codex-0166-fallback-20s-v30" || original.ID == "codex-0166-fallback-20s-v31" || original.ID == "codex-0166-fallback-20s-v32" || original.ID == "codex-0166-fallback-20s-v33" || original.ID == "codex-0166-fallback-20s-v34" || original.ID == "codex-0166-fallback-20s-v35" || original.ID == "codex-0166-fallback-20s-v36" || original.ID == "codex-0166-fallback-20s-v37" || original.ID == "codex-0166-fallback-20s-v38" || original.ID == "codex-0166-fallback-20s-v39"},
 				{"pending", "manual", false},
 				{"waiting", "manual", false},
 			} {
@@ -232,8 +238,10 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 				t.Run("inputs-as-"+other.ID, func(t *testing.T) {
 					wrongID := original
 					wrongID.ID = other.ID
-					if wrongID.Validate() == nil {
-						t.Fatalf("%s accepted %s inputs", other.ID, original.ID)
+					// b.xdb: profile revisions may retain identical reviewed inputs.
+					sameInputs := reflect.DeepEqual(original.Inputs, other.Inputs) && bytes.Equal(original.CallerContract, other.CallerContract) && original.PendingSeconds == other.PendingSeconds
+					if got := wrongID.Validate() == nil; got != sameInputs {
+						t.Fatalf("%s with %s inputs: accepted=%v; want %v", other.ID, original.ID, got, sameInputs)
 					}
 				})
 				t.Run("doc-from-"+other.ID, func(t *testing.T) {
@@ -268,7 +276,7 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 					}
 				})
 			}
-			if original.ID != currentProfileID && original.ID != retainedV40ProfileID && original.ID != retainedV39ProfileID && original.ID != retainedV38ProfileID && original.ID != retainedV37ProfileID {
+			if original.ID != currentProfileID && original.ID != retainedV41ProfileID && original.ID != retainedV40ProfileID && original.ID != retainedV39ProfileID && original.ID != retainedV38ProfileID && original.ID != retainedV37ProfileID {
 				mixed := original
 				mixed.CallerContract = []byte("unexpected section-profile payload")
 				if err := mixed.Validate(); err == nil || err.Error() != "unexpected caller contract bytes for whole-file profile" {
@@ -286,6 +294,96 @@ func putTestFile(t *testing.T, path string, data []byte) {
 	}
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// CR-8V-R1-1: retaining v41 preserves its offline provider and phase rules.
+// These temporary profile substitutions qualify no new native captures.
+func TestCodexReadinessRetainedProviderSemantics(t *testing.T) {
+	for _, tc := range []struct {
+		profile Profile
+		pinned  bool
+	}{
+		{retainedV38TestProfile(t), true},
+		{retainedV39TestProfile(t), true},
+		{retainedV40TestProfile(t), true},
+		{retainedV41TestProfile(t), false},
+		{currentTestProfile(t), false},
+	} {
+		t.Run(tc.profile.ID, func(t *testing.T) {
+			t.Run("qualification", func(t *testing.T) {
+				f := specimenFor(t, "cr-e37i-fresh-ordinary-1")
+				rebindSyntheticProfile(t, f, tc.profile, "synthetic-retained-profile-control")
+				f.loaded(t)
+				q := Qualify([]string{f.Root}, nil, f.b.Campaign.ID, f.b.Campaign.ID)
+				found := false
+				for _, row := range q.Verdict.Results {
+					if row.SignalID == "SR-7.2/version-unqualified/startup" {
+						found = true
+					}
+				}
+				if found != tc.pinned {
+					t.Fatalf("retired phase requirement: present=%t want=%t", found, tc.pinned)
+				}
+				result(t, Report{Verdict: q.Verdict}, "SR-7.2/startup-prompt/startup", "not_completed")
+			})
+			t.Run("newer-provider", func(t *testing.T) {
+				f := specimenFor(t, "cr-e37i-fresh-ordinary-1")
+				rebindSyntheticProfile(t, f, tc.profile, "synthetic-retained-profile-control")
+				f.b.Campaign.CodexVersion = "codex-cli 0.179.0"
+				f.Put(f.command(t, "codex-version").Stdout, []byte("codex-cli 0.179.0\n"))
+				// Match the synthetic receipt in every rollout projection, preserving
+				// its byte lengths, prefix joins and all captured input/output.
+				for n := range f.b.Cases {
+					c := &f.b.Cases[n]
+					for _, capture := range []*Capture{c.Before, c.AfterText, c.BeforeAgent, &c.After, &c.Ended, c.Baseline} {
+						if capture != nil && capture.RolloutRef != "" {
+							f.rollout(capture, func(raw []byte) []byte {
+								return bytes.ReplaceAll(raw, []byte(`"cli_version":"0.166.0"`), []byte(`"cli_version":"0.179.0"`))
+							})
+						}
+					}
+				}
+				f.save()
+				l, err := Load(f.Root)
+				if tc.pinned {
+					if !errors.Is(err, ErrMissing) || l.Attributable {
+						t.Fatalf("pinned profile accepted newer provider: %v", err)
+					}
+					return
+				}
+				if err != nil || !l.Attributable || l.Bundle.Campaign.CodexVersion != "codex-cli 0.179.0" {
+					t.Fatalf("recorded newer provider did not load: %v", err)
+				}
+				r := Analyze([]string{f.Root}, false)
+				if r.Verdict.ProviderVersion != "codex-cli 0.179.0" {
+					t.Fatal("analysis lost the recorded provider")
+				}
+				result(t, r, "fresh-ordinary/item2", "pass")
+			})
+			t.Run("retired-phase", func(t *testing.T) {
+				f := startupSpecimen(t, "version-unqualified")
+				f.modeledObservations(t)
+				rebindSyntheticProfile(t, f, tc.profile, "synthetic-retained-profile-control")
+				f.save()
+				l, err := Load(f.Root)
+				if tc.pinned {
+					if err != nil {
+						t.Fatalf("historical version-exclusion evidence did not load: %v", err)
+					}
+					if err := checkStartup(l, l.Bundle.Cases[0]); err != nil {
+						t.Fatalf("historical version-exclusion phase changed: %v", err)
+					}
+					return
+				}
+				if !errors.Is(err, ErrMissing) || l.Attributable {
+					t.Fatalf("retired phase accepted by loader: %v", err)
+				}
+				if err := checkStartup(l, l.Bundle.Cases[0]); err == nil || !strings.Contains(err.Error(), "has no version-unqualified startup phase") {
+					t.Fatalf("retired phase accepted by startup interpreter: %v", err)
+				}
+			})
+		})
 	}
 }
 
@@ -309,7 +407,7 @@ func collectorFixture(t *testing.T) (*runner.Run, Campaign, Identity, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := Campaign{Home: home, Store: storeID, StoreSchema: schema, CWD: home, CodexHome: filepath.Join(home, ".codex")}
+	c := Campaign{CodexVersion: CodexVersion, Home: home, Store: storeID, StoreSchema: schema, CWD: home, CodexHome: filepath.Join(home, ".codex")}
 	i, _, err := ReadIdentity(context.Background(), c, id)
 	if err != nil {
 		t.Fatal(err)
@@ -1086,8 +1184,17 @@ func setupReadinessFixture(t *testing.T, kit, mode string) *readinessSetupFixtur
 			text = fmt.Sprintf(`{"version":%q,"commit":%q}`, k.Version, k.CommitStamp)
 		case verb == "--version":
 			text = CodexVersion
+			if mode == "provider-current" {
+				text = "codex-cli 0.179.0"
+			}
+			if mode == "provider-future" {
+				text = "codex-cli 9.999.0"
+			}
 			if mode == "setup-version" || f.phase && mode == "phase-version" {
-				text = "codex-cli 0.166.1"
+				text = ""
+				if f.phase {
+					text = "codex-cli 0.166.1"
+				}
 			}
 		case verb == "login":
 			text = "Logged in using ChatGPT"
@@ -1135,7 +1242,7 @@ func setupReadinessFixture(t *testing.T, kit, mode string) *readinessSetupFixtur
 
 func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 	kit := readinessKit(t)
-	for _, mode := range []string{"valid", "setup-version", "setup-subscription", "setup-profile", "setup-native", "setup-hash", "phase-profile", "phase-version", "phase-subscription", "phase-candidate", "phase-contract", "phase-executable", "phase-config", "phase-store"} {
+	for _, mode := range []string{"valid", "provider-current", "provider-future", "setup-version", "setup-subscription", "setup-profile", "setup-native", "setup-hash", "phase-profile", "phase-version", "phase-subscription", "phase-candidate", "phase-contract", "phase-executable", "phase-config", "phase-store"} {
 		t.Run(mode, func(t *testing.T) {
 			f := setupReadinessFixture(t, kit, mode)
 			o := f.o
@@ -1156,7 +1263,10 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if c.Contract.ID != "codex-0166-fallback-20s-v41" || c.Contract.PendingSeconds != 20 || !reflect.DeepEqual(c.Contract, currentTestProfile(t)) || c.Contract.Validate() != nil {
+				if mode == "provider-current" && c.CodexVersion != "codex-cli 0.179.0" || mode == "provider-future" && c.CodexVersion != "codex-cli 9.999.0" {
+					t.Fatalf("setup lost selected provider version: %q", c.CodexVersion)
+				}
+				if c.Contract.ID != currentProfileID || c.Contract.PendingSeconds != 20 || !reflect.DeepEqual(c.Contract, currentTestProfile(t)) || c.Contract.Validate() != nil {
 					t.Fatalf("new setup did not use the current reviewed profile: id=%s, document bytes=%d", c.Contract.ID, len(c.Contract.CallerContract))
 				}
 				switch mode {
@@ -1202,14 +1312,26 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 						{ID: retainedV36ProfileID, Inputs: maps.Clone(retainedV36ContractInputs), PendingSeconds: 20},
 						retainedV37TestProfile(t),
 						retainedV38TestProfile(t),
-						retainedV39TestProfile(t),
-						retainedV40TestProfile(t),
+						retainedV40TestProfile(t), retainedV39TestProfile(t),
+						retainedV41TestProfile(t),
 					} {
 						t.Run(profile.ID, func(t *testing.T) {
 							if err := profile.Validate(); err != nil {
 								t.Fatal(err)
 							}
 							c.Contract = profile
+							if profile.ID == retainedV41ProfileID {
+								c.CodexVersion = "codex-cli 0.179.0"
+								raw, err := json.Marshal(c)
+								if err != nil {
+									t.Fatal(err)
+								}
+								putTestFile(t, filepath.Join(o.Root, "campaign.json"), raw)
+								loaded, err := loadCampaignAt(o.testRoot, o.Root)
+								if err != nil || loaded.CodexVersion != c.CodexVersion || !reflect.DeepEqual(loaded.Contract, profile) {
+									t.Fatalf("retained v41 campaign metadata did not load: %v", err)
+								}
+							}
 							err := verifyCampaign(context.Background(), r, c, o)
 							if err == nil || err.Error() != "retained contract profile is for evidence only; start a new campaign" || f.caseCommands != 0 || f.keeperCalls != 0 {
 								t.Fatalf("retained profile reached live execution: %v cases=%d keeper=%d", err, f.caseCommands, f.keeperCalls)
@@ -1290,7 +1412,7 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 				if err != nil || v.Status != wantPhase || f.caseCommands != 0 {
 					t.Fatalf("pre-dispatch gate: %v %+v want=%s cases=%d", err, v, wantPhase, f.caseCommands)
 				}
-				if (f.keeperCalls > 0) != (mode == "valid") {
+				if (f.keeperCalls > 0) != (mode == "valid" || strings.HasPrefix(mode, "provider-")) {
 					t.Fatalf("gate dispatched keeper on refused prerequisite: %d", f.keeperCalls)
 				}
 				n, err := LoadCounts(c)
@@ -1304,7 +1426,9 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 			}
 			reason := map[string]string{
 				"valid":              "controlled stop after campaign gate",
-				"setup-version":      "selected binary is not exactly codex-cli 0.166.0",
+				"setup-version":      "selected binary returned no provider version",
+				"provider-current":   "controlled stop after campaign gate",
+				"provider-future":    "controlled stop after campaign gate",
 				"setup-subscription": "provider subscription status unavailable; stop for intelligence",
 				"setup-profile":      "unsupported send contract: docs/caller-contract.md changed",
 				"setup-native":       "Codex payload is not a native ELF executable",

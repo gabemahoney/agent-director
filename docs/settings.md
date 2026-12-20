@@ -69,30 +69,39 @@ It writes nothing in the Codex folder, project `.codex/` or spawn's cwd.
 ### Readiness launch settings
 
 Codex spawns and finished-ID reuses, including Claude-to-Codex reuse, receive
-readiness logging settings when Codex reports `codex-cli 0.166.0` and the
+readiness logging settings when a Codex executable resolves and the
 launch has no startup prompt. Any operand in `agent_args`, including a word
 after `--`, counts as a startup prompt. A resume drops that saved prompt and
-receives these settings when the same version qualifies and the
+receives these settings when an executable resolves and the
 [goal check](caller-contract.md#pending-rows-and-startup-screens) passes.
 Other agents do not receive them.
 
-`-c log_dir` points to
+`-c log_dir` normally points to
 `~/.config/agent-director/launch/<store_id>/<launch_token>/codex-log/`, under
 agent-director's `HOME`, even with a custom database or `CODEX_HOME`.
+When native input is prepared, readiness shares that launch's native-input
+log folder, `~/.config/agent-director/input/<store_id>/<launch_token>/`,
+instead. There is one provider log folder per launch.
 It relocates both Codex's plaintext `codex-tui.log` and its logs database.
 The setting follows [Codex's layers](#codexs-layers); no Codex configuration
 file is rewritten.
 
-agent-director appends `codex_tui::app::startup=info` to `RUST_LOG` only when
-the resolved call/template `extra_env` (the saved map on resume) explicitly
-supplies that key. Other directives are preserved; an explicit empty value becomes just that directive.
-If the key is absent, agent-director sets no readiness `RUST_LOG` and does not
-copy an inherited value. Generated settings never enter the saved map, so
-directives do not accumulate across resumes.
+Readiness preparation appends `codex_tui::app::startup=info` to `RUST_LOG`
+when the resolved call/template `extra_env` (the saved map on resume)
+explicitly supplies that key. Other directives are preserved; an explicit
+empty value becomes just that directive. Without that key, this step adds no
+`RUST_LOG`; a pinned resume retains any value in its selected provider
+environment.
 
-The readiness record, `codex-readiness.json`, sits beside `codex-log/`.
-A no-prompt spawn or reuse with an unqualified version, and a resume with
-`version_unqualified` or `resume_goal`, gets the record only, with no readiness
+For a watched launch with native input, native preparation preserves the
+incoming `RUST_LOG` when present. When absent, it supplies
+`off,codex_tui=info,codex_tui::app::startup=info`.
+Generated settings never enter the saved map, so directives do not accumulate
+across resumes.
+
+The readiness record, `codex-readiness.json`, stays in the launch folder.
+A no-prompt spawn or reuse with `executable_unavailable`, and a resume with
+`executable_unavailable` or `resume_goal`, gets the record only, with no readiness
 log folder. Each watched Start has a new log folder.
 Before launch, agent-director prepares the record at 0600 and the launch and
 log folders at 0700.

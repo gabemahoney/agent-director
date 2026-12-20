@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 )
 
 //go:embed runtime.js trace_lifecycle.c
@@ -74,8 +76,9 @@ func NewWithWorker(t testing.TB, worker bool, options ...WorkerOptions) Runtime 
 		t.Fatal(err)
 	}
 	raw = append([]byte("#!/usr/local/bin/node\nconst SETTINGS = JSON.parse(process.env.AD_CURSOR_FIX_SETTINGS || "+fmt.Sprintf("%q", r.settings(worker, options...))+");\n"), raw...)
-	if err = os.WriteFile(r.Program, raw, 0700); err != nil {
-		t.Fatal(err)
+	writeErr := execfix.WriteFile(r.Program, raw, 0700)
+	if writeErr != nil {
+		t.Fatal(writeErr)
 	}
 	return r
 }

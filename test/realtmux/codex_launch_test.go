@@ -3,11 +3,13 @@ package realtmux_test
 import (
 	"context"
 	"database/sql"
+	"debug/elf"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,12 +17,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	_ "modernc.org/sqlite" // the store file driver, for agePendingLaunch
 
 	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/launchenv"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/clibuild"
 	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/execfix"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
@@ -64,7 +70,7 @@ func newCodexFix(t *testing.T) *codexFix {
 	}
 	cf := &codexFix{
 		spawnFix: f,
-		bin:      buildHookCLI(t, t.TempDir()),
+		bin:      useCodexEnvironmentAdapter(t),
 		root:     t.TempDir(),
 		home:     filepath.Dir(filepath.Dir(filepath.Dir(f.DBPath))),
 	}
@@ -80,13 +86,49 @@ func newCodexFix(t *testing.T) *codexFix {
 	return cf
 }
 
+// useCodexEnvironmentAdapter supplies an actual AD CLI to in-process Codex
+// resume fixtures; the Go test binary cannot dispatch the private protocol.
+// b.xdb: shared by the Codex fixtures and long-launch resume regression.
+func useCodexEnvironmentAdapter(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "agent-director")
+	if err := clibuild.Build(bin); err != nil {
+		t.Fatal(err)
+	}
+	// b.xdb R3-2: inspect the actual child artifact; leave parent -race intact.
+	if runtime.GOOS == "linux" && adapterHasInterpreter(t, bin) {
+		t.Fatal("clibuild adapter has a Linux program interpreter")
+	}
+	t.Cleanup(launchenv.SetAdapterExecutableForTest(bin))
+	return bin
+}
+
+// adapterHasInterpreter inspects fixture metadata without executing the image.
+// Callers guard Linux explicitly; this is not a Darwin loader qualification.
+func adapterHasInterpreter(t *testing.T, path string) bool {
+	t.Helper()
+	image, err := elf.Open(path)
+	if err != nil {
+		t.Fatal("read adapter ELF metadata failed (values withheld)")
+	}
+	found := false
+	for _, program := range image.Progs {
+		found = found || program.Type == elf.PT_INTERP
+	}
+	if err := image.Close(); err != nil {
+		t.Fatal("close adapter ELF metadata failed (values withheld)")
+	}
+	return found
+}
+
 // program writes script as an executable file called name in a new directory
 // and returns its path.
 func program(t *testing.T, name, script string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
-		t.Fatalf("write %s: %v", p, err)
+	writeErr := execfix.WriteFile(p, []byte(script), 0o755)
+	if writeErr != nil {
+		t.Fatalf("write %s: %v", p, writeErr)
 	}
 	return p
 }
@@ -117,9 +159,9 @@ func (f *codexFix) useCodexPath(t *testing.T, p string) {
 }
 
 // spawnCodex spawns a Codex agent with a new instance id (no pre-trust).
-func (f *codexFix) spawnCodex(t *testing.T) spawned {
+func (f *codexFix) spawnCodex(t *testing.T, args ...string) spawned {
 	t.Helper()
-	return f.mustLaunchWith(t, api.SpawnParams{InstanceID: newInstanceID("cx"), Agent: "codex"})
+	return f.mustLaunchWith(t, api.SpawnParams{InstanceID: newInstanceID("cx"), Agent: "codex", AgentArgs: args})
 }
 
 // waitPaneRuns waits until the pane process runs script (bash and sh show the
@@ -492,19 +534,26 @@ func TestCodexLaunchRecordsTheLaunch(t *testing.T) {
 	}
 }
 
-// b.e37: preparation must reach the real pane command. Capture completion
+// b.xdb / b.e37: every emitting version must reach waiting and take one
+// ordinary First Input. Preparation must reach the real pane command. Capture completion
 // precedes the delayed marker; only releasing its barrier permits emission.
 func TestCodexReadinessLaunchFiles(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real tmux launch and ordinary input confirmation")
+	}
 	for _, tc := range []struct {
-		name, mode, versionExit string
-		quotedPath              bool
+		name, mode, version, versionExit string
+		quotedPath                       bool
 	}{
 		{name: "PATH default emission"},
 		{name: "configured executable and quoted log folder", mode: "delay", quotedPath: true},
-		{name: "failed matching version is unwatched", versionExit: "7"},
+		{name: "current 0.179.0 first message", version: "codex-cli 0.179.0"},
+		{name: "future version first message", version: "codex-cli 9.999.0"},
+		{name: "failed version probe still takes first message", versionExit: "7"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newCodexFix(t)
+			unsetEnv(t, codexHookEnv) // only the launch marker may authorize readiness
 			standIn := program(t, "codex", codexStubScript)
 			if tc.quotedPath {
 				f.useCodexPath(t, standIn)
@@ -516,7 +565,11 @@ func TestCodexReadinessLaunchFiles(t *testing.T) {
 			} else {
 				onPath(t, standIn)
 			}
-			t.Setenv("AD_CODEX_VERSION", "codex-cli 0.166.0")
+			version := tc.version
+			if version == "" {
+				version = "codex-cli 0.166.0"
+			}
+			t.Setenv(codexVersionEnv, version)
 			t.Setenv("AD_CODEX_VERSION_EXIT", tc.versionExit)
 			release := filepath.Join(t.TempDir(), "release")
 			if _, err := os.Stat(release); !os.IsNotExist(err) {
@@ -542,11 +595,7 @@ func TestCodexReadinessLaunchFiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			watched := tc.versionExit == ""
 			wantRecord := `{"watched":true,"reason":""}`
-			if !watched {
-				wantRecord = `{"watched":false,"reason":"version_unqualified"}`
-			}
 			recordPath := filepath.Join(dir, "codex-readiness.json")
 			raw, err := os.ReadFile(recordPath)
 			if err != nil || string(raw) != wantRecord {
@@ -568,21 +617,9 @@ func TestCodexReadinessLaunchFiles(t *testing.T) {
 					selected = item.Override.Value
 				}
 			}
-			wantRust := "warn"
-			if watched {
-				wantRust += ",codex_tui::app::startup=info"
-			}
+			wantRust := "warn,codex_tui::app::startup=info"
 			if got, ok := rec.env(t, "RUST_LOG"); !ok || got != wantRust {
 				t.Fatalf("RUST_LOG = %q, %t; want %q", got, ok, wantRust)
-			}
-			if !watched {
-				if selected != nil {
-					t.Fatalf("failed version selected log_dir: %v", selected)
-				}
-				if _, err := os.Stat(logDir); !os.IsNotExist(err) {
-					t.Fatalf("unwatched log folder: %v", err)
-				}
-				return
 			}
 			if selected != logDir {
 				t.Fatalf("launched log_dir = %v; want %q", selected, logDir)
@@ -609,6 +646,7 @@ func TestCodexReadinessLaunchFiles(t *testing.T) {
 			if after, err := os.ReadFile(recordPath); err != nil || string(after) != wantRecord {
 				t.Fatalf("launch changed prepared record: %q, %v", after, err)
 			}
+			assertCodexReadyFirstMessage(t, f, s.ID, rec, "", "first message λ雪")
 		})
 	}
 }
@@ -676,8 +714,18 @@ func TestCodexResumeMissingRolloutExitWithoutHooks(t *testing.T) {
 	defer writer.Close() //nolint:errcheck
 	standIn := program(t, "codex", "#!/bin/bash\n"+codexSharedBlock+"read -r _ < "+strconv.Quote(gate)+"\nexit 1\n")
 	f.useCodexPath(t, standIn)
-	id, session := newInstanceID("cx-resume"), newInstanceID("sess")
+	id, session := newInstanceID("cx-resume"), uuid.NewString()
 	path := codexfix.RolloutPath(t, t.TempDir(), session, false)
+	// b.xdb: a fresh app-server getter reports thread-not-found when no
+	// rollout is discoverable (Codex thread_goal_processor.rs:341-350).
+	// Drive that outcome, rather than the stand-in's default null-goal pass.
+	goal := filepath.Join(t.TempDir(), "goal.json")
+	if err := os.WriteFile(goal, []byte(`{"threadId":"`+uuid.NewString()+`","goal":null}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AD_CODEX_GOAL_FILE", goal)
+	rpcRecord := filepath.Join(t.TempDir(), "rpc.jsonl")
+	t.Setenv(codexAppServerRecordEnv, rpcRecord)
 	if _, err := apitest.SeedSpawn(f.DBPath, id, store.StateEnded, f.CWD, "", session, false,
 		apitest.WithAgent("codex"), apitest.WithNoSubagentTracking(), apitest.WithNoPreTrust(),
 		apitest.WithTmuxSocket(f.Socket), apitest.WithJsonlPath(path)); err != nil {
@@ -688,6 +736,7 @@ func TestCodexResumeMissingRolloutExitWithoutHooks(t *testing.T) {
 	if err != nil || res.InstanceID != id {
 		t.Fatalf("resume missing recorded rollout = %+v, %v; want saved conversation launched", res, err)
 	}
+	assertCodexGoalCallsStopped(t, readCodexGoalCalls(t, rpcRecord), session)
 	rec := codexRecordOf(f.root, id)
 	rec.waitRecorded(t)
 	if resumed, ok := rec.launch(t).Resume(); !ok || resumed.SessionID != session {

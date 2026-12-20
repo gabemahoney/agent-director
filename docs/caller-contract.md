@@ -1188,6 +1188,30 @@ For the required Claude setting, see [Delivery Setting](#delivery-setting).
 For launch limits and preflight recovery, see
 [Launch size and representation](#launch-size-and-representation).
 
+A Codex resume needing a pinned provider environment returns `ErrInternal`
+with `err_details.cause: launch_adapter_unavailable` if the private launch
+adapter is unavailable. In-process Go embeddings of `pkg/api` currently
+lack it. Linux also refuses a dynamically linked, unreadable or non-ELF
+agent-director startup binary. Normal adapter capture leaves the saved row
+unchanged, writes no AD launch files and starts no agent TUI; the goal lookup
+may already have had provider-side effects. A late defensive refusal during
+launch follows the [ordinary failed-launch restore](#transcript-recovery);
+check the reported row outcome and `get` before retrying.
+This refusal is not transient: correct the runtime first. Use the
+agent-director CLI, MCP or TypeScript client, or replace the Linux startup
+binary with a readable, executable static build. See
+[operator recovery](operator-actions.md#a-codex-row-stays-pending-or-goes-missing-for-another-reason).
+
+On macOS, private startup runs through the protected `/bin/sh -p`. There is
+no guarantee with SIP off, and this route is not yet proven on a real Mac.
+
+`ErrInternal` with `err_details.cause: goal_helper_cleanup_unverified` means
+the goal lookup helper's process group may remain or could not be checked.
+The saved row is unchanged, no AD launch files are written and no agent TUI
+was launched. A retry cannot duplicate a TUI from this attempt, but first
+have an operator inspect and remove any remaining lookup helper processes;
+see [operator recovery](operator-actions.md#a-codex-row-stays-pending-or-goes-missing-for-another-reason).
+
 If this process lacks a covered conversation's provider, `resume` transparently
 delegates the call to the newest compatible retained installed version
 that covers it, independently of the published version or rollback. Results
@@ -1212,7 +1236,9 @@ evidence that no covering version exists. A pre-start failure reports that no
 delegate started. If a delegate started but supplied no usable response,
 plain `ErrInternal` without `err_details` means the outcome is unknown: a
 Launch may exist. Check `get` and do not automatically retry. The original
-process never falls back locally or tries another delegate.
+process never falls back locally or tries another delegate. This differs
+from the preparation refusals with `err_details.cause`
+`launch_adapter_unavailable` or `goal_helper_cleanup_unverified`.
 
 `resume` returns `ErrSessionInUse` when another live row records the session;
 see [Transcript recovery](#transcript-recovery) for recovery and guard limits.
@@ -1779,22 +1805,36 @@ the existing recovery rules. See
 `readiness_unavailable`, an open string giving the current raw-`pending`
 Codex Start's reason for not being watched:
 
-- `version_unqualified`: the version did not qualify, including an unsuccessful
-  version probe. This takes precedence on resume; no goal check runs.
-- `resume_goal`: a qualified resume has a `paused`, `blocked` or `usage_limited`
-  goal, or cannot rule one out. This includes an unknown goal location, a
-  missing, unopenable or busy store, an incompatible schema or an undecodable row.
+- `executable_unavailable`: no Codex program resolved.
+- `resume_goal`: a resume has a paused, blocked or usage-limited goal, or
+  the intended provider context or goal query cannot be established.
+- `version_unqualified`: a retained Start record excluded by version
+  qualification. New Starts do not produce this reason; callers can still
+  see it on launches prepared by an older agent-director process.
 
-Location is uncertain with a custom SQLite home: nonblank `CODEX_SQLITE_HOME`,
-`sqlite_home` in arguments or readable configuration, or a selected profile.
-It is also uncertain with a nonempty, non-absolute composed `CODEX_HOME`,
-when the saved transcript is missing or lies outside the resolved Codex home's
-`sessions` folder, or when the launch server's environment cannot be read.
-Allowing [resume](#transcript-recovery) without checking a recorded path does
-not qualify it for readiness watching. A launch socket with no running tmux
-server gives `resume_goal`, including the first resume after a host restart.
-The check starts no server to change that result. No goal row, or a passing status such as `active`,
-permits watching; it does not immediately make the row `waiting`.
+Readiness has no Codex version pin. It uses an **experimental** TUI log
+marker because Codex exposes no documented ready-for-input signal. If Codex
+removes or changes that marker, automatic startup readiness stops: the row
+stays `pending` for a person instead of guessing `waiting`.
+
+The resume check uses `thread/goal/get` through the **experimental**
+`codex app-server` launcher. If that launcher or query fails or changes,
+`resume_goal` withholds automatic readiness. The check reads no Codex
+database directly and starts no conversation turn. An explicit null goal,
+or an active, budget-limited or complete goal, permits watching; it does
+not immediately make the row `waiting`. A launch socket with no running
+tmux server does not by itself exclude readiness. Unverified helper cleanup
+returns the [preparation refusal](#launch-end-resume-and-reuse)
+`ErrInternal` with `err_details.cause: goal_helper_cleanup_unverified`.
+
+Only the lookup helper enables goals; the pane keeps its own feature
+settings. A managed force-off or any lookup error gives `resume_goal`.
+A nonempty, non-absolute composed `CODEX_HOME` also gives `resume_goal`;
+its location is uncertain. Codex owns session lookup, including compressed
+rollouts. If it cannot find the thread, the getter error gives `resume_goal`.
+A thread with a paused goal while goals are off in the pane's configuration
+also goes to a person with `resume_goal`, even though the TUI would show no
+goal dialog.
 
 A caller unable to read panes stops waiting for `waiting` on
 `readiness_unavailable` and hands the row to a person or an LLM. The field
@@ -1822,9 +1862,7 @@ prove the earlier prompt finished. Send results keep their
   Codex's hooks browser, where text and Enter act on that view.
 - Another live Codex process outside this row writing the resumed conversation
   can leave this launch in a read-only view.
-- Another process can change a goal between the check and Codex reading it. Cloud or
-  platform-managed settings agent-director cannot read can also keep the
-  goal elsewhere while an old store remains in the resolved Codex home.
+- Another process can change a goal between the check and Codex reading it.
 
 agent-director neither detects nor prevents these cases. A person who opened
 a pane view must close it before callers send.
@@ -3772,13 +3810,15 @@ supplies neither ACP approval authority nor proof.
   [`ErrPauseTimeout`](#when-pause-cannot-confirm-exit), `ErrSessionInUse`,
   `ErrResumeFromMismatch`, `ErrSpawnNotResumable`, and the Adoption Refusal forms
   of `ErrSpawnNotFound`, `ErrNoSessionId`, `ErrJsonlMissing`,
-  `ErrJsonlNeverWritten` and `ErrAgentCapabilityUnsupported`, plus an `ErrInternal`
+  `ErrJsonlNeverWritten` and `ErrAgentCapabilityUnsupported`, plus
+  [resume preparation refusals](#launch-end-resume-and-reuse), and an `ErrInternal`
   from a pane answer whose key was sent (`key_sent` true: read the pane before you
   send anything again). Read facts from it, never from the description; a
   caller that does not use it ignores it.
 
 | Error | `err_details` |
 |---|---|
+| `ErrInternal` (Codex resume preparation) | `cause: "launch_adapter_unavailable"` or `"goal_helper_cleanup_unverified"`; effects and retry rules are in [Launch end, resume and reuse](#launch-end-resume-and-reuse). |
 | `ErrSessionInUse` | Required `session_id` (the attempted session: ordinary Target current session or adopted Source current session), `holder_instance_id` and `holder_state` (one of the five raw live states in [Transcript recovery](#transcript-recovery)); optional `resume_from` only for adoption. One observed holder, selected by instance-id order; not a lease, proof of process liveness or authority to kill, delete, attach or reuse. Keep both rows; retry the same call once the holder no longer records this session as live. |
 | `ErrSpawnNotFound` | Adoption only: `ResumeFromDetails`, exactly `{"resume_from":"source-a"}`. Source row not found in this store; use an existing Source agent ID, never a raw session ID. Ordinary Target not-found has no details. |
 | `ErrNoSessionId` | Adoption only: `ResumeFromDetails`. Source has no current session; use a Source with a recorded current session. Ordinary resume has no details. |

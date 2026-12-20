@@ -163,6 +163,7 @@ export type {
   NotResumableDetails,
   ResumeFromDetails,
   ResumeFromMismatchDetails,
+  LaunchPreparationDetails,
   SessionInUseDetails,
 } from "./types.js";
 

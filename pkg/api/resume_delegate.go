@@ -79,8 +79,9 @@ func resumeDelegateBudget(cfg config.Config) time.Duration {
 	phase := max(sum(q, c, a, a, w, w, w, w), sum(q, c, q, w, w, w))
 	busy := time.Duration(cfg.Store.EffectiveBusyTimeoutMs()) * time.Millisecond
 	// Two goal-environment queries with pipe waits; three seconds covers the
-	// shared two-second version probe and its 200 ms pipe-close allowance.
-	readiness := sum(q, q, w, w, 3*time.Second)
+	// shared version probe/pipe close. The provider getter adds its work, clean
+	// exit and forced group-exit verification allowances before any TUI launch.
+	readiness := sum(q, q, w, w, 3*time.Second, spawn.CodexGoalTimeout)
 	return sum(phase, readiness, config.BoundedSeconds(int64(cfg.PreTrust.EffectiveLockWaitSeconds()), config.MaxPreTrustLockWaitSeconds),
 		busy, busy, busy, busy, busy, busy, busy, busy, busy, busy, busy, busy, time.Second)
 }

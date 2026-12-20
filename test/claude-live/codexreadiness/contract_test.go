@@ -26,6 +26,7 @@ func TestCodexReadinessContractDiagnostic(t *testing.T) {
 		{retainedV38TestProfile(t), &retainedV38CallerContractPin, "retainedV38CallerContractPin"},
 		{retainedV39TestProfile(t), &retainedV39CallerContractPin, "retainedV39CallerContractPin"},
 		{retainedV40TestProfile(t), &retainedV40CallerContractPin, "retainedV40CallerContractPin"},
+		{retainedV41TestProfile(t), &retainedV41CallerContractPin, "retainedV41CallerContractPin"},
 		{currentTestProfile(t), &callerContractPin, "callerContractPin"},
 	} {
 		t.Run(tc.profile.ID, func(t *testing.T) {
@@ -81,7 +82,17 @@ func TestCodexReadinessContractDiagnostic(t *testing.T) {
 // controls. The LoadProfile test below separately exercises packaged assets.
 func currentTestProfile(t *testing.T) Profile {
 	t.Helper()
-	return sectionTestProfile(t, currentProfileID, contractInputs, "../../../docs/caller-contract.md")
+	live := sectionTestProfile(t, currentProfileID, contractInputs, "../../../docs/caller-contract.md")
+	frozen := sectionTestProfile(t, currentProfileID, contractInputs, "testdata/contracts/v42-caller-contract.md")
+	if !bytes.Equal(live.CallerContract, frozen.CallerContract) {
+		t.Fatal("current caller contract differs from the frozen v42 copy")
+	}
+	return live
+}
+
+func retainedV41TestProfile(t *testing.T) Profile {
+	t.Helper()
+	return sectionTestProfile(t, retainedV41ProfileID, retainedV41ContractInputs, "testdata/contracts/v41-caller-contract.md")
 }
 
 func retainedV40TestProfile(t *testing.T) Profile {
@@ -117,7 +128,7 @@ func sectionTestProfile(t *testing.T, id string, sources map[string]string, path
 }
 
 func TestCodexReadinessSectionBoundaries(t *testing.T) {
-	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), retainedV40TestProfile(t), currentTestProfile(t)} {
+	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), retainedV40TestProfile(t), retainedV41TestProfile(t), currentTestProfile(t)} {
 		t.Run(base.ID, func(t *testing.T) {
 			if err := base.Validate(); err != nil {
 				t.Fatal(err)
@@ -250,7 +261,7 @@ func TestCodexReadinessSectionBoundaries(t *testing.T) {
 }
 
 func TestCodexReadinessSharedLifecycleContract(t *testing.T) {
-	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), retainedV40TestProfile(t), currentTestProfile(t)} {
+	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), retainedV40TestProfile(t), retainedV41TestProfile(t), currentTestProfile(t)} {
 		t.Run(base.ID, func(t *testing.T) {
 			if err := base.Validate(); err != nil {
 				t.Fatal(err)
@@ -318,7 +329,7 @@ func TestCodexReadinessResumeFromContract(t *testing.T) {
 }
 
 func TestCodexReadinessSectionProfileFormats(t *testing.T) {
-	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), retainedV40TestProfile(t), currentTestProfile(t)} {
+	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), retainedV40TestProfile(t), retainedV41TestProfile(t), currentTestProfile(t)} {
 		t.Run(base.ID, func(t *testing.T) {
 			for _, mode := range []string{"missing-bytes", "hash-mismatch", "missing-doc-hash", "extra-input", "missing-source", "wrong-source", "budget", "wrong-id"} {
 				t.Run(mode, func(t *testing.T) {
@@ -366,7 +377,7 @@ func TestCodexReadinessSectionProfileFormats(t *testing.T) {
 }
 
 func TestCodexReadinessSectionProfileOfflineMutation(t *testing.T) {
-	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), retainedV40TestProfile(t), currentTestProfile(t)} {
+	for _, base := range []Profile{retainedV37TestProfile(t), retainedV38TestProfile(t), retainedV39TestProfile(t), retainedV40TestProfile(t), retainedV41TestProfile(t), currentTestProfile(t)} {
 		t.Run(base.ID, func(t *testing.T) {
 			for _, tc := range []struct {
 				name, heading, want string

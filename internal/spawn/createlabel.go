@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/gabemahoney/agent-director/internal/inputdelivery"
+	"github.com/gabemahoney/agent-director/internal/launchenv"
 	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 )
@@ -37,10 +38,17 @@ type CreateRequest struct {
 	Agent             string
 	OrdinaryInputSafe bool
 	// ProgramVersion carries an earlier probe, including an unsuccessful one.
-	ProgramVersion *inputdelivery.ProgramVersion
-	Socket         string
-	Name           string
-	CWD            string
+	ProgramVersion        *inputdelivery.ProgramVersion
+	CodexReadinessWatched bool
+	// PinnedEnvironment replaces provider inheritance only for this create;
+	// the selection is never written back to saved ExtraEnv.
+	PinnedEnvironment bool
+	// EnvironmentAdapter is captured once before launch files or row changes.
+	// It names an adapter-capable image and is never stored as caller intent.
+	EnvironmentAdapter string
+	Socket             string
+	Name               string
+	CWD                string
 	// Env retains Claude's empty selection marker until native preparation;
 	// normalizeClaudeConfigEnv translates it to the pane unset policy.
 	Env map[string]string
@@ -97,7 +105,8 @@ const (
 
 // CreateOutcome is the result of one create-and-label step.
 type CreateOutcome struct {
-	// PreparationErr retains a local HOME refusal before any tmux create.
+	// PreparationErr retains a local HOME or adapter-capability refusal before
+	// any tmux create.
 	// It is set only for CreateFailed with BeforeCreate, not a transport error.
 	PreparationErr error
 	// BeforeCreate means failure occurred before any tmux create was attempted.
@@ -130,8 +139,11 @@ type CreateOutcome struct {
 // one label by id and one kill: the worst case costs C + 2A (SR-13.2). Every
 // create and label by id carries req.StoreID as the label's last field.
 func CreateAndLabel(t LaunchTmux, req CreateRequest) CreateOutcome {
+	if req.PinnedEnvironment && req.EnvironmentAdapter == "" {
+		return CreateOutcome{Kind: CreateFailed, BeforeCreate: true, PreparationErr: &launchenv.UnavailableError{}}
+	}
 	if req.Agent != "" {
-		command, env, err := inputdelivery.PrepareWithVersion(inputdelivery.Identity{StoreID: req.StoreID, Token: req.Token, InstanceID: req.InstanceID, Socket: req.Socket, CWD: req.CWD, Agent: req.Agent}, req.Command, req.Env, req.OrdinaryInputSafe, req.ProgramVersion, req.Input)
+		command, env, err := inputdelivery.PrepareWithReadiness(inputdelivery.Identity{StoreID: req.StoreID, Token: req.Token, InstanceID: req.InstanceID, Socket: req.Socket, CWD: req.CWD, Agent: req.Agent}, req.Command, req.Env, req.OrdinaryInputSafe, req.ProgramVersion, req.CodexReadinessWatched, req.Input)
 		if err != nil {
 			if errors.Is(err, layout.ErrNoHome) {
 				return CreateOutcome{Kind: CreateFailed, BeforeCreate: true, PreparationErr: launchFileFailure("prepare native input", err)}
@@ -143,7 +155,15 @@ func CreateAndLabel(t LaunchTmux, req CreateRequest) CreateOutcome {
 	req = normalizeClaudeConfigEnv(req)
 	var reply tmux.CreateReply
 	var err error
-	if req.UnsetEnv != nil || len(req.ForwardEnv) > 0 {
+	if req.PinnedEnvironment {
+		policy, ok := t.(interface {
+			NewSessionWithPinnedEnvironment(string, string, string, map[string]string, []string, string, string, string, string, []string, []string, []string) (tmux.CreateReply, error)
+		})
+		if !ok {
+			return CreateOutcome{Kind: CreateFailed, BeforeCreate: true, Cause: asCallError(tmux.CallCreate, errors.New("private provider environment transport unavailable"))}
+		}
+		reply, err = policy.NewSessionWithPinnedEnvironment(req.Socket, req.Name, req.CWD, req.Env, req.Command, req.EnvironmentAdapter, req.Token, req.InstanceID, req.StoreID, req.ExcludeEnv, req.UnsetEnv, req.ForwardEnv)
+	} else if req.UnsetEnv != nil || len(req.ForwardEnv) > 0 {
 		policy, ok := t.(interface {
 			NewSessionWithEnvPolicy(string, string, string, map[string]string, []string, string, string, string, []string, []string, []string) (tmux.CreateReply, error)
 		})
@@ -167,6 +187,10 @@ func CreateAndLabel(t LaunchTmux, req CreateRequest) CreateOutcome {
 		reply, err = t.NewSession(req.Socket, req.Name, req.CWD, req.Env, req.Command, req.Token, req.InstanceID, req.StoreID)
 	}
 	if err != nil {
+		var adapter *launchenv.UnavailableError
+		if errors.As(err, &adapter) {
+			return CreateOutcome{Kind: CreateFailed, BeforeCreate: true, PreparationErr: err}
+		}
 		ce := asCallError(tmux.CallCreate, err)
 		if ce.Failure == tmux.FailLabel {
 			return labelByID(t, req, reply)

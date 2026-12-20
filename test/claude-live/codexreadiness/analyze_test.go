@@ -163,6 +163,7 @@ func TestCodexReadinessSyntheticProfileControls(t *testing.T) {
 		retainedV38TestProfile(t),
 		retainedV39TestProfile(t),
 		retainedV40TestProfile(t),
+		retainedV41TestProfile(t),
 		currentTestProfile(t),
 	} {
 		t.Run(profile.ID, func(t *testing.T) {

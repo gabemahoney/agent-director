@@ -269,17 +269,6 @@ func (e *exercise) startupWithConfigProbe(ctx context.Context, lstat func(string
 	if err = r.Evidence.Put(s.TemplateRef, raw); err != nil {
 		return err
 	}
-	if label == "version-unqualified" {
-		restore, setupErr := e.versionWrapper(s)
-		if setupErr != nil {
-			return setupErr
-		}
-		defer func() {
-			restoreErr := restore()
-			s.Restored = restoreErr == nil
-			err = errors.Join(err, restoreErr)
-		}()
-	}
 	r.Manifest.Owned = append(r.Manifest.Owned, runner.Owned{Agent: "codex", InstanceID: id, Socket: r.Socket, CWD: s.CWD, Started: r.Now().UTC(), AllowPaneExit: label != "startup-prompt"})
 	index := len(r.Manifest.Owned) - 1
 	p := startPoller(ctx, r, e.c, id, label)
@@ -349,7 +338,7 @@ func (e *exercise) startupWithConfigProbe(ctx context.Context, lstat func(string
 	if err != nil {
 		return err
 	}
-	if label == "version-unqualified" || label == "not-signed-in" {
+	if label == "not-signed-in" {
 		for _, read := range [][]string{{"get", "--instance-id", id}, {"list", "--limit", "1000"}, {"get-many", id}} {
 			command, _, callErr := r.AD(ctx, label+"-surface", read...)
 			s.Reads = append(s.Reads, command)
@@ -365,7 +354,7 @@ func (e *exercise) startupWithConfigProbe(ctx context.Context, lstat func(string
 	} else if err = noSubmittedInput(Loaded{Root: r.Evidence.Root, Bundle: *e.b, Manifest: r.Manifest}, c, c.After); err != nil {
 		return err
 	}
-	if label == "not-signed-in" || label == "version-unqualified" {
+	if label == "not-signed-in" {
 		s.Cleanup = "kill"
 		return e.killCase(ctx, &c, campaign, index, label)
 	}
@@ -586,56 +575,6 @@ func answerPersonRevisionUsing(root, attempt string, step, republish int, action
 	return writePersonJSONUsing(filepath.Join(root, personVersionBase(attempt, step, republish)+"-answer.json"), answer, beforePublish)
 }
 
-func (e *exercise) versionWrapper(s *StartupEvidence) (func() error, error) {
-	path := filepath.Join(e.c.Home, ".config/agent-director/config.toml")
-	before, err := runner.Read(filepath.Dir(path), filepath.Base(path))
-	if err != nil || runner.Digest(before) != e.c.ConfigOverlay {
-		return nil, errors.Join(err, errors.New("run configuration changed before wrapper"))
-	}
-	// POSIX single quoting preserves the real absolute program literally.
-	program := "'" + strings.ReplaceAll(e.c.CodexPath, "'", "'\\''") + "'"
-	wrapper := []byte("#!/bin/sh\nif [ \"$#\" -eq 1 ] && [ \"$1\" = --version ]; then\n  printf '%s\\n' 'codex-cli 0.165.0'\n  exit 0\nfi\nexec " + program + " \"$@\"\n")
-	s.WrapperPath = filepath.Join(e.c.Root, "bin/version-"+e.o.Attempt)
-	if err = writeExclusive(s.WrapperPath, wrapper, 0700); err != nil {
-		return nil, err
-	}
-	s.WrapperRef, s.RealSHA256 = "raw/version-wrapper.sh", e.c.CodexSHA256
-	if err = e.r.Evidence.Put(s.WrapperRef, wrapper); err != nil {
-		return nil, err
-	}
-	var cfg map[string]any
-	if _, err = toml.Decode(string(before), &cfg); err != nil {
-		return nil, err
-	}
-	launch, ok := cfg["launch"].(map[string]any)
-	if !ok {
-		return nil, errors.New("launch configuration missing")
-	}
-	launch["codex_path"] = s.WrapperPath
-	var out bytes.Buffer
-	if err = toml.NewEncoder(&out).Encode(cfg); err != nil {
-		return nil, err
-	}
-	s.ConfigDeltaRef = "raw/version-config-delta.json"
-	delta := map[string]string{"before_sha256": runner.Digest(before), "after_sha256": runner.Digest(out.Bytes()), "launch.codex_path": s.WrapperPath, "wrapper_sha256": runner.Digest(wrapper), "real_sha256": e.c.CodexSHA256}
-	if err = e.r.Evidence.JSON(s.ConfigDeltaRef, delta); err != nil {
-		return nil, err
-	}
-	if err = atomicReplace(path, out.Bytes()); err != nil {
-		return nil, err
-	}
-	return func() error {
-		current, readErr := runner.Read(filepath.Dir(path), filepath.Base(path))
-		if readErr != nil || !bytes.Equal(current, out.Bytes()) {
-			return errors.Join(readErr, errors.New("wrapper configuration changed; no overwrite"))
-		}
-		if restoreErr := atomicReplace(path, before); restoreErr != nil {
-			return restoreErr
-		}
-		return os.Remove(s.WrapperPath)
-	}, nil
-}
-
 // pauseCase is shared by additional readiness lifecycle cases. Collection must
 // finish before a subsequent Start can reclaim this launch's files.
 func (e *exercise) pauseCase(ctx context.Context, c *Case, campaign Campaign, index int, label string) error {
@@ -835,6 +774,9 @@ func checkStartup(l Loaded, c Case) error {
 			add(ErrMissing)
 		}
 	case "version-unqualified":
+		if !l.Bundle.Campaign.Contract.capabilities().versionExclusionPhase {
+			return errors.New("profile has no version-unqualified startup phase")
+		}
 		add(checkExcludedSamples(l, c, "version_unqualified"))
 		add(checkReadinessEvidence(l, c.After))
 		if c.After.Record == nil {

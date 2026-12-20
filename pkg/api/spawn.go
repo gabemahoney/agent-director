@@ -121,7 +121,8 @@ func runSpawn(s *store.Store, collisions spawn.CollisionChecker, t spawnTmux, pc
 // and collisions is not read. No row hands over to the ordinary fresh spawn:
 // the label scan, then Launch, whose insert collision in a race is
 // ErrInstanceIdCollision (SR-9.3). A finished row goes to spawnReuse.
-func runSpawnWithReuseStore(s *store.Store, collisions spawn.CollisionChecker, rs reuseStore, t spawnTmux, pc ProcChecker, cfg config.Config, now func() time.Time, lg *log.Logger, params spawn.SpawnParams) (SpawnResult, error) {
+func runSpawnWithReuseStore(s *store.Store, collisions spawn.CollisionChecker, rs reuseStore, t spawnTmux, pc ProcChecker, cfg config.Config, now func() time.Time, lg *log.Logger, params spawn.SpawnParams) (_ SpawnResult, err error) {
+	defer func() { err = withLaunchPreparationDetails(err) }()
 	if err := validateNotes(params.Notes); err != nil {
 		return SpawnResult{}, err
 	}

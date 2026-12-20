@@ -58,7 +58,7 @@ hooks or typing setting; an option is refused even after the `--`. The full list
 ## Spawn states
 
 A row starts `pending` while its launch is in progress. It becomes `waiting`
-on report-in or, for a qualified Codex 0.166.0 launch, startup readiness.
+on report-in or, for an eligible Codex launch, startup readiness.
 A fresh Codex spawn or finished-ID reuse, including Claude-to-Codex reuse,
 with no Startup Prompt, or a Codex resume that passes the
 [goal check](caller-contract.md#pending-rows-and-startup-screens), can reach
