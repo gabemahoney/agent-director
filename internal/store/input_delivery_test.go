@@ -685,21 +685,18 @@ func TestInputProofSharedReadDoesNotQueueBehindNativeCommit(t *testing.T) {
 				return nil
 			})
 			done := make(chan error, 1)
+			// b.svg: keep the original store configuration; the API one-second proof context bounds the held COMMIT.
 			go func() {
 				var err error
 				switch verb {
 				case "status":
-					// b.svg: incidental API work borrows after the observer replaced the pool.
-					_, err = api.Status(f.s.WithImmediateWorkBudgetForTest(30*time.Second), api.RelayView{}, row.InstanceID)
+					_, err = api.Status(f.s, api.RelayView{}, row.InstanceID)
 				case "get":
-					// b.svg: incidental API work borrows after the observer replaced the pool.
-					_, err = api.Get(f.s.WithImmediateWorkBudgetForTest(30*time.Second), api.RelayView{}, row.InstanceID)
+					_, err = api.Get(f.s, api.RelayView{}, row.InstanceID)
 				case "list":
-					// b.svg: incidental API work borrows after the observer replaced the pool.
-					_, err = api.List(f.s.WithImmediateWorkBudgetForTest(30*time.Second), api.RelayView{}, api.ListParams{})
+					_, err = api.List(f.s, api.RelayView{}, api.ListParams{})
 				case "find-missing":
-					// b.svg: incidental API work borrows after the observer replaced the pool.
-					_, err = api.FindMissing(context.Background(), f.s.WithImmediateWorkBudgetForTest(30*time.Second), nil, nil, time.Minute, time.Second, time.Now, nil)
+					_, err = api.FindMissing(context.Background(), f.s, nil, nil, time.Minute, time.Second, time.Now, nil)
 				}
 				done <- err
 			}()

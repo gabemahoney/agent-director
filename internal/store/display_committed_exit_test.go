@@ -51,17 +51,16 @@ func TestDisplayCommittedExitReportedDuringCleanup(t *testing.T) {
 			}
 			view := api.RelayView{Now: func() time.Time { return now }}
 			familyUnknown := false
+			// b.svg: reads keep production to return at the operation deadline while cleanup is parked.
 			read := func() (map[string]projection, error) {
 				out := map[string]projection{}
 				switch verb {
 				case "status":
-					// b.svg: derive the incidental view when read runs, after observer installation.
-					r, err := api.Status(s.WithImmediateWorkBudgetForTest(30*time.Second), view, id)
+					r, err := api.Status(s, view, id)
 					out[id] = projection{r.State, r.FamilyState, r.StateDetail}
 					return out, err
 				case "get":
-					// b.svg: derive the incidental view when read runs, after observer installation.
-					r, err := api.Get(s.WithImmediateWorkBudgetForTest(30*time.Second), view, id)
+					r, err := api.Get(s, view, id)
 					familyUnknown = r.FamilyOutstandingPrompts == nil
 					// b.5to D6: this fixture is stored relay-on, so its own
 					// known-empty array survives the busy Family read (D4).
@@ -75,8 +74,7 @@ func TestDisplayCommittedExitReportedDuringCleanup(t *testing.T) {
 					out[id] = projection{r.State, r.FamilyState, r.StateDetail}
 					return out, err
 				default:
-					// b.svg: derive the incidental view when read runs, after observer installation.
-					r, err := api.List(s.WithImmediateWorkBudgetForTest(30*time.Second), view, api.ListParams{})
+					r, err := api.List(s, view, api.ListParams{})
 					familyUnknown = true
 					for _, row := range r.Spawns {
 						familyUnknown = familyUnknown && row.PromptMarker == nil
