@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -33,11 +34,11 @@ func startRelayPair(t *testing.T, st *store.Store, instanceID string, timeoutA, 
 	t.Helper()
 	p := &relayPair{doneA: make(chan struct{}), doneB: make(chan struct{})}
 	agent := agentParent(t, st, instanceID)
-	ctx, cancel := context.WithCancel(context.Background())
+	var stopping atomic.Bool
 	// Join both hooks even when row discovery or an assertion aborts the test.
 	// Registered after seedAgentRow's cleanup, this runs before the store closes.
 	t.Cleanup(func() {
-		cancel()
+		stopping.Store(true)
 		<-p.doneA
 		<-p.doneB
 	})
@@ -48,8 +49,17 @@ func startRelayPair(t *testing.T, st *store.Store, instanceID string, timeoutA, 
 	run := func(tool string, timeout time.Duration, out *bytes.Buffer, done chan struct{}, hs hook.HookStore) {
 		defer close(done)
 		hc := hookConfig(envWith(instanceID), agent)
-		hc.RelayTimeout, hc.Now, hc.Clock = timeout, time.Now, hook.DefaultPollClock()
-		if err := hook.Handle(ctx, strings.NewReader(`{"hook_event_name":"PermissionRequest","tool_name":"`+tool+`","tool_input":{}}`),
+		hc.RelayTimeout, hc.Clock = timeout, hook.DefaultPollClock()
+		// b.zgv: keep trail emits synchronous inside the bubble; its outside
+		// worker cannot reply on bubble-owned channels. Cleanup cuts polling instead.
+		hc.Now = func() time.Time {
+			now := time.Now()
+			if stopping.Load() {
+				return now.Add(timeout)
+			}
+			return now
+		}
+		if err := hook.Handle(context.Background(), strings.NewReader(`{"hook_event_name":"PermissionRequest","tool_name":"`+tool+`","tool_input":{}}`),
 			out, hs, hc, nil); err != nil {
 			t.Errorf("hook %s: %v", tool, err)
 		}
