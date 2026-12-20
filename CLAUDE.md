@@ -9,8 +9,8 @@
 - **Bug writing guide**: docs/bug-writing-guide.md
 - **Schema migration guide**: docs/migration-guide.md
 
-**Commit subjects** follow docs/engineering-guide.md "Rules":
-the scope is the Idea's or Bug's ID (`fix(b.zr5): …`).
+**Commit subjects**: read docs/engineering-guide.md "Rules" and §11 for
+our convention, contributors' freedom and best-effort release-notes grouping.
 
 ## Running tests / built artifacts
 
