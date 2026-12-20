@@ -4798,8 +4798,8 @@ existing matches remain and new fragments add no negative expansion.
 `BusySendWrapping.Escapes` in
 [`busy_send_capabilities.go`](../internal/store/busy_send_capabilities.go)
 defines the literal-escape size measure used for admission and packing.
-Claude's separate `claudeWakeSightingEscapes` table is recognition only:
-it changes no stored snapshot, size measure or limit. Sighting comparisons
+Claude's separate `claudeWakeSightingRuleSets` are recognition only:
+they change no stored snapshot, size measure or limit. Sighting comparisons
 for Claude hooks must use `claudeWakeSightingMatches`; see
 [Take evidence](#the-claude-route).
 
@@ -11391,8 +11391,9 @@ never reverse-decoded.
 awaiting candidate across the Launch's hand-overs in one durable transaction,
 under the gate and current Launch's full captured destination. For Claude on
 `claude_hooks`, `claudeWakeSightingMatches` compares each candidate's re-rendered
-raw body and fully sighting-escaped form with the observed body; other routes
-require byte equality. Matching both forms counts as one candidate. Exactly
+raw body and each rule set's fully sighting-escaped form with the observed
+body; other routes require byte equality. Matching multiple forms counts as
+one candidate; partial mixtures of rule sets do not match. Exactly
 one matching candidate binds and records admission (`prompt_sighting`, outcome
 `admitted`). Two or more matches, or any candidate whose text is gone, give
 `ambiguous`; an exact match never takes precedence over another candidate's

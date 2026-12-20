@@ -258,26 +258,106 @@ var claudeWakeWrapping = BusySendWrapping{
 	},
 }
 
+// claudeWakeSightingTagRule names a case-sensitive tag and its escaped opening
+// and closing prefixes, excluding the name. An empty prefix leaves that form
+// raw. These rules recognize sightings only; they never measure prompt size.
+type claudeWakeSightingTagRule struct {
+	name, open, close string
+}
+
 // Experimental, User-approved exception (U7, rule applied 2026-12-19):
-// Claude Code's undocumented wake renderer adds these body escapes (b.bb1's
-// 2.1.332 transcript). They are sighting evidence only, not a size measure:
-// changing BusySendWrapping.Escapes would change admission and packing.
-// NewReplacer replaces non-overlapping matches in the original body once;
-// it never re-escapes replacement output or removes literal backslashes.
-var claudeWakeSightingEscapes = strings.NewReplacer(
-	"<summary>", `<\summary>`,
-	"</summary>", `<\/summary>`,
-	"<system-reminder>", "&lt;system-reminder>",
-)
+// Claude Code's undocumented wake renderer escapes these reserved tags. The
+// opening-name whitespace boundary follows the 2.1.352 bundle's regex sources;
+// transcript observations supply only the entries annotated below. Probe jobs
+// j20261219213646-b5b2a4, j20261219213650-8f8ed1 and j20261219213654-abdfa1
+// will replace these provisional rule sets with measured version data.
+// Keep them separate from BusySendWrapping.Escapes: they must change neither
+// stored size measures nor admission/packing. Each set renders a whole body;
+// alternatives must never be combined into per-tag choices or partial mixtures.
+var claudeWakeSightingRuleSets = [][]claudeWakeSightingTagRule{{
+	{name: "summary", open: `<\`, close: `<\/`},      // b.bb1, 2.1.332 transcript
+	{name: "system-reminder", open: "&lt;"},          // b.bb1, 2.1.332 transcript; closing forms are unrecoverable
+	{name: "command-name", open: `<\`, close: `<\/`}, // b.cvv, 2.1.345 transcripts
+	{name: "local-command-caveat", open: `<\`},       // b.cvv, 2.1.345 transcripts
+	{name: "local-command-stdout", open: `<\`},       // b.cvv, 2.1.345 transcripts
+}}
+
+// renderClaudeWakeSighting makes one left-to-right pass over the original
+// body. Openings retain their delimiter and any attributes byte for byte;
+// closings match only the exact name and '>'. Emitted output is never scanned,
+// so literal backslashes and look-escaped tags remain unchanged.
+func renderClaudeWakeSighting(body []byte, rules []claudeWakeSightingTagRule) []byte {
+	rendered := make([]byte, 0, len(body))
+	for i := 0; i < len(body); {
+		if body[i] == '<' {
+			nameStart := i + 1
+			closing := nameStart < len(body) && body[nameStart] == '/'
+			if closing {
+				nameStart++
+			}
+			matched := false
+			for _, rule := range rules {
+				end := nameStart + len(rule.name)
+				if end >= len(body) || string(body[nameStart:end]) != rule.name {
+					continue
+				}
+				prefix := rule.open
+				if closing {
+					if rule.close == "" || body[end] != '>' {
+						continue
+					}
+					prefix = rule.close
+				} else if prefix == "" || !claudeWakeSightingTagBoundary(body[end:]) {
+					continue
+				}
+				rendered = append(rendered, prefix...)
+				rendered = append(rendered, rule.name...)
+				if closing {
+					rendered = append(rendered, '>')
+					end++
+				}
+				i, matched = end, true
+				break
+			}
+			if matched {
+				continue
+			}
+		}
+		rendered = append(rendered, body[i])
+		i++
+	}
+	return rendered
+}
+
+// claudeWakeSightingTagBoundary matches '>' or JavaScript's \s, including its
+// Unicode space/line terminators and BOM, not Go's different Unicode space set.
+func claudeWakeSightingTagBoundary(tail []byte) bool {
+	r, _ := utf8.DecodeRune(tail)
+	switch r {
+	case '>', '\t', '\n', '\v', '\f', '\r', ' ', '\u00a0', '\u1680',
+		'\u2028', '\u2029', '\u202f', '\u205f', '\u3000', '\ufeff':
+		return true
+	default:
+		return r >= '\u2000' && r <= '\u200a'
+	}
+}
 
 // claudeWakeSightingMatches compares a retained candidate with the observed
-// body after the hook's exact envelope and unrecoverable-escape checks. Both
-// the raw and fully escaped forms count as one candidate; partial mixtures
-// match neither. RecordBusySendSighting must compare every awaiting candidate
-// before admitting one, because a literal escaped form can collide with a
-// different candidate's rendering.
+// body after the hook's exact envelope and unrecoverable-escape checks. The
+// raw body and each rule set's fully escaped form count as one candidate;
+// partial mixtures match none. RecordBusySendSighting must compare every
+// awaiting candidate before admitting one, because a literal escaped form can
+// collide with a different candidate's rendering.
 func claudeWakeSightingMatches(body, observed []byte) bool {
-	return bytes.Equal(body, observed) || claudeWakeSightingEscapes.Replace(string(body)) == string(observed)
+	if bytes.Equal(body, observed) {
+		return true
+	}
+	for _, rules := range claudeWakeSightingRuleSets {
+		if bytes.Equal(renderClaudeWakeSighting(body, rules), observed) {
+			return true
+		}
+	}
+	return false
 }
 
 // ClaudeRewakeMode keeps a Launch's limits but selects its callback's rendering.
