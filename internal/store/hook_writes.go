@@ -899,7 +899,7 @@ func (s *Store) RecordSessionStartIdentity(instanceID string, gate HookGate, jso
 	args = append(args, hookGateArgs(gate)...)
 	args = append(args, snapshotMatchArgs(gate.Examined)...)
 
-	tx, err := s.db.Begin()
+	tx, err := s.beginDeferredWrite("RecordSessionStartIdentity")
 	if err != nil {
 		return HookApplied{}, false, fmt.Errorf("%s: begin: %w", errPrefix, err)
 	}

@@ -434,19 +434,20 @@ func (s *Store) ResetForReuse(instanceID string, examined RowSnapshot, examinedA
 
 	// The pool has one connection: everything below runs on conn, never
 	// through s.db (condNotApplied, GetSpawn), which would wait for it.
-	ctx := context.Background()
+	ctx := context.WithoutCancel(s.readContext())
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return 0, "", 0, fmt.Errorf("%s: connection: %w", errPrefix, err)
 	}
-	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	timing := newWriteTiming(ctx, "ResetForReuse", false)
+	defer timing.dispose(func() { _ = conn.Close() })
+	if err := timing.begin(func() error { _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); return err }); err != nil {
 		return 0, "", 0, fmt.Errorf("%s: begin: %w", errPrefix, err)
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			rollbackConn(ctx, conn)
+			_ = timing.rollbackTx(func() error { return rollbackConn(ctx, conn) })
 		}
 	}()
 
@@ -534,7 +535,7 @@ func (s *Store) ResetForReuse(instanceID string, examined RowSnapshot, examinedA
 	if err != nil {
 		return 0, "", 0, fmt.Errorf("%s: %w", errPrefix, err)
 	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+	if err := timing.commitTx(func() error { _, err := conn.ExecContext(ctx, "COMMIT"); return err }); err != nil {
 		return 0, "", 0, fmt.Errorf("%s: commit: %w", errPrefix, err)
 	}
 	committed = true
@@ -674,8 +675,10 @@ func (s *Store) RestoreAfterFailedReuse(instanceID string, resetVersion int64, p
 // ROLLBACK fails, the connection may still hold the transaction (or SQLite
 // already ended it), so the connection is discarded rather than returned to
 // the pool, and the pool dials a fresh one.
-func rollbackConn(ctx context.Context, conn *sql.Conn) {
+func rollbackConn(ctx context.Context, conn *sql.Conn) error {
 	if _, err := conn.ExecContext(ctx, "ROLLBACK"); err != nil {
 		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		return err
 	}
+	return nil
 }

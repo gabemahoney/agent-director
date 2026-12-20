@@ -8,6 +8,7 @@
 package clisetup
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log"
@@ -184,6 +185,18 @@ func NewOpenError(err error) *OpenError {
 //     that would leak internal/config.Config into the library's public
 //     surface.
 func Open(o Overrides) (*pkgapi.Client, config.Config, error) {
+	return OpenForInvocation(o, "open")
+}
+
+// OpenForInvocation retains Open's construction policy and attributes slow
+// initialization writes to the actual CLI verb.
+func OpenForInvocation(o Overrides, verb string) (*pkgapi.Client, config.Config, error) {
+	return openForInvocation(context.Background(), o, verb)
+}
+
+// Diagnostic context is private to construction; production retains Background
+// and tests can supply phase time without a public Client mutation control.
+func openForInvocation(ctx context.Context, o Overrides, verb string) (*pkgapi.Client, config.Config, error) {
 	cfg, err := config.Load(ConfigPath)
 	if err != nil {
 		var malformed *config.ConfigError
@@ -199,7 +212,7 @@ func Open(o Overrides) (*pkgapi.Client, config.Config, error) {
 	}
 	apiOpts := APIOptions(o)
 	apiOpts.Logger = NewRecoveryLogger(cfg) // Pin 3
-	client, err := pkgapi.New(apiOpts)
+	client, err := pkgapi.NewWithOperationalContext(ctx, apiOpts, "cli", verb)
 	if err != nil {
 		return nil, config.Config{}, NewOpenError(err)
 	}
@@ -209,8 +222,9 @@ func Open(o Overrides) (*pkgapi.Client, config.Config, error) {
 // NewRecoveryLogger returns the *log.Logger Open injects into the
 // pkg/api.Client (Pin 3). The Client's verb methods that still log (Spawn,
 // Resume, FindMissing, Expire) surface WARN messages through it — SRD §14.6
-// and §5. Kill writes no log lines: its errors are returned and its audit is
-// the ad.kill.called trail event (SR-6.3). The destination is the configured
+// and §5. Kill has no verb log lines: its errors are returned and its audit is
+// the ad.kill.called trail event (SR-6.3). Slow transaction diagnostics are
+// independent of this verb logger. The destination is the configured
 // error log path, falling back to stderr if the file can't be opened.
 // Best-effort: the file is leaked for the lifetime of the CLI process; the OS
 // reclaims it on exit.

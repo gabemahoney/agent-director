@@ -155,7 +155,9 @@ just preserves it as evidence. It never triggers an unwanted migration.
 
 **Audit trail.** Migration and refusal events are emitted through the store's
 existing fail-open `trail.Emit` discipline (`_ =`, never blocking the open,
-never touching `state.db`) — there is no logger plumbed into the store:
+never touching `state.db`). Historical migrations remain outside the
+[slow store-write diagnostics](architecture.md#slow-store-writes-reusable-components).
+Their audit events are:
 
 - Success → `ad.schema.migrated`, message `migrated <from>→<to>, consumed
   authorization`.
@@ -1610,7 +1612,9 @@ installing.
   `parseAuthorization`, `consumeAuthorization`, `sentinelPath`,
   `sentinelFilename` (`migrate-authorized`), the trail events.
 - `internal/store/store.go` — `schemaVersion`, `ErrSchemaMismatch`,
-  `ErrSchemaMigrationRequired`, `Open`/`OpenOrInit`/`openDB`.
+  `ErrSchemaMigrationRequired`, `Open`/`OpenOrInit`, `OpenWithDiagnostics`
+  and its backend `openDBWithDiagnostics`; administrator migration opening
+  uses `openDBWithInputWindow`.
 - `internal/store/storeid.go` — the store id: `(*Store).StoreID`,
   `readStoreID` (the open-time read), `insertStoreIDOnce` /
   `insertStoreIDOnceSQL` (the guarded insert used by `createSchema` and

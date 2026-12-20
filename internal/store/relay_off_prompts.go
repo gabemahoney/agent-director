@@ -211,7 +211,7 @@ func (s *Store) ProveRelayOffPromptsGone(instanceID string, gate HookGate, proof
 			return err
 		})
 	} else {
-		res, err = s.db.ExecContext(ctx, write, args...)
+		res, err = s.execAutocommit(ctx, "ProveRelayOffPromptsGone", write, args...)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", errPrefix, err)

@@ -178,7 +178,7 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 	if err != nil {
 		return fmt.Errorf("Cursor gateway store unavailable")
 	}
-	s, err := store.OpenWithBusyTimeout(path, cfg.Store.EffectiveBusyTimeoutMs())
+	s, err := openGatewayStore(path, cfg)
 	if err != nil {
 		return fmt.Errorf("Cursor gateway store unavailable")
 	}

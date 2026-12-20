@@ -5,6 +5,7 @@ package sqliteobserve
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 )
 
@@ -84,6 +85,61 @@ func (c *Conn) Close() error {
 		c.hooks.Close()
 	}
 	return c.Conn.Close()
+}
+
+// Deferred database/sql transactions finalize through driver.Tx rather than
+// ExecContext. Observe the same real boundaries and inject the same failures.
+func (c *Conn) Begin() (driver.Tx, error) {
+	return c.BeginTx(context.Background(), driver.TxOptions{})
+}
+
+func (c *Conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if c.hooks.Before != nil {
+		if err := c.hooks.Before(ctx, "BEGIN"); err != nil {
+			return nil, err
+		}
+	}
+	var tx driver.Tx
+	var err error
+	if beginner, ok := c.Conn.(driver.ConnBeginTx); ok {
+		tx, err = beginner.BeginTx(ctx, opts)
+	} else if opts.Isolation != driver.IsolationLevel(sql.LevelDefault) || opts.ReadOnly {
+		err = driver.ErrSkip
+	} else {
+		tx, err = c.Conn.Begin()
+	}
+	if c.hooks.AfterExec != nil {
+		c.hooks.AfterExec(ctx, "BEGIN", err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &observedTx{Tx: tx, ctx: ctx, hooks: c.hooks}, nil
+}
+
+type observedTx struct {
+	driver.Tx
+	ctx   context.Context
+	hooks Hooks
+}
+
+func (tx *observedTx) Commit() error   { return tx.finish("COMMIT", tx.Tx.Commit) }
+func (tx *observedTx) Rollback() error { return tx.finish("ROLLBACK", tx.Tx.Rollback) }
+
+func (tx *observedTx) finish(phase string, fn func() error) error {
+	if tx.hooks.Before != nil {
+		if err := tx.hooks.Before(tx.ctx, phase); err != nil {
+			return err
+		}
+	}
+	err := fn()
+	if tx.hooks.AfterExec != nil {
+		tx.hooks.AfterExec(tx.ctx, phase, err)
+	}
+	if err == nil && phase == "COMMIT" && tx.hooks.AfterCommit != nil {
+		err = tx.hooks.AfterCommit(tx.ctx)
+	}
+	return err
 }
 
 type observedRows struct {

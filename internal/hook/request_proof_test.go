@@ -311,7 +311,7 @@ func TestHookTurnEndSameSecondAdmission(t *testing.T) {
 			}
 			hc := hookConfig(envWith(id), cxRelayParent(t, st, id, tc.agent))
 			hc.Start = base.Add(200 * time.Millisecond)
-			hookClock(t, hc).Advance(base.Add(time.Hour).Sub(hc.Now()))
+			hookClock(t, hc).Advance(base.Add(2 * time.Second).Sub(hc.Now()))
 			hc.RelayHookGone = func(store.PermissionRow) bool { return false }
 			var payload []byte
 			if tc.fixture == "" {
@@ -322,8 +322,12 @@ func TestHookTurnEndSameSecondAdmission(t *testing.T) {
 					payload = payloadWith(t, tc.fixture, map[string]any{"agent_id": tc.child})
 				}
 			}
+			before := len(readTrailLines(t, trailFile()))
 			if out := ssgHandleWith(t, st, hc, string(payload), newSilentLogger()); out != "" {
 				t.Fatalf("turn-end stdout = %q; want empty", out)
+			}
+			if tc.fixture == "stop.json" {
+				assertStr(t, hookFiredAt(t, before), "upsert_outcome", string(store.UpsertUpdated))
 			}
 			rows, err := st.PermissionRequestsForSpawn(id)
 			if err != nil || len(rows) != len(requests) {
