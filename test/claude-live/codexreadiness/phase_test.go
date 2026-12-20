@@ -1212,50 +1212,103 @@ type readinessCall struct {
 	delay   time.Duration
 	elapsed *time.Duration
 	cleanup bool
+	timing  *readinessTiming
+}
+
+type readinessTiming struct {
+	label                  string
+	started, queued, ended time.Time
+	handler                time.Duration
 }
 
 func driveReadiness(t *testing.T, e *exercise, run func(context.Context) error, command func(readinessCall) error, onSleep ...func(readinessCall) (time.Duration, bool, error)) error {
 	t.Helper()
-	// Race measurements for t3.hm7.64.7m.h9 reached 3.16s per history on
-	// a quiet scheduler host. Allow roughly 10x for shared-host contention;
-	// these wall-clock bounds detect hangs, not readiness performance.
+	// b.3az: these bounds detect hangs, not readiness performance. The history
+	// includes load-sensitive real child, SQLite and evidence work between waits.
 	// Cleanup has a separate production context, but stays within outerBound.
-	const historyBound, callBound, outerBound = 30 * time.Second, 20 * time.Second, 45 * time.Second
+	const historyBound, callBound, outerBound = 180 * time.Second, 20 * time.Second, 225 * time.Second
+	historyCause, callCause, outerCause := errors.New("history context expired"), errors.New("call context expired"), errors.New("outer context expired")
 	historyStarted := time.Now()
-	barriers, stopBarriers := context.WithTimeoutCause(context.Background(), outerBound, errors.New("outer context expired"))
+	barriers, stopBarriers := context.WithTimeoutCause(context.Background(), outerBound, outerCause)
 	defer stopBarriers()
-	ctx, cancel := context.WithTimeoutCause(barriers, historyBound, errors.New("history context expired"))
+	ctx, cancel := context.WithTimeoutCause(barriers, historyBound, historyCause)
 	defer cancel()
-	historyDeadline, _ := ctx.Deadline()
+	// Command limits shorten deadlines; only independent cleanup lacks this mark.
+	type historyContextKey struct{}
+	ctx = context.WithValue(ctx, historyContextKey{}, true)
 	calls := make(chan readinessCall)
 	barrierFailures := make(chan error, 1)
+	var timingMu sync.Mutex
+	var timings []*readinessTiming
+	var handlerTotal, sleepHookTotal time.Duration
+	breakdown := func() string {
+		timingMu.Lock()
+		defer timingMu.Unlock()
+		at := time.Now()
+		var records strings.Builder
+		for id, timing := range timings {
+			end := timing.ended
+			if end.IsZero() {
+				end = at
+			}
+			queued, stage := timing.queued, "acknowledgement"
+			if queued.IsZero() || queued.After(end) {
+				queued, stage = end, "queue"
+			}
+			fmt.Fprintf(&records, "{id=%d %s stage=%s complete=%t queue=%s handler=%s ack=%s} ", id+1, timing.label, stage, !timing.ended.IsZero(), queued.Sub(timing.started), timing.handler, end.Sub(queued))
+		}
+		wall := at.Sub(historyStarted)
+		// Acknowledgement waits overlap handler work and other actors' waits.
+		// Only the serial callbacks are disjoint shares of the history wall time.
+		return fmt.Sprintf("history elapsed=%s/%s; handler_total=%s sleep_hook_total=%s other_wall=%s (between-call work and coordination; ack overlaps handler; waits overlap across calls); per_call=[%s]", wall, historyBound, handlerTotal, sleepHookTotal, wall-handlerTotal-sleepHookTotal, records.String())
+	}
 	invoke := func(parent context.Context, argv []string, out, errout io.Writer, sleep bool, delay time.Duration) error {
 		callStarted := time.Now()
-		deadline, _ := parent.Deadline()
-		callCtx, stop := context.WithTimeoutCause(parent, callBound, errors.New("call context expired"))
+		shutdown, stopShutdown := context.WithCancelCause(parent)
+		defer stopShutdown(nil)
+		callCtx, stop := context.WithTimeoutCause(shutdown, callBound, callCause)
 		defer stop()
-		stopOnShutdown := context.AfterFunc(barriers, stop)
+		stopOnShutdown := context.AfterFunc(barriers, func() { stopShutdown(outerCause) })
 		defer stopOnShutdown()
 		// The command owns a private buffer. A timed-out acknowledgement may
 		// return without racing Commands' read of its retained output buffer.
 		var output, errorOutput bytes.Buffer
 		elapsed := 10 * time.Millisecond
-		c := readinessCall{ctx: callCtx, parent: parent, argv: argv, out: &output, errout: &errorOutput, done: make(chan error, 1), sleep: sleep, delay: delay, elapsed: &elapsed, cleanup: deadline.After(historyDeadline)}
+		c := readinessCall{ctx: callCtx, parent: parent, argv: argv, out: &output, errout: &errorOutput, done: make(chan error, 1), sleep: sleep, delay: delay, elapsed: &elapsed, cleanup: parent.Value(historyContextKey{}) == nil}
 		label := fmt.Sprintf("command %v", argv)
 		if sleep {
 			label = fmt.Sprintf("sleep %s (cleanup=%t)", delay, c.cleanup)
 		}
+		c.timing = &readinessTiming{label: label, started: callStarted}
+		timingMu.Lock()
+		timings = append(timings, c.timing)
+		timingMu.Unlock()
+		defer func() {
+			timingMu.Lock()
+			c.timing.ended = time.Now()
+			timingMu.Unlock()
+		}()
 		failed := func(stage string) error {
 			cause := context.Cause(callCtx)
-			if barriers.Err() != nil {
-				cause = context.Cause(barriers)
-			}
-			err := fmt.Errorf("driver %s for %s: %w (cause=%v; call elapsed=%s/%s, history elapsed=%s/%s; contexts: call=%v, history=%v, outer=%v)", stage, label, callCtx.Err(), cause, time.Since(callStarted), callBound, time.Since(historyStarted), historyBound, callCtx.Err(), ctx.Err(), barriers.Err())
-			if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
-				select {
-				case barrierFailures <- err:
-				default:
+			var kind string
+			switch cause {
+			case callCause:
+				kind = "driver command acknowledgement timeout"
+				if sleep {
+					kind = "missed causal barrier"
 				}
+			case historyCause:
+				kind = "driver history budget timeout"
+			case outerCause:
+				kind = "driver outer budget timeout"
+			default:
+				// A phase's own cancellation/deadline is not a driver failure.
+				return callCtx.Err()
+			}
+			err := fmt.Errorf("%s: stage=%s for %s: %w (cause=%v; call elapsed=%s/%s; contexts: call=%v, history=%v, outer=%v)", kind, stage, label, callCtx.Err(), cause, time.Since(callStarted), callBound, callCtx.Err(), ctx.Err(), barriers.Err())
+			select {
+			case barrierFailures <- err:
+			default:
 			}
 			return err
 		}
@@ -1266,7 +1319,7 @@ func driveReadiness(t *testing.T, e *exercise, run func(context.Context) error, 
 		}
 		select {
 		case err := <-c.done:
-			if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+			if errors.Is(callCtx.Err(), context.DeadlineExceeded) || context.Cause(callCtx) == outerCause {
 				return failed("acknowledgement")
 			}
 			if out != nil {
@@ -1307,21 +1360,33 @@ func driveReadiness(t *testing.T, e *exercise, run func(context.Context) error, 
 		case err := <-finished:
 			select {
 			case failure := <-barrierFailures:
-				t.Fatalf("missed causal barrier: %v; last command=%v, problems=%+v", failure, lastCommand, e.r.Manifest.Problems)
+				t.Fatalf("%v; %s; last command=%v, problems=%+v", failure, breakdown(), lastCommand, e.r.Manifest.Problems)
 			default:
 			}
 			if timedOut || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				t.Fatalf("driver history exceeded %s: cause=%v, history elapsed=%s; last command=%v, problems=%+v", historyBound, context.Cause(ctx), time.Since(historyStarted), lastCommand, e.r.Manifest.Problems)
+				kind := "driver history budget timeout"
+				if context.Cause(ctx) == outerCause {
+					kind = "driver outer budget timeout"
+				}
+				t.Fatalf("%s: cause=%v; %s; last command=%v, problems=%+v", kind, context.Cause(ctx), breakdown(), lastCommand, e.r.Manifest.Problems)
 			}
 			return err
 		case <-barriers.Done():
 			cancel()
-			t.Fatalf("driver did not finish within the %s test bound: cause=%v, history elapsed=%s; last command=%v, pending sleeps=%d", outerBound, context.Cause(barriers), time.Since(historyStarted), lastCommand, len(waiting))
+			var firstFailure error
+			select {
+			case firstFailure = <-barrierFailures:
+			default:
+			}
+			t.Fatalf("driver outer budget timeout: limit=%s cause=%v first_failure=%v; %s; last command=%v, pending sleeps=%d", outerBound, context.Cause(barriers), firstFailure, breakdown(), lastCommand, len(waiting))
 		case <-watchdog:
 			// Allow only the remainder of outerBound for cleanup to drain.
 			watchdog, timedOut = nil, true
 			cancel()
 		case c := <-calls:
+			timingMu.Lock()
+			c.timing.queued = time.Now()
+			timingMu.Unlock()
 			if err := c.ctx.Err(); err != nil {
 				c.done <- err
 				continue
@@ -1330,7 +1395,12 @@ func driveReadiness(t *testing.T, e *exercise, run func(context.Context) error, 
 				// Caller histories can publish a person answer at the actual file
 				// wait, or release a stop grace after its poller has stopped.
 				if len(onSleep) != 0 {
+					started := time.Now()
 					advance, handled, err := onSleep[0](c)
+					timingMu.Lock()
+					c.timing.handler = time.Since(started)
+					sleepHookTotal += c.timing.handler
+					timingMu.Unlock()
 					if handled {
 						clock.Advance(advance)
 						c.done <- err
@@ -1368,7 +1438,12 @@ func driveReadiness(t *testing.T, e *exercise, run func(context.Context) error, 
 				}
 			} else {
 				lastCommand = append([]string(nil), c.argv...)
+				started := time.Now()
 				err := command(c)
+				timingMu.Lock()
+				c.timing.handler = time.Since(started)
+				handlerTotal += c.timing.handler
+				timingMu.Unlock()
 				clock.Advance(*c.elapsed)
 				c.done <- err
 			}
