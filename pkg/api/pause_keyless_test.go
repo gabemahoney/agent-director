@@ -68,6 +68,10 @@ const kpBudget = 30
 // about ten polls.
 const kpStep = 3 * time.Second
 
+// kpStoreDelay models b.srk's slow store: more than the old 1 s pause budget,
+// less than kpBudget, consumed only on the injected clock.
+const kpStoreDelay = 2 * time.Second
+
 // advance moves keyless pause's clock d ahead.
 func (e *kpEnv) advance(d time.Duration) { e.skew.Add(int64(d)) }
 
@@ -348,11 +352,10 @@ func TestPauseKeylessOutcomes(t *testing.T) {
 	keepsRunning := func(kpSignal) error { return nil }
 	answer := func(err error) func(kpSignal) error { return func(kpSignal) error { return err } }
 	cases := []struct {
-		name    string
-		spec    killRowSpec
-		answer  func(kpSignal) error
-		helper  *store.BusySendIssuer
-		timeout int
+		name   string
+		spec   killRowSpec
+		answer func(kpSignal) error
+		helper *store.BusySendIssuer
 		// atSleep, given e and the call's cancel, runs at the first poll sleep.
 		atSleep func(e *kpEnv, cancel context.CancelFunc)
 		setup   func(e *kpEnv)
@@ -380,18 +383,20 @@ func TestPauseKeylessOutcomes(t *testing.T) {
 			want: `{"cause":"exit_uncertain","signal_sent":true}`},
 		{name: "helper still runs at the deadline", helper: &kpHelper, signals: 1, end: "process_exited", open: true,
 			want: `{"cause":"owned_process_running","signal_sent":true}`},
-		{name: "helper exits within the budget", helper: &kpHelper, timeout: 1, signals: 1, end: "process_exited",
+		{name: "helper exits within the budget", helper: &kpHelper, signals: 1, end: "process_exited",
 			atSleep: func(e *kpEnv, _ context.CancelFunc) { e.pc.Set(kpHelper.PID, procfix.Gone()) }},
 		{name: "helper in another pid namespace", helper: &foreignNS, signals: 1, end: "process_exited", open: true,
 			want: `{"cause":"owned_process_unverifiable","signal_sent":true}`},
-		{name: "cancelled waiting for the agent", answer: keepsRunning, timeout: 1, signals: 1, want: "canceled",
+		{name: "cancelled waiting for the agent", answer: keepsRunning, signals: 1, want: "canceled",
 			atSleep: func(_ *kpEnv, cancel context.CancelFunc) { cancel() }},
-		{name: "cancelled waiting for a helper", helper: &kpHelper, timeout: 1, signals: 1, end: "process_exited", open: true,
+		{name: "cancelled waiting for a helper", helper: &kpHelper, signals: 1, end: "process_exited", open: true,
 			want: "canceled", atSleep: func(_ *kpEnv, cancel context.CancelFunc) { cancel() }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newKeylessEnv(t, tc.spec)
+			// b.srk: deadline cases advance injected time, leaving store calls margin.
+			e.step = kpStep
 			t.Cleanup(api.SetBusySendExitNamespaceForTest(func() (string, bool) { return "pid:[4026531999]", true }))
 			if tc.helper != nil {
 				e.issueHelper(t, *tc.helper)
@@ -407,7 +412,8 @@ func TestPauseKeylessOutcomes(t *testing.T) {
 			}
 			held := e.held(t)
 
-			err := e.pause(ctx, nil, tc.timeout)
+			// b.srk: a slow first store read must not replace the intended outcome.
+			err := e.pause(ctx, e.slowStore(), kpBudget)
 
 			switch tc.want {
 			case "":
@@ -442,12 +448,21 @@ type kpHookedStore struct {
 	first, once func()
 }
 
-// kpExitHookStore schedules a race after physical exit evidence commits,
-// outside the store connection, before pause completes its row transition.
+// slowStore consumes injected time at the first bounded read without sleeping
+// or replacing any real store operation (b.srk).
+func (e *kpEnv) slowStore() *kpHookedStore {
+	return &kpHookedStore{Store: e.st, first: func() { e.advance(kpStoreDelay) }}
+}
+
+// kpExitHookStore runs hooks after exit evidence and around terminal-row
+// completion. beforeEnd can model time spent at the writer boundary by
+// reducing its remaining native wait to match an injected clock advance.
 type kpExitHookStore struct {
 	*store.Store
-	afterExit func()
-	afterEnd  func()
+	afterExit       func()
+	beforeEnd       func(time.Duration) time.Duration
+	afterEndAttempt func(error, time.Duration)
+	afterEnd        func()
 }
 
 func (s *kpExitHookStore) EstablishBusySendExitWithin(ctx context.Context, ev store.BusySendExitEvidence, wait time.Duration) (bool, error) {
@@ -461,7 +476,15 @@ func (s *kpExitHookStore) EstablishBusySendExitWithin(ctx context.Context, ev st
 }
 
 func (s *kpExitHookStore) MarkKeylessPauseEndedWithin(ctx context.Context, row api.Spawn, launch store.BusySendPublishedLaunch, exit store.ProcessExit, wait time.Duration) (string, store.CondResult, error) {
+	if s.beforeEnd != nil {
+		wait = s.beforeEnd(wait)
+	}
+	started := time.Now()
 	prior, res, err := s.Store.MarkKeylessPauseEndedWithin(ctx, row, launch, exit, wait)
+	elapsed := time.Since(started)
+	if s.afterEndAttempt != nil {
+		s.afterEndAttempt(err, elapsed)
+	}
 	if err == nil && res == store.CondApplied && s.afterEnd != nil {
 		s.afterEnd()
 	}
@@ -536,11 +559,15 @@ func TestPauseKeylessSessionStartDuringPause(t *testing.T) {
 					t.Fatalf("SessionStart row = %+v, %v; want the same Launch and agent with fresh session metadata", row, err)
 				}
 			}
-			var st api.PauseStore = &kpHookedStore{Store: e.st, once: start}
+			// b.srk: exercise the original store race after a slow bounded call.
+			var st api.PauseStore = &kpHookedStore{Store: e.st, first: func() { e.advance(kpStoreDelay) }, once: start}
 			if when == "after exit evidence" {
-				st = &kpExitHookStore{Store: e.st, afterExit: start}
+				st = &kpExitHookStore{Store: e.st, afterExit: func() {
+					e.advance(kpStoreDelay)
+					start()
+				}}
 			}
-			if err := e.pause(context.Background(), st, 1); err != nil {
+			if err := e.pause(context.Background(), st, kpBudget); err != nil {
 				t.Fatalf("Pause after same-Launch SessionStart: %v; want ended with fresh session %s", err, latestSession)
 			}
 			e.assertEnded(t, latestSession)
@@ -562,6 +589,8 @@ func TestPauseKeylessAgentAdoptedDuringPause(t *testing.T) {
 	}
 	held := e.held(t)
 	st := &kpExitHookStore{Store: e.st, afterExit: func() {
+		// b.srk: adoption must still complete after a slow store commit.
+		e.advance(kpStoreDelay)
 		row, err := e.st.GetSpawn(e.r.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -572,7 +601,7 @@ func TestPauseKeylessAgentAdoptedDuringPause(t *testing.T) {
 			t.Fatalf("same-agent adoption = %v, %v; want applied", res, err)
 		}
 	}}
-	if err := e.pause(context.Background(), st, 1); err != nil {
+	if err := e.pause(context.Background(), st, kpBudget); err != nil {
 		t.Fatalf("Pause after same-agent adoption: %v; want ended", err)
 	}
 	e.assertEnded(t)
@@ -630,7 +659,7 @@ func TestPauseKeylessLaunchReplaced(t *testing.T) {
 		var replacement apitest.BusyLaunchFact
 		st := &kpHookedStore{Store: e.st, once: func() { replacement = e.replace(t) }}
 
-		err := e.pause(context.Background(), st, 1)
+		err := e.pause(context.Background(), st, kpBudget)
 
 		assertOneName(t, err, "ErrSpawnNotPausable")
 		if got, want := jsonOf(t, api.ErrDetails(err)), `{"cause":"launch_changed","signal_sent":false}`; got != want {
@@ -667,7 +696,7 @@ func TestPauseKeylessLaunchReplaced(t *testing.T) {
 			replacement = e.replace(t)
 			before = e.columns(t, e.r.ID)
 		}}
-		err := e.pause(context.Background(), st, 1)
+		err := e.pause(context.Background(), st, kpBudget)
 		assertOneName(t, err, "ErrSpawnNotPausable")
 		if got := jsonOf(t, api.ErrDetails(err)); got != `{"cause":"launch_changed","signal_sent":true}` {
 			t.Errorf("err_details = %s; want launch_changed with signal sent", got)
@@ -953,13 +982,21 @@ func TestPauseKeylessSuccessBoundary(t *testing.T) {
 	}
 }
 
-// TestPauseKeylessRowCompletionBudget (b.nqq): the new terminal write shares
-// the original budget and cancellation; it never bypasses a blocked store.
+// TestPauseKeylessRowCompletionBudget (b.nqq, b.srk): the terminal writer
+// encounters the held connection or write lock with a short remaining budget,
+// after earlier phases have real-time margin. Its measured duration allows
+// scheduling margin but rejects the store's 10 s fallback. Cancellation prevents
+// the write.
 func TestPauseKeylessRowCompletionBudget(t *testing.T) {
 	// Serial: replaces keyless pause's process-wide signal, clock and poll hooks.
+	const writerLimit = 5 * time.Second
 	for _, tc := range []string{"connection held", "write lock held", "cancelled"} {
 		t.Run(tc, func(t *testing.T) {
 			e := newKeylessEnv(t, killRowSpec{})
+			// b.srk: start the budget on a future clock so its enclosing real
+			// context cannot rescue a writer that ignores its bounded native wait.
+			// The writer limit rejects fallback waits; the watchdog catches hangs.
+			e.advance(time.Hour)
 			held := e.held(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -971,6 +1008,8 @@ func TestPauseKeylessRowCompletionBudget(t *testing.T) {
 				}
 			}
 			defer free()
+			var writerEntered, writerBlocked bool
+			var writerElapsed time.Duration
 			st := &kpExitHookStore{Store: e.st, afterExit: func() {
 				switch tc {
 				case "cancelled":
@@ -984,16 +1023,45 @@ func TestPauseKeylessRowCompletionBudget(t *testing.T) {
 				case "write lock held":
 					release = apitest.HoldWriteLock(t, e.dbPath, time.Minute)
 				}
-				e.advance(900 * time.Millisecond)
+			}, beforeEnd: func(wait time.Duration) time.Duration {
+				writerEntered = true
+				// b.srk: consume the budget at the writer seam, after pause's
+				// pre-write check. Translate that clock advance into the remaining
+				// native wait, so the real writer must encounter the held resource.
+				const remaining = 100 * time.Millisecond
+				if wait <= remaining {
+					t.Errorf("terminal writer arrived with only %v; want margin before the injected delay", wait)
+				} else {
+					e.advance(wait - remaining)
+				}
+				return remaining
+			}, afterEndAttempt: func(err error, elapsed time.Duration) {
+				writerBlocked = errors.Is(err, store.ErrStoreBusy)
+				writerElapsed = elapsed
+				// The native wait finished; expiry cannot bypass the writer now.
+				e.advance(time.Hour)
 			}}
-			err := e.pauseWatched(t, ctx, st, 1, free)
+			err := e.pauseWatched(t, ctx, st, kpBudget, free)
 			free()
 			if tc == "cancelled" {
+				if writerEntered {
+					t.Error("cancelled pause entered the terminal writer")
+				}
 				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("Pause = %v; want cancellation", err)
 				}
-			} else if got := jsonOf(t, api.ErrDetails(err)); got != `{"cause":"budget_exhausted","signal_sent":true}` {
-				t.Fatalf("Pause = %v, details %s; want budget_exhausted with signal sent", err, got)
+			} else {
+				if !writerEntered || !writerBlocked {
+					t.Errorf("terminal writer entered=%t, blocked=%t; want a real bounded writer refused by the held resource", writerEntered, writerBlocked)
+				}
+				// b.srk: allow ample margin over 100 ms, but reject a fresh/default
+				// 10 s wait even when it eventually returns the expected busy error.
+				if writerElapsed > writerLimit {
+					t.Errorf("terminal writer took %v; want at most %v with a 100 ms native wait", writerElapsed, writerLimit)
+				}
+				if got := jsonOf(t, api.ErrDetails(err)); got != `{"cause":"budget_exhausted","signal_sent":true}` {
+					t.Fatalf("Pause = %v, details %s; want budget_exhausted with signal sent", err, got)
+				}
 			}
 			row, readErr := e.st.GetSpawn(e.r.ID)
 			if readErr != nil || !store.IsLiveState(row.State) {
@@ -1021,7 +1089,7 @@ func TestPauseKeylessRowCompletionSuccessBoundary(t *testing.T) {
 					e.advance(time.Hour)
 				}
 			}}
-			err := e.pause(ctx, st, 1)
+			err := e.pause(ctx, st, kpBudget)
 			if tc == "cancelled" {
 				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("Pause = %v; want cancellation", err)
