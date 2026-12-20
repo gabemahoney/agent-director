@@ -422,7 +422,8 @@ func TestV14MigrationHistoricFallbackUsability(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						display, _, err := s.ObserveNeedsIntelligence(row, []PermissionSample{{Request: pr, FallbackAt: start, Basis: basis}}, now, SettleRead{NowMs: now.UnixMilli()})
+						// b.svg: execution time is incidental; keep zero-wait admission.
+						display, _, err := s.WithImmediateWorkBudgetForTest(30*time.Second).ObserveNeedsIntelligence(row, []PermissionSample{{Request: pr, FallbackAt: start, Basis: basis}}, now, SettleRead{NowMs: now.UnixMilli()})
 						if err != nil || display != (DisplayDetail{State: StateCheckPermission}) {
 							t.Fatalf("historic %s at %s: display=%+v err=%v; want check_permission", basis, offset, display, err)
 						}
@@ -513,7 +514,8 @@ func TestV14MigrationNewAdmissionsStartClockBesideAmbiguousHistory(t *testing.T)
 			}
 			now := start.Add(30 * time.Second)
 			samples := []PermissionSample{{Request: old, FallbackAt: old.HookGoneAt, Basis: FallbackProcess}, {Request: current, FallbackAt: start, Basis: basis}}
-			display, _, err := s.ObserveNeedsIntelligence(row, samples, now, SettleRead{NowMs: now.UnixMilli()})
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			display, _, err := s.WithImmediateWorkBudgetForTest(30*time.Second).ObserveNeedsIntelligence(row, samples, now, SettleRead{NowMs: now.UnixMilli()})
 			if err != nil || display != (DisplayDetail{State: StateCheckPermission}) {
 				t.Fatalf("observation=%+v %v; want check_permission", display, err)
 			}

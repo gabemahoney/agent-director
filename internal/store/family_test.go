@@ -427,7 +427,7 @@ func TestFamilySettling(t *testing.T) {
 				assertReportedAt(t, f, leaf, settleT, stamp, tc.next)
 			}
 			// No polls are needed for durable history, and reopening does not reset it.
-			if err := f.s.Close(); err != nil {
+			if err := f.owner.Close(); err != nil {
 				t.Fatal(err)
 			}
 			reopened, err := store.Open(f.path)
@@ -435,7 +435,9 @@ func TestFamilySettling(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer reopened.Close()
-			f.s = reopened
+			// b.svg: reopened fixture work has the same incidental budget.
+			f.owner = reopened
+			f.s = reopened.WithImmediateWorkBudgetForTest(30 * time.Second)
 			familyAt(t, f, parent, settleT, stamp+settleT, after)
 			familyAt(t, f, parent, 2*settleT, stamp+settleT, before)
 		})

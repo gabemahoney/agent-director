@@ -89,6 +89,10 @@ func TestFamilyRetainedDisplayBoundedTerminalExit(t *testing.T) {
 			}
 			blocked := errors.New("fixture: terminal family refresh failed")
 			var refreshes int
+			if tc.reject && tc.display != "" {
+				// b.svg: keep the original budget at the rejected family-refresh cut point.
+				e.f.s = e.f.s.WithImmediateWorkBudgetForTest(0)
+			}
 			store.ObserveDecisionBoundaryForTest(t, e.f.s, e.f.path, func(_ context.Context, q string) error {
 				if strings.HasPrefix(q, "WITH RECURSIVE working(id)") {
 					refreshes++
@@ -202,7 +206,7 @@ func TestRepairCheckPermissionRefreshesFamily(t *testing.T) {
 				// Repair settles its own state immediately, independently of the family.
 				assertReportedAt(t, f, id, settleT, stamp, store.StateWaiting)
 			}
-			if err := f.s.Close(); err != nil {
+			if err := f.owner.Close(); err != nil {
 				t.Fatal(err)
 			}
 			reopened, err := store.Open(f.path)
@@ -210,7 +214,9 @@ func TestRepairCheckPermissionRefreshesFamily(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer reopened.Close()
-			f.s = reopened
+			// b.svg: reopened fixture work has the same incidental budget.
+			f.owner = reopened
+			f.s = reopened.WithImmediateWorkBudgetForTest(30 * time.Second)
 			for _, id := range ids {
 				familyAt(t, f, id, settleT, stamp+settleT, store.StateWaiting)
 				raw, base, changed := familyHistory(t, f, id)
