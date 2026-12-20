@@ -1,8 +1,8 @@
 /**
- * generate-release-notes.ts — Epic-grouped markdown release notes generator
+ * generate-release-notes.ts — scope-grouped markdown release notes generator
  *
- * Reads a git log range and emits markdown with commits grouped by Epic ID
- * (the `b.xxx` bee shortcode extracted from conventional-commit subjects).
+ * Reads a git log range and groups commits by bee ID or GitHub issue scope.
+ * Grouping is best-effort; unmatched subjects appear under Other changes.
  *
  * HEREDOC SAFETY: git output is captured as a Buffer via Bun.spawn and decoded
  * as UTF-8 in TypeScript. ASCII unit-separator (0x1f) + record-separator (0x1e)
@@ -49,7 +49,7 @@ import { execSync } from "node:child_process";
 const args = process.argv.slice(2);
 
 if (args.includes("--help") || args.length === 0) {
-  console.log(`generate-release-notes — Epic-grouped markdown release notes
+  console.log(`generate-release-notes — scope-grouped markdown release notes
 
 Usage:
   bun run pkg/ts-bun-client/scripts/generate-release-notes.ts \\
@@ -67,10 +67,10 @@ HEREDOC SAFETY:
   and manipulated purely in TypeScript — backticks, \$(), <<EOF, and all other
   shell-special characters survive verbatim in the output.
 
-Epic grouping:
-  Commits with subjects matching /^\\w+\\((b\\.\\w+)\\)/ are grouped under their
-  bee shortcode (e.g. feat(b.wvr): ... → ## b.wvr). All others go to
-  ## Other changes.`);
+Scope grouping (best-effort):
+  Subjects matching /^\\w+\\((b\\.\\w+|#\\d+)\\)/ are grouped under their scope
+  (e.g. feat(b.wvr): ... → ## b.wvr; fix(#94): ... → ## #94).
+  All others go to ## Other changes; no commit format is required.`);
   process.exit(0);
 }
 
@@ -184,24 +184,24 @@ const commits: Commit[] = rawOutput
   .filter((c) => c.sha.length > 0);
 
 // ---------------------------------------------------------------------------
-// Group by Epic ID
+// Group by bee ID or GitHub issue scope
 //
-// Convention: feat(b.wvr): message → Epic ID = "b.wvr"
-// Regex: /^\w+\((b\.\w+)\)/  — matches "word(b.word)" at start of subject.
+// Examples: feat(b.wvr): message → "b.wvr"; fix(#94): message → "#94".
+// Grouping is best-effort; unmatched subjects stay in Other changes.
 // Insertion-order grouping (Map preserves order in modern JS).
 // ---------------------------------------------------------------------------
 
-const EPIC_RE = /^\w+\((b\.\w+)\)/;
+const SCOPE_RE = /^\w+\((b\.\w+|#\d+)\)/;
 
-const epicGroups = new Map<string, Commit[]>();
+const scopeGroups = new Map<string, Commit[]>();
 const ungrouped: Commit[] = [];
 
 for (const commit of commits) {
-  const m = EPIC_RE.exec(commit.subject);
+  const m = SCOPE_RE.exec(commit.subject);
   if (m) {
-    const epicId = m[1]!;
-    if (!epicGroups.has(epicId)) epicGroups.set(epicId, []);
-    epicGroups.get(epicId)!.push(commit);
+    const scope = m[1]!;
+    if (!scopeGroups.has(scope)) scopeGroups.set(scope, []);
+    scopeGroups.get(scope)!.push(commit);
   } else {
     ungrouped.push(commit);
   }
@@ -218,13 +218,13 @@ lines.push("");
 lines.push(`Generated ${new Date().toISOString().slice(0, 10)}.`);
 lines.push("");
 
-if (epicGroups.size === 0 && ungrouped.length === 0) {
+if (scopeGroups.size === 0 && ungrouped.length === 0) {
   lines.push("_No commits found in this range._");
 } else {
-  for (const [epicId, epCommits] of epicGroups) {
-    lines.push(`## ${epicId}`);
+  for (const [scope, scopedCommits] of scopeGroups) {
+    lines.push(`## ${scope}`);
     lines.push("");
-    for (const c of epCommits) {
+    for (const c of scopedCommits) {
       lines.push(`- ${c.subject} (\`${c.sha7}\`)`);
     }
     lines.push("");

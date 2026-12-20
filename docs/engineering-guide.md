@@ -20,7 +20,7 @@ agent-director's engineering rules, then the background for them. Focus on what 
 - **Never execute on the host.** Run tests and binaries only as §10 "Build and test commands" says, because they can rewrite the real agent-director store.
 - **Schema changes** follow `docs/migration-guide.md`.
 - **Reuse first.** Check the reusable components in `docs/architecture.md` before adding a helper or fixture.
-- **Commit subjects** are `type(<id>): imperative description`, where `<id>` is the Idea's or Bug's ID, e.g. `fix(b.zr5): …`, because the release notes group commits by it (§11). Types: `feat`, `fix`, `docs`, `chore`, `test`, `refactor`, `build`. Name the Task, if any, in the body.
+- **Commit subjects.** Our own commits tied to a ticket or issue use `type(b.<id>): imperative description` or `type(#N): imperative description`, scoped to a bee ID or GitHub issue number, because the release notes group by scope (§11). Commits with neither use a plain scope or none (§11). Types: `feat`, `fix`, `docs`, `chore`, `test`, `refactor`, `build`. Name the Task, if any, in the body. Other contributors may format their subjects and trailers as they like; nothing in this project may require another domain to use or parse a commit format.
 
 ### Fit the codebase
 
@@ -460,13 +460,14 @@ podman host.
 
 ## 11. Commit subjects
 
-The rule is under "Rules" above. Why the
-subject matters: the release-notes generator (`notes.generate` in
-docs/release-skill.md) groups commits by the Idea's or Bug's ID with
-`EPIC_RE = /^\w+\((b\.\w+)\)/` in
-`pkg/ts-bun-client/scripts/generate-release-notes.ts`, matched against the
-subject. A subject that regex can't lead-match (missing parentheses, a dropped
-`b.` prefix, leading whitespace, an emoji, or the ID only in the body) drops
-the commit from its group in the notes; the work still ships. Commits with no
-ticket (release chores, standalone doc fixes) use a plain scope or none:
-`chore: release v0.7.8`. If `EPIC_RE` changes, update this section.
+The policy for our commits and other contributors is under "Rules" above.
+Our commits with no ticket or issue (release chores, standalone doc fixes)
+use a plain scope or none: `chore: release v0.7.8`.
+
+The release-notes generator (`notes.generate` in docs/release-skill.md) uses
+`SCOPE_RE = /^\w+\((b\.\w+|#\d+)\)/` in
+`pkg/ts-bun-client/scripts/generate-release-notes.ts` to group subjects by
+bee ID or GitHub issue number: `fix(b.zr5): …` appears under `b.zr5`, and
+`fix(#94): …` under `#94`. Grouping is best-effort: unmatched subjects appear
+under "Other changes", never rejected for their format. Bodies and trailers
+do not determine grouping. If `SCOPE_RE` changes, update this section.

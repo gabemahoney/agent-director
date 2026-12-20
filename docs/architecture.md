@@ -23502,6 +23502,14 @@ the section that describes it in detail.
   ends in `ErrPauseTimeout`, because `pause` reads no screen text and so
   cannot count the lines (see "The Codex line clear" under
   [`pause`](#pause)).
+- **The Codex pause clear is experimental.** Codex documents `/exit` and
+  Enter but no key or command that clears a composer draft, so the clear
+  relies on undocumented composer behavior: the native lane pins `C-u` to
+  `kill_line_start`, and other launches use their effective keymap. The
+  User approved keeping it, marked experimental, on 2026-12-18, because
+  losing it breaks `pause` quietly: if `C-u` fails to clear the draft, the
+  remaining text and `/exit` can be submitted together as a prompt, causing
+  `ErrPauseTimeout` instead of exit.
 - **A Codex exit needs process reconciliation.** `SessionEnd` records an
   end report without changing state. [Shared active checks](#shared-active-checks)
   reconcile a proven exit to `ended` with that report or `missing` without
