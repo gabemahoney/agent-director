@@ -18,6 +18,7 @@ import (
 
 // b.xdb/R3-1: acquire the actual competing pool lease precisely at readiness's
 // launch read. The response must return while that connection remains held.
+// b.p85: the held-pool admission and caller-deadline controls read through the owner.
 func TestCodexReadinessPoolAdmissionBounded(t *testing.T) {
 	// Serial: real deadline/lease bounds run outside the parallel fixture wave.
 	for _, verb := range []string{"status", "get", "list", "sweep", "sweep tighter deadline"} {
@@ -95,6 +96,8 @@ func TestCodexReadinessClientOperationBounded(t *testing.T) {
 			r := e.seedRow(t, readinessSpec(e))
 			writeReadinessMarker(t, prepareReadiness(t, r))
 			c, _ := e.client(t)
+			// b.p85: pin the production SQL deadline, including caller clipping.
+			api.SetImmediateWorkBudgetForTest(c, 0)
 			before, err := apitest.ReadSpawnColumns(e.dbPath, r.ID)
 			if err != nil {
 				t.Fatal("read initial row")

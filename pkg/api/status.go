@@ -268,7 +268,7 @@ func (c *Client) Status(instanceID string) (StatusResult, error) {
 	if instanceID == "" {
 		return StatusResult{}, fmt.Errorf("%w: status: instance_id is required", ErrInvalidFlags)
 	}
-	return statusSettledWithRelay(c.st, c.relayView(), c.settleRead(), instanceID)
+	return statusSettledWithRelay(c.readStore(), c.relayView(), c.settleRead(), instanceID)
 }
 
 // Compile-time assertion that *store.Store provides every optional status

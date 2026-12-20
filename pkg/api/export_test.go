@@ -14,6 +14,9 @@ import (
 	"github.com/gabemahoney/agent-director/internal/tmux"
 )
 
+// b.p85: only this test binary enlarges incidental public-read work.
+func init() { defaultReadBudgetForTest = 30 * time.Second }
+
 // SpawnWithCollisionReader runs the spawn verb path on c (its store for the
 // insert, its tmux client and its config) with collisions in place of c's
 // store for the collision pre-check. It exists for the pre-check
@@ -247,6 +250,16 @@ func SetStoreContextForTest(c *Client, ctx context.Context) (restore func()) {
 	original := c.st
 	c.st = original.WithContext(ctx)
 	return func() { c.st = original }
+}
+
+// SetImmediateWorkBudgetForTest sets c's Get/GetMany/List/Status/GetPermission incidental read
+// budget; d <= 0 uses production. Public Client tests must reuse it, and tests
+// pinning the production allowance must opt out with d <= 0 (b.p85).
+// Configure before any call, observer or worker; restore only after joining work.
+func SetImmediateWorkBudgetForTest(c *Client, d time.Duration) (restore func()) {
+	original := c.readBudgetForTest
+	c.readBudgetForTest = d
+	return func() { c.readBudgetForTest = original }
 }
 
 // ObserveClientSQLiteForTest reuses the registered real-driver boundary on

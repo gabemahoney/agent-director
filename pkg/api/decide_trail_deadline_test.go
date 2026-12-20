@@ -55,7 +55,7 @@ observe:
 			break observe
 		case <-ticker.C:
 			if !committed {
-				pr, err := observer.GetPermissionRequestWithin(e.id, storefix.TestRequestTokenA, 0)
+				pr, err := readStoreForTest(observer).GetPermissionRequestWithin(e.id, storefix.TestRequestTokenA, 0)
 				if err != nil {
 					t.Errorf("independent verdict read: %v", err)
 					break observe
@@ -68,7 +68,7 @@ observe:
 		}
 	}
 	if !committed {
-		pr, err := observer.GetPermissionRequestWithin(e.id, storefix.TestRequestTokenA, 0)
+		pr, err := readStoreForTest(observer).GetPermissionRequestWithin(e.id, storefix.TestRequestTokenA, 0)
 		committed = err == nil && pr.Decision == "allow"
 	}
 	if !committed {

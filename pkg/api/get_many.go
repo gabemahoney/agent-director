@@ -92,11 +92,12 @@ func (c *Client) GetMany(instanceIDs []string) (GetManyResult, error) {
 	}
 	stopped := &tmux.StoppedSockets{}
 	out := emptyGetManyResult()
+	st := c.readStore()
 	for _, id := range instanceIDs {
 		view := c.relayView()
 		view.active.stoppedSockets = stopped
 		selected := false
-		row, err := getSettledSelected(c.st, view, c.settleRead(), id, &selected)
+		row, err := getSettledSelected(st, view, c.settleRead(), id, &selected)
 		if !selected && errors.Is(err, ErrSpawnNotFound) {
 			out.NotFound = append(out.NotFound, id)
 			continue

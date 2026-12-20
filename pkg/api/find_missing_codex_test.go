@@ -413,13 +413,13 @@ func readOne(t *testing.T, dbPath, id string) apitest.SpawnColumns {
 // assertReadsEnded fails unless status, get and list all give id's state as ended.
 func assertReadsEnded(t *testing.T, s *store.Store, id string) {
 	t.Helper()
-	if st, err := api.Status(s, api.RelayView{}, id); err != nil || st.State != store.StateEnded {
+	if st, err := api.Status(readStoreForTest(s), api.RelayView{}, id); err != nil || st.State != store.StateEnded {
 		t.Errorf("status = %+v, %v; want ended", st, err)
 	}
-	if row, err := api.Get(s, api.RelayView{}, id); err != nil || row.State != store.StateEnded {
+	if row, err := api.Get(readStoreForTest(s), api.RelayView{}, id); err != nil || row.State != store.StateEnded {
 		t.Errorf("get state = %q, %v; want ended", row.State, err)
 	}
-	res, err := api.List(s, api.RelayView{}, api.ListParams{})
+	res, err := api.List(readStoreForTest(s), api.RelayView{}, api.ListParams{})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}

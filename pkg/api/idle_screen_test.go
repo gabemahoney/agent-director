@@ -42,6 +42,9 @@ type paneEnv struct {
 	now    time.Time
 }
 
+// reads borrows a fresh incidental read view; reuse readStoreForTest's rules.
+func (e *paneEnv) reads() *store.Store { return readStoreForTest(e.s) }
+
 // paneSpec adjusts newPaneEnv's row: its raw state ("" is working), its
 // session's label (tmuxfix.RowLabelCurrent by default) and further columns.
 type paneSpec struct {
@@ -1226,7 +1229,7 @@ func TestIdleScreenUnsampledReadKeepsOnlyCurrentFinding(t *testing.T) {
 				before := e.row(t)
 				committed := before.CommittedDisplay()
 				mark := trailMark(t)
-				state, displayed, err := r.read(e.s, e.id)
+				state, displayed, err := r.read(e.reads(), e.id)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1375,7 +1378,7 @@ func TestIdleScreenRecordOnlyAndStoredReads(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer reopened.Close()
-			for _, read := range readMain(t, reopened, api.RelayView{}, e.id) {
+			for _, read := range readMain(t, readStoreForTest(reopened), api.RelayView{}, e.id) {
 				assertPaneRecord(t, read.records.DisplayedState, first, e.now, "")
 			}
 			if row := e.row(t); row.DisplayEvidence != after.DisplayEvidence {
@@ -1538,7 +1541,7 @@ func TestIdleScreenCommitAndRefreshFailures(t *testing.T) {
 					if verb != "list" {
 						assertPaneRecord(t, record, start, e.now, store.ReasonCommitUnconfirmed)
 					}
-					for _, read := range readMain(t, e.s, api.RelayView{}, e.id) {
+					for _, read := range readMain(t, e.reads(), api.RelayView{}, e.id) {
 						assertPaneRecord(t, read.records.DisplayedState, start, start, "")
 					}
 				}

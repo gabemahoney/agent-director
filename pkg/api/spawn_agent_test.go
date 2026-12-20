@@ -1020,7 +1020,7 @@ func TestOpenCodeRecomposesWithoutSavingHostKey(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, applied, err := e.st.MarkMissingIfSameLife(first.InstanceID, first.Snapshot); err != nil || applied != store.CondApplied {
+			if _, applied, err := readStoreForTest(e.st).MarkMissingIfSameLife(first.InstanceID, first.Snapshot); err != nil || applied != store.CondApplied {
 				t.Fatalf("finish first launch: %v, %v", applied, err)
 			}
 			p.InstanceID, p.ReuseFinished = first.InstanceID, true

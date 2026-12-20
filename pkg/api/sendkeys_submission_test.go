@@ -611,7 +611,7 @@ func TestAdviceFollow_E10_SubmissionUnconfirmedInspectGet(t *testing.T) {
 	err := e.send(api.SendKeysParams{InstanceID: r.ID, Text: skpText, AllowPending: true})
 	assertSubmissionUnconfirmed(t, err, store.StatePending)
 	adviceAssertAdvice(t, err, api.ErrSubmissionUnconfirmed, "check hook-derived get or status; if submission remains unknown, escalate to the caller or a human")
-	row, err := api.Get(e.st, e.env.Relay, r.ID)
+	row, err := api.Get(e.reads(), e.env.Relay, r.ID)
 	if err != nil || row.State != store.StatePending {
 		t.Fatalf("Get after unconfirmed = %+v, %v; want pending, no error", row, err)
 	}

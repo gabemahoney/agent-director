@@ -37,6 +37,10 @@ func TestCursorListFixedSelectionBeforeGatewayRecovery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, c, b, token := cursorReadLaunch(t)
+			if tc.deferSave {
+				// b.p85: this cell deliberately exhausts its own production second.
+				api.SetImmediateWorkBudgetForTest(c, 0)
+			}
 			e.pc.Set(b.GatewayPID, tc.gateway)
 			e.pc.Set(b.RuntimePID, procfix.Alive(b.RuntimeStart))
 			if tc.permission {

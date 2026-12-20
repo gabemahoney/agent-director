@@ -41,7 +41,7 @@ func TestSendKeysCodexWaitingSubmission(t *testing.T) {
 				}
 				r := e.seedRow(t, spec)
 				writeReadinessMarker(t, prepareReadiness(t, r))
-				if row, err := api.Get(e.st, e.env.Relay, r.ID); err != nil || row.State != store.StateWaiting {
+				if row, err := api.Get(e.reads(), e.env.Relay, r.ID); err != nil || row.State != store.StateWaiting {
 					t.Fatalf("readiness=%+v %v", row, err)
 				}
 				const session = "jf1-main-session"

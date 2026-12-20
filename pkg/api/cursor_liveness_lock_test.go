@@ -17,6 +17,8 @@ func TestCursorReadsProjectMissingDuringWriterContention(t *testing.T) {
 	for _, verb := range []string{"Get", "Status", "List"} {
 		t.Run(verb, func(t *testing.T) {
 			e, c, b, token := cursorReadLaunch(t)
+			// b.p85: retain the production bound while the writer stays held.
+			api.SetImmediateWorkBudgetForTest(c, 0)
 			e.pc.Set(b.GatewayPID, procfix.Gone())
 			e.pc.Set(b.RuntimePID, procfix.Alive(b.RuntimeStart))
 			before := e.columns(t, b.InstanceID)

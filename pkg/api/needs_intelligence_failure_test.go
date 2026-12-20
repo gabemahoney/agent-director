@@ -124,7 +124,7 @@ func TestStoredNeedsIntelligenceTerminalExitIsImmediate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, res, err := e.s.MarkMissingIfSameLife(e.id, row.Snapshot); err != nil || res != store.CondApplied {
+			if _, res, err := readStoreForTest(e.s).MarkMissingIfSameLife(e.id, row.Snapshot); err != nil || res != store.CondApplied {
 				t.Fatalf("missing=%v %v", res, err)
 			}
 		}},

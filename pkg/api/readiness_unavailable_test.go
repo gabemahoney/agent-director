@@ -150,7 +150,7 @@ func TestReadinessUnavailableOmissions(t *testing.T) {
 				}
 				if !watched {
 					// This real public read precedes state/agent/token/path changes.
-					baseline, err := api.Get(e.st, api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
+					baseline, err := api.Get(e.reads(), api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
 					if err != nil {
 						t.Fatalf("read readiness witness (%T)", err)
 					}
