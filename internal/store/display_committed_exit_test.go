@@ -51,6 +51,7 @@ func TestDisplayCommittedExitReportedDuringCleanup(t *testing.T) {
 			}
 			view := api.RelayView{Now: func() time.Time { return now }}
 			familyUnknown := false
+			// b.svg: reads keep production to return at the operation deadline while cleanup is parked.
 			read := func() (map[string]projection, error) {
 				out := map[string]projection{}
 				switch verb {
@@ -98,7 +99,8 @@ func TestDisplayCommittedExitReportedDuringCleanup(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if applied, err := s.SetLivenessNoteIfSameLife(id, row.Snapshot, "probe_eacces"); err != nil || applied != store.CondApplied {
+				// b.svg: execution time is incidental; keep zero-wait admission.
+				if applied, err := s.WithImmediateWorkBudgetForTest(30*time.Second).SetLivenessNoteIfSameLife(id, row.Snapshot, "probe_eacces"); err != nil || applied != store.CondApplied {
 					t.Fatalf("seed liveness note: %v %v", applied, err)
 				}
 				noted, err = s.GetSpawn(id)
