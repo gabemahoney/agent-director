@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gabemahoney/agent-director/internal/hook"
 	"github.com/gabemahoney/agent-director/internal/store"
@@ -64,10 +65,10 @@ func TestCLICodexTurnErroredReadAndSendEnvelopes(t *testing.T) {
 
 // TestCLICodexDialogHeldUntilAnInterruptProvesItGone: `hook --agent codex`
 // relays a Codex PermissionRequest (tool_name and tool_input recorded, no
-// tool_use_id) to its timeout deny, acked; plain send-keys is then
-// ErrDialogMaybeOpen with tool_use_id null in err_details and a description
-// that names Codex's proofs (Stop or Interrupt), not a PostToolUse; get lists
-// the request unproven. A Codex PostToolUse with a tool_use_id proves nothing;
+// tool_use_id) to its timeout; plain send-keys is then ErrDialogMaybeOpen if
+// acked, or ErrRelayFallenBack if cut before COMMIT, with tool_use_id null.
+// The delivered description names Codex's proofs (Stop or Interrupt), not a
+// PostToolUse; get lists the request unproven. A Codex PostToolUse proves nothing;
 // the main agent's Interrupt proves it gone (turn_end): get-permission gives the
 // proof and get lists none.
 func TestCLICodexDialogHeldUntilAnInterruptProvesItGone(t *testing.T) {
@@ -75,32 +76,38 @@ func TestCLICodexDialogHeldUntilAnInterruptProvesItGone(t *testing.T) {
 	const id = "id-cli-hold-codex"
 	h.seedAgentRow(t, id, "codex", hook.RelayModeOn)
 	writeRelayTimeout(t, h.home)
-	deny := hook.EncodeDecision(hook.EventNamePermissionRequest, "deny", "") + "\n"
-	if out := h.hookArgs(t, id, hook.RelayModeOn,
+	out := h.hookArgs(t, id, hook.RelayModeOn,
 		`{"hook_event_name":"PermissionRequest","session_id":"codex-session","tool_name":"Bash","tool_input":{"command":"touch /work/outside/shell.txt"}}`,
-		"--agent", "codex"); out != deny {
-		t.Fatalf("relay hook stdout = %q; want its timeout deny %q", out, deny)
+		"--agent", "codex")
+	pr := assertOneRelayTimeoutOutcome(t, h.home, id, out)
+	// b.zgv: an unacked, silent timeout still holds input through the fallback guard.
+	wantErr, wantDelivery := "ErrDialogMaybeOpen", "delivered"
+	var wantSince any = pr.DeliveredAt.UTC().Format(time.RFC3339Nano)
+	if pr.DeliveredAt.IsZero() {
+		wantErr, wantDelivery, wantSince = "ErrRelayFallenBack", "fallen_back", nil
 	}
-	assertOneTimeoutDeny(t, h.home, id)
 
 	env := cliErrorEnvelope(t, h.home, "send-keys", "--instance-id", id, "--text", "hi")
 
 	var details map[string]any
-	if string(env["err_name"]) != `"ErrDialogMaybeOpen"` || json.Unmarshal(env["err_details"], &details) != nil {
-		t.Fatalf("send-keys envelope = %v; want ErrDialogMaybeOpen with an err_details object", env)
+	if string(env["err_name"]) != `"`+wantErr+`"` || json.Unmarshal(env["err_details"], &details) != nil {
+		t.Fatalf("send-keys envelope = %v; want %s with an err_details object", env, wantErr)
 	}
 	var description string
 	if err := json.Unmarshal(env["err_description"], &description); err != nil {
 		t.Fatalf("err_description = %s (%v); want a string", env["err_description"], err)
 	}
-	apitest.AssertDescription(t, description, apitest.DescDialogMaybeOpenCodex())
+	if wantErr == "ErrDialogMaybeOpen" {
+		apitest.AssertDescription(t, description, apitest.DescDialogMaybeOpenCodex())
+	}
 	token, _ := details["request_token"].(string)
 	if v, present := details["tool_use_id"]; !present || v != nil {
 		t.Errorf("err_details tool_use_id = %v (present %v); want null on a Codex request", v, present)
 	}
-	if token == "" || details["delivery"] != "delivered" || details["unproven_since"] == nil ||
-		details["proven_gone_at"] != nil || details["state"] != store.StateCheckPermission {
-		t.Errorf("err_details = %v; want the request delivered, unproven since its ack, state check_permission", details)
+	since, hasSince := details["unproven_since"]
+	if token != pr.RequestToken || details["delivery"] != wantDelivery || !hasSince || since != wantSince ||
+		details["hook_alive"] != false || details["proven_gone_at"] != nil || details["state"] != store.StateCheckPermission {
+		t.Errorf("err_details = %v; want request %s %s, unproven_since %v, hook gone, state check_permission", details, pr.RequestToken, wantDelivery, wantSince)
 	}
 	if perm := cliJSON(t, h.home, "get-permission", "--request-token", token); perm["tool_name"] != "Bash" ||
 		!strings.Contains(perm["tool_input"].(string), "touch /work/outside/shell.txt") {

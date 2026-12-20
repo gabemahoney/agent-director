@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/config"
@@ -143,32 +144,36 @@ func TestCodexRelayTimeoutDeny(t *testing.T) {
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			id := "cx-relay-timeout-" + string(rune('a'+i))
-			st, _ := cxRelayRow(t, id, tc.agent, store.StateWorking)
-			hc := relayHC(id, cxRelayParent(t, st, id, tc.agent), tc.timeout)
-			hc.Agent = tc.agent
-			hc.Cfg = config.Relay{TimeoutSeconds: tc.window}
-			start := hc.Now()
+			// b.zgv: virtualize the real SQLite write budget as well as the hook clock.
+			synctest.Test(t, func(t *testing.T) {
+				id := "cx-relay-timeout-" + string(rune('a'+i))
+				st, _ := cxRelayRow(t, id, tc.agent, store.StateWorking)
+				hc := relayHC(id, cxRelayParent(t, st, id, tc.agent), tc.timeout)
+				hc.Agent = tc.agent
+				hc.Cfg = config.Relay{TimeoutSeconds: tc.window}
+				start := hc.Now()
 
-			out, _ := fireRelay(t, st, hc, string(readPayloadFixture(t, "codex/permission-request-bash.json")))
+				out, _ := fireRelay(t, st, hc, string(readPayloadFixture(t, "codex/permission-request-bash.json")))
 
-			if want := hook.EncodeDecision(hook.EventNamePermissionRequest, "deny", "") + "\n"; out != want {
-				t.Errorf("stdout = %q; want %q", out, want)
-			}
-			req := onlyRequest(t, st, id)
-			if req.Decision != "deny" || req.DecisionReason != store.DecisionReasonTimeout || req.DeliveredAt.IsZero() {
-				t.Errorf("request = decision %q, reason %q, delivered_at %v; want deny, timeout, acked", req.Decision, req.DecisionReason, req.DeliveredAt)
-			}
-			if want := start.Add(tc.kill + 2*time.Second).UnixMilli(); req.SettledAt.UnixMilli() != want {
-				t.Errorf("settled_at = %v; want the kill plus the 2 s reserve (%d ms)", req.SettledAt, want)
-			}
-			if spent := hc.Now().Sub(start); spent < tc.kill-3*time.Second || spent > tc.kill-2*time.Second {
-				t.Errorf("the hook polled for %v; want between %v and %v, its reserve and deny lead before its %v kill",
-					spent, tc.kill-3*time.Second, tc.kill-2*time.Second, tc.kill)
-			}
-			if got := mustGetSpawn(t, st, id).State; got != store.StateCheckPermission {
-				t.Errorf("state = %q; want check_permission until the agent's next hook", got)
-			}
+				if want := hook.EncodeDecision(hook.EventNamePermissionRequest, "deny", "") + "\n"; out != want {
+					t.Errorf("stdout = %q; want %q", out, want)
+				}
+				req := onlyRequest(t, st, id)
+				if req.Decision != "deny" || req.DecisionReason != store.DecisionReasonTimeout || req.DeliveredAt.IsZero() ||
+					req.DecisionOrigin != store.DecisionOriginTimeout || req.ResponseState != store.ResponseRelayClaimed {
+					t.Errorf("request = %+v; want deny/timeout with its committed relay claim", req)
+				}
+				if want := start.Add(tc.kill + 2*time.Second).UnixMilli(); req.SettledAt.UnixMilli() != want {
+					t.Errorf("settled_at = %v; want the kill plus the 2 s reserve (%d ms)", req.SettledAt, want)
+				}
+				if spent := hc.Now().Sub(start); spent < tc.kill-3*time.Second || spent > tc.kill-2*time.Second {
+					t.Errorf("the hook polled for %v; want between %v and %v, its reserve and deny lead before its %v kill",
+						spent, tc.kill-3*time.Second, tc.kill-2*time.Second, tc.kill)
+				}
+				if got := mustGetSpawn(t, st, id).State; got != store.StateCheckPermission {
+					t.Errorf("state = %q; want check_permission until the agent's next hook", got)
+				}
+			})
 		})
 	}
 }
