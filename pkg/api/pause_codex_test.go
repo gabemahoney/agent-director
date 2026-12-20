@@ -326,7 +326,8 @@ func TestPauseCodexExitedBeforePause(t *testing.T) {
 				tokens := pcxSeedRequests(t, e, r.ID, tc.requests)
 				before, mark := e.columns(t, r.ID), trailMark(t)
 
-				_, err := e.pause(pauseParams(r))
+				// b.srk: signal pause's store calls must survive machine load.
+				_, err := e.pauseWithin(context.Background(), kpBudget, pauseParams(r))
 
 				if e.store.stateReads != 0 {
 					t.Errorf("state reads = %d; want no wait", e.store.stateReads)
