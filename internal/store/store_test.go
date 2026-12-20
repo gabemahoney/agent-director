@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/testsupport/sandboxguard"
+	"github.com/gabemahoney/agent-director/internal/trail"
 )
 
 // b.w84: filesystem names must remain literal through normal opens and the
@@ -136,6 +137,16 @@ func TestMain(m *testing.M) {
 	storeTrailDir = filepath.Join(home, ".config", "agent-director")
 	if err := os.MkdirAll(storeTrailDir, 0o755); err != nil {
 		panic("TestMain: MkdirAll: " + err.Error())
+	}
+	if os.Getenv("AD_CURSOR_TRAIL_FAILURE_CHILD") == "" {
+		// b.zgv: a cancelable emit starts the singleton worker outside every bubble.
+		// The unwritable-trail child must instead resolve its own fault-injection HOME.
+		ctx, cancel := context.WithCancel(context.Background())
+		err := trail.Emit(ctx, "ad.test.synctest_warmup", nil)
+		cancel()
+		if err != nil {
+			panic("TestMain: start trail worker: " + err.Error())
+		}
 	}
 	os.Exit(m.Run())
 }

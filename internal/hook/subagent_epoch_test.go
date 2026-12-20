@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/hook"
@@ -65,73 +66,81 @@ func TestSubagentEpochRelayAcrossMainHooks(t *testing.T) {
 	} {
 		for _, mode := range []string{"deny after bump", "allow before bump", "timeout"} {
 			t.Run(tc.name+"/"+mode, func(t *testing.T) {
-				const id = "epoch-relay"
-				st, _ := cxRelayRow(t, id, tc.agent, store.StateWorking)
-				hc := relayHC(id, cxRelayParent(t, st, id, tc.agent), 15*time.Second)
-				hc.Agent = tc.agent
-				clock := hookClock(t, hc)
-				var admitted store.PermissionRow
-				atSleep(t, hc, 1, func() {
-					admitted = onlyRequest(t, st, id)
-					clock.Advance(time.Second) // turn-end must cover the request
-					if mode == "allow before bump" {
-						epochDecide(t, st, hc, id, admitted.RequestToken, "allow")
-					}
-					epochMainHook(t, st, hc, tc.event)
-					if tc.later {
-						epochMainHook(t, st, hc, `{"hook_event_name":"UserPromptSubmit"}`)
-						if got := mustGetSpawn(t, st, id).State; got != store.StateWaiting {
-							t.Fatalf("unacked child no longer holds working: %s", got)
+				run := func(t *testing.T) {
+					const id = "epoch-relay"
+					st, _ := cxRelayRow(t, id, tc.agent, store.StateWorking)
+					hc := relayHC(id, cxRelayParent(t, st, id, tc.agent), 15*time.Second)
+					hc.Agent = tc.agent
+					clock := hookClock(t, hc)
+					var admitted store.PermissionRow
+					atSleep(t, hc, 1, func() {
+						admitted = onlyRequest(t, st, id)
+						clock.Advance(time.Second) // turn-end must cover the request
+						if mode == "allow before bump" {
+							epochDecide(t, st, hc, id, admitted.RequestToken, "allow")
 						}
-						storefix.SeedRelayRequest(t, st, id, store.RelayRequest{RequestToken: storefix.TestRequestTokenB,
-							ToolName: "Bash", ToolInput: `{}`, Hook: relayHookSelf, SettledAt: hc.Now().Add(time.Hour)})
+						epochMainHook(t, st, hc, tc.event)
+						if tc.later {
+							epochMainHook(t, st, hc, `{"hook_event_name":"UserPromptSubmit"}`)
+							if got := mustGetSpawn(t, st, id).State; got != store.StateWaiting {
+								t.Fatalf("unacked child no longer holds working: %s", got)
+							}
+							storefix.SeedRelayRequest(t, st, id, store.RelayRequest{RequestToken: storefix.TestRequestTokenB,
+								ToolName: "Bash", ToolInput: `{}`, Hook: relayHookSelf, SettledAt: hc.Now().Add(time.Hour)})
+						}
+						row := mustGetSpawn(t, st, id)
+						if row.State != tc.state || row.PermissionEpoch != admitted.OwnerPermissionEpoch+tc.bumps {
+							t.Fatalf("main hooks left state=%s epoch=%d; want %s, admission %d + %d", row.State, row.PermissionEpoch, tc.state, admitted.OwnerPermissionEpoch, tc.bumps)
+						}
+						pr, err := st.GetPermissionRequest(id, admitted.RequestToken)
+						if err != nil || pr.ProvenGone() || !pr.ClosedAt.IsZero() {
+							t.Fatalf("main hooks retired child: %+v, %v", pr, err)
+						}
+						if mode == "deny after bump" {
+							epochDecide(t, st, hc, id, admitted.RequestToken, "deny")
+						}
+					})
+					before := len(readTrailLines(t, trailFile()))
+					out, _ := fireRelay(t, st, hc, epochChildPermission)
+					verdict, reason, origin := "deny", store.DecisionReasonOperator, store.DecisionOriginCaller
+					if mode == "allow before bump" {
+						verdict, reason = "allow", ""
+					} else if mode == "timeout" {
+						reason, origin = "", store.DecisionOriginTimeout
 					}
-					row := mustGetSpawn(t, st, id)
-					if row.State != tc.state || row.PermissionEpoch != admitted.OwnerPermissionEpoch+tc.bumps {
-						t.Fatalf("main hooks left state=%s epoch=%d; want %s, admission %d + %d", row.State, row.PermissionEpoch, tc.state, admitted.OwnerPermissionEpoch, tc.bumps)
+					if want := hook.EncodeDecision(hook.EventNamePermissionRequest, verdict, reason) + "\n"; out != want {
+						t.Errorf("exact relay output = %q; want one envelope %q", out, want)
 					}
 					pr, err := st.GetPermissionRequest(id, admitted.RequestToken)
-					if err != nil || pr.ProvenGone() || !pr.ClosedAt.IsZero() {
-						t.Fatalf("main hooks retired child: %+v, %v", pr, err)
+					wantReason := reason
+					if mode == "timeout" {
+						wantReason = store.DecisionReasonTimeout
 					}
-					if mode == "deny after bump" {
-						epochDecide(t, st, hc, id, admitted.RequestToken, "deny")
+					if err != nil || pr.Decision != verdict || pr.DecisionReason != wantReason || pr.DecisionOrigin != origin || pr.ResponseState != store.ResponseRelayClaimed || pr.DeliveredAt.IsZero() || pr.ProvenGone() || !pr.ClosedAt.IsZero() || pr.OwnerPermissionEpoch != admitted.OwnerPermissionEpoch {
+						t.Errorf("durable response = %+v, %v; want %s/%s/%s, acked, original owner and no proof", pr, err, verdict, wantReason, origin)
 					}
-				})
-				before := len(readTrailLines(t, trailFile()))
-				out, _ := fireRelay(t, st, hc, epochChildPermission)
-				verdict, reason, origin := "deny", store.DecisionReasonOperator, store.DecisionOriginCaller
-				if mode == "allow before bump" {
-					verdict, reason = "allow", ""
-				} else if mode == "timeout" {
-					reason, origin = "", store.DecisionOriginTimeout
+					gp, err := api.GetPermission(st, epochView(hc), api.GetPermissionParams{RequestToken: admitted.RequestToken})
+					if err != nil || gp.Delivery != api.DeliveryDelivered || gp.ProvenGoneAt != nil {
+						t.Errorf("GetPermission after emission = %+v, %v", gp, err)
+					}
+					if n := len(linesAfter(t, before, "ad.resume.observed", id)); n != 1 {
+						t.Errorf("resume emissions = %d; want exactly one", n)
+					}
+					if tc.later {
+						other, err := st.GetPermissionRequest(id, storefix.TestRequestTokenB)
+						if err != nil || other.Decision != "" || !other.DeliveredAt.IsZero() {
+							t.Errorf("earlier child affected next main request: %+v, %v", other, err)
+						}
+					}
+					if _, _, ok, err := st.AckRelayDecision(id, pr.RequestToken, hc.Now(), store.DefaultLockWait, nil); err != nil || ok {
+						t.Errorf("repeated ack = %v, %v; want false", ok, err)
+					}
 				}
-				if want := hook.EncodeDecision(hook.EventNamePermissionRequest, verdict, reason) + "\n"; out != want {
-					t.Errorf("exact relay output = %q; want one envelope %q", out, want)
-				}
-				pr, err := st.GetPermissionRequest(id, admitted.RequestToken)
-				wantReason := reason
 				if mode == "timeout" {
-					wantReason = store.DecisionReasonTimeout
-				}
-				if err != nil || pr.Decision != verdict || pr.DecisionReason != wantReason || pr.DecisionOrigin != origin || pr.ResponseState != store.ResponseRelayClaimed || pr.DeliveredAt.IsZero() || pr.ProvenGone() || !pr.ClosedAt.IsZero() || pr.OwnerPermissionEpoch != admitted.OwnerPermissionEpoch {
-					t.Errorf("durable response = %+v, %v; want %s/%s/%s, acked, original owner and no proof", pr, err, verdict, wantReason, origin)
-				}
-				gp, err := api.GetPermission(st, epochView(hc), api.GetPermissionParams{RequestToken: admitted.RequestToken})
-				if err != nil || gp.Delivery != api.DeliveryDelivered || gp.ProvenGoneAt != nil {
-					t.Errorf("GetPermission after emission = %+v, %v", gp, err)
-				}
-				if n := len(linesAfter(t, before, "ad.resume.observed", id)); n != 1 {
-					t.Errorf("resume emissions = %d; want exactly one", n)
-				}
-				if tc.later {
-					other, err := st.GetPermissionRequest(id, storefix.TestRequestTokenB)
-					if err != nil || other.Decision != "" || !other.DeliveredAt.IsZero() {
-						t.Errorf("earlier child affected next main request: %+v, %v", other, err)
-					}
-				}
-				if _, _, ok, err := st.AckRelayDecision(id, pr.RequestToken, hc.Now(), store.DefaultLockWait, nil); err != nil || ok {
-					t.Errorf("repeated ack = %v, %v; want false", ok, err)
+					// b.zgv: the real timeout COMMIT must not spend its budget on scheduler stalls.
+					synctest.Test(t, run)
+				} else {
+					run(t)
 				}
 			})
 		}
