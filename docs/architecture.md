@@ -11390,10 +11390,12 @@ never reverse-decoded.
 [`busy_send_turns.go`](../internal/store/busy_send_turns.go) compares every
 awaiting candidate across the Launch's hand-overs in one durable transaction,
 under the gate and current Launch's full captured destination. For Claude on
-`claude_hooks`, `claudeWakeSightingMatches` compares each candidate's re-rendered
-raw body and each rule set's fully sighting-escaped form with the observed
-body; other routes require byte equality. Matching multiple forms counts as
-one candidate; partial mixtures of rule sets do not match. Exactly
+`claude_hooks`, `claudeWakeSightingMatches` compares each candidate's raw body
+and each measured rule set's whole-body rendering with the observed body.
+The renderer ignores ASCII name case, preserves input case and opening
+whitespace, and never re-escapes its output; other routes require byte equality.
+Matching multiple forms counts as one candidate; partial mixtures of rule sets
+do not match. Exactly
 one matching candidate binds and records admission (`prompt_sighting`, outcome
 `admitted`). Two or more matches, or any candidate whose text is gone, give
 `ambiguous`; an exact match never takes precedence over another candidate's

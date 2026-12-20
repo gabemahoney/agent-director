@@ -258,34 +258,45 @@ var claudeWakeWrapping = BusySendWrapping{
 	},
 }
 
-// claudeWakeSightingTagRule names a case-sensitive tag and its escaped opening
-// and closing prefixes, excluding the name. An empty prefix leaves that form
-// raw. These rules recognize sightings only; they never measure prompt size.
+// claudeWakeSightingTagRule names a lowercase ASCII tag and its escaped opening
+// and closing prefixes, excluding the name. Matching ignores ASCII case. An
+// empty prefix leaves that form raw. These rules never measure prompt size.
 type claudeWakeSightingTagRule struct {
 	name, open, close string
 }
 
 // Experimental, User-approved exception (U7, rule applied 2026-12-19):
-// Claude Code's undocumented wake renderer escapes these reserved tags. The
-// opening-name whitespace boundary follows the 2.1.352 bundle's regex sources;
-// transcript observations supply only the entries annotated below. Probe jobs
-// j20261219213646-b5b2a4, j20261219213650-8f8ed1 and j20261219213654-abdfa1
-// will replace these provisional rule sets with measured version data.
+// Claude Code 2.1.352's undocumented wake renderer escapes these reserved tags
+// (job j20261219213646-b5b2a4, FileChanged and SessionStart). The 2.1.345
+// transcripts agree on their observed subset; keep the list-of-sets shape for
+// other versions' measurements.
 // Keep them separate from BusySendWrapping.Escapes: they must change neither
 // stored size measures nor admission/packing. Each set renders a whole body;
 // alternatives must never be combined into per-tag choices or partial mixtures.
 var claudeWakeSightingRuleSets = [][]claudeWakeSightingTagRule{{
-	{name: "summary", open: `<\`, close: `<\/`},      // b.bb1, 2.1.332 transcript
-	{name: "system-reminder", open: "&lt;"},          // b.bb1, 2.1.332 transcript; closing forms are unrecoverable
-	{name: "command-name", open: `<\`, close: `<\/`}, // b.cvv, 2.1.345 transcripts
-	{name: "local-command-caveat", open: `<\`},       // b.cvv, 2.1.345 transcripts
-	{name: "local-command-stdout", open: `<\`},       // b.cvv, 2.1.345 transcripts
+	{name: "summary", open: `<\`, close: `<\/`},
+	{name: "status", open: `<\`, close: `<\/`},
+	{name: "task-id", open: `<\`, close: `<\/`},
+	{name: "tool-use-id", open: `<\`, close: `<\/`},
+	{name: "task-type", open: `<\`, close: `<\/`},
+	{name: "output-file", open: `<\`, close: `<\/`},
+	{name: "task-notification", open: `<\`, close: `<\/`},
+	{name: "system-reminder", open: "&lt;", close: "&lt;/"},
+	{name: "local-command-stdout", open: `<\`, close: `<\/`},
+	{name: "local-command-stderr", open: `<\`, close: `<\/`},
+	{name: "local-command-caveat", open: `<\`, close: `<\/`},
+	{name: "bash-input", open: `<\`, close: `<\/`},
+	{name: "command-name", open: `<\`, close: `<\/`},
+	{name: "command-message", open: `<\`, close: `<\/`},
+	{name: "tick", open: `<\`, close: `<\/`},
+	{name: "fork-boilerplate", open: `<\`, close: `<\/`},
+	{name: "mcp-polling-update", open: `<\`, close: `<\/`},
 }}
 
 // renderClaudeWakeSighting makes one left-to-right pass over the original
-// body. Openings retain their delimiter and any attributes byte for byte;
-// closings match only the exact name and '>'. Emitted output is never scanned,
-// so literal backslashes and look-escaped tags remain unchanged.
+// body. Names retain their case; openings allow JavaScript whitespace before
+// the name, closings allow none. Both retain the byte after the name. Emitted
+// output is never scanned, so look-escaped tags remain unchanged.
 func renderClaudeWakeSighting(body []byte, rules []claudeWakeSightingTagRule) []byte {
 	rendered := make([]byte, 0, len(body))
 	for i := 0; i < len(body); {
@@ -294,28 +305,34 @@ func renderClaudeWakeSighting(body []byte, rules []claudeWakeSightingTagRule) []
 			closing := nameStart < len(body) && body[nameStart] == '/'
 			if closing {
 				nameStart++
+			} else {
+				for nameStart < len(body) {
+					r, size := utf8.DecodeRune(body[nameStart:])
+					if !claudeWakeSightingOpeningSpace(r) {
+						break
+					}
+					nameStart += size
+				}
 			}
 			matched := false
 			for _, rule := range rules {
 				end := nameStart + len(rule.name)
-				if end >= len(body) || string(body[nameStart:end]) != rule.name {
+				if end > len(body) || !claudeWakeSightingNameMatches(body[nameStart:end], rule.name) ||
+					!claudeWakeSightingNameBoundary(body[end:]) {
 					continue
 				}
 				prefix := rule.open
 				if closing {
-					if rule.close == "" || body[end] != '>' {
-						continue
-					}
 					prefix = rule.close
-				} else if prefix == "" || !claudeWakeSightingTagBoundary(body[end:]) {
+				}
+				if prefix == "" {
 					continue
 				}
 				rendered = append(rendered, prefix...)
-				rendered = append(rendered, rule.name...)
-				if closing {
-					rendered = append(rendered, '>')
-					end++
+				if !closing {
+					rendered = append(rendered, body[i+1:nameStart]...)
 				}
+				rendered = append(rendered, body[nameStart:end]...)
 				i, matched = end, true
 				break
 			}
@@ -329,12 +346,36 @@ func renderClaudeWakeSighting(body []byte, rules []claudeWakeSightingTagRule) []
 	return rendered
 }
 
-// claudeWakeSightingTagBoundary matches '>' or JavaScript's \s, including its
-// Unicode space/line terminators and BOM, not Go's different Unicode space set.
-func claudeWakeSightingTagBoundary(tail []byte) bool {
-	r, _ := utf8.DecodeRune(tail)
+// claudeWakeSightingNameMatches folds only ASCII case against a lowercase rule.
+func claudeWakeSightingNameMatches(name []byte, want string) bool {
+	if len(name) != len(want) {
+		return false
+	}
+	for i, b := range name {
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		if b != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// claudeWakeSightingNameBoundary excludes ASCII name bytes; end of body matches.
+func claudeWakeSightingNameBoundary(tail []byte) bool {
+	if len(tail) == 0 {
+		return true
+	}
+	b := tail[0]
+	return !(b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' || b == '-')
+}
+
+// claudeWakeSightingOpeningSpace matches JavaScript's \s, including its Unicode
+// space/line terminators and BOM, not Go's different Unicode space set.
+func claudeWakeSightingOpeningSpace(r rune) bool {
 	switch r {
-	case '>', '\t', '\n', '\v', '\f', '\r', ' ', '\u00a0', '\u1680',
+	case '\t', '\n', '\v', '\f', '\r', ' ', '\u00a0', '\u1680',
 		'\u2028', '\u2029', '\u202f', '\u205f', '\u3000', '\ufeff':
 		return true
 	default:
