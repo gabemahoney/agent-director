@@ -1746,9 +1746,31 @@ func TestClaudeWakeEscapedSighting(t *testing.T) {
 		{"local-command-caveat-open", "<local-command-caveat>", []string{`<\local-command-caveat>`}, true},
 		{"local-command-stdout-open", "<local-command-stdout>", []string{`<\local-command-stdout>`}, true},
 		{"all-measured-tags", "<summary>x</summary><system-reminder><command-name>x</command-name><local-command-caveat><local-command-stdout>", []string{`<\summary>x<\/summary>&lt;system-reminder><\command-name>x<\/command-name><\local-command-caveat><\local-command-stdout>`}, true},
-		// b.cvv: rule shape; probe-pending.
+		// b.cvv: measured, Claude Code 2.1.352, job j20261219213646-b5b2a4.
 		{"summary-attribute", `<summary a="1">`, []string{`<\summary a="1">`}, true},
 		{"summary-newline", "<summary\n>", []string{"<\\summary\n>"}, true},
+		{
+			"all-measured-2-1-352-tags-and-shapes",
+			"<summary>x</summary><status></status><task-id></task-id><tool-use-id></tool-use-id>" +
+				"<task-type></task-type><output-file></output-file><task-notification>" +
+				"<local-command-stdout></local-command-stdout><local-command-stderr></local-command-stderr>" +
+				"<local-command-caveat></local-command-caveat><bash-input></bash-input>" +
+				"<command-name></command-name><command-message></command-message><tick></tick>" +
+				"<fork-boilerplate></fork-boilerplate><mcp-polling-update></mcp-polling-update><system-reminder>" +
+				"<Summary></SUMMARY>< summary><summary/><summary a=\"1\"><summary\n>" +
+				`\<summary><summary><summary></summary></summary><summary`,
+			[]string{`<\summary>x<\/summary><\status><\/status><\task-id><\/task-id><\tool-use-id><\/tool-use-id>` +
+				`<\task-type><\/task-type><\output-file><\/output-file><\task-notification>` +
+				`<\local-command-stdout><\/local-command-stdout><\local-command-stderr><\/local-command-stderr>` +
+				`<\local-command-caveat><\/local-command-caveat><\bash-input><\/bash-input>` +
+				`<\command-name><\/command-name><\command-message><\/command-message><\tick><\/tick>` +
+				`<\fork-boilerplate><\/fork-boilerplate><\mcp-polling-update><\/mcp-polling-update>&lt;system-reminder>` +
+				"<\\Summary><\\/SUMMARY><\\ summary><\\summary/><\\summary a=\"1\"><\\summary\n>" +
+				`\<\summary><\summary><\summary><\/summary><\/summary><\summary`},
+			true,
+		},
+		{"summary-opening-space", "< summary>", []string{`<\ summary>`}, true},
+		{"summary-case", "<Summary>", []string{`<\Summary>`}, true},
 		{"closing-reminder", "</system-reminder>", []string{"</system-reminder>", "&lt;/system-reminder>"}, false},
 		{"closing-notification", "</task-notification>", []string{"</task-notification>", `<\/task-notification>`}, false},
 		{"literal-escaped-reminder", "&lt;/system-reminder>", []string{"&lt;/system-reminder>"}, false},
@@ -1943,18 +1965,26 @@ func TestClaudeWakeEscapedSightingExactness(t *testing.T) {
 		{"different-tag", "<status>", `<\summary>`, false},
 		{"extra-character", "<summary>", `<\summary>x`, false},
 		{"unmeasured-entity", "<ordinary>", "&lt;ordinary>", false},
-		// b.cvv: rule shape; probe-pending.
+		// b.cvv: measured, Claude Code 2.1.352, job j20261219213646-b5b2a4.
 		{"summaryx-escaped", "<summaryx>", `<\summaryx>`, false},
 		{"summaryx-raw", "<summaryx>", "<summaryx>", true},
 		{"summary-hyphen-escaped", "<summary-x>", `<\summary-x>`, false},
 		{"summary-hyphen-raw", "<summary-x>", "<summary-x>", true},
-		{"summary-case-escaped", "<Summary>", `<\Summary>`, false},
+		{"summary-case-escaped-admitted", "<Summary>", `<\Summary>`, true},
 		{"summary-case-raw", "<Summary>", "<Summary>", true},
-		{"summary-end-escaped", "<summary", `<\summary`, false},
+		{"summary-end-escaped-admitted", "<summary", `<\summary`, true},
 		{"summary-end-raw", "<summary", "<summary", true},
-		// b.cvv: accept only a complete measured rendering, with no guessed close entry.
+		{"result-added-backslash", "<result>", `<\result>`, false},
+		{"result-raw", "<result>", "<result>", true},
+		{"bash-stdout-added-backslash", "<bash-stdout>", `<\bash-stdout>`, false},
+		{"bash-stdout-raw", "<bash-stdout>", "<bash-stdout>", true},
+		{"command-args-added-backslash", "<command-args>", `<\command-args>`, false},
+		{"command-args-raw", "<command-args>", "<command-args>", true},
+		{"remote-review-added-backslash", "<remote-review>", `<\remote-review>`, false},
+		{"remote-review-raw", "<remote-review>", "<remote-review>", true},
+		// b.cvv: accept only a complete measured rendering.
 		{"only-one-new-tag-escaped", "<command-name><local-command-caveat>", `<\command-name><local-command-caveat>`, false},
-		{"unmeasured-stdout-close", "</local-command-stdout>", `<\/local-command-stdout>`, false},
+		{"local-command-stdout-close", "</local-command-stdout>", `<\/local-command-stdout>`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newWakeEnv(t, store.StateWaiting)
