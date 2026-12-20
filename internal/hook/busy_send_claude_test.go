@@ -1745,7 +1745,6 @@ func TestClaudeWakeEscapedSighting(t *testing.T) {
 		{"command-name-close", "</command-name>", []string{`<\/command-name>`}, true},
 		{"local-command-caveat-open", "<local-command-caveat>", []string{`<\local-command-caveat>`}, true},
 		{"local-command-stdout-open", "<local-command-stdout>", []string{`<\local-command-stdout>`}, true},
-		{"all-measured-tags", "<summary>x</summary><system-reminder><command-name>x</command-name><local-command-caveat><local-command-stdout>", []string{`<\summary>x<\/summary>&lt;system-reminder><\command-name>x<\/command-name><\local-command-caveat><\local-command-stdout>`}, true},
 		// b.cvv: measured, Claude Code 2.1.352, job j20261219213646-b5b2a4.
 		{"summary-attribute", `<summary a="1">`, []string{`<\summary a="1">`}, true},
 		{"summary-newline", "<summary\n>", []string{"<\\summary\n>"}, true},
