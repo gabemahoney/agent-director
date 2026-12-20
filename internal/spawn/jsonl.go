@@ -56,6 +56,12 @@ func JsonlPath(cwd, sessionID string) (string, error) {
 // path from that config dir. The same byte-for-byte slug rule applies
 // (see JsonlPath docs) — configDir only replaces the ~/.claude prefix.
 //
+// This layout is undocumented by Anthropic and experimental. If Claude changes
+// it, the fallback can quietly miss: Resume From refuses Sources whose recorded
+// path is unavailable with ErrJsonlMissing, or ErrJsonlNeverWritten when no path
+// or visible history was recorded. Kept by horde_dev_pgm's 2026-12-20 decision
+// under the User's "Stable provider interfaces" rule.
+//
 // JsonlPathIn does NOT touch the filesystem; it only composes the path.
 func JsonlPathIn(configDir, cwd, sessionID string) (string, error) {
 	if sessionID == "" {

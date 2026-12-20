@@ -1363,6 +1363,9 @@ func TestResumeFromSessionSelection(t *testing.T) {
 				if scene == "codex" {
 					apitest.AssertDescription(t, err.Error(), apitest.DescResumeFromCodexGap())
 				}
+				if scene == "cursor" {
+					apitest.AssertDescription(t, err.Error(), apitest.DescResumeFromCursorGap())
+				}
 				assertResumeImage(t, e.dbPath, before)
 				rstAssertRow(t, e, b.ID, b.Before)
 				if e.store.moveToken != "" || len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {

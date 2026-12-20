@@ -90,7 +90,7 @@ test.each(["adopt", "absent", "empty", "self"] as const)("resume from: %s throug
     const paths = new Map<string, string>();
     for (const row of [id, source]) {
       runHelper("seed-spawn", { store, id: row, cwd, state: "ended", "session-id": `session-${row}`,
-        "create-store": true, socket, "no-pre-trust": true, labels: JSON.stringify({ persona: row }) });
+        "create-store": true, socket, "no-pre-trust": true, labels: JSON.stringify({ role: row }) });
       const transcript = path.join(homeDir, ".claude", "projects", cwd.replace(/[^A-Za-z0-9-]/g, "-"), `session-${row}.jsonl`);
       fs.mkdirSync(path.dirname(transcript), { recursive: true });
       fs.writeFileSync(transcript, "{}\n");
@@ -113,7 +113,7 @@ test.each(["adopt", "absent", "empty", "self"] as const)("resume from: %s throug
     const db = new Database(store, { readonly: true });
     try {
       expect(db.query("SELECT state, session_id, jsonl_path, labels FROM spawns WHERE instance_id = ?").get(id)).toEqual({
-        state: "pending", session_id: `session-${selected}`, jsonl_path: recordedPath, labels: JSON.stringify({ persona: id }),
+        state: "pending", session_id: `session-${selected}`, jsonl_path: recordedPath, labels: JSON.stringify({ role: id }),
       });
     } finally { db.close(); }
     const creates = fakeTmuxCalls(log).filter(argv => argv.includes("new-session"));
@@ -128,7 +128,7 @@ test.each(["adopt", "absent", "empty", "self"] as const)("resume from: %s throug
     const got = await client.get({ instance_id: id });
     expect(got.session_id).toBe(`session-${selected}`);
     expect(got.jsonl_path).toBe(paths.get(selected)!);
-    expect(got.labels).toEqual({ persona: id });
+    expect(got.labels).toEqual({ role: id });
     expect(got.busy_send).toBe("covered");
     expect(got.agent_defaults).toEqual({ send_mode: "steer_turn", confirmed_delivery: false, confirm_from_transcripts: true });
   });

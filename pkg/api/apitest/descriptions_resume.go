@@ -31,6 +31,12 @@ func DescResumeFromCodexGap() DescCase {
 		exact: "ErrAgentCapabilityUnsupported: Resume From is not available for Codex Targets yet"}
 }
 
+// DescResumeFromCursorGap states why Cursor session adoption is unavailable.
+func DescResumeFromCursorGap() DescCase {
+	return DescCase{Name: "Cursor Resume From gap",
+		exact: "ErrAgentCapabilityUnsupported: Resume From cannot adopt another row's protected Cursor transcript, which is bound to its instance and life"}
+}
+
 // DescResumeFromMismatch names only the differing launch context fields, in order.
 func DescResumeFromMismatch(fields ...string) DescCase {
 	return DescCase{Name: "ErrResumeFromMismatch",

@@ -473,7 +473,9 @@ func (d resumeDeps) launchOnto(row Spawn, disagreeWritten []string, movedVersion
 //     process cwd. This heals legacy rows written before the
 //     SessionStart hook persisted jsonl_path, and rows whose recorded
 //     path has rotted. A successful fallback resume re-fires
-//     SessionStart, which re-persists the correct path.
+//     SessionStart, which re-persists the correct path. This layout is
+//     undocumented by Anthropic and experimental; see resumeTranscript
+//     for the quiet-miss failure modes and the decision to keep it.
 //     Only the current session is tried. Older sessions are listed by get,
 //     but never statted, recomputed or selected. When its paths fail,
 //     ErrJsonlNeverWritten means the recorded path is empty and the visible
@@ -633,6 +635,12 @@ func checkResumeHolder(s ResumeStore, targetID, sessionID, from string) error {
 // resumeTranscript returns the actual winning path. Resume From supplies
 // the Source's resolved account folder. Ordinary resume keeps its lazy
 // HOME lookup and its existing diagnostics.
+//
+// This layout is undocumented by Anthropic and experimental. If Claude changes
+// it, the fallback can quietly miss: Resume From refuses Sources whose recorded
+// path is unavailable with ErrJsonlMissing, or ErrJsonlNeverWritten when no path
+// or visible history was recorded. Kept by horde_dev_pgm's 2026-12-20 decision
+// under the User's "Stable provider interfaces" rule.
 func resumeTranscript(s ResumeStore, row Spawn, accountFolder string) (string, error) {
 	// Codex locates the current session by ID, even if it compressed away
 	// the recorded rollout. Empty paths keep their classification below.
@@ -861,6 +869,11 @@ func (d resumeDeps) resumeSource(target Spawn, from string) (*store.ResumeSource
 	if err := checkResumeHolder(d.s, target.InstanceID, source.SessionID, from); err != nil {
 		return nil, err
 	}
+	// The Source uses the experimental, undocumented Anthropic layout fallback
+	// described on resumeTranscript, retained by horde_dev_pgm on 2026-12-20
+	// under the User's "Stable provider interfaces" rule. A layout change can
+	// quietly miss an unavailable recorded path and refuse Resume From with
+	// ErrJsonlMissing or, without a recorded path/history, ErrJsonlNeverWritten.
 	path, err := resumeTranscript(d.s, source, folder)
 	if errors.Is(err, ErrJsonlMissing) {
 		return nil, &DetailedError{Err: fmt.Errorf("%w: current transcript unavailable for resume_from row %q", ErrJsonlMissing, from), Details: details}

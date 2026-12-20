@@ -20854,7 +20854,12 @@ pre-trust, including a session-holder refusal, leaves that entry written, harmle
    `account_folder`, in that order, never paths. Claude transcript resolution
    uses the Source's persisted path first, then `JsonlPathIn` with that equal
    account folder, cwd and current session. Missing/never-written classification
-   uses the Source's visible history, never a historical candidate.
+   uses the Source's visible history, never a historical candidate. The computed
+   layout is undocumented by Anthropic and experimental. A Claude layout change
+   can quietly miss the fallback when the recorded path is unavailable, refusing
+   Resume From with `ErrJsonlMissing` or, with no recorded path or visible
+   history, `ErrJsonlNeverWritten`. Kept by horde_dev_pgm's 2026-12-20 decision
+   under the User's "Stable provider interfaces" rule.
 
    Source lookup reuses `resumeLookup` / `decidePreLaunch` on the Source's own
    recorded socket and identity. Only an ordinary-resume proceed verdict passes.
@@ -21616,7 +21621,12 @@ long as its `os.Stat` succeeds.
 When `jsonl_path` is empty
 **or** its `os.Stat` fails for any reason (path rot, permission
 break), the pre-flight recomputes a **`CLAUDE_CONFIG_DIR`-aware
-fallback** and stats that (bug b.1ba). Two resolvers back this:
+fallback** and stats that (bug b.1ba). This layout is undocumented by
+Anthropic and experimental. If Claude changes it, the fallback can quietly
+miss: Resume From refuses Sources whose recorded path is unavailable with
+`ErrJsonlMissing`, or `ErrJsonlNeverWritten` when no path or visible history
+was recorded. Kept by horde_dev_pgm's 2026-12-20 decision under the User's
+"Stable provider interfaces" rule. Two resolvers back this:
 
 - **`spawn.JsonlPathIn(configDir, cwd, sessionID)`** — composes
   `<configDir>/projects/<slug(cwd)>/<session_id>.jsonl`. This is the
@@ -25506,7 +25516,7 @@ and joins it with `join_call`. Never seed coverage or add a second collector for
 these paths.
 
 Create-failure Docker cases MUST reuse the
-[failed-create tmux wrapper](architecture-test-harness.md#failed-create-tmux-wrapper)
+[failed-create tmux wrapper](architecture-test-harness.md#failed-create-tmux-wrapper-reusable-test-fixture)
 for a restore-eligible failure; keep delay/early-hook fixtures for their existing
 ordering tests.
 

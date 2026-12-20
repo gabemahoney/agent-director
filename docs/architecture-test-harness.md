@@ -160,7 +160,7 @@ independently absent session/path; `endedBusySendInbox` accepts extra seed
 options. API seeders and delegation seams remain registered in the existing
 [resume fixture inventory](architecture.md#pkgapi-resume-fixture-package-internal-test-fixture).
 
-## Failed-create tmux wrapper
+## Failed-create tmux wrapper (reusable test fixture)
 
 **Must use:** future Docker cases needing a restore-eligible create failure
 reuse `test/driver/fail-create-tmux/tmux`. Select it only for the invoking AD

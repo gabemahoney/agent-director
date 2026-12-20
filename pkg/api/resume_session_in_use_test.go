@@ -462,7 +462,10 @@ func TestResumeFromAdoptedHolder(t *testing.T) {
 			if scene == "late_holder" {
 				storefix.SeedRawLifecycleState(t, e.dbPath, holder.ID, store.StateEnded)
 				// Remove the distractor from this race; the late claimant alone is live.
-				rows, _ := e.st.FindLiveSessionHolder(a.ID, b.SessionID)
+				rows, err := e.st.FindLiveSessionHolder(a.ID, b.SessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
 				if rows != nil {
 					storefix.SeedRawLifecycleState(t, e.dbPath, rows.InstanceID, store.StateEnded)
 				}
