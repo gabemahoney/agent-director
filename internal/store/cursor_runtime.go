@@ -196,7 +196,7 @@ const cursorBindingMatchSQL = `bound_instance_id=? AND bound_launch_token=? AND 
 // execCursorRuntime changes only connection authority, never stored spawn
 // state or parent links. Its guarded statement needs no family transaction.
 func (s *Store) execCursorRuntime(query string, args []any, errPrefix string) (bool, error) {
-	result, err := s.db.Exec(query, args...)
+	result, err := s.execAutocommit(context.Background(), "execCursorRuntime", query, args...)
 	if err != nil {
 		return false, fmt.Errorf("%s: %w", errPrefix, err)
 	}

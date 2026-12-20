@@ -104,6 +104,8 @@ func (r *subRow) fireFrom(p hookParent, payload []byte, atMs int64) fired {
 	r.t.Helper()
 	hc := hookConfig(envHook(r.id, ""), p)
 	hc.Start = time.UnixMilli(atMs)
+	// hookConfig supplies Now: keep it on this receipt's virtual clock.
+	hookClock(r.t, hc).Advance(hc.Start.Sub(hc.Now()))
 	var stdout, logBuf bytes.Buffer
 	before := len(readTrailLines(r.t, trailFile()))
 	if err := hook.Handle(context.Background(), bytes.NewReader(payload), &stdout, r.st, hc, log.New(&logBuf, "", 0)); err != nil {
