@@ -6,6 +6,24 @@ Tests that change process-wide overrides must run serially and restore them
 with `t.Cleanup`.
 Child helpers set their own lease-directory override when one is needed.
 
+## Cursor controller fixtures (reusable test fixtures)
+
+Configured, post-bootstrap and load fixtures MUST reuse `observeController` in
+`internal/cursorhost/session_fixture_linux_test.go` to compose caller hooks and
+retain first-deadline snapshots, repeat/alias witnesses and the primary
+pre-cleanup controller result and time. Protected phase-entry control tests
+retain Sync-entry and Run completion and MUST reuse `checkCancellationDeadline`
+for exact policy and the first matching `input_control.consumed_at` anchor;
+never renew the deadline at checkpoint or release. Startup-guidance supervision
+paths that can expire before writing that record use `checkCancellationSelection`
+for the same policy and repeat checks, without claiming protected control evidence.
+
+Future tests MUST reuse `checkControllerTimeout`/`controllerOutcome` for primary
+results and `guidanceDeadline` in `session_guidance_linux_test.go` for the MCP
+registration deadline. Final `Run` waits use
+`testWaitBudget(cursorProgressWatchdog)` only as progress guards; deadline claims
+come from retained hook evidence, not wall-clock bounds around cleanup.
+
 ## Executable writers (reusable test fixture)
 
 Use `execfix.WriteFile` (`internal/testsupport/execfix/write.go`) to write executable

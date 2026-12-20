@@ -66,8 +66,10 @@ type Options struct {
 	afterCancellationDeadline func(int, time.Time, time.Time)
 
 	// afterRepeatedCancellationControl observes a consumed control during an
-	// existing cancellation: its consumption time, handling time and the same
-	// selected deadline. Tests must return promptly; production leaves it nil.
+	// existing cancellation, including an ignored rotation alias: its consumption
+	// time, handling time and selected deadline. An ignored alias is skipped if
+	// publication already cleared the cancellation deadline.
+	// It runs outside locks and must return promptly; production leaves it nil.
 	afterRepeatedCancellationControl func(time.Time, time.Time, time.Time)
 
 	// afterIntentionalCancelDecision observes intentional cleanup's cancel decision
@@ -550,6 +552,9 @@ func runWithLoadPublicationObserver(options Options, in *os.File, out io.Writer,
 				if pendingControl == nil {
 					pendingControlInput = &input
 					pendingControl = map[string]any{"control": "rotation_repeated", "input_id": input.submission, "count": 1 + input.repeats}
+				}
+				if !cancelAt.IsZero() && options.afterRepeatedCancellationControl != nil {
+					options.afterRepeatedCancellationControl(input.at, time.Now(), cancelUntil)
 				}
 				return nil
 			}
