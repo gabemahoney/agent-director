@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -94,13 +95,51 @@ type cursorSession struct {
 	controllerReturnMu     sync.Mutex
 	controllerReturned     bool
 	controllerErr          error
+	controllerReturnedAt   time.Time
+	cancellationSnapshots  []cancellationSnapshot
+	repeatedControls       []cancellationRepeat
 	recordCache            submissionRecordCache
+}
+
+type cancellationRepeat struct {
+	consumed, handled, until time.Time
+}
+
+// observeController composes caller hooks, retaining real deadline decisions and
+// the primary result independently of deferred cleanup (b.owd).
+// Future tests MUST reuse it instead of duplicating it; see docs/architecture-test-harness.md.
+func (c *cursorSession) observeController(options *Options) {
+	first, repeated, returned := options.afterCancellationDeadline, options.afterRepeatedCancellationControl, options.beforeControllerCleanup
+	options.afterCancellationDeadline = func(n int, at, until time.Time) {
+		c.controllerReturnMu.Lock()
+		c.cancellationSnapshots = append(c.cancellationSnapshots, cancellationSnapshot{n, at, until})
+		c.controllerReturnMu.Unlock()
+		if first != nil {
+			first(n, at, until)
+		}
+	}
+	options.afterRepeatedCancellationControl = func(consumed, handled, until time.Time) {
+		c.controllerReturnMu.Lock()
+		c.repeatedControls = append(c.repeatedControls, cancellationRepeat{consumed, handled, until})
+		c.controllerReturnMu.Unlock()
+		if repeated != nil {
+			repeated(consumed, handled, until)
+		}
+	}
+	options.beforeControllerCleanup = func(err error) {
+		c.observeControllerReturn(err)
+		if returned != nil {
+			returned(err)
+		}
+	}
 }
 
 // observeControllerReturn retains nil as an observed result without blocking cleanup.
 func (c *cursorSession) observeControllerReturn(err error) {
+	at := time.Now()
 	c.controllerReturnMu.Lock()
 	c.controllerReturned, c.controllerErr = true, err
+	c.controllerReturnedAt = at
 	c.controllerReturnMu.Unlock()
 }
 
@@ -108,6 +147,83 @@ func (c *cursorSession) controllerResult() (bool, error) {
 	c.controllerReturnMu.Lock()
 	defer c.controllerReturnMu.Unlock()
 	return c.controllerReturned, c.controllerErr
+}
+
+func (c *cursorSession) hasCancellationDeadline() bool {
+	c.controllerReturnMu.Lock()
+	defer c.controllerReturnMu.Unlock()
+	return len(c.cancellationSnapshots) != 0
+}
+
+// checkCancellationSelection checks one episode and every handled repeat,
+// independently of controller scheduling and deferred cleanup.
+// Future tests MUST reuse it instead of duplicating it; see docs/architecture-test-harness.md.
+func (c *cursorSession) checkCancellationSelection(t *testing.T, repeated bool) cancellationSnapshot {
+	t.Helper()
+	c.controllerReturnMu.Lock()
+	snapshots := append([]cancellationSnapshot(nil), c.cancellationSnapshots...)
+	repeats := append([]cancellationRepeat(nil), c.repeatedControls...)
+	c.controllerReturnMu.Unlock()
+	if len(snapshots) != 1 {
+		t.Fatalf("cancellation selected %d deadlines; want exactly one", len(snapshots))
+	}
+	s := snapshots[0]
+	if s.retired < 0 || s.retired > maxQueuedSubmissions+1 {
+		t.Fatalf("invalid cancellation retired count: %d", s.retired)
+	}
+	// Count coverage has its own allowance cases; this checks the exact policy
+	// for the count selected by this actual control, independently of constants.
+	s.check(t, s.retired)
+	if repeated && len(repeats) == 0 {
+		t.Fatal("controller did not observe a repeated cancellation control")
+	}
+	for _, r := range repeats {
+		if r.handled.Before(r.consumed) || !r.until.Equal(s.until) {
+			t.Fatalf("repeated control changed deadline: first=%+v repeat=%+v", s, r)
+		}
+	}
+	return s
+}
+
+// checkCancellationDeadline also anchors the selection to its protected record.
+// Startup failure can expire before that record is writable; its supervision
+// tests use checkCancellationSelection without claiming durable control proof.
+// Future tests MUST reuse it instead of duplicating it; see docs/architecture-test-harness.md.
+func (c *cursorSession) checkCancellationDeadline(t *testing.T, repeated bool) cancellationSnapshot {
+	t.Helper()
+	s := c.checkCancellationSelection(t, repeated)
+	var consumed time.Time
+	for _, r := range c.records(t) {
+		if r.Kind == "input_control" && r.Data.ConsumedAt.Equal(s.at) {
+			consumed = r.Data.ConsumedAt
+			break
+		}
+	}
+	s.anchor(t, consumed)
+	return s
+}
+
+// controllerOutcome returns the primary result and its pre-cleanup observation time.
+// Future tests MUST reuse it instead of duplicating it; see docs/architecture-test-harness.md.
+func (c *cursorSession) controllerOutcome(t *testing.T) (time.Time, error) {
+	t.Helper()
+	c.controllerReturnMu.Lock()
+	defer c.controllerReturnMu.Unlock()
+	if !c.controllerReturned {
+		t.Fatal("controller return was not observed before cleanup")
+	}
+	return c.controllerReturnedAt, c.controllerErr
+}
+
+// checkControllerTimeout requires a primary timeout and returns its observation time.
+// Future tests MUST reuse it instead of duplicating it; see docs/architecture-test-harness.md.
+func (c *cursorSession) checkControllerTimeout(t *testing.T) time.Time {
+	t.Helper()
+	at, err := c.controllerOutcome(t)
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("controller lost primary timeout before cleanup: %v", err)
+	}
+	return at
 }
 
 func (c *cursorSession) captureFailure(t *testing.T, label string) {
@@ -188,13 +304,7 @@ func beginConfiguredCursorSession(t *testing.T, options Options, scenario cursor
 	}
 	c := &cursorSession{e: e, master: master, pane: &observedWire{}, done: make(chan error, 1)}
 	options.Runtime = e.runtime.Program
-	observe := options.beforeControllerCleanup
-	options.beforeControllerCleanup = func(err error) {
-		c.observeControllerReturn(err)
-		if observe != nil {
-			observe(err)
-		}
-	}
+	c.observeController(&options)
 	go func() {
 		c.done <- runWithInput(options, slave, c.pane, opener, starter, afterRecoveryReport...)
 	}()

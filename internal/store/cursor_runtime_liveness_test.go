@@ -279,6 +279,8 @@ func TestFailedCursorRuntimeMissingDoesNotWaitForWriter(t *testing.T) {
 	}
 	before := e.f.rawColumns(row.InstanceID)
 	request := e.read(t, "held")
+	// b.svg: keep the production budget for the held-writer busy assertion.
+	e.f.s = e.f.s.WithImmediateWorkBudgetForTest(0)
 	db, err := sql.Open("sqlite", e.f.path)
 	if err != nil {
 		t.Fatal(err)

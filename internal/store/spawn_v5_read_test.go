@@ -21,14 +21,16 @@ import (
 // goodToken is a well-formed launch token: 16 lowercase hex characters.
 const goodToken = "0123456789abcdef"
 
-// v5Store is a temp store opened for the test, with its path for apitest seeding.
+// v5Store owns a temp store; s is its borrowed incidental-work view.
 type v5Store struct {
-	t    *testing.T
-	path string
-	s    *store.Store
+	t     *testing.T
+	path  string
+	s     *store.Store
+	owner *store.Store
 }
 
-// newV5Store creates a fresh store in a temp dir and opens it for the test.
+// newV5Store is required for external tests; owner controls Close. Before observers, use
+// WithImmediateWorkBudgetForTest(0) for deadline/busy or commit-outcome subjects; other injected errors may stay long.
 func newV5Store(t *testing.T) *v5Store {
 	t.Helper()
 	path, err := apitest.InitStore(filepath.Join(t.TempDir(), "state.db"))
@@ -40,7 +42,8 @@ func newV5Store(t *testing.T) *v5Store {
 		t.Fatalf("store.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	return &v5Store{t: t, path: path, s: s}
+	// b.svg: ordinary fixture operations test facts, not the one-second allowance.
+	return &v5Store{t: t, path: path, s: s.WithImmediateWorkBudgetForTest(30 * time.Second), owner: s}
 }
 
 // seed seeds one row through apitest.SeedSpawn and returns its id.
