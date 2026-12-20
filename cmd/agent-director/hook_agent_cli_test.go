@@ -253,7 +253,7 @@ func TestHookCLITimeoutWithoutValueTakesNextArgument(t *testing.T) {
 }
 
 // TestHookCLIAgentWithTimeoutHonoursEitherOrder: a relayed Codex
-// PermissionRequest ends with its timeout deny after the --timeout N the
+// PermissionRequest ends at the --timeout N the
 // line carries, in either order and past an unknown argument. The home's relay
 // window is a day, so a hook that lost N would outlive gateHookDeadline.
 func TestHookCLIAgentWithTimeoutHonoursEitherOrder(t *testing.T) {
@@ -266,20 +266,18 @@ func TestHookCLIAgentWithTimeoutHonoursEitherOrder(t *testing.T) {
 		"timeout_after_positional":   {"--agent", "codex", "stray", "--timeout", timeout},
 	}
 	fakeDir := buildFakeTmux(t)
-	deny := hook.EncodeDecision(hook.EventNamePermissionRequest, "deny", "") + "\n"
 	for name, args := range cases {
 		t.Run(name, func(t *testing.T) {
 			h := gateHome{home: t.TempDir(), fakeDir: fakeDir}
 			const id = "id-agent-timeout"
 			h.seedAgentRow(t, id, "codex", hook.RelayModeOn)
 
-			if out := h.hookArgs(t, id, hook.RelayModeOn, payload, args...); out != deny {
-				t.Errorf("stdout = %q; want %q", out, deny)
-			}
+			// b.zgv: the child clock is real, so validate silent cuts against its row.
+			out := h.hookArgs(t, id, hook.RelayModeOn, payload, args...)
+			assertOneRelayTimeoutOutcome(t, h.home, id, out)
 			if got := h.row(t, id).State; got != store.StateCheckPermission {
 				t.Errorf("state = %q; want %q", got, store.StateCheckPermission)
 			}
-			assertOneTimeoutDeny(t, h.home, id)
 		})
 	}
 }
@@ -389,12 +387,11 @@ func TestHookCLIPermissionPayloadLimitFm1(t *testing.T) {
 
 					out := h.hookArgs(t, id, relay, string(raw), "--agent", agent, "--timeout", strconv.Itoa(gateRelayTimeoutSeconds))
 
-					wantOut := ""
 					if !over && relay == hook.RelayModeOn {
-						wantOut = hook.EncodeDecision(hook.EventNamePermissionRequest, "deny", "") + "\n"
-					}
-					if out != wantOut {
-						t.Errorf("stdout = %q; want %q", out, wantOut)
+						// b.zgv: the within-limit relay must record the outcome authorizing stdout.
+						assertOneRelayTimeoutOutcome(t, h.home, id, out)
+					} else if out != "" {
+						t.Errorf("stdout = %q; want empty", out)
 					}
 					row := h.row(t, id)
 					st := openDBForRead(t, h.home)

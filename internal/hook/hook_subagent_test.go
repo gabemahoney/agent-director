@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/hook"
@@ -257,22 +258,31 @@ func TestSubagentOrdinaryHookApplies(t *testing.T) {
 // agent_id from the row's agent still records its request, with that agent_id
 // (b.146 rule 2), and answers.
 func TestSubagentRelayedPermissionRequestRelays(t *testing.T) {
-	const id = "sub-relay"
-	st, _ := seedAgentRow(t, id, store.StateWorking)
-	payload, _, _ := subPayload(t, "permission-request.json", map[string]any{"agent_id": "a1d2e3f4a5b6c7d8"})
-	before := len(readTrailLines(t, trailFile()))
-	hc := hookConfig(envWith(id), agentParent(t, st, id))
-	hc.RelayTimeout = 10 * time.Second
+	// b.zgv: virtualize SQLite timers too, retaining the strict timeout response.
+	synctest.Test(t, func(t *testing.T) {
+		const id = "sub-relay"
+		st, _ := seedAgentRow(t, id, store.StateWorking)
+		payload, _, _ := subPayload(t, "permission-request.json", map[string]any{"agent_id": "a1d2e3f4a5b6c7d8"})
+		before := len(readTrailLines(t, trailFile()))
+		hc := hookConfig(envWith(id), agentParent(t, st, id))
+		hc.RelayTimeout = 10 * time.Second
 
-	var stdout bytes.Buffer
-	if err := hook.Handle(context.Background(), bytes.NewReader(payload), &stdout, st, hc, newSilentLogger()); err != nil {
-		t.Fatalf("Handle: %v; want nil", err)
-	}
+		var stdout bytes.Buffer
+		if err := hook.Handle(context.Background(), bytes.NewReader(payload), &stdout, st, hc, newSilentLogger()); err != nil {
+			t.Fatalf("Handle: %v; want nil", err)
+		}
 
-	rows, err := st.PermissionRequestsForSpawn(id)
-	if err != nil || len(rows) != 1 || rows[0].AgentID != "a1d2e3f4a5b6c7d8" {
-		t.Errorf("permission requests = %+v (err %v); want 1 recorded with agent_id a1d2e3f4a5b6c7d8", rows, err)
-	}
-	assertDenyEnvelope(t, &stdout) // the relay's timeout answer
-	assertNoIgnored(t, before, id)
+		rows, err := st.PermissionRequestsForSpawn(id)
+		if err != nil || len(rows) != 1 || rows[0].AgentID != "a1d2e3f4a5b6c7d8" {
+			t.Fatalf("permission requests = %+v (err %v); want 1 recorded with agent_id a1d2e3f4a5b6c7d8", rows, err)
+		}
+		if want := hook.EncodeDecision(hook.EventNamePermissionRequest, "deny", "") + "\n"; stdout.String() != want {
+			t.Errorf("stdout = %q; want exact timeout deny %q", stdout.String(), want)
+		}
+		if pr := rows[0]; pr.Decision != "deny" || pr.DecisionReason != store.DecisionReasonTimeout ||
+			pr.DecisionOrigin != store.DecisionOriginTimeout || pr.DeliveredAt.IsZero() || pr.ResponseState != store.ResponseRelayClaimed {
+			t.Errorf("request = %+v; want deny/timeout with its committed relay claim", pr)
+		}
+		assertNoIgnored(t, before, id)
+	})
 }

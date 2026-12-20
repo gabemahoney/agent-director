@@ -31,7 +31,7 @@ import (
 const gateHookDeadline = 30 * time.Second
 
 // gateRelayTimeoutSeconds is the relay window a relay-on home configures, so an
-// applied relayed PermissionRequest ends on its own with the timeout deny: its
+// applied relayed PermissionRequest ends on its own at the timeout: its
 // poll ends 3 s before its kill (the 2 s reserve and the deny's 1 s lead,
 // b.146 rule 4), a second after its start.
 const gateRelayTimeoutSeconds = 4
@@ -434,14 +434,13 @@ func TestHookGateCLIForeignPaneIgnored(t *testing.T) {
 // (relay on) leave the log empty. SR-22.9: no resolver walk and no tmux call
 // on the hook path. The control first proves the fake logs every socket-form
 // call to FAKE_TMUX_LOG, so an empty log is not vacuous. The relayed request
-// ends with its timeout deny, acked, the row left in check_permission (b.146
-// rule 3), counted from the relay window or from the --timeout spawn writes on
+// ends with its timeout deny or a silent cut, the row left in check_permission
+// (b.146 rule 3), counted from the relay window or from the --timeout spawn writes on
 // the hook's entry (rule 4), which wins over the window.
 func TestHookGateCLINoTmuxCall(t *testing.T) {
 	fakeDir := buildFakeTmux(t)
 	assertFakeTmuxLogs(t, fakeDir)
 
-	deny := hook.EncodeDecision(hook.EventNamePermissionRequest, "deny", "") + "\n"
 	const pr = `{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"ls"}}`
 	cases := []struct {
 		name       string
@@ -451,7 +450,7 @@ func TestHookGateCLINoTmuxCall(t *testing.T) {
 		args       []string // after the hook verb
 		wantStdout string
 		wantState  string
-		wantDenied bool // a stored request decided deny/timeout and acked (the relay flow ran)
+		wantRelay  bool // one recorded request, with the timeout's output and durable outcome checked together
 	}{
 		{
 			name:       "session_start",
@@ -462,32 +461,29 @@ func TestHookGateCLINoTmuxCall(t *testing.T) {
 			wantState:  store.StateWaiting,
 		},
 		{
-			name:       "relayed_permission_request",
-			relayMode:  hook.RelayModeOn,
-			payload:    pr,
-			window:     true,
-			wantStdout: deny,
-			wantState:  store.StateCheckPermission,
-			wantDenied: true,
+			name:      "relayed_permission_request",
+			relayMode: hook.RelayModeOn,
+			payload:   pr,
+			window:    true,
+			wantState: store.StateCheckPermission,
+			wantRelay: true,
 		},
 		{
-			name:       "relayed_permission_request_with_timeout_arg",
-			relayMode:  hook.RelayModeOn,
-			payload:    pr,
-			args:       []string{"--timeout", strconv.Itoa(gateRelayTimeoutSeconds)},
-			wantStdout: deny,
-			wantState:  store.StateCheckPermission,
-			wantDenied: true,
+			name:      "relayed_permission_request_with_timeout_arg",
+			relayMode: hook.RelayModeOn,
+			payload:   pr,
+			args:      []string{"--timeout", strconv.Itoa(gateRelayTimeoutSeconds)},
+			wantState: store.StateCheckPermission,
+			wantRelay: true,
 		},
 		{
-			name:       "relayed_permission_request_unparseable_timeout_arg_reads_the_window",
-			relayMode:  hook.RelayModeOn,
-			payload:    pr,
-			window:     true,
-			args:       []string{"--timeout", "soon"},
-			wantStdout: deny,
-			wantState:  store.StateCheckPermission,
-			wantDenied: true,
+			name:      "relayed_permission_request_unparseable_timeout_arg_reads_the_window",
+			relayMode: hook.RelayModeOn,
+			payload:   pr,
+			window:    true,
+			args:      []string{"--timeout", "soon"},
+			wantState: store.StateCheckPermission,
+			wantRelay: true,
 		},
 	}
 	for _, tc := range cases {
@@ -500,14 +496,14 @@ func TestHookGateCLINoTmuxCall(t *testing.T) {
 			}
 
 			// h.hookArgs asserts the fake's log is empty after the hook.
-			if out := h.hookArgs(t, id, tc.relayMode, tc.payload, tc.args...); out != tc.wantStdout {
+			out := h.hookArgs(t, id, tc.relayMode, tc.payload, tc.args...)
+			if tc.wantRelay {
+				assertOneRelayTimeoutOutcome(t, h.home, id, out)
+			} else if out != tc.wantStdout {
 				t.Errorf("stdout = %q; want %q", out, tc.wantStdout)
 			}
 			if got := h.row(t, id).State; got != tc.wantState {
 				t.Errorf("state = %q; want %q (the hook applied)", got, tc.wantState)
-			}
-			if tc.wantDenied {
-				assertOneTimeoutDeny(t, h.home, id)
 			}
 		})
 	}
@@ -540,10 +536,9 @@ func writeRelayTimeout(t *testing.T, home string) {
 	}
 }
 
-// assertOneTimeoutDeny checks id holds exactly one permission request, decided
-// deny for timeout and acked, recorded with the hook's own identity: the gated
-// first write applied and the relay flow ran to its end (b.146 rules 2, 3).
-func assertOneTimeoutDeny(t *testing.T, home, id string) {
+// b.zgv: a subprocess timeout may commit late or be cut before COMMIT. Check its
+// output and durable row together; a printed deny always requires its own ack.
+func assertOneRelayTimeoutOutcome(t *testing.T, home, id, stdout string) store.PermissionRow {
 	t.Helper()
 	st, err := store.Open(stateDB(home))
 	if err != nil {
@@ -554,10 +549,26 @@ func assertOneTimeoutDeny(t *testing.T, home, id string) {
 	if err != nil {
 		t.Fatalf("PermissionRequestsForSpawn: %v", err)
 	}
-	if len(reqs) != 1 || reqs[0].Decision != "deny" || reqs[0].DecisionReason != store.DecisionReasonTimeout ||
-		reqs[0].DeliveredAt.IsZero() || reqs[0].Hook.PID <= 0 || reqs[0].Hook.Starttime == "" || reqs[0].PreV7() {
-		t.Errorf("permission requests = %+v; want one decided deny/%s, acked, with its hook's identity", reqs, store.DecisionReasonTimeout)
+	if len(reqs) != 1 {
+		t.Fatalf("permission requests = %+v; want exactly one recorded timeout request", reqs)
 	}
+	pr := reqs[0]
+	if pr.Hook.PID <= 0 || pr.Hook.Starttime == "" || pr.PreV7() {
+		t.Fatalf("request = %+v; want the relay hook's recorded identity", pr)
+	}
+	deny := hook.EncodeDecision(hook.EventNamePermissionRequest, "deny", "") + "\n"
+	if stdout != "" && stdout != deny {
+		t.Fatalf("timeout stdout = %q; want exactly %q or empty after a cut", stdout, deny)
+	}
+	committed := pr.Decision == "deny" && pr.DecisionReason == store.DecisionReasonTimeout &&
+		pr.DecisionOrigin == store.DecisionOriginTimeout && !pr.DecidedAt.IsZero() &&
+		!pr.DeliveredAt.IsZero() && pr.ResponseState == store.ResponseRelayClaimed
+	undecided := pr.Decision == "" && pr.DecisionReason == "" && pr.DecisionOrigin == "" &&
+		pr.DecidedAt.IsZero() && pr.DeliveredAt.IsZero() && pr.ResponseState == ""
+	if !committed && !(stdout == "" && undecided) {
+		t.Fatalf("timeout stdout = %q, request = %+v; want deny/timeout/acked, or silent and undecided/unacked", stdout, pr)
+	}
+	return pr
 }
 
 // gateWaitInside is how far inside its pending grace period the waiting case's

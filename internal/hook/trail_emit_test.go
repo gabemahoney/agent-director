@@ -24,6 +24,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/sandboxguard"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
+	"github.com/gabemahoney/agent-director/internal/trail"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
@@ -40,6 +41,16 @@ func TestMain(m *testing.M) {
 	trailTestHome = d
 	if err := os.Setenv("HOME", d); err != nil {
 		panic("TestMain: Setenv: " + err.Error())
+	}
+	if os.Getenv(gateFailOpenChildEnv) == "" {
+		// b.zgv: a cancelable emit starts the singleton worker outside every bubble.
+		// The unwritable-trail child must instead resolve its own fault-injection HOME.
+		ctx, cancel := context.WithCancel(context.Background())
+		err := trail.Emit(ctx, "ad.test.synctest_warmup", nil)
+		cancel()
+		if err != nil {
+			panic("TestMain: start trail worker: " + err.Error())
+		}
 	}
 	os.Exit(m.Run())
 }
