@@ -125,6 +125,8 @@ func TestBoundedResultAbandonTerminalFlag(t *testing.T) {
 	id := f.seed(store.StateWorking, "", append(rowVersionSeed(), apitest.WithAgent(store.AgentCodex))...)
 	row := stampEvidence(t, f, id)
 	exit := store.ProcessExit{PID: row.Identity.PanePID, Start: row.Identity.PaneStarttime, AtMillis: evidenceSeedMs + 1000}
+	// b.svg: this deadline subject keeps the production budget.
+	f.s = f.s.WithImmediateWorkBudgetForTest(0)
 	observe := func(hold func()) func() {
 		return store.ObservePromptRowsForTest(t, f.s, f.path, nil, nil, func(_ context.Context, q string) {
 			if strings.HasPrefix(q, "SELECT process_evidence IS NOT NULL") {

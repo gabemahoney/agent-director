@@ -685,6 +685,7 @@ func TestInputProofSharedReadDoesNotQueueBehindNativeCommit(t *testing.T) {
 				return nil
 			})
 			done := make(chan error, 1)
+			// b.svg: keep the original store configuration; the API one-second proof context bounds the held COMMIT.
 			go func() {
 				var err error
 				switch verb {

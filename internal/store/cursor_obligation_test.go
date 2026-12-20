@@ -304,7 +304,8 @@ func TestCursorProofExactRawAtomicLedgerAndReopen(t *testing.T) {
 				t.Fatalf("outcome semantics: %+v", pr)
 			}
 			mark := store.TrailMark(t)
-			if err := s.CommitCursorProof(p, true, cursorTrailCheck); err != nil {
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			if err := s.WithImmediateWorkBudgetForTest(30*time.Second).CommitCursorProof(p, true, cursorTrailCheck); err != nil {
 				t.Fatal(err)
 			}
 			if pr != e.read(t, "target") || other != e.read(t, "independent") || len(e.events(t, mark)) != 0 {
@@ -326,7 +327,8 @@ func TestCursorProofExactRawAtomicLedgerAndReopen(t *testing.T) {
 			}
 			p.ID = "proof-two"
 			p.Raw = append([]byte("\t"), p.Raw...)
-			if err := s.CommitCursorProof(p, true, cursorTrailCheck); err != nil {
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			if err := s.WithImmediateWorkBudgetForTest(30*time.Second).CommitCursorProof(p, true, cursorTrailCheck); err != nil {
 				t.Fatalf("distinct valid event: %v", err)
 			}
 			if _, err := s.ReadCursorProof(e.b.Connection, "proof-one"); err != nil {
@@ -335,7 +337,8 @@ func TestCursorProofExactRawAtomicLedgerAndReopen(t *testing.T) {
 			if got, err := s.ReadCursorProof(e.b.Connection, p.ID); err != nil || !bytes.Equal(got.Raw, p.Raw) {
 				t.Fatalf("second proof lost: %+v %v", got, err)
 			}
-			if ok, err := s.ClaimCursorPaneAnswer(e.b, "target", "allow", e.until, 0, cursorTrailCheck); err != nil || ok {
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			if ok, err := s.WithImmediateWorkBudgetForTest(30*time.Second).ClaimCursorPaneAnswer(e.b, "target", "allow", e.until, 0, cursorTrailCheck); err != nil || ok {
 				t.Fatalf("proof granted response authority: %v %v", ok, err)
 			}
 		})
@@ -348,6 +351,8 @@ func TestCursorProofLedgerRollsBackWithRequest(t *testing.T) {
 			e := newCursorTrailEnv(t)
 			e.insert(t, "target")
 			before := e.read(t, "target")
+			// b.svg: pin production commit outcomes in the rollback/lost-result cells.
+			e.f.s = e.f.s.WithImmediateWorkBudgetForTest(0)
 			row, err := e.f.s.GetSpawn(e.b.InstanceID)
 			if err != nil {
 				t.Fatal(err)
@@ -393,6 +398,8 @@ func TestCursorProofRefusesAmbiguousRawSource(t *testing.T) {
 			e.insert(t, "target")
 			before := e.read(t, "target")
 			p := e.proof("ambiguous", "target", true)
+			// b.svg: preserve the original budget for these raw-proof refusals.
+			e.f.s = e.f.s.WithImmediateWorkBudgetForTest(0)
 			switch field {
 			case "session":
 				p.Raw = bytes.Replace(p.Raw, []byte(`"sessionId"`), []byte(`"sessionId":"wrong","sessionId"`), 1)

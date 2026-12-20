@@ -48,7 +48,8 @@ func TestFamilyPromptReadOnlyAndBusy(t *testing.T) {
 			// Request A, the row's display metadata and both version counters must
 			// remain untouched by later family reads, as must the other row's proof.
 			at := a.SettledAt.Add(time.Second)
-			out, err := s.ObserveNeedsIntelligenceOutcome(owner, []PermissionSample{
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			out, err := s.WithImmediateWorkBudgetForTest(30*time.Second).ObserveNeedsIntelligenceOutcome(owner, []PermissionSample{
 				{Request: a, FallbackAt: a.SettledAt, Basis: FallbackDeadline}, {Request: b},
 			}, at, SettleRead{})
 			if err != nil || !out.Committed {
@@ -66,7 +67,8 @@ func TestFamilyPromptReadOnlyAndBusy(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				out, err = s.ObserveIdleScreenOutcome(row, PaneSample{SHA256: "unchanged-family-pane"}, at.Add(offset), time.Minute, SettleRead{})
+				// b.svg: execution time is incidental; keep zero-wait admission.
+				out, err = s.WithImmediateWorkBudgetForTest(30*time.Second).ObserveIdleScreenOutcome(row, PaneSample{SHA256: "unchanged-family-pane"}, at.Add(offset), time.Minute, SettleRead{})
 				if err != nil || !out.Committed {
 					t.Fatalf("seed pane observation = %+v, %v; want committed", out, err)
 				}

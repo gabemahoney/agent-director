@@ -29,6 +29,8 @@ func TestCursorMissingNativeCommitDeadline(t *testing.T) {
 			defer func() { unblock(); timer.Stop() }()
 			var commits atomic.Int32
 			block := func() { close(entered); <-release }
+			// b.svg: this deadline subject keeps the production budget.
+			e.f.s = e.f.s.WithImmediateWorkBudgetForTest(0)
 			store.ObserveDecisionBoundaryForTest(t, e.f.s, e.f.path, func(ctx context.Context, q string) error {
 				if q == "COMMIT" {
 					commits.Add(1)

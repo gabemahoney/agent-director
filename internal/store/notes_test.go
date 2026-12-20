@@ -36,7 +36,8 @@ func NotesFinishForTest(t *testing.T, s *Store, id string) Spawn { return busyLa
 // wantNotes checks exact stored text; future store Notes read tests must reuse it.
 func wantNotes(t *testing.T, s *Store, id, want string) {
 	t.Helper()
-	got, err := s.ReadNotes(id, 0)
+	// b.svg: execution time is incidental; keep zero-wait admission.
+	got, err := s.WithImmediateWorkBudgetForTest(30*time.Second).ReadNotes(id, 0)
 	if err != nil || got != want {
 		t.Fatalf("ReadNotes = %q, %v; want %q", got, err, want)
 	}
@@ -313,7 +314,8 @@ func TestNotesDeletion(t *testing.T) {
 			}
 			busyLaunchWantCount(t, s, 0, `SELECT count(*) FROM notes WHERE instance_id=?`, id)
 			wantNotes(t, s, other, "other Row")
-			if _, err := s.ReadNotes(id, 0); !errors.Is(err, ErrSpawnNotFound) {
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			if _, err := s.WithImmediateWorkBudgetForTest(30*time.Second).ReadNotes(id, 0); !errors.Is(err, ErrSpawnNotFound) {
 				t.Fatalf("deleted Row = %v", err)
 			}
 			// Busy-send immutable capability snapshots/history survive deletion.
@@ -360,7 +362,8 @@ func TestNotesReadBindingFailures(t *testing.T) {
 		})
 	}
 	s, _ := openTempStore(t)
-	if got, err := s.ReadNotes("missing", 0); got != "" || !errors.Is(err, ErrSpawnNotFound) {
+	// b.svg: execution time is incidental; keep zero-wait admission.
+	if got, err := s.WithImmediateWorkBudgetForTest(30*time.Second).ReadNotes("missing", 0); got != "" || !errors.Is(err, ErrSpawnNotFound) {
 		t.Fatalf("missing Row = %q, %v; want ErrSpawnNotFound", got, err)
 	}
 }
@@ -394,7 +397,8 @@ func TestNotesReadSnapshot(t *testing.T) {
 					t.Error(err)
 				}
 			}()
-			got, readErr := s.ReadNotes(id, 0)
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			got, readErr := s.WithImmediateWorkBudgetForTest(30*time.Second).ReadNotes(id, 0)
 			select {
 			case err := <-writeResult:
 				if err != nil {
@@ -447,7 +451,8 @@ func TestNotesReadErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.ReadNotes(id, 0)
+	// b.svg: execution time is incidental; keep zero-wait admission.
+	got, err := s.WithImmediateWorkBudgetForTest(30*time.Second).ReadNotes(id, 0)
 	if got != "" || !errors.Is(err, poison) || strings.Contains(err.Error(), notesText) {
 		t.Fatalf("SQL diagnostic not safely propagated: %q, %v", got, err)
 	}
