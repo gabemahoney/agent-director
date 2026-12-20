@@ -689,13 +689,17 @@ func TestInputProofSharedReadDoesNotQueueBehindNativeCommit(t *testing.T) {
 				var err error
 				switch verb {
 				case "status":
-					_, err = api.Status(f.s, api.RelayView{}, row.InstanceID)
+					// b.svg: incidental API work borrows after the observer replaced the pool.
+					_, err = api.Status(f.s.WithImmediateWorkBudgetForTest(30*time.Second), api.RelayView{}, row.InstanceID)
 				case "get":
-					_, err = api.Get(f.s, api.RelayView{}, row.InstanceID)
+					// b.svg: incidental API work borrows after the observer replaced the pool.
+					_, err = api.Get(f.s.WithImmediateWorkBudgetForTest(30*time.Second), api.RelayView{}, row.InstanceID)
 				case "list":
-					_, err = api.List(f.s, api.RelayView{}, api.ListParams{})
+					// b.svg: incidental API work borrows after the observer replaced the pool.
+					_, err = api.List(f.s.WithImmediateWorkBudgetForTest(30*time.Second), api.RelayView{}, api.ListParams{})
 				case "find-missing":
-					_, err = api.FindMissing(context.Background(), f.s, nil, nil, time.Minute, time.Second, time.Now, nil)
+					// b.svg: incidental API work borrows after the observer replaced the pool.
+					_, err = api.FindMissing(context.Background(), f.s.WithImmediateWorkBudgetForTest(30*time.Second), nil, nil, time.Minute, time.Second, time.Now, nil)
 				}
 				done <- err
 			}()

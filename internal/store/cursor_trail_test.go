@@ -13,6 +13,104 @@ import (
 	"github.com/gabemahoney/agent-director/internal/store"
 )
 
+// b.svg: incidental process-evidence writes must survive a COMMIT that outlasts
+// the production zero-wait operation budget.
+func TestProcessEvidenceIncidentalBudgetSurvivesSlowCommit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("deliberately holds COMMIT beyond the production one-second budget")
+	}
+	f := newV5Store(t)
+	id := f.seed(store.StateWorking, "", rowVersionSeed()...)
+	sampled := stampEvidence(t, f, id)
+	record, ok := sampled.ProcessEvidenceAfter(store.ProcessAttempt{
+		PID: sampled.Identity.PanePID, Start: sampled.Identity.PaneStarttime, Value: store.ProcessAlive,
+	}, evidenceSeedMs+1000)
+	if !ok {
+		t.Fatal("recorded process produced no newer evidence")
+	}
+
+	const hold = 1250 * time.Millisecond
+	const watchdog = 10 * time.Second
+	entered, release := make(chan struct{}), make(chan struct{})
+	held := make(chan time.Duration, 1)
+	var enter, releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	store.BeforeCursorTrailExecForTest(t, f.s, f.path, func(query string) {
+		if query == "COMMIT" {
+			enter.Do(func() {
+				start := time.Now()
+				timer := time.NewTimer(hold)
+				defer timer.Stop()
+				close(entered)
+				select {
+				case <-timer.C:
+				case <-release:
+				}
+				held <- time.Since(start)
+			})
+		}
+	})
+	var drainOnce sync.Once
+	var drainErr error
+	drain := func() {
+		unblock()
+		drainOnce.Do(func() {
+			// The hook returning is not the native COMMIT finishing. Reacquire
+			// this observed store's operation slot and connection before asserting.
+			_, drainErr = f.s.GetSpawnWithin(id, watchdog)
+			if drainErr != nil {
+				t.Errorf("drain process-evidence operation: %v", drainErr)
+			}
+		})
+	}
+	defer drain()
+	result, err := f.s.RecordProcessEvidence(sampled, record)
+
+	// An early operation-guard result must not release the hold early.
+	entryTimer := time.NewTimer(watchdog)
+	defer entryTimer.Stop()
+	var reached bool
+	select {
+	case <-entered:
+		reached = true
+	case <-entryTimer.C:
+	}
+	var duration time.Duration
+	if reached {
+		joinTimer := time.NewTimer(watchdog)
+		defer joinTimer.Stop()
+		select {
+		case duration = <-held:
+		case <-joinTimer.C:
+		}
+	}
+	drain()
+	if !reached {
+		t.Error("process-evidence COMMIT was not reached")
+	}
+	if duration < hold {
+		t.Errorf("COMMIT hold = %v; want at least %v", duration, hold)
+	}
+	if err != nil || result != store.CondApplied {
+		t.Errorf("RecordProcessEvidence = %v, %v; want CondApplied, nil", result, err)
+	}
+	if drainErr != nil {
+		return
+	}
+	peer, openErr := store.Open(f.path)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	defer peer.Close()
+	persisted, readErr := peer.GetSpawnWithin(id, watchdog)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if persisted.ProcessEvidence != record {
+		t.Errorf("persisted process evidence = %q; want %q", persisted.ProcessEvidence, record)
+	}
+}
+
 func TestCursorNativeReturningRowsCannotPublishLateAck(t *testing.T) {
 	e := newCursorTrailEnv(t)
 	e.insert(t, "late-ack")

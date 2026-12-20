@@ -312,7 +312,7 @@ func TestCursorLoadedStorageFailureDoesNotPartiallyPublish(t *testing.T) {
 			b.SessionID = row.SessionID
 			before := hgColumns(t, f, row.InstanceID)
 			if kind == "closed store" {
-				if err := f.s.Close(); err != nil {
+				if err := f.owner.Close(); err != nil {
 					t.Fatal(err)
 				}
 			} else if kind == "SQL abort" {

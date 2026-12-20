@@ -55,11 +55,13 @@ func TestDisplayCommittedExitReportedDuringCleanup(t *testing.T) {
 				out := map[string]projection{}
 				switch verb {
 				case "status":
-					r, err := api.Status(s, view, id)
+					// b.svg: derive the incidental view when read runs, after observer installation.
+					r, err := api.Status(s.WithImmediateWorkBudgetForTest(30*time.Second), view, id)
 					out[id] = projection{r.State, r.FamilyState, r.StateDetail}
 					return out, err
 				case "get":
-					r, err := api.Get(s, view, id)
+					// b.svg: derive the incidental view when read runs, after observer installation.
+					r, err := api.Get(s.WithImmediateWorkBudgetForTest(30*time.Second), view, id)
 					familyUnknown = r.FamilyOutstandingPrompts == nil
 					// b.5to D6: this fixture is stored relay-on, so its own
 					// known-empty array survives the busy Family read (D4).
@@ -73,7 +75,8 @@ func TestDisplayCommittedExitReportedDuringCleanup(t *testing.T) {
 					out[id] = projection{r.State, r.FamilyState, r.StateDetail}
 					return out, err
 				default:
-					r, err := api.List(s, view, api.ListParams{})
+					// b.svg: derive the incidental view when read runs, after observer installation.
+					r, err := api.List(s.WithImmediateWorkBudgetForTest(30*time.Second), view, api.ListParams{})
 					familyUnknown = true
 					for _, row := range r.Spawns {
 						familyUnknown = familyUnknown && row.PromptMarker == nil
@@ -98,7 +101,8 @@ func TestDisplayCommittedExitReportedDuringCleanup(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if applied, err := s.SetLivenessNoteIfSameLife(id, row.Snapshot, "probe_eacces"); err != nil || applied != store.CondApplied {
+				// b.svg: execution time is incidental; keep zero-wait admission.
+				if applied, err := s.WithImmediateWorkBudgetForTest(30*time.Second).SetLivenessNoteIfSameLife(id, row.Snapshot, "probe_eacces"); err != nil || applied != store.CondApplied {
 					t.Fatalf("seed liveness note: %v %v", applied, err)
 				}
 				noted, err = s.GetSpawn(id)

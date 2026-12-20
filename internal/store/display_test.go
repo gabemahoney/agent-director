@@ -63,7 +63,8 @@ func TestDisplayFamilyRefreshFailureAtomic(t *testing.T) {
 							t.Fatal(err)
 						}
 						shown = commitUnlessBusy(t, func() (store.DisplayDetail, error) {
-							d, families, err := s.ObserveIdleScreen(row, store.PaneSample{SHA256: "unchanged-pane"}, now, time.Minute, store.SettleRead{})
+							// b.svg: execution time is incidental; keep zero-wait admission.
+							d, families, err := s.WithImmediateWorkBudgetForTest(30*time.Second).ObserveIdleScreen(row, store.PaneSample{SHA256: "unchanged-pane"}, now, time.Minute, store.SettleRead{})
 							if families != nil {
 								t.Errorf("raw working sample changed no contribution, yet returned families %v", families)
 							}
@@ -138,11 +139,16 @@ func TestDisplayFamilyRefreshFailureAtomic(t *testing.T) {
 				// Both store observer entry points may receive a row whose raw
 				// state no longer qualifies; each must atomically clear its display.
 				repeatBusy := failure == "family refresh" || failure == "family read" || failure == "none"
+				// b.svg: keep production at failure cut points; the successful cell borrows longer.
+				subject := s
+				if failure == "none" {
+					subject = s.WithImmediateWorkBudgetForTest(30 * time.Second)
+				}
 				_, _, attempted := apitest.RepeatUntilCommitted(func() bool {
 					if observer == "permission" {
-						got, families, err = s.ObserveNeedsIntelligence(row, samples, now.Add(time.Hour), store.SettleRead{})
+						got, families, err = subject.ObserveNeedsIntelligence(row, samples, now.Add(time.Hour), store.SettleRead{})
 					} else {
-						got, families, err = s.ObserveIdleScreen(row, store.PaneSample{}, now.Add(time.Hour), time.Second, store.SettleRead{})
+						got, families, err = subject.ObserveIdleScreen(row, store.PaneSample{}, now.Add(time.Hour), time.Second, store.SettleRead{})
 					}
 					return !repeatBusy || !errors.Is(err, store.ErrStoreBusy)
 				})
@@ -257,7 +263,8 @@ func (e *cursorTrailEnv) showStoredDisplay(t *testing.T, raw string) {
 func observeUnlessBusy(t *testing.T, s *store.Store, row store.Spawn, samples []store.PermissionSample, now time.Time) store.DisplayDetail {
 	t.Helper()
 	return commitUnlessBusy(t, func() (store.DisplayDetail, error) {
-		d, _, err := s.ObserveNeedsIntelligence(row, samples, now, store.SettleRead{})
+		// b.svg: execution time is incidental; keep zero-wait admission.
+		d, _, err := s.WithImmediateWorkBudgetForTest(30*time.Second).ObserveNeedsIntelligence(row, samples, now, store.SettleRead{})
 		return d, err
 	})
 }
@@ -380,6 +387,7 @@ func TestNeedsIntelligenceStaleSampleCannotCommit(t *testing.T) {
 			}
 			mark := store.TrailMark(t)
 			tc.change(t, s, path, id, samples[0].Request, now)
+			// b.svg: preserve the original budget for this stale-sample refusal.
 			got, _, err := s.ObserveNeedsIntelligence(row, samples, now, store.SettleRead{})
 			if err == nil || got != row.CommittedDisplay() {
 				t.Fatalf("stale observation=%+v %v; want the previous %+v", got, err, row.CommittedDisplay())
@@ -416,6 +424,7 @@ func TestNeedsIntelligenceRollbackAndNonwaitingLock(t *testing.T) {
 			// under suite load.
 			limit := store.DefaultBusyTimeoutMs * time.Millisecond / 2
 			start := time.Now()
+			// b.svg: busy and failed-write cut points retain the production budget.
 			got, _, err := s.ObserveNeedsIntelligence(row, samples, now, store.SettleRead{})
 			if elapsed := time.Since(start); elapsed >= limit {
 				t.Errorf("nonwaiting write took %s; a write that waits for the lock takes the %d ms busy timeout", elapsed, store.DefaultBusyTimeoutMs)
@@ -485,7 +494,12 @@ func TestNeedsIntelligenceReadWithoutChangeTakesNoWriteLock(t *testing.T) {
 				t.Fatal(err)
 			}
 			release := apitest.HoldWriteLock(t, path, time.Minute)
-			got, _, err := s.ObserveNeedsIntelligence(row, samples, now, store.SettleRead{})
+			// b.svg: the held-writer busy cell stays production; no-change cells borrow longer.
+			subject := s
+			if !tc.writes {
+				subject = s.WithImmediateWorkBudgetForTest(30 * time.Second)
+			}
+			got, _, err := subject.ObserveNeedsIntelligence(row, samples, now, store.SettleRead{})
 			if got != row.CommittedDisplay() || (err != nil) != tc.writes {
 				t.Fatalf("observation=%+v err=%v; want %+v, needs write lock %v", got, err, row.CommittedDisplay(), tc.writes)
 			}
@@ -523,6 +537,7 @@ func TestNeedsIntelligenceConcurrentSnapshotAndOlderClock(t *testing.T) {
 		t.Fatalf("committed clock=%+v %v; want %s %q", committed, err, samples[0].FallbackAt, samples[0].Basis)
 	}
 	for _, at := range []time.Time{now, now.Add(time.Hour)} {
+		// b.svg: preserve the original budget for these stale-snapshot refusals.
 		if _, _, err := s.ObserveNeedsIntelligence(row, samples, at, store.SettleRead{}); err == nil {
 			t.Error("observation of the row before the clock commit committed")
 		}
@@ -532,7 +547,8 @@ func TestNeedsIntelligenceConcurrentSnapshotAndOlderClock(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := []store.PermissionSample{{Request: committed, FallbackAt: now.Add(-time.Hour), Basis: store.FallbackProcess}}
-	if got, _, err := s.ObserveNeedsIntelligence(fresh, other, now.Add(time.Hour), store.SettleRead{}); err != nil || got != (store.DisplayDetail{State: store.StateCheckPermission}) {
+	// b.svg: execution time is incidental; keep zero-wait admission.
+	if got, _, err := s.WithImmediateWorkBudgetForTest(30*time.Second).ObserveNeedsIntelligence(fresh, other, now.Add(time.Hour), store.SettleRead{}); err != nil || got != (store.DisplayDetail{State: store.StateCheckPermission}) {
 		t.Errorf("later read=%+v %v; want check_permission", got, err)
 	}
 	if after, err := s.GetPermissionRequest(id, committed.RequestToken); err != nil || after != committed {
@@ -575,7 +591,8 @@ func TestPaneBaselineDecodesTolerantly(t *testing.T) {
 				t.Fatalf("read failed on the stored baseline: %v", err)
 			}
 			got := commitUnlessBusy(t, func() (store.DisplayDetail, error) {
-				d, _, err := s.ObserveIdleScreen(row, store.PaneSample{SHA256: "abc"}, now, time.Minute, store.SettleRead{})
+				// b.svg: execution time is incidental; keep zero-wait admission.
+				d, _, err := s.WithImmediateWorkBudgetForTest(30*time.Second).ObserveIdleScreen(row, store.PaneSample{SHA256: "abc"}, now, time.Minute, store.SettleRead{})
 				return d, err
 			})
 			if got.State != store.StateWorking {
@@ -646,7 +663,8 @@ func TestRawHookDuringSettlingMoveKeepsDisplay(t *testing.T) {
 			if err != nil || settled.DisplayObservation != "" {
 				t.Fatalf("settled row=%+v %v; want no observation", settled, err)
 			}
-			if got, _, err := s.ObserveNeedsIntelligence(settled, nil, now.Add(time.Second), store.SettleRead{}); err != nil || got.State != store.StateWaiting {
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			if got, _, err := s.WithImmediateWorkBudgetForTest(30*time.Second).ObserveNeedsIntelligence(settled, nil, now.Add(time.Second), store.SettleRead{}); err != nil || got.State != store.StateWaiting {
 				t.Fatalf("next read=%+v %v", got, err)
 			}
 			assertDisplayRecords(t, mark, id, displayRecord{tc.displayed, store.StateWaiting, now})
