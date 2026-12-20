@@ -164,7 +164,7 @@ func TestInputProofSharedFirstRead(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, applied, err := e.st.MarkMissingIfSameLife(r.ID, row.Snapshot); err != nil || applied != store.CondApplied {
+					if _, applied, err := readStoreForTest(e.st).MarkMissingIfSameLife(r.ID, row.Snapshot); err != nil || applied != store.CondApplied {
 						t.Fatalf("finish=%v %v", applied, err)
 					}
 				}

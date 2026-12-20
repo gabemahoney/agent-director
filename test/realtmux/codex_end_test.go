@@ -35,7 +35,8 @@ const codexSessionEndFixture = "../../internal/hook/testdata/codex-hook-payloads
 // fire.<k>.go exists (its stdout, stderr and exit status are fire.<k>.out,
 // .err and .exit, written last), and, when the file nest appears, a nested
 // stand-in started as its child with its own record directory under nested/,
-// which ends when its parent does.
+// which ends when its parent does. Ordinary input is appended to input; a
+// flushed receipt lets readiness tests assert delivery without reading the pane.
 const codexStubTail = `shell="$(getent passwd "$(id -u)" | cut -d: -f7)"
 case "${shell##*/}" in
     bash | zsh) ;;
@@ -56,7 +57,10 @@ while :; do
         fi
     fi
     [[ -z "${AD_CODEX_NESTED:-}" ]] || kill -0 "$PPID" 2>/dev/null || exit 0
-    sleep 0.02
+    # b.xdb: consume ordinary terminal input without interpreting it.
+    if IFS= read -r -t 0.02 input; then
+        [[ -z "$dir" ]] || printf '%s\n' "$input" >>"$dir/input"
+    fi
 done
 `
 
@@ -74,13 +78,13 @@ type standInPane struct {
 
 // newStandInPane spawns a Codex agent whose program is the stand-in, first on
 // PATH, and waits until it has recorded its launch.
-func newStandInPane(t *testing.T) *standInPane {
+func newStandInPane(t *testing.T, args ...string) *standInPane {
 	t.Helper()
 	f := newCodexFix(t)
 	unsetEnv(t, codexHookEnv)
 	standIn := program(t, "codex", codexStubScript)
 	onPath(t, standIn)
-	s := f.spawnCodex(t)
+	s := f.spawnCodex(t, args...)
 	p := &standInPane{codexFix: f, s: s, panePID: waitPaneRuns(t, s, standIn), rec: codexRecordOf(f.root, s.ID)}
 	p.rec.waitRecorded(t)
 	var start struct {

@@ -490,7 +490,8 @@ func TestBusySendCustodyMatrix(t *testing.T) {
 				t.Fatal(err)
 			}
 			exit := store.ProcessExit{PID: row.Identity.PanePID, Start: row.Identity.PaneStarttime, AtMillis: time.Now().UnixMilli()}
-			if _, res, recorded, err := in.s.RecoveryWrites(row).MarkMissingIfSameLifeFrom(in.id, row.Snapshot, store.EvidenceProcess, exit); err != nil ||
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			if _, res, recorded, err := in.s.WithImmediateWorkBudgetForTest(30*time.Second).RecoveryWrites(row).MarkMissingIfSameLifeFrom(in.id, row.Snapshot, store.EvidenceProcess, exit); err != nil ||
 				res != store.CondApplied || !recorded {
 				t.Fatalf("proven-exit mark %v, recorded %t, %v; want applied with the exit recorded", res, recorded, err)
 			}

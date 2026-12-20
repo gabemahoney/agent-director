@@ -174,7 +174,7 @@ func TestSendKeysLongTypedPasteRowVersion(t *testing.T) {
 							}
 							// Cursor ignores lifecycle hooks. Use the same agent-neutral
 							// versioned store write for every agent in this matrix.
-							res, err := e.st.SetLivenessNoteIfSameLife(r.ID, before.Snapshot, "changed during guarded paste")
+							res, err := readStoreForTest(e.st).SetLivenessNoteIfSameLife(r.ID, before.Snapshot, "changed during guarded paste")
 							if err != nil || res != store.CondApplied {
 								t.Fatalf("versioned row write: result=%v err=%v", res, err)
 							}

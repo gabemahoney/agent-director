@@ -27,6 +27,7 @@ import (
 
 // b.e37: resume observes the executable before its goal check and prepares
 // the new token before moving. Saved prompts never disqualify a resume.
+// b.xdb: version mismatch/failure must not skip the goal check or readiness.
 func TestResumeReadinessClassification(t *testing.T) {
 	// Serial: it owns HOME, PATH and the stand-in's process environment.
 	for _, tc := range []struct {
@@ -36,10 +37,11 @@ func TestResumeReadinessClassification(t *testing.T) {
 	}{
 		{name: "watched", version: "codex-cli 0.166.0"},
 		{name: "launch PATH", version: " \tcodex-cli 0.166.0\n", path: true},
-		{name: "unqualified", version: "codex-cli 0.166.1", reason: "version_unqualified"},
-		{name: "failed matching output", version: "codex-cli 0.166.0", status: "1", reason: "version_unqualified"},
-		{name: "timeout", timeout: true, reason: "version_unqualified"},
-		{name: "native pin", version: "codex-cli 0.159.2", reason: "version_unqualified"},
+		{name: "current version", version: "codex-cli 0.179.0"},
+		{name: "future version", version: "codex-cli 9.999.0"},
+		{name: "failed matching output", version: "codex-cli 0.166.0", status: "1"},
+		{name: "timeout", timeout: true},
+		{name: "native pin", version: "codex-cli 0.159.2"},
 		{name: "goal excludes", version: "codex-cli 0.166.0", goal: spawn.CodexGoalResult{Reason: "resume_goal", Cause: "goal_paused"}, reason: "resume_goal"},
 		{name: "unknown goal cause", version: "codex-cli 0.166.0", goal: spawn.CodexGoalResult{Reason: "internal-only", Cause: "private diagnostic"}, reason: "resume_goal"},
 		{name: "Claude bypass", claude: true},
@@ -73,11 +75,19 @@ func TestResumeReadinessClassification(t *testing.T) {
 				opts = []apitest.SpawnOption{apitest.WithNoPreTrust()}
 			}
 			r := e.seedResumable(t, store.StateEnded, opts...)
+			e.rec.AfterCall(tmux.CallCreate, func(c tmuxfix.SocketCall, err error) {
+				if err == nil {
+					session := rplSessionNamed(t, e.rec, c.Socket, c.Target)
+					e.pc.Set(session.Panes[0].PID, procfix.Alive(apitest.LinuxProcStarttime))
+				}
+			})
 			goalCalls := 0
 			e.goal = func(_ spawn.CodexGoalEnvironment, in spawn.CodexGoalInput) spawn.CodexGoalResult {
 				goalCalls++
-				if data, err := os.ReadFile(count); err != nil || string(data) != "probe\n" {
-					t.Fatalf("goal check did not follow exactly one version probe: %q, %v", data, err)
+				if fault == nil {
+					if data, err := os.ReadFile(count); err != nil || string(data) != "probe\n" {
+						t.Fatalf("goal check did not follow exactly one version probe: %q, %v", data, err)
+					}
 				}
 				if !maps.Equal(in.ExtraEnv, env) || !slices.Equal(in.Args, []string{"--model", "resume"}) ||
 					in.CWD != r.CWD || in.SessionID != r.SessionID || in.TranscriptPath != r.JSONLPath ||
@@ -111,7 +121,7 @@ func TestResumeReadinessClassification(t *testing.T) {
 				t.Fatal("version probe exceeded its deadline")
 			}
 			wantCalls := 0
-			if strings.TrimSpace(tc.version) == "codex-cli 0.166.0" && tc.status == "" {
+			if !tc.claude {
 				wantCalls = 1
 			}
 			if goalCalls != wantCalls {
@@ -164,6 +174,10 @@ func TestResumeReadinessClassification(t *testing.T) {
 			row, err := e.st.GetSpawn(r.ID)
 			if err != nil || !maps.Equal(row.ExtraEnv, env) || !slices.Equal(row.AgentArgs, saved) || e.logs.Len() != 0 {
 				t.Fatal("resume changed saved intent or leaked a goal diagnostic")
+			}
+			if tc.reason == "" {
+				dir := assertReadiness(t, e.storeID, create.Token, "watched")
+				assertCodexReadinessTransition(t, e.st, e.pc, e.clock.Now, r.ID, dir)
 			}
 		})
 	}
@@ -275,7 +289,7 @@ func TestResumeReadinessEnvironmentAndReclaim(t *testing.T) {
 					if err := e.rec.KillSessionID(e.socket, s.ID); err != nil {
 						t.Fatal(err)
 					}
-					if _, applied, err := e.st.MarkMissingIfSameLife(r.ID, row.Snapshot); err != nil || applied != store.CondApplied {
+					if _, applied, err := readStoreForTest(e.st).MarkMissingIfSameLife(r.ID, row.Snapshot); err != nil || applied != store.CondApplied {
 						t.Fatalf("finish launch = %v,%v", applied, err)
 					}
 					prior = create.Token

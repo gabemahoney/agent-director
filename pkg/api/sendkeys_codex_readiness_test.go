@@ -1,10 +1,15 @@
 package api_test
 
 import (
+	"context"
+	"database/sql/driver"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/sqliteobserve"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
@@ -33,7 +38,7 @@ func TestSendKeysCodexReadinessAdmission(t *testing.T) {
 						t.Fatalf("send did not sample pending: %+v", before)
 					}
 					writeReadinessMarker(t, p)
-					got, err := api.Get(e.st, api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
+					got, err := api.Get(e.reads(), api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -116,7 +121,7 @@ func TestSendKeysCodexReadinessRejectsAuthorityChanges(t *testing.T) {
 					return row, nil
 				}
 				did = true
-				got, err := api.Get(e.st, api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
+				got, err := api.Get(e.reads(), api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
 				if err != nil || got.State != "waiting" {
 					t.Fatalf("real readiness=%+v %v", got, err)
 				}
@@ -141,7 +146,7 @@ func TestSendKeysCodexReadinessWaitingInput(t *testing.T) {
 			e := newSubmissionEnv(t)
 			r := e.seedRow(t, readinessSpec(e.killEnv))
 			writeReadinessMarker(t, prepareReadiness(t, r))
-			got, err := api.Get(e.st, api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
+			got, err := api.Get(e.reads(), api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
 			if err != nil || got.State != "waiting" {
 				t.Fatalf("readiness=%+v %v", got, err)
 			}
@@ -199,7 +204,41 @@ func TestSendKeysCodexReadinessAfterEarlyInput(t *testing.T) {
 	e.rec.Reset()
 	writeReadinessMarker(t, p)
 	view := api.RelayView{Procs: e.pc, Now: e.clock.Now}
-	if out, err := api.Get(e.st, view, r.ID); err != nil || out.State != "waiting" {
+	// b.p85: witness the first direct Get's real history operation, whose
+	// execution budget is incidental even after early input and readiness.
+	var firstRead, historySeen atomic.Bool
+	var historyBudget atomic.Int64
+	stop, err := store.ObserveSQLiteForTest(e.st, func(d driver.Driver) driver.Driver {
+		return sqliteobserve.Wrap(d, sqliteobserve.Hooks{Before: func(ctx context.Context, query string) error {
+			if firstRead.Load() && strings.HasPrefix(query, "SELECT session_id,") && strings.Contains(query, "FROM session_history") {
+				entered := time.Now()
+				if deadline, ok := ctx.Deadline(); ok && ctx.Err() == nil {
+					historyBudget.Store(int64(deadline.Sub(entered)))
+				}
+				historySeen.Store(true)
+			}
+			return nil
+		}})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := stop(ctx); err != nil {
+			t.Errorf("join history observer: %v", err)
+		}
+	})
+	firstRead.Store(true)
+	out, err := api.Get(e.reads(), view, r.ID)
+	firstRead.Store(false)
+	if !historySeen.Load() {
+		t.Error("first direct Get never reached the history SELECT")
+	} else if budget := time.Duration(historyBudget.Load()); budget <= 1100*time.Millisecond {
+		t.Errorf("first direct Get history SQL deadline leaves %v; want more than 1.1s", budget)
+	}
+	if err != nil || out.State != "waiting" {
 		t.Fatalf("marker after early input=%+v %v", out, err)
 	}
 	for _, ev := range []struct{ event, state string }{{"UserPromptSubmit", "working"}, {"Stop", "waiting"}} {
@@ -207,7 +246,7 @@ func TestSendKeysCodexReadinessAfterEarlyInput(t *testing.T) {
 		if !a.Applied {
 			t.Fatalf("%s not applied: %+v", ev.event, a)
 		}
-		out, err := api.Get(e.st, view, r.ID)
+		out, err := api.Get(e.reads(), view, r.ID)
 		if err != nil || out.State != ev.state {
 			t.Fatalf("%s=%+v %v", ev.event, out, err)
 		}

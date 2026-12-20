@@ -107,9 +107,11 @@ func manifestTextCases() []textCase {
 		{verb: "resume", field: "pre_trust", c: tokens("codex failed", "for a claude agent, the .claude.json file is missing",
 			"for a codex agent, the row's extra_env sets CODEX_HOME to a path that is not absolute",
 			"the launch carries neither the folder trust nor the hook-trust bypass", "(Claude Code's or Codex's)")},
-		{verb: "get", field: "jsonl_path", c: tokens("codex path never built",
-			"for claude recomputes the current session's path from cwd + session_id", "A codex row uses only its recorded path",
-			"resume never builds one for it")},
+		// b.erq P35: pin the Transcript recovery pointer and reject the obsolete Codex recorded-path-only rule.
+		{verb: "get", field: "jsonl_path", c: apitest.DescCase{Name: "resume recovery points to Transcript recovery",
+			Require: []string{"Claude state reads and sweeps also try conventional-path recovery.",
+				"For resume eligibility, current-session lookup and recovery, see [Transcript recovery](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#transcript-recovery)."},
+			MustNot: []string{"uses only its recorded path", "resume never builds one for it"}}},
 		{verb: "status", field: "launch_started_at", c: apitest.DescLaunchStartedAtField()},
 		{verb: "get", field: "launch_started_at", c: apitest.DescLaunchStartedAtField()},
 		// Dropped Field pins move to their Full Row field descriptions.

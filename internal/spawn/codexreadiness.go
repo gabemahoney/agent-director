@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"unicode/utf8"
@@ -16,8 +17,10 @@ import (
 )
 
 const (
-	codexReadinessFile        = "codex-readiness.json"
-	codexLogDirectory         = "codex-log"
+	codexReadinessFile = "codex-readiness.json"
+	codexLogDirectory  = "codex-log"
+	// Experimental, like inputdelivery.CodexReady: a module rename loses the marker,
+	// leaving rows pending for a person; see CodexReady's rationale.
 	codexReadinessDirective   = "codex_tui::app::startup=info"
 	codexReadinessRecordLimit = 4096
 )
@@ -31,8 +34,10 @@ type CodexReadinessRecord struct {
 }
 
 type codexReadinessPreparation struct {
-	version inputdelivery.ProgramVersion
-	record  CodexReadinessRecord
+	version     inputdelivery.ProgramVersion
+	record      CodexReadinessRecord
+	environment map[string]string
+	err         error
 }
 
 // ResolveCodexReadiness observes only fresh/reused Codex Starts without a
@@ -52,11 +57,11 @@ func observeCodexReadiness(r Resolved, cfg config.Config) *codexReadinessPrepara
 	// Use the launch's BASH_ENV policy too: a shell wrapper's version probe
 	// must not source an ambient startup file that its actual launch suppresses.
 	v := inputdelivery.ObserveProgramVersion(codexProgram(cfg), composeEnv(r))
-	record := CodexReadinessRecord{Reason: "version_unqualified"}
-	// This is the readiness-qualified set, independent of native input's pin.
-	switch v.Output {
-	case "codex-cli 0.166.0":
-		record = CodexReadinessRecord{Watched: true}
+	record := CodexReadinessRecord{Watched: true}
+	// Native input qualifies version output separately. Readiness requires
+	// only a resolved executable and this launch's actual startup marker.
+	if v.Program == "" {
+		record = CodexReadinessRecord{Reason: "executable_unavailable"}
 	}
 	return &codexReadinessPreparation{version: v, record: record}
 }
@@ -65,7 +70,7 @@ func observeCodexReadiness(r Resolved, cfg config.Config) *codexReadinessPrepara
 // its saved Startup Prompt. It observes the executable once before checking
 // the goal, carrying even a failed observation into composition and create.
 // A nil check uses the production component; the per-call seam lets callers
-// exercise orchestration without duplicating the goal-store test matrix.
+// exercise orchestration without duplicating the provider-protocol test matrix.
 func ResolveCodexResumeReadiness(in RelaunchInput, cfg config.Config, client CodexGoalEnvironment, check func(CodexGoalEnvironment, CodexGoalInput) CodexGoalResult) RelaunchInput {
 	in.codexReadiness = nil
 	if in.Row.Agent != store.AgentCodex {
@@ -74,18 +79,26 @@ func ResolveCodexResumeReadiness(in RelaunchInput, cfg config.Config, client Cod
 	r := relaunchResolved(in)
 	p := observeCodexReadiness(r, cfg)
 	if p.record.Watched {
+		goalInput := CodexGoalInput{
+			ExtraEnv: in.Row.ExtraEnv, Args: CodexRelaunchArgs(in.Row.AgentArgs),
+			CWD: in.Row.CWD, SessionID: in.SessionID, TranscriptPath: in.Row.JSONLPath,
+			Socket: in.Socket, ClientEnv: os.Environ(), Program: p.version.Program,
+		}
 		if check == nil {
 			check = CheckCodexResumeGoal
+			var err error
+			p.environment, err = codexGoalEnvironment(client, goalInput)
+			if err != nil {
+				p.record = CodexReadinessRecord{Reason: "resume_goal"}
+				in.codexReadiness = p
+				return in
+			}
+			goalInput.Environment = maps.Clone(p.environment)
 		}
-		goal := check(client, CodexGoalInput{
-			ExtraEnv:       in.Row.ExtraEnv,
-			Args:           CodexRelaunchArgs(in.Row.AgentArgs),
-			CWD:            in.Row.CWD,
-			SessionID:      in.SessionID,
-			TranscriptPath: in.Row.JSONLPath,
-			Socket:         in.Socket,
-			ClientEnv:      os.Environ(),
-		})
+		goal := check(client, goalInput)
+		if goal.Fatal != nil {
+			p.err = &CodexGoalCleanupError{}
+		}
 		if goal.Reason != "" {
 			p.record = CodexReadinessRecord{Reason: "resume_goal"}
 		}

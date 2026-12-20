@@ -164,6 +164,10 @@ func TestCursorStartupAbsentBindingFailures(t *testing.T) {
 			t.Run(verb+"/"+failure, func(t *testing.T) {
 				setupStart := time.Now()
 				e, c, b, token := cursorReadLaunch(t)
+				if failure == "held writer" {
+					// b.p85: retain production timing under the deliberately held writer.
+					api.SetImmediateWorkBudgetForTest(c, 0)
+				}
 				t.Logf("launch setup start=%s elapsed=%v", setupStart.Format(time.RFC3339Nano), time.Since(setupStart))
 				cursorReadSQL(t, e.dbPath, "DELETE FROM cursor_runtimes WHERE bound_instance_id=?", b.InstanceID)
 				e.pc.Set(b.GatewayPID, procfix.Gone())

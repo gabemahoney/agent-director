@@ -191,7 +191,7 @@ func TestFamilyRetainedDisplayExitFirstRead(t *testing.T) {
 				// The settled Status seam separates the original reader clock
 				// from later observation time, without changing stored history.
 				settle := store.SettleRead{SettleMs: ms, NowMs: rawStamp}
-				s := &readLeaseStore{observationReader: e.s}
+				s := &readLeaseStore{observationReader: e.reads()}
 				mark := trailMark(t)
 				// The original reader clock is the Stop's own instant, before
 				// settle_ms has passed: its settled state is still working.
@@ -244,7 +244,7 @@ func TestFamilyRetainedDisplayExitFirstRead(t *testing.T) {
 									// waiting row.
 									params = api.ListParams{State: []string{store.StateWaiting, api.StateIdleScreen}, Limit: 1}
 								}
-								listed, err = api.List(orderedFamilyStore{e.s, order}, api.RelayView{Now: func() time.Time { return e.now }}, params)
+								listed, err = api.List(orderedFamilyStore{e.reads(), order}, api.RelayView{Now: func() time.Time { return e.now }}, params)
 							}
 							if err != nil {
 								t.Fatal(err)
@@ -430,7 +430,7 @@ func TestFamilyExitOwnershipRaceKeepsEarlierSnapshot(t *testing.T) {
 				e.now = time.Now().Add(time.Minute)
 				// Ancestors precede the member: a refused exit must leave
 				// already-listed ancestors with their original families.
-				s := &readLeaseStore{observationReader: orderedFamilyStore{e.s, ids}}
+				s := &readLeaseStore{observationReader: orderedFamilyStore{e.reads(), ids}}
 				raced := false
 				var hooked store.Spawn
 				var hookedHistory map[string]familyHistoryValue
@@ -489,6 +489,7 @@ func TestFamilyExitOwnershipRaceKeepsEarlierSnapshot(t *testing.T) {
 // response must precede its release and still report that committed exit,
 // with its ancestors' families, including a list whose later member's
 // observation encounters that lease. No subsequent read may repair the response.
+// b.p85: keep production reads for the response-before-lease-release control.
 func TestFamilyExitSkipsLeasedConnection(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -628,7 +629,7 @@ func TestFamilyExitListReportsCommittedState(t *testing.T) {
 					}
 				}
 				e.now = time.Now().Add(time.Minute)
-				s = &readLeaseStore{observationReader: orderedFamilyStore{e.s, order}, afterRow: func() error { reads++; return nil }}
+				s = &readLeaseStore{observationReader: orderedFamilyStore{e.reads(), order}, afterRow: func() error { reads++; return nil }}
 				mark = trailMark(t)
 			}
 			rows := func() []store.Spawn {
@@ -728,7 +729,7 @@ func TestFamilyExitListIgnoresExcludedMalformedRows(t *testing.T) {
 			}
 			e.now = time.Now().Add(time.Minute)
 			reads := 0
-			s := &readLeaseStore{observationReader: orderedFamilyStore{e.s, []string{e.id, ids[1], ids[0]}}, afterRow: func() error { reads++; return nil }}
+			s := &readLeaseStore{observationReader: orderedFamilyStore{e.reads(), []string{e.id, ids[1], ids[0]}}, afterRow: func() error { reads++; return nil }}
 			var got api.ListResult
 			var err error
 			_, _, committed := apitest.RepeatUntilCommitted(func() bool {
@@ -763,7 +764,7 @@ func TestFamilyRetainedDisplayImmediateExit(t *testing.T) {
 				if a := storefix.ApplyAgentHook(t, e.s, e.id, "SessionEnd", ""); !a.Applied {
 					t.Fatalf("SessionEnd=%+v", a)
 				}
-			} else if _, res, err := e.s.MarkMissingIfSameLife(e.id, before.Snapshot); err != nil || res != store.CondApplied {
+			} else if _, res, err := readStoreForTest(e.s).MarkMissingIfSameLife(e.id, before.Snapshot); err != nil || res != store.CondApplied {
 				t.Fatalf("missing=%v %v", res, err)
 			}
 			if row := e.row(t); row.State != terminal || row.DisplayObservation != "" {
@@ -995,7 +996,7 @@ func TestFamilyPromptProjectionsAndFilters(t *testing.T) {
 	for _, id := range []string{"prompt-free", "droid", "opencode"} {
 		wantMarkers[id] = &api.PromptMarker{OwnerIDs: []string{}}
 	}
-	listed, err := api.List(e.s, e.view(), api.ListParams{})
+	listed, err := api.List(e.reads(), e.view(), api.ListParams{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1005,7 +1006,7 @@ func TestFamilyPromptProjectionsAndFilters(t *testing.T) {
 	baseline := map[string]api.ListRow{}
 	owners := map[string]api.SpawnRow{}
 	for _, id := range []string{e.id, "a-leaf", "z-peer", "other-family"} {
-		row, err := api.Get(e.s, e.view(), id)
+		row, err := api.Get(e.reads(), e.view(), id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1029,7 +1030,7 @@ func TestFamilyPromptProjectionsAndFilters(t *testing.T) {
 		if !reflect.DeepEqual(row.PromptMarker, wantMarkers[row.InstanceID]) {
 			t.Fatalf("%s marker=%+v; want %+v", row.InstanceID, row.PromptMarker, wantMarkers[row.InstanceID])
 		}
-		got, err := api.Get(e.s, e.view(), row.InstanceID)
+		got, err := api.Get(e.reads(), e.view(), row.InstanceID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1143,7 +1144,7 @@ func TestFamilyPromptProjectionsAndFilters(t *testing.T) {
 		{"check permission", api.ListParams{State: []string{store.StateCheckPermission}}, []string{e.id}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var source api.ListStore = e.s
+			var source api.ListStore = e.reads()
 			if tc.name == "limit" {
 				order := []string{"waiting-parent"}
 				for id := range states {
@@ -1151,7 +1152,7 @@ func TestFamilyPromptProjectionsAndFilters(t *testing.T) {
 						order = append(order, id)
 					}
 				}
-				source = orderedFamilyStore{e.s, order}
+				source = orderedFamilyStore{e.reads(), order}
 			}
 			got, err := api.List(source, e.view(), tc.params)
 			if err != nil {
@@ -1194,7 +1195,7 @@ func TestFamilyPromptProjectionsAndFilters(t *testing.T) {
 	}
 	proofBefore := map[string]api.SpawnRow{}
 	for id := range wantIndexes {
-		row, err := api.Get(e.s, e.view(), id)
+		row, err := api.Get(e.reads(), e.view(), id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1224,7 +1225,7 @@ func TestFamilyPromptProjectionsAndFilters(t *testing.T) {
 		t.Fatal(err)
 	}
 	removed := offFacts[0].off.PromptID
-	afterProof, err := api.List(e.s, e.view(), api.ListParams{})
+	afterProof, err := api.List(e.reads(), e.view(), api.ListParams{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1233,7 +1234,7 @@ func TestFamilyPromptProjectionsAndFilters(t *testing.T) {
 		proofMarkers[row.InstanceID] = row.PromptMarker
 	}
 	for id, before := range proofBefore {
-		got, err := api.Get(e.s, e.view(), id)
+		got, err := api.Get(e.reads(), e.view(), id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1283,6 +1284,8 @@ func TestFamilyClientReopenUsesDurableIndependentHistory(t *testing.T) {
 func TestFamilyCursorStoredMembershipWhileWriterHeld(t *testing.T) {
 	// Serial: deadline-sensitive held writer fixture runs outside the parallel wave.
 	e, c, b, _ := cursorReadLaunch(t)
+	// b.p85: the combined family reads must keep their production return bound.
+	api.SetImmediateWorkBudgetForTest(c, 0)
 	if _, err := apitest.SeedSpawn(e.dbPath, "family-parent", "waiting", "/family-parent", "", "", false, apitest.WithPID(b.RuntimePID), apitest.WithProcStarttime(b.RuntimeStart), apitest.WithNoPane()); err != nil {
 		t.Fatal(err)
 	}

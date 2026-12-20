@@ -2,8 +2,98 @@
 
 Reusable test fixtures and their required use.
 
-Run these tests serially and restore process-wide overrides with `t.Cleanup`.
+Tests that change process-wide overrides must run serially and restore them
+with `t.Cleanup`.
 Child helpers set their own lease-directory override when one is needed.
+
+## Zero-wait execution budget views (reusable test fixtures)
+
+- Public Client tests MUST reuse the 30 s incidental zero-wait default for `Get`, `GetMany`, `List`, `Status` and `GetPermission` in the `pkg/api` test binary; normal builds use production timing.
+  Production-timing pins MUST call [`api.SetImmediateWorkBudgetForTest(c, 0)`](../pkg/api/export_test.go) before any work; see its configure/restore rules and [`readStore`](../pkg/api/client.go).
+- Direct-Store tests in `pkg/api` whose zero-wait time is incidental MUST read through [`readStoreForTest(owner)`](../pkg/api/get_test.go) or the fixture's [`reads()`](../pkg/api/kill_fixture_test.go); production-timing or contention pins MUST read through the owner.
+  Each call returns a fresh borrowed view: never `Close` it or cache it across `store.ObserveSQLiteForTest` installation or stop; owners keep `Close` and observers.
+- Direct-Store tests in `internal/store` whose zero-wait execution time is incidental MUST follow [Store test operation budgets](#store-test-operation-budgets-reusable-test-fixture) and the [`Store.WithImmediateWorkBudgetForTest(d)`](../internal/store/lockwait.go) doc comment's ownership rules.
+
+Collection-execution pins MUST still assert that the SQL context keeps only the caller's deadline, if any.
+
+## Cursor controller fixtures (reusable test fixtures)
+
+Configured, post-bootstrap and load fixtures MUST reuse `observeController` in
+`internal/cursorhost/session_fixture_linux_test.go` to compose caller hooks and
+retain first-deadline snapshots, repeat/alias witnesses and the primary
+pre-cleanup controller result and time. Protected phase-entry control tests
+retain Sync-entry and Run completion and MUST reuse `checkCancellationDeadline`
+for exact policy and the first matching `input_control.consumed_at` anchor;
+never renew the deadline at checkpoint or release. Startup-guidance supervision
+paths that can expire before writing that record use `checkCancellationSelection`
+for the same policy and repeat checks, without claiming protected control evidence.
+
+Future tests MUST reuse `checkControllerTimeout`/`controllerOutcome` for primary
+results and `guidanceDeadline` in `session_guidance_linux_test.go` for the MCP
+registration deadline. Final `Run` waits use
+`testWaitBudget(cursorProgressWatchdog)` only as progress guards; deadline claims
+come from retained hook evidence, not wall-clock bounds around cleanup.
+
+## Executable writers (reusable test fixture)
+
+Use `execfix.WriteFile` (`internal/testsupport/execfix/write.go`) to write executable
+fixtures: it holds ForkLock through close to prevent ETXTBSY from sibling forks.
+The leaf packages `codexfix` and `droidfix` keep equivalent locks locally.
+`codexfix` imports no test-support package and retains its existing TOML/UUID
+dependencies; `droidfix` is standard-library-only.
+
+## Codex goal-query and mixed-reader fixtures (reusable test fixtures)
+
+### Goal queries
+
+Tests must reuse `codexfix.NewGoalProgram(t, mode, status)` and
+`GoalProgram.Observations(t)` for recorded requests, environment and process
+identity. `internal/testsupport/codexfix/appserver.go` wraps the shared
+stand-in with `goal_proxy.py` for protocol and exit faults; it creates no
+provider database.
+
+Cleanup-refusal tests must reuse `runCodexGoalWithRunner` in `internal/spawn`
+to inject a cleanup failure per call without leaving helper processes behind
+or replacing the production runner globally.
+
+### Mixed readers
+
+Tests must reuse `codexfix.BaseLaunch` / `DecodeBaseLaunch` from
+`internal/testsupport/codexfix/base_launch.go` for the frozen strict
+native-launch wire contract, including nested unknown-member and trailing-input
+rejection. Keep it independent of candidate types.
+`apitest.ReadInputLaunchRecord` (`pkg/api/apitest/input_record.go`) supplies
+actual persisted bytes without a candidate decode; do not simulate
+compatibility by round-tripping current types.
+
+### Adapter-capable test processes
+
+In-process pinned-resume tests must supply a built AD CLI through
+`launchenv.SetAdapterExecutableForTest`, using `internal/testsupport/clibuild.Build`.
+Restore the override without overlapping other tests. Do not register a test
+binary as the AD CLI; it cannot dispatch the private launch protocol.
+The shared builder sets `CGO_ENABLED=0` only for the CLI child build, leaving
+the parent test's race instrumentation unchanged. Linux adapter tests must
+verify that the resulting ELF has no `PT_INTERP`; a build flag alone does not
+prove the artifact's linkage.
+
+Capture/refusal tests must reuse `clibuild.StartupImages(t)` from
+`internal/testsupport/clibuild/interpreter.go` for the built CLI control and
+unreadable, non-ELF, truncated-ELF and Linux `PT_INTERP` variants. Its
+`PT_INTERP` copy is metadata-only, not a runnable dynamically linked image,
+and must never be executed. Do not execute the other refusal variants either.
+
+### Synthetic Codex goal responses
+
+TypeScript and Docker goal-query fixtures must use `seed-codex-goal` from
+`test/smoke/ts-helper`, available at `/work/source/bin/ts-helper` in Docker.
+The caller supplies the isolated home, passes the returned response path as
+`AD_CODEX_GOAL_FILE` to the shared stand-in, and owns cleanup. No Codex SQL
+schema or live database is used.
+
+| Subcommand | Required flags | Result |
+| --- | --- | --- |
+| `seed-codex-goal` | `--codex-home` (absolute caller-owned temporary home), `--thread-id` (canonical UUID), `--status` (`active`, `paused`, `blocked`, `usageLimited`, `budgetLimited`, `complete`, or `none` for a null goal); no positional arguments | `{"path": ".../ad-stand-in-goal.json"}` |
 
 ## Busy-send helper lease fixtures (reusable real-process fixture)
 
@@ -94,3 +184,17 @@ nil options retain the ordinary NULL pane-start default. `newCompactionInbox`
 in `busy_send_compaction_test.go` supplies `WithLaunchIdentity` for direct
 hold APIs, and `compactionGate` asserts the recorded PID/start/token/session
 without repairing the row.
+
+## Store test operation budgets (reusable test fixture)
+
+External store tests must reuse `newV5Store` in
+`internal/store/spawn_v5_read_test.go`. Its `s` view gives incidental bounded
+zero-wait work 30 seconds; only `owner` controls `Close`. Subjects whose result
+depends on the operation deadline or commit-outcome classification must restore
+the production budget with `WithImmediateWorkBudgetForTest(0)` before installing
+observers.
+
+For incidental work on independently opened handles, use
+`WithImmediateWorkBudgetForTest(30 * time.Second)` at the operation, after any
+observer replaces the pool. See
+[budget-view semantics](architecture.md#store-zero-wait-test-budget).

@@ -29,7 +29,7 @@ func TestAdviceFollow_F2_ListLabelKeyValueForm(t *testing.T) {
 	_, err := api.List(e.st, api.RelayView{}, api.ListParams{Labels: []string{"team"}})
 	adviceAssertAdvice(t, err, api.ErrListInvalidLabel, `"team" is not in key=value form`)
 
-	res, err := api.List(e.st, api.RelayView{}, api.ListParams{Labels: []string{"team=alpha"}})
+	res, err := api.List(e.reads(), api.RelayView{}, api.ListParams{Labels: []string{"team=alpha"}})
 	if err != nil {
 		t.Fatalf("list --label team=alpha: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestAdviceFollow_F3_DecideRequestTokenRequired(t *testing.T) {
 	_, err := api.Decide(e.st, api.RelayView{Window: relayGuardWindow, Now: func() time.Time { return now }}, params)
 	adviceAssertAdvice(t, err, api.ErrMissingRequestToken, "request_token is required")
 
-	row, err := api.Get(e.st, api.RelayView{}, r.ID)
+	row, err := api.Get(e.reads(), api.RelayView{}, r.ID)
 	if err != nil || len(row.PermissionRequests) != 1 {
 		t.Fatalf("get = %+v, %v; want one open permission request", row.PermissionRequests, err)
 	}

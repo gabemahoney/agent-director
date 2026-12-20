@@ -29,11 +29,15 @@ type Transcript struct {
 	CompletedOffset int       `json:"completed_offset"`
 }
 
-// ParseRollout is a test-evidence adapter pinned to 0.166.0. It does not change
+// ParseRollout attributes evidence to its recorded provider. It does not change
 // the product's independent native-input version eligibility. event_msg and
 // response_item are parallel representations of a logical user message; their
 // projections must agree when both exist, and are never added together.
-func ParseRollout(data []byte, baseline int, session, cwd string) (Transcript, error) {
+func ParseRollout(data []byte, baseline int, session, cwd string, provider ...string) (Transcript, error) {
+	version := strings.TrimPrefix(CodexVersion, "codex-cli ")
+	if len(provider) > 0 {
+		version = provider[0]
+	}
 	out := Transcript{Session: session}
 	if len(data) == 0 {
 		return out, ErrMissing
@@ -70,7 +74,7 @@ func ParseRollout(data []byte, baseline int, session, cwd string) (Transcript, e
 		if json.Unmarshal(raw, &r) != nil {
 			return out, errors.New("malformed rollout record")
 		}
-		if line == 0 && (r.Type != "session_meta" || r.Payload.ID != session || r.Payload.CWD != cwd || r.Payload.Version != "0.166.0") {
+		if line == 0 && (r.Type != "session_meta" || r.Payload.ID != session || r.Payload.CWD != cwd || r.Payload.Version != version) {
 			return out, errors.New("rollout session/version/cwd mismatch")
 		}
 		if offset >= baseline && line > 0 {
@@ -159,7 +163,7 @@ func rolloutDelta(root string, c Campaign, capture Capture, baseline *Capture) (
 		}
 		boundary = len(prefix)
 	}
-	return ParseRollout(b, boundary, capture.Identity.Session, c.CWD)
+	return ParseRollout(b, boundary, capture.Identity.Session, c.CWD, codexRelease(c))
 }
 
 func VerifyWholeInput(root string, campaign Campaign, c Case) error {

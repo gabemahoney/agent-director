@@ -237,7 +237,12 @@ func TestCursorFamilyRefreshOnlyForContributionChanges(t *testing.T) {
 				ok, err = s.RotateCursorSession(row, gate, "family-next", row.JSONLPath, time.Now().Add(time.Second), check)
 			case "terminal":
 				var result CondResult
-				_, result, err = s.MarkCursorMissingIfSameLaunch(row, binding)
+				// b.svg: retain the production budget at the rollback cut point.
+				subject := s
+				if !tc.refresh {
+					subject = s.WithImmediateWorkBudgetForTest(30 * time.Second)
+				}
+				_, result, err = subject.MarkCursorMissingIfSameLaunch(row, binding)
 				ok = result == CondApplied
 			case "runtime":
 				ok, err = s.RegisterCursorRuntime(row, binding)

@@ -59,7 +59,7 @@ func TestRelayDirectWindowBounds(t *testing.T) {
 			}
 			settled := pr.CreatedAt.Add(maximum + 2*time.Second)
 			view := api.RelayView{Window: window, Now: func() time.Time { return settled }}
-			row, err := api.Get(s, view, "id-d-1")
+			row, err := api.Get(readStoreForTest(s), view, "id-d-1")
 			if err != nil {
 				t.Fatal(err)
 			}

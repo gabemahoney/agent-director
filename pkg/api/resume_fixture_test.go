@@ -266,6 +266,9 @@ type resumeEnv struct {
 	goal    func(spawn.CodexGoalEnvironment, spawn.CodexGoalInput) spawn.CodexGoalResult
 }
 
+// reads borrows a fresh incidental read view; reuse readStoreForTest's rules.
+func (e *resumeEnv) reads() *store.Store { return readStoreForTest(e.st) }
+
 // resumeLookupQ is the virtual time charged for resume's pre-launch lookup: the default Q.
 var resumeLookupQ = config.Tmux{}.EffectiveQueryTimeout()
 
@@ -572,7 +575,7 @@ func rstOneCreate(t *testing.T, e *resumeEnv) tmuxfix.SocketCall {
 	t.Helper()
 	creates := e.rec.SocketCallsOf(tmux.CallCreate)
 	if len(creates) != 1 || creates[0].Socket != e.socket {
-		t.Fatalf("create calls = %+v; want exactly one on %s", creates, e.socket)
+		t.Fatalf("create count=%d; want exactly one on the owned socket (values withheld)", len(creates))
 	}
 	return creates[0]
 }

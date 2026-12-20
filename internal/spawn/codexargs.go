@@ -30,6 +30,7 @@ const (
 	codexOptNoDaemon                 = "--no-daemon"
 	codexOptNoAltScreen              = "--no-alt-screen"
 	codexOptBypassHookTrust          = "--dangerously-bypass-hook-trust"
+	codexFeatureGoals                = "goals"
 	codexFeatureHooks                = "hooks"
 	codexFeatureHooksAlias           = "codex_hooks"
 	codexFeatureWriteStdin           = "write_stdin_approval"

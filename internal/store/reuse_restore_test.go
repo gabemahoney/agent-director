@@ -183,7 +183,7 @@ func TestReuseRestoreApplied(t *testing.T) {
 				t.Fatalf("RestoreAfterFailedReuse = %v, %v; want CondApplied", res, err)
 			}
 			if tc.reopen {
-				if err := f.s.Close(); err != nil {
+				if err := f.owner.Close(); err != nil {
 					t.Fatal(err)
 				}
 				reopened, err := store.Open(f.path)
@@ -191,7 +191,9 @@ func TestReuseRestoreApplied(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = reopened.Close() })
-				f.s = reopened
+				// b.svg: reopened fixture work has the same incidental budget.
+				f.owner = reopened
+				f.s = reopened.WithImmediateWorkBudgetForTest(30 * time.Second)
 			}
 			rsAssertRow(t, f.rawColumns(id), want)
 			if got := rrStorageClass(t, f, id, "agent"); got != agentClass {

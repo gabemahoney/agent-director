@@ -395,7 +395,7 @@ func TestCursorRotationObservationRejectsIncompleteOrReplacedPublication(t *test
 				defer cancel()
 			}
 			if tc.name == "store closed" {
-				if err := e.f.s.Close(); err != nil {
+				if err := e.f.owner.Close(); err != nil {
 					t.Fatal(err)
 				}
 			}

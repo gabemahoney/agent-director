@@ -60,6 +60,14 @@ func TestGetRowVersion(t *testing.T) {
 	}
 }
 
+// readStoreForTest is the required b.p85 view for incidental direct-Store reads
+// in pkg/api tests; use it or the owning fixture's reads() method. Timing and
+// contention subjects read through the owner. The view is borrowed: never Close
+// it or cache it across ObserveSQLiteForTest installation or stop.
+func readStoreForTest(owner *store.Store) *store.Store {
+	return owner.WithImmediateWorkBudgetForTest(30 * time.Second)
+}
+
 // openDB opens the store at dbPath, closing it when the test ends.
 func openDB(t *testing.T, dbPath string) *store.Store {
 	t.Helper()
@@ -136,7 +144,7 @@ func TestGetShowsRowAgent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "state.db")
 			seedWaiting(t, dbPath, "row-agent", append(tc.opts, apitest.WithRawLabels(`{"team":"core","env":"dev"}`))...)
-			got, err := api.Get(openDB(t, dbPath), api.RelayView{}, "row-agent")
+			got, err := api.Get(readStoreForTest(openDB(t, dbPath)), api.RelayView{}, "row-agent")
 			if err != nil || got.Agent != tc.want {
 				t.Fatalf("Get agent = %q, %v; want %q", got.Agent, err, tc.want)
 			}
@@ -182,7 +190,7 @@ func TestGetCheckPermission(t *testing.T) {
 					t.Fatalf("DecidePermissionRequest(%s) = %v, %v", tok, ok, err)
 				}
 			}
-			got, err := api.Get(s, api.RelayView{}, "id-d-1")
+			got, err := api.Get(readStoreForTest(s), api.RelayView{}, "id-d-1")
 			if err != nil {
 				t.Fatalf("Get: %v", err)
 			}
@@ -316,7 +324,7 @@ func TestLivenessFieldsGet(t *testing.T) {
 	}
 	s := openDB(t, dbPath)
 	for _, r := range rows {
-		got, err := api.Get(s, api.RelayView{}, r.id)
+		got, err := api.Get(readStoreForTest(s), api.RelayView{}, r.id)
 		if err != nil {
 			t.Fatalf("Get(%s): %v", r.id, err)
 		}
@@ -339,7 +347,7 @@ func TestGetJSONLPathAndNoExtraEnv(t *testing.T) {
 	seedWaiting(t, dbPath, "id-jsonl-legacy")
 	s := openDB(t, dbPath)
 	for id, want := range map[string]string{"id-jsonl-set": path, "id-jsonl-legacy": ""} {
-		got, err := api.Get(s, api.RelayView{}, id)
+		got, err := api.Get(readStoreForTest(s), api.RelayView{}, id)
 		if err != nil {
 			t.Fatalf("Get(%s): %v", id, err)
 		}
@@ -364,11 +372,11 @@ func TestGetAndListHideCodexConfigFolder(t *testing.T) {
 		apitest.WithExtraEnv(map[string]string{"CODEX_HOME": folder.dir, "OTHER_SECRET": "leak-me-not"}))...)
 	s := openDB(t, dbPath)
 
-	got, err := api.Get(s, api.RelayView{}, "row-codex")
+	got, err := api.Get(readStoreForTest(s), api.RelayView{}, "row-codex")
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	listed, err := api.List(s, api.RelayView{}, api.ListParams{})
+	listed, err := api.List(readStoreForTest(s), api.RelayView{}, api.ListParams{})
 	if err != nil || len(listed.Spawns) != 1 {
 		t.Fatalf("List = %+v, %v; want the one row", listed.Spawns, err)
 	}

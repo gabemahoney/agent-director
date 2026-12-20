@@ -414,7 +414,7 @@ func (l *lcEnv) endResumed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, res, err := l.st.MarkMissingIfSameLife(l.r.ID, row.Snapshot); err != nil || res != store.CondApplied {
+	if _, res, err := readStoreForTest(l.st).MarkMissingIfSameLife(l.r.ID, row.Snapshot); err != nil || res != store.CondApplied {
 		t.Fatalf("mark the resumed row missing = %v, %v; want applied", res, err)
 	}
 }

@@ -176,7 +176,7 @@ func TestDecideRefusesFallenBackAtOnce(t *testing.T) {
 					t.Errorf("after a second refusal: attempted %q at %v, hook_gone_at %v; want deny at %v, %v kept",
 						pr.AttemptedDecision, pr.AttemptedAt, pr.HookGoneAt, e.now, first)
 				}
-				if res := e.getPermission(t, e.s); res.AttemptedDecision == nil || *res.AttemptedDecision != "deny" || res.Decision != nil {
+				if res := e.getPermission(t, e.reads()); res.AttemptedDecision == nil || *res.AttemptedDecision != "deny" || res.Decision != nil {
 					t.Errorf("get-permission = attempted %v, decision %v; want deny shown, no decision", res.AttemptedDecision, res.Decision)
 				}
 			})
@@ -524,10 +524,10 @@ func TestAdviceFollow_F8_DecideNotConfirmedAskGetPermission(t *testing.T) {
 
 			// The advice, literally: poll get-permission, at the latest at confirm_by.
 			tc.after(e)
-			got := e.getPermission(t, e.s).Delivery
+			got := e.getPermission(t, e.reads()).Delivery
 			for got == api.DeliveryNotConfirmed && e.now.Before(confirmBy) {
 				e.now = minTime(e.now.Add(10*time.Minute), confirmBy)
-				got = e.getPermission(t, e.s).Delivery
+				got = e.getPermission(t, e.reads()).Delivery
 			}
 			if got != tc.want {
 				t.Errorf("get-permission by confirm_by = %q; want %q", got, tc.want)

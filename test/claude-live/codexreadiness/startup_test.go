@@ -25,7 +25,7 @@ const personSentUnconfirmedJSON = `{"err_name":"ErrSubmissionUnconfirmed","err_d
 // Repair 6: the project marker must not widen approval/sandbox or add a prompt.
 func TestCodexReadinessStartupFixtureArgs(t *testing.T) {
 	base := []string{"--model", "gpt-6.1-sol", "-c", `model_reasoning_effort="low"`, "--sandbox", "read-only", "--ask-for-approval", "never"}
-	for _, phase := range []string{"pre-trust-off", "not-signed-in", "version-unqualified", "startup-prompt"} {
+	for _, phase := range []string{"pre-trust-off", "not-signed-in", "startup-prompt"} {
 		want := append([]string(nil), base...)
 		if phase == "pre-trust-off" {
 			want = append(want, "-c", `project_root_markers=[".readiness-trust-root"]`)
@@ -152,6 +152,7 @@ func TestCodexReadinessOwnedTrustRecheck(t *testing.T) {
 }
 
 // Registered, scrubbed cr-e37i startup positives; mutations alter private copies only.
+// Historical startup captures retain their original profile, including the retired version negative.
 func startupSpecimen(t *testing.T, phase string) *specimen {
 	t.Helper()
 	return specimenFor(t, phase)
@@ -1475,47 +1476,6 @@ func TestCodexReadinessPersonIdentityAvailability(t *testing.T) {
 			result(t, Analyze([]string{f.Root}, false), "pre-trust-off/startup", status)
 			if status == "fail" && !strings.Contains(row.Reason, "person boundary lost its observed launch or pending state") {
 				t.Fatalf("bound wrong person identity lost its diagnosis: %+v", row)
-			}
-		})
-	}
-}
-
-func TestCodexReadinessVersionWrapperRestoration(t *testing.T) {
-	for _, changed := range []bool{false, true} {
-		t.Run(map[bool]string{false: "restore", true: "retain-intervening-edit"}[changed], func(t *testing.T) {
-			e := phaseFixture(t)
-			e.c.CodexPath = filepath.Join(e.c.Root, "payload with ' quote")
-			path := filepath.Join(e.c.Home, ".config/agent-director/config.toml")
-			before := []byte("[launch]\ncodex_path = '/recorded/payload'\n")
-			putTestFile(t, path, before)
-			e.c.ConfigOverlay = runner.Digest(before)
-			if err := os.MkdirAll(filepath.Join(e.c.Root, "bin"), 0700); err != nil {
-				t.Fatal(err)
-			}
-			s := &StartupEvidence{}
-			restore, err := e.versionWrapper(s)
-			if err != nil {
-				t.Fatal(err)
-			}
-			wrapper, err := os.ReadFile(s.WrapperPath)
-			if err != nil || !bytes.Contains(wrapper, []byte("'\\''")) || !bytes.HasSuffix(wrapper, []byte(" \"$@\"\n")) {
-				t.Fatalf("wrapper lost literal payload/argv delegation: %q %v", wrapper, err)
-			}
-			want := before
-			if changed {
-				want = []byte("[launch]\ncodex_path = '/intervening/edit'\n")
-				putTestFile(t, path, want)
-			}
-			if err := restore(); (err != nil) != changed {
-				t.Fatalf("restoration: %v", err)
-			}
-			got, err := os.ReadFile(path)
-			if err != nil || !bytes.Equal(got, want) {
-				t.Fatalf("restoration overwrote source config: %q %v", got, err)
-			}
-			_, err = os.Stat(s.WrapperPath)
-			if changed && err != nil || !changed && !os.IsNotExist(err) {
-				t.Fatalf("wrapper ownership after restoration: %v", err)
 			}
 		})
 	}
