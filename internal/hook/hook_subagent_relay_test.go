@@ -170,6 +170,7 @@ func TestSubagentRelayOnRowKeepsItsProofsAndOrder(t *testing.T) {
 			hc := hookConfig(envWith(id), parent)
 			hc.RelayHookGone = func(store.PermissionRow) bool { return false } // its relay hook may still answer
 			hc.Start = time.UnixMilli(at(1))
+			hookClock(t, hc).Advance(hc.Start.Sub(hc.Now()))
 			var calls []string
 
 			out := ssgHandleWith(t, orderStore{Store: r.st, calls: &calls}, hc, string(variant(t, tc.fixture)), newSilentLogger())
@@ -236,6 +237,7 @@ func TestSubagentMainStopSkipsEntryTransaction(t *testing.T) {
 			}
 			hc := hookConfig(envHook(r.id, ""), agentParent(t, r.st, r.id))
 			hc.Start = time.UnixMilli(tc.stopAtMs)
+			hookClock(t, hc).Advance(hc.Start.Sub(hc.Now()))
 			var calls []string
 			var logBuf bytes.Buffer
 
@@ -582,8 +584,10 @@ func TestRelayOffProofUsesHookStart(t *testing.T) {
 				t.Fatalf("prompt created_at = %v; want injected second %v", records[0].Created, base)
 			}
 			hc.Start = base.Add(time.Duration(tc.startMS) * time.Millisecond)
-			hookClock(t, hc).Advance(base.Add(time.Hour).Sub(hc.Now()))
+			hookClock(t, hc).Advance(base.Add(2 * time.Second).Sub(hc.Now()))
+			before := len(readTrailLines(t, trailFile()))
 			ssgHandleWith(t, st, hc, string(readPayloadFixture(t, "stop.json")), newSilentLogger())
+			assertStr(t, hookFiredAt(t, before), "upsert_outcome", string(store.UpsertUpdated))
 			if tc.cleared {
 				assertOffPrompts(t, path, id, nil)
 			} else {

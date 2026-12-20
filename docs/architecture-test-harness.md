@@ -6,6 +6,34 @@ Tests that change process-wide overrides must run serially and restore them
 with `t.Cleanup`.
 Child helpers set their own lease-directory override when one is needed.
 
+## Zero-wait execution budget views (reusable test fixtures)
+
+- Public Client tests MUST reuse the 30 s incidental zero-wait default for `Get`, `GetMany`, `List`, `Status` and `GetPermission` in the `pkg/api` test binary; normal builds use production timing.
+  Production-timing pins MUST call [`api.SetImmediateWorkBudgetForTest(c, 0)`](../pkg/api/export_test.go) before any work; see its configure/restore rules and [`readStore`](../pkg/api/client.go).
+- Direct-Store tests in `pkg/api` whose zero-wait time is incidental MUST read through [`readStoreForTest(owner)`](../pkg/api/get_test.go) or the fixture's [`reads()`](../pkg/api/kill_fixture_test.go); production-timing or contention pins MUST read through the owner.
+  Each call returns a fresh borrowed view: never `Close` it or cache it across `store.ObserveSQLiteForTest` installation or stop; owners keep `Close` and observers.
+- Direct-Store tests in `internal/store` whose zero-wait execution time is incidental MUST follow [Store test operation budgets](#store-test-operation-budgets-reusable-test-fixture) and the [`Store.WithImmediateWorkBudgetForTest(d)`](../internal/store/lockwait.go) doc comment's ownership rules.
+
+Collection-execution pins MUST still assert that the SQL context keeps only the caller's deadline, if any.
+
+## Cursor controller fixtures (reusable test fixtures)
+
+Configured, post-bootstrap and load fixtures MUST reuse `observeController` in
+`internal/cursorhost/session_fixture_linux_test.go` to compose caller hooks and
+retain first-deadline snapshots, repeat/alias witnesses and the primary
+pre-cleanup controller result and time. Protected phase-entry control tests
+retain Sync-entry and Run completion and MUST reuse `checkCancellationDeadline`
+for exact policy and the first matching `input_control.consumed_at` anchor;
+never renew the deadline at checkpoint or release. Startup-guidance supervision
+paths that can expire before writing that record use `checkCancellationSelection`
+for the same policy and repeat checks, without claiming protected control evidence.
+
+Future tests MUST reuse `checkControllerTimeout`/`controllerOutcome` for primary
+results and `guidanceDeadline` in `session_guidance_linux_test.go` for the MCP
+registration deadline. Final `Run` waits use
+`testWaitBudget(cursorProgressWatchdog)` only as progress guards; deadline claims
+come from retained hook evidence, not wall-clock bounds around cleanup.
+
 ## Executable writers (reusable test fixture)
 
 Use `execfix.WriteFile` (`internal/testsupport/execfix/write.go`) to write executable
@@ -120,6 +148,14 @@ earlier-launch and spawn-deletion coverage rather than adding cleanup SQL.
 
 **Must use:** reuse these seeders for their stated synthetic cases.
 
+### Store write timing
+
+**Must use:** diagnostic phase tests reuse `store.WithWriteTimingClockForTest`
+(`internal/store/write_timing.go`), including cross-package gateway tests.
+It changes diagnostic measurements only, never SQL deadlines or hook policy
+time. Use the existing SQLite observers and causal barriers for contention,
+restoration and disposal checks; do not replace them with timing sleeps.
+
 ### Legacy ended evidence
 
 `seedLegacyEndedStateEvidence` (`internal/store/migration_fixtures_test.go`)
@@ -190,3 +226,17 @@ nil options retain the ordinary NULL pane-start default. `newCompactionInbox`
 in `busy_send_compaction_test.go` supplies `WithLaunchIdentity` for direct
 hold APIs, and `compactionGate` asserts the recorded PID/start/token/session
 without repairing the row.
+
+## Store test operation budgets (reusable test fixture)
+
+External store tests must reuse `newV5Store` in
+`internal/store/spawn_v5_read_test.go`. Its `s` view gives incidental bounded
+zero-wait work 30 seconds; only `owner` controls `Close`. Subjects whose result
+depends on the operation deadline or commit-outcome classification must restore
+the production budget with `WithImmediateWorkBudgetForTest(0)` before installing
+observers.
+
+For incidental work on independently opened handles, use
+`WithImmediateWorkBudgetForTest(30 * time.Second)` at the operation, after any
+observer replaces the pool. See
+[budget-view semantics](architecture.md#store-zero-wait-test-budget).

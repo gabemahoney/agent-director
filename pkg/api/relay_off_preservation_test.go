@@ -294,7 +294,7 @@ func TestRelayOffPreservesPermissionAuthority(t *testing.T) {
 					if !reflect.DeepEqual(decided, api.DecideResult{}) {
 						t.Fatalf("off record granted decision authority: %+v", decided)
 					}
-					got, err := api.GetPermission(e.st, p.view(), api.GetPermissionParams{RequestToken: tok})
+					got, err := api.GetPermission(e.reads(), p.view(), api.GetPermissionParams{RequestToken: tok})
 					if !genuine {
 						assertOneName(t, err, "ErrPermissionRequestNotFound")
 						if !reflect.DeepEqual(got, api.GetPermissionResult{}) {

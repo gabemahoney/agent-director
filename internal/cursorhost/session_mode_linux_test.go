@@ -261,6 +261,8 @@ func TestCursorPlanApprovalMayChangeModeAfterStartup(t *testing.T) {
 }
 
 func TestCursorPlanRetirementExpiryKeepsMissingWithoutRequestProof(t *testing.T) {
+	// b.owd: expiry is the primary result while retirement's worker stays held;
+	// final failure cleanup has only a progress watchdog.
 	entered, release, released := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
@@ -297,7 +299,9 @@ func TestCursorPlanRetirementExpiryKeepsMissingWithoutRequestProof(t *testing.T)
 	if err != nil || !b.Terminated || VerifyRuntime(b, true) != nil {
 		t.Fatalf("retirement lacks durable/kernel death: %+v %v", b, err)
 	}
-	err = c.awaitFailure(t, time.Until(start.Add(cancelWait+time.Second)))
+	err = c.awaitFailure(t, testWaitBudget(cursorProgressWatchdog))
+	c.checkCancellationDeadline(t, false)
+	returnedAt := c.checkControllerTimeout(t)
 	c.endErr = err
 	seen, primary := c.controllerResult()
 	row, rowErr := c.e.s.GetSpawn(b.InstanceID)
@@ -308,8 +312,8 @@ func TestCursorPlanRetirementExpiryKeepsMissingWithoutRequestProof(t *testing.T)
 	if strings.Contains(err.Error(), "changed during close") || rowErr != nil || row.State != store.StateMissing || rawState() != store.StateMissing {
 		t.Errorf("confirmed dead launch cleanup: state=%s read=%v final=%v", row.State, rowErr, err)
 	}
-	if time.Since(start) < cancelWait || time.Since(start) > cancelWait+time.Second {
-		t.Errorf("exit exceeded original control bound: %s", time.Since(start))
+	if elapsed := returnedAt.Sub(start); elapsed < cancelWait {
+		t.Errorf("exit expired before original control bound: %s", elapsed)
 	}
 	if !strings.Contains(err.Error(), "phase=idle, report=SessionEnd") {
 		t.Errorf("timeout phase/report missing: %v", err)

@@ -815,14 +815,14 @@ func Load(path string) (Config, error) {
 	return load(path, false, false)
 }
 
-// LoadForClient skips default paths this consumer does not use.
-// A Client opens an explicit StorePath in preference to the default, and its
-// caller supplies its logger. Explicit config fields are still validated.
+// LoadForClient skips an overridden store default. Its diagnostic log default
+// is best-effort: resolve it when HOME is usable, otherwise leave it disabled.
+// Explicit config fields are still validated.
 func LoadForClient(path string, storeOverride bool) (Config, error) {
 	return load(path, storeOverride, true)
 }
 
-func load(path string, skipStoreDefault, skipLogDefault bool) (Config, error) {
+func load(path string, skipStoreDefault, optionalLogDefault bool) (Config, error) {
 	var home string
 	var homeErr error
 	homeRead := false
@@ -891,13 +891,16 @@ func load(path string, skipStoreDefault, skipLogDefault bool) (Config, error) {
 		return failure(err)
 	}
 
-	// A library Client supplies its logger and can override the store. Do
-	// not resolve unused defaults, but always check explicit config fields.
+	// A library Client can override the store and supplies its verb logger.
+	// Store diagnostics use the log default independently, without turning an
+	// unavailable HOME into a new startup refusal. Explicit paths still apply.
 	if skipStoreDefault && !isDefined(meta, "store", "db_path") {
 		cfg.Store.DbPath = ""
 	}
-	if skipLogDefault && !isDefined(meta, "log", "error_log_path") {
-		cfg.Log.ErrorLogPath = ""
+	if optionalLogDefault && !isDefined(meta, "log", "error_log_path") {
+		if _, err := resolveHome(); err != nil {
+			cfg.Log.ErrorLogPath = ""
+		}
 	}
 	for _, field := range []struct{ name, value string }{
 		{"[store] db_path", cfg.Store.DbPath},

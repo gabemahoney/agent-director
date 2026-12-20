@@ -180,6 +180,7 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 		retainedV38TestProfile(t),
 		retainedV40TestProfile(t), retainedV39TestProfile(t),
 		retainedV41TestProfile(t),
+		retainedV42TestProfile(t),
 		currentTestProfile(t),
 	}
 	for _, original := range profiles {
@@ -188,7 +189,7 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 				t.Fatal(err)
 			}
 			// b.xdb: provider independence remains part of v41 even after it is retained.
-			unpinned := original.ID == "codex-readiness-fallback-20s-v41" || original.ID == "codex-readiness-fallback-20s-v42"
+			unpinned := original.ID == "codex-readiness-fallback-20s-v41" || original.ID == "codex-readiness-fallback-20s-v42" || original.ID == "codex-readiness-fallback-20s-v43"
 			if providerVersionAllowed(original, "codex-cli 0.179.0") != unpinned || !providerVersionAllowed(original, CodexVersion) {
 				t.Fatal("provider/profile attribution changed")
 			}
@@ -200,7 +201,7 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 				want       bool
 			}{
 				{"pending", "ordinary", true},
-				{"waiting", "ordinary", original.ID == currentProfileID || original.ID == retainedV41ProfileID || original.ID == retainedV40ProfileID || original.ID == "codex-0166-fallback-20s-v22" || original.ID == "codex-0166-fallback-20s-v23" || original.ID == "codex-0166-fallback-20s-v24" || original.ID == "codex-0166-fallback-20s-v25" || original.ID == "codex-0166-fallback-20s-v26" || original.ID == "codex-0166-fallback-20s-v27" || original.ID == "codex-0166-fallback-20s-v28" || original.ID == "codex-0166-fallback-20s-v29" || original.ID == "codex-0166-fallback-20s-v30" || original.ID == "codex-0166-fallback-20s-v31" || original.ID == "codex-0166-fallback-20s-v32" || original.ID == "codex-0166-fallback-20s-v33" || original.ID == "codex-0166-fallback-20s-v34" || original.ID == "codex-0166-fallback-20s-v35" || original.ID == "codex-0166-fallback-20s-v36" || original.ID == "codex-0166-fallback-20s-v37" || original.ID == "codex-0166-fallback-20s-v38" || original.ID == "codex-0166-fallback-20s-v39"},
+				{"waiting", "ordinary", original.ID == currentProfileID || original.ID == retainedV42ProfileID || original.ID == retainedV41ProfileID || original.ID == retainedV40ProfileID || original.ID == "codex-0166-fallback-20s-v22" || original.ID == "codex-0166-fallback-20s-v23" || original.ID == "codex-0166-fallback-20s-v24" || original.ID == "codex-0166-fallback-20s-v25" || original.ID == "codex-0166-fallback-20s-v26" || original.ID == "codex-0166-fallback-20s-v27" || original.ID == "codex-0166-fallback-20s-v28" || original.ID == "codex-0166-fallback-20s-v29" || original.ID == "codex-0166-fallback-20s-v30" || original.ID == "codex-0166-fallback-20s-v31" || original.ID == "codex-0166-fallback-20s-v32" || original.ID == "codex-0166-fallback-20s-v33" || original.ID == "codex-0166-fallback-20s-v34" || original.ID == "codex-0166-fallback-20s-v35" || original.ID == "codex-0166-fallback-20s-v36" || original.ID == "codex-0166-fallback-20s-v37" || original.ID == "codex-0166-fallback-20s-v38" || original.ID == "codex-0166-fallback-20s-v39"},
 				{"pending", "manual", false},
 				{"waiting", "manual", false},
 			} {
@@ -276,7 +277,7 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 					}
 				})
 			}
-			if original.ID != currentProfileID && original.ID != retainedV41ProfileID && original.ID != retainedV40ProfileID && original.ID != retainedV39ProfileID && original.ID != retainedV38ProfileID && original.ID != retainedV37ProfileID {
+			if original.ID != currentProfileID && original.ID != retainedV42ProfileID && original.ID != retainedV41ProfileID && original.ID != retainedV40ProfileID && original.ID != retainedV39ProfileID && original.ID != retainedV38ProfileID && original.ID != retainedV37ProfileID {
 				mixed := original
 				mixed.CallerContract = []byte("unexpected section-profile payload")
 				if err := mixed.Validate(); err == nil || err.Error() != "unexpected caller contract bytes for whole-file profile" {
@@ -308,6 +309,7 @@ func TestCodexReadinessRetainedProviderSemantics(t *testing.T) {
 		{retainedV39TestProfile(t), true},
 		{retainedV40TestProfile(t), true},
 		{retainedV41TestProfile(t), false},
+		{retainedV42TestProfile(t), false},
 		{currentTestProfile(t), false},
 	} {
 		t.Run(tc.profile.ID, func(t *testing.T) {
@@ -1314,13 +1316,14 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 						retainedV38TestProfile(t),
 						retainedV40TestProfile(t), retainedV39TestProfile(t),
 						retainedV41TestProfile(t),
+						retainedV42TestProfile(t),
 					} {
 						t.Run(profile.ID, func(t *testing.T) {
 							if err := profile.Validate(); err != nil {
 								t.Fatal(err)
 							}
 							c.Contract = profile
-							if profile.ID == retainedV41ProfileID {
+							if profile.ID == retainedV41ProfileID || profile.ID == retainedV42ProfileID {
 								c.CodexVersion = "codex-cli 0.179.0"
 								raw, err := json.Marshal(c)
 								if err != nil {
@@ -1329,7 +1332,7 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 								putTestFile(t, filepath.Join(o.Root, "campaign.json"), raw)
 								loaded, err := loadCampaignAt(o.testRoot, o.Root)
 								if err != nil || loaded.CodexVersion != c.CodexVersion || !reflect.DeepEqual(loaded.Contract, profile) {
-									t.Fatalf("retained v41 campaign metadata did not load: %v", err)
+									t.Fatalf("retained campaign %s metadata did not load: %v", profile.ID, err)
 								}
 							}
 							err := verifyCampaign(context.Background(), r, c, o)

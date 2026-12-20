@@ -314,6 +314,9 @@ type resumeEnv struct {
 	goal    func(spawn.CodexGoalEnvironment, spawn.CodexGoalInput) spawn.CodexGoalResult
 }
 
+// reads borrows a fresh incidental read view; reuse readStoreForTest's rules.
+func (e *resumeEnv) reads() *store.Store { return readStoreForTest(e.st) }
+
 // resumeLookupQ is the virtual time charged for resume's pre-launch lookup: the default Q.
 var resumeLookupQ = config.Tmux{}.EffectiveQueryTimeout()
 

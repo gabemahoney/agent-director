@@ -68,7 +68,9 @@ const (
 // as the agent receives it: the fixed text around it and the substitutions
 // inside it. Its measure is what the prompt limit counts (SR-1.6, SR-2.3);
 // the route that delivers the body and the reader of the agent's own sighting
-// of it (SR-3.5) use the same definition.
+// of it (SR-3.5) use the same envelope and unrecoverable-escape definition.
+// Claude's additional sighting-only body escapes are separate: recognizing
+// them must not change a stored measure or admission limit.
 type BusySendWrapping struct {
 	Prefix, Suffix string
 	Escapes        []BusySendEscape
@@ -254,6 +256,149 @@ var claudeWakeWrapping = BusySendWrapping{
 		{Raw: "</system-reminder>", Escaped: "&lt;/system-reminder>"},
 		{Raw: "</task-notification>", Escaped: `<\/task-notification>`},
 	},
+}
+
+// claudeWakeSightingTagRule names a lowercase ASCII tag and its escaped opening
+// and closing prefixes, excluding the name. Matching ignores ASCII case. An
+// empty prefix leaves that form raw. These rules never measure prompt size.
+type claudeWakeSightingTagRule struct {
+	name, open, close string
+}
+
+// Experimental, User-approved exception (U7, rule applied 2026-12-19):
+// Claude Code 2.1.352's undocumented wake renderer escapes these reserved tags
+// (job j20261219213646-b5b2a4, FileChanged and SessionStart). The 2.1.345
+// transcripts agree on their observed subset; keep the list-of-sets shape for
+// other versions' measurements.
+// Keep them separate from BusySendWrapping.Escapes: they must change neither
+// stored size measures nor admission/packing. Each set renders a whole body;
+// alternatives must never be combined into per-tag choices or partial mixtures.
+var claudeWakeSightingRuleSets = [][]claudeWakeSightingTagRule{{
+	{name: "summary", open: `<\`, close: `<\/`},
+	{name: "status", open: `<\`, close: `<\/`},
+	{name: "task-id", open: `<\`, close: `<\/`},
+	{name: "tool-use-id", open: `<\`, close: `<\/`},
+	{name: "task-type", open: `<\`, close: `<\/`},
+	{name: "output-file", open: `<\`, close: `<\/`},
+	{name: "task-notification", open: `<\`, close: `<\/`},
+	{name: "system-reminder", open: "&lt;", close: "&lt;/"},
+	{name: "local-command-stdout", open: `<\`, close: `<\/`},
+	{name: "local-command-stderr", open: `<\`, close: `<\/`},
+	{name: "local-command-caveat", open: `<\`, close: `<\/`},
+	{name: "bash-input", open: `<\`, close: `<\/`},
+	{name: "command-name", open: `<\`, close: `<\/`},
+	{name: "command-message", open: `<\`, close: `<\/`},
+	{name: "tick", open: `<\`, close: `<\/`},
+	{name: "fork-boilerplate", open: `<\`, close: `<\/`},
+	{name: "mcp-polling-update", open: `<\`, close: `<\/`},
+}}
+
+// renderClaudeWakeSighting makes one left-to-right pass over the original
+// body. Names retain their case; openings allow JavaScript whitespace before
+// the name, closings allow none. Both retain the byte after the name. Emitted
+// output is never scanned, so look-escaped tags remain unchanged.
+func renderClaudeWakeSighting(body []byte, rules []claudeWakeSightingTagRule) []byte {
+	rendered := make([]byte, 0, len(body))
+	for i := 0; i < len(body); {
+		if body[i] == '<' {
+			nameStart := i + 1
+			closing := nameStart < len(body) && body[nameStart] == '/'
+			if closing {
+				nameStart++
+			} else {
+				for nameStart < len(body) {
+					r, size := utf8.DecodeRune(body[nameStart:])
+					if !claudeWakeSightingOpeningSpace(r) {
+						break
+					}
+					nameStart += size
+				}
+			}
+			matched := false
+			for _, rule := range rules {
+				end := nameStart + len(rule.name)
+				if end > len(body) || !claudeWakeSightingNameMatches(body[nameStart:end], rule.name) ||
+					!claudeWakeSightingNameBoundary(body[end:]) {
+					continue
+				}
+				prefix := rule.open
+				if closing {
+					prefix = rule.close
+				}
+				if prefix == "" {
+					continue
+				}
+				rendered = append(rendered, prefix...)
+				if !closing {
+					rendered = append(rendered, body[i+1:nameStart]...)
+				}
+				rendered = append(rendered, body[nameStart:end]...)
+				i, matched = end, true
+				break
+			}
+			if matched {
+				continue
+			}
+		}
+		rendered = append(rendered, body[i])
+		i++
+	}
+	return rendered
+}
+
+// claudeWakeSightingNameMatches folds only ASCII case against a lowercase rule.
+func claudeWakeSightingNameMatches(name []byte, want string) bool {
+	if len(name) != len(want) {
+		return false
+	}
+	for i, b := range name {
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		if b != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// claudeWakeSightingNameBoundary excludes ASCII name bytes; end of body matches.
+func claudeWakeSightingNameBoundary(tail []byte) bool {
+	if len(tail) == 0 {
+		return true
+	}
+	b := tail[0]
+	return !(b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' || b == '-')
+}
+
+// claudeWakeSightingOpeningSpace matches JavaScript's \s, including its Unicode
+// space/line terminators and BOM, not Go's different Unicode space set.
+func claudeWakeSightingOpeningSpace(r rune) bool {
+	switch r {
+	case '\t', '\n', '\v', '\f', '\r', ' ', '\u00a0', '\u1680',
+		'\u2028', '\u2029', '\u202f', '\u205f', '\u3000', '\ufeff':
+		return true
+	default:
+		return r >= '\u2000' && r <= '\u200a'
+	}
+}
+
+// claudeWakeSightingMatches compares a retained candidate with the observed
+// body after the hook's exact envelope and unrecoverable-escape checks. The
+// raw body and each rule set's fully escaped form count as one candidate;
+// partial mixtures match none. RecordBusySendSighting must compare every
+// awaiting candidate before admitting one, because a literal escaped form can
+// collide with a different candidate's rendering.
+func claudeWakeSightingMatches(body, observed []byte) bool {
+	if bytes.Equal(body, observed) {
+		return true
+	}
+	for _, rules := range claudeWakeSightingRuleSets {
+		if bytes.Equal(renderClaudeWakeSighting(body, rules), observed) {
+			return true
+		}
+	}
+	return false
 }
 
 // ClaudeRewakeMode keeps a Launch's limits but selects its callback's rendering.

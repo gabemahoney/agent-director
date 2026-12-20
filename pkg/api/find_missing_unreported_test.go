@@ -175,7 +175,7 @@ func TestFindMissingUnreportedNeverReplacesProvenanceConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSpawn: %v", err)
 	}
-	if res, err := e.s.SetLivenessNoteIfSameLife(e.id, sp.Snapshot, "provenance_conflict"); err != nil || res != store.CondApplied {
+	if res, err := readStoreForTest(e.s).SetLivenessNoteIfSameLife(e.id, sp.Snapshot, "provenance_conflict"); err != nil || res != store.CondApplied {
 		t.Fatalf("note provenance_conflict = %v, %v; want CondApplied", res, err)
 	}
 	before := e.cols(t)

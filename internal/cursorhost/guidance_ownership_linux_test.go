@@ -258,6 +258,7 @@ func TestGuidanceOwnershipRefusalAndExpiredReplacementAreOneShot(t *testing.T) {
 func TestCursorGuidanceCutDuringInitializedRejectsRetirementAndKeepsControls(t *testing.T) {
 	// Serial: actual Run, configured MCP and executable holder own HOME/PATH.
 	// b.ftd: notification cannot acknowledge or publish from uncertain evidence.
+	// b.owd: keep retirement/control evidence separate from cleanup progress.
 	if testing.Short() {
 		t.Skip("actual configured MCP admission")
 	}
@@ -315,8 +316,14 @@ func TestCursorGuidanceCutDuringInitializedRejectsRetirementAndKeepsControls(t *
 			case err := <-c.done:
 				c.ended = true
 				c.endErr = err
-			case <-time.After(cancelWait + time.Second):
+			case <-time.After(testWaitBudget(cursorProgressWatchdog)):
 				t.Fatal("cut verification concealed control or retired authority")
+			}
+			c.controllerOutcome(t)
+			// Retired ownership can end the controller before the final exit is
+			// handled; only an actually handled control selects a deadline.
+			if control == "exit" || c.hasCancellationDeadline() {
+				c.checkCancellationSelection(t, false)
 			}
 			if err := os.Remove(marker); err != nil {
 				t.Fatal(err)

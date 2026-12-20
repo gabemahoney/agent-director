@@ -176,7 +176,8 @@ func TestClaudeCompactionRecoveryHint(t *testing.T) {
 				}
 			}
 			sample := ctSample(t, s, id)
-			applied, wake, err := s.EndClaudeTurnSample(sample, 0)
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			applied, wake, err := s.WithImmediateWorkBudgetForTest(30*time.Second).EndClaudeTurnSample(sample, 0)
 			want := ""
 			if clear {
 				want = admitted.WakePath
@@ -188,7 +189,8 @@ func TestClaudeCompactionRecoveryHint(t *testing.T) {
 			if err != nil || clear && after != nil || !clear && !reflect.DeepEqual(after, hold) {
 				t.Fatalf("recovery changed hold: %+v, %v", after, err)
 			}
-			if again, wake, err := s.EndClaudeTurnSample(sample, 0); err != nil || again || wake != "" {
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			if again, wake, err := s.WithImmediateWorkBudgetForTest(30*time.Second).EndClaudeTurnSample(sample, 0); err != nil || again || wake != "" {
 				t.Fatalf("repeat recovery = %v, %q, %v; want no second hint", again, wake, err)
 			}
 		})

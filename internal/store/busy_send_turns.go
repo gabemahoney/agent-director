@@ -33,8 +33,8 @@ import (
 //     rule): turn-end evidence is not idleness while AD's own input may still
 //     be pending at the provider.
 //   - Take evidence: for Claude, AD's own UserPromptSubmit sighting of a wake
-//     prompt's exact body, uniquely bound to one awaiting prompt of the
-//     current Launch, session and connection generation
+//     prompt's raw or measured escaped body, uniquely bound to one awaiting
+//     prompt of the current Launch, session and connection generation
 //     (RecordBusySendSighting), recorded as that prompt's admission
 //     (prompt_sighting). It releases the AD-owned-work gate and, as a force
 //     prompt's last missing admission, finishes a pending force
@@ -112,9 +112,10 @@ func readBusySendAwaiting(ctx context.Context, q busySendLaunchSQL, conversation
 
 // BusySendSighting is a route's own sighting, in the agent's input, of a
 // prompt body AD may have issued (SR-3.3, SR-3.5): for Claude, its owned
-// main-agent UserPromptSubmit hook, with the route's measured wrapping and
-// escaping already undone exactly. A text whose undoing is not exact gives no
-// sighting at all.
+// main-agent UserPromptSubmit hook, with the exact route envelope removed and
+// unrecoverable escaping rejected. The observed body is compared with each
+// retained candidate's raw and measured sighting-only escaped forms inside
+// RecordBusySendSighting's transaction; it is never reverse-normalized.
 type BusySendSighting struct {
 	InstanceID string
 	// Gate is the reporting hook's parent gate; the sighting counts only
@@ -122,7 +123,8 @@ type BusySendSighting struct {
 	Gate HookGate
 	// SessionID is the provider session the prompt was seen in.
 	SessionID string
-	// Body is the exact prompt body seen.
+	// Body is the exact observed prompt body, including recoverable provider
+	// escapes. It is not decoded back to the retained prompt body.
 	Body []byte
 	// At is the sighting's time; zero is now.
 	At time.Time
@@ -132,13 +134,13 @@ type BusySendSighting struct {
 type BusySendSightingOutcome string
 
 const (
-	// BusySendSightingAdmitted: the body is that of exactly one awaiting
+	// BusySendSightingAdmitted: the body matches exactly one awaiting
 	// prompt of the current Launch, captured for this session and connection
 	// generation; its admission is recorded.
 	BusySendSightingAdmitted BusySendSightingOutcome = "admitted"
-	// BusySendSightingUnmatched: no awaiting prompt has this body.
+	// BusySendSightingUnmatched: no awaiting prompt matches this body.
 	BusySendSightingUnmatched BusySendSightingOutcome = "unmatched"
-	// BusySendSightingAmbiguous: two or more awaiting prompts have this body,
+	// BusySendSightingAmbiguous: two or more awaiting prompts match this body,
 	// or one cannot be compared (its text is gone), so the sighting binds to
 	// none (SR-3.5: AD never guesses).
 	BusySendSightingAmbiguous BusySendSightingOutcome = "ambiguous"
@@ -160,7 +162,9 @@ type BusySendSightingResult struct {
 // ctx. Inside it: the hook's gate must hold (hookGateSQL) and the published
 // current Launch must be covered, running and in the sighting's session; the
 // candidates are that Launch's awaiting prompts, each body rendered again from
-// its Messages' retained text. Exactly one equal body binds: if its captured
+// its Messages' retained text. Claude hooks compare raw and fully escaped
+// sighting forms; other routes retain exact byte equality. Exactly one
+// matching candidate binds, even if it matches both forms: if its captured
 // session and connection generation are the current ones, its admission is
 // recorded (prompt_sighting, through the evidence writer, so a repeat is
 // inert), which lifts the AD-owned-work gate and, when it is a pending
@@ -169,10 +173,10 @@ type BusySendSightingResult struct {
 // same transaction secures the wake's order after revalidating its complete
 // captured destination and current issued membership; a first sighting waits
 // for completion to do so. Final Results stay fixed and nothing is
-// delivered_confirmed. Two or more
-// equal bodies, or a candidate whose text is gone, bind none. A sighting that
-// arrives before its prompt's completion record binds the same way. This
-// records evidence only: ordinary output still needs its own eligible event.
+// delivered_confirmed. Two or more matching candidates, or a candidate whose
+// text is gone, bind none. A sighting that arrives before its prompt's
+// completion record binds the same way. This records evidence only: ordinary
+// output still needs its own eligible event.
 func (s *Store) RecordBusySendSighting(ctx context.Context, in BusySendSighting) (BusySendSightingResult, error) {
 	out := BusySendSightingResult{Outcome: BusySendSightingUnmatched}
 	if len(in.Body) == 0 {
@@ -204,6 +208,14 @@ func (s *Store) RecordBusySendSighting(ctx context.Context, in BusySendSighting)
 		if f.launchCoverage != BusySendCovered || f.launchWait() != "" || f.sessionID != in.SessionID {
 			return nil
 		}
+		// The current Launch identifies the provider and route; the hook has
+		// already checked its wake envelope. Select the provider's comparison
+		// policy here without changing the candidate set: earlier tool-boundary
+		// input can still await evidence and collide with this wake's body.
+		matches := bytes.Equal
+		if f.provider == AgentClaude && f.routeKind == string(BusySendRouteClaudeHooks) {
+			matches = claudeWakeSightingMatches
+		}
 		candidates, err := readBusySendAwaitingPrompts(ctx, conn, s.StoreID(), f.conversation, f.launch)
 		if err != nil {
 			return err
@@ -215,7 +227,7 @@ func (s *Store) RecordBusySendSighting(ctx context.Context, in BusySendSighting)
 			case !c.comparable:
 				out.Outcome = BusySendSightingAmbiguous
 				return nil
-			case !bytes.Equal(c.body, in.Body):
+			case !matches(c.body, in.Body):
 			case hit != nil:
 				out.Outcome = BusySendSightingAmbiguous
 				return nil

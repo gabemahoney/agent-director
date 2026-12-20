@@ -164,7 +164,7 @@ func TestSpawnReuseLostReplyPublicationPreservesSuccess(t *testing.T) {
 	identity := store.LaunchIdentity{Token: create.Token, Socket: r.Socket,
 		ServerPID: srv.PID, ServerStart: srv.Start, ServerStarttime: apitest.LinuxProcStarttime,
 		PaneID: created.Panes[0].ID, PanePID: created.Panes[0].PID, PaneStarttime: apitest.LinuxProcStarttime}
-	if res, _, err := e.st.AdoptIdentityIfSameLife(r.ID, row.Snapshot, identity); err != nil || res != store.CondApplied {
+	if res, _, err := readStoreForTest(e.st).AdoptIdentityIfSameLife(r.ID, row.Snapshot, identity); err != nil || res != store.CondApplied {
 		t.Fatalf("later guarded adoption=%v,%v", res, err)
 	}
 	assertBusyLaunchPhase(t, e.dbPath, r.ID, "reuse", "current", store.BusySendCovered)

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/layout"
+	"github.com/gabemahoney/agent-director/internal/oplog"
 	"github.com/gabemahoney/agent-director/internal/probe"
 	"github.com/gabemahoney/agent-director/internal/resumedelegate"
 	"github.com/gabemahoney/agent-director/internal/store"
@@ -19,6 +21,10 @@ import (
 // defaultConfigPath is the canonical TOML config location, matching the
 // path the CLI uses. A leading "~/" is tilde-expanded at construction time.
 const defaultConfigPath = layout.DisplayConfigPath
+
+// defaultReadBudgetForTest is zero in every normal build; only the pkg/api
+// test binary's init in export_test.go sets it (b.p85).
+var defaultReadBudgetForTest time.Duration
 
 // TmuxClient is the client-level tmux injection point (Options.TmuxClient;
 // SRD Appendix F.3). Every socket-taking method takes the socket (SR-3.3)
@@ -82,6 +88,8 @@ var _ TmuxClient = (*tmux.Client)(nil)
 // concurrent Close calls and (Task 2+) verb method calls from multiple
 // goroutines are race-free.
 type Client struct {
+	// Invocation views share the owner's close state and resources.
+	owner      *Client
 	st         *store.Store
 	tmuxClient TmuxClient
 	cfg        config.Config
@@ -123,6 +131,9 @@ type Client struct {
 	// namespace reader in production. Tests replace it per Client. nil
 	// records no sender, and the intent is then judged by its time.
 	paneSelf func() ProcessIdentity
+	// readBudgetForTest is test-only, captured at New and immutable while
+	// the Client is in use (b.p85).
+	readBudgetForTest time.Duration
 	// cursorMissingDeferred observes each lost Cursor launch's missing-row
 	// save that a status, get, get-many, list or find-missing check defers
 	// (activeReadStore.finish), with the launch's instance id and the deferred
@@ -133,6 +144,16 @@ type Client struct {
 	cursorMissingDeferred func(instanceID string, err error)
 	mu                    sync.Mutex
 	closed                bool
+}
+
+// readStore returns the Store for Client Get, GetMany, List, Status and GetPermission reads:
+// c.st itself unless a test set a positive incidental read budget (b.p85).
+// See docs/architecture-test-harness.md "Zero-wait execution budget views".
+func (c *Client) readStore() *store.Store {
+	if c.readBudgetForTest <= 0 {
+		return c.st
+	}
+	return c.st.WithImmediateWorkBudgetForTest(c.readBudgetForTest)
 }
 
 // relayView is the RelayView of the Client's reads, find-missing and decide:
@@ -246,6 +267,12 @@ func (c *Client) settleRead() store.SettleRead {
 // contract means a deferred Close is always safe even if the caller also calls
 // Close explicitly on an early return path.
 func New(opts Options) (_ *Client, err error) {
+	return NewWithOperationalContext(context.Background(), opts, "api", "open")
+}
+
+// NewWithOperationalContext attributes initialization writes too. The context
+// supplies diagnostic labels only; construction retains New's wait policy.
+func NewWithOperationalContext(ctx context.Context, opts Options, role, verb string) (_ *Client, err error) {
 	defer func() {
 		err = normalizeHomeError(err)
 	}()
@@ -297,11 +324,9 @@ func New(opts Options) (_ *Client, err error) {
 	// tier gave its path (b.c7f).
 	var st *store.Store
 	busyTimeoutMs := cfg.Store.EffectiveBusyTimeoutMs()
-	if opts.CreateIfMissing {
-		st, err = store.OpenOrInitWithBusyTimeout(storePath, busyTimeoutMs)
-	} else {
-		st, err = store.OpenWithBusyTimeout(storePath, busyTimeoutMs)
-	}
+	diagnosticLogger := oplog.NewLogger(cfg.Log.ErrorLogPath)
+	diagnosticCtx := oplog.WithInvocation(context.WithoutCancel(ctx), diagnosticLogger, role, verb)
+	st, err = store.OpenWithDiagnostics(diagnosticCtx, storePath, busyTimeoutMs, opts.CreateIfMissing)
 	if err != nil {
 		// Wrap unconditionally; errors.Is(err, store.ErrStoreNotInitialized)
 		// and errors.Is(err, store.ErrSchemaMismatch) still work on callers
@@ -326,19 +351,20 @@ func New(opts Options) (_ *Client, err error) {
 	}
 
 	c := &Client{
-		home:         home,
-		homeErr:      homeErr,
-		configPath:   cfgPath,
-		tmuxCommand:  opts.TmuxCommand,
-		resumeRunner: runResumeDelegate,
-		st:           st,
-		tmuxClient:   tc,
-		cfg:          cfg,
-		logger:       logger,
-		now:          time.Now,
-		procChecker:  probe.NewProcChecker(),
-		sleep:        time.Sleep,
-		selfPIDNS:    probe.SelfPIDNamespace,
+		home:              home,
+		homeErr:           homeErr,
+		configPath:        cfgPath,
+		tmuxCommand:       opts.TmuxCommand,
+		resumeRunner:      runResumeDelegate,
+		st:                st,
+		readBudgetForTest: defaultReadBudgetForTest,
+		tmuxClient:        tc,
+		cfg:               cfg,
+		logger:            logger,
+		now:               time.Now,
+		procChecker:       probe.NewProcChecker(),
+		sleep:             time.Sleep,
+		selfPIDNS:         probe.SelfPIDNamespace,
 	}
 	c.paneSelf = func() ProcessIdentity { return selfIdentity(c.procChecker, c.selfPIDNS) }
 	return c, nil
@@ -364,6 +390,9 @@ func tmuxTimeouts(t config.Tmux) tmux.Timeouts {
 // After Close returns, any subsequent verb method calls on the Client will
 // return ErrClientClosed.
 func (c *Client) Close() error {
+	if c.owner != nil {
+		return c.owner.Close()
+	}
 	c.mu.Lock()
 
 	if c.closed {
@@ -388,6 +417,9 @@ func (c *Client) Close() error {
 //	    return ZeroResult{}, err
 //	}
 func (c *Client) checkClosed() error {
+	if c.owner != nil {
+		return c.owner.checkClosed()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {

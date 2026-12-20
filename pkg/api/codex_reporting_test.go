@@ -66,7 +66,7 @@ func TestCodexRequestsReportedByteForByte(t *testing.T) {
 					ToolInput: k.toolInput, AgentID: agentID, Hook: relayEnvHook, SettledAt: e.settled})
 				e.pc.Set(relayEnvHook.PID, procfix.Alive(relayEnvHook.Starttime))
 
-				res := e.getPermission(t, e.s)
+				res := e.getPermission(t, e.reads())
 				fromGet := e.listed(t)
 
 				if res.ToolName != k.toolName || res.ToolInput != k.toolInput || res.ToolUseID != nil {
@@ -104,7 +104,7 @@ func TestCodexGetReportsTurnEndProof(t *testing.T) {
 	p.now = p.now.Add(time.Minute)
 	p.prove(t, toolRan(paToolUseID))
 
-	row, err := api.Get(p.st, p.view(), p.r.ID)
+	row, err := api.Get(p.reads(), p.view(), p.r.ID)
 	if err != nil || len(row.UnprovenRequests) != 1 || row.UnprovenRequests[0].RequestToken != tok {
 		t.Fatalf("Get = unproven_requests %v, %v; want [A]", unprovenTokens(row.UnprovenRequests), err)
 	}
@@ -114,11 +114,11 @@ func TestCodexGetReportsTurnEndProof(t *testing.T) {
 
 	p.mainAgentStop(t)
 
-	res, err := api.GetPermission(p.st, p.view(), api.GetPermissionParams{RequestToken: tok})
+	res, err := api.GetPermission(p.reads(), p.view(), api.GetPermissionParams{RequestToken: tok})
 	if err != nil || res.ProvenGoneAt == nil || res.ProvenGoneHow == nil || *res.ProvenGoneHow != store.ProvenGoneTurnEnd || res.UnprovenSince != nil {
 		t.Errorf("get-permission = %s, %v; want proven turn_end, unproven_since null", jsonOf(t, res), err)
 	}
-	row, err = api.Get(p.st, p.view(), p.r.ID)
+	row, err = api.Get(p.reads(), p.view(), p.r.ID)
 	if err != nil || len(row.UnprovenRequests) != 0 {
 		t.Errorf("Get after the Interrupt = unproven_requests %v, %v; want none", unprovenTokens(row.UnprovenRequests), err)
 	}

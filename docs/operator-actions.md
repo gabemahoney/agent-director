@@ -120,8 +120,11 @@ A missing or malformed `--pid-namespace` is `ErrInvalidFlags`. Store and
 configuration failures keep their existing error names: fix the named failure
 and rerun the check before approving another real attempt.
 
-Lease files need no backup. Copied lease files cannot establish exit; a
-same-filesystem rename that preserves their original inodes keeps them valid.
+Lease files need no backup. Copies with different inode numbers cannot
+establish exit; a same-filesystem rename preserves their validity. All store
+sharers must use the same kernel and filesystem inodes. A copy onto another
+filesystem that happens to receive the same inode number is outside this
+setup. Block-level clones are outside this setup too.
 
 ## Inspect and end a session by hand
 

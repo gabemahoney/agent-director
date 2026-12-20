@@ -7,3 +7,7 @@ var ExtractSessionID = extractSessionID
 // waits for its launch's identity write (WD 2026-09-30c), to the external
 // test package.
 const SessionStartWaitCap = sessionStartWaitCap
+
+const StopWriteWaitCapForTest = stopWriteWaitCap
+
+var ApplyOrdinaryHookWithStopRetryForTest = applyOrdinaryHookWithStopRetry

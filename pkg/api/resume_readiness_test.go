@@ -289,7 +289,7 @@ func TestResumeReadinessEnvironmentAndReclaim(t *testing.T) {
 					if err := e.rec.KillSessionID(e.socket, s.ID); err != nil {
 						t.Fatal(err)
 					}
-					if _, applied, err := e.st.MarkMissingIfSameLife(r.ID, row.Snapshot); err != nil || applied != store.CondApplied {
+					if _, applied, err := readStoreForTest(e.st).MarkMissingIfSameLife(r.ID, row.Snapshot); err != nil || applied != store.CondApplied {
 						t.Fatalf("finish launch = %v,%v", applied, err)
 					}
 					prior = create.Token

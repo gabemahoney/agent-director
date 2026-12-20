@@ -20,7 +20,7 @@ func TestAdviceFollow_E44_RowChangedReadAndDecideAgain(t *testing.T) {
 			r := e.seedRow(t, killRowSpec{})
 			read := func() api.SpawnRow {
 				t.Helper()
-				row, err := api.Get(e.st, api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
+				row, err := api.Get(e.reads(), api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
 				if err != nil {
 					t.Fatalf("public get: %v", err)
 				}

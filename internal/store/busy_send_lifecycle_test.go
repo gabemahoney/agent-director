@@ -651,13 +651,15 @@ func TestBusySendPauseClaimLifetime(t *testing.T) {
 			if !ok {
 				return errors.New("no process record for the attempt")
 			}
-			return applied(in.s.RecordProcessEvidence(row, rec))
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			return applied(in.s.WithImmediateWorkBudgetForTest(30*time.Second).RecordProcessEvidence(row, rec))
 		}
 	}
 	mark := func(src string, exit func(store.Spawn) store.ProcessExit) step {
 		return func(t *testing.T, in *busySendInbox) error {
 			row := in.row(t)
-			_, res, _, err := in.s.RecoveryWrites(row).MarkMissingIfSameLifeFrom(in.id, row.Snapshot, src, exit(row))
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			_, res, _, err := in.s.WithImmediateWorkBudgetForTest(30*time.Second).RecoveryWrites(row).MarkMissingIfSameLifeFrom(in.id, row.Snapshot, src, exit(row))
 			return applied(res, err)
 		}
 	}
@@ -705,7 +707,8 @@ func TestBusySendPauseClaimLifetime(t *testing.T) {
 		}},
 		{name: "a move to ended storing the agent's exit", pre: codex, step: func(t *testing.T, in *busySendInbox) error {
 			row := in.row(t)
-			_, res, recorded, err := in.s.MarkEndedIfSameLifeFrom(in.id, row.Snapshot, exitOf(row))
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			_, res, recorded, err := in.s.WithImmediateWorkBudgetForTest(30*time.Second).MarkEndedIfSameLifeFrom(in.id, row.Snapshot, exitOf(row))
 			if err == nil && !recorded {
 				return errors.New("the move stored no exited record")
 			}
@@ -735,7 +738,8 @@ func TestBusySendPauseClaimLifetime(t *testing.T) {
 			rec, _ := row.ProcessEvidenceAfter(store.ProcessAttempt{PID: row.Identity.PanePID, Start: row.Identity.PaneStarttime,
 				Value: store.ProcessExited}, time.Now().UnixMilli())
 			setBusySendFact(t, in.path, `UPDATE spawns SET row_version = row_version + 1 WHERE instance_id = ?`, in.id)
-			if res, err := in.s.RecordProcessEvidence(row, rec); err != nil || res != store.CondChanged {
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			if res, err := in.s.WithImmediateWorkBudgetForTest(30*time.Second).RecordProcessEvidence(row, rec); err != nil || res != store.CondChanged {
 				return fmt.Errorf("stale record %v, %v; want CondChanged", res, err)
 			}
 			return nil
@@ -751,7 +755,8 @@ func TestBusySendPauseClaimLifetime(t *testing.T) {
 			row := in.row(t)
 			identity := row.Identity
 			identity.PanePID++
-			res, _, err := in.s.AdoptIdentityIfSameLife(in.id, row.Snapshot, identity)
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			res, _, err := in.s.WithImmediateWorkBudgetForTest(30*time.Second).AdoptIdentityIfSameLife(in.id, row.Snapshot, identity)
 			if err := applied(res, err); err != nil {
 				return fmt.Errorf("adopting another agent process: %w", err)
 			}

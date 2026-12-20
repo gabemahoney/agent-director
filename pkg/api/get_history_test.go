@@ -139,7 +139,7 @@ func TestGetHistoryVisible(t *testing.T) {
 			}
 			s, dbPath := seedGetHistoryRow(t, id, tc.sessionID, opts...)
 
-			got, err := api.Get(s, api.RelayView{}, id)
+			got, err := api.Get(readStoreForTest(s), api.RelayView{}, id)
 			if err != nil {
 				t.Fatalf("Get: %v", err)
 			}
@@ -165,7 +165,7 @@ func TestGetHistoryHookRotationWithinLife(t *testing.T) {
 		apitest.HookTranscript("/h/s-new.jsonl", false)); !got.Applied {
 		t.Fatalf("SessionStart = %+v; want applied", got)
 	}
-	got, err := api.Get(s, api.RelayView{}, id)
+	got, err := api.Get(readStoreForTest(s), api.RelayView{}, id)
 	if err != nil || got.SessionID != "s-new" {
 		t.Fatalf("Get = %q, %v; want SessionID s-new", got.SessionID, err)
 	}
@@ -210,7 +210,7 @@ func TestGetHistoryCodexRotation(t *testing.T) {
 					t.Fatalf("Codex SessionStart %s = %+v; want applied", step.session, got)
 				}
 			}
-			got, err := api.Get(s, api.RelayView{}, id)
+			got, err := api.Get(readStoreForTest(s), api.RelayView{}, id)
 			if err != nil || got.SessionID != "cx-2" || got.Agent != store.AgentCodex {
 				t.Fatalf("Get = %q on %q, %v; want session cx-2 on a codex row", got.SessionID, got.Agent, err)
 			}
@@ -232,7 +232,7 @@ func TestGetHistoryCodexRotation(t *testing.T) {
 func TestGetCodexSessionWithoutPathBuildsNone(t *testing.T) {
 	t.Parallel()
 	s, _ := seedGetHistoryRow(t, "id-get-codex-nopath", "cx-nopath", apitest.WithAgent(store.AgentCodex))
-	got, err := api.Get(s, api.RelayView{}, "id-get-codex-nopath")
+	got, err := api.Get(readStoreForTest(s), api.RelayView{}, "id-get-codex-nopath")
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}

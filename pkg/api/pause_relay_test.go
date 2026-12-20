@@ -8,6 +8,7 @@ package api_test
 // proven gone, pauses as before. Fixture: pane_answer_fixture_test.go.
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -97,7 +98,7 @@ func TestPauseHeldByPreV7RequestOnIdleRow(t *testing.T) {
 				if !pr.PreV7() || pr.AgentID != "" || pr.Decision != "allow" || pr.ProvenGone() {
 					t.Fatalf("request A = %+v; want recorded before v7, the main agent's, allowed, not proven gone", pr)
 				}
-				res, err := api.GetPermission(p.st, p.view(), api.GetPermissionParams{RequestToken: tok})
+				res, err := api.GetPermission(p.reads(), p.view(), api.GetPermissionParams{RequestToken: tok})
 				if err != nil || res.Delivery != api.DeliveryNotConfirmed {
 					t.Fatalf("get-permission = %+v, %v; want not_confirmed inside its relay window", res, err)
 				}
@@ -335,7 +336,8 @@ func TestPauseRelayGuardScope(t *testing.T) {
 			}
 			e.store.failPermissionRequests(nil)
 
-			_, err := e.pause(pauseParams(r))
+			// b.srk: the busy Codex case uses a budget for all its store calls.
+			_, err := e.pauseWithin(context.Background(), kpBudget, pauseParams(r))
 
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("Pause = %v; want %v", err, tc.want)

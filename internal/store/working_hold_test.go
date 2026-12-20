@@ -183,7 +183,8 @@ func TestPermissionRowHoldReadersAcrossSessionChange(t *testing.T) {
 					if readErr != nil || len(requests) != 1 || requests[0].HookGoneAt.IsZero() {
 						t.Fatalf("sample the gone hook: %+v %v", requests, readErr)
 					}
-					state, result, err = s.RepairCheckPermissionSample(before, requests)
+					// b.svg: execution time is incidental; keep zero-wait admission.
+					state, result, err = s.WithImmediateWorkBudgetForTest(30*time.Second).RepairCheckPermissionSample(before, requests)
 				}
 				if err != nil || result != CondApplied || state != want {
 					t.Errorf("repair = %q %v %v; want %q CondApplied", state, result, err, want)

@@ -146,6 +146,8 @@ func TestWritesFailClosed(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newV5Store(t)
+			// b.svg: preserve the original budget for this fail-closed table.
+			f.s = f.s.WithImmediateWorkBudgetForTest(0)
 			opts := []apitest.SpawnOption{apitest.WithLaunchIdentity(fullIdentity()), apitest.WithLaunchStartedAt(launchStart),
 				apitest.WithRowVersion(0)}
 			if tc.name == "MarkEndedIfSameLife" {
@@ -154,7 +156,7 @@ func TestWritesFailClosed(t *testing.T) {
 			id := f.seed(tc.state, "", opts...)
 			sp := rvExamine(t, f, id)
 			if tc.kind == 0 {
-				if err := f.s.Close(); err != nil {
+				if err := f.owner.Close(); err != nil {
 					t.Fatalf("Close: %v", err)
 				}
 			} else {

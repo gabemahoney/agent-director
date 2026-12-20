@@ -60,7 +60,7 @@ func TestCodexReadinessStoreReadKeepsLiveContext(t *testing.T) {
 	e := newKillEnv(t)
 	r := e.seedRow(t, readinessSpec(e))
 	writeReadinessMarker(t, prepareReadiness(t, r))
-	s := &readinessContextStore{Store: e.st}
+	s := &readinessContextStore{Store: e.reads()}
 	got, err := api.Get(s, api.RelayView{Procs: e.pc, Now: e.clock.Now}, r.ID)
 	if err != nil || s.reads < 1 || s.readinessReads < 1 || s.expired != nil || s.unbounded || got.State != "waiting" || got.FamilyState != "waiting" {
 		t.Fatalf("readiness context/transition differs (reads=%d readiness_reads=%d expired=%t unbounded=%t error type %T)", s.reads, s.readinessReads, s.expired != nil, s.unbounded, err)

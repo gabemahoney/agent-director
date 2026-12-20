@@ -152,13 +152,16 @@ func TestRequestEligibilityWritersReadersAndProof(t *testing.T) {
 						t.Fatalf("generic Cursor proof %d %v", n, err)
 					}
 					check := func(Spawn) error { return nil }
-					if err = s.ProveCursorToolRan(*gate.Cursor, tokenA, "other-tool", true, check); err != nil || mustRequest(t, s, tokenA).ProvenGone() {
+					// b.svg: execution time is incidental; keep zero-wait admission.
+					if err = s.WithImmediateWorkBudgetForTest(30*time.Second).ProveCursorToolRan(*gate.Cursor, tokenA, "other-tool", true, check); err != nil || mustRequest(t, s, tokenA).ProvenGone() {
 						t.Fatalf("unmatched Cursor tool proof %v", err)
 					}
-					if err = s.ProveCursorToolRan(*gate.Cursor, tokenB, tool, true, check); err != nil || mustRequest(t, s, tokenA).ProvenGone() || mustRequest(t, s, tokenB).ProvenGone() {
+					// b.svg: execution time is incidental; keep zero-wait admission.
+					if err = s.WithImmediateWorkBudgetForTest(30*time.Second).ProveCursorToolRan(*gate.Cursor, tokenB, tool, true, check); err != nil || mustRequest(t, s, tokenA).ProvenGone() || mustRequest(t, s, tokenB).ProvenGone() {
 						t.Fatalf("mismatched Cursor token/tool pair %v", err)
 					}
-					err = s.ProveCursorToolRan(*gate.Cursor, tokenA, tool, true, check)
+					// b.svg: execution time is incidental; keep zero-wait admission.
+					err = s.WithImmediateWorkBudgetForTest(30*time.Second).ProveCursorToolRan(*gate.Cursor, tokenA, tool, true, check)
 				} else {
 					n, err = s.ProveRequestsGone(relayID, gate, RequestProof{How: ProvenGoneToolRan, ToolUseID: tool, At: proofAt})
 					if n != 1 {

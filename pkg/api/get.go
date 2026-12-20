@@ -817,7 +817,7 @@ func (c *Client) Get(instanceID string) (SpawnRow, error) {
 	if instanceID == "" {
 		return emptySpawnRow(), fmt.Errorf("%w: get: instance_id is required", ErrInvalidFlags)
 	}
-	return getSettled(c.st, c.relayView(), c.settleRead(), instanceID)
+	return getSettled(c.readStore(), c.relayView(), c.settleRead(), instanceID)
 }
 
 // Compile-time assertion that *store.Store provides the settled read the

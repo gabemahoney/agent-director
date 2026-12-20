@@ -131,7 +131,7 @@ func kohFinish(t *testing.T, e *killEnv, id, state string) {
 		}
 		return
 	}
-	if _, res, err := e.st.MarkMissingIfSameLife(id, rlfRow(t, e, id).Snapshot); err != nil || res != store.CondApplied {
+	if _, res, err := readStoreForTest(e.st).MarkMissingIfSameLife(id, rlfRow(t, e, id).Snapshot); err != nil || res != store.CondApplied {
 		t.Fatalf("MarkMissingIfSameLife(%s) = %v, %v; want applied", id, res, err)
 	}
 }

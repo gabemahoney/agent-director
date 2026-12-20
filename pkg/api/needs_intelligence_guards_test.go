@@ -15,7 +15,7 @@ import (
 func (p *paEnv) getDisplay(t *testing.T, want string, commit apitest.CommitCheck) {
 	t.Helper()
 	observeDisplay(t, p.st, p.r.ID, want, commit, func() (string, api.StateDetail, error) {
-		row, err := api.Get(p.st, p.view(), p.r.ID)
+		row, err := api.Get(p.reads(), p.view(), p.r.ID)
 		return row.State, row.StateDetail, err
 	})
 }
@@ -71,7 +71,7 @@ func TestLongFallenBackPaneAnswerKeepsDialogHold(t *testing.T) {
 			}
 			// The shared read repairs the stale permission state; the unproven
 			// dialog still forbids plain input and grants no delivery proof.
-			row, err := api.Get(p.st, p.view(), p.r.ID)
+			row, err := api.Get(p.reads(), p.view(), p.r.ID)
 			if err != nil || row.State != store.StateWorking || row.StateDetail != (api.StateDetail{}) || len(row.UnprovenRequests) != 1 || len(row.PermissionRequests) != 0 {
 				t.Fatalf("pane answer=%+v %v", row, err)
 			}
@@ -96,7 +96,7 @@ func TestLongFallenBackCodexTurnEndPreservesIndependentChildHold(t *testing.T) {
 			if applied := apitest.ApplyAgentHook(t, p.dbPath, p.r.ID, event, "", apitest.HookAgent(store.AgentCodex)); !applied.Applied {
 				t.Fatal(applied)
 			}
-			row, err := api.Get(p.st, p.view(), p.r.ID)
+			row, err := api.Get(p.reads(), p.view(), p.r.ID)
 			if err != nil || row.State != store.StateWaiting || row.StateDetail != (api.StateDetail{}) {
 				t.Fatalf("turn end=%+v %v", row, err)
 			}

@@ -526,7 +526,9 @@ func (s *Store) SignalPlainBusySendPauseWithin(ctx context.Context, req BusySend
 	opCtx, cancel := s.WithContext(ctx).operationContext(maxWait)
 	defer cancel()
 	err := s.withConnContext(opCtx, maxWait, func(ctx context.Context, conn *sql.Conn, busyMs int, cleanup *connectionCleanup) error {
-		if err := beginWithin(ctx, conn, busyMs); err != nil {
+		timing := newWriteTiming(ctx, "SignalPlainBusySendPauseWithin", false)
+		cleanup.timing = timing
+		if err := timing.begin(func() error { return beginWithin(ctx, conn, busyMs) }); err != nil {
 			if isBusy(err) || ctx.Err() != nil {
 				return fmt.Errorf("%w: the write lock was not free within %d ms: %w", ErrStoreBusy, busyMs, err)
 			}

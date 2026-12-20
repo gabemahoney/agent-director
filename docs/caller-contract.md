@@ -3447,6 +3447,12 @@ rest of the draft and the `/exit` to the agent as a prompt, the row goes
 `working`, and `pause` returns `ErrPauseTimeout`. Follow the
 [inspection procedure](#when-pause-cannot-confirm-exit) before further input.
 
+Clearing a waiting Codex draft before `/exit` is experimental, because no
+documented Codex key or command guarantees that clear: `pause` sends `C-u`.
+If `C-u` fails to clear the draft, `pause` can submit the remaining text
+together with `/exit` as a prompt and return `ErrPauseTimeout`. Follow the
+[inspection procedure](#when-pause-cannot-confirm-exit) before further input.
+
 ## Launch size and representation
 
 Long launches pass through tmux's stdin transport when needed. The 8192-byte

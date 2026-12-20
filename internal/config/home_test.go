@@ -56,6 +56,34 @@ func n81Home(t *testing.T, home string) {
 	}
 }
 
+// b.6pa: API diagnostics use the default log with a usable HOME, while
+// unavailable defaults never refuse an otherwise HOME-independent Client.
+func TestClientDiagnosticLogDefault(t *testing.T) {
+	home := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "errors.log")
+	for _, tc := range []struct {
+		name, home, config, want string
+	}{
+		{"default", home, "", filepath.Join(home, ".config", "agent-director", "errors.log")},
+		{"unset_home", "unset", "", ""},
+		{"empty_home", "", "", ""},
+		{"relative_home", "rel", "", ""},
+		{"explicit_empty", home, "[log]\nerror_log_path = ''\n", ""},
+		{"explicit_absolute_without_home", "unset", fmt.Sprintf("[log]\nerror_log_path = %q\n", logPath), logPath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n81Home(t, tc.home)
+			cfg, err := config.LoadForClient(makeConfigFile(t, tc.config), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Log.ErrorLogPath != tc.want {
+				t.Fatalf("diagnostic log path = %q; want %q", cfg.Log.ErrorLogPath, tc.want)
+			}
+		})
+	}
+}
+
 // b.n81: malformed bait must not be parsed through literal ~/ or relative HOME.
 func TestN81LoadDefaultConfigRefusesBeforeRead(t *testing.T) {
 	for _, home := range []string{"unset", "", "rel"} {

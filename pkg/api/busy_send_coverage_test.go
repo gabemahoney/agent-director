@@ -271,7 +271,7 @@ func TestGetBusySendPersistedProjection(t *testing.T) {
 						if err := apitest.SeedBusySendCoverage(e.dbPath, id, coverage, store.BusySendCovered, caps); err != nil {
 							t.Fatal(err)
 						}
-						out, err := api.Get(e.st, api.RelayView{}, id)
+						out, err := api.Get(e.reads(), api.RelayView{}, id)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -498,7 +498,7 @@ func TestBusySendCandidateReplacementProcessEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, res, recorded, err := e.st.RecoveryWrites(row).MarkMissingIfSameLifeFrom(r.ID, row.Snapshot, store.EvidenceTmux, exit)
+			_, res, recorded, err := readStoreForTest(e.st).RecoveryWrites(row).MarkMissingIfSameLifeFrom(r.ID, row.Snapshot, store.EvidenceTmux, exit)
 			if err != nil || res != store.CondApplied || recorded != (state == "exited") {
 				t.Fatalf("mark missing=%v,recorded %t,%v", res, recorded, err)
 			}
