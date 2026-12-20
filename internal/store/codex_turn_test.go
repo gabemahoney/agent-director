@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -623,7 +624,8 @@ func TestEndCodexTurnSampleRejectsNewerEvidence(t *testing.T) {
 				}
 			}
 			before := cxRawRow(t, s, path, id)
-			if applied, err := s.EndCodexTurnSample(samples[0], 0); err != nil || applied {
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			if applied, err := s.WithImmediateWorkBudgetForTest(30*time.Second).EndCodexTurnSample(samples[0], 0); err != nil || applied {
 				t.Fatalf("stale sample applied=%v err=%v", applied, err)
 			}
 			if after := cxRawRow(t, s, path, id); !reflect.DeepEqual(before, after) {

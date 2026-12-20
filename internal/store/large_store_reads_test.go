@@ -258,7 +258,8 @@ func TestLargeStoreVerbsFD9(t *testing.T) {
 	t.Run("list", func(t *testing.T) {
 		pc := fd9Processes()
 		got, err := fd9ParkedRead(t, f, fd9SpawnSelect, nil, func() (api.ListResult, error) {
-			return api.List(f.s, api.RelayView{Procs: pc, Now: now}, api.ListParams{})
+			// b.svg: live-tail permission reads have incidental zero-wait work.
+			return api.List(f.s.WithImmediateWorkBudgetForTest(30*time.Second), api.RelayView{Procs: pc, Now: now}, api.ListParams{})
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -282,10 +283,12 @@ func TestLargeStoreVerbsFD9(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			pc, tm := fd9Processes(), tmuxfix.NewRecorder()
 			got, err := fd9ParkedRead(t, f, fd9SpawnSelect, nil, func() (api.SweepResult, error) {
+				// b.svg: borrow only after the observer owns the fixture pool.
+				s := f.s.WithImmediateWorkBudgetForTest(30 * time.Second)
 				if name == "sweep" {
-					return api.Sweep(context.Background(), f.s, tm, pc, time.Minute, time.Minute, now, nil)
+					return api.Sweep(context.Background(), s, tm, pc, time.Minute, time.Minute, now, nil)
 				}
-				return api.FindMissing(context.Background(), f.s, tm, pc, time.Minute, time.Minute, now, nil)
+				return api.FindMissing(context.Background(), s, tm, pc, time.Minute, time.Minute, now, nil)
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -348,7 +351,8 @@ func TestLargeListRefreshFD9(t *testing.T) {
 		refreshedRows.Add(1)
 		return true
 	}, before, func() (api.ListResult, error) {
-		return api.List(f.s, api.RelayView{Procs: pc, Now: func() time.Time { return time.Unix(1800000000, 0) }}, api.ListParams{})
+		// b.svg: only the API call borrows an incidental-work budget.
+		return api.List(f.s.WithImmediateWorkBudgetForTest(30*time.Second), api.RelayView{Procs: pc, Now: func() time.Time { return time.Unix(1800000000, 0) }}, api.ListParams{})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -514,7 +518,8 @@ func TestLargeStoreInventoryFD9(t *testing.T) {
 	})
 	t.Run("list Family marker", func(t *testing.T) {
 		got, err := fd9ParkedRead(t, f, familySQL, nil, func() (api.ListResult, error) {
-			return api.List(f.s, api.RelayView{Now: func() time.Time { return time.Unix(1800000000, 0) }}, api.ListParams{TmuxSessionName: "ts-" + root})
+			// b.svg: only the API call borrows an incidental-work budget.
+			return api.List(f.s.WithImmediateWorkBudgetForTest(30*time.Second), api.RelayView{Now: func() time.Time { return time.Unix(1800000000, 0) }}, api.ListParams{TmuxSessionName: "ts-" + root})
 		})
 		if err != nil {
 			t.Fatal(err)

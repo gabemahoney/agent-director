@@ -1701,15 +1701,18 @@ deadline begins before Run; retained ready observation plus independent current
 row/full runtime/launch/kernel/path and completed `session_start` checks establish
 setup. With initial text, latch its genuine matching acceptance before Sync,
 then release before the unchanged three-second peer-receipt assertion. Keep
-low-level startup/fault/load factories for pre-bootstrap observations. Protected
-phase-entry control tests use the exact first matching `input_control.consumed_at`
-plus its fixed composed allowance, retained Sync-entry and Run completion; never
-renew the deadline at checkpoint or release. Test-only, nil-by-default
-`Options.afterCancellationDeadline` observes the actual R/timestamp/deadline;
+low-level startup/fault/load factories for pre-bootstrap observations.
+For shared deadline and result checks, see
+[Cursor controller fixtures](architecture-test-harness.md#cursor-controller-fixtures-reusable-test-fixtures).
+
+Test-only `Options.afterCancellationDeadline` observes the actual R/timestamp/deadline;
 R=0 retains exactly `cancelWait`. `Options.beforeInputDispositionWrite` can hold
 the real captured disposition in its supervised flush worker before store I/O.
 `Options.afterRepeatedCancellationControl` observes repeated-control consumption,
-handling time and the selected deadline; it never changes the deadline.
+handling time and the selected deadline, including ignored `/new`/`/clear`
+aliases while rotating or marked `repeatOnly`, only while `cancelAt` is set.
+Post-publication aliases with a cleared deadline are skipped; the hook never
+changes the deadline.
 Production leaves all three nil; none grants input or durability authority.
 These are fixture setup guards, not new
 product deadlines or historical-delay explanations.
@@ -23518,6 +23521,14 @@ the section that describes it in detail.
   ends in `ErrPauseTimeout`, because `pause` reads no screen text and so
   cannot count the lines (see "The Codex line clear" under
   [`pause`](#pause)).
+- **The Codex pause clear is experimental.** Codex documents `/exit` and
+  Enter but no key or command that clears a composer draft, so the clear
+  relies on undocumented composer behavior: the native lane pins `C-u` to
+  `kill_line_start`, and other launches use their effective keymap. The
+  User approved keeping it, marked experimental, on 2026-12-18, because
+  losing it breaks `pause` quietly: if `C-u` fails to clear the draft, the
+  remaining text and `/exit` can be submitted together as a prompt, causing
+  `ErrPauseTimeout` instead of exit.
 - **A Codex exit needs process reconciliation.** `SessionEnd` records an
   end report without changing state. [Shared active checks](#shared-active-checks)
   reconcile a proven exit to `ended` with that report or `missing` without

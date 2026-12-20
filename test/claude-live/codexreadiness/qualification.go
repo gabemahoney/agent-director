@@ -203,8 +203,8 @@ func qualifyForHome(roots, sourceRoots []string, matrixCampaign, otherCampaign, 
 	add("items-1-5", "shared complete matrix analyzer passes, including its four-kind immediate adjacency/path map and item-3 obligations", matrix.Coverage, reportFailure(matrix), matrixCampaignRefs(matrix)...)
 	add("other-cases", "selected other-case analyzer passes with original attempt history and cleanup", other.Verdict.Status, reportFailure(other), matrixCampaignRefs(other)...)
 	signals := []string{"pre-trust-off/startup", "not-signed-in/startup", "startup-prompt/startup", "paused-goal/fixture", "paused-goal/resume", "completed-goal/fixture", "completed-goal/item4"}
-	// b.xdb: only historical campaigns require the retired version-exclusion phase.
-	if other.Campaign.Contract.ID != currentProfileID {
+	// b.xdb: only profiles before v41 require the retired version-exclusion phase.
+	if other.Campaign.Contract.ID != currentProfileID && other.Campaign.Contract.ID != retainedV41ProfileID {
 		signals = append(signals, "version-unqualified/startup")
 	}
 	for _, id := range signals {

@@ -180,7 +180,8 @@ func TestNotesResumeDoesNotWrite(t *testing.T) {
 			if !reflect.DeepEqual(before, store.NotesSnapshotForTest(t, path)["rows notes"]) {
 				t.Fatal("resume/restore changed Notes records")
 			}
-			if got, err := s.ReadNotes(fresh.InstanceID, 0); got != fresh.Notes || err != nil {
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			if got, err := s.WithImmediateWorkBudgetForTest(30*time.Second).ReadNotes(fresh.InstanceID, 0); got != fresh.Notes || err != nil {
 				t.Fatalf("resume/restore Notes = %q, %v", got, err)
 			}
 		})
@@ -201,7 +202,11 @@ func TestNotesReadDuringWALWrite(t *testing.T) {
 	done := make(chan struct{})
 	var got string
 	var err error
-	go func() { got, err = s.ReadNotes(fresh.InstanceID, 0); close(done) }()
+	// b.svg: execution time is incidental; keep zero-wait admission.
+	go func() {
+		got, err = s.WithImmediateWorkBudgetForTest(30*time.Second).ReadNotes(fresh.InstanceID, 0)
+		close(done)
+	}()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):

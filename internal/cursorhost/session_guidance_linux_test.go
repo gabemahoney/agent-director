@@ -407,6 +407,35 @@ func guidanceEvent(t *testing.T, c *cursorSession, event string, attempt int) bo
 	}
 	return false
 }
+
+// guidanceDeadline reads the configured process's original registration scope.
+// Future tests MUST reuse it instead of duplicating it; see docs/architecture-test-harness.md.
+func guidanceDeadline(t *testing.T, c *cursorSession, attempt int) time.Time {
+	t.Helper()
+	var until time.Time
+	for _, event := range mcpEvents(t, c) {
+		if string(event["event"]) != `"registration"` || string(event["attempt"]) != fmt.Sprint(attempt) {
+			continue
+		}
+		var servers []cursormcp.Stdio
+		if err := json.Unmarshal(event["servers"], &servers); err != nil {
+			t.Fatal(err)
+		}
+		for _, server := range servers {
+			for _, env := range server.Env {
+				if env.Name == cursormcp.ScopeEnv {
+					var scope cursormcp.Scope
+					if err := json.Unmarshal([]byte(env.Value), &scope); err != nil {
+						t.Fatal(err)
+					}
+					until = scope.Until
+				}
+			}
+		}
+	}
+	return until
+}
+
 func TestCursorGuidanceFreshAndLatestLoad(t *testing.T) {
 	// Serial: Run owns process environment and signal handlers.
 	for _, load := range []bool{false, true} {
@@ -508,17 +537,27 @@ func TestCursorGuidanceRotationWaitsForCurrentAttempt(t *testing.T) {
 
 func TestCursorGuidanceRotationMissingNotificationKeepsFirstBound(t *testing.T) {
 	// Serial: verified pane, environment and Run signals.
+	// b.owd: observe the selected deadline and ignored alias, apart from cleanup.
 	scenario := guidanceScenario(t)
 	c := beginConfiguredCursorSession(t, Options{mcpExecutable: guidanceCLI(t)}, scenario, openTranscript, terminalLoop, func(e *requestEnv) { enableGuidance(t, e) })
 	c.wait(t, "ready", func() bool { return bytes.Contains(c.pane.bytes(), []byte("Cursor ready")) })
 	scenario.MCPOmitNotification = true
 	c.e.runtime.Configure(t, scenario)
-	started := time.Now()
 	c.keys(t, "/new\r")
 	c.wait(t, "unacknowledged response", func() bool { return guidanceEvent(t, c, "response", 2) })
 	c.keys(t, "never dispatch\r/new\r")
-	c.awaitFailure(t, time.Until(started.Add(cancelWait+time.Second)))
-	if time.Since(started) < cancelWait-time.Second {
+	c.awaitFailure(t, testWaitBudget(cursorProgressWatchdog))
+	first := c.checkCancellationDeadline(t, true)
+	if until := guidanceDeadline(t, c, 2); !until.Equal(first.until) {
+		t.Fatalf("replacement guidance changed first deadline: got %s, want %s", until, first.until)
+	}
+	returnedAt, primary := c.controllerOutcome(t)
+	// The MCP receipt listener and controller timer share the same cutoff;
+	// either can report expiry first when the notification never arrives.
+	if primary == nil || primary.Error() != "Cursor guidance initialization unconfirmed" && primary.Error() != "Cursor ACP operation timed out" && primary.Error() != "Cursor cancellation timed out" {
+		t.Fatalf("missing notification lost primary expiry: %v", primary)
+	}
+	if returnedAt.Sub(first.at) < cancelWait-time.Second {
 		t.Fatal("missing notification failed before original bound")
 	}
 	if len(rotationPrompts(c, t)) != 0 || rotationRecordCount(c, t, "guidance_initialized") != 1 {
@@ -545,6 +584,7 @@ func TestCursorGuidanceProtectedRecordFailurePreventsPublication(t *testing.T) {
 
 func TestCursorGuidanceWaitingRetainsControlAndRuntimeSupervision(t *testing.T) {
 	// Serial: real Run owns process environment and signal handlers.
+	// b.owd: control/death supervision does not bound deferred cleanup.
 	for _, control := range []string{"exit", "interrupt", "runtime death"} {
 		t.Run(control, func(t *testing.T) {
 			scenario := guidanceScenario(t)
@@ -553,7 +593,6 @@ func TestCursorGuidanceWaitingRetainsControlAndRuntimeSupervision(t *testing.T) 
 			c := beginConfiguredCursorSession(t, Options{InitialPrompt: "never dispatch", mcpExecutable: guidanceCLI(t)}, scenario, openTranscript, input.start, func(e *requestEnv) { enableGuidance(t, e) })
 			<-input.ready
 			c.wait(t, "actual response before interrupted acknowledgement", func() bool { return guidanceEvent(t, c, "response", 1) })
-			started := time.Now()
 			if control == "runtime death" {
 				raw, err := os.ReadFile(c.e.runtime.PID)
 				if err != nil {
@@ -575,8 +614,14 @@ func TestCursorGuidanceWaitingRetainsControlAndRuntimeSupervision(t *testing.T) 
 			case err := <-c.done:
 				c.ended = true
 				c.endErr = err
-			case <-time.After(time.Until(started.Add(cancelWait + time.Second))):
+			case <-time.After(testWaitBudget(cursorProgressWatchdog)):
 				t.Fatal("guidance wait concealed control/runtime loss")
+			}
+			c.controllerOutcome(t)
+			if control != "runtime death" {
+				// Startup's withheld acknowledgement can outlast cancellation:
+				// finalization then cannot write a protected control record.
+				c.checkCancellationSelection(t, false)
 			}
 			if len(rotationPrompts(c, t)) != 0 || rotationRecordCount(c, t, "guidance_initialized") != 0 {
 				t.Fatal("interrupted guidance admitted work")
@@ -640,26 +685,7 @@ func TestCursorGuidanceFreshMissingNotificationExpiresOriginalProtocolBound(t *t
 	}
 	c := beginConfiguredCursorSession(t, options, scenario, openTranscript, terminalLoop, func(e *requestEnv) { enableGuidance(t, e) })
 	c.wait(t, "actual unacknowledged fresh initialize", func() bool { return guidanceEvent(t, c, "response", 1) })
-	for _, event := range mcpEvents(t, c) {
-		if string(event["event"]) != `"registration"` || string(event["attempt"]) != "1" {
-			continue
-		}
-		var servers []cursormcp.Stdio
-		if err := json.Unmarshal(event["servers"], &servers); err != nil {
-			t.Fatal(err)
-		}
-		for _, server := range servers {
-			for _, env := range server.Env {
-				if env.Name == cursormcp.ScopeEnv {
-					var scope cursormcp.Scope
-					if err := json.Unmarshal([]byte(env.Value), &scope); err != nil {
-						t.Fatal(err)
-					}
-					until = scope.Until
-				}
-			}
-		}
-	}
+	until = guidanceDeadline(t, c, 1)
 	if until.IsZero() {
 		t.Fatal("missing fresh initialize protocol deadline")
 	}

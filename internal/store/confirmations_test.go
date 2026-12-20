@@ -690,6 +690,8 @@ func TestProcessEvidenceWriteOutcomes(t *testing.T) {
 					t.Fatal("no record for the seeded process")
 				}
 				release := func() {}
+				// b.svg: busy and unconfirmed-commit outcomes keep the production budget.
+				f.s = f.s.WithImmediateWorkBudgetForTest(0)
 				switch cut {
 				case "busy":
 					release = apitest.HoldWriteLock(t, f.path, time.Minute)

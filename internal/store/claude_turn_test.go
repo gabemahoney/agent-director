@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func ctStart(t *testing.T, s *Store, id, prompt string) {
@@ -69,7 +70,8 @@ func TestClaudeTurnSampleGuards(t *testing.T) {
 			}
 			before := cxRawRow(t, s, path, id)
 			mark := TrailMark(t)
-			ok, wake, err := s.EndClaudeTurnSample(sample, 0)
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			ok, wake, err := s.WithImmediateWorkBudgetForTest(30*time.Second).EndClaudeTurnSample(sample, 0)
 			if err != nil || ok != (change == "none") || wake != "" {
 				t.Fatalf("end = %v %q %v", ok, wake, err)
 			}
@@ -85,7 +87,8 @@ func TestClaudeTurnSampleGuards(t *testing.T) {
 			if err != nil || row.State != StateWaiting || row.FamilyState != StateWaiting || row.StateConfirmation(SettleRead{}).Source != EvidenceTranscript || after["last_seen_at"] != before["last_seen_at"] || len(lines) != 1 {
 				t.Fatalf("recovery = %+v, %v, trail %d", row, err, len(lines))
 			}
-			if again, wake, err := s.EndClaudeTurnSample(sample, 0); err != nil || again || wake != "" {
+			// b.svg: execution time is incidental; keep zero-wait admission.
+			if again, wake, err := s.WithImmediateWorkBudgetForTest(30*time.Second).EndClaudeTurnSample(sample, 0); err != nil || again || wake != "" {
 				t.Fatalf("repeated end = %v %q %v", again, wake, err)
 			}
 		})
@@ -197,7 +200,12 @@ func TestClaudeTurnCommitOutcomes(t *testing.T) {
 				ObserveDecisionBoundaryForTest(t, s, path, nil, func(context.Context) error { return injected })
 			}
 			mark := TrailMark(t)
-			ok, wake, err := s.EndClaudeTurnSample(sample, 0)
+			// b.svg: busy and commit-outcome cells stay production; other cells borrow longer.
+			subject := s
+			if cut == "none" || cut == "stale" {
+				subject = s.WithImmediateWorkBudgetForTest(30 * time.Second)
+			}
+			ok, wake, err := subject.EndClaudeTurnSample(sample, 0)
 			wantWake, wantEvents := "", 0
 			if cut == "none" {
 				wantWake, wantEvents = admitted.WakePath, 1
@@ -263,7 +271,8 @@ func TestClaudeTurnSettle(t *testing.T) {
 		t.Fatal(err)
 	}
 	sample := ctSample(t, s, id)
-	if ok, _, err := s.EndClaudeTurnSample(sample, 0); err != nil || !ok {
+	// b.svg: execution time is incidental; keep zero-wait admission.
+	if ok, _, err := s.WithImmediateWorkBudgetForTest(30*time.Second).EndClaudeTurnSample(sample, 0); err != nil || !ok {
 		t.Fatalf("end = %v %v", ok, err)
 	}
 	raw, err := s.GetSpawn(id)

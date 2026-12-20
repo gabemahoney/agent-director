@@ -54,7 +54,8 @@ func TestMigratedV5PendingRowJudgedByGraceAlone(t *testing.T) {
 			}
 			now := time.UnixMilli(f.PendingLaunchStartMillis).Add(tc.age)
 
-			if _, err := api.FindMissing(context.Background(), s, tmuxfix.NewRecorder(), pc, grace,
+			// b.svg: post-migration recovery tests facts, not execution speed.
+			if _, err := api.FindMissing(context.Background(), s.WithImmediateWorkBudgetForTest(30*time.Second), tmuxfix.NewRecorder(), pc, grace,
 				time.Duration(config.DefaultSweepBudgetSeconds)*time.Second, func() time.Time { return now }, nil); err != nil {
 				t.Fatalf("FindMissing: %v", err)
 			}

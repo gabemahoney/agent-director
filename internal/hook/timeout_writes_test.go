@@ -12,6 +12,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/hook"
@@ -51,30 +52,38 @@ func TestRelayAnswerOnlyAfterItsAck(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			id := "ack-first-" + strings.ReplaceAll(tc.name, " ", "-")
-			st, _ := seedAgentRow(t, id, store.StateWorking)
-			hc := relayHC(id, agentParent(t, st, id), 10*time.Second)
-			if tc.verdict != "" {
-				atSleep(t, hc, 1, func() { decideOnly(t, st, id, tc.verdict) })
-			}
-			w := &ackWriter{read: func() store.PermissionRow { return onlyRequest(t, st, id) }}
+			run := func(t *testing.T) {
+				id := "ack-first-" + strings.ReplaceAll(tc.name, " ", "-")
+				st, _ := seedAgentRow(t, id, store.StateWorking)
+				hc := relayHC(id, agentParent(t, st, id), 10*time.Second)
+				if tc.verdict != "" {
+					atSleep(t, hc, 1, func() { decideOnly(t, st, id, tc.verdict) })
+				}
+				w := &ackWriter{read: func() store.PermissionRow { return onlyRequest(t, st, id) }}
 
-			if err := hook.Handle(context.Background(), strings.NewReader(relayPayload), w, st, hc, newSilentLogger()); err != nil {
-				t.Fatalf("Handle: %v", err)
-			}
+				if err := hook.Handle(context.Background(), strings.NewReader(relayPayload), w, st, hc, newSilentLogger()); err != nil {
+					t.Fatalf("Handle: %v", err)
+				}
 
-			if w.atFirst == nil {
-				t.Fatal("the hook printed nothing; want its acked answer")
+				if w.atFirst == nil {
+					t.Fatal("the hook printed nothing; want its acked answer")
+				}
+				if got := *w.atFirst; got.DeliveredAt.IsZero() || got.Decision != tc.decision || got.DecisionReason != tc.reason {
+					t.Errorf("request at the first stdout byte = decision %q reason %q delivered_at %v; want %q, %q, acked",
+						got.Decision, got.DecisionReason, got.DeliveredAt, tc.decision, tc.reason)
+				}
+				if want := hook.EncodeDecision(hook.EventNamePermissionRequest, tc.decision, tc.printed) + "\n"; w.buf.String() != want {
+					t.Errorf("stdout = %q; want %q", w.buf.String(), want)
+				}
+				if got := mustGetSpawn(t, st, id).State; got != store.StateCheckPermission {
+					t.Errorf("state = %q; want check_permission until the agent's next hook", got)
+				}
 			}
-			if got := *w.atFirst; got.DeliveredAt.IsZero() || got.Decision != tc.decision || got.DecisionReason != tc.reason {
-				t.Errorf("request at the first stdout byte = decision %q reason %q delivered_at %v; want %q, %q, acked",
-					got.Decision, got.DecisionReason, got.DeliveredAt, tc.decision, tc.reason)
-			}
-			if want := hook.EncodeDecision(hook.EventNamePermissionRequest, tc.decision, tc.printed) + "\n"; w.buf.String() != want {
-				t.Errorf("stdout = %q; want %q", w.buf.String(), want)
-			}
-			if got := mustGetSpawn(t, st, id).State; got != store.StateCheckPermission {
-				t.Errorf("state = %q; want check_permission until the agent's next hook", got)
+			if tc.verdict == "" {
+				// b.zgv: the real timeout COMMIT must not spend its budget on scheduler stalls.
+				synctest.Test(t, run)
+			} else {
+				run(t)
 			}
 		})
 	}
