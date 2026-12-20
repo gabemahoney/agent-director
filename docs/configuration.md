@@ -85,14 +85,14 @@ Whole numbers unless stated; 0 gives the default (not for `[relay] poll_*`).
 | `[pre_trust] lock_retry_first_delay_ms` | 1 to 9223372036854 | 25 | Initial retry base in milliseconds while a Claude launch waits for the config lock. Doubles on each retry, capped by `lock_retry_max_delay_ms` even on the first retry, then multiplied by a random factor in [1, 2). Each sleep is limited to the remaining `lock_wait_seconds` budget. |
 | `[pre_trust] lock_retry_max_delay_ms` | 1 to 9223372036854 | 500 | Maximum retry base in milliseconds, before jitter. These retry settings apply to Claude spawn, reuse and resume; other agents ignore them. |
 | `[store] db_path` | path | `~/.config/agent-director/state.db` | Where the store lives (owner-only `0600`; holds the `--extra-env` values `resume` restores); a relative path is joined onto `~/.config/agent-director`. Keep it and `busy_timeout_ms` on one line each: `install.sh` refuses anything else. |
-| `[store] busy_timeout_ms` | 1 to 2147483647 | 10000 | A call's locked-store wait, and each Cursor tool proof's fixed window from its first persistence attempt. Retries do not renew that window; [Cursor operation boundaries](caller-contract.md#cursor-operation-boundaries) define control and exit precedence. Above about 15 s a busy store can get a launch's SessionStart hook killed, leaving the row `pending` (noted `unreported`). |
+| `[store] busy_timeout_ms` | 1 to 2147483647 | 10000 | Per-attempt locked-store wait; a main Stop can retry beyond one failed attempt within its [hook-owned cap](#waits-that-keep-their-time-limits). Also each Cursor tool proof's fixed window from its first persistence attempt; retries do not renew that window. [Cursor operation boundaries](caller-contract.md#cursor-operation-boundaries) define control and exit precedence. Above about 15 s a busy store can get a launch's SessionStart hook killed, leaving the row `pending` (noted `unreported`). |
 | `[state] settle_ms` | 0 to 60000 | 0 | 0 is off. Hold time for a new `state`, raw family aggregate or observed display candidate; it creates no confirmation evidence (see [Settle time](#settle-time-state)). |
 | `[state] needs_intelligence_timeout_seconds` | 1 to 9223372036 | 30 | Nothing: accepted and range-checked, so existing files keep loading (see [Needs-intelligence timeout](#needs-intelligence-timeout-state)). |
 | `[state] idle_screen_timeout_seconds` | 1 to 9223372036 | 1200 | Minimum span between matching owned-pane captures for a `working` Claude or Codex row to qualify for `idle_screen`; not a sampling schedule (see [Idle-screen timeout](#idle-screen-timeout-state)). |
 | `[launch] claude_path` | absolute path or `~/` path | unset | The program a `claude` spawn, reuse or resume runs; a `~/` path is joined onto `HOME` at load. Empty or unset runs `claude` from the `PATH` of the agents' tmux server; set it when that `PATH` differs from the caller's. A set path runs as written: no `PATH` lookup and no shell parsing, and agent-director does not check the program. A change takes effect at the next launch (spawn, reuse or resume). Keep it on one line (`claude_path = "<path>"`, or single quotes, no backslash): `install.sh` refuses anything else (see [`install.sh` refuses config.toml or a template](operator-actions.md#installsh-refuses-configtoml-or-a-template)). When it names an executable file, `install.sh` runs it for every Claude Code command it issues. |
 | `[launch] codex_path` | absolute path or `~/` path | unset | The program a `codex` spawn, reuse or resume runs, with the same form and refusals as `claude_path`. Empty or unset selects `codex`. For spawn or finished-ID reuse [without a startup prompt](settings.md#readiness-launch-settings) and every resume, it resolves once using explicit call/template `extra_env.PATH` (the saved value on resume), otherwise agent-director's process `PATH`, searching only absolute directories. Successful resolution launches the absolute program regardless of version qualification. Failed resolution keeps the configured path, or bare `codex` when unset, for launch; bare `codex` is looked up in the pane's `PATH` (explicit `extra_env.PATH` takes precedence over the tmux server's). Startup Prompt launches skip resolution and use the same launch-time lookup. A set path runs as written with no `PATH` lookup or shell parsing. Changes take effect at the next launch. One line, as for `claude_path`. When it names an executable file, `install.sh` counts Codex as installed; it never runs it. Codex installed with npm needs the native program here: see [Requirements](install.md#requirements). For diagnosis, see [Codex stays pending](operator-actions.md#a-codex-row-stays-pending-or-goes-missing-for-another-reason). |
 | `[launch] cursor_path` | absolute path or `~/` path | unset | The Cursor runtime program for a `cursor` spawn, reuse or resume. Empty or unset runs `agent` from the agents' tmux server `PATH`. A `~/` path expands against `HOME` at config load. A set value is one whole executable path, with no shell parsing, `PATH` lookup or fallback, not a command plus arguments. It has the same config-value refusals as the other launch paths; agent-director does not check the executable in advance. The current loaded setting takes effect at the next launch (spawn, reuse or resume); changing it does not overwrite saved cwd, arguments, environment or group configuration. Installer presence discovery does not change this setting. Cursor lifecycle limits are in [Usage](usage.md#fresh-cursor-use). |
-| `[log] error_log_path` | path | `~/.config/agent-director/errors.log` | Where hooks and the CLI append errors (stderr if it cannot be opened); a relative path is joined onto `~/.config/agent-director`. |
+| `[log] error_log_path` | path | `~/.config/agent-director/errors.log` | Where hooks and the CLI append errors (stderr if it cannot be opened), and the destination for [store-write diagnostics](#store-write-diagnostics), which have no stderr fallback. A relative path is joined onto `~/.config/agent-director`. |
 
 Both binaries preserve owner access when creating files and directories, even under restrictive umasks; group and other permission restrictions stay unchanged. A tmux server agent-director starts, and the agents it runs, inherit the adjusted umask unless they reset it; an already running server keeps its own.
 
@@ -115,6 +115,20 @@ What a refusal stops: [`ErrConfigMalformed`](caller-contract.md).
 The CLI and the TypeScript client: on their next call. Each hook: on its next
 fire. The MCP server: after a restart. A Go `Client`: when it is built.
 
+## Store-write diagnostics
+
+Slow store writes append best-effort lines to `error_log_path` from CLI,
+MCP, Go API, hooks and the Cursor gateway, independently of verb logging.
+The threshold is an internal 250 ms, not a config key. Immediate transactions
+qualify when BEGIN wait, held time or close reaches it; lines include phase
+times and outcome. Deferred transactions and autocommit statements report
+`measurement=scope_upper_bound` and `scope_ms`, without a wait/held split.
+Lines identify the process, role, verb and fixed operation, without payloads.
+
+Emission waits for release or disposal and may be omitted if release cannot
+be observed. These diagnostics never fall back to stderr. A missing or
+unwritable destination does not change the write result or hook output.
+
 ## The relay hook's time limit
 
 The relay hook keeps the last 3 s of its time limit for itself: it waits
@@ -132,16 +146,18 @@ own decisions and retry their own proofs within those bounds; the hook's
 
 ## Waits that keep their time limits
 
-Three waits keep their time limits whatever `busy_timeout_ms` is:
+These waits have limits independent of `busy_timeout_ms`:
 
 | Who | Time limit | How it keeps it |
 |---|---|---|
 | `decide --max-wait-ms N` | the caller's deadline | waits for the store at most until N ms after it started (`ErrStoreBusy`, nothing recorded) |
 | the relay hook | the agent ending it | each write waits for the store at most until 2 s before that end; if the store stays busy, its first write gives way to a deny, and any later one to no answer, so the agent asks in its own permission prompt |
+| main Stop's state write | retry budget from hook entry: 540 s for Claude/Codex, 4 s for Cursor | each attempt uses the remaining budget and the configured busy allowance; a refused busy attempt can retry within the same hook |
 | `status`, `get`, `get-many`, `list`, `get-permission` | the caller's | never wait for the store's write lock |
 
 `decide` without `--max-wait-ms` waits up to `busy_timeout_ms` per write,
-and the other hooks can still be killed by a long store wait.
+and other hook writes can still be killed by a long store wait. Stop's budget
+does not bound native stalls or prevent the agent from ending the hook.
 
 ## Settle time (`[state]`)
 

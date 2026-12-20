@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/config"
 	"github.com/gabemahoney/agent-director/internal/layout"
+	"github.com/gabemahoney/agent-director/internal/oplog"
 	"github.com/gabemahoney/agent-director/internal/probe"
 	"github.com/gabemahoney/agent-director/internal/resumedelegate"
 	"github.com/gabemahoney/agent-director/internal/store"
@@ -86,6 +88,8 @@ var _ TmuxClient = (*tmux.Client)(nil)
 // concurrent Close calls and (Task 2+) verb method calls from multiple
 // goroutines are race-free.
 type Client struct {
+	// Invocation views share the owner's close state and resources.
+	owner      *Client
 	st         *store.Store
 	tmuxClient TmuxClient
 	cfg        config.Config
@@ -263,6 +267,12 @@ func (c *Client) settleRead() store.SettleRead {
 // contract means a deferred Close is always safe even if the caller also calls
 // Close explicitly on an early return path.
 func New(opts Options) (_ *Client, err error) {
+	return NewWithOperationalContext(context.Background(), opts, "api", "open")
+}
+
+// NewWithOperationalContext attributes initialization writes too. The context
+// supplies diagnostic labels only; construction retains New's wait policy.
+func NewWithOperationalContext(ctx context.Context, opts Options, role, verb string) (_ *Client, err error) {
 	defer func() {
 		err = normalizeHomeError(err)
 	}()
@@ -314,11 +324,9 @@ func New(opts Options) (_ *Client, err error) {
 	// tier gave its path (b.c7f).
 	var st *store.Store
 	busyTimeoutMs := cfg.Store.EffectiveBusyTimeoutMs()
-	if opts.CreateIfMissing {
-		st, err = store.OpenOrInitWithBusyTimeout(storePath, busyTimeoutMs)
-	} else {
-		st, err = store.OpenWithBusyTimeout(storePath, busyTimeoutMs)
-	}
+	diagnosticLogger := oplog.NewLogger(cfg.Log.ErrorLogPath)
+	diagnosticCtx := oplog.WithInvocation(context.WithoutCancel(ctx), diagnosticLogger, role, verb)
+	st, err = store.OpenWithDiagnostics(diagnosticCtx, storePath, busyTimeoutMs, opts.CreateIfMissing)
 	if err != nil {
 		// Wrap unconditionally; errors.Is(err, store.ErrStoreNotInitialized)
 		// and errors.Is(err, store.ErrSchemaMismatch) still work on callers
@@ -382,6 +390,9 @@ func tmuxTimeouts(t config.Tmux) tmux.Timeouts {
 // After Close returns, any subsequent verb method calls on the Client will
 // return ErrClientClosed.
 func (c *Client) Close() error {
+	if c.owner != nil {
+		return c.owner.Close()
+	}
 	c.mu.Lock()
 
 	if c.closed {
@@ -406,6 +417,9 @@ func (c *Client) Close() error {
 //	    return ZeroResult{}, err
 //	}
 func (c *Client) checkClosed() error {
+	if c.owner != nil {
+		return c.owner.checkClosed()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {

@@ -22,7 +22,9 @@ type Options struct {
 	// A leading "~/" is tilde-expanded by New before the file is loaded.
 	// HOME must be nonempty and absolute for HOME-dependent paths. Absolute
 	// ConfigPath and StorePath work without usable HOME when no explicit
-	// config field needs it; unused store/log defaults are skipped.
+	// config field needs it. An overridden, omitted store default is skipped.
+	// An omitted diagnostic log default resolves with usable HOME and is
+	// disabled otherwise; explicit config fields are still validated.
 	ConfigPath string
 
 	// TmuxCommand overrides the tmux binary used for session management,
@@ -36,7 +38,8 @@ type Options struct {
 	// Logger receives operational log output. When nil, New substitutes
 	// log.New(io.Discard, "", 0) so the caller is not required to supply
 	// a logger. CLI callers pass a recovery logger; MCP callers pass nil
-	// (intentional silence).
+	// (intentional silence). Slow store-transaction diagnostics independently
+	// use the configured errors.log destination on both surfaces.
 	Logger *log.Logger
 
 	// CreateIfMissing controls whether New creates the store file and its

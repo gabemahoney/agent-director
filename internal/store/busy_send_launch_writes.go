@@ -558,6 +558,11 @@ func (s *Store) execGatedHookEstablished(instanceID string, gate HookGate, effec
 
 // The optional precondition shares the lifecycle write's existing transaction.
 func (s *Store) execGatedHookEstablishedGuarded(instanceID string, gate HookGate, effect, query string, after func(context.Context, *sql.Conn) error, expected *int64, args ...any) (sql.Result, error) {
+	if gate.writeContext != nil {
+		scoped := *s
+		scoped.hookEndContext = gate.writeContext
+		s = &scoped
+	}
 	s.beforeClaudeEndEffect(gate, effect)
 	var result sql.Result = driver.RowsAffected(0)
 	err := s.inImmediateTx(instanceID, func(ctx context.Context, conn *sql.Conn) error {
@@ -626,7 +631,7 @@ func (s *Store) execGatedHookEstablishedGuarded(instanceID string, gate HookGate
 // publication/restore) for a later eligible lifecycle operation. It never
 // changes the published conversation or another Launch's evidence.
 func (s *Store) MarkBusySendLaunchUncertain(instanceID, token string) error {
-	_, err := s.db.Exec(`UPDATE busy_send_launches SET phase = 'uncertain', revision = revision + 1
+	_, err := s.execAutocommit(context.Background(), "MarkBusySendLaunchUncertain", `UPDATE busy_send_launches SET phase = 'uncertain', revision = revision + 1
 	    WHERE instance_id = ? AND launch_token = ? AND phase = 'candidate'
 	        AND EXISTS (SELECT 1 FROM spawns s WHERE s.instance_id = ? AND s.launch_token = ?)`, instanceID, token, instanceID, token)
 	if err != nil {

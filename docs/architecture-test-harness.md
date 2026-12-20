@@ -148,6 +148,14 @@ earlier-launch and spawn-deletion coverage rather than adding cleanup SQL.
 
 **Must use:** reuse these seeders for their stated synthetic cases.
 
+### Store write timing
+
+**Must use:** diagnostic phase tests reuse `store.WithWriteTimingClockForTest`
+(`internal/store/write_timing.go`), including cross-package gateway tests.
+It changes diagnostic measurements only, never SQL deadlines or hook policy
+time. Use the existing SQLite observers and causal barriers for contention,
+restoration and disposal checks; do not replace them with timing sleeps.
+
 ### Legacy ended evidence
 
 `seedLegacyEndedStateEvidence` (`internal/store/migration_fixtures_test.go`)

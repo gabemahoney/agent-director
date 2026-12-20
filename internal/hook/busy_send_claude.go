@@ -23,13 +23,14 @@ import (
 // prompt is the hook's text inside Claude Code's measured wrapping, recorded
 // in the Launch's Wait Turn snapshot: a fixed prefix
 // naming the hook, the text with two closing tags escaped, and a fixed
-// suffix. AD's own UserPromptSubmit hook sees the wrapped prompt; undoing the
-// wrapping exactly gives the take evidence SR-3.3 needs
-// (recordClaudeSighting). Input issued into a running turn at a tool boundary
-// is seen by no such hook: the parent Stop or StopFailure ending that turn is its take
-// evidence instead (recordClaudeTurnEnd). No marker, nonce or id is ever
-// added to the text. A startup/resume SessionStart re-wake repeats the
-// identity write then makes the same ordinary claim without a file event,
+// suffix. AD's own UserPromptSubmit hook sees the wrapped prompt; removing the
+// exact envelope and rejecting unrecoverable escapes lets the store compare
+// each awaiting body in its raw or sighting-only escaped form for SR-3.3's
+// take evidence (recordClaudeSighting). Input issued into a running turn at a
+// tool boundary is seen by no such hook: the parent Stop or StopFailure ending
+// that turn is its take evidence instead (recordClaudeTurnEnd). No marker,
+// nonce or id is ever added to the text. A startup/resume SessionStart re-wake
+// repeats the identity write then makes the same ordinary claim without a file event,
 // using its captured executable's separately measured wrapping.
 // A force (SR-3.4, SR-4.2) takes the same wake: while its call runs, each
 // wake issues at most its one frozen prompt that may issue now, and the same
@@ -42,13 +43,14 @@ import (
 // snapshot. That is the input issued into a running turn whose
 // parent Stop or StopFailure is its take evidence.
 
-// unwrapClaudeWake undoes the captured Launch's wrapping of a UserPromptSubmit prompt
-// exactly, returning the body AD's hook wrote, or false when the prompt is not
-// a wake in that wrapping or its escaping cannot be undone exactly: a body
-// holding an escaped form (literal or escaped, the two are
-// indistinguishable) or a raw escaped text (which the escaping never leaves)
-// gives nothing. Nothing is trimmed or normalized. A changed wrapping matches
-// nothing, so it gives no evidence (SR-3.5).
+// unwrapClaudeWake removes the captured Launch's exact UserPromptSubmit envelope,
+// returning the observed body, or false when the prompt is not a wake in that
+// wrapping or contains one of w's Raw or Escaped literals: those escaped forms
+// cannot distinguish literal input from escaped input, and the raw forms
+// should never survive the provider's escaping. Nothing is trimmed or
+// normalized; additional measured body
+// escapes are forward-matched against all awaiting candidates in the store.
+// A changed envelope matches nothing, so it gives no evidence (SR-3.5).
 func unwrapClaudeWake(prompt string, w store.BusySendWrapping) ([]byte, bool) {
 	if w.Prefix == "" || len(prompt) <= len(w.Prefix)+len(w.Suffix) ||
 		!strings.HasPrefix(prompt, w.Prefix) || !strings.HasSuffix(prompt, w.Suffix) {
@@ -904,9 +906,12 @@ func claudeTurnGate(gate *store.HookGate, res ClassifyResult) {
 
 // recordClaudeSighting is an owned main-agent Claude UserPromptSubmit's take
 // evidence (SR-3.3, SR-3.5), after its own gated write applied (a held write
-// counts): a prompt in the measured wake wrapping, undone exactly, is offered
-// to the store, which binds it, with the hook's gate, Launch, session and
-// connection generation, to the one awaiting prompt with that body or to none.
+// counts): a prompt in the exact measured wake envelope, with unrecoverable
+// escapes rejected, is offered unchanged to the store. The store compares
+// each awaiting prompt's raw and measured escaped body and binds exactly one
+// candidate, with the hook's gate, Launch, session and connection generation,
+// or none. Exact text never takes precedence over another candidate's escaped
+// match.
 // A callback whose payload session disagrees with its transcript's offers
 // nothing (claudeCallbackSession; the store compares the session with the
 // current one). It changes no hook outcome: it is fail-open, logs a failure

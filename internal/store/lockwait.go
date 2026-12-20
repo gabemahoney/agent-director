@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gabemahoney/agent-director/internal/oplog"
+
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -82,7 +84,7 @@ func (s *Store) effectiveImmediateWorkBudget() time.Duration {
 // duration-based methods remain available to callers without a context.
 func (s *Store) WithContext(ctx context.Context) *Store {
 	scoped := *s
-	scoped.callContext = ctx
+	scoped.callContext = oplog.Inherit(ctx, s.callContext)
 	return &scoped
 }
 
@@ -105,6 +107,19 @@ func (s *Store) operationContext(maxWait time.Duration) (context.Context, contex
 func isBusy(err error) bool {
 	var serr *sqlite.Error
 	return errors.As(err, &serr) && serr.Code()&0xff == sqlite3.SQLITE_BUSY
+}
+
+// beginImmediateBusy preserves the existing error text and driver cause while
+// distinguishing a refused BEGIN from an error after a write may have landed.
+type beginImmediateBusy struct{ error }
+
+func (e *beginImmediateBusy) Unwrap() error { return e.error }
+
+// BeginImmediateBusy reports only SQLITE_BUSY returned by BEGIN IMMEDIATE,
+// before any callback or COMMIT. It never classifies an uncertain commit.
+func BeginImmediateBusy(err error) bool {
+	var busy *beginImmediateBusy
+	return errors.As(err, &busy)
 }
 
 // boundedConnContext takes the store's one connection for a call whose waits are
@@ -388,6 +403,7 @@ func readError(errPrefix string, err error) error {
 func (s *Store) inWriteTx(maxWait time.Duration, fn func(ctx context.Context, conn *sql.Conn) error) error {
 	ctx, cancel := s.operationContext(maxWait)
 	defer cancel()
+	ctx = writeOperation(ctx)
 	return s.inWriteTxContext(ctx, maxWait, fn)
 }
 
@@ -395,6 +411,7 @@ func (s *Store) inWriteTx(maxWait time.Duration, fn func(ctx context.Context, co
 // A lifecycle callback collects its own display exit; authority and request
 // transactions must not inspect unrelated rows' report-only history.
 func (s *Store) inWriteTxContext(ctx context.Context, maxWait time.Duration, fn func(context.Context, *sql.Conn) error) error {
+	ctx = writeOperation(oplog.Inherit(ctx, s.callContext))
 	return s.writeTxContext(ctx, maxWait, false, fn)
 }
 
@@ -403,11 +420,14 @@ func (s *Store) inWriteTxContext(ctx context.Context, maxWait time.Duration, fn 
 // for a commit that must survive power loss before its caller acts on it.
 // Ending before BEGIN wraps ErrStoreBusy, nothing written.
 func (s *Store) inDurableWriteTxContext(ctx context.Context, maxWait time.Duration, fn func(context.Context, *sql.Conn) error) error {
+	ctx = writeOperation(oplog.Inherit(ctx, s.callContext))
 	return s.writeTxContext(ctx, maxWait, true, fn)
 }
 
 func (s *Store) writeTxContext(ctx context.Context, maxWait time.Duration, durable bool, fn func(context.Context, *sql.Conn) error) error {
 	return s.withConnContext(ctx, maxWait, func(ctx context.Context, conn *sql.Conn, busyMs int, cleanup *connectionCleanup) error {
+		timing := newWriteTiming(ctx, "writeTxContext", durable)
+		cleanup.timing = timing
 		if durable {
 			if err := inputDurability(ctx, conn); err != nil {
 				if ctx.Err() != nil {
@@ -416,7 +436,7 @@ func (s *Store) writeTxContext(ctx context.Context, maxWait time.Duration, durab
 				return fmt.Errorf("store: durable connection: %w", err)
 			}
 		}
-		if err := beginWithin(ctx, conn, busyMs); err != nil {
+		if err := timing.begin(func() error { return beginWithin(ctx, conn, busyMs) }); err != nil {
 			if isBusy(err) || ctx.Err() != nil {
 				return fmt.Errorf("%w: the write lock was not free within %d ms: %w", ErrStoreBusy, busyMs, err)
 			}
@@ -447,7 +467,7 @@ func (s *Store) writeTxContext(ctx context.Context, maxWait time.Duration, durab
 		} else if err := ctx.Err(); err != nil {
 			return fmt.Errorf("%w: before commit: %w", ErrStoreBusy, err)
 		}
-		if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		if err := timing.commitTx(func() error { _, err := conn.ExecContext(ctx, "COMMIT"); return err }); err != nil {
 			return fmt.Errorf("%w (branch=commit_exec): %w", errCommitUnconfirmed, err)
 		}
 		cleanup.rollback = false
@@ -497,26 +517,43 @@ func retryBusy(ctx context.Context, busyMs int, fn func() error) error {
 // MarkEndedIfSameLife and ResetForReuse begin theirs. Unlike inWriteTx, a lock not taken in that time
 // is returned as the driver's busy error, an unnamed store failure, never
 // ErrStoreBusy: it is for a write whose verb names no ErrStoreBusy (resume's
-// move to pending, a hook's ended transition). When fn returns an error, or
-// the commit fails, the transaction is rolled back and nothing is written;
-// fn's error is returned as it is. fn must use conn alone (see withConn).
+// move to pending, a hook's ended transition). A refused busy BEGIN retains
+// BeginImmediateBusy's private classification. A failed callback is rolled
+// back; a COMMIT error is uncertain even if cleanup rolls back. Neither
+// authorizes a retry. fn's error is returned as it is. fn must use conn alone
+// (see withConn). Only HookGate.WithWriteContext opts into a hook lifetime bound.
 // fn writes only instanceID's row, so only that row's display exit is drained.
 func (s *Store) inImmediateTx(instanceID string, fn func(ctx context.Context, conn *sql.Conn) error) error {
-	ctx := context.Background()
+	ctx := writeOperation(context.WithoutCancel(s.readContext()))
+	if s.hookEndContext != nil {
+		ctx = writeOperation(oplog.Inherit(s.hookEndContext, s.callContext))
+	}
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("connection: %w", err)
 	}
-	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	timing := newWriteTiming(ctx, "inImmediateTx", false)
+	cleanup := &connectionCleanup{conn: conn, busyTimeoutMs: s.busyTimeoutMs, timing: timing}
+	defer cleanup.finish(ctx)
+	begin := func() error { _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); return err }
+	if s.hookEndContext != nil {
+		// As for bounded writers, a native relative busy allowance could
+		// outlive the hook's remaining lifetime. Keep the configured per-
+		// attempt allowance in retryBusy, whose sleeps observe that deadline.
+		if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout = 0"); err != nil {
+			cleanup.discard = true
+			return fmt.Errorf("begin: %w", err)
+		}
+		cleanup.restore = true
+		begin = func() error { return beginWithin(ctx, conn, s.busyTimeoutMs) }
+	}
+	if err := timing.begin(begin); err != nil {
+		if isBusy(err) {
+			err = &beginImmediateBusy{err}
+		}
 		return fmt.Errorf("begin: %w", err)
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			rollbackConn(ctx, conn)
-		}
-	}()
+	cleanup.rollback = true
 	if err := fn(ctx, conn); err != nil {
 		return err
 	}
@@ -527,10 +564,10 @@ func (s *Store) inImmediateTx(instanceID string, fn func(ctx context.Context, co
 	if err != nil {
 		return err
 	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+	if err := timing.commitTx(func() error { _, err := conn.ExecContext(ctx, "COMMIT"); return err }); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
-	committed = true
+	cleanup.rollback = false
 	emitDisplayTransitions(exits)
 	return nil
 }

@@ -43,9 +43,10 @@ import (
 // with Options.Logger: nil, so the verbs that still log WARN lines (Spawn,
 // Resume, FindMissing, Expire) stay silent on the MCP path (those warnings
 // are most useful to the interactive CLI operator, not a long-lived MCP
-// client). Kill has no logger path at all (SR-6.3): its errors reach the MCP
+// client). Kill has no verb logger (SR-6.3): its errors reach the MCP
 // caller in the envelope and its audit is the ad.kill.called trail event.
-// The two Clients have distinct logger ownership.
+// Slow store-transaction diagnostics independently use errors.log on both
+// surfaces. The two Clients have distinct verb logger ownership.
 //
 // o is the run's global --store-path, --tmux-command and --create-if-missing
 // overrides, the same ones setupClient opened runOrdinary()'s Client with

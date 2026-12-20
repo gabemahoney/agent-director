@@ -396,10 +396,12 @@ short is never written again.
 
 For a spawn that never reports, see
 [Pending rows and startup screens](caller-contract.md#pending-rows-and-startup-screens).
-Diagnostics go to the configured
+Hook errors go to the configured
 [error log](configuration.md#keys), or stderr if it cannot be opened. The
 `FileChanged` and async `SessionStart` delivery hooks never write diagnostics
-to stderr. For HOME failures and the no-cwd-write guarantee, see the
+to stderr. [Slow store-write diagnostics](configuration.md#store-write-diagnostics)
+also never fall back to stderr. For HOME failures and the no-cwd-write
+guarantee, see the
 [caller contract](caller-contract.md#caller-contract).
 
 ## Fire order

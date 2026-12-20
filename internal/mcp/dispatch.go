@@ -46,6 +46,7 @@ func NewLiveDispatcher(client *api.Client) *LiveDispatcher {
 // (b.ewa).
 func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.RawMessage) (any, error) {
 	verbName := VerbNameFromTool(toolName)
+	client := d.client.WithOperationalContext(ctx, "mcp", verbName)
 	if args == nil || len(args) == 0 {
 		args = json.RawMessage("{}")
 	}
@@ -71,7 +72,7 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 		return map[string]any{"verbs": out}, nil
 
 	case "version":
-		return d.client.Version()
+		return client.Version()
 
 	case "spawn":
 		if err := validateRawNotes(v, args); err != nil {
@@ -146,7 +147,7 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 				Ask:   raw.Ask,
 			}
 		}
-		return d.client.Spawn(p)
+		return client.Spawn(p)
 
 	case "status":
 		var p struct {
@@ -155,7 +156,7 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 		if err := decodeParams(v, args, &p); err != nil {
 			return nil, err
 		}
-		return d.client.Status(p.InstanceID)
+		return client.Status(p.InstanceID)
 
 	case "get":
 		var p struct {
@@ -164,7 +165,7 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 		if err := decodeParams(v, args, &p); err != nil {
 			return nil, err
 		}
-		return d.client.Get(p.InstanceID)
+		return client.Get(p.InstanceID)
 
 	case "get-many":
 		var p struct {
@@ -173,7 +174,7 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 		if err := decodeParams(v, args, &p); err != nil {
 			return nil, err
 		}
-		return d.client.GetMany(p.InstanceIDs)
+		return client.GetMany(p.InstanceIDs)
 
 	case "list-subagents":
 		var p struct {
@@ -182,7 +183,7 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 		if err := decodeParams(v, args, &p); err != nil {
 			return nil, err
 		}
-		return d.client.ListSubagents(p.InstanceID)
+		return client.ListSubagents(p.InstanceID)
 
 	case "send-keys":
 		var p api.SendKeysParams
@@ -210,21 +211,21 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 				p.MalformedUTF8 = append(p.MalformedUTF8, name)
 			}
 		}
-		return d.client.SendKeysContext(ctx, p)
+		return client.SendKeysContext(ctx, p)
 
 	case "force-delivery":
 		var p api.ForceDeliveryParams
 		if err := decodeParams(v, args, &p); err != nil {
 			return nil, err
 		}
-		return d.client.ForceDelivery(p)
+		return client.ForceDelivery(p)
 
 	case "get-force":
 		var p api.GetForceParams
 		if err := decodeParams(v, args, &p); err != nil {
 			return nil, err
 		}
-		return d.client.GetForce(p)
+		return client.GetForce(p)
 
 	case "get-delivery":
 		var p api.GetDeliveryParams
@@ -236,36 +237,37 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 			return nil, paramDecodeError(v, err)
 		}
 		p.MalformedUTF8 = !jsonStringValid(keys["delivery_request_id"])
-		return d.client.GetDelivery(p)
+		return client.GetDelivery(p)
 
 	case "read-pane":
 		var p api.ReadPaneParams
 		if err := decodeParams(v, args, &p); err != nil {
 			return nil, err
 		}
-		return d.client.ReadPane(p)
+		return client.ReadPane(p)
 
 	case "kill":
 		var p api.KillParams
 		if err := decodeParams(v, args, &p); err != nil {
 			return nil, err
 		}
-		// The MCP caller gets kill's result or named error through the envelope; kill has no logger path (SR-6.3).
-		return d.client.Kill(p)
+		// The MCP caller gets kill's result or named error through the envelope;
+		// kill has no verb logger (SR-6.3). Store diagnostics are independent.
+		return client.Kill(p)
 
 	case "pause":
 		var p api.PauseParams
 		if err := decodeParams(v, args, &p); err != nil {
 			return nil, err
 		}
-		return d.client.Pause(ctx, p)
+		return client.Pause(ctx, p)
 
 	case "resume":
 		var p api.ResumeParams
 		if err := decodeParams(v, args, &p); err != nil {
 			return nil, err
 		}
-		return d.client.Resume(p)
+		return client.Resume(p)
 
 	case "list":
 		var raw struct {
@@ -279,7 +281,7 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 		if err := decodeParams(v, args, &raw); err != nil {
 			return nil, err
 		}
-		return d.client.List(api.ListParams{
+		return client.List(api.ListParams{
 			State:           raw.State,
 			Labels:          raw.Label,
 			Parent:          raw.Parent,
@@ -336,10 +338,10 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 				Ask:   raw.Ask,
 			}
 		}
-		return d.client.MakeTemplate(p)
+		return client.MakeTemplate(p)
 
 	case "sweep", "find-missing":
-		return d.client.Sweep(ctx)
+		return client.Sweep(ctx)
 
 	case "expire":
 		var raw struct {
@@ -362,28 +364,28 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 			}
 			older = &dur
 		}
-		return d.client.Expire(older)
+		return client.Expire(older)
 
 	case "decide":
 		var p api.DecideParams
 		if err := decodeParams(v, args, &p); err != nil {
 			return nil, err
 		}
-		return d.client.Decide(p)
+		return client.Decide(p)
 
 	case "get-permission":
 		var p api.GetPermissionParams
 		if err := decodeParams(v, args, &p); err != nil {
 			return nil, err
 		}
-		return d.client.GetPermission(p)
+		return client.GetPermission(p)
 
 	case "record-pane-answer":
 		var p api.RecordPaneAnswerParams
 		if err := decodeParams(v, args, &p); err != nil {
 			return nil, err
 		}
-		return d.client.RecordPaneAnswer(p)
+		return client.RecordPaneAnswer(p)
 
 	case "set-notes":
 		if err := validateRawNotes(v, args); err != nil {
@@ -395,7 +397,7 @@ func (d *LiveDispatcher) Call(ctx context.Context, toolName string, args json.Ra
 		if err := decodeParams(v, args, &p); err != nil {
 			return nil, err
 		}
-		return d.client.SetNotes(p)
+		return client.SetNotes(p)
 
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnknownTool, toolName)

@@ -120,6 +120,9 @@ type Store struct {
 	// callContext is immutable on a scoped handle; the pool is shared with its
 	// owner. It carries the original caller deadline through every statement.
 	callContext context.Context
+	// Only the main Stop retry opts the legacy immediate writer into its
+	// remaining hook lifetime. Other immediate writers keep their old waits.
+	hookEndContext context.Context
 
 	// cursorAckPolicyClockForTest is immutable on a test-only scoped view.
 	// Nil keeps real time at each AckCursorDecision policy comparison.
@@ -201,18 +204,27 @@ func Open(path string) (*Store, error) {
 // OpenWithBusyTimeout cleans up the partially-opened *sql.DB before
 // returning.
 func OpenWithBusyTimeout(path string, busyTimeoutMs int) (*Store, error) {
+	return OpenWithDiagnostics(context.Background(), path, busyTimeoutMs, false)
+}
+
+// OpenWithDiagnostics carries invocation-only attribution through fresh schema
+// creation as well as later writes. ctx supplies diagnostics only; opening
+// retains its existing cancellation policy. A nil logger is a no-op.
+func OpenWithDiagnostics(ctx context.Context, path string, busyTimeoutMs int, create bool) (*Store, error) {
 	resolved, err := resolvePath(path)
 	if err != nil {
 		return nil, err
 	}
-
-	if _, err := os.Stat(resolved); os.IsNotExist(err) {
+	if create {
+		if err := os.MkdirAll(filepath.Dir(resolved), parentDirMode); err != nil {
+			return nil, fmt.Errorf("store: create parent dir: %w", err)
+		}
+	} else if _, err := os.Stat(resolved); os.IsNotExist(err) {
 		return nil, fmt.Errorf("store: %w", ErrStoreNotInitialized)
 	} else if err != nil {
 		return nil, fmt.Errorf("store: stat db file: %w", err)
 	}
-
-	return openDB(resolved, busyTimeoutMs)
+	return openDBWithDiagnostics(ctx, resolved, busyTimeoutMs, nil)
 }
 
 // OpenOrInit prepares the SQLite database at path with the busy timeout
@@ -236,17 +248,7 @@ func OpenOrInit(path string) (*Store, error) {
 // OpenOrInitWithBusyTimeout cleans up the partially-opened *sql.DB before
 // returning.
 func OpenOrInitWithBusyTimeout(path string, busyTimeoutMs int) (*Store, error) {
-	resolved, err := resolvePath(path)
-	if err != nil {
-		return nil, err
-	}
-
-	parent := filepath.Dir(resolved)
-	if err := os.MkdirAll(parent, parentDirMode); err != nil {
-		return nil, fmt.Errorf("store: create parent dir: %w", err)
-	}
-
-	return openDB(resolved, busyTimeoutMs)
+	return OpenWithDiagnostics(context.Background(), path, busyTimeoutMs, true)
 }
 
 // busyTimeoutOrDefault returns busyTimeoutMs when SQLite holds it as a busy
@@ -264,17 +266,17 @@ func busyTimeoutOrDefault(busyTimeoutMs int) int {
 	return busyTimeoutMs
 }
 
-// openDB dials a SQLite connection at the given (already-resolved, already-
+// openDBWithInputWindow dials a SQLite connection at the given (already-resolved, already-
 // present-or-newly-created) path with the given busy timeout in whole
 // milliseconds (DefaultBusyTimeoutMs in place of one outside 1 to
 // math.MaxInt32; see busyTimeoutOrDefault), verifies PRAGMAs, enforces file
-// mode, and ensures the schema is current. It is the shared backend for
-// OpenWithBusyTimeout and OpenOrInitWithBusyTimeout.
-func openDB(resolved string, busyTimeoutMs int) (*Store, error) {
-	return openDBWithInputWindow(resolved, busyTimeoutMs, nil)
+// mode, and ensures the schema is current, with an administrator migration
+// window. Ordinary opens use openDBWithDiagnostics for invocation attribution.
+func openDBWithInputWindow(resolved string, busyTimeoutMs int, window *inputMigrationWindow) (*Store, error) {
+	return openDBWithDiagnostics(context.Background(), resolved, busyTimeoutMs, window)
 }
 
-func openDBWithInputWindow(resolved string, busyTimeoutMs int, window *inputMigrationWindow) (*Store, error) {
+func openDBWithDiagnostics(ctx context.Context, resolved string, busyTimeoutMs int, window *inputMigrationWindow) (*Store, error) {
 	busyTimeoutMs = busyTimeoutOrDefault(busyTimeoutMs)
 
 	// foreign_keys is a per-connection PRAGMA. The context-aware connector
@@ -320,7 +322,7 @@ func openDBWithInputWindow(resolved string, busyTimeoutMs int, window *inputMigr
 		return nil, fmt.Errorf("store: chmod db file: %w", err)
 	}
 
-	if err := ensureSchemaWithInputWindow(db, resolved, window); err != nil {
+	if err := ensureSchemaWithInputWindow(db, resolved, window, ctx); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -351,7 +353,7 @@ func openDBWithInputWindow(resolved string, busyTimeoutMs int, window *inputMigr
 		db.Close()
 		return nil, fmt.Errorf("store: resolve opened database path: %w", err)
 	}
-	return &Store{db: db, filePath: absolutePath, storeID: storeID, busyTimeoutMs: busyTimeoutMs, cleanup: &connectionCleanupLane{}}, nil
+	return &Store{db: db, filePath: absolutePath, storeID: storeID, busyTimeoutMs: busyTimeoutMs, cleanup: &connectionCleanupLane{}, callContext: context.WithoutCancel(ctx)}, nil
 }
 
 // Close releases the underlying database handle. Safe to call once.
@@ -359,7 +361,19 @@ func (s *Store) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	return s.db.Close()
+	err := s.db.Close()
+	// DB.Close may return while a leased connection is still in use. Only
+	// zero physical connections prove an uncertain deferred writer released.
+	if err == nil && s.db.Stats().OpenConnections == 0 && s.cleanup != nil {
+		s.cleanup.mu.Lock()
+		pending := s.cleanup.pendingWriteScopes
+		s.cleanup.pendingWriteScopes = nil
+		s.cleanup.mu.Unlock()
+		for _, timing := range pending {
+			timing.emitScope()
+		}
+	}
+	return err
 }
 
 // resolvePath is Open's and OpenOrInit's path step: it refuses an empty path

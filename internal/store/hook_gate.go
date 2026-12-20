@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -12,6 +13,9 @@ import (
 // records ParentStart. The store makes the gate part of each write's own
 // statement, so no write can land between a check and the write.
 type HookGate struct {
+	// Invocation-only Stop budget, forwarded unchanged by delegating stores.
+	// It is never a SQL predicate, persisted value or provider authority.
+	writeContext           context.Context
 	CodexStartup           bool           // classified main Codex SessionStart with source=startup
 	Cursor                 *CursorRuntime // independently revalidated current connection; nil never authorizes Cursor
 	CursorFailureReason    string         // sanitized failed-turn reason, only on a verified Cursor Stop

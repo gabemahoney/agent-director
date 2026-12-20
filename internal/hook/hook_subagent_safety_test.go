@@ -191,6 +191,7 @@ func fireUnread(t *testing.T, r *subRow, payload []byte, atMs int64) string {
 	t.Helper()
 	hc := hookConfig(envHook(r.id, ""), agentParent(t, r.st, r.id))
 	hc.Start = time.UnixMilli(atMs)
+	hookClock(t, hc).Advance(hc.Start.Sub(hc.Now()))
 	var stdout, logBuf bytes.Buffer
 	before := len(readTrailLines(t, trailFile()))
 	if err := hook.Handle(context.Background(), bytes.NewReader(payload), &stdout, r.st, hc, log.New(&logBuf, "", 0)); err != nil {
