@@ -574,8 +574,9 @@ func TestTerminalMovesNeverReportAlive(t *testing.T) {
 			if legacy {
 				st = e.store
 			}
+			// b.srk: this tests terminal evidence, not the signal-pause deadline.
 			if _, err := api.Pause(context.Background(), st, e.rec, api.PauseEnv{
-				Relay: api.RelayView{Procs: e.pc, Now: func() time.Time { return end }, Window: sendKeysWindow()}}, pauseTimeoutSeconds, pauseParams(r)); err != nil {
+				Relay: api.RelayView{Procs: e.pc, Now: func() time.Time { return end }, Window: sendKeysWindow()}}, kpBudget, pauseParams(r)); err != nil {
 				t.Fatalf("Pause: %v", err)
 			}
 			if !end.After(alive) {

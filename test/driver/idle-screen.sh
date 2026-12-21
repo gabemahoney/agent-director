@@ -102,6 +102,79 @@ read_row() {
     printf '%s' "$out"
 }
 
+# b.vid: validate each whole response, deferring only its busy fields.
+read_confirmations() {
+    local verb="$1" id="$2" row="$3" fields="$4" validate="$5" end=$((SECONDS + 10))
+    while :; do
+        "$validate" "$verb" "$id" "$row" || return 1
+        if ! jq -e --argjson fields "$fields" '.confirmations as $c |
+            any($fields[]; $c[.].status == "not_confirmed" and $c[.].reason == "busy")' <<<"$row" >/dev/null; then
+            printf '%s' "$row"
+            return 0
+        fi
+        ((SECONDS < end)) || fail "$verb $id: confirmations still not_confirmed/busy after 10 s: $row"
+        sleep 0.05
+        row="$(read_row "$verb" "$id")" || return 1
+    done
+}
+
+confirmation_shape() {
+    jq -e '.confirmations | keys == ["displayed_state","process_liveness","state"]
+        and all(.[]; keys == ["checked_at","confirmed_at","reason","source","status"])' <<<"$1" >/dev/null || fail "confirmation shape: $1"
+}
+
+# Expected since, owner and state_record are the scenario's saved evidence.
+validate_owned_sample() {
+    local verb="$1" id="$2" row="$3"
+    check_idle "$verb" "$row" "cd-$id" 15
+    confirmation_shape "$row"
+    jq -e --arg since "$expected_since" 'def busy: .status == "not_confirmed" and .reason == "busy";
+        .since == $since and .process_liveness == "alive"
+        and (.confirmations.displayed_state as $d |
+            $d.source == "pane" and $d.confirmed_at == .since and $d.checked_at >= $d.confirmed_at
+            and (($d | busy) or ($d.status == "confirmed" and $d.reason == null)))
+        and (.confirmations.process_liveness | busy or .status == "confirmed")
+        and .confirmations.state.source == "agent_event"' <<<"$row" >/dev/null || fail "owned pane attempt: $row"
+    if [[ "$verb" == get ]]; then
+        jq -e --arg id "$id" '.instance_id == $id and (.permission_requests | type == "array")
+            and (.unproven_requests | type == "array")' <<<"$row" >/dev/null || fail "get membership/request arrays: $row"
+    fi
+}
+
+validate_lost_sample() {
+    local id="$2" row="$3"
+    confirmation_shape "$row"
+    jq -e --argjson prior "$get" --argjson state "$state_record" '
+        def busy: .status == "not_confirmed" and .reason == "busy";
+        .state == "working" and .displayed_state == "idle_screen"
+        and has("failure_reason") and .failure_reason == null and .process_liveness == "alive"
+        and (.confirmations.process_liveness | busy or .status == "confirmed")
+        and (.confirmations.state == $state or (.confirmations.state |
+            busy and .confirmed_at == $state.confirmed_at and .source == $state.source and .checked_at >= $state.checked_at))
+        and (.confirmations.displayed_state as $d |
+            $d.confirmed_at == $prior.confirmations.displayed_state.confirmed_at and $d.source == "pane"
+            and $d.checked_at >= $prior.confirmations.displayed_state.checked_at
+            and (($d | busy) or $d == {status:"not_confirmed", confirmed_at:$prior.confirmations.displayed_state.confirmed_at,
+                source:"pane", checked_at:$d.checked_at, reason:"unreadable"}))' <<<"$row" >/dev/null || fail "lost pane attempt: $row"
+    # Raw identity/lifecycle and any definite display record cannot be discarded.
+    check_lost_storage "$id" "$row" >/dev/null
+}
+
+check_lost_storage() {
+    local id="$1" failed="$2" stored confirmed_ms checked_ms
+    [[ "$(col "$id" "launch_token || '|' || pane_id || '|' || pid || '|' || proc_starttime")" == "$owner" ]] || fail "pane observation changed the agent identity"
+    [[ "$(col "$id" "state || '|' || settled_state")" == "working|working" ]] || fail "pane observation moved the lifecycle"
+    if jq -e '.confirmations.displayed_state | .status == "not_confirmed" and .reason == "busy"' <<<"$failed" >/dev/null; then
+        return 0
+    fi
+    stored="$(col "$id" display_evidence)"
+    confirmed_ms="$(date -d "$(jq -r .confirmations.displayed_state.confirmed_at <<<"$failed")" +%s%3N)"
+    checked_ms="$(date -d "$(jq -r .confirmations.displayed_state.checked_at <<<"$failed")" +%s%3N)"
+    jq -e --argjson at "$confirmed_ms" --argjson checked "$checked_ms" '.v == "idle_screen" and .reason == "unreadable" and .src == "pane"
+        and .at == $at and .since == $at and .checked == $checked' <<<"$stored" >/dev/null || fail "failed attempt not durable: $stored"
+    printf '%s' "$stored"
+}
+
 version() { col "$1" observation_version; }
 
 # observe ID: a status read that commits exactly one observation, re-read at
@@ -315,7 +388,10 @@ public)
         done
         minutes+=("$(jq .unchanged_minutes <<<"$status")")
         # b.x9o: independently launched readers report real owned samples.
-        for reading in "$status" "$get"; do
+        expected_since="$(jq -r .since <<<"$status")"
+        for verb in status get; do
+            reading="$(read_confirmations "$verb" "$id" "${!verb}" '["displayed_state","process_liveness","state"]' validate_owned_sample)"
+            printf -v "$verb" '%s' "$reading"
             jq -e '.confirmations | keys == ["displayed_state","process_liveness","state"]
                 and all(.[]; keys == ["checked_at","confirmed_at","reason","source","status"])' <<<"$reading" >/dev/null || fail "confirmation shape: $reading"
             jq -e '.confirmations.displayed_state as $d | $d.status == "confirmed" and $d.source == "pane" and $d.confirmed_at == .since
@@ -337,20 +413,14 @@ public)
         write_config 600 60000
         tmux ${sock:+-S "$sock"} set-option -u -t "$session" @ad_owner
         observe "$id"
-        failed="$last"
+        failed="$(read_confirmations status "$id" "$last" '["displayed_state","process_liveness","state"]' validate_lost_sample)"
         jq -e --argjson prior "$get" --argjson state "$state_record" '.state == "working" and .displayed_state == "idle_screen"
             and has("failure_reason") and .failure_reason == null
             and .process_liveness == "alive" and .confirmations.process_liveness.status == "confirmed" and .confirmations.state == $state
             and .confirmations.displayed_state == {status:"not_confirmed", confirmed_at:$prior.confirmations.displayed_state.confirmed_at,
                 source:"pane", checked_at:.confirmations.displayed_state.checked_at, reason:"unreadable"}
             and .confirmations.displayed_state.checked_at >= $prior.confirmations.displayed_state.checked_at' <<<"$failed" >/dev/null || fail "lost pane borrowed fresh evidence: $failed"
-        [[ "$(col "$id" "launch_token || '|' || pane_id || '|' || pid || '|' || proc_starttime")" == "$owner" ]] || fail "pane observation changed the agent identity"
-        [[ "$(col "$id" "state || '|' || settled_state")" == "working|working" ]] || fail "pane observation moved the lifecycle"
-        stored="$(col "$id" display_evidence)"
-        confirmed_ms="$(date -d "$(jq -r .confirmations.displayed_state.confirmed_at <<<"$failed")" +%s%3N)"
-        checked_ms="$(date -d "$(jq -r .confirmations.displayed_state.checked_at <<<"$failed")" +%s%3N)"
-        jq -e --argjson at "$confirmed_ms" --argjson checked "$checked_ms" '.v == "idle_screen" and .reason == "unreadable" and .src == "pane"
-            and .at == $at and .since == $at and .checked == $checked' <<<"$stored" >/dev/null || fail "failed attempt not durable: $stored"
+        stored="$(check_lost_storage "$id" "$failed")"
         jq -cn --arg agent "$agent" --arg id "$id" --arg owner "$owner" --argjson success "$get" --argjson listed "$listed" --argjson failed "$failed" --argjson stored "$stored" \
             '{agent:$agent,id:$id,owner:$owner,success:$success,listed:$listed,failed:$failed,stored:$stored}' >>"$evidence"
         tmux ${sock:+-S "$sock"} set-option -t "$session" @ad_owner "$label"

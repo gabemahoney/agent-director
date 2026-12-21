@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -128,7 +129,7 @@ func (s *Store) RecordClaudeCapacity(instanceID string, g HookGate, p ClaudeCapa
 		compare, snapshot = 1, *g.ClaudeCapacitySnapshot
 	}
 	args = append(args, compare, snapshot)
-	result, err := s.db.Exec(`UPDATE spawns SET claude_capacity=? WHERE instance_id=? AND agent='claude'
+	result, err := s.execAutocommit(context.Background(), "RecordClaudeCapacity", `UPDATE spawns SET claude_capacity=? WHERE instance_id=? AND agent='claude'
  AND launch_token=? AND session_id=? AND jsonl_path=? AND pid=? AND proc_starttime=?
  AND state IN ('working','waiting','ask_user','check_permission') AND `+hookGateSQL+`
  AND (? = 0 OR claude_capacity IS NULLIF(?, 'null'))`, args...)

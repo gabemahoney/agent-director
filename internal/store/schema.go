@@ -370,7 +370,7 @@ func ensureSchema(db *sql.DB, dbPath string) error {
 	return ensureSchemaWithInputWindow(db, dbPath, nil)
 }
 
-func ensureSchemaWithInputWindow(db *sql.DB, dbPath string, window *inputMigrationWindow) error {
+func ensureSchemaWithInputWindow(db *sql.DB, dbPath string, window *inputMigrationWindow, diagnostics ...context.Context) error {
 	var version int
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("store: read user_version: %w", err)
@@ -380,7 +380,7 @@ func ensureSchemaWithInputWindow(db *sql.DB, dbPath string, window *inputMigrati
 	case version == schemaVersion:
 		return nil
 	case version == 0:
-		return createSchema(db)
+		return createSchema(db, diagnostics...)
 	case version > schemaVersion:
 		return schemaNewerThanRelease(version)
 	default:
@@ -502,20 +502,24 @@ func buildMigrationRefusal(current int) error {
 
 // createSchema creates only a genuinely empty database. A reset stamp on an
 // existing schema cannot bypass the administrator-only journal import.
-func createSchema(db *sql.DB) error {
+func createSchema(db *sql.DB, diagnostics ...context.Context) error {
 	ctx := context.Background()
+	if len(diagnostics) > 0 {
+		ctx = context.WithoutCancel(diagnostics[0])
+	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	timing := newWriteTiming(ctx, "createSchema", true)
+	defer timing.dispose(func() { _ = conn.Close() })
 	if err := inputDurability(ctx, conn); err != nil {
 		return err
 	}
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	if err := timing.begin(func() error { _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); return err }); err != nil {
 		return err
 	}
-	defer rollbackConn(ctx, conn)
+	defer func() { _ = timing.rollbackTx(func() error { return rollbackConn(ctx, conn) }) }()
 	var version, count int
 	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
@@ -552,7 +556,7 @@ func createSchema(db *sql.DB) error {
 	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 		return err
 	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+	if err := timing.commitTx(func() error { _, err := conn.ExecContext(ctx, "COMMIT"); return err }); err != nil {
 		return fmt.Errorf("store: commit fresh schema: %w", err)
 	}
 	return nil

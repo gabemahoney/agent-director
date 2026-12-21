@@ -287,50 +287,66 @@ def family_lifecycle(h):
     def markers(stage, count):
         expected = {'count': count, 'owner_ids': [owner] if count else []}
         for args, selected in (([], ids), (['--label', label], [parent])):
-            rows = api('list', *args)['spawns']
-            assert {r['instance_id'] for r in rows} == set(selected), (stage, args, rows)
-            for row in rows:
-                assert row['state'] == row['family_state'] == 'waiting', (stage, row)
-                assert row.get('prompt_marker') == expected, (stage, 'expected family prompt marker', expected, row)
-                assert 'outstanding_prompts' not in row and 'family_outstanding_prompts' not in row, row
+            def observe():
+                rows = api('list', *args)['spawns']
+                assert {r['instance_id'] for r in rows} == set(selected), (stage, args, rows)
+                known = True
+                for row in rows:
+                    assert row['state'] == row['family_state'] == 'waiting', (stage, row)
+                    # b.vid: retry only documented nulls; check every definite row now.
+                    if row['prompt_marker'] is None:
+                        known = False
+                    else:
+                        assert row.get('prompt_marker') == expected, (stage, 'expected family prompt marker', expected, row)
+                    assert 'outstanding_prompts' not in row and 'family_outstanding_prompts' not in row, row
+                return known
+            until(stage + ' list ' + repr(args) + ': prompt_marker still null', observe, bool)
         events.append('FAMILY_MARKERS ' + json.dumps(dict(stage=stage, marker=expected, filtered_parent=parent)))
 
     def snapshot(stage, kind, previous=None):
-        # As in E1, read the owner before comparing later reads. Any own-row
-        # fallback observation is then stored before ancestor Family snapshots.
-        owner_row = get(owner)
-        rows = [get(parent), get(child), owner_row]
-        many = api('get-many', *ids)
-        assert many['not_found'] == [] and [r['instance_id'] for r in many['spawns']] == ids, many
-        own = rows[-1]['outstanding_prompts']
-        assert len(own) == 1 and [own[0]['request']] == rows[-1]['unproven_requests'], rows[-1]
-        expected = dict(instance_id=owner, **own[0])
-        assert set(expected) == {'instance_id', 'prompt_id', 'kind', 'subagent_id', 'tool_name', 'tool_input', 'requested_at', 'request'}, expected
-        assert isinstance(expected['prompt_id'], str) and expected['prompt_id'], expected
-        assert (expected['kind'], expected['subagent_id'], expected['tool_name'], expected['tool_input'], expected['requested_at']) == (
-            kind, subagent, 'Bash', raw_input, requested_at), expected
-        req = expected['request']
-        assert (req['tool_name'], req['tool_input'], req['requested_at']) == ('Bash', raw_input, requested_at), req
-        assert isinstance(req['request_token'], str) and req['request_token'], req
-        assert req['proven_gone_at'] is None and req['proven_gone_how'] is None, req
-        assert req['decision'] == (None if kind == 'open' else 'allow'), req
-        if kind != 'open':
-            assert req['delivery'] == 'delivered', req
-        if previous is not None:
-            for key in ('instance_id', 'prompt_id', 'subagent_id', 'tool_name', 'tool_input', 'requested_at'):
-                assert expected[key] == previous[key], (stage, key, previous, expected)
-            assert req['request_token'] == previous['request']['request_token'], (previous, expected)
-        for batch in (rows, many['spawns']):
-            for row in batch:
-                assert row['state'] == row['family_state'] == 'waiting', (stage, row)
-                assert row['parent_id'] == parents[row['instance_id']], row
-                assert 'prompt_marker' not in row, row
-                assert row['permission_requests'] == [], (stage, row)
-                assert row.get('family_outstanding_prompts') == [expected], (stage, row, expected)
-                assert row['outstanding_prompts'] == (own if row['instance_id'] == owner else []), (stage, row)
-                assert row['unproven_requests'] == ([req] if row['instance_id'] == owner else []), (stage, row)
+        def observe():
+            # As in E1, read the owner before comparing later reads. Any own-row
+            # fallback observation is then stored before ancestor Family snapshots.
+            owner_row = get(owner)
+            rows = [get(parent), get(child), owner_row]
+            many = api('get-many', *ids)
+            assert many['not_found'] == [] and [r['instance_id'] for r in many['spawns']] == ids, many
+            own = rows[-1]['outstanding_prompts']
+            assert len(own) == 1 and [own[0]['request']] == rows[-1]['unproven_requests'], rows[-1]
+            expected = dict(instance_id=owner, **own[0])
+            assert set(expected) == {'instance_id', 'prompt_id', 'kind', 'subagent_id', 'tool_name', 'tool_input', 'requested_at', 'request'}, expected
+            assert isinstance(expected['prompt_id'], str) and expected['prompt_id'], expected
+            assert (expected['kind'], expected['subagent_id'], expected['tool_name'], expected['tool_input'], expected['requested_at']) == (
+                kind, subagent, 'Bash', raw_input, requested_at), expected
+            req = expected['request']
+            assert (req['tool_name'], req['tool_input'], req['requested_at']) == ('Bash', raw_input, requested_at), req
+            assert isinstance(req['request_token'], str) and req['request_token'], req
+            assert req['proven_gone_at'] is None and req['proven_gone_how'] is None, req
+            assert req['decision'] == (None if kind == 'open' else 'allow'), req
+            if kind != 'open':
+                assert req['delivery'] == 'delivered', req
+            if previous is not None:
+                for key in ('instance_id', 'prompt_id', 'subagent_id', 'tool_name', 'tool_input', 'requested_at'):
+                    assert expected[key] == previous[key], (stage, key, previous, expected)
+                assert req['request_token'] == previous['request']['request_token'], (previous, expected)
+            known = True
+            for batch in (rows, many['spawns']):
+                for row in batch:
+                    assert row['state'] == row['family_state'] == 'waiting', (stage, row)
+                    assert row['parent_id'] == parents[row['instance_id']], row
+                    assert 'prompt_marker' not in row, row
+                    assert row['permission_requests'] == [], (stage, row)
+                    if row['family_outstanding_prompts'] is None:
+                        known = False
+                    else:
+                        assert row.get('family_outstanding_prompts') == [expected], (stage, row, expected)
+                    assert row['outstanding_prompts'] == (own if row['instance_id'] == owner else []), (stage, row)
+                    assert row['unproven_requests'] == ([req] if row['instance_id'] == owner else []), (stage, row)
+            return expected if known else None
+        expected = until(stage + ' get/get-many: family_outstanding_prompts still null',
+                         observe, lambda value: value is not None)
         events.append('FAMILY_STAGE ' + json.dumps(dict(stage=stage, prompt=expected)))
-        return rows[0]['family_outstanding_prompts'][0]
+        return expected
 
     for instance, children in ((parent, [child]), (child, [owner]), (owner, [])):
         rows = api('list', '--parent', instance)['spawns']
@@ -361,12 +377,19 @@ def family_lifecycle(h):
     snapshot('relay-acknowledged', 'answered_may_still_show', opened)
     fire(owner, 'SubagentStop', agent_id=subagent, agent_type='Explore', stop_hook_active=False)
     markers('subagent-proven-gone', 0)
-    many = api('get-many', *ids)
-    assert many['not_found'] == [] and [r['instance_id'] for r in many['spawns']] == ids, many
-    for row in [get(instance) for instance in ids] + many['spawns']:
-        assert row['state'] == row['family_state'] == 'waiting', row
-        assert row.get('family_outstanding_prompts') == [], row
-        assert row['outstanding_prompts'] == row['permission_requests'] == row['unproven_requests'] == [], row
+    def cleared():
+        many = api('get-many', *ids)
+        assert many['not_found'] == [] and [r['instance_id'] for r in many['spawns']] == ids, many
+        known = True
+        for row in [get(instance) for instance in ids] + many['spawns']:
+            assert row['state'] == row['family_state'] == 'waiting', row
+            if row['family_outstanding_prompts'] is None:
+                known = False
+            else:
+                assert row.get('family_outstanding_prompts') == [], row
+            assert row['outstanding_prompts'] == row['permission_requests'] == row['unproven_requests'] == [], row
+        return known
+    until('subagent-proven-gone get/get-many: family_outstanding_prompts still null', cleared, bool)
     events.append('FAMILY_STAGE ' + json.dumps(dict(stage='subagent-proven-gone', prompts=[])))
 
 
@@ -380,53 +403,76 @@ def relay_off_lifecycle(h):
     def markers(stage, count, owner_state='waiting'):
         expected = {'count': count, 'owner_ids': [owner] if count else []}
         for args, selected in (([], ids), (['--label', label], [parent])):
-            result = api('list', *args)
-            events.append(dict(stage=stage, verb='list', args=args, result=result))
-            rows = result['spawns']
-            assert {r['instance_id'] for r in rows} == set(selected), (stage, args, rows)
-            for row in rows:
-                assert row['state'] == (owner_state if row['instance_id'] == owner else 'waiting'), (stage, row)
-                if owner_state == 'waiting':
-                    assert row['family_state'] == 'waiting', (stage, row)
-                assert row.get('prompt_marker') == expected, (stage, 'expected relay-off Family marker', expected, row)
-                assert 'outstanding_prompts' not in row and 'family_outstanding_prompts' not in row, row
+            def observe():
+                result = api('list', *args)
+                events.append(dict(stage=stage, verb='list', args=args, result=result))
+                rows = result['spawns']
+                assert {r['instance_id'] for r in rows} == set(selected), (stage, args, rows)
+                known = True
+                for row in rows:
+                    assert row['state'] == (owner_state if row['instance_id'] == owner else 'waiting'), (stage, row)
+                    if owner_state == 'waiting':
+                        assert row['family_state'] == 'waiting', (stage, row)
+                    if row['prompt_marker'] is None:
+                        known = False
+                    else:
+                        assert row.get('prompt_marker') == expected, (stage, 'expected relay-off Family marker', expected, row)
+                    assert 'outstanding_prompts' not in row and 'family_outstanding_prompts' not in row, row
+                return known
+            until(stage + ' list ' + repr(args) + ': prompt_marker still null', observe, bool)
 
     def snapshot(stage, expected, owner_state='waiting'):
-        owner_row = get(owner)
-        rows = [get(parent), owner_row]
-        many = api('get-many', *ids)
-        events.append(dict(stage=stage, verb='get', result=rows))
-        events.append(dict(stage=stage, verb='get-many', result=many))
-        assert many['not_found'] == [] and [r['instance_id'] for r in many['spawns']] == ids, many
         family = [dict(instance_id=owner, **p) for p in expected]
-        for batch in (rows, many['spawns']):
-            for row in batch:
-                own = expected if row['instance_id'] == owner else []
-                assert row['parent_id'] == parents[row['instance_id']], row
-                assert row['relay_mode'] == 'off', row
-                assert row['state'] == (owner_state if row['instance_id'] == owner else 'waiting'), (stage, row)
-                if owner_state == 'waiting':
-                    assert row['family_state'] == 'waiting', (stage, row)
-                assert row['outstanding_prompts'] == own, (stage, 'expected relay-off own prompts', own, row)
-                assert row.get('family_outstanding_prompts') == family, (stage, 'expected relay-off Family prompts', family, row)
-                assert row['permission_requests'] == row['unproven_requests'] == [], (stage, row)
-                assert 'prompt_marker' not in row, row
+        def observe():
+            owner_row = get(owner)
+            rows = [get(parent), owner_row]
+            many = api('get-many', *ids)
+            events.append(dict(stage=stage, verb='get', result=rows))
+            events.append(dict(stage=stage, verb='get-many', result=many))
+            assert many['not_found'] == [] and [r['instance_id'] for r in many['spawns']] == ids, many
+            known = True
+            for batch in (rows, many['spawns']):
+                for row in batch:
+                    own = expected if row['instance_id'] == owner else []
+                    assert row['parent_id'] == parents[row['instance_id']], row
+                    assert row['relay_mode'] == 'off', row
+                    assert row['state'] == (owner_state if row['instance_id'] == owner else 'waiting'), (stage, row)
+                    if owner_state == 'waiting':
+                        assert row['family_state'] == 'waiting', (stage, row)
+                    if row['outstanding_prompts'] is None:
+                        known = False
+                    else:
+                        assert row['outstanding_prompts'] == own, (stage, 'expected relay-off own prompts', own, row)
+                    if row['family_outstanding_prompts'] is None:
+                        known = False
+                    else:
+                        assert row.get('family_outstanding_prompts') == family, (stage, 'expected relay-off Family prompts', family, row)
+                    assert row['permission_requests'] == row['unproven_requests'] == [], (stage, row)
+                    assert 'prompt_marker' not in row, row
+            return known
+        until(stage + ' get/get-many: relay-off outstanding_prompts or family_outstanding_prompts still null',
+              observe, bool)
 
     def read_new(stage, attribution, raw, before, through, previous):
-        row = get(owner)
-        events.append(dict(stage=stage, verb='get-new-prompt', result=row))
-        own = row.get('outstanding_prompts')
-        assert isinstance(own, list) and len(own) == len(previous) + 1, (stage, 'expected new relay-off prompt', row)
-        assert own[:len(previous)] == previous, (stage, previous, own)
-        prompt = own[-1]
-        assert set(prompt) == {'prompt_id', 'kind', 'subagent_id', 'tool_name', 'tool_input', 'requested_at', 'request'}, prompt
-        assert isinstance(prompt['prompt_id'], str) and prompt['prompt_id'], prompt
-        assert prompt['prompt_id'] not in [p['prompt_id'] for p in previous], prompt
-        assert (prompt['kind'], prompt['subagent_id'], prompt['tool_name'], prompt['tool_input'], prompt['request']) == (
-            'open', attribution, 'Bash', raw, None), prompt
-        recorded = datetime.fromisoformat(prompt['requested_at'].replace('Z', '+00:00'))
-        assert recorded.utcoffset().total_seconds() == 0 and before <= recorded.timestamp() <= through, prompt
-        return prompt
+        def observe():
+            row = get(owner)
+            events.append(dict(stage=stage, verb='get-new-prompt', result=row))
+            own = row.get('outstanding_prompts')
+            if 'outstanding_prompts' in row and own is None:
+                return None
+            assert isinstance(own, list) and len(own) == len(previous) + 1, (stage, 'expected new relay-off prompt', row)
+            assert own[:len(previous)] == previous, (stage, previous, own)
+            prompt = own[-1]
+            assert set(prompt) == {'prompt_id', 'kind', 'subagent_id', 'tool_name', 'tool_input', 'requested_at', 'request'}, prompt
+            assert isinstance(prompt['prompt_id'], str) and prompt['prompt_id'], prompt
+            assert prompt['prompt_id'] not in [p['prompt_id'] for p in previous], prompt
+            assert (prompt['kind'], prompt['subagent_id'], prompt['tool_name'], prompt['tool_input'], prompt['request']) == (
+                'open', attribution, 'Bash', raw, None), prompt
+            recorded = datetime.fromisoformat(prompt['requested_at'].replace('Z', '+00:00'))
+            assert recorded.utcoffset().total_seconds() == 0 and before <= recorded.timestamp() <= through, prompt
+            return prompt
+        return until(stage + ' get-new-prompt: relay-off outstanding_prompts still null',
+                     observe, lambda value: value is not None)
 
     children = api('list', '--parent', parent)['spawns']
     assert [r['instance_id'] for r in children] == [owner], children

@@ -346,7 +346,7 @@ func killFinishedHandler(o clisetup.Overrides, args []string) error {
 	if id == "" {
 		return writeError(errInvalidFlags, "--"+idFlag+" is required")
 	}
-	return runOnClient(o, func(c *pkgapi.Client) (any, error) { return adminapi.KillFinished(c, id) })
+	return runOnClient(o, "kill-finished", func(c *pkgapi.Client) (any, error) { return adminapi.KillFinished(c, id) })
 }
 
 // deleteHandler removes the named rows from the store o selects, reporting
@@ -360,7 +360,7 @@ func deleteHandler(o clisetup.Overrides, args []string) error {
 	if len(ids) == 0 {
 		return writeError(errInvalidFlags, "--"+idFlag+" is required (≥1)")
 	}
-	return runOnClient(o, func(c *pkgapi.Client) (any, error) { return adminapi.Delete(c, ids) })
+	return runOnClient(o, "delete", func(c *pkgapi.Client) (any, error) { return adminapi.Delete(c, ids) })
 }
 
 // parseFlags parses args into fs, whose name is the verb. done is true when
@@ -457,8 +457,8 @@ func writeWrapped(b *strings.Builder, text, indent string) {
 // runOnClient opens the Client as agent-director does, with the global-flag
 // overrides o, runs verb on it and prints its result, or the error envelope
 // of the open or the verb.
-func runOnClient(o clisetup.Overrides, verb func(*pkgapi.Client) (any, error)) error {
-	client, _, err := clisetup.Open(o)
+func runOnClient(o clisetup.Overrides, name string, verb func(*pkgapi.Client) (any, error)) error {
+	client, _, err := clisetup.OpenForInvocation(o, name)
 	if err != nil {
 		name := "ErrStoreOpen"
 		var oe *clisetup.OpenError

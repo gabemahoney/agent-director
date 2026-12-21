@@ -132,9 +132,9 @@ type HandleConfig struct {
 	// Rotation rechecks independent evidence using the row read under the
 	// publication lock; it must not acquire another connection on that store.
 	VerifyCursorRotation func(*store.Store, store.CursorRuntime, string, store.Spawn) error
-	// Now reads the injected clock that bounds SessionStart's wait for its
-	// launch's identity write (SR-22.9, SR-20.2): the grace bound is compared
-	// with it on the wall clock, and the wait's elapsed time, which
+	// Now reads the injected clock that bounds main Stop retries and
+	// SessionStart's wait for its launch's identity write (SR-22.9, SR-20.2).
+	// The grace bound is compared with it on the wall clock; elapsed time, which
 	// sessionStartWaitCap bounds, is the difference between two of its
 	// readings. cmd/agent-director wires time.Now, whose readings carry Go's
 	// monotonic clock reading, so that difference is monotonic and no
@@ -143,22 +143,25 @@ type HandleConfig struct {
 	// strip it.
 	// Tests inject a virtual clock that Clock.Sleep advances; the difference
 	// between two of its readings is the virtual elapsed time. A nil Now means
-	// SessionStart never waits.
+	// SessionStart never waits; main Stop anchors its retry cap once at the
+	// retry wrapper's entry on time.Now, independently of Start.
 	//
 	// The relay hook's timing (b.146 rule 4) reads it too: its kill instant
 	// (Start plus RelayTimeout), its first write's and its ack's cut, and its
 	// poll's deadline. A nil Now gives the relay hook time.Now.
 	Now func() time.Time
-	// Start is the instant the hook process started, on Now's clock:
-	// cmd/agent-director reads time.Now first thing in the hook verb. The
-	// relay hook's kill instant is Start plus RelayTimeout (b.146 rule 4),
-	// and the main agent's Stop, Claude StopFailure, idle-prompt Notification or (Codex) Interrupt
-	// proves gone only
-	// the requests recorded before Start's millisecond when their insert time
+	// Start is the instant the hook process started. When Now is supplied,
+	// Start must be on that clock and main Stop counts its retry cap from it.
+	// With nil Now, Stop instead anchors its cap at the retry wrapper's entry
+	// on time.Now. cmd/agent-director wires both Start and Now from time.Now,
+	// reading Start first thing in the hook verb. The relay hook's kill instant
+	// is Start plus RelayTimeout (b.146 rule 4). The main agent's Stop, Claude
+	// StopFailure, idle-prompt Notification or (Codex) Interrupt proves gone
+	// only the requests recorded before Start's millisecond when their insert time
 	// is precise, otherwise before its whole second (the turn_end proof's cut,
 	// store.RequestProof.RecordedBefore). Keep Start's precision on the common
 	// nondecreasing wall clock used by SQLite. The zero time reads Now at
-	// Handle's entry.
+	// Handle's entry (time.Now when Now is nil).
 	Start time.Time
 	// RelayTimeout is the per-hook timeout spawn wrote for the relay hook in
 	// the agent's settings, its --timeout argument (b.146 rule 4): Claude Code
@@ -217,7 +220,7 @@ type HandleConfig struct {
 	PendingGrace time.Duration
 }
 
-// clock is hc.Now, or time.Now when it is nil (the relay hook's clock).
+// clock is hc.Now, or time.Now when it is nil.
 func (hc HandleConfig) clock() func() time.Time {
 	if hc.Now == nil {
 		return time.Now
@@ -834,7 +837,7 @@ func Handle(ctx context.Context, stdin io.Reader, stdout io.Writer, st HookStore
 			}
 		}
 		if !wrote && err == nil {
-			upsertOutcome, applied, err = applyOrdinaryHook(st, instanceID, gate, res, transcriptPath, jsonlPresent)
+			upsertOutcome, applied, err = applyOrdinaryHookWithStopRetry(ctx, st, hc, start, instanceID, gate, res, transcriptPath, jsonlPresent)
 		}
 		fields["upsert_outcome"] = string(upsertOutcome)
 		if err != nil {

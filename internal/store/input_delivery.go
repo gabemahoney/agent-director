@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/inputjournal"
+	"github.com/gabemahoney/agent-director/internal/oplog"
 )
 
 var _ inputjournal.Persistence = (*Store)(nil)
@@ -93,11 +94,14 @@ func inputDurability(ctx context.Context, conn *sql.Conn) error {
 // Results are published only after confirmed commit; callers never read a
 // callback's result while an abandoned worker may still be changing it.
 func (s *Store) inputWrite(ctx context.Context, fn func(context.Context, *sql.Conn) error) error {
+	ctx = writeOperation(oplog.Inherit(ctx, s.callContext))
 	err := s.withConnContext(ctx, DefaultLockWait, func(ctx context.Context, conn *sql.Conn, busyMs int, cleanup *connectionCleanup) error {
+		timing := newWriteTiming(ctx, "inputWrite", true)
+		cleanup.timing = timing
 		if err := inputDurability(ctx, conn); err != nil {
 			return err
 		}
-		if err := beginWithin(ctx, conn, busyMs); err != nil {
+		if err := timing.begin(func() error { return beginWithin(ctx, conn, busyMs) }); err != nil {
 			return err
 		}
 		cleanup.rollback = true
@@ -123,7 +127,7 @@ func (s *Store) inputWrite(ctx context.Context, fn func(context.Context, *sql.Co
 			// Do not hold the mutex across the noncancelable statement: the
 			// caller must be able to abandon its wait and report uncertainty.
 			op.mu.Unlock()
-			_, err := conn.ExecContext(ctx, "COMMIT")
+			err := timing.commitTx(func() error { _, err := conn.ExecContext(ctx, "COMMIT"); return err })
 			op.mu.Lock()
 			if err != nil {
 				return fmt.Errorf("%w: %w", errCommitUnconfirmed, err)
@@ -132,7 +136,7 @@ func (s *Store) inputWrite(ctx context.Context, fn func(context.Context, *sql.Co
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+			if err := timing.commitTx(func() error { _, err := conn.ExecContext(ctx, "COMMIT"); return err }); err != nil {
 				return fmt.Errorf("%w: %w", errCommitUnconfirmed, err)
 			}
 		}
