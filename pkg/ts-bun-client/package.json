@@ -1,6 +1,6 @@
 {
   "name": "agent-director",
-  "version": "0.21.2",
+  "version": "0.22.0-rc.3",
   "type": "module",
   "os": ["linux", "darwin"],
   "cpu": ["x64", "arm64"],
