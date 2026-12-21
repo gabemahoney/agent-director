@@ -859,7 +859,7 @@ func (d resumeDeps) resumeSource(target Spawn, from string) (*store.ResumeSource
 	if err != nil {
 		return nil, fmt.Errorf("resume: reading the source row failed: %v", err)
 	}
-	folder, err := resumeSourceFolder(target, source)
+	folder, err := d.resumeSourceFolder(target, source)
 	if err != nil {
 		return nil, err
 	}
@@ -900,9 +900,29 @@ func (d resumeDeps) resumeSource(target Spawn, from string) (*store.ResumeSource
 
 // resumeSourceFolder compares the entire recorded context before reporting
 // a mismatch, so callers get every differing part without account details.
-func resumeSourceFolder(target, source Spawn) (string, error) {
-	targetDir := spawn.ResumeAccountFolder(target.Agent, target.ExtraEnv)
-	sourceDir := spawn.ResumeAccountFolder(source.Agent, source.ExtraEnv)
+// Each row's Account Folder is its own (spawn.ResumeAccountFolder over the
+// home its current Launch was recorded under, store.LaunchHome), never this
+// process's HOME: rows launched under different homes can share one store.
+// A row whose folder cannot be established never matches (fail closed).
+func (d resumeDeps) resumeSourceFolder(target, source Spawn) (string, error) {
+	targetHome, err := resumeLaunchHome(d.s, target.InstanceID)
+	if errors.Is(err, ErrSpawnNotFound) {
+		return "", fmt.Errorf("%w: spawn %s was removed after resume examined it; nothing was written and nothing was launched",
+			ErrSpawnNotFound, target.InstanceID)
+	}
+	if err != nil {
+		return "", err
+	}
+	sourceHome, err := resumeLaunchHome(d.s, source.InstanceID)
+	if errors.Is(err, ErrSpawnNotFound) {
+		return "", &DetailedError{Err: fmt.Errorf("%w: resume_from row %q does not exist", ErrSpawnNotFound, source.InstanceID),
+			Details: ResumeFromDetails{ResumeFrom: source.InstanceID}}
+	}
+	if err != nil {
+		return "", err
+	}
+	targetDir := spawn.ResumeAccountFolder(target.Agent, target.ExtraEnv, targetHome)
+	sourceDir := spawn.ResumeAccountFolder(source.Agent, source.ExtraEnv, sourceHome)
 	var differs []string
 	if cmp.Or(target.Agent, config.AgentClaude) != cmp.Or(source.Agent, config.AgentClaude) {
 		differs = append(differs, "agent")
@@ -915,11 +935,56 @@ func resumeSourceFolder(target, source Spawn) (string, error) {
 	}
 	if len(differs) > 0 {
 		return "", &DetailedError{
-			Err:     fmt.Errorf("%w: source and target differ in %s", ErrResumeFromMismatch, strings.Join(differs, ", ")),
+			Err: fmt.Errorf("%w: source and target differ in %s%s", ErrResumeFromMismatch, strings.Join(differs, ", "),
+				resumeFolderUnknown(sourceDir, targetDir)),
 			Details: ResumeFromMismatchDetails{ResumeFrom: source.InstanceID, Differs: differs},
 		}
 	}
 	return sourceDir, nil
+}
+
+// resumeFolderUnknown tells an Account Folder that cannot be established
+// apart from one that differs, because their remedies differ: relaunch that
+// row with busy_send delivery, or pick another Source or a matching Target.
+// It names the row and the reasons only, never a path or selector value.
+func resumeFolderUnknown(sourceDir, targetDir string) string {
+	const why = " cannot be established (its current launch chose typed delivery or predates busy send, its saved environment sets HOME, or its selector is unusable)"
+	switch {
+	case sourceDir == "":
+		return "; the Source's Account Folder" + why
+	case targetDir == "":
+		return "; the Target's Account Folder" + why
+	}
+	return ""
+}
+
+// resumeLaunchHomeReader reads the home a row's current Launch was recorded
+// under (store.LaunchHome), from which Resume From resolves the Account
+// Folder of a row with no account selector. It is not part of ResumeStore;
+// resume finds it by a type assertion, as it finds resumeIdentityWriter. A
+// store without it establishes no row's default folder, so Resume From
+// refuses such rows; a ResumeStore wrapper must forward it.
+type resumeLaunchHomeReader interface {
+	LaunchHome(instanceID string) (string, error)
+}
+
+var _ resumeLaunchHomeReader = (*store.Store)(nil)
+
+// resumeLaunchHome is id's launch home, "" when none can be established. A
+// read failure names the row and no path; ErrSpawnNotFound stays matchable.
+func resumeLaunchHome(s ResumeStore, id string) (string, error) {
+	reader, ok := s.(resumeLaunchHomeReader)
+	if !ok {
+		return "", nil
+	}
+	home, err := reader.LaunchHome(id)
+	if errors.Is(err, ErrSpawnNotFound) {
+		return "", err
+	}
+	if err != nil {
+		return "", fmt.Errorf("resume: reading the launch home of row %q failed; nothing was written and nothing was launched: %v", id, err)
+	}
+	return home, nil
 }
 
 // Keep the reason as text. A Source refusal must never look like a tmux

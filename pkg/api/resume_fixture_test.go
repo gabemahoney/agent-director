@@ -171,6 +171,11 @@ func (w *hookedResumeStore) GetSpawn(instanceID string) (api.Spawn, error) {
 	return w.st.GetSpawn(instanceID)
 }
 
+// LaunchHome delegates, so Resume From compares the homes the store records.
+func (w *hookedResumeStore) LaunchHome(instanceID string) (string, error) {
+	return w.st.LaunchHome(instanceID)
+}
+
 // ListSessionHistory delegates.
 func (w *hookedResumeStore) ListSessionHistory(instanceID string, life int64) ([]api.SessionHistoryEntry, error) {
 	return w.st.ListSessionHistory(instanceID, life)
@@ -710,8 +715,13 @@ func (w *hookedResumeStore) MarkBusySendLaunchUncertain(id, token string) error 
 	return w.st.MarkBusySendLaunchUncertain(id, token)
 }
 
-// seedSource reuses the row factory with the Target's Launch Context. Adoption
-// tests must use this rather than maintain a second two-row setup.
+// seedSource reuses the row factory with the Target's Launch Context, the
+// home both rows' Launches were recorded under included (launchedUnder this
+// process's HOME) when their folder comes from that home: Claude rows with no
+// CLAUDE_CONFIG_DIR. A row naming its folder (withNamedFolder) compares
+// without a home, and Codex and Cursor Targets are refused by capability
+// before Launch Context is compared, so neither records one. Adoption tests
+// must use this rather than maintain a second two-row setup.
 func (e *resumeEnv) seedSource(t *testing.T, target resumableRow, opts ...apitest.SpawnOption) resumableRow {
 	t.Helper()
 	row, err := e.st.GetSpawn(target.ID)
@@ -719,7 +729,44 @@ func (e *resumeEnv) seedSource(t *testing.T, target resumableRow, opts ...apites
 		t.Fatal(err)
 	}
 	base := []apitest.SpawnOption{apitest.WithExtraEnv(row.ExtraEnv), apitest.WithAgent(row.Agent), apitest.WithNoPreTrust()}
-	return e.seedRow(t, resumableSpec{CWD: target.CWD, Opts: append(base, opts...)})
+	source := e.seedRow(t, resumableSpec{CWD: target.CWD, Opts: append(base, opts...)})
+	if (row.Agent == "" || row.Agent == store.AgentClaude) && row.ExtraEnv["CLAUDE_CONFIG_DIR"] == "" {
+		e.launchedHere(t, target.ID, source.ID)
+	}
+	return source
+}
+
+// launchedUnder records each id's current Launch route as a covered Claude
+// launch by an agent-director process under home records it
+// (apitest.SeedClaudeLaunchRoute), so Resume From finds each row's home for
+// its default Account Folder; seedRow records none. Each id's current Launch
+// must be a covered Claude one, or the test fails.
+func (e *resumeEnv) launchedUnder(t *testing.T, home string, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		if err := apitest.SeedClaudeLaunchRoute(e.dbPath, id, home); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// launchedHere is launchedUnder this process's HOME, the home of every launch
+// e makes, for rows seeded by seedRow that Resume From compares.
+func (e *resumeEnv) launchedHere(t *testing.T, ids ...string) {
+	t.Helper()
+	e.launchedUnder(t, os.Getenv("HOME"), ids...)
+}
+
+// withNamedFolder is seedRow's extra env plus an explicit Account Folder
+// selector, CLAUDE_CONFIG_DIR=dir, so Resume From compares the folder without
+// a launch home (as killEnv rows do through their trustConfig). Adoption tests
+// whose rows' current Launches are not covered Claude ones, such as rows
+// seedBusyCoveredConversation leaves with an uncovered Launch, use it: no
+// home is recorded for those, so an implicit-default pair is refused with
+// account_folder (TestResumeFromContext's unknown-home scenes). seedSource
+// copies it to the Source; reseeded rows of one pair pass the same dir.
+func withNamedFolder(dir string) apitest.SpawnOption {
+	return apitest.WithExtraEnv(map[string]string{"RESUME_FIXTURE": "on", "CLAUDE_CONFIG_DIR": dir})
 }
 
 // resumeImage observes all durable rows, not just the public projection. Reuse

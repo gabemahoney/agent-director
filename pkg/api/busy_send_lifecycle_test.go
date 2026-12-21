@@ -772,14 +772,16 @@ func TestResumeFromEvidenceTransfer(t *testing.T) {
 	for _, scene := range []string{"same", "scope_only", "launch_end", "newly_covered", "uncovered", "target_changed", "source_changed", "holder", "archive_fault", "no_old_session", "equal_session"} {
 		t.Run(scene, func(t *testing.T) {
 			e := newResumeEnv(t)
-			a := e.seedRow(t, resumableSpec{NoSession: scene == "no_old_session", Opts: []apitest.SpawnOption{apitest.WithNoPreTrust()}})
+			// The coverage seeds below leave both Launches uncovered.
+			folder := withNamedFolder(t.TempDir())
+			a := e.seedRow(t, resumableSpec{NoSession: scene == "no_old_session", Opts: []apitest.SpawnOption{apitest.WithNoPreTrust(), folder}})
 			b := e.seedSource(t, a, apitest.WithPID(resumableClaudePID+10))
 			if scene == "launch_end" {
-				b = e.seedRow(t, resumableSpec{State: store.StateWaiting, CWD: a.CWD, Opts: []apitest.SpawnOption{apitest.WithNoPreTrust(), apitest.WithPID(resumableClaudePID + 10)}})
+				b = e.seedRow(t, resumableSpec{State: store.StateWaiting, CWD: a.CWD, Opts: []apitest.SpawnOption{apitest.WithNoPreTrust(), apitest.WithPID(resumableClaudePID + 10), folder}})
 				storefix.SeedRawLifecycleState(t, e.dbPath, b.ID, store.StateMissing)
 			}
 			if scene == "equal_session" {
-				a = e.seedRow(t, resumableSpec{CWD: b.CWD, SessionID: b.SessionID, Opts: []apitest.SpawnOption{apitest.WithNoPreTrust()}})
+				a = e.seedRow(t, resumableSpec{CWD: b.CWD, SessionID: b.SessionID, Opts: []apitest.SpawnOption{apitest.WithNoPreTrust(), folder}})
 			}
 			seedBusyCoveredConversation(t, e.dbPath, a.ID)
 			if scene != "newly_covered" && scene != "uncovered" {

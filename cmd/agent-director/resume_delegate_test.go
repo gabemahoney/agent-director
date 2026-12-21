@@ -205,6 +205,11 @@ func TestPrivateResumeRecipient(t *testing.T) {
 					apitest.WithAgent(agent), apitest.WithNoPreTrust(), apitest.WithJsonlPath(path), apitest.WithTmuxSocket(socket)); err != nil {
 					t.Fatal(err)
 				}
+				if agent == store.AgentClaude { // a Codex Launch records no home
+					if err := apitest.SeedClaudeLaunchRoute(r.StorePath, id, r.Home); err != nil {
+						t.Fatal(err)
+					}
+				}
 				return path
 			}
 			seed(parentID, store.AgentCodex, t.TempDir())
@@ -247,8 +252,7 @@ func TestPrivateResumeRecipient(t *testing.T) {
 						t.Errorf("referenced relay config not used in %q", argv)
 					}
 					if selected != recipientID {
-						at := slices.Index(argv, "--resume")
-						if at < 0 || at+1 >= len(argv) || argv[at+1] != "saved-session-"+selected || !slices.Contains(argv, "AGENT_DIRECTOR_INSTANCE_ID="+recipientID) {
+						if !slices.Equal(apitest.ResumeSelectors(argv), []string{"saved-session-" + selected}) || !slices.Contains(argv, "AGENT_DIRECTOR_INSTANCE_ID="+recipientID) {
 							t.Errorf("wrong adopted session or Target in %q", argv)
 						}
 					}
@@ -312,6 +316,11 @@ func TestPrivateResumeRecipientAdoptionRefusals(t *testing.T) {
 					apitest.WithAgent(agent), apitest.WithTmuxSocket(socket), apitest.WithNoPreTrust(),
 					apitest.WithExtraEnv(map[string]string{"PRIVATE_TOKEN": secret})); err != nil {
 					t.Fatal(err)
+				}
+				if agent == store.AgentClaude { // a Codex Launch records no home
+					if err := apitest.SeedClaudeLaunchRoute(r.StorePath, id, r.Home); err != nil {
+						t.Fatal(err)
+					}
 				}
 				token, _, _ := launchIdentity(t, storeHome, id)
 				forbid = append(forbid, id, token, cwd, secret)

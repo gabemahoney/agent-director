@@ -1933,10 +1933,11 @@ on `current`. Exact fields and exits are in the
 
 ## Rolling back a versioned install
 
-0.21.x and earlier lack the live-session holder check. Before rolling back,
-end or stop resuming either row of any pair that shares a session through
-Resume From. Otherwise, an ordinary resume of either row can start a second
-Claude on the same transcript without refusal.
+v0.21.1 and earlier lack the live-session holder check, which v0.21.2 has.
+Before rolling back to one of them, end or stop resuming either row of any
+pair that shares a session through Resume From. Otherwise, an ordinary resume
+of either row can start a second Claude on the same transcript without
+refusal.
 
 Inspect retained versions above, then replace `<retained-stamp>` with the exact
 `version` stamp of the compatible target, not its directory id:

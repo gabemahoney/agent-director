@@ -263,6 +263,7 @@ func TestResumeFromVisibleHistory(t *testing.T) {
 				apitest.WithSessionHistory(getHist("older-life", "/history/invisible", resumableLife-1, 9000)),
 			}})
 			b := e.seedRow(t, resumableSpec{CWD: cwd, SessionID: x, Opts: []apitest.SpawnOption{apitest.WithNoPreTrust()}})
+			e.launchedHere(t, a.ID, b.ID)
 			before := resumeView(t, e, a.ID)
 			if scene == "restore" {
 				e.rec.Script(tmuxfix.AnySocket, tmuxfix.Script{Failure: tmux.FailUnrecognized, ExitStatus: 1}, tmux.CallCreate)

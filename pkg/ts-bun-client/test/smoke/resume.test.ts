@@ -90,7 +90,7 @@ test.each(["adopt", "absent", "empty", "self"] as const)("resume from: %s throug
     const paths = new Map<string, string>();
     for (const row of [id, source]) {
       runHelper("seed-spawn", { store, id: row, cwd, state: "ended", "session-id": `session-${row}`,
-        "create-store": true, socket, "no-pre-trust": true, labels: JSON.stringify({ role: row }) });
+        "create-store": true, socket, "no-pre-trust": true, labels: JSON.stringify({ role: row }), "launch-home": homeDir });
       const transcript = path.join(homeDir, ".claude", "projects", cwd.replace(/[^A-Za-z0-9-]/g, "-"), `session-${row}.jsonl`);
       fs.mkdirSync(path.dirname(transcript), { recursive: true });
       fs.writeFileSync(transcript, "{}\n");
@@ -119,9 +119,7 @@ test.each(["adopt", "absent", "empty", "self"] as const)("resume from: %s throug
     const creates = fakeTmuxCalls(log).filter(argv => argv.includes("new-session"));
     expect(creates).toHaveLength(1);
     const argv = creates[0]!;
-    const at = argv.indexOf("--resume");
-    expect(at).toBeGreaterThan(-1);
-    expect(argv[at + 1]).toBe(`session-${selected}`);
+    expect(resumeSelectors(argv)).toEqual([`session-${selected}`]);
     const settingsAt = argv.indexOf("--settings");
     expect(settingsAt).toBeGreaterThan(-1);
     expect(JSON.parse(argv[settingsAt + 1]!).permissions.allow).toEqual(allow);
@@ -143,10 +141,11 @@ test.each(["holder", "mismatch", "session is not a row", "no source session", "s
       fs.mkdirSync(cwd);
       const id = `target-${crypto.randomUUID()}`, source = `source-${crypto.randomUUID()}`, session = crypto.randomUUID();
       const socket = privateTmuxSocket(homeDir);
-      runHelper("seed-spawn", { store, id, cwd, state: "ended", socket, "create-store": true, "no-pre-trust": true });
+      runHelper("seed-spawn", { store, id, cwd, state: "ended", socket, "create-store": true, "no-pre-trust": true, "launch-home": homeDir });
       runHelper("seed-spawn", { store, id: source, cwd: kind === "mismatch" ? path.join(cwd, "private-workspace") : cwd,
         state: "ended", socket, "session-id": kind === "no source session" ? "" : session,
-        ...(kind === "mismatch" ? { agent: "codex" } : {}),
+        // A Codex Launch records no home, so only Claude Sources take --launch-home.
+        ...(kind === "mismatch" ? { agent: "codex" } : { "launch-home": homeDir }),
         ...(kind === "source launch not gone" ? { "writer-pid": String(process.pid) } : {}) });
       let Class = ErrSpawnNotFound;
       let details: Record<string, unknown> | null = { resume_from: source };
@@ -184,6 +183,19 @@ test.each(["holder", "mismatch", "session is not a row", "no source session", "s
       expect(fakeTmuxCalls(log).filter(argv => argv.includes("new-session"))).toEqual([]);
     });
   }, 10_000);
+
+// Every session a launch argv asks Claude to resume, in order (each --resume
+// or -r value, and each --resume=<id>), so a suffixed id or a second selector
+// fails where finding the first --resume would pass (Go: apitest.ResumeSelectors).
+function resumeSelectors(argv: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a.startsWith("--resume=")) out.push(a.slice("--resume=".length));
+    else if (a === "--resume" || a === "-r") out.push(argv[++i] ?? "");
+  }
+  return out;
+}
 
 // Read only: the shared seed helper remains the sole fixture writer.
 function resumeFacts(store: string, id: string): unknown[] {

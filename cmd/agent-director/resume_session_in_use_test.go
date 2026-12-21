@@ -53,6 +53,9 @@ func TestResumeFromCLI(t *testing.T) {
 				paths[row] = apitest.SeedJsonlUnder(t, filepath.Join(home, ".claude"), cwd, "session-"+row)
 				_, err := apitest.SeedSpawn(stateDB(home), row, store.StateEnded, cwd, "off", "session-"+row, i == 0,
 					apitest.WithTmuxSocket(socket), apitest.WithNoPreTrust(), apitest.WithJsonlPath(paths[row]))
+				if err == nil {
+					err = apitest.SeedClaudeLaunchRoute(stateDB(home), row, home)
+				}
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -91,17 +94,16 @@ func TestResumeFromCLI(t *testing.T) {
 				}
 			}
 			if len(creates) != 1 {
-				t.Fatalf("creates=%q", creates)
+				t.Fatalf("got %d creates; want 1 (argv withheld: it names the Account Folder)", len(creates))
 			}
 			argv := creates[0]
-			at := slices.Index(argv, "--resume")
-			if at < 0 || at+1 >= len(argv) || argv[at+1] != "session-"+selected {
-				t.Fatalf("resume argv=%q", argv)
+			if got := apitest.ResumeSelectors(argv); !slices.Equal(got, []string{"session-" + selected}) {
+				t.Fatalf("resume selectors=%q; want only session-%s (argv withheld)", got, selected)
 			}
-			at = slices.Index(argv, "--settings")
+			at := slices.Index(argv, "--settings")
 			var settings struct{ Permissions struct{ Allow []string } }
 			if at < 0 || at+1 >= len(argv) || json.Unmarshal([]byte(argv[at+1]), &settings) != nil || !slices.Equal(settings.Permissions.Allow, []string{"Read(./雪 space/**)"}) {
-				t.Fatalf("settings argv=%q", argv)
+				t.Fatalf("settings allow=%q; want the selected CWD only (argv withheld)", settings.Permissions.Allow)
 			}
 			busy, err := apitest.ReadBusySendFacts(stateDB(home), id)
 			if err != nil {
@@ -123,6 +125,9 @@ func TestResumeFromCLIRefusals(t *testing.T) {
 			socket := spawnSocket(t, home)
 			opts := []apitest.SpawnOption{apitest.WithTmuxSocket(socket), apitest.WithNoPreTrust()}
 			if _, err := apitest.SeedSpawn(stateDB(home), id, store.StateEnded, cwd, "off", "", true, opts...); err != nil {
+				t.Fatal(err)
+			}
+			if err := apitest.SeedClaudeLaunchRoute(stateDB(home), id, home); err != nil {
 				t.Fatal(err)
 			}
 			from, sourceCWD, sourceSession := source, cwd, session
@@ -159,6 +164,11 @@ func TestResumeFromCLIRefusals(t *testing.T) {
 			}
 			if _, err := apitest.SeedSpawn(stateDB(home), source, store.StateEnded, sourceCWD, "off", sourceSession, false, sourceOpts...); err != nil {
 				t.Fatal(err)
+			}
+			if kind != "mismatch" { // the mismatch Source is a Codex row, which records no home
+				if err := apitest.SeedClaudeLaunchRoute(stateDB(home), source, home); err != nil {
+					t.Fatal(err)
+				}
 			}
 			before := resumeCLIFacts(t, home, source)
 			if kind != "target failure" {

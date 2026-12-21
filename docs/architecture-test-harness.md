@@ -214,6 +214,13 @@ assertions must still verify the applied outcome. Existing
 [delay/early-hook and lifecycle driver fixtures](architecture.md#docker-lifecycle-seed-fixture)
 retain their separate purposes.
 
+## Resume From driver fixture (reusable test fixture)
+
+**Must use:** Docker Resume From cases source `test/driver/resume-from.sh` for
+their launch, hook, lifecycle and snapshot helpers rather than define their
+own; each case keeps its private folder, IDs, trap, setup and assertions. See
+[`resume-from.sh`](architecture.md#resume-from-cases-resume-fromsh-reusable-driver-helper).
+
 ## Store busy-send inbox fixtures (reusable test fixtures)
 
 **Must use:** reuse this assembly for store-test inboxes.

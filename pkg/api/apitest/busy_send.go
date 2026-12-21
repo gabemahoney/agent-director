@@ -2,6 +2,7 @@ package apitest
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/gabemahoney/agent-director/internal/store"
@@ -204,8 +205,15 @@ func seedBusySendCoverageTx(tx *sql.Tx, id string, launch, conversation store.Bu
 // the route that registers them (a later release) would, so admission sees a
 // reachable route and touches wakePath. No route or file is created.
 func SeedBusySendRoute(path, id, routeKind, wakePath string) error {
-	return execBusySendSeed(path, "SeedBusySendRoute", `UPDATE busy_send_launches SET route_kind = ?, wake_path = ?
-	    WHERE instance_id = ? AND phase = 'current'`, routeKind, wakePath, id)
+	return seedLaunchRoute(path, "SeedBusySendRoute", id, routeKind, nil, wakePath)
+}
+
+// seedLaunchRoute is the one route write SeedBusySendRoute and
+// SeedClaudeLaunchRoute share: it sets the current Launch's route kind and
+// wake file, and its route identity unless routeID is nil.
+func seedLaunchRoute(path, name, id, routeKind string, routeID any, wakePath string) error {
+	return execBusySendSeed(path, name, `UPDATE busy_send_launches SET route_kind = ?, route_id = COALESCE(?, route_id), wake_path = ?
+	    WHERE instance_id = ? AND phase = 'current'`, routeKind, routeID, wakePath, id)
 }
 
 // SeedBusySendReservation sets the published conversation's held reservation
@@ -222,6 +230,39 @@ func SeedBusySendReservation(path, id string, count, bytes int64) error {
 func SeedBusySendDefaults(path, id string, d store.BusySendAgentDefaults) error {
 	return execBusySendSeed(path, "SeedBusySendDefaults", `UPDATE busy_conversations SET default_send_mode = ?, default_confirmed = ?,
 	    confirm_from_transcripts = ? WHERE instance_id = ? AND publication = 'published'`, string(d.SendMode), d.Confirmed, d.ConfirmFromTranscripts, id)
+}
+
+// SeedClaudeLaunchRoute records on id's current Launch the route a covered
+// Claude Launch's own launch records with it: route kind claude_hooks, the
+// Launch id as route identity and the wake endpoint of the Launch's store
+// and token under home (store.BusySendWakePathIn), as if an agent-director
+// process running under home had launched it. SeedSpawn records none, because
+// its insert registers no route; Resume From reads a row's home from this
+// endpoint (store.LaunchHome). It fails when id's current Launch is not a
+// covered Claude Launch with a token, because no launch records a home for
+// one: a fixture seeding an uncovered, Codex or Cursor row skips the call.
+// No file is created.
+func SeedClaudeLaunchRoute(path, id, home string) error {
+	db, err := openRawStore(path)
+	if err != nil {
+		return err
+	}
+	var launchID, storeID string
+	var token sql.NullString
+	err = db.QueryRow(`SELECT launch_id, store_id, launch_token FROM busy_send_launches
+	    WHERE instance_id = ? AND phase = 'current' AND provider = 'claude' AND busy_send = 'covered'`, id).Scan(&launchID, &storeID, &token)
+	_ = db.Close()
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !token.Valid) {
+		return fmt.Errorf("SeedClaudeLaunchRoute: %s has no current covered Claude Launch with a launch token, so no launch records its home", id)
+	}
+	if err != nil {
+		return fmt.Errorf("SeedClaudeLaunchRoute: %w", err)
+	}
+	wake, err := store.BusySendWakePathIn(home, storeID, token.String)
+	if err != nil {
+		return fmt.Errorf("SeedClaudeLaunchRoute: %w", err)
+	}
+	return seedLaunchRoute(path, "SeedClaudeLaunchRoute", id, string(store.BusySendRouteClaudeHooks), launchID, wake)
 }
 
 // execBusySendSeed runs one seed's update, which must change exactly one row.

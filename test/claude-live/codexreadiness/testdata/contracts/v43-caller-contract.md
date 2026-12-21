@@ -2661,9 +2661,18 @@ Otherwise, agent-director checks in order:
 3. Equal Launch Context: agent kind, cleaned absolute cwd and resolved absolute
    Account Folder (`ErrResumeFromMismatch`). The Account Folder is the saved
    `CLAUDE_CONFIG_DIR` for Claude or `CODEX_HOME` for Codex, else the default
-   agent folder under the row's home. An explicit default equals no selector;
-   different homes with default selections differ. Unusable selectors or
-   unresolvable homes fail the comparison. The error details expose only names.
+   agent folder under the row's home: the home of the agent-director process
+   that made the row's current launch, not that of the process running
+   `resume`. An explicit default equals no selector; rows launched under
+   different homes with default selections differ. Unusable selectors fail the
+   comparison, as does a row with no selector whose home agent-director did
+   not record: a Claude row whose current launch chose `typed` delivery or
+   predates busy send, or a row whose saved environment sets `HOME`. Rows
+   saving the same explicit selector compare without a home. The error details
+   expose only names; the message says when the Source's or Target's folder
+   cannot be established. Known limitation: the Target's folder also comes
+   from its recorded launch home, not from the home of the process whose
+   relaunch adopts the session.
 4. A current Source session (`ErrNoSessionId`), then its live-holder check
    (`ErrSessionInUse`), excluding only the Target. A live Source counts as a
    holder; without a session it fails the preceding check.
@@ -3835,7 +3844,7 @@ supplies neither ACP approval authority nor proof.
 | `ErrNoSessionId` | Adoption only: `ResumeFromDetails`. Source has no current session; use a Source with a recorded current session. Ordinary resume has no details. |
 | `ErrJsonlMissing`, `ErrJsonlNeverWritten` | Adoption only: `ResumeFromDetails`. Source current transcript is unavailable or never written under the [transcript rule](#transcript-recovery); restore its availability or choose an eligible Source, then retry. These errors without details concern ordinary resume. Source failure does not authorize fresh Target reuse. |
 | `ErrAgentCapabilityUnsupported` | Adoption only: `ResumeFromDetails`; see [Resume From gaps](#cursor-operation-boundaries). Use Claude Targets for adoption. Ordinary capability refusals have no such details. |
-| `ErrResumeFromMismatch` | `ResumeFromMismatchDetails`: `{"resume_from":"source-a","differs":["agent","cwd","account_folder"]}`, containing only the parts that differ, always in that order. No paths or environment values. Choose a Source with matching Launch Context. |
+| `ErrResumeFromMismatch` | `ResumeFromMismatchDetails`: `{"resume_from":"source-a","differs":["agent","cwd","account_folder"]}`, containing only the parts that differ, always in that order. No paths or environment values. Choose a Source with matching Launch Context. `account_folder` also names a row whose default folder agent-director cannot establish, and the message then says which row ([Transcript recovery](#transcript-recovery)): relaunch that row with `busy_send` delivery and retry, or choose another Source or a matching Target. |
 | `ErrSpawnNotResumable` | `NotResumableDetails`, keyed by `cause`: `{"cause":"covering_version_unavailable","provider":"codex"}` keeps its existing shape, with no `resume_from`; install a compatible covering version and retry. `{"cause":"covering_version_lacks_resume_from","provider":"codex","resume_from":"source-a"}`: retry the same call when the covering runtime supports it. `{"cause":"resume_from_changed","resume_from":"source-a"}`: retry the same call. `{"cause":"resume_from_launch_not_gone","resume_from":"source-a"}`: end the Source's earlier launch or wait for it to end, then retry the same call. The last two omit `provider`; ordinary Target state, changed-row and exit refusals have no adoption details. |
 | `ErrStoreOpen` | `reason: "no_home"` when a required HOME-relative path cannot resolve because HOME is unset, empty or relative; check the [launch row consequences](#transcript-recovery) before retrying. Admin client setup carries this object in `details`, without an `err_details` field. |
 | `ErrRelayFallenBack` | The request's `get-permission` fields; `state`; `open_requests`, the agent's other requests awaiting an answer, oldest first, each with `request_token`, `tool_name`, `requested_at`, `delivery`, `hook_alive` and `pane_answer` (`[]` for none, `null` when unreadable). |

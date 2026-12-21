@@ -933,7 +933,7 @@ and [Settings](../../docs/settings.md). Request handling is in
 | `ErrSessionInUse` | Another live row records the session attempted (Target's current or Source's adopted session); carries `SessionInUseDetails`. See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery) for the guard's limits. |
 | `ErrNoSessionId` | The selected row has no current session; `ResumeFromDetails` identifies a Source refusal. See [ordinary Target recovery](../../docs/caller-contract.md#transcript-recovery). |
 | `ErrJsonlMissing` | The selected current transcript is unavailable; `ResumeFromDetails` identifies a Source refusal. Older history is never tried. See [ordinary Target recovery](../../docs/caller-contract.md#transcript-recovery) or [Cursor recovery](../../docs/caller-contract.md#cursor-operation-boundaries). |
-| `ErrJsonlNeverWritten` | The selected session never wrote its transcript; Source refusals carry `ResumeFromDetails`. See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery). |
+| `ErrJsonlNeverWritten` | No current transcript or visible history was recorded; Source refusals carry `ResumeFromDetails`. See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery). |
 | `ErrAgentCapabilityUnsupported` | The operation is unsupported for the agent; a Resume From gap carries `ResumeFromDetails`. See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery). |
 | `ErrListInvalidLabel` | A label filter is not in `key=value` form. |
 | `ErrProbeUnsupported` | Retained error class; no current verb returns it. |

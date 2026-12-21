@@ -76,7 +76,9 @@ func (p Profile) capabilities() profileCapabilities {
 // with main's v42 Codex draft-clear qualification. The v37 selector,
 // 20-second budget, ResultMatches and five source inputs remain unchanged.
 // Codex Targets remain unsupported for Resume From. Retain v42 and earlier.
-var callerContractPin = reviewedContractPin("41b96a106c8044972baea140452c0f550997647897436ae5ec6e89dbd36ffb81")
+// Re-pinned in place for b.nnp's Account Folder rule (Transcript recovery
+// item 3 and the ErrResumeFromMismatch row): no readiness case reads them.
+var callerContractPin = reviewedContractPin("c07db8e3b33227f8787544f6430d1d711ffcf09ca0457734b4fbb8507a5c1b36")
 
 // Keep main 424e6d52's exact v42 section profile (b.erq) for evidence only.
 // Its selector/classification remains callerContractSectionsV37.

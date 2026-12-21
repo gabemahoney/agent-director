@@ -1825,7 +1825,7 @@ in `init`. The verb registry
 | `internal/installversion` | Required reusable file-only ready-version reader and durable staging/publication/rollback engine; see [Upgrade-safety pattern](#upgrade-safety-pattern). Runtime helpers and delivery hooks MUST reuse `CaptureExecutable` for [own-image capture](#spawn-side-hook-stability-bue3--sr-18). | stdlib; `internal/layout`; `internal/version`; `golang.org/x/sys/unix` (no-follow filesystem operations and nonblocking flock). | Runtime store/config/client initialization; SQL; agent input or process coordination. |
 | `internal/installfacts` | Pure compiled core/coverage facts shared by runtime and administrator probes; no database open. | `internal/installversion`, `internal/store`, `internal/version`. | Filesystem mutation; client initialization. |
 | `internal/layout` | The one definition of where agent-director keeps its files: `DirRel` (`.config/agent-director`), `Display` (`~/.config/agent-director`), the file and directory names in it (`ConfigFile`, `StoreFile`, `ErrorLogFile`, `TrailFile`, `TemplatesDir`, `BinDir`, `BinaryName`), the `~/` forms of the defaults (`DisplayConfigPath`, `DisplayStorePath`, `DisplayErrorLogPath`, `DisplayTemplatesDir`), `Dir(home)` and `Join(home, ...)`; version-layout names, `VersionID(stamp)` and `VersionDir(root, stamp)`; and, in `old.go`, the presence rules `OldPresent`, `NewPresent`, `OnlyOldPresent` and `StoreExists`, the only code that names the old directory. Owns `HomeDir`, `HomeDirFrom`, `ValidateHome` and the internal cause `ErrNoHome`; `ExpandTilde` uses this resolver. See [`internal/layout`](#internallayout). **Must use:** every default path in the Go code derives from this package, never a literal `.config/agent-director`; a presence question about the two directories is asked only through `old.go`. | stdlib only. | Every other `internal/` and `pkg/` package (it is a leaf, so each can import it without a cycle). |
-| `pkg/api/apitest` | Test helpers shared across packages (non-test `.go` files, so harnesses outside `pkg/api` import them). Families: the `Seed*` fixtures (`SeedSpawn`, `SeedListFixture`, `SeedDeleteFixture`, `SeedDecideFixture` (with `SeedDecideFixtureAgent`), `SeedPermissionRow`, `SeedExpireFixture`, `SeedJsonl`, `SeedStore`, `OpenStoreWithRow`), `SeedSpawn`'s `With*` options, the store-read, store-id and write-lock (`HoldWriteLock`) helpers (see [apitest Seed* factory contract](#apitest-seed-factory-contract-reusable-test-fixtures)); the config writers `WriteTmuxConfig`, `WriteRetentionConfig` and `WriteKeysConfig` (see [apitest `[tmux]` config writer](#apitest-tmux-config-writer-reusable-test-fixture)); the template body builder `TemplateBody` (see [apitest template factory](#apitest-template-factory-reusable-test-fixture)); and the description helper, `AssertDescription` with the `Desc*` cases in `descriptions*.go` (see [apitest description helper](#apitest-description-helper-reusable-test-fixture)). Each section states the must-use rule. | stdlib; `internal/store`; `internal/spawn`; `internal/config` (the `[tmux]` key definitions); `internal/tmux` (the `tmux.Call` names the description cases use); `github.com/BurntSushi/toml` (to encode the config file); `internal/testsupport/storefix`; `internal/testsupport/procstarttimefix` and `internal/testsupport/launchfix` (leaf fixture-value packages); `github.com/google/uuid`; `modernc.org/sqlite` (driver side-effect import). | `pkg/api` (cycle constraint); `cmd/*`; `internal/mcp`; `test/*`. |
+| `pkg/api/apitest` | Test helpers shared across packages (non-test `.go` files, so harnesses outside `pkg/api` import them). Families: the `Seed*` fixtures (`SeedSpawn`, `SeedListFixture`, `SeedDeleteFixture`, `SeedDecideFixture` (with `SeedDecideFixtureAgent`), `SeedPermissionRow`, `SeedExpireFixture`, `SeedJsonl`, `SeedStore`, `OpenStoreWithRow`), `SeedSpawn`'s `With*` options, the argv reader `ResumeSelectors`, the store-read, store-id and write-lock (`HoldWriteLock`) helpers (see [apitest Seed* factory contract](#apitest-seed-factory-contract-reusable-test-fixtures)); the config writers `WriteTmuxConfig`, `WriteRetentionConfig` and `WriteKeysConfig` (see [apitest `[tmux]` config writer](#apitest-tmux-config-writer-reusable-test-fixture)); the template body builder `TemplateBody` (see [apitest template factory](#apitest-template-factory-reusable-test-fixture)); and the description helper, `AssertDescription` with the `Desc*` cases in `descriptions*.go` (see [apitest description helper](#apitest-description-helper-reusable-test-fixture)). Each section states the must-use rule. | stdlib; `internal/store`; `internal/spawn`; `internal/config` (the `[tmux]` key definitions); `internal/tmux` (the `tmux.Call` names the description cases use); `github.com/BurntSushi/toml` (to encode the config file); `internal/testsupport/storefix`; `internal/testsupport/procstarttimefix` and `internal/testsupport/launchfix` (leaf fixture-value packages); `github.com/google/uuid`; `modernc.org/sqlite` (driver side-effect import). | `pkg/api` (cycle constraint); `cmd/*`; `internal/mcp`; `test/*`. |
 | `pkg/api/errnames` | **Local err_name catalog and forwarding classifier.** Declares `Catalog []Entry` (each Entry pairs a sentinel or typed error category with its canonical name string), `Classify(err) (name, description)` with `ErrInternal` fallback, and `TrimNamePrefix` for envelope-text normalisation. Besides the verb-surface names, `Catalog` holds every name the command binaries give outside a verb handler, so it lists every locally declared err_name the CLI writes in an error envelope (b.cm7); forwarded resume names can be absent (see [Covering-version resume](#covering-version-resume)): the CLI-setup names `ErrConfigMalformed`, `ErrStoreOpen`, `ErrSchemaMismatch` and `ErrSchemaMigrationRequired`, which `internal/clisetup.Open` gives before any verb runs (b.vma, b.cm7), and the last three of which `serve` gives through `clisetup.NewOpenError` when it cannot open its MCP Client (b.uii); the CLI-internal names `ErrUnknownVerb`, `ErrJSONMarshal` and `ErrTrailWrite`, which the binaries write themselves; and `ErrInternal`, `Classify`'s fallback, paired with the unexported sentinel `errInternal`, which no error wraps (see [err_name catalog](#err_name-catalog)). The `Catalog` is consumed by `cmd/agent-director`'s envelope writer and `internal/mcp`'s `classifyDispatchError`. `catalog.json` is generated deterministically from `Catalog`; the doc-drift CI gate enforces coherence. | stdlib; `pkg/api`; `internal/clisetup` (its seven sentinels only); `internal/adminapi` (the operator-only typed `JournalRefusal` and `VersionInstallRefusal` categories; see [coherence exclusions](#err-name-five-way-coherence)); `internal/config`; `internal/probe`; `internal/spawn`; `internal/store`; `internal/tmux` (sentinel types only). | `cmd/*`; `internal/mcp`. |
 | `internal/mcp` | Stdio MCP server. `server.go` handles JSON-RPC framing (initialize, tools/list, tools/call) and optional standard instructions/current-client initialization observation through `Options`/`NewWithOptions`; default `New` omits instructions. Future consumers MUST reuse these owners. `dispatch.go::LiveDispatcher` holds a single `*pkg/api.Client` and routes each tool call to the corresponding `Client` method — no business logic of its own. Before routing, `checkParamNames` refuses an argument that is not one of the verb's manifest params with `ErrInvalidFlags` (naming the new key when the argument is an old name, see [Refusal of old names](#refusal-of-old-names)); every manifest param of every exposed verb is decoded through `decodeParams`, which refuses a wrongly typed value with `ErrInvalidFlags` too (see [Parameter names and unknown arguments](#parameter-names-and-unknown-arguments)). `expire`'s `older_than` is parsed with `pkg/api.ParseOlderThan`, the parser the CLI shares, and a value it rejects is `ErrInvalidFlags`. `classifyDispatchError` delegates to `errnames.Classify`. | stdlib; `pkg/api`; `pkg/api/manifest`; `pkg/api/errnames`. | `internal/store`; `internal/config`; `internal/tmux`; `internal/spawn`; `cmd/*`. |
 | `internal/oldnames` | The one table of the old, Claude-named public names (`Table`, one `Entry{Surface, Old, New}` per name and surface: the CLI, MCP, config and template surfaces), `Find` (exact for CLI and MCP names, letter-case-blind for config and template names, as the TOML decoder matches them), the refusal texts (`Entry.FlagText`, `KeyText`, `ConfigText`) and `RefuseFlag`, which turns the flag package's unknown-flag error into the refusal. **Must use:** every surface that refuses an old name builds its refusal from this table (see [Refusal of old names](#refusal-of-old-names)). | stdlib only (`errors`, `flag`, `strings`): a leaf package. | Every other package of the module. |
@@ -12509,7 +12509,7 @@ surface shows spells it `manifest.ReuseOptInSpelling`, "reuse_finished
   The contract phrases "starts with no memory of its earlier lives" and
   "resume, get and get-many never use or show an earlier life's history" refer to
   agent lives: only a switch ends one. Same-agent reuse retains history
-  for inspection, while resume continues only the latest session.
+  for inspection, while ordinary resume continues only the latest session.
   An exact stored-agent change starts a fresh life, including a switch back.
   `get` and `get-many` never show an earlier life's history; `resume` never
   uses an archived session, even within the current life. Children remain listed
@@ -12518,7 +12518,7 @@ surface shows spells it `manifest.ReuseOptInSpelling`, "reuse_finished
 - Claude session S1 runs and ends, Codex runs and ends on the same id,
   then a Claude reuse carries `--resume S1`: the selectors are dropped and
   Claude starts fresh in the next life, never resuming S1 even if its transcript
-  exists. Later `resume` selects only that new life's current session. The
+  exists. Later ordinary `resume` selects only that new life's current session. The
   reverse Codex `resume`/`fork` switch drops the selected id and selector
   options while preserving its original prompt behind `--`.
 - Retrying a failed plain spawn: a launch preflight refusal is
@@ -20944,9 +20944,24 @@ pre-trust, including a session-holder refusal, leaves that entry written, harmle
    Context comparison normalizes an empty agent to Claude and compares cleaned
    absolute cwd and account-folder paths. **Must use:**
    `spawn.ResumeAccountFolder` for both comparison and transcript fallback;
-   it resolves saved account selection or the default under the effective home,
-   refusing unusable selectors/homes as an account-folder difference. `ErrResumeFromMismatch` lists only `agent`, `cwd`,
-   `account_folder`, in that order, never paths. Claude transcript resolution
+   it resolves each row's saved account selection or the default under that
+   row's own launch home, never the resuming process's HOME, because processes
+   under different homes can launch rows into one store. The launch home is
+   `store.LaunchHome`: the home under which the row's current covered Claude
+   Launch recorded its busy-send wake endpoint (`store.BusySendWakeHome` inverts
+   `BusySendWakePathIn`), so the schema stays unchanged. It is unknown for a
+   Launch with no recorded endpoint (typed Claude, Codex, before the busy-send
+   core), and `ResumeAccountFolder` also refuses a
+   saved `HOME`; such a row without a selector, like an unusable selector, is
+   an account-folder difference (fail closed). A `ResumeStore` that lacks
+   `LaunchHome` establishes no home; wrappers must forward it.
+   `ErrResumeFromMismatch` lists only `agent`, `cwd`,
+   `account_folder`, in that order, never paths; its message adds which row's
+   folder cannot be established when one cannot (`resumeFolderUnknown`),
+   because that remedy (relaunch the row with `busy_send`) differs from a
+   different folder's. Known limitation: the Target's folder comes from its
+   recorded launch home, not from the home of the relaunch that adopts the
+   session. Claude transcript resolution
    uses the Source's persisted path first, then `JsonlPathIn` with that equal
    account folder, cwd and current session. Missing/never-written classification
    uses the Source's visible history, never a historical candidate. The computed
@@ -21070,8 +21085,12 @@ pre-trust, including a session-holder refusal, leaves that entry written, harmle
     missing-state liveness and older delegated runtimes keep their existing
     limits; SessionStart still records actual later native switches.
 
-    Before the move, build `store.ResumePrior` from the original Target.
-    Adoption additionally supplies `ResumePrior.Session` (`ResumeSession`) with
+    The Target `Spawn` exactly as `resumeLaunch` read it must survive the
+    move unchanged: composition gets only `launchRow`, a copy carrying the
+    adopted session pair and the default-account marker, while
+    `resumeDeps.launchOnto` keeps the original row. Its restore write builds
+    `store.ResumePrior` from that row with `resumePriorOf`, only after a failed
+    create. Adoption additionally supplies `ResumePrior.Session` (`ResumeSession`) with
     both original strings, independently empty for SQL NULL; nil leaves the
     pair untouched for ordinary resume. Keep the Source out of this prior.
 12. The create (`spawn.Relaunch`, the shared create-and-label step) on
@@ -25239,6 +25258,21 @@ specific refusals as single calls. `test/driver-scripts/kill_retry_test.go`
 uses a stub CLI and a recording sleep to check recovery, refusal and the cap
 without launching agents or waiting.
 
+### Resume From cases: `resume-from.sh` (reusable driver helper)
+
+**Must use:** Docker Resume From cases (`tickets/testplans/b.75s/t1.75s.ue`,
+resume-from-1, -3, -4, -5 and -6) source `test/driver/resume-from.sh`
+(installed at `/opt/driver/resume-from.sh`) with their case name, after they
+set their own `case_dir`, `target` and `source`, then install
+`trap cleanup EXIT` themselves. It unsets agent credential and account
+variables, sets `db`, `trail` and `standin`, sources `kill-retry.sh`, and
+supplies `fail`, `ad`, `field`, `wait_gone`, `cleanup`, `transcript`, `hook`
+(with the `assert-claude-wake.py` check before SessionStart), `spawn_row`
+(a covered stand-in Claude with an explicit account folder), `end_row`,
+`live_sets`, `logical_store`, `no_move`, `source_keys` and `source_snapshot`.
+Each case keeps its own IDs, setup and assertions and calls only the helpers it
+needs; new Resume From cases extend this file rather than copy helpers.
+
 ### Published conversations for raw rows: `bind-conversation.sh` (reusable driver helper)
 
 `test/driver/bind-conversation.sh` (installed at `/opt/driver/bind-conversation.sh`)
@@ -29193,7 +29227,16 @@ without provider work, including each conversation's Agent Defaults and
 reservations, each Launch's end cause, route kind and `BusyLaunchFact.Capabilities`,
 and each Message's stored text, options, custody and pair.
 `SeedBusySendRoute` records the current Launch's route kind and wake path, as
-a route would; `SeedBusySendReservation` sets the published conversation's
+a route would; `SeedClaudeLaunchRoute` records a covered Claude Launch's route
+under a given home through the same write, as an agent-director process under
+that home would, so Resume From can establish the row's default Account
+Folder. It fails for a row whose current Launch is not a covered Claude one
+with a launch token, because no launch records a home for it; a fixture that
+seeds such a row on purpose skips the call. Every Resume From test MUST seed
+it on each compared row whose folder comes from its home. `ResumeSelectors` lists every
+resume selector in an argv (`--resume <v>`, `-r <v>`, `--resume=<v>`); resume
+tests MUST compare the whole list with the one adopted session rather than
+search for one flag, so a suffixed or second selector fails. `SeedBusySendReservation` sets the published conversation's
 reservations, so a held limit is reached without that many sends;
 `SeedBusySendDefaults` sets its published Agent Defaults.
 `SeedBusySendCandidateProcess` seeds historical saved
@@ -30681,7 +30724,21 @@ carry the detail.
   history entry. Seed after `newResumeEnv`. The returned `resumableRow`
   holds the seeded values and the raw columns (`Before`). `resumableSpec`
   supports cwd, independently absent session/path and history timestamps.
-  `seedSource` shares the Target's Launch Context through that same factory.
+  `seedSource` shares the Target's Launch Context through that same factory
+  and records both rows' Launches under this process's HOME when their
+  folder comes from that home: Claude rows with no `CLAUDE_CONFIG_DIR`
+  (a named folder compares without a home, and Codex and Cursor Targets are
+  refused by capability first).
+  `e.launchedUnder(t, home, ids...)` records each row's covered Claude Launch
+  under `home` through `apitest.SeedClaudeLaunchRoute` and fails the test for
+  any other row; `e.launchedHere` uses this process's HOME. Call it again
+  after any reseed that replaces a compared row's Launch. `store.LaunchHome` reads no home from a Launch that
+  is not a covered Claude one, including one `seedBusyCoveredConversation`
+  leaves uncovered after the route was recorded, so Resume From refuses an
+  implicit-default pair of such rows with `account_folder`; an adoption test
+  that needs those Launches seeds its Target with `withNamedFolder(dir)`
+  (`seedRow`'s extra env plus `CLAUDE_CONFIG_DIR=dir`), which `seedSource`
+  copies, and passes the same option to rows it reseeds.
 - `hookedResumeStore` is the `api.ResumeStore` `e.resume` passes. It
   delegates to the real store. `failMove` / `failRestore` inject a store
   error (default `errInjectedStore`) without writing. `afterExamination`,
@@ -31955,7 +32012,7 @@ emptiness on success means a non-empty stderr is an unambiguous failure signal.
 
 | Subcommand | Key flags | Result shape |
 | --- | --- | --- |
-| `seed-spawn` | `--store`, `--state`, `--id`, `--cwd`, `--relay-mode`, `--agent` (the row's agent, `claude`, `codex`, `cursor`, `droid` or `opencode`, via `apitest.WithAgent`; default `claude`), `--no-subagent-tracking` (stores tracking 0 via `apitest.WithNoSubagentTracking`; default tracking 1 for any seeded agent; Cursor and pane-only listings still force false/empty), `--session-id`, `--create-store`, `--socket` (recorded tmux socket via `apitest.WithTmuxSocket`; default `apitest.TestSocket`), `--no-pre-trust` (records the pre-trust opt-out via `apitest.WithNoPreTrust`; default pre-trust allowed), `--no-launch-identity` (a row from before the release: no launch token, socket or identity, via `apitest.WithNoLaunchToken`; not with `--socket`) | `{"instance_id": "..."}` |
+| `seed-spawn` | `--store`, `--state`, `--id`, `--cwd`, `--relay-mode`, `--agent` (the row's agent, `claude`, `codex`, `cursor`, `droid` or `opencode`, via `apitest.WithAgent`; default `claude`), `--no-subagent-tracking` (stores tracking 0 via `apitest.WithNoSubagentTracking`; default tracking 1 for any seeded agent; Cursor and pane-only listings still force false/empty), `--session-id`, `--create-store`, `--socket` (recorded tmux socket via `apitest.WithTmuxSocket`; default `apitest.TestSocket`), `--no-pre-trust` (records the pre-trust opt-out via `apitest.WithNoPreTrust`; default pre-trust allowed), `--no-launch-identity` (a row from before the release: no launch token, socket or identity, via `apitest.WithNoLaunchToken`; not with `--socket`), `--launch-home` (records the row's covered Claude Launch as an agent-director process under that home records it, via `apitest.SeedClaudeLaunchRoute`, so Resume From can establish the row's default Account Folder; an error for a row with no covered Claude Launch; not with `--busy-send-wake`) | `{"instance_id": "..."}` |
 | `seed-parent-child` | `--store`, `--parent-id`, `--child-id` | `{"parent_id": "...", "child_id": "..."}` |
 | `seed-permission-request` | `--store`, `--spawn-id`, `--tool`, `--created-ago-seconds` (backdates `created_at`; past the relay window the request has fallen back), `--hook-gone-ago-seconds` (records `hook_gone_at` that long ago), both through `apitest.AgePermissionRequest` | `{"request_id": <number>, "request_token": "..."}` |
 | `seed-template` | `--templates-dir`, `--name`, `--body` | `{"path": "..."}` |

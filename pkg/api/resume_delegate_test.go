@@ -526,7 +526,9 @@ func TestResumeDelegationOutcomes(t *testing.T) {
 func TestResumeDelegationOriginalDeadlineAndCaller(t *testing.T) {
 	// Serial: caller environment changes after capture are deliberate.
 	e := newDelegateEnv(t)
-	e.row = e.seedResumable(t, store.StateEnded, apitest.WithNoPreTrust(), apitest.WithNoPID())
+	// seedBusyCoveredConversation leaves the Target's Launch uncovered, so it
+	// records no home; adoption gives the Source this Target's named folder.
+	e.row = e.seedResumable(t, store.StateEnded, apitest.WithNoPreTrust(), apitest.WithNoPID(), withNamedFolder(t.TempDir()))
 	seedBusyCoveredConversation(t, e.dbPath, e.row.ID)
 	p := e.adoption(t)
 	p.Allow, p.Delivery = []string{"Read(./雪)", "Read(/team space/**)"}, ptr("busy_send")

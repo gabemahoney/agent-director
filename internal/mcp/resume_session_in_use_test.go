@@ -66,6 +66,9 @@ func TestResumeFromMCP(t *testing.T) {
 					apitest.WithTmuxSocket(e.socket), apitest.WithNoPreTrust(), apitest.WithJsonlPath(paths[row])); err != nil {
 					t.Fatal(err)
 				}
+				if err := apitest.SeedClaudeLaunchRoute(e.storePath, row, os.Getenv("HOME")); err != nil {
+					t.Fatal(err)
+				}
 			}
 			before := resumeMCPFacts(t, e, source)
 			params := map[string]any{"instance_id": id, "delivery": "busy_send", "allow": []string{"Read(./雪 space/**)"}, "send_mode": "steer_turn", "confirmed_delivery": false, "confirm_from_transcripts": true}
@@ -100,17 +103,16 @@ func TestResumeFromMCP(t *testing.T) {
 			}
 			creates := e.rec.SocketCallsOf(tmux.CallCreate)
 			if len(creates) != 1 {
-				t.Fatalf("creates=%+v", creates)
+				t.Fatalf("got %d creates; want 1 (calls withheld: they name the Account Folder)", len(creates))
 			}
 			argv := creates[0].Command
-			at := slices.Index(argv, "--resume")
-			if at < 0 || at+1 >= len(argv) || argv[at+1] != "session-"+selected {
-				t.Fatalf("resume argv=%q", argv)
+			if got := apitest.ResumeSelectors(argv); !slices.Equal(got, []string{"session-" + selected}) {
+				t.Fatalf("resume selectors=%q; want only session-%s (argv withheld)", got, selected)
 			}
-			at = slices.Index(argv, "--settings")
+			at := slices.Index(argv, "--settings")
 			var settings struct{ Permissions struct{ Allow []string } }
 			if at < 0 || at+1 >= len(argv) || json.Unmarshal([]byte(argv[at+1]), &settings) != nil || !slices.Equal(settings.Permissions.Allow, []string{"Read(./雪 space/**)"}) {
-				t.Fatalf("settings argv=%q", argv)
+				t.Fatalf("settings allow=%q; want the selected CWD only (argv withheld)", settings.Permissions.Allow)
 			}
 			busy, err := apitest.ReadBusySendFacts(e.storePath, id)
 			if err != nil {
@@ -132,6 +134,9 @@ func TestResumeFromMCPRefusals(t *testing.T) {
 			id, source, session := "target-"+uuid.NewString(), "source-"+uuid.NewString(), uuid.NewString()
 			opts := []apitest.SpawnOption{apitest.WithTmuxSocket(e.socket), apitest.WithNoPreTrust()}
 			if _, err := apitest.SeedSpawn(e.storePath, id, store.StateEnded, cwd, "off", "", false, opts...); err != nil {
+				t.Fatal(err)
+			}
+			if err := apitest.SeedClaudeLaunchRoute(e.storePath, id, os.Getenv("HOME")); err != nil {
 				t.Fatal(err)
 			}
 			from, sourceCWD, sourceSession := source, cwd, session
@@ -168,6 +173,11 @@ func TestResumeFromMCPRefusals(t *testing.T) {
 			}
 			if _, err := apitest.SeedSpawn(e.storePath, source, store.StateEnded, sourceCWD, "off", sourceSession, false, sourceOpts...); err != nil {
 				t.Fatal(err)
+			}
+			if kind != "mismatch" { // the mismatch Source is a Codex row, which records no home
+				if err := apitest.SeedClaudeLaunchRoute(e.storePath, source, os.Getenv("HOME")); err != nil {
+					t.Fatal(err)
+				}
 			}
 			before := resumeMCPFacts(t, e, source)
 			if kind != "target failure" {

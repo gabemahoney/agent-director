@@ -55,7 +55,15 @@ func newDelegateEnv(t *testing.T) *delegateEnv {
 // Delegation tests must reuse it for the two-row refusal and handoff checks.
 func (e *delegateEnv) adoption(t *testing.T) api.ResumeParams {
 	t.Helper()
-	e.source = e.seedSource(t, e.row, apitest.WithExtraEnv(map[string]string{"SOURCE_ONLY": "source-private"}))
+	target, err := e.st.GetSpawn(e.row.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"SOURCE_ONLY": "source-private"}
+	if dir, ok := target.ExtraEnv["CLAUDE_CONFIG_DIR"]; ok {
+		env["CLAUDE_CONFIG_DIR"] = dir // a Target's named folder (withNamedFolder) is the Source's too
+	}
+	e.source = e.seedSource(t, e.row, apitest.WithExtraEnv(env))
 	seedBusyCoveredConversation(t, e.dbPath, e.source.ID)
 	// Notes is created lazily. Seed it before the Source guard installs its triggers.
 	if err := e.st.SetNotes(e.source.ID, "source notes"); err != nil {

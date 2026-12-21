@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -276,6 +277,29 @@ func seedJsonlAt(t *testing.T, p string) string {
 		t.Fatalf("seedJsonlAt: write jsonl: %v", err)
 	}
 	return p
+}
+
+// ResumeSelectors lists, in order, every session a launch command line asks
+// Claude to resume: the value of each --resume or -r, and of each
+// --resume=<id>. Tests compare the whole list with the one expected id, so a
+// suffixed id or a second selector fails, where finding the first --resume
+// would pass.
+func ResumeSelectors(argv []string) []string {
+	var out []string
+	for i := 0; i < len(argv); i++ {
+		a := argv[i]
+		if value, ok := strings.CutPrefix(a, "--resume="); ok {
+			out = append(out, value)
+		} else if a == "--resume" || a == "-r" {
+			value := ""
+			if i+1 < len(argv) {
+				i++
+				value = argv[i]
+			}
+			out = append(out, value)
+		}
+	}
+	return out
 }
 
 // SeedStore creates a valid initialised store at path and immediately closes

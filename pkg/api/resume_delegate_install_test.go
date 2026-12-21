@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -176,7 +177,9 @@ func TestResumeDelegationRealAdoption(t *testing.T) {
 	tmux := faketmuxfix.Binary(t)
 	e := newDelegateEnv(t)
 	e.socket = filepath.Join(userSocketDir(useOwnTmuxTmpdir(t)), "default")
-	e.row = e.seedResumable(t, store.StateEnded, apitest.WithNoPreTrust(), apitest.WithNoPID())
+	// seedBusyCoveredConversation leaves both rows' Launches uncovered;
+	// adoption gives the Source this Target's folder.
+	e.row = e.seedResumable(t, store.StateEnded, apitest.WithNoPreTrust(), apitest.WithNoPID(), withNamedFolder(t.TempDir()))
 	seedBusyCoveredConversation(t, e.dbPath, e.row.ID)
 	p := e.adoption(t)
 	p.Delivery = ptr("busy_send")
@@ -211,9 +214,10 @@ func TestResumeDelegationRealAdoption(t *testing.T) {
 	// Check the receiver's complete Claude command prefix inside that argv.
 	if !containsRun(create, []string{"-S", e.socket, "new-session"}) || !containsRun(create, []string{"-s", e.row.Name}) ||
 		!containsRun(create, []string{"claude", "--resume", e.source.SessionID, "--settings"}) ||
+		!slices.Equal(apitest.ResumeSelectors(create), []string{e.source.SessionID}) ||
 		!containsRun(create, []string{"-e", "AGENT_DIRECTOR_INSTANCE_ID=" + p.InstanceID}) ||
 		!containsRun(create, []string{"-e", "RESUME_FIXTURE=on"}) || rlEnvEntries(create, "SOURCE_ONLY=") != 0 {
-		t.Errorf("wrong Target identity or adopted command: %q", create)
+		t.Error("wrong Target identity or adopted command (values withheld: the argv names the Account Folder)")
 	}
 }
 

@@ -1343,6 +1343,7 @@ func TestResumeFromSessionSelection(t *testing.T) {
 					state = store.StateWaiting
 				}
 				b = e.seedRow(t, resumableSpec{CWD: a.CWD, NoSession: true, State: state, Opts: []apitest.SpawnOption{apitest.WithNoPreTrust()}})
+				e.launchedHere(t, b.ID)
 				from = b.ID
 				want = "ErrNoSessionId"
 			case "cursor", "codex":
@@ -1388,12 +1389,16 @@ func TestResumeFromSessionSelection(t *testing.T) {
 }
 
 // Launch Context is compared without disclosing selectors, homes or secrets.
+// A row's default folder is under the home its Launch was recorded under; a
+// row whose home is unknown, or whose extra env sets HOME, has no comparable
+// folder (TestResumeFromDifferentHomes launches rows under two homes).
 func TestResumeFromContext(t *testing.T) {
 	// Serial: hostile ambient account selectors are process-wide.
-	for _, scene := range []string{"equal", "cleaned", "explicit_default", "cwd", "account", "agent", "all", "relative", "different_homes"} {
+	for _, scene := range []string{"equal", "cleaned", "explicit_default", "cwd", "account", "agent", "all", "relative", "source_home_unknown", "target_home_unknown", "home_in_env"} {
 		t.Run(scene, func(t *testing.T) {
 			e := newResumeEnv(t)
 			home := t.TempDir()
+			launchHome := os.Getenv("HOME")
 			t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(t.TempDir(), "hostile"))
 			targetEnv := map[string]string{"RESUME_FIXTURE": "target"}
 			a := e.seedResumable(t, store.StateEnded, apitest.WithNoPreTrust(), apitest.WithExtraEnv(targetEnv))
@@ -1425,17 +1430,37 @@ func TestResumeFromContext(t *testing.T) {
 			case "relative":
 				sourceEnv["CLAUDE_CONFIG_DIR"] = "relative-private"
 				differs = []string{"account_folder"}
-			case "different_homes":
-				sourceEnv["HOME"] = home
+			case "source_home_unknown", "target_home_unknown":
+				differs = []string{"account_folder"}
+			case "home_in_env":
+				sourceEnv["HOME"] = launchHome
 				differs = []string{"account_folder"}
 			}
 			b := e.seedRow(t, resumableSpec{CWD: cwd, Opts: []apitest.SpawnOption{apitest.WithAgent(agent), apitest.WithExtraEnv(sourceEnv), apitest.WithNoPreTrust()}})
+			switch scene {
+			case "source_home_unknown":
+				e.launchedUnder(t, launchHome, a.ID)
+			case "target_home_unknown":
+				e.launchedUnder(t, launchHome, b.ID)
+			case "agent", "all":
+				e.launchedUnder(t, launchHome, a.ID) // a Codex row records no home
+			default:
+				e.launchedUnder(t, launchHome, a.ID, b.ID)
+			}
 			before := resumeImage(t, e.dbPath)
 			_, err := e.resume(a.ID, api.ResumeParams{ResumeFrom: b.ID, Delivery: ptr("busy_send")})
 			if len(differs) > 0 {
 				assertResumeFromError(t, err, "ErrResumeFromMismatch", api.ResumeFromMismatchDetails{ResumeFrom: b.ID, Differs: differs})
-				if strings.Contains(err.Error(), home) || strings.Contains(err.Error(), "source-private") || strings.Contains(err.Error(), "relative-private") {
-					t.Error("context refusal leaked account data")
+				// CR-VJ-2: an unknown folder is told apart from a different one.
+				unknown := map[string]string{"source_home_unknown": "Source", "home_in_env": "Source", "relative": "Source", "target_home_unknown": "Target"}[scene]
+				if got := strings.Contains(err.Error(), "Account Folder cannot be established"); got != (unknown != "") ||
+					(unknown != "" && !strings.Contains(err.Error(), "the "+unknown+"'s Account Folder cannot be established")) {
+					t.Errorf("refusal %q does not say the %q folder is unknown", err, unknown)
+				}
+				for i, private := range []string{home, launchHome, "source-private", "relative-private"} {
+					if strings.Contains(err.Error(), private) {
+						t.Errorf("context refusal leaked account data (value %d withheld)", i)
+					}
 				}
 				assertResumeImage(t, e.dbPath, before)
 				if e.store.moveToken != "" || len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
@@ -1453,6 +1478,74 @@ func TestResumeFromContext(t *testing.T) {
 			}
 		})
 	}
+}
+
+// CR-01: rows that agent-director processes under two homes launched into one
+// store, neither selecting a folder, differ in account_folder even when resumed
+// from the Target's home; rows launched under one home still adopt.
+func TestResumeFromDifferentHomes(t *testing.T) {
+	// Serial: it changes process HOME.
+	for _, same := range []bool{false, true} {
+		t.Run(fmt.Sprintf("same_home=%t", same), func(t *testing.T) {
+			setenvIfChanged(t, "AGENT_DIRECTOR_INSTANCE_ID", "")
+			e := newReuseEnv(t)
+			e.ensureServer(&killRow{Socket: e.defaultSocket})
+			e.syncServers()
+			cwd, sourceHome, targetHome := t.TempDir(), t.TempDir(), t.TempDir()
+			if same {
+				targetHome = sourceHome
+			}
+			source, session := launchUnderHome(t, e, sourceHome, cwd)
+			target, _ := launchUnderHome(t, e, targetHome, cwd)
+			before, creates := resumeImage(t, e.dbPath), len(e.rec.SocketCallsOf(tmux.CallCreate))
+			_, err := e.resume(target, api.ResumeParams{ResumeFrom: source, Delivery: ptr("busy_send")})
+			if same {
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The create call holds home paths: print only its count and selectors.
+				cs := e.rec.SocketCallsOf(tmux.CallCreate)[creates:]
+				var selectors []string
+				if len(cs) == 1 {
+					selectors = apitest.ResumeSelectors(cs[0].Command)
+				}
+				if len(cs) != 1 || !slices.Equal(selectors, []string{session}) {
+					t.Errorf("adopting launch: %d creates, selectors %q; want one create resuming only %s", len(cs), selectors, session)
+				}
+				return
+			}
+			assertResumeFromError(t, err, "ErrResumeFromMismatch", api.ResumeFromMismatchDetails{ResumeFrom: source, Differs: []string{"account_folder"}})
+			for i, private := range []string{sourceHome, targetHome} {
+				if strings.Contains(err.Error(), private) {
+					t.Errorf("refusal leaked home %d", i)
+				}
+			}
+			assertResumeImage(t, e.dbPath, before)
+			if len(e.rec.SocketCallsOf(tmux.CallCreate)) != creates {
+				t.Error("refusal launched")
+			}
+		})
+	}
+}
+
+// launchUnderHome spawns a busy-send Claude row in cwd through Client.Spawn
+// with HOME set to home and no account selector, reports a session in with
+// its transcript under that home's default folder and ends the launch. HOME
+// stays home; it returns the row's id and session.
+func launchUnderHome(t *testing.T, e *killEnv, home, cwd string) (string, string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	id, session := "home-"+uuid.NewString()[:8], rlfNewSession()
+	c, _ := e.client(t)
+	if _, err := c.Spawn(api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", InstanceID: id, CWD: cwd}); err != nil {
+		t.Fatalf("Spawn(%s): %v", id, err)
+	}
+	path := apitest.SeedJsonl(t, cwd, session)
+	if got := apitest.ApplyAgentHook(t, e.dbPath, id, "SessionStart", session, apitest.HookTranscript(path, true)); !got.Applied {
+		t.Fatalf("SessionStart %s = %+v; want applied", session, got)
+	}
+	rlfEndLife(t, e, id)
+	return id, session
 }
 
 // E9: late preparation, store reads and the locked CAS must not publish a
@@ -1594,7 +1687,8 @@ func TestResumeFromLaunchOutcomes(t *testing.T) {
 			t.Run(fmt.Sprintf("%t/%s", covered, tc.name), func(t *testing.T) {
 				e := newResumeEnv(t)
 				e.pc.Set(os.Getpid(), procfix.Alive(apitest.LinuxProcStarttime))
-				opts := []apitest.SpawnOption{apitest.WithNoPreTrust()}
+				// Both coverage seeds leave the Target's Launch uncovered.
+				opts := []apitest.SpawnOption{apitest.WithNoPreTrust(), withNamedFolder(t.TempDir())}
 				a := e.seedRow(t, resumableSpec{State: tc.prior, NoSession: tc.pair == "session" || tc.pair == "both", NoPath: tc.pair == "path" || tc.pair == "both", Opts: opts})
 				b := e.seedSource(t, a)
 				if covered {

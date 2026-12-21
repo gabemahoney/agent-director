@@ -183,11 +183,21 @@ func ConfigDirUsable(dir string) bool {
 	return filepath.IsAbs(dir)
 }
 
-// ResumeAccountFolder resolves a recorded launch's account selection for
-// Resume From. Callers comparing rows must use this same absolute path for
-// transcript fallback. An unusable selector or home has no comparable folder.
-// Never inherit the caller's account selector or disclose the stored value.
-func ResumeAccountFolder(agent string, extraEnv map[string]string) string {
+// ResumeAccountFolder resolves a recorded row's Account Folder for Resume
+// From, as pre-trust resolved it for the row's launch: the row's recorded
+// CLAUDE_CONFIG_DIR (Claude) or CODEX_HOME (Codex), else the agent's default
+// folder under home. home is the home of the agent-director process that
+// recorded the row's current Launch (store.LaunchHome), never the caller's:
+// rows launched under different homes can share one store, and nothing else
+// records which home a launch with no selector used. Callers comparing rows
+// must use this same absolute path for transcript fallback.
+//
+// "" means the folder cannot be established and never matches: an unusable
+// selector, no absolute home, or an extra env that sets HOME
+// (ReservedHomeKey), under which the agent's default folder was not the
+// launching home's. Never inherit the caller's account selector or disclose
+// the stored value.
+func ResumeAccountFolder(agent string, extraEnv map[string]string, home string) string {
 	key, folder := envClaudeConfigDir, ".claude"
 	switch agent {
 	case "", config.AgentClaude:
@@ -202,8 +212,7 @@ func ResumeAccountFolder(agent string, extraEnv map[string]string) string {
 		}
 		return filepath.Clean(dir)
 	}
-	home, err := layout.HomeDirFrom(extraEnv, true)
-	if err != nil {
+	if _, sets := ReservedHomeKey(extraEnv); sets || !filepath.IsAbs(home) {
 		return ""
 	}
 	return filepath.Join(home, folder)
