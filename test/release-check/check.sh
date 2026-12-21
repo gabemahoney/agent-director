@@ -63,11 +63,15 @@
 #        admin version  the installed agent-director-admin reports
 #                       EXPECTED_VERSION and EXPECTED_COMMIT
 #        admin help     its help opens with the human-approval statement
-#        claude row     spawn; SessionStart to waiting; status, get and list;
-#        codex row      send-keys text seen in read-pane (Claude Code, which
-#                       busy send covers: a Held Result, and read-pane does
-#                       not show the text); kill; after find-missing, get
-#                       shows missing or ended
+#        claude row,    each: spawn; SessionStart to waiting; status, get
+#        codex row      and list; send-keys; kill; after find-missing, get
+#                       shows missing or ended. claude row (busy send
+#                       covers Claude Code): send-keys prints a Held Result
+#                       and read-pane does not show the text. codex row:
+#                       send-keys exits 1 with ErrSubmissionUnconfirmed
+#                       (keys_sent true, submission_confirmed false,
+#                       row_state waiting), as the stand-in starts no
+#                       turn, and read-pane shows the text
 #        reuse          the finished claude row's id, spawned again with
 #                       --reuse-finished, reaches waiting; then kill
 #   3. Last, exactly one `VERDICT: PASS` (exit 0, every check passed) or
@@ -646,7 +650,7 @@ finished() {
 # files are in run_tmp: the cwd <agent>-row, and for Codex the CODEX_HOME
 # codex-home, holding the transcript, and the stand-in's record directory.
 check_row() {
-    local agent="$1" id cwd tp home records="" token start
+    local agent="$1" id cwd tp home records="" token start failed_before
     local spawn_extra=()
     id="release-check-$agent-$(uuid)"
     cwd="$run_tmp/$agent-row"
@@ -686,13 +690,27 @@ check_row() {
     shown "$id" waiting || return 1
 
     token="release-check-text-$(uuid)"
-    call "$ad_bin" send-keys --instance-id "$id" --text "$token" || { call_failed "send-keys $id"; return; }
+    failed_before=$diag_failed
+    call "$ad_bin" send-keys --instance-id "$id" --text "$token" || :
     if [[ "$agent" == claude ]]; then
+        [[ "$call_rc" == 0 ]] || { call_failed "send-keys $id"; return; }
         # Busy send covers Claude Code: the send is a Held Message, never typed.
         jq -e '.class == "held" and .final == false' <<<"$out" >/dev/null 2>&1 ||
             { reason="send-keys $id printed $(oneline "$out"); expected a Held Result (class held, final false)"; return 1; }
         pane_lacks "$id" "$token" || return 1
     else
+        # The stand-in accepts keys but starts no turn, so submission stays unconfirmed.
+        if [[ "$call_rc" != 1 ]] || ! jq -e '
+            .err_name == "ErrSubmissionUnconfirmed" and
+            .err_details.keys_sent == true and
+            .err_details.submission_confirmed == false and
+            .err_details.row_state == "waiting"
+        ' <<<"$err" >/dev/null 2>&1; then
+            reason="codex send-keys $(call_status); expected exit 1 with ErrSubmissionUnconfirmed (keys_sent true, submission_confirmed false, row_state waiting); stdout: $(oneline "$out"); stderr: $(oneline "$err")"
+            return 1
+        fi
+        # The documented unconfirmed result is expected; retain only earlier failures.
+        diag_failed=$failed_before
         pane_shows "$id" "$token" || return 1
     fi
 

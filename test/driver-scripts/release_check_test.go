@@ -205,7 +205,7 @@ func TestCheckShRunFails(t *testing.T) {
 	// With STUB_STATE set, the rows work instead, except that each row's
 	// first status and first read-pane fail, so its polls recover. A claude
 	// row's send-keys is a Held Message, never typed, as busy send makes it;
-	// a codex row's text reaches its pane.
+	// a codex row's text reaches its pane but starts no turn (b.yey).
 	writeFile(t, home, ".config/agent-director/bin/agent-director", `#!/bin/bash
 [ "$1" = version ] && { printf '%s\n' '`+fmt.Sprintf(versionJSON, kitCommit)+`'; exit 0; }
 [ "$1" = spawn ] && printf '%s\n' "$@" >"$SPAWN_LOG.$3"
@@ -252,6 +252,9 @@ send-keys)
 		printf '{"class":"held","final":false,"reason":"readiness_unknown"}\n'
 	else
 		printf '%s' "$text" >"$STUB_STATE/pane-$id"
+		[ "$STUB_CODEX_RESULT" != success ] || { echo '{}'; exit 0; }
+		printf '{"err_name":"%s","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"waiting"}}\n' "${STUB_CODEX_RESULT:-ErrSubmissionUnconfirmed}" >&2
+		exit 1
 	fi ;;
 read-pane)
 	first read-pane && { echo "stub read-pane stdout"; echo "stub read-pane stderr" >&2; exit 4; }
@@ -303,25 +306,32 @@ esac
 	}
 
 	for _, tc := range []struct {
-		name, arg string
-		setup     func()
-		recovered []string // the checks whose polls recover: their rows work
-		want      []string // the lines after the Environment Record; nil: no record or checks
+		name, arg   string
+		codexResult string
+		setup       func()
+		recovered   []string // the checks whose polls recover: their rows work
+		want        []string // the lines after the Environment Record; nil: no record or checks
 	}{
-		{"mismatched admin commit", kit, nil, nil, append(adminMismatch, rows...)},
-		{"recovered polls", kit, nil, []string{"claude row", "codex row"}, append(adminMismatch,
+		{"mismatched admin commit", kit, "", nil, nil, append(adminMismatch, rows...)},
+		{"recovered polls", kit, "", nil, []string{"claude row", "codex row"}, append(adminMismatch,
 			"claude row: PASS", "codex row: PASS", "reuse: PASS", "VERDICT: FAIL")},
-		{"no release.env", kit, func() { _ = os.Remove(filepath.Join(kit, "release.env")) }, nil, append([]string{
+		// b.yey: reject both the stale exit-0 result and an unrelated error,
+		// even when tmux accepted the text and the pane contains it.
+		{"codex unexpected success", kit, "success", nil, []string{"claude row"}, append(adminMismatch,
+			"claude row: PASS", "codex row: FAIL codex send-keys exit 0; expected exit 1 with ErrSubmissionUnconfirmed (keys_sent true, submission_confirmed false, row_state waiting); stdout: {}; stderr: ", "reuse: PASS", "VERDICT: FAIL")},
+		{"codex unrelated error", kit, "ErrOther", nil, []string{"claude row"}, append(adminMismatch,
+			`claude row: PASS`, `codex row: FAIL codex send-keys exit 1; expected exit 1 with ErrSubmissionUnconfirmed (keys_sent true, submission_confirmed false, row_state waiting); stdout: ; stderr: {"err_name":"ErrOther","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"waiting"}}`, "reuse: PASS", "VERDICT: FAIL")},
+		{"no release.env", kit, "", func() { _ = os.Remove(filepath.Join(kit, "release.env")) }, nil, append([]string{
 			"version: " + noEnv, "admin version: " + noEnv, "admin help: PASS",
 		}, rows...)},
-		{"no kit directory", filepath.Join(kit, "missing"), nil, nil, nil},
+		{"no kit directory", filepath.Join(kit, "missing"), "", nil, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup()
 			}
 			tmp, spawnLog := t.TempDir(), filepath.Join(t.TempDir(), "spawn")
-			env := []string{"HOME=" + home, "TMPDIR=" + tmp, "SPAWN_LOG=" + spawnLog, "PATH=" + filepath.Dir(adBin) + ":" + os.Getenv("PATH")}
+			env := []string{"HOME=" + home, "TMPDIR=" + tmp, "SPAWN_LOG=" + spawnLog, "STUB_CODEX_RESULT=" + tc.codexResult, "PATH=" + filepath.Dir(adBin) + ":" + os.Getenv("PATH")}
 			if tc.recovered != nil {
 				env = append(env, "STUB_STATE="+t.TempDir())
 			}
