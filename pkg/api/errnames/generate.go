@@ -60,6 +60,7 @@ var packageOf = map[string]string{
 	"ErrExperimentalAgentDisabled":  "spawn",
 	"ErrAgentCapabilityUnsupported": "spawn",
 	"ErrModelMissing":               "spawn",
+	"ErrAgentSettingRefused":        "spawn",
 	"ErrHostCredentialMissing":      "spawn",
 	"ErrPermissionRulesRefused":     "spawn",
 	"ErrLaunchGuardRefused":         "spawn",

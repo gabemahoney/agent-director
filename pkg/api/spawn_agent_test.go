@@ -31,6 +31,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
+	"github.com/gabemahoney/agent-director/pkg/api/errnames"
 )
 
 // checkCreationWrites uses the shared row/file snapshots to assert a refused
@@ -43,7 +44,7 @@ func (e spawnEnv) checkCreationWrites(t *testing.T, call func() error) error {
 	for _, id := range ids {
 		rows[id] = readReuseRowState(t, e.dbPath, id)
 	}
-	roots := []string{filepath.Join(adConfigDir(e.home), "launch"), filepath.Join(adConfigDir(e.home), "templates"), filepath.Dir(e.socket)}
+	roots := []string{filepath.Join(adConfigDir(e.home), "launch"), filepath.Join(adConfigDir(e.home), "templates"), filepath.Join(e.home, ".factory"), filepath.Dir(e.socket)}
 	files, mark := snapshotTrees(t, roots), trailMark(t)
 	err := call()
 	assertNoTmuxCalls(t, e.rec)
@@ -68,7 +69,7 @@ func (e spawnEnv) checkCreationWrites(t *testing.T, call func() error) error {
 func TestPaneOnlyDisabledWritesNothing(t *testing.T) {
 	// Serial: it sets HOME and checks the shared trail.
 	for _, agent := range []string{"droid", "opencode"} {
-		for _, operation := range []string{"spawn", "reuse", "make-template"} {
+		for _, operation := range []string{"spawn", "reuse", "make-template", "overwrite"} {
 			t.Run(agent+"/"+operation, func(t *testing.T) {
 				e := newSpawnEnv(t)
 				c := agentClientWithConfig(t, e, droidRulesConfig(t, filepath.Join(t.TempDir(), "missing-rules.json"), ""))
@@ -77,15 +78,22 @@ func TestPaneOnlyDisabledWritesNothing(t *testing.T) {
 					p.InstanceID, _ = seedFinishedRow(t, e.dbPath, store.StateEnded)
 					p.ReuseFinished = true
 				}
+				overwrite := operation == "overwrite"
+				if overwrite {
+					seedTemplateFile(t, "lane")
+				}
 				err := e.checkCreationWrites(t, func() error {
-					if operation == "make-template" {
-						_, err := c.MakeTemplate(api.MakeTemplateParams{Name: "lane", Agent: agent})
+					if operation == "make-template" || overwrite {
+						_, err := c.MakeTemplate(api.MakeTemplateParams{Name: "lane", Agent: agent, Overwrite: overwrite, AgentArgs: []string{"--reasoning-effort", "unknown"}})
 						return err
 					}
 					_, err := c.Spawn(p)
 					return err
 				})
 				assertOneName(t, err, "ErrExperimentalAgentDisabled")
+				if api.ErrDetails(err) != nil {
+					t.Fatalf("disabled lane gained details: %+v", api.ErrDetails(err))
+				}
 			})
 		}
 	}
@@ -109,7 +117,7 @@ func TestDroidCallerEnvironmentWritesNothing(t *testing.T) {
 					return err
 				})
 				assertOneName(t, err, "ErrReservedEnvKey")
-				if strings.Contains(errText(err), private) || !maps.Equal(caller, before) {
+				if api.ErrDetails(err) != nil || strings.Contains(errText(err)+e.logs.String(), private) || !maps.Equal(caller, before) {
 					t.Fatal("refusal exposed or changed caller input")
 				}
 			})
@@ -117,6 +125,10 @@ func TestDroidCallerEnvironmentWritesNothing(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, agent, key string }{
 		{"effective Droid", "droid", "FACTORY_ORG_MANAGED_SETTINGS_URL"},
+		{"runtime path", "droid", "FACTORY_RUNTIME_SETTINGS_PATH"},
+		{"runtime source", "droid", "FACTORY_RUNTIME_SETTINGS_SOURCE"},
+		{"runtime hash", "droid", "FACTORY_RUNTIME_SETTINGS_SHA256"},
+		{"runtime origin", "droid", "FACTORY_RUNTIME_SETTINGS_ORIGIN"},
 		{"generic deferral", "", "PATH"},
 		{"changed agent", "claude", "LD_GUARD_TEST"},
 	} {
@@ -137,10 +149,38 @@ func TestDroidCallerEnvironmentWritesNothing(t *testing.T) {
 			}
 			err := e.checkCreationWrites(t, func() error { _, err := c.Spawn(p); return err })
 			assertOneName(t, err, "ErrReservedEnvKey")
-			if !maps.Equal(caller, before) {
-				t.Fatal("template validation changed caller map")
+			if api.ErrDetails(err) != nil || !maps.Equal(caller, before) {
+				t.Fatal("template validation added details or changed caller map")
 			}
 		})
+	}
+}
+
+// The four setting refusals alone carry details. Check the public type and
+// sentinel as well as the JSON object seen by a caller.
+func assertSettingRefusal(t *testing.T, tc droidfix.SettingRefusal, err error, logs string) {
+	t.Helper()
+	assertOneName(t, err, tc.Error)
+	if got := errnames.TrimNamePrefix(tc.Error, errText(err)); got != tc.Description {
+		t.Errorf("description = %q; want %q", got, tc.Description)
+	}
+	details := api.ErrDetails(err)
+	if tc.Setting == "" {
+		if details != nil {
+			t.Errorf("%s gained details: %+v", tc.Error, details)
+		}
+	} else {
+		want := api.AgentSettingRefusedDetails{Setting: tc.Setting, Reason: tc.Reason}
+		if !errors.Is(err, api.ErrAgentSettingRefused) || details != want {
+			t.Errorf("refusal = %v, %+v; want ErrAgentSettingRefused with %+v", err, details, want)
+		}
+		var fields map[string]string
+		if json.Unmarshal([]byte(jsonOf(t, details)), &fields) != nil || !maps.Equal(fields, map[string]string{"setting": tc.Setting, "reason": tc.Reason}) {
+			t.Errorf("unexpected err_details: %s", jsonOf(t, details))
+		}
+	}
+	if strings.Contains(errText(err)+jsonOf(t, details)+logs, "PRIVATE_") {
+		t.Fatal("setting refusal leaked rejected input")
 	}
 }
 
@@ -251,6 +291,24 @@ func TestPaneOnlyTemplatePrecedenceAndReads(t *testing.T) {
 					t.Fatalf("ListSubagents=%+v, %v", subs, err)
 				}
 			}
+			if agent == "opencode" {
+				// A replacement list must discard the foreign Template's settings.
+				seedAgentTemplate(t, e, apitest.TemplateFields{Agent: "droid", AgentArgs: []string{"--model", "auto", "--reasoning-effort", "max", "--autonomy-level", "high"}})
+				p.Agent = agent
+				if _, err := c.Spawn(p); err != nil {
+					t.Fatal(err)
+				}
+				creates := e.rec.SocketCallsOf(tmux.CallCreate)
+				if len(creates) != 2 {
+					t.Fatalf("got %d creates, want 2", len(creates))
+				}
+				if got := creates[1].Command; !slices.Equal(got, []string{"opencode", "--model", "openrouter/caller-model"}) {
+					t.Fatalf("OpenCode replacement argv = %q", got)
+				}
+				if _, err := os.Stat(filepath.Join(adConfigDir(e.home), "launch")); !os.IsNotExist(err) {
+					t.Fatalf("OpenCode created a launch directory: %v", err)
+				}
+			}
 		})
 	}
 }
@@ -345,6 +403,8 @@ func TestSpawnAgentRefusals(t *testing.T) {
 			p: api.SpawnParams{Agent: "gpt"}, want: "ErrAgentInvalid", text: strings.Replace(agentInvalidTextFmt, "%q", `"gpt"`, 1)},
 		{name: "template with an invalid agent, valid call agent", tmpl: &apitest.TemplateFields{Agent: "gemini"},
 			p: api.SpawnParams{Agent: "claude"}, want: "ErrTemplateMalformed", text: `ErrTemplateMalformed: t: agent="gemini" (want claude, codex or cursor); for a Claude launch, also state delivery as busy_send or typed in the template or on the call`},
+		{name: "agentless setting even with a Droid model override", tmpl: &apitest.TemplateFields{AgentArgs: []string{"--reasoning-effort", "high"}},
+			p: api.SpawnParams{Agent: "droid", AgentArgs: args}, want: "ErrTemplateAgentMissing", text: templateNoAgentText},
 		{name: "template agent_args with no agent, the call names claude", tmpl: &apitest.TemplateFields{AgentArgs: args},
 			p: api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude"}, want: "ErrTemplateAgentMissing", text: templateNoAgentText},
 		{name: "template agent_args with no agent, the call names codex", tmpl: &apitest.TemplateFields{AgentArgs: args},

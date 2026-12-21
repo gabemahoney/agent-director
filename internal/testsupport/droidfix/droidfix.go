@@ -42,6 +42,102 @@ func RuleSet(id string) string {
 	return `{"version":1,"rules":[{"id":"` + id + `","decision":"allow","match":{"prefix":["tail"]},"tests":{"match":["tail -n 1 x"],"noMatch":["head x"]}}]}`
 }
 
+// SettingRefusal is one rejected argument source shared by API and wire tests.
+// Save also checks the Template at make-template, before any launch.
+type SettingRefusal struct {
+	Name, Agent        string
+	Template, Call     []string
+	Save               bool
+	Error, Description string
+	Setting, Reason    string
+}
+
+// SettingRefusals pins b.bhh SR-1.3, SR-1.4 and SR-2.2 independently of spawn.
+func SettingRefusals() []SettingRefusal {
+	const (
+		model   = "claude-opus-5-5"
+		invalid = "PRIVATE_SETTING"
+		call    = "droid refuses agent_args[2]; remove this argument and any following value; supply only --model ID"
+		tmpl    = "droid refuses template agent_args[0]; use only split --model ID and the Template settings in docs/experimental.md"
+		value   = "Template setting at agent_args[0] requires a separate nonempty value that is not an option"
+	)
+	var cases []SettingRefusal
+	form := func(name string, args []string, desc string) {
+		cases = append(cases, SettingRefusal{Name: name, Agent: "droid", Template: args, Save: true,
+			Error: "ErrSpawnDeniedFlag", Description: desc})
+	}
+	for _, flag := range []string{"--reasoning-effort", "--autonomy-level"} {
+		// The same pair is legal in the Template and forbidden on the call.
+		args := []string{"--model", model, flag, "high"}
+		cases = append(cases,
+			SettingRefusal{Name: "call " + flag, Agent: "droid", Call: args, Error: "ErrSpawnDeniedFlag", Description: call},
+			SettingRefusal{Name: "matching call " + flag, Agent: "droid", Template: args, Call: args, Error: "ErrSpawnDeniedFlag", Description: call})
+		form(flag+" duplicate", []string{flag, "low", flag, "high"}, "duplicate Template setting at agent_args[2]; supply each setting only once")
+		form(flag+" joined", []string{flag + "=high"}, tmpl)
+		form(flag+" missing", []string{flag}, value)
+		form(flag+" empty", []string{flag, ""}, value)
+		form(flag+" option", []string{flag, "-" + invalid}, value)
+		cases = append(cases, SettingRefusal{Name: "OpenCode " + flag, Agent: "opencode",
+			Template: []string{flag, "high", "--model", "openrouter/provider/model"}, Save: true,
+			Error: "ErrSpawnDeniedFlag", Description: "opencode refuses agent_args[0]; supply only one split --model openrouter/ID"})
+	}
+	for _, flag := range []string{"-r", "--auto"} {
+		form("template "+flag, []string{flag, "high", "--model", model}, tmpl)
+		cases = append(cases, SettingRefusal{Name: "call " + flag, Agent: "droid",
+			Call: []string{"--model", model, flag, "high"}, Error: "ErrSpawnDeniedFlag", Description: call})
+	}
+	cases = append(cases,
+		SettingRefusal{Name: "override cannot hide caller settings", Agent: "droid",
+			Template: []string{"--settings", "PRIVATE_SETTINGS_PATH"}, Call: []string{"--model", model},
+			Error: "ErrSpawnDeniedFlag", Description: tmpl},
+		SettingRefusal{Name: "override cannot hide bad form", Agent: "droid",
+			Template: []string{"--autonomy-level", "", "--model", "auto"}, Call: []string{"--model", model},
+			Error: "ErrSpawnDeniedFlag", Description: value},
+		SettingRefusal{Name: "call form before values", Agent: "droid",
+			Template: []string{"--reasoning-effort", invalid}, Call: []string{"--model", model, "--settings", invalid},
+			Error: "ErrSpawnDeniedFlag", Description: call},
+		SettingRefusal{Name: "model before values", Agent: "droid",
+			Template: []string{"--reasoning-effort", invalid, "--autonomy-level", "full"},
+			Error:    "ErrModelMissing", Description: "agent droid requires --model ID; supply exactly one explicit subscription model"})
+	unknown := func(name, setting string, args ...string) {
+		cases = append(cases, SettingRefusal{Name: name, Agent: "droid", Template: args, Save: true,
+			Error: "ErrAgentSettingRefused", Setting: setting, Reason: "unknown_value",
+			Description: setting + " refused (unknown_value). Fix the setting in the Template. Retrying without a change gives the same result."})
+	}
+	unknown("case-sensitive effort", "effort", "--model", model, "--reasoning-effort", "High")
+	unknown("case-sensitive autonomy", "autonomy_level", "--autonomy-level", "OFF", "--model", model)
+	unknown("effort before autonomy", "effort", "--autonomy-level", "full", "--model", "PRIVATE_MODEL", "--reasoning-effort", invalid)
+	unknown("autonomy before acceptance", "autonomy_level", "--model", "auto", "--reasoning-effort", "max", "--autonomy-level", invalid)
+	unknown("off is not an effort", "effort", "--model", model, "--reasoning-effort", "off")
+	for _, tc := range []struct{ id, reason string }{{"auto", "not_accepted_by_model"}, {"PRIVATE_MODEL", "acceptance_unknown"}} {
+		for _, override := range []bool{false, true} {
+			name, id := "template ", tc.id
+			var args []string
+			if override {
+				name, id, args = "override ", model, []string{"--model", tc.id}
+			}
+			cases = append(cases, SettingRefusal{Name: name + tc.reason, Agent: "droid",
+				Template: []string{"--model", id, "--reasoning-effort", "medium"}, Call: args,
+				Error: "ErrAgentSettingRefused", Setting: "effort", Reason: tc.reason,
+				Description: "effort refused (" + tc.reason + "). Choose a model known to accept the setting or change the Template. Retrying without a change gives the same result."})
+		}
+	}
+	return cases
+}
+
+// SeedOverlay gives a seeded old launch its private generated file.
+func SeedOverlay(t *testing.T, configDir, storeID, token string) string {
+	t.Helper()
+	path := filepath.Join(configDir, "launch", storeID, token, "droid-settings.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"model":"old"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 // Program is one fake droid; Path is the executable.
 type Program struct {
 	Path    string
@@ -129,8 +225,15 @@ type Call struct {
 // while recording (a Hang under a short deadline) is left out.
 func (p *Program) Calls(t *testing.T) []Call {
 	t.Helper()
+	return p.CallsFrom(t, 0)
+}
+
+// CallsFrom reads records starting at the given zero-based invocation, so a
+// sequence of launches can check each input without rereading earlier files.
+func (p *Program) CallsFrom(t *testing.T, first int) []Call {
+	t.Helper()
 	var calls []Call
-	for n := 0; ; n++ {
+	for n := first; ; n++ {
 		dir := filepath.Join(p.root, "calls", strconv.Itoa(n))
 		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 			if _, err := os.Stat(dir + ".part"); err == nil {

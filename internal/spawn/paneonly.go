@@ -16,7 +16,7 @@ type paneOnlyPolicy struct {
 	flag         string
 	enabled      func(config.Experimental) bool
 	program      func(config.Config) string
-	readArgs     func([]string, bool) (string, error)
+	readArgs     func(*Resolved, bool) error
 	forbiddenEnv []string
 	unsetEnv     []string          // nil retains the forbiddenEnv session unsets
 	forwardEnv   []string          // names only, resolved by tmux at create time
@@ -28,13 +28,17 @@ type paneOnlyPolicy struct {
 var paneOnlyAgents = map[string]paneOnlyPolicy{
 	config.AgentDroid: {
 		flag: "droid", enabled: func(e config.Experimental) bool { return e.Droid },
-		program: droidProgram, readArgs: DroidModel, forbiddenEnv: DroidForbiddenEnvKeys,
+		program: droidProgram, readArgs: validateDroidArgs, forbiddenEnv: DroidForbiddenEnvKeys,
 		compose: composeDroid,
 		files:   []string{droidSettingsFile},
 	},
 	config.AgentOpenCode: {
 		flag: "opencode", enabled: func(e config.Experimental) bool { return e.OpenCode },
-		program: opencodeProgram, readArgs: OpenCodeModel, forbiddenEnv: OpenCodeForbiddenEnvKeys,
+		program: opencodeProgram, forbiddenEnv: OpenCodeForbiddenEnvKeys,
+		readArgs: func(r *Resolved, requireModel bool) error {
+			_, err := OpenCodeModel(r.AgentArgs, requireModel)
+			return err
+		},
 		compose:    composeOpenCode,
 		unsetEnv:   []string{"OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_AUTH_CONTENT", "OPENCODE_PERMISSION"},
 		forwardEnv: []string{hostenv.OpenRouterAPIKey},
@@ -61,20 +65,21 @@ func PaneOnlyCapabilityError(agent, capability string) error {
 }
 
 // ValidatePaneOnlySettings checks the shared settings and the adapter's arguments.
-// Templates may defer their model until spawn; launches must supply it.
-func ValidatePaneOnlySettings(agent string, args []string, relay string, permissions *Permissions, requireModel bool) error {
-	p, ok := paneOnlyAgents[agent]
+// At make-template the model is optional and compatibility is deferred.
+// A launch requires a model and keeps only checked settings for composition.
+func ValidatePaneOnlySettings(r *Resolved, requireModel bool) error {
+	p, ok := paneOnlyAgents[r.Agent]
 	if !ok {
 		return nil
 	}
-	if _, err := p.readArgs(args, requireModel); err != nil {
+	if err := p.readArgs(r, requireModel); err != nil {
 		return err
 	}
-	if relay == "on" {
-		return PaneOnlyCapabilityError(agent, "relay_mode on")
+	if r.RelayMode == "on" {
+		return PaneOnlyCapabilityError(r.Agent, "relay_mode on")
 	}
-	if permissions != nil && len(permissions.Allow)+len(permissions.Deny)+len(permissions.Ask) > 0 {
-		return fmt.Errorf("%w: agent %s takes no allow, deny or ask entries; remove those entries and handle native permission prompts through the pane", ErrPermissionsUnsupported, agent)
+	if permissions := r.Permissions; permissions != nil && len(permissions.Allow)+len(permissions.Deny)+len(permissions.Ask) > 0 {
+		return fmt.Errorf("%w: agent %s takes no allow, deny or ask entries; remove those entries and handle native permission prompts through the pane", ErrPermissionsUnsupported, r.Agent)
 	}
 	return nil
 }

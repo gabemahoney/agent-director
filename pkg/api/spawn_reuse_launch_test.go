@@ -364,6 +364,9 @@ func TestPaneOnlyReuseValidationWritesNothing(t *testing.T) {
 		if agent == "droid" {
 			cases = append(cases,
 				refusal{"direct environment", "ErrReservedEnvKey", "FACTORY_RUNTIME_SETTINGS_PATH"},
+				refusal{"direct environment", "ErrReservedEnvKey", "FACTORY_RUNTIME_SETTINGS_SOURCE"},
+				refusal{"direct environment", "ErrReservedEnvKey", "FACTORY_RUNTIME_SETTINGS_SHA256"},
+				refusal{"direct environment", "ErrReservedEnvKey", "FACTORY_RUNTIME_SETTINGS_ORIGIN"},
 				refusal{"direct environment", "ErrReservedEnvKey", "PATH"},
 				refusal{"direct environment", "ErrReservedEnvKey", "LD_GUARD_TEST"},
 				refusal{"generic environment", "ErrReservedEnvKey", "PATH"})
@@ -374,7 +377,7 @@ func TestPaneOnlyReuseValidationWritesNothing(t *testing.T) {
 				e := newKillEnv(t)
 				r := e.seedReusable(t, agentGone, reuseRowSpec{Opts: []apitest.SpawnOption{apitest.WithAgent(agent)}})
 				seedLaneOverlay(t, e.storeID, r.Token)
-				c, _ := e.configClient(t, droidRulesConfig(t, filepath.Join(t.TempDir(), "missing-rules.json"), "", agent))
+				c, logs := e.configClient(t, droidRulesConfig(t, filepath.Join(t.TempDir(), "missing-rules.json"), "", agent))
 				t.Cleanup(spawn.SetDroidGuardProgramForTest(func() (string, error) { return "", errors.New("validation must precede Guard selection") }))
 				p := api.SpawnParams{Agent: agent, CWD: r.CWD, InstanceID: r.ID, ReuseFinished: true, AgentArgs: paneOnlyArgs(agent, "model")}
 				settings := append(paneOnlyArgs(agent, "model"), "--settings", "private-lane-sentinel")
@@ -404,20 +407,76 @@ func TestPaneOnlyReuseValidationWritesNothing(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				roots := []string{filepath.Join(adConfigDir(home), "launch"), filepath.Join(adConfigDir(home), "templates")}
-				files, before := snapshotTrees(t, roots), e.snapshotReuse(t, r)
-				_, err := c.Spawn(p)
+				err := e.checkReuseValidationWrites(t, c, r, p)
 				assertOneName(t, err, tc.want)
-				if strings.Contains(errText(err), "private-lane-sentinel") {
-					t.Errorf("refusal exposed a rejected value: %v", err)
+				if api.ErrDetails(err) != nil || strings.Contains(errText(err)+logs.String(), "private-lane-sentinel") {
+					t.Errorf("unexpected details or rejected value: %v, %+v", err, api.ErrDetails(err))
 				}
-				e.assertWroteNothing(t, before)
-				assertNoTmuxCalls(t, e.rec)
-				if len(readAPITrailLines(t)) != before.mark {
-					t.Error("validation refusal wrote trail")
+			})
+		}
+	}
+}
+
+func (e *killEnv) checkReuseValidationWrites(t *testing.T, c *api.Client, r reuseRow, p api.SpawnParams) error {
+	t.Helper()
+	dir := adConfigDir(os.Getenv("HOME"))
+	roots := []string{filepath.Join(dir, "launch"), filepath.Join(dir, "templates"), filepath.Join(os.Getenv("HOME"), ".claude.json"), filepath.Join(os.Getenv("HOME"), ".factory")}
+	files, before := snapshotTrees(t, roots), e.snapshotReuse(t, r)
+	_, err := c.Spawn(p)
+	e.assertWroteNothing(t, before)
+	assertNoTmuxCalls(t, e.rec)
+	if len(readAPITrailLines(t)) != before.mark {
+		t.Error("validation refusal wrote trail")
+	}
+	if diff := files.diff(snapshotTrees(t, roots)); len(diff) != 0 {
+		t.Errorf("refusal changed launch/template files: %v", diff)
+	}
+	return err
+}
+
+// b.bhh SR-2.4. Both sources must be checked before selecting the Guard or
+// reading the missing Rule Set, including a hand edit hidden by a model override.
+func TestDroidSettingRefusalsWriteNothing(t *testing.T) {
+	// Serial: it sets HOME, replaces Guard selection and checks the shared trail.
+	for _, tc := range droidfix.SettingRefusals() {
+		for _, mode := range []string{"spawn", "reuse"} {
+			t.Run(mode+"/"+tc.Name, func(t *testing.T) {
+				fake := droidfix.New(t, droidfix.Pass)
+				cfg := droidRulesConfig(t, filepath.Join(t.TempDir(), "missing.json"), fake.Path, "droid", "opencode")
+				selected := false
+				t.Cleanup(spawn.SetDroidGuardProgramForTest(func() (string, error) {
+					selected = true
+					return "", errors.New("PRIVATE_SELECTION")
+				}))
+				p := api.SpawnParams{Agent: tc.Agent, CWD: t.TempDir(), AgentArgs: tc.Call}
+				seed := func() {
+					if tc.Template != nil {
+						p.Template, p.Agent = "lane", ""
+						fields := apitest.TemplateFields{Agent: tc.Agent, AgentArgs: tc.Template, ExtraEnv: map[string]string{"CALLER_TAG": "PRIVATE_TEMPLATE"}}
+						if _, err := apitest.SeedTemplate(mustTemplatesDir(t), p.Template, apitest.TemplateBody(fields)); err != nil {
+							t.Fatal(err)
+						}
+					}
 				}
-				if diff := files.diff(snapshotTrees(t, roots)); len(diff) != 0 {
-					t.Errorf("refusal changed launch/template files: %v", diff)
+				if mode == "spawn" {
+					e := newSpawnEnv(t)
+					c := agentClientWithConfig(t, e, cfg)
+					seed()
+					err := e.checkCreationWrites(t, func() error { _, err := c.Spawn(p); return err })
+					assertSettingRefusal(t, tc, err, e.logs.String())
+				} else {
+					withTempHome(t)
+					e := newKillEnv(t)
+					old := e.seedReusable(t, agentGone, reuseRowSpec{Opts: []apitest.SpawnOption{apitest.WithAgent(tc.Agent)}})
+					seedLaneOverlay(t, e.storeID, old.Token)
+					c, logs := e.configClient(t, cfg)
+					seed()
+					p.InstanceID, p.ReuseFinished, p.ExtraEnv = old.ID, true, old.Trust.extraEnv()
+					err := e.checkReuseValidationWrites(t, c, old, p)
+					assertSettingRefusal(t, tc, err, logs.String())
+				}
+				if selected || len(fake.Calls(t)) != 0 {
+					t.Fatal("validation reached Guard selection or the Rule Set checker")
 				}
 			})
 		}
@@ -541,7 +600,7 @@ func TestDroidRulesReadAtEachLaunch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertDroidOverlay(t, overlay, "model", input)
+		assertDroidOverlay(t, overlay, "model", "", "", input)
 		if !strings.Contains(input, `"id":"agent-director/`+token+`/`+operatorID+`"`) || tokens[token] {
 			t.Fatalf("launch %d checked %s; want rule %s under its own new token %s", n, input, operatorID, token)
 		}
@@ -599,6 +658,122 @@ func TestDroidRulesReadAtEachLaunch(t *testing.T) {
 		t.Fatal(third.err)
 	}
 	launched(third.res.InstanceID, 2, "third")
+}
+
+// b.bhh SR-3. Compare the exact private overlay against the operator's
+// checked rules and the same Guard command as the setting-free baseline.
+func TestDroidTemplateSettingOverlays(t *testing.T) {
+	// Serial: it owns HOME and replaces Guard selection.
+	home := withTempHome(t)
+	e := newKillEnv(t)
+	guard := passingDroidGuard(t)
+	fake := droidfix.New(t, droidfix.Pass)
+	rules := filepath.Join(t.TempDir(), "rules.json")
+	if err := os.WriteFile(rules, []byte(droidfix.RuleSet("tail")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := fmt.Sprintf("[experimental]\ndroid = true\n[launch]\ndroid_path = %q\ndroid_rules_path = %q\n", fake.Path, rules) + guard.ConfigLine()
+	c, _ := e.configClient(t, cfg)
+	const model = "claude-opus-5-5"
+	var baseline string
+	launch := func(t *testing.T, p api.SpawnParams, wantModel, effort, level string) {
+		t.Helper()
+		n := len(e.rec.SocketCallsOf(tmux.CallCreate))
+		res, err := c.Spawn(p)
+		if err != nil || res.PreTrust != "skipped" || p.ReuseFinished && res.InstanceID != p.InstanceID {
+			t.Fatalf("Spawn = %+v, %v", res, err)
+		}
+		row, err := e.st.GetSpawn(res.InstanceID)
+		if err != nil || !slices.Equal(row.AgentArgs, []string{"--model", wantModel}) {
+			t.Fatalf("recorded args = %q, %v", row.AgentArgs, err)
+		}
+		token := row.Identity.Token
+		path := filepath.Join(adConfigDir(home), "launch", e.storeID, token, "droid-settings.json")
+		creates, checks := e.rec.SocketCallsOf(tmux.CallCreate), fake.CallsFrom(t, n)
+		if len(creates) != n+1 || len(checks) != 1 {
+			t.Fatal("want one Rule Set check and one create per launch")
+		}
+		if !slices.Equal(creates[n].Command, []string{fake.Path, "--settings", path}) {
+			t.Fatalf("launch argv = %q, want checked program and --settings %q only", creates[n].Command, path)
+		}
+		for name, mode := range map[string]os.FileMode{path: 0600, filepath.Dir(path): 0700} {
+			if info, err := os.Lstat(name); err != nil || info.Mode().Perm() != mode || info.IsDir() != (mode == 0700) {
+				t.Fatalf("private launch path %s: %v, %v; want mode %o", name, info, err, mode)
+			}
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checked := string(checks[0].Input)
+		if !strings.Contains(checked, `"id":"agent-director/`+token+`/tail"`) {
+			t.Fatalf("wrong rules for this launch: %s", checked)
+		}
+		command := assertDroidOverlay(t, data, wantModel, effort, level, checked)
+		if baseline == "" {
+			baseline = command
+		}
+		if command != baseline || !strings.Contains(command, "'/invented/private-vault'") {
+			t.Fatalf("Guard differs from the checked baseline: %s", command)
+		}
+	}
+	cwd := t.TempDir()
+	launch(t, api.SpawnParams{Agent: "droid", CWD: cwd, AgentArgs: paneOnlyArgs("droid", "opaque")}, "opaque", "", "")
+	for i, tc := range []struct{ effort, level string }{
+		{"", ""}, {"low", ""}, {"medium", ""}, {"high", ""}, {"xhigh", ""}, {"max", ""},
+		{"", "off"}, {"", "low"}, {"", "medium"}, {"", "high"},
+		{"low", "high"}, {"medium", "off"}, {"high", "low"}, {"xhigh", "medium"}, {"max", "high"},
+	} {
+		name := fmt.Sprintf("effort=%s,level=%s", tc.effort, tc.level)
+		for _, source := range []string{"inherit", "override"} {
+			t.Run(name+"/"+source, func(t *testing.T) {
+				wantModel := model
+				if tc.effort == "" {
+					wantModel = "opaque"
+				}
+				templateModel := wantModel
+				p := api.SpawnParams{Template: "lane", CWD: cwd}
+				if source == "override" {
+					templateModel = "auto" // refuses every Effort if checked instead of the call model
+					p.AgentArgs = paneOnlyArgs("droid", wantModel)
+				}
+				var args []string
+				if tc.level != "" {
+					args = append(args, "--autonomy-level", tc.level)
+				}
+				args = append(args, "--model", templateModel)
+				if tc.effort != "" {
+					args = append(args, "--reasoning-effort", tc.effort)
+				}
+				if _, err := c.MakeTemplate(api.MakeTemplateParams{Name: p.Template, Agent: "droid", AgentArgs: args, Overwrite: true}); err != nil {
+					t.Fatal(err)
+				}
+				t.Run("spawn", func(t *testing.T) { launch(t, p, wantModel, tc.effort, tc.level) })
+				t.Run("reuse", func(t *testing.T) {
+					// All sessions share cwd, and the default name uses only the first eight ID characters.
+					id := fmt.Sprintf("r%d-%s-%s", i, source, uuid.NewString())
+					old := e.seedReusable(t, agentGone, reuseRowSpec{ID: id, Age: time.Hour, Bare: true, Opts: agentRowOpts("droid")})
+					retained := seedLaneOverlay(t, e.storeID, old.Token)
+					p.InstanceID, p.ReuseFinished = old.ID, true
+					launch(t, p, wantModel, tc.effort, tc.level)
+					assertLaneOverlay(t, retained, false)
+				})
+			})
+		}
+	}
+	// A Codex spelling identical to a directive must not reach Droid's overlay.
+	if _, err := apitest.SeedTemplate(mustTemplatesDir(t), "native", apitest.TemplateBody(apitest.TemplateFields{
+		Agent: "codex", AgentArgs: []string{"--reasoning-effort", "high"},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	launch(t, api.SpawnParams{Template: "native", Agent: "droid", AgentArgs: paneOnlyArgs("droid", "opaque"), CWD: cwd}, "opaque", "", "")
+	if got, want := len(guard.Calls(t)), 2*len(e.rec.SocketCallsOf(tmux.CallCreate)); got != want {
+		t.Fatalf("Guard probes = %d, want %d", got, want)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".factory")); !os.IsNotExist(err) {
+		t.Fatalf("launch touched the provider home: %v", err)
+	}
 }
 
 func TestPaneOnlyFilesBeforeStoreWrite(t *testing.T) {
@@ -1530,7 +1705,7 @@ func TestDroidGuardReadAtEachLaunch(t *testing.T) {
 		if len(rulesCalls) != i+1 || rulesCalls[i].Env["PATH"] != path || rulesCalls[i].Env["CALLER_TAG"] != "kept" {
 			t.Fatal("Rule Set lookup/probe did not use the current launch environment")
 		}
-		command := assertDroidOverlay(t, data, "model", string(rulesCalls[i].Input))
+		command := assertDroidOverlay(t, data, "model", "", "", string(rulesCalls[i].Input))
 		if !strings.Contains(command, "'"+entry+"'") {
 			t.Fatalf("stale overlay command: %s", command)
 		}

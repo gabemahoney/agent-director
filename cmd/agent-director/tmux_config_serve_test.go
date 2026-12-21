@@ -97,8 +97,9 @@ type mcpReply struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 		Data    struct {
-			ErrName        string `json:"err_name"`
-			ErrDescription string `json:"err_description"`
+			ErrName        string          `json:"err_name"`
+			ErrDescription string          `json:"err_description"`
+			ErrDetails     json.RawMessage `json:"err_details"`
 		} `json:"data"`
 	} `json:"error"`
 }

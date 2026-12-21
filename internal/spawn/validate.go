@@ -101,7 +101,8 @@ const InvalidEnvKeyAlternative = "give each variable its own name as the key (no
 //     the resolved agent, else ErrAgentArgsMismatch.
 //  6. Pane-only agents use ValidatePaneOnlySettings: validate the arguments
 //     with the model required, then refuse relay_mode on and any allow,
-//     deny or ask entry. For Droid, only one split --model ID is accepted.
+//     deny or ask entry. For Droid, check forms and the required model,
+//     then Template values, then the model's acceptance of any Effort.
 //     Other agents' agent_args contain no denied flag (both --flag VALUE and
 //     --flag=VALUE forms), except resume selectors removed on a verified
 //     finished-agent switch. Claude print is checked on the full original
@@ -179,8 +180,9 @@ func validateAgent(r *Resolved) error {
 // InheritedArgsAgent, the agent of a template whose non-empty agent_args the
 // spawn would inherit; a different resolved agent is ErrAgentArgsMismatch
 // rather than a silent drop or a pass-through to the wrong agent. A call that
-// supplies its own agent_args, an explicit empty list included, inherits
-// nothing and is never refused here.
+// supplies its own agent_args, an explicit empty list included, replaces
+// the argument list and is never refused here. Only a matching Droid
+// Template can still supply settings at the next step.
 func validateArgsOwnership(r *Resolved) error {
 	if r.InheritedArgsAgent == "" || r.InheritedArgsAgent == r.Agent {
 		return nil
@@ -320,7 +322,7 @@ func validateRelayMode(m string) error {
 // the option's value. Claude print is checked before any selector is removed.
 func validateSpawnArgs(r *Resolved) error {
 	if IsPaneOnly(r.Agent) {
-		return ValidatePaneOnlySettings(r.Agent, r.AgentArgs, r.RelayMode, r.Permissions, true)
+		return ValidatePaneOnlySettings(r, true)
 	}
 	original := r.AgentArgs
 	if r.Agent == config.AgentCursor {

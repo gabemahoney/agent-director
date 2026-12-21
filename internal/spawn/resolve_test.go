@@ -91,7 +91,15 @@ func TestResolveMergesTemplate(t *testing.T) {
 // included, replaces them and is never refused for ownership), and Validate
 // refuses inherited arguments of another agent with ErrAgentArgsMismatch.
 func TestResolveAgentAndArgsOwnership(t *testing.T) {
+	cfg := config.Default()
+	cfg.Experimental.Droid, cfg.Experimental.OpenCode = true, true
+	droid := []string{"--model", "auto", "--reasoning-effort", "max", "--autonomy-level", "high"}
+	codex := []string{"--reasoning-effort", "xhigh"}
+	cursor := []string{"--model", "sonnet", "--mode", "plan"}
 	withTemplates(t, map[string]apitest.TemplateFields{
+		"droid":       {CWD: "/tmp", Agent: "droid", AgentArgs: droid},
+		"codex":       {CWD: "/tmp", Agent: "codex", AgentArgs: codex},
+		"cursor":      {CWD: "/tmp", Agent: "cursor", AgentArgs: cursor},
 		"claude-args": {CWD: "/tmp", Agent: "claude", AgentArgs: []string{"--model", "opus"}},
 		"claude-bare": {CWD: "/tmp", Agent: "claude"},
 		"codex-args":  {CWD: "/tmp", Agent: "codex", AgentArgs: []string{"--profile", "x"}},
@@ -131,10 +139,26 @@ func TestResolveAgentAndArgsOwnership(t *testing.T) {
 		{"nil list of a codex template is refused for claude", spawn.SpawnParams{Template: "codex-args", Agent: "claude"},
 			outcome{agent: "claude", args: []string{"--profile", "x"}, inherited: "codex", invalid: spawn.ErrAgentArgsMismatch}},
 		{"no arguments to inherit, any agent", spawn.SpawnParams{Template: "claude-bare", Agent: "codex"}, outcome{agent: "codex"}},
+		{"Droid settings cannot be inherited by OpenCode", spawn.SpawnParams{Template: "droid", Agent: "opencode"},
+			outcome{agent: "opencode", args: droid, inherited: "droid", invalid: spawn.ErrAgentArgsMismatch}},
+		{"Codex effort cannot be inherited by Droid", spawn.SpawnParams{Template: "codex", Agent: "droid"},
+			outcome{agent: "droid", args: codex, inherited: "codex", invalid: spawn.ErrAgentArgsMismatch}},
+		{"explicit empty discards Droid model before effort check", spawn.SpawnParams{Template: "droid", AgentArgs: []string{}},
+			outcome{agent: "droid", args: []string{}, invalid: spawn.ErrModelMissing}},
+		{"Codex effort stays native", spawn.SpawnParams{Template: "codex"},
+			outcome{agent: "codex", args: codex, inherited: "codex"}},
+		{"Cursor keeps model and mode", spawn.SpawnParams{Template: "cursor"},
+			outcome{agent: "cursor", args: cursor, inherited: "cursor"}},
+		{"Claude replaces Droid settings", spawn.SpawnParams{Template: "droid", Agent: "claude", AgentArgs: []string{"--model", "opus"}},
+			outcome{agent: "claude", args: []string{"--model", "opus"}}},
+		{"Codex replaces Droid settings", spawn.SpawnParams{Template: "droid", Agent: "codex", AgentArgs: codex},
+			outcome{agent: "codex", args: codex}},
+		{"Cursor replaces Droid settings", spawn.SpawnParams{Template: "droid", Agent: "cursor", AgentArgs: cursor},
+			outcome{agent: "cursor", args: cursor}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			r, err := spawn.Resolve(tc.p, config.Default())
+			r, err := spawn.Resolve(tc.p, cfg)
 			if err != nil {
 				t.Fatalf("Resolve: %v", err)
 			}

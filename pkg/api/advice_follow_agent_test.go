@@ -53,6 +53,90 @@ func TestAdviceFollow_A27_EnablePaneOnlyAgent(t *testing.T) {
 	}
 }
 
+// A38: "Fix the setting in the Template." or "Choose a model known to accept the setting or change the Template."
+func TestAdviceFollow_A38_DroidSettingRefused(t *testing.T) {
+	// Serial: it sets HOME, replaces Guard selection and snapshots the shared trail.
+	adviceAssertGoDoc(t, "spawn.go", "Spawn", "Fix the Template or choose a model known to accept the setting. An unchanged retry is refused again.")
+	adviceAssertGoDoc(t, "make_template.go", "MakeTemplate", "Fix the Template before retrying. An unchanged retry is refused again.")
+	for _, fix := range []string{"make-template value", "template value", "call model", "template effort"} {
+		t.Run(fix, func(t *testing.T) {
+			e := newSpawnEnv(t)
+			c := agentClientWithConfig(t, e, droidRulesConfig(t, "", "", "droid"))
+			args := []string{"--model", "glm-5.3", "--reasoning-effort", "medium"}
+			p := api.SpawnParams{Template: "t", CWD: t.TempDir()}
+			advice := "Choose a model known to accept the setting or change the Template."
+			switch fix {
+			case "make-template value", "template value":
+				args[3] = "High"
+				advice = "Fix the setting in the Template."
+			case "call model":
+				p.AgentArgs = []string{"--model", "PRIVATE_MODEL"}
+			}
+			save := func() error {
+				_, err := c.MakeTemplate(api.MakeTemplateParams{Name: p.Template, Agent: "droid", AgentArgs: args})
+				return err
+			}
+			call := save
+			if fix != "make-template value" {
+				seedAgentTemplate(t, e, apitest.TemplateFields{Agent: "droid", AgentArgs: args})
+				call = func() error { _, err := c.Spawn(p); return err }
+			}
+			var first string
+			for i := range 2 {
+				err := e.checkCreationWrites(t, call)
+				adviceAssertAdvice(t, err, api.ErrAgentSettingRefused, advice+" Retrying without a change gives the same result.")
+				got := errText(err) + jsonOf(t, api.ErrDetails(err))
+				if i > 0 && got != first {
+					t.Fatalf("unchanged retry = %q; want %q", got, first)
+				}
+				first = got
+			}
+			switch fix {
+			case "call model":
+				p.AgentArgs[1] = "claude-opus-5-5"
+			case "make-template value":
+				args[3] = "high"
+				if err := save(); err != nil {
+					t.Fatalf("corrected make-template: %v", err)
+				}
+			default:
+				args[3] = "high"
+				seedAgentTemplate(t, e, apitest.TemplateFields{Agent: "droid", AgentArgs: args})
+			}
+			res, err := c.Spawn(p)
+			if err != nil {
+				t.Fatalf("corrected launch: %v", err)
+			}
+			advRulesLaunched(t, e, res, "droid")
+		})
+	}
+}
+
+// A39: "supply each setting only once" and "use only split --model ID and the Template settings in docs/experimental.md".
+func TestAdviceFollow_A39_DroidTemplateForm(t *testing.T) {
+	// Serial: it sets HOME, replaces Guard selection and snapshots the shared trail.
+	for _, tc := range []struct {
+		name, advice string
+		args         []string
+	}{
+		{"duplicate", "supply each setting only once", []string{"--reasoning-effort", "high", "--reasoning-effort", "high"}},
+		{"joined", "use only split --model ID and the Template settings in docs/experimental.md", []string{"--reasoning-effort=high"}},
+		{"missing", "requires a separate nonempty value that is not an option", []string{"--reasoning-effort"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSpawnEnv(t)
+			c := agentClientWithConfig(t, e, droidRulesConfig(t, "", "", "droid"))
+			p := api.MakeTemplateParams{Name: "lane", Agent: "droid", AgentArgs: tc.args}
+			save := func() error { _, err := c.MakeTemplate(p); return err }
+			adviceAssertAdvice(t, e.checkCreationWrites(t, save), spawn.ErrSpawnDeniedFlag, tc.advice)
+			p.AgentArgs = []string{"--reasoning-effort", "high"}
+			if err := save(); err != nil {
+				t.Fatalf("corrected Template: %v", err)
+			}
+		})
+	}
+}
+
 // A28: follow each model refusal's instruction to supply one split subscription model.
 func TestAdviceFollow_A28_PaneOnlyModelAdvice(t *testing.T) {
 	// Serial: it sets HOME for launch files.
