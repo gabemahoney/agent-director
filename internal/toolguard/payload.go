@@ -42,13 +42,14 @@ type toolSchema struct {
 	fields   map[string]fieldType
 }
 
-// checkedTools combines SR-6.1's allowlist/required policy with the JSON type
-// families from Droid 1.5.0. In particular the Glob tool's own schema accepts
-// string | string[] for both pattern fields (also observed in G1). Enum,
-// range and content restrictions belong to the tool, not this boundary.
+// checkedTools follows Droid 1.5.0's model-facing tool schemas for allowed
+// fields and JSON types, with the Guard's required-field policy. In particular
+// Glob accepts string | string[] for both pattern fields (also observed in G1).
+// Enum, range and content restrictions belong to the tool, not this boundary.
 var checkedTools = map[string]toolSchema{
 	"Read": {"file_path", map[string]fieldType{
 		"file_path": textField, "image_quality": textField, "offset": numberField, "limit": numberField,
+		"line_numbers": boolField,
 	}},
 	"Create": {"file_path", map[string]fieldType{
 		"file_path": textField, "content": textField,
@@ -64,6 +65,7 @@ var checkedTools = map[string]toolSchema{
 		"pattern": textField, "path": textField, "glob_pattern": textField, "output_mode": textField,
 		"case_insensitive": boolField, "line_numbers": boolField, "context": numberField,
 		"context_before": numberField, "context_after": numberField, "head_limit": numberField,
+		"type": textField, "multiline": boolField, "fixed_string": boolField,
 	}},
 	"Glob": {"", map[string]fieldType{
 		"folder": textField, "patterns": textOrStringsField, "excludePatterns": textOrStringsField,

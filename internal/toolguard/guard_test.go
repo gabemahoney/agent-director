@@ -70,7 +70,7 @@ func TestGuardDecisions(t *testing.T) {
 		c.envelope["cwd"] = []any{false}
 	}})
 
-	// SR-6.1's allowed/required policy and hx's pinned Droid 1.5.0 schemas.
+	// Required fields and Droid 1.5.0's model-facing tool schemas.
 	// G1 payload rows 5-6 and 38 confirm Glob's array and scalar spellings.
 	// Odd enum/number values deliberately protect type-only validation.
 	checked := []struct {
@@ -78,12 +78,12 @@ func TestGuardDecisions(t *testing.T) {
 		required string
 		fields   map[string]any
 	}{
-		{"Read", "file_path", map[string]any{"file_path": "note.txt", "offset": json.Number("-1.5"), "limit": json.Number("1e1000"), "image_quality": "future-quality"}},
+		{"Read", "file_path", map[string]any{"file_path": "note.txt", "offset": json.Number("-1.5"), "limit": json.Number("1e1000"), "image_quality": "future-quality", "line_numbers": true}},
 		{"Create", "file_path", map[string]any{"file_path": "note.txt", "content": marker}},
 		{"Edit", "file_path", map[string]any{"file_path": "note.txt", "old_str": marker, "new_str": "replacement", "change_all": false}},
 		{"ApplyPatch", "input", map[string]any{"input": patch}},
 		{"LS", "", map[string]any{"directory_path": ".", "ignorePatterns": []string{"*.tmp"}}},
-		{"Grep", "", map[string]any{"path": ".", "pattern": marker, "glob_pattern": "*.txt", "output_mode": "future-mode", "case_insensitive": true, "line_numbers": false, "context": 1, "context_before": 2, "context_after": 3, "head_limit": 4}},
+		{"Grep", "", map[string]any{"path": ".", "pattern": marker, "glob_pattern": "*.txt", "output_mode": "future-mode", "case_insensitive": true, "line_numbers": false, "context": 1, "context_before": 2, "context_after": 3, "head_limit": 4, "type": "future-type", "multiline": true, "fixed_string": false}},
 		{"Glob", "", map[string]any{"folder": ".", "patterns": []string{"*.txt", "src/**/*.go"}, "excludePatterns": []string{"*.tmp"}}},
 		{"Execute", "command", map[string]any{"command": "printf safe", "summary": marker, "timeout": json.Number("-0.5"), "riskLevel": "future-risk", "riskLevelReason": marker, "fireAndForget": true}},
 	}
@@ -105,6 +105,37 @@ func TestGuardDecisions(t *testing.T) {
 			cases = append(cases, guardCase{name: tool.tool + "/missing required", tool: tool.tool, input: missing, want: failed})
 		}
 	}
+	// b.bad: Droid's model-facing Read/Grep fields must not turn valid calls
+	// into undecidable input, or bypass protected paths and strict field types.
+	for _, field := range []struct {
+		tool, name string
+		value, bad any
+	}{
+		{"Read", "line_numbers", true, "true"},
+		{"Grep", "type", "go", []string{"go"}},
+		{"Grep", "fixed_string", true, "true"},
+		{"Grep", "multiline", true, "true"},
+	} {
+		input := map[string]any{field.name: field.value}
+		pathField := "path"
+		if field.tool == "Read" {
+			pathField = "file_path"
+		} else {
+			input["pattern"] = marker
+		}
+		input[pathField] = "note.txt"
+		cases = append(cases, guardCase{name: "b.bad/" + field.tool + "/protected/" + field.name, tool: field.tool, want: covered, setup: func(t *testing.T, c *guardCall) {
+			protected := maps.Clone(input)
+			protected[pathField] = c.files.SecretFile
+			c.envelope["tool_input"] = protected
+		}})
+		mistyped := maps.Clone(input)
+		mistyped[field.name] = field.bad
+		cases = append(cases, guardCase{name: "b.bad/" + field.tool + "/wrong type/" + field.name, tool: field.tool, input: mistyped, want: failed})
+	}
+	cases = append(cases, guardCase{name: "b.bad/Grep/omitted root and opaque type", tool: "Grep", setup: func(t *testing.T, c *guardCall) {
+		c.envelope["tool_input"] = map[string]any{"pattern": marker, "type": c.files.SecretFile, "fixed_string": true, "multiline": true, "line_numbers": false}
+	}})
 	cases = append(cases,
 		guardCase{name: "Glob/scalar patterns", tool: "Glob", input: map[string]any{"patterns": "*.txt", "excludePatterns": "*.tmp"}},
 		guardCase{name: "Glob/empty arrays", tool: "Glob", input: map[string]any{"patterns": []string{}, "excludePatterns": []string{}}},
