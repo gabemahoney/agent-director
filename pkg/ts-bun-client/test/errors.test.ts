@@ -30,6 +30,7 @@ import {
   ErrRowChanged,
   ErrSessionInUse,
   ErrResumeFromMismatch,
+  ErrJsonlMissing,
   ErrSpawnNotResumable,
   ErrSpawnNotFound,
   type SessionInUseDetails,
@@ -292,16 +293,18 @@ test("session-in-use resume refusal keeps its class and details", () => {
 
 // b.nnp SR-1.8: concrete errors and exact optional-key presence survive both
 // factories. Behavioral refusal/race coverage belongs to the API tests.
-test.each([
+const resumeRefusals: [string, typeof AgentDirectorError, Record<string, unknown> | undefined][] = [
   ["ErrResumeFromMismatch", ErrResumeFromMismatch, { resume_from: "source", differs: ["agent", "cwd", "account_folder"] }],
   ["ErrSpawnNotFound", ErrSpawnNotFound, { resume_from: "source" }],
+  ["ErrJsonlMissing", ErrJsonlMissing, { resume_from: "source", cause: "transcript_empty" }],
   ["ErrSpawnNotFound", ErrSpawnNotFound, undefined],
   ["ErrSessionInUse", ErrSessionInUse, { session_id: "adopted", holder_instance_id: "holder", holder_state: "check_permission", resume_from: "source" }],
   ["ErrSpawnNotResumable", ErrSpawnNotResumable, { cause: "covering_version_unavailable", provider: "claude" }],
   ["ErrSpawnNotResumable", ErrSpawnNotResumable, { cause: "covering_version_lacks_resume_from", provider: "claude", resume_from: "source" }],
   ["ErrSpawnNotResumable", ErrSpawnNotResumable, { cause: "resume_from_changed", resume_from: "source" }],
   ["ErrSpawnNotResumable", ErrSpawnNotResumable, { cause: "resume_from_launch_not_gone", resume_from: "source" }],
-] as const)("resume: %s retains exact attribution %p", (name, Class, details) => {
+];
+test.each(resumeRefusals)("resume: %s retains exact attribution %p", (name, Class, details) => {
   const envelope = JSON.parse(JSON.stringify({ err_name: name, err_description: "refused", err_details: details }));
   for (const err of [thrownBy(() => throwFromEnvelope("resume", envelope)),
     errorFromEnvelope("resume", envelope.err_name, envelope.err_description, envelope.err_details)]) {

@@ -318,6 +318,8 @@ func TestCodexReadinessResumeFromContract(t *testing.T) {
 		"1. Target support: distinct Cursor and Codex adoption are unavailable",
 		"A distinct `resume_from` skips the Target's session-ID check",
 		"| `ErrResumeFromMismatch` | `ResumeFromMismatchDetails`:",
+		"`err_details.cause` `transcript_empty`.",
+		"not empty; it never checks a non-empty transcript's contents.",
 	} {
 		t.Run(from, func(t *testing.T) {
 			if bytes.Count(base.CallerContract, []byte(from)) != 1 {

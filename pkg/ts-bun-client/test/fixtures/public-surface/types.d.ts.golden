@@ -1425,9 +1425,11 @@ export interface LaunchPreparationDetails {
 /** A refusal specific to the requested Source. Ordinary errors omit these details. */
 export interface ResumeFromDetails {
     resume_from: string;
+    /** Present only when the Source transcript is empty. */
+    cause?: "transcript_empty";
 }
 /** ErrResumeFromMismatch reports only the differing parts, in the order shown. */
-export interface ResumeFromMismatchDetails extends ResumeFromDetails {
+export interface ResumeFromMismatchDetails extends Pick<ResumeFromDetails, "resume_from"> {
     differs: ("agent" | "cwd" | "account_folder")[];
 }
 /** Structured ErrSpawnNotResumable refusals. Other refusals can have no details. */

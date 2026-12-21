@@ -45,7 +45,7 @@ type histEntry struct {
 }
 
 // histRow is the seeded row (ended by default): persisted is "" (NULL),
-// "rotted" or "present"; cfg is "" (none), "dir" (a per-test directory) or a
+// "rotted", "present" or "empty"; cfg is "" (none), "dir" (a per-test directory) or a
 // literal value; current plants the session's transcript at its fallback path
 // (the one a Claude row composes, which a codex row never looks at).
 type histRow struct {
@@ -85,8 +85,13 @@ func newHistEnv(t *testing.T, row histRow) *histEnv {
 		opts = append(opts, apitest.WithExtraEnv(map[string]string{"CLAUDE_CONFIG_DIR": row.cfg}))
 	}
 	switch row.persisted {
-	case "present":
+	case "present", "empty":
 		plantJsonl(t, e.persistedPath())
+		if row.persisted == "empty" {
+			if err := os.Truncate(e.persistedPath(), 0); err != nil {
+				t.Fatal(err)
+			}
+		}
 		opts = append(opts, apitest.WithJsonlPath(e.persistedPath()))
 	case "blocked":
 		if err := os.WriteFile(filepath.Dir(e.persistedPath()), []byte("not a directory"), 0o600); err != nil {
@@ -179,6 +184,8 @@ func (historyErrStore) ListSessionHistory(string, int64) ([]api.SessionHistoryEn
 func TestResumeTranscript(t *testing.T) {
 	t.Parallel()
 	cases := []histCase{
+		// b.nnp PM-01: empty-file refusal belongs only to Resume From.
+		{name: "empty persisted current still resumes", row: histRow{persisted: "empty"}, want: histCurrent},
 		{name: "persisted current wins over older transcript", allow: []string{"Read(/notes/persisted)"}, row: histRow{persisted: "present", entries: []histEntry{{id: "sess-older", onDisk: true}}}, want: histCurrent},
 		{name: "NULL path heals via config dir", allow: []string{"Read(/notes/fallback)"}, row: histRow{cfg: "dir", current: true}, want: histCurrent},
 		{name: "non-ENOENT persisted stat failure heals via config dir", row: histRow{persisted: "blocked", cfg: "dir", current: true}, want: histCurrent},
@@ -389,10 +396,11 @@ func runHistCase(t *testing.T, tc histCase) {
 }
 
 // E4/E9: preference and fallback belong to X, while a missing outgoing
-// Target transcript has no bearing on adoption.
+// Target transcript has no bearing on adoption. b.nnp PM-01: empty Sources
+// refuse at either resolved path, before any claim or launch.
 func TestResumeFromTranscript(t *testing.T) {
 	t.Parallel()
-	for _, scene := range []string{"persisted", "fallback", "absent_path", "missing", "never_written"} {
+	for _, scene := range []string{"persisted", "fallback", "absent_path", "missing", "never_written", "empty_persisted", "empty_fallback"} {
 		t.Run(scene, func(t *testing.T) {
 			e := newResumeEnv(t)
 			folder := t.TempDir()
@@ -403,7 +411,7 @@ func TestResumeFromTranscript(t *testing.T) {
 			}
 			fallback := apitest.SeedJsonlUnder(t, folder, a.CWD, b.SessionID)
 			want := b.JSONLPath
-			if scene != "persisted" {
+			if scene != "persisted" && scene != "empty_persisted" {
 				if err := os.Remove(b.JSONLPath); err != nil {
 					t.Fatal(err)
 				}
@@ -428,14 +436,27 @@ func TestResumeFromTranscript(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			empty := scene == "empty_persisted" || scene == "empty_fallback"
+			if empty {
+				if err := os.Truncate(want, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
 			before := resumeImage(t, e.dbPath)
 			_, err := e.resume(a.ID, api.ResumeParams{ResumeFrom: b.ID, Delivery: ptr("busy_send")})
-			if scene == "missing" || scene == "never_written" {
+			if scene == "missing" || scene == "never_written" || empty {
 				name := "ErrJsonlMissing"
 				if scene == "never_written" {
 					name = "ErrJsonlNeverWritten"
 				}
-				assertResumeFromError(t, err, name, api.ResumeFromDetails{ResumeFrom: b.ID})
+				details := api.ResumeFromDetails{ResumeFrom: b.ID}
+				if empty {
+					details.Cause = "transcript_empty"
+				}
+				assertResumeFromError(t, err, name, details)
+				if empty {
+					apitest.AssertDescription(t, err.Error(), apitest.DescResumeFromTranscriptEmpty())
+				}
 				assertResumeImage(t, e.dbPath, before)
 				if e.store.moveToken != "" || len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
 					t.Error("transcript refusal reached claim/create")

@@ -215,8 +215,10 @@ var ErrNoSessionId = errors.New("ErrNoSessionId")
 // gateway transcript and returns this error for a missing or unsafe reference;
 // it never synthesizes a path or reads native storage. Cursor recovery can
 // preserve the artifacts and spawn a new instance_id for a fresh conversation;
-// Resume From identifies the Source in ResumeFromDetails. Other ordinary
-// resume messages list only current-session attempts,
+// Resume From identifies the Source in ResumeFromDetails and also returns
+// this error for an empty Source transcript, with Cause transcript_empty;
+// see docs/caller-contract.md#transcript-recovery for the check and its boundary.
+// Other ordinary resume messages list only current-session attempts,
 // with sources persisted and fallback; a Codex row with an empty recorded
 // path and visible history has zero attempts and says that the current
 // session has no recorded path. Older sessions are never tried, even when

@@ -105,7 +105,7 @@ var Catalog = []Entry{
 	{Name: "ErrResumeFromMismatch", Err: api.ErrResumeFromMismatch},
 	{Name: "ErrSessionInUse", Err: api.ErrSessionInUse},
 	{Name: "ErrNoSessionId", Err: api.ErrNoSessionId},
-	{Name: "ErrJsonlMissing", Err: api.ErrJsonlMissing},
+	{Name: "ErrJsonlMissing", Err: api.ErrJsonlMissing, Description: "The current transcript is unavailable. For Resume From, the Source's current transcript is unavailable, or empty with err_details.cause transcript_empty."},
 	{Name: "ErrJsonlNeverWritten", Err: api.ErrJsonlNeverWritten},
 	{Name: "ErrRelayModeOff", Err: api.ErrRelayModeOff},
 	{Name: "ErrRelayFallenBack", Err: api.ErrRelayFallenBack},

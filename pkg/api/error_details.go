@@ -68,6 +68,8 @@ func ErrDetails(err error) any {
 // ErrAgentCapabilityUnsupported. Ordinary refusals carry no such details.
 type ResumeFromDetails struct {
 	ResumeFrom string `json:"resume_from"`
+	// Cause is transcript_empty for an empty Source transcript; absent on every other Adoption Refusal.
+	Cause string `json:"cause,omitempty"`
 }
 
 // ResumeFromMismatchDetails names only the differing launch context parts

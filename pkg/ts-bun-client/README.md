@@ -803,7 +803,7 @@ Resume also exports these detail shapes through the root and types module:
 
 | Type | Fields |
 |---|---|
-| `ResumeFromDetails` | `resume_from: string`; present on Source-attributed `ErrSpawnNotFound`, `ErrNoSessionId`, `ErrJsonlMissing`, `ErrJsonlNeverWritten` and `ErrAgentCapabilityUnsupported`. |
+| `ResumeFromDetails` | `resume_from: string`, optional `cause?: "transcript_empty"` for an empty Source transcript; present on Source-attributed `ErrSpawnNotFound`, `ErrNoSessionId`, `ErrJsonlMissing`, `ErrJsonlNeverWritten` and `ErrAgentCapabilityUnsupported`. |
 | `ResumeFromMismatchDetails` | `resume_from: string` and `differs: ("agent" \| "cwd" \| "account_folder")[]`, in that order, containing only differing parts and no paths. |
 | `SessionInUseDetails` | `session_id` is the session attempted; `holder_instance_id`, raw live `holder_state`, and optional `resume_from` when adopting. |
 | `NotResumableDetails` | Union discriminated by `cause`, with the fields below. Other `ErrSpawnNotResumable` refusals may have no details. |
@@ -932,7 +932,7 @@ and [Settings](../../docs/settings.md). Request handling is in
 | `ErrResumeFromMismatch` | Launch Contexts differ; carries `ResumeFromMismatchDetails`. |
 | `ErrSessionInUse` | Another live row records the session attempted (Target's current or Source's adopted session); carries `SessionInUseDetails`. See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery) for the guard's limits. |
 | `ErrNoSessionId` | The selected row has no current session; `ResumeFromDetails` identifies a Source refusal. See [ordinary Target recovery](../../docs/caller-contract.md#transcript-recovery). |
-| `ErrJsonlMissing` | The selected current transcript is unavailable; `ResumeFromDetails` identifies a Source refusal. Older history is never tried. See [ordinary Target recovery](../../docs/caller-contract.md#transcript-recovery) or [Cursor recovery](../../docs/caller-contract.md#cursor-operation-boundaries). |
+| `ErrJsonlMissing` | The selected current transcript is unavailable, or the Source transcript is empty (`cause: "transcript_empty"`); `ResumeFromDetails` identifies a Source refusal. Older history is never tried. See [ordinary Target recovery](../../docs/caller-contract.md#transcript-recovery) or [Cursor recovery](../../docs/caller-contract.md#cursor-operation-boundaries). |
 | `ErrJsonlNeverWritten` | No current transcript or visible history was recorded; Source refusals carry `ResumeFromDetails`. See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery). |
 | `ErrAgentCapabilityUnsupported` | The operation is unsupported for the agent; a Resume From gap carries `ResumeFromDetails`. See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery). |
 | `ErrListInvalidLabel` | A label filter is not in `key=value` form. |

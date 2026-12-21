@@ -2680,7 +2680,8 @@ Otherwise, agent-director checks in order:
    otherwise the ordinary computed fallback under the matched Account Folder,
    cwd and session. No history entry is selected. `ErrJsonlNeverWritten` uses
    the Source's empty-path/empty-visible-history rule below; other misses give
-   `ErrJsonlMissing`.
+   `ErrJsonlMissing`. An empty resolved transcript gives `ErrJsonlMissing` with
+   `err_details.cause` `transcript_empty`.
 6. The Source's earlier launch: its pre-launch tmux lookup must permit an
    ordinary resume, and a covered Source must supply exit evidence for every
    process its earlier Launches owned. An uncovered Source needs no covered
@@ -2692,9 +2693,13 @@ Otherwise, agent-director checks in order:
 
 These checks stop or alter no Source launch. Adoption Refusals carry
 `err_details.resume_from`; their [exact details and recovery](#decisions-and-delivery)
-distinguish them from Target and store failures. A Source's missing transcript
+distinguish them from Target and store failures. A Source's missing or empty transcript
 never by itself calls for fresh reuse of the Target; ordinary Target resume
 can still be considered under its own rules.
+
+Resume From checks only that the Source's resolved transcript exists and is
+not empty; it never checks a non-empty transcript's contents. A non-empty
+transcript with no usable Conversation is not refused.
 
 The claim revalidates the Target first, then the Source's examined snapshot
 and covered exit evidence under the write lock. A changed, removed or
@@ -3835,6 +3840,9 @@ supplies neither ACP approval authority nor proof.
   from a pane answer whose key was sent (`key_sent` true: read the pane before you
   send anything again). Read facts from it, never from the description; a
   caller that does not use it ignores it.
+  The Adoption Refusal forms carry `ResumeFromDetails`: `resume_from` and an
+  optional `cause`, `transcript_empty` only for an empty Source transcript
+  (see [Transcript recovery](#transcript-recovery)).
 
 | Error | `err_details` |
 |---|---|
@@ -3842,7 +3850,7 @@ supplies neither ACP approval authority nor proof.
 | `ErrSessionInUse` | Required `session_id` (the attempted session: ordinary Target current session or adopted Source current session), `holder_instance_id` and `holder_state` (one of the five raw live states in [Transcript recovery](#transcript-recovery)); optional `resume_from` only for adoption. One observed holder, selected by instance-id order; not a lease, proof of process liveness or authority to kill, delete, attach or reuse. Keep both rows; retry the same call once the holder no longer records this session as live. |
 | `ErrSpawnNotFound` | Adoption only: `ResumeFromDetails`, exactly `{"resume_from":"source-a"}`. Source row not found in this store; use an existing Source agent ID, never a raw session ID. Ordinary Target not-found has no details. |
 | `ErrNoSessionId` | Adoption only: `ResumeFromDetails`. Source has no current session; use a Source with a recorded current session. Ordinary resume has no details. |
-| `ErrJsonlMissing`, `ErrJsonlNeverWritten` | Adoption only: `ResumeFromDetails`. Source current transcript is unavailable or never written under the [transcript rule](#transcript-recovery); restore its availability or choose an eligible Source, then retry. These errors without details concern ordinary resume. Source failure does not authorize fresh Target reuse. |
+| `ErrJsonlMissing`, `ErrJsonlNeverWritten` | Adoption only: `ResumeFromDetails`. Source current transcript is unavailable or never written under the [transcript rule and content boundary](#transcript-recovery); restore its availability or choose an eligible Source, then retry. An empty Source gives `ErrJsonlMissing` with `cause: "transcript_empty"`: resume the Target without `resume_from` to continue its own session, or name another Source. These errors without details concern ordinary resume. Source failure does not authorize fresh Target reuse. |
 | `ErrAgentCapabilityUnsupported` | Adoption only: `ResumeFromDetails`; see [Resume From gaps](#cursor-operation-boundaries). Use Claude Targets for adoption. Ordinary capability refusals have no such details. |
 | `ErrResumeFromMismatch` | `ResumeFromMismatchDetails`: `{"resume_from":"source-a","differs":["agent","cwd","account_folder"]}`, containing only the parts that differ, always in that order. No paths or environment values. Choose a Source with matching Launch Context. `account_folder` also names a row whose default folder agent-director cannot establish, and the message then says which row ([Transcript recovery](#transcript-recovery)): relaunch that row with `busy_send` delivery and retry, or choose another Source or a matching Target. |
 | `ErrSpawnNotResumable` | `NotResumableDetails`, keyed by `cause`: `{"cause":"covering_version_unavailable","provider":"codex"}` keeps its existing shape, with no `resume_from`; install a compatible covering version and retry. `{"cause":"covering_version_lacks_resume_from","provider":"codex","resume_from":"source-a"}`: retry the same call when the covering runtime supports it. `{"cause":"resume_from_changed","resume_from":"source-a"}`: retry the same call. `{"cause":"resume_from_launch_not_gone","resume_from":"source-a"}`: end the Source's earlier launch or wait for it to end, then retry the same call. The last two omit `provider`; ordinary Target state, changed-row and exit refusals have no adoption details. |

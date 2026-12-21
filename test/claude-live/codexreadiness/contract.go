@@ -77,8 +77,9 @@ func (p Profile) capabilities() profileCapabilities {
 // 20-second budget, ResultMatches and five source inputs remain unchanged.
 // Codex Targets remain unsupported for Resume From. Retain v42 and earlier.
 // Re-pinned in place for b.nnp's Account Folder rule (Transcript recovery
-// item 3 and the ErrResumeFromMismatch row): no readiness case reads them.
-var callerContractPin = reviewedContractPin("c07db8e3b33227f8787544f6430d1d711ffcf09ca0457734b4fbb8507a5c1b36")
+// item 3 and the ErrResumeFromMismatch row) merged with PM-01's empty Source
+// transcript refusal (t1.urd.ya): no readiness case reads them.
+var callerContractPin = reviewedContractPin("73f173d17a8964367830b813c52d083400467456454c448a705af9988d4e9640")
 
 // Keep main 424e6d52's exact v42 section profile (b.erq) for evidence only.
 // Its selector/classification remains callerContractSectionsV37.

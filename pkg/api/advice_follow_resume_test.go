@@ -462,6 +462,40 @@ func TestAdviceFollow_B29_ResumeFromChanged(t *testing.T) {
 	rstOneCreate(t, e)
 }
 
+// B31: "Resume the Target without resume_from to continue its own session, or name another Source."
+func TestAdviceFollow_B31_ResumeFromEmptyTranscript(t *testing.T) {
+	t.Parallel()
+	for _, step := range []string{"own session", "another Source"} {
+		t.Run(step, func(t *testing.T) {
+			e := newResumeEnv(t)
+			a := e.seedResumable(t, store.StateEnded, apitest.WithNoPreTrust())
+			b := e.seedSource(t, a)
+			if err := os.Truncate(b.JSONLPath, 0); err != nil {
+				t.Fatal(err)
+			}
+			_, err := e.resume(a.ID, api.ResumeParams{ResumeFrom: b.ID, Delivery: ptr("busy_send")})
+			assertResumeFromError(t, err, "ErrJsonlMissing", api.ResumeFromDetails{ResumeFrom: b.ID, Cause: "transcript_empty"})
+			apitest.AssertDescription(t, err.Error(), apitest.DescResumeFromTranscriptEmpty())
+			adviceAssertPhrase(t, err, "Resume the Target without resume_from to continue its own session, or name another Source.")
+			p := api.ResumeParams{Delivery: ptr("busy_send")}
+			want := a.SessionID
+			if step == "another Source" {
+				c := e.seedSource(t, a)
+				p.ResumeFrom, want = c.ID, c.SessionID
+			}
+			if _, err := e.resume(a.ID, p); err != nil {
+				t.Fatal(err)
+			}
+			if got := e.columns(t, a.ID); got.SessionID != want {
+				t.Fatalf("resumed session = %s; want %s", got.SessionID, want)
+			}
+			if c := rstOneCreate(t, e); c.Command[2] != want {
+				t.Fatalf("launched wrong session: %+v", c)
+			}
+		})
+	}
+}
+
 // B27: the existing holder advice also applies to the unchanged adoption call.
 func TestAdviceFollow_B27_ResumeFromHolder(t *testing.T) {
 	t.Parallel()

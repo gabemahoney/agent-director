@@ -874,6 +874,9 @@ func (d resumeDeps) resumeSource(target Spawn, from string) (*store.ResumeSource
 	// under the User's "Stable provider interfaces" rule. A layout change can
 	// quietly miss an unavailable recorded path and refuse Resume From with
 	// ErrJsonlMissing or, without a recorded path/history, ErrJsonlNeverWritten.
+	// Only Resume From rejects empty files: adopting one would leave the Target
+	// with no Conversation. Keep the check out of shared resumeTranscript so
+	// ordinary resume of a row's own transcript keeps its behaviour.
 	path, err := resumeTranscript(d.s, source, folder)
 	if errors.Is(err, ErrJsonlMissing) {
 		return nil, &DetailedError{Err: fmt.Errorf("%w: current transcript unavailable for resume_from row %q", ErrJsonlMissing, from), Details: details}
@@ -883,6 +886,16 @@ func (d resumeDeps) resumeSource(target Spawn, from string) (*store.ResumeSource
 	}
 	if err != nil {
 		return nil, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, &DetailedError{Err: fmt.Errorf("%w: current transcript unavailable for resume_from row %q", ErrJsonlMissing, from), Details: details}
+	}
+	if info.Size() == 0 {
+		return nil, &DetailedError{
+			Err:     fmt.Errorf("%w: the Source's current transcript is empty; nothing was written. Resume the Target without resume_from to continue its own session, or name another Source.", ErrJsonlMissing),
+			Details: ResumeFromDetails{ResumeFrom: from, Cause: "transcript_empty"},
+		}
 	}
 	socket, err := resumeSocket(source)
 	if err != nil {
@@ -1677,7 +1690,11 @@ func launchInProgressError(row Spawn) error {
 //     Claude tries the recorded path and its config-dir-aware recomputation;
 //     Codex makes no stat attempt. Ordinary resume names each current-session
 //     attempt and its source. Older sessions remain listed for inspection
-//     only, even if their transcripts exist. To recover, spawn again with the
+//     only, even if their transcripts exist. Resume From also refuses an empty
+//     Source transcript with ResumeFromDetails.Cause transcript_empty; see
+//     docs/caller-contract.md#transcript-recovery for the check and its boundary.
+//     For ordinary resume only,
+//     to recover, spawn again with the
 //     same id, opting in to reuse
 //     (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent,
 //     which get shows) to start a fresh conversation in the retained life;
