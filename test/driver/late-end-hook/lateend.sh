@@ -35,7 +35,7 @@ finish() {
 }
 
 snap() {
-    agent-director get --instance-id "$id" | jq -c '{state, state_confirmation: .confirmations.state,
+    "$ad_read" get --instance-id "$id" | jq -c '{state, state_confirmation: .confirmations.state,
         held: .delivery.held_count, awaiting: .delivery.awaiting_turn_start}'
 }
 

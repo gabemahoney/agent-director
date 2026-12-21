@@ -36,6 +36,7 @@ if [[ "${AGENT_DIRECTOR_TEST_HARNESS:-}" != 1 ]]; then
     exit 2
 fi
 
+ad_read="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ad-read.sh"
 CD_DIR="${HOME}/.config/agent-director"
 STATE_DB="${CD_DIR}/state.db"
 
@@ -150,7 +151,7 @@ fi
 # AC #4. (`help` was DB-free'd in b.93m Part D, so it no longer creates the
 # store; `list` is the store-opening replacement.) Stdout is silenced
 # because the fixture's stderr is the only channel we expose to the driver.
-if ! agent-director list >/dev/null; then
+if ! "$ad_read" list >/dev/null; then
     echo "db-reset: agent-director list failed; binary or config is broken" >&2
     exit 1
 fi

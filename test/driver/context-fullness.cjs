@@ -37,7 +37,9 @@ function seed(name, agent, session, data, fresh = false) {
  return transcript;
 }
 function read(verb, name) {
- return JSON.parse(execFileSync('agent-director', [verb, '--instance-id', name], {encoding:'utf8'}));
+ // b.ssm: list-subagents keeps its own contract; other reads use the shared helper.
+ const program = verb === 'list-subagents' ? 'agent-director' : path.join(__dirname, 'ad-read.sh');
+ return JSON.parse(execFileSync(program, [verb, '--instance-id', name], {encoding:'utf8'}));
 }
 function check(name, expected, state = 'ended') {
  for (const verb of ['status', 'get']) {

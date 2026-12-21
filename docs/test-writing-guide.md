@@ -611,8 +611,8 @@ set -euo pipefail
 ### Per-case isolation
 
 Before each t2 case, the driver runs `test/driver/db-reset.sh` which
-clears `~/.config/agent-director/state.db`, kills tmux sessions matching the
-`cd-` prefix, and re-creates the DB by calling `agent-director list` —
+clears `~/.config/agent-director/state.db`, cleans up tmux sessions, and
+re-creates the DB by calling its sibling `ad-read.sh list` —
 which stamps the DB at the shipped binary's **current** schema version
 (a fresh DB is created directly at that version, not migrated up from
 v1). Cases should rely on that clean state; never reach into a sibling
@@ -624,7 +624,7 @@ bumps on intentional schema additions. A case that asserts a literal
 `user_version = 3` re-breaks on the next bump — that is exactly what turned
 the harness-smoke lane red in b.m9q. Instead, derive the expected version
 from the binary itself: create a throwaway reference DB
-(`ref_db=$(mktemp -u)` then `agent-director list --store-path
+(`ref_db=$(mktemp -u)` then `/opt/driver/ad-read.sh list --store-path
 "$ref_db"`), read its version (`/opt/driver/sql.sh "$ref_db" 'PRAGMA
 user_version'`), and compare the case's DB against that. If you
 *want* to test isolation (as the harness-smoke `smoke-2` + `smoke-3` pair

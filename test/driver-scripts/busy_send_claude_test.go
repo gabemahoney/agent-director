@@ -12,6 +12,42 @@ import (
 	"time"
 )
 
+// b.ssm: exercise the sourced state/delivery helpers with a busy first get;
+// the state subtest copies launched()'s gate assertion and diagnostic read.
+func TestBusySendClaudeReadsRetryStoreBusy(t *testing.T) {
+	busyEnvelope := `{"err_name":"ErrStoreBusy","err_description":"connection operation: context deadline exceeded"}`
+	for _, helper := range []string{"state", "delivery"} {
+		t.Run(helper, func(t *testing.T) {
+			f := newADReadFake(t,
+				adReadResponse{1, "", busyEnvelope + "\n"},
+				adReadResponse{0, `{"state":"waiting","delivery":{"held_count":1,"handover_count":0,"awaiting_turn_start":0}}` + "\n", ""},
+			)
+			r := run(t, f.env, "", "bash", "-c", `set -euo pipefail
+unset AD_READ
+source "$1" ssm
+# No sessions were launched; remove only the source helper's private workdir.
+trap 'rm -rf "$work"' EXIT
+id=id-ssm
+if [ "$2" = state ]; then
+    [ "$(state)" = waiting ] || fail "row is [$(state)] after SessionStart; want waiting"
+    printf 'waiting\n'
+else
+    delivery '.held_count, .handover_count, .awaiting_turn_start'
+fi
+`, "test", driverScript(t, "busy-send-claude.sh"), helper)
+			want := "waiting\n"
+			if helper == "delivery" {
+				want = "[1,0,0]\n"
+			}
+			wantStderr := "ad-read: retried 1 ErrStoreBusy refusals; first: " + busyEnvelope + "\n"
+			if r.code != 0 || r.stdout != want || r.stderr != wantStderr {
+				t.Errorf("want exit 0, stdout %q and stderr %q: %s", want, wantStderr, r)
+			}
+			f.assertCalls(t, 2, "get", "--instance-id", "id-ssm")
+		})
+	}
+}
+
 // TestPaneHookPipes (Task t2.xis.oo.u8; Subtask t3.xis.wm.hg.k1): the line
 // pane-hook.sh types runs the hook as the pane shell's direct child, with its
 // stdout in out, its stderr in err and its exit status in rc. With

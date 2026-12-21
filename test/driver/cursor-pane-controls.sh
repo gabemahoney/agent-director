@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Only cursor-pane-controls owns these compositions. Reuse the isolated E1/E2 harness.
-source /work/source/test/driver/cursor-owned-launch.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cursor-owned-launch.sh"
 export AD_CURSOR_FIX_SETTINGS
 AD_CURSOR_FIX_SETTINGS=$(jq --arg p "$case_dir/new-release" '.+{newRelease:$p}' <<<"$AD_CURSOR_FIX_SETTINGS")
 check_id=setup
@@ -40,7 +40,7 @@ pc_start() {
  # Decoys have valid current schema but distinct stores; callers must never
  # route to either the configured path or the default instead of the override.
  for decoy in "$case_dir/configured.db" "$HOME/.config/agent-director/state.db"; do
-  agent-director list --home "$HOME" --store-path "$decoy" >/dev/null
+  "$ad_read" list --home "$HOME" --store-path "$decoy" >/dev/null
   /opt/driver/sql.sh "$decoy" 'CREATE TABLE collector_decoy(value TEXT); INSERT INTO collector_decoy VALUES ("untouched");'
  done
 }
