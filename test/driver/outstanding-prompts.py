@@ -21,6 +21,9 @@ import time
 import uuid
 
 
+READ_VERBS = frozenset(('get', 'status', 'get-many', 'list', 'get-delivery', 'get-force'))
+
+
 def run(*args, **kw):
     result = subprocess.run([str(a) for a in args], capture_output=True,
                             text=True, timeout=30, **kw)
@@ -61,7 +64,9 @@ class Lifecycle:
         self.reader, self.stream = None, None
 
     def api(self, verb, *args, **kw):
-        result = json.loads(run('agent-director', verb, *args, **kw))
+        # b.ssm: share the shell driver's bounded ErrStoreBusy handling.
+        program = Path(__file__).resolve().with_name('ad-read.sh') if verb in READ_VERBS else 'agent-director'
+        result = json.loads(run(program, verb, *args, **kw))
         self.events.append(dict(verb=verb, args=[str(a) for a in args], result=result))
         return result
 

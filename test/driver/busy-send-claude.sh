@@ -44,6 +44,7 @@
 unset ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN
 
 db="$HOME/.config/agent-director/state.db"
+ad_read="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ad-read.sh"
 uuid="$(cat /proc/sys/kernel/random/uuid)"
 tag="${uuid:0:8}"
 id="$1-$uuid"
@@ -105,7 +106,7 @@ bsc_cleanup() {
         for f in "$work/call.out" "$work/call.err"; do
             [ ! -s "$f" ] || echo "evidence ${f##*/}: $(cat "$f")"
         done
-        echo "evidence delivery: $(agent-director get --instance-id "$id" 2>/dev/null | jq -c '.delivery' 2>/dev/null || true)"
+        echo "evidence delivery: $("$ad_read" get --instance-id "$id" 2>/dev/null | jq -c '.delivery' 2>/dev/null || true)"
     fi
     [ -z "$wrote_config" ] || rm -f "$config_toml"
     for id in "${cleanup_ids[@]}"; do
@@ -204,19 +205,19 @@ send() {
 
 # result NAME: Message NAME's class, finality and reason (get-delivery).
 result() {
-    agent-director get-delivery --caller-uuid "$caller" --delivery-request-id "$1" | jq -c '.result | [.class, .final, .reason]'
+    "$ad_read" get-delivery --caller-uuid "$caller" --delivery-request-id "$1" | jq -c '.result | [.class, .final, .reason]'
 }
 
 # b.syg: compaction_held NAME checks a single Message through both public
 # readers: compaction is a wait, with no issue or invented turn start.
 compaction_held() {
     local out
-    out="$(agent-director get-delivery --caller-uuid "$caller" --delivery-request-id "$1")" \
+    out="$("$ad_read" get-delivery --caller-uuid "$caller" --delivery-request-id "$1")" \
         || fail "get-delivery $1 exited non-zero"
     jq -e '.lookup == "found" and
         ([.result | .class, .final, .reason, .wait.reason] == ["held", false, "compaction", "compaction"])' \
         <<<"$out" >/dev/null || fail "b.syg: $1 is [$out]; want Held with wait compaction"
-    out="$(agent-director get --instance-id "$id")" || fail "get exited non-zero"
+    out="$("$ad_read" get --instance-id "$id")" || fail "get exited non-zero"
     jq -e '.state == "waiting" and
         ([.delivery | .held_count, .handover_count, .awaiting_turn_start, .first_wait.reason] == [1, 0, 0, "compaction"])' \
         <<<"$out" >/dev/null || fail "b.syg: row is [$out]; want waiting, one Held compaction, no hand-over or pending turn"
@@ -228,8 +229,8 @@ unconfirmed() {
     /opt/driver/sql.sh -readonly -separator '|' "$db" "SELECT result_class, result_final, IFNULL(result_reason, '')
         FROM busy_send_messages WHERE instance_id = '$id' AND confirmed = 0 ORDER BY accepted_seq;"
 }
-state() { agent-director get --instance-id "$id" | jq -r '.state'; }
-delivery() { agent-director get --instance-id "$id" | jq -c "[.delivery | $1]"; }
+state() { "$ad_read" get --instance-id "$id" | jq -r '.state'; }
+delivery() { "$ad_read" get --instance-id "$id" | jq -c "[.delivery | $1]"; }
 rewind() { touch -m -d "@$old" "$wake"; }
 touched() { [ "$(stat -c %Y "$wake")" != "$old" ]; }
 

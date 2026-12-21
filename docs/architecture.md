@@ -24855,6 +24855,7 @@ than `go test ./...`.
   finds it there for the bundled `/opt/skills` copy.
 - Copies all of `test/driver/` to `/opt/driver/`: the driver, its prompt,
   `db-reset.sh`, `platform-env.sh`, and the helpers cases call (`sql.sh`,
+  [`ad-read.sh`](architecture-test-harness.md#cli-reads-in-docker-cases-reusable-driver-helper),
   `pane-hook.sh` and the Docker hook pattern's stand-ins).
 - Bakes the previous release under `/opt/previous-release` (see
   [The baked previous release](#the-baked-previous-release)).
@@ -24907,7 +24908,9 @@ before anything is installed.
    - removes `~/.config/agent-director/state.db` + WAL/SHM, then that database's
      lease directory without following lease links, pruning its parent only
      when empty and preserving sibling stores' leases;
-   - calls `agent-director list` to rebuild the store at the binary's
+   - calls its sibling
+     [`ad-read.sh list`](architecture-test-harness.md#cli-reads-in-docker-cases-reusable-driver-helper)
+     to rebuild the store at the binary's
      current schema version (a fresh DB is created directly at that
      version, not migrated up from v1). It exits 1 if that fails.
 
@@ -25177,6 +25180,17 @@ temp-dir plan and a fake `db-reset.sh`, with no store or `sqlite3`; the
     vacuously.
   - `TestBareSqlite3Detection` pins which forms the guard flags and which
     it lets through.
+  - `TestNoBareReadVerbsInCasesOrDriver` rejects direct reads in cases and
+    driver scripts. `TestBareReadVerbDetection`, `TestReadGuardSources` and
+    `TestLiteralReadVerbDetection` pin shell wrappers, source selection and
+    JS/Python literal calls.
+- **`ad_read_test.go`** checks busy-only retries, the three-attempt minimum,
+  retries past it while the default time bound lasts, verbatim final
+  output/status, the single retry summary, argument preservation and refusal
+  of invalid timeouts or unsupported verbs before invoking the CLI.
+- **`busy_send_claude_test.go`** includes
+  `TestBusySendClaudeReadsRetryStoreBusy`, which checks busy-then-success
+  reads through the sourced `state()` and `delivery()` helpers.
 - **`sql_sh_test.go`** runs the scripts against a real held lock
   (`holdLock`: a `sqlite3` shell in exclusive locking mode inside `BEGIN
   EXCLUSIVE`):
@@ -26713,9 +26727,9 @@ The TLA+ model check has no workflow and no CI hook. It is an on-demand
 check that runs only through `make tla`, on the fast tier by default (see
 [Model check (`make tla`)](#model-check-make-tla)).
 
-No workflow runs `test/driver-scripts/` either: the guard against a bare
-`sqlite3` in a case, the `sql.sh` lock tests and the driver's re-run test
-run in `make test-sandbox` (see
+No workflow runs `test/driver-scripts/` either. Its guards against bare
+`sqlite3` and CLI reads in cases and driver scripts, the `sql.sh` lock tests,
+the `ad-read.sh` tests and the driver's re-run test run in `make test-sandbox` (see
 [Store access from a case: `sql.sh`](#store-access-from-a-case-sqlsh-reusable-driver-helper)).
 
 ### Audit standard

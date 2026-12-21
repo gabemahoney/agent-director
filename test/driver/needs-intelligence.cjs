@@ -53,14 +53,17 @@ function sql(statement, readonly = false) {
  return result.stdout.trim();
 }
 const parse = text => { try { return JSON.parse(text); } catch { return null; } };
-function call(verb, ...args) {
- const result = spawnSync('agent-director', [verb, ...args], {encoding: 'utf8'});
+function invoke(program, verb, ...args) {
+ const result = spawnSync(program, [verb, ...args], {encoding: 'utf8'});
  const lines = result.stderr.trim().split('\n').filter(Boolean);
  // A refusal is the JSON envelope on stderr; a result is the JSON on stdout.
  return {status: result.status, stdout: result.stdout, stderr: result.stderr, data: parse(result.stdout.trim()), envelope: lines.length ? parse(lines[lines.length - 1]) : null};
 }
+const call = (verb, ...args) => invoke('agent-director', verb, ...args);
+// b.ssm: reads share one retry boundary without copying its supported-verb list.
+const callRead = (verb, ...args) => invoke(path.join(__dirname, 'ad-read.sh'), verb, ...args);
 function read(verb, id) {
- const result = call(verb, '--instance-id', id);
+ const result = callRead(verb, '--instance-id', id);
  assert.equal(result.status, 0, `${verb} ${id}: ${result.stderr}`);
  assert.ok(result.data, `${verb} ${id}: no JSON result`);
  return result.data;
@@ -98,7 +101,7 @@ function observeCommit(verb, id) {
 
 // The driver initializes the store with the tested binary, never a schema dump.
 fs.mkdirSync(path.dirname(db), {recursive: true});
-assert.equal(call('list').status, 0, 'agent-director list could not open the store');
+assert.equal(callRead('list').status, 0, 'agent-director list could not open the store');
 const columns = table => sql(`SELECT name FROM pragma_table_info('${table}')`, true).split('\n');
 const needed = {
  permission_requests: ['owner_launch_token', 'owner_permission_epoch', 'admitted_at', 'fallback_at', 'fallback_basis'],
@@ -200,14 +203,14 @@ if (mode === 'public') {
   checkTrail(id);
  }
  const ids = rows.map(r => r.id).sort();
- const list = call('list', '--state', 'check_permission', '--limit', String(rows.length));
+ const list = callRead('list', '--state', 'check_permission', '--limit', String(rows.length));
  assert.equal(list.status, 0, list.stderr);
  assert.deepEqual(list.data.spawns.map(r => r.instance_id).sort(), ids, 'list --state check_permission');
  for (const row of list.data.spawns) {
   assert.equal(row.state, 'check_permission', `${row.instance_id} list: state`);
   assert.deepEqual(Object.keys(row).sort(), LIST_KEYS, `${row.instance_id} list: keys`);
  }
- const shown = call('list', '--state', 'needs_intelligence');
+ const shown = callRead('list', '--state', 'needs_intelligence');
  assert.equal(shown.status, 0, shown.stderr);
  assert.deepEqual(shown.data.spawns, [], 'list --state needs_intelligence');
  console.log(JSON.stringify({case: mode, timeout: TIMEOUT_S, shown: 'check_permission', clocks: rows.map(r => r.want.split('|')[1]), v: commits, list: list.data.spawns.length, needs_intelligence: 0, records: 0}));

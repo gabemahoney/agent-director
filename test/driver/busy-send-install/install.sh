@@ -70,13 +70,13 @@ rollout="$work/codex/sessions/2026/11/17/rollout-2026-11-17T00-00-00-$usid.jsonl
 mkdir -p "$(dirname "$rollout")"
 printf '{"type":"session_meta"}\n' >"$rollout"
 /opt/driver/pane-hook.sh --agent codex "$uid" "$(jq -cn --arg s "$usid" --arg p "$rollout" --arg w "$work" '{hook_event_name:"SessionStart",session_id:$s,transcript_path:$p,cwd:$w,source:"startup",model:"codex-stand-in"}')" >/dev/null
-agent-director get --instance-id "$uid" | jq -e '.state == "waiting" and .busy_send == "not_covered"' >/dev/null
+"$ad_read" get --instance-id "$uid" | jq -e '.state == "waiting" and .busy_send == "not_covered"' >/dev/null
 covered_spawn --cwd "$work" --instance-id "$rid" --relay-mode on --tmux-session-name "cd-install-r-$tag" >/dev/null
 rsid="$(cat /proc/sys/kernel/random/uuid)"
 printf '{}\n' >"$work/$rsid.jsonl"
 relay_payload() { jq -cn --arg e "$1" --arg s "$rsid" --arg p "$work/$rsid.jsonl" --arg w "$work" '{hook_event_name:$e,session_id:$s,transcript_path:$p,cwd:$w,source:"startup",model:"claude-stand-in",tool_name:"Bash",tool_input:{command:"true"}}'; }
 /opt/driver/pane-hook.sh --stderr-pipe "$rid" "$(relay_payload SessionStart)" >/dev/null
-agent-director get --instance-id "$rid" | jq -e '.state == "waiting"' >/dev/null
+"$ad_read" get --instance-id "$rid" | jq -e '.state == "waiting"' >/dev/null
 
 # MCP and the real Go Client are constructed before the no-install control.
 # They remain alive across staging, rename, process death, recovery and rollback.
@@ -113,10 +113,10 @@ phase() {
     cmp "$work/uncovered.want" "$work/uncovered" || fail 'uncovered input differed or was duplicated'
     # Every uncovered prompt supplied an owned fast turn and stopped again;
     # no later surface can bypass waiting-origin confirmation by staying busy.
-    agent-director get --instance-id "$uid" | jq -e '.state=="waiting" and .busy_send=="not_covered"' >/dev/null
+    "$ad_read" get --instance-id "$uid" | jq -e '.state=="waiting" and .busy_send=="not_covered"' >/dev/null
     starts="$(/opt/driver/sql.sh -readonly "$db" "SELECT turn_starts FROM spawns WHERE instance_id='$uid';")"
     [ "$starts" -eq "$(wc -l <"$work/uncovered.want")" ] || fail 'uncovered owned turn count differs'
-    agent-director get --instance-id "$id" | jq -e '.state=="working" and .busy_send=="covered"' >/dev/null
+    "$ad_read" get --instance-id "$id" | jq -e '.state=="working" and .busy_send=="covered"' >/dev/null
     agent-director version | jq -e --arg a "$initial" --arg b "$later" '.version==$a or .version==$b' >/dev/null
     "$initial_path" version | jq -e --arg a "$initial" '.version==$a' >/dev/null
 }
