@@ -428,7 +428,7 @@ export class ErrExperimentalAgentDisabled extends AgentDirectorError {}
 export class ErrAgentCapabilityUnsupported extends AgentDirectorError {}
 /** The pane-only launch has no explicit model. */
 export class ErrModelMissing extends AgentDirectorError {}
-/** A Template setting was refused. `errDetails` gives the setting and reason. Fix the Template or choose a compatible model before retrying. */
+/** A Template setting was refused. `errDetails` gives the setting and reason. For `unknown_value`, fix the setting in the Template. For `not_accepted_by_model` or `acceptance_unknown`, choose a model known to accept the setting or change the Template. An unchanged retry is refused again. Nothing was written or launched. */
 export class ErrAgentSettingRefused extends AgentDirectorError {}
 /** A required host credential is unset or empty in agent-director's environment. */
 export class ErrHostCredentialMissing extends AgentDirectorError {}

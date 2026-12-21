@@ -22,10 +22,12 @@ type SpawnResult struct {
 	// Nondeterministic when SpawnParams.InstanceID was empty — a
 	// UUID4 is minted per call.
 	InstanceID string `json:"instance_id"`
-	// PreTrust is what the launch's folder-trust pre-trust did, always one
-	// of three values (SR-22.6):
+	// PreTrust reports the launch's folder-trust outcome (SR-22.6).
+	// Pane-only agents always report skipped, regardless of NoPreTrust;
+	// no trust grant or trust-file write.
 	// Cursor grants no trust: failed by default (ACP pre-trust unsupported),
 	// skipped with NoPreTrust; never ok. Permission policy is independent.
+	// For Claude Code and Codex the three outcomes are:
 	//   - "ok": the folder trust took effect (a claude agent: the entry was
 	//     written to .claude.json; a codex agent: the launch carries the
 	//     folder trust and the hook-trust bypass).
@@ -366,8 +368,10 @@ func hasControlChar(id string) bool {
 //   - ErrModelMissing: a pane-only launch has no --model ID after template
 //     resolution; supply one explicit model in the form the agent requires.
 //   - ErrAgentSettingRefused: [AgentSettingRefusedDetails] gives the setting
-//     and reason. Fix the Template or choose a model known to accept the
-//     setting. An unchanged retry is refused again. Nothing is launched or written.
+//     and reason. For unknown_value, fix the setting in the Template.
+//     For not_accepted_by_model or acceptance_unknown, choose a model known
+//     to accept the setting or change the Template. An unchanged retry is
+//     refused again. Nothing is launched or written.
 //   - ErrHostCredentialMissing: a required host credential is unset or empty;
 //     set it in agent-director's own environment and restart an MCP server
 //     after changing it. Nothing is written or launched.

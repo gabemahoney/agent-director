@@ -22,6 +22,8 @@ import (
 // on the launch's command line.
 // Cursor has no validated ACP trust grant: its composition carries failed,
 // or skipped when opted out. This outcome never changes permission policy.
+// Pane-only launches always report skipped regardless of NoPreTrust, with
+// no trust grant or trust-file write.
 type PreTrustOutcome string
 
 const (
@@ -30,10 +32,11 @@ const (
 	// launch carries the folder trust and the bypass of Codex's hook review
 	// on its command line, so Codex should not stop at its folder-trust prompt.
 	PreTrustOK PreTrustOutcome = "ok"
-	// PreTrustSkipped: pre-trust was off for this launch (the spawn caller's
-	// opt-out, or for resume the opt-out the row records), so nothing was
-	// attempted and, for Codex, the launch carries neither the folder trust
-	// nor the bypass.
+	// PreTrustSkipped: no pre-trust was attempted. Pane-only launches always
+	// skip, regardless of NoPreTrust; no trust grant or trust-file write.
+	// For other agents it records the launch's opt-out (the spawn caller's,
+	// or the row's recorded choice on resume); for Codex the launch carries
+	// neither the folder trust nor the bypass.
 	PreTrustSkipped PreTrustOutcome = "skipped"
 	// PreTrustFailed: pre-trust was attempted and did not take effect. For
 	// Claude: the .claude.json file is missing, or could not be read, parsed
@@ -83,6 +86,8 @@ const envCodexHome = "CODEX_HOME"
 // prompt. It never returns an error and never fails a launch.
 // For Cursor it reports carried without any trust I/O: failed prints the
 // unsupported warning; skipped stays silent. Neither grants approval or trust.
+// For pane-only launches it always returns PreTrustSkipped regardless of
+// NoPreTrust, with no trust grant or trust-file write.
 func RunPreTrust(agent string, carried PreTrustOutcome, cwd string, extraEnv map[string]string, off bool, cfg config.PreTrust) PreTrustOutcome {
 	if IsPaneOnly(agent) {
 		return PreTrustSkipped

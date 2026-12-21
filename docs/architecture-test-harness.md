@@ -42,6 +42,54 @@ The leaf packages `codexfix` and `droidfix` keep equivalent locks locally.
 `codexfix` imports no test-support package and retains its existing TOML/UUID
 dependencies; `droidfix` is standard-library-only.
 
+## Droid settings and refusals (reusable test fixtures)
+
+Use temporary homes, isolated configuration and synthetic captures. Never
+read host settings or dump the process environment. See the
+[fake Droid program and Guard](architecture.md#droidfix-the-fake-droid-program-reusable-test-fixture).
+
+**Go** ([`droidfix`](../internal/testsupport/droidfix/droidfix.go))
+
+- API [spawn and reuse](../pkg/api/spawn_reuse_launch_test.go),
+  [make-template](../pkg/api/make_template_agent_test.go) and
+  [CLI/MCP parity](../cmd/agent-director/envelope_parity_test.go) tests must
+  use `droidfix.SettingRefusals`. The table pairs rejected arguments, values
+  and models with independently defined errors. Extend it for new cases.
+  Only `Save` rows apply to make-template.
+- [API refusal tests](../pkg/api/spawn_agent_test.go), including
+  [advice checks](../pkg/api/advice_follow_agent_test.go), and
+  [CLI/MCP parity tests](../cmd/agent-director/envelope_parity_test.go)
+  must use `(*droidfix.SettingRefusal).DisclosesInput` to scan all output
+  for `PRIVATE_` markers and model IDs from the Template and call. Join
+  separate streams, replies and logs with newlines so adjacent text cannot
+  hide a standalone `auto`. A nil row checks only markers.
+- [API reuse fixtures](../pkg/api/spawn_reuse_fixture_test.go) and CLI/MCP
+  parity tests must use `droidfix.SeedOverlay` to write the prior launch's
+  private overlay. It returns the path so tests can check that refused
+  reuse leaves the file intact.
+- API tests comparing overlays and checker inputs across launches must use
+  `(*droidfix.Program).CallsFrom`. It reads recorded calls from a zero-based
+  index without rereading earlier inputs.
+
+**TypeScript** ([smoke helpers](../pkg/ts-bun-client/test/internal/helper.ts)
+for [spawn and reuse](../pkg/ts-bun-client/test/smoke/spawn.test.ts)
+and [make-template](../pkg/ts-bun-client/test/smoke/make-template.test.ts))
+
+- Both suites must use `configureDroidRules` to seed the Guard's Path List
+  and configuration in `withTempHome`. Supply a Rule Set only for tests
+  that need the native rules check.
+- Spawn tests and `badSettingTemplates` must use `settingRefusal`. It
+  independently defines the expected `ErrAgentSettingRefused` class,
+  description and details for the four setting/reason pairs. Make-template
+  tests get these expectations through `badSettingTemplates`.
+- Both suites must use `badSettingTemplates` to check that malformed settings
+  and unknown values cause the same refusal on save and on spawn or reuse
+  with a hand-edited Template.
+- Both suites must use `expectPaneOnlyRefusal` to check the class, verb
+  (`spawn` for reuse), error name, details, expected description when supplied
+  and message format. It also checks that no planted private value appears
+  in the message.
+
 ## Codex goal-query and mixed-reader fixtures (reusable test fixtures)
 
 ### Goal queries

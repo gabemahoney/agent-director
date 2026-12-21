@@ -31,7 +31,10 @@ export function homeStore(home: string): string {
   return path.join(home, ".config", "agent-director", "state.db");
 }
 
-/** Seed the Guard's Path List. Only Rule Set tests opt in to the native rules check. */
+/**
+ * test/smoke/spawn.test.ts and test/smoke/make-template.test.ts must use this to seed the Guard's
+ * Path List in withTempHome. Supply a Rule Set only for tests that need the native rules check.
+ */
 export function configureDroidRules(home: string, rules?: object): string {
   const dir = path.dirname(homeStore(home));
   fs.mkdirSync(dir, { recursive: true });
@@ -49,7 +52,10 @@ export interface PaneOnlyRefusal {
   details?: { setting: string; reason: string };
 }
 
-/** The four SR-2.2 pairs use two different remedies on the wire. */
+/**
+ * test/smoke/spawn.test.ts and badSettingTemplates must use this for independent ErrAgentSettingRefused
+ * details and descriptions. test/smoke/make-template.test.ts gets them through badSettingTemplates.
+ */
 export function settingRefusal(...[setting, reason]:
   ["effort", "unknown_value" | "not_accepted_by_model" | "acceptance_unknown"] | ["autonomy_level", "unknown_value"]
 ): PaneOnlyRefusal {
@@ -61,6 +67,10 @@ export function settingRefusal(...[setting, reason]:
   };
 }
 
+/**
+ * test/smoke/spawn.test.ts and test/smoke/make-template.test.ts must use this to check the exact
+ * refusal class, verb, name, details and any expected description, and to scan the message for leaks.
+ */
 export function expectPaneOnlyRefusal(err: unknown, mode: "spawn" | "reuse" | "make-template", want: PaneOnlyRefusal): void {
   const verb = mode === "reuse" ? "spawn" : mode;
   expect(err, mode).toBeInstanceOf(want.error);
@@ -71,7 +81,10 @@ export function expectPaneOnlyRefusal(err: unknown, mode: "spawn" | "reuse" | "m
   expect(e.message, mode).not.toMatch(/PRIVATE_|\/caller\/settings\.json|claude-opus-5-5|glm-5\.3/);
 }
 
-// A hand edit must get the same refusal at launch as it would have on save.
+/**
+ * test/smoke/make-template.test.ts and test/smoke/spawn.test.ts must use these invalid settings
+ * to check for the same refusal on save and on launch of a hand-edited Template.
+ */
 export const badSettingTemplates: (PaneOnlyRefusal & { name: string; agent: string; args: string[] })[] = [
   ...["--reasoning-effort", "--autonomy-level"].flatMap((flag) => [
     ...[

@@ -272,7 +272,7 @@ agent's native settings merge.
 | `delivery` | Stated per-call value replaces the Template for that launch; omitted inherits; empty is invalid |
 | Maps (`extra_env`, `labels`) | Merge keys; per-call keys win |
 | `permissions.allow`, `deny`, `ask` | Concatenate template entries then per-call entries |
-| `agent_args` | Supplied per-call list replaces the template's entire list; otherwise inherit for the same agent |
+| `agent_args` | For Claude Code, Codex and Cursor, a supplied list replaces the template's entire list. Omit it to inherit arguments for the same agent. See [pane-only template rules](experimental.md#template-settings). |
 
 Omitted permission lists inherit unchanged. `extra_env` keys must be valid
 environment names; `HOME` and `AGENT_DIRECTOR_*` are reserved.
@@ -287,10 +287,15 @@ Choose the case-sensitive `claude`, `codex` or `cursor` through the call's
 `agent`, otherwise the template's. A template with `agent_args` must name
 its `agent`; those arguments are inherited only for that agent.
 
-An explicit empty `agent_args` list replaces the template on MCP and Go.
-On CLI and TypeScript an empty list counts as omitted. For another agent,
-supply replacement arguments or use its own template. See
+For another agent, supply replacement arguments or use its own template. See
 [input refusals](caller-contract.md#spawn-and-template-input-refusals).
+
+MCP and Go treat an explicit empty `agent_args` list as a replacement.
+The CLI and TypeScript treat it as omitted.
+
+For pane-only agents, an empty replacement leaves no model, so the launch
+is [refused](experimental.md#refusals). Overriding the model keeps the
+[matching template's settings](experimental.md#template-settings).
 
 ### Reserved per-invocation params
 

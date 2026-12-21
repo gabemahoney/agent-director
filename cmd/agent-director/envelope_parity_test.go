@@ -256,8 +256,13 @@ func TestEnvelopeParityDroidCallerRules(t *testing.T) {
 				t.Cleanup(srv.kill)
 				srv.initialize(t)
 				out, stderr, code := runSpawnCLI(t, home, fakeDir, append([]string{verb}, argv...)...)
+				reply := srv.callToolLine(t, tool, jsonOf(t, params))
+				srv.stop(t)
+				if tc.setting.DisclosesInput(out + "\n" + stderr + "\n" + reply + "\n" + srv.stderr.String()) {
+					t.Fatal("refusal disclosed a rejected input")
+				}
 				cli := assertOnlyEnvelope(t, out, stderr, code, tc.want)
-				mcp := srv.callTool(t, tool, jsonOf(t, params))
+				mcp := decodeMCPReply(t, reply)
 				if mcp.Result != nil || mcp.Error == nil || mcp.Error.Code != -32000 || mcp.Error.Data.ErrName != tc.want ||
 					mcp.Error.Data.ErrDescription != mcp.Error.Message ||
 					errnames.TrimNamePrefix(mcp.Error.Data.ErrName, mcp.Error.Message) != cli.ErrDescription {
@@ -282,10 +287,6 @@ func TestEnvelopeParityDroidCallerRules(t *testing.T) {
 					if json.Unmarshal(raw, &got) != nil || !reflect.DeepEqual(got, want) {
 						t.Errorf("%s err_details = %s, want %v", transport, raw, want)
 					}
-				}
-				srv.stop(t)
-				if strings.Contains(out+stderr+jsonOf(t, mcp)+srv.stderr.String(), "PRIVATE_") {
-					t.Fatal("refusal disclosed a rejected input")
 				}
 				if !reflect.DeepEqual(rowColumns(t, home, id), before) || len(listIDs(t, home, fakeDir)) != 1 {
 					t.Fatal("caller refusal changed rows")

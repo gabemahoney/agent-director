@@ -734,9 +734,9 @@ func passingDroidGuard(t *testing.T) *droidfix.Guard {
 	return g
 }
 
-// assertDroidOverlay pins every key and its order while allowing an opaque
-// command, whose execution is covered by the Guard command tests.
-func assertDroidOverlay(t *testing.T, data []byte, model, effort, level, rules string) string {
+// assertDroidOverlay pins every key in order and returns the Guard command.
+// Derive wantRules independently from the seeded rule and the launch token.
+func assertDroidOverlay(t *testing.T, data []byte, model, effort, level, wantRules string) string {
 	t.Helper()
 	var overlay struct {
 		Hooks struct {
@@ -762,8 +762,8 @@ func assertDroidOverlay(t *testing.T, data []byte, model, effort, level, rules s
 	if level != "" {
 		want += `,"sessionDefaultSettings":{"autonomyLevel":"` + level + `"}`
 	}
-	if rules != "" {
-		want += `,"permissionRules":` + rules
+	if wantRules != "" {
+		want += `,"permissionRules":` + wantRules
 	}
 	want += `,"hooks":{"hooksDisabled":false,"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":` + string(quoted) + `,"timeout":60}]}]}}`
 	if string(data) != want {

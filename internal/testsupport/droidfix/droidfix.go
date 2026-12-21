@@ -16,6 +16,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -52,7 +53,39 @@ type SettingRefusal struct {
 	Setting, Reason    string
 }
 
-// SettingRefusals pins b.bhh SR-1.3, SR-1.4 and SR-2.2 independently of spawn.
+// Match a bare auto model ID without flagging auto-retry or autonomy_level.
+var autoModelToken = regexp.MustCompile(`(^|[^A-Za-z0-9_-])auto($|[^A-Za-z0-9_-])`)
+
+// DisclosesInput checks for private markers and the row's model IDs.
+// API and CLI/MCP refusal tests must use it, joining separate outputs with newlines.
+// A nil row checks only markers.
+func (r *SettingRefusal) DisclosesInput(output string) bool {
+	if strings.Contains(output, "PRIVATE_") {
+		return true
+	}
+	if r == nil {
+		return false
+	}
+	for _, args := range [][]string{r.Template, r.Call} {
+		for i, arg := range args {
+			if arg != "--model" || i+1 == len(args) {
+				continue
+			}
+			model := args[i+1]
+			if model == "auto" {
+				if autoModelToken.MatchString(output) {
+					return true
+				}
+			} else if model != "" && strings.Contains(output, model) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// SettingRefusals supplies rejected arguments and independent expected errors.
+// API spawn, reuse and make-template tests and CLI/MCP parity tests must use it.
 func SettingRefusals() []SettingRefusal {
 	const (
 		model   = "claude-opus-5-5"
@@ -111,13 +144,18 @@ func SettingRefusals() []SettingRefusal {
 	unknown("off is not an effort", "effort", "--model", model, "--reasoning-effort", "off")
 	for _, tc := range []struct{ id, reason string }{{"auto", "not_accepted_by_model"}, {"PRIVATE_MODEL", "acceptance_unknown"}} {
 		for _, override := range []bool{false, true} {
-			name, id := "template ", tc.id
+			name, id := "template "+tc.reason, tc.id
 			var args []string
 			if override {
-				name, id, args = "override ", model, []string{"--model", tc.id}
+				name, id, args = "override "+tc.reason, model, []string{"--model", tc.id}
 			}
-			cases = append(cases, SettingRefusal{Name: name + tc.reason, Agent: "droid",
-				Template: []string{"--model", id, "--reasoning-effort", "medium"}, Call: args,
+			template := []string{"--model", id, "--reasoning-effort", "medium"}
+			if override && tc.id == "auto" {
+				name += " with both settings"
+				template = append(template, "--autonomy-level", "high")
+			}
+			cases = append(cases, SettingRefusal{Name: name, Agent: "droid",
+				Template: template, Call: args,
 				Error: "ErrAgentSettingRefused", Setting: "effort", Reason: tc.reason,
 				Description: "effort refused (" + tc.reason + "). Choose a model known to accept the setting or change the Template. Retrying without a change gives the same result."})
 		}
@@ -125,7 +163,8 @@ func SettingRefusals() []SettingRefusal {
 	return cases
 }
 
-// SeedOverlay gives a seeded old launch its private generated file.
+// SeedOverlay writes an old launch's private overlay and returns its path.
+// API reuse fixtures and CLI/MCP parity tests must use it to seed old overlays.
 func SeedOverlay(t *testing.T, configDir, storeID, token string) string {
 	t.Helper()
 	path := filepath.Join(configDir, "launch", storeID, token, "droid-settings.json")
@@ -228,8 +267,8 @@ func (p *Program) Calls(t *testing.T) []Call {
 	return p.CallsFrom(t, 0)
 }
 
-// CallsFrom reads records starting at the given zero-based invocation, so a
-// sequence of launches can check each input without rereading earlier files.
+// CallsFrom returns recorded calls starting at index first (zero for Calls).
+// API tests must use it to check overlays and checker inputs across launches.
 func (p *Program) CallsFrom(t *testing.T, first int) []Call {
 	t.Helper()
 	var calls []Call

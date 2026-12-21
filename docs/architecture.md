@@ -12675,11 +12675,11 @@ Codex arguments already refused by `Validate`. The complete request passes
 `spawn.CheckCreateSize` with the production tmux client before launch files,
 pre-trust or `ResetForReuse`; a refusal is `ErrInvalidFlags` with the prior
 row unchanged. See [Launch identity](#launch-identity) for size accounting.
-After launch-file preparation,
-`spawn.RunPreTrust` runs for the new request's cwd and extra env, following
-this call's own `no_pre_trust`. It never refuses; its outcome is the
-result's `pre_trust`. A reset that then loses its race leaves the
-trust entry written, which is harmless.
+After launch-file preparation, `spawn.RunPreTrust` takes the new request's
+cwd, extra env and `no_pre_trust`. It never refuses the launch. Pane-only
+reuse always reports [`pre_trust` as `skipped`](#workspace-trust-pre-write).
+If the reset loses its race, any Claude Code trust entry written stays in
+place. This is harmless because the entry only marks the folder trusted.
 
 **Must use:** every reuse path uses `ReadForReuse`, `ResetForReuse` and
 `RestoreAfterFailedReuse`, passing the examined snapshot and raw
@@ -12819,33 +12819,31 @@ created or one you trust?" modal the first time it sees a new cwd. The
 modal blocks before `SessionStart` fires, so a Spawn into a fresh cwd
 sits in `pending` until something answers the modal.
 
-Every launch attempts the selected agent's pre-trust through one shared step,
+**Must use:** any launch path, current or future, must call
 `spawn.RunPreTrust(agent, carried, cwd, extraEnv, off, cfg)` in
-`internal/spawn/pretrust.go`. For a Claude agent it is
-`spawn.PreTrust(cwd, extraEnv, off, cfg)`, the write of `.claude.json`
-that most of this section describes; for a Codex agent it writes nothing
-(see "The Codex half" below). Cursor carries composition's `failed` for the
-unsupported attempt or `skipped` for `NoPreTrust`; it grants no validated trust,
-reads/writes no native auth/config and adds no bypass. `ComposeLaunch` and
-reuse's reset save the call's choice; `ComposeRelaunch` uses the saved value.
-Resume move/restore preserve it, and reuse's `RawLife` restoration restores
-the prior value on a guarded failure. Only the next spawn/reuse replaces the
-choice. Mandatory reporting, readiness and permission/question policy are
-independent of this best-effort outcome. A
-plain `spawn` (`spawn.Launch`, with the resolved cwd, extra env and
-`NoPreTrust`), a reuse (`reuseChangeAndLaunch` in
-`pkg/api/spawn_reuse.go`, with the new request's cwd, extra env and this
-call's `NoPreTrust`) and `resume` (`resumeAfterJsonl` in
-`pkg/api/resume.go`, with the row's cwd, extra env and recorded
-`NoPreTrust`). Each passes the loaded config's `[pre_trust]` table
-(`config.PreTrust`) as `cfg`, which sets the lock wait (see "Config lock"
-below). **Must use:** any launch path, current or future,
-pre-trusts by calling `spawn.RunPreTrust`, which picks the agent's
-step; do not call `PreTrust` or `preTrustCwd` from a launch path
-directly or write `.claude.json` any other way. The step returns a
-`PreTrustOutcome` (`ok`, `skipped`, `failed`) and never returns an
-error; every caller carries it into its result as `pre_trust` (see "The
-`pre_trust` result field" below).
+`internal/spawn/pretrust.go`. It returns a `PreTrustOutcome` (`ok`, `skipped`
+or `failed`), never an error. Callers report it as `pre_trust`. The outcome
+doesn't affect mandatory reporting, readiness or how the agent handles
+permissions and questions.
+
+- Pane-only launches always return `skipped`, regardless of `no_pre_trust`.
+  They grant no trust and write no trust file.
+- For Claude Code, `spawn.PreTrust(cwd, extraEnv, off, cfg)` attempts to
+  write the trust entry in `.claude.json` unless the caller opted out.
+  Launch paths must never call `PreTrust` or `preTrustCwd` directly or
+  write `.claude.json` another way.
+- For Codex, the step reports the outcome used to compose the command
+  line and writes nothing (see "The Codex half" below).
+- For Cursor, agent-director doesn't support ACP pre-trust. Composition
+  supplies `failed` by default or `skipped` on opt-out. The step grants no
+  trust or approval, leaves native auth and config unread and unchanged,
+  and adds no bypass.
+
+Plain spawn (`spawn.Launch`) and reuse (`reuseChangeAndLaunch` in
+`pkg/api/spawn_reuse.go`) pass the new request's resolved cwd, extra env
+and `NoPreTrust`. Resume (`resumeAfterJsonl` in `pkg/api/resume.go`) takes
+all three from the row. Each passes the loaded `[pre_trust]` table
+(`config.PreTrust`) as `cfg` to set the lock wait (see "Config lock" below).
 
 Placement: pre-trust runs after every check that can refuse the launch
 without a write, and immediately before the write that begins the
@@ -12854,19 +12852,14 @@ compose and `--settings` synthesis), the reset for a reuse (after its
 pre-check, lookup and new-name pre-check, token and `ComposeLaunch`),
 the move to `pending` for `resume` (after its guards, transcript search,
 control-character check, socket resolution, pre-launch lookup, token and
-`ComposeRelaunch`). A launch refused before pre-trust writes no trust
-entry. A launch refused after it (a `spawn` whose insert collides with a
-row inserted by a race after its collision pre-check, a reuse
-whose reset finds the row changed or gone or fails in the store, a
-`resume` whose move finds the row changed or gone) leaves the entry
-written, which is harmless: it only marks the folder trusted. Because pre-trust runs before the launch-start
-write, it never lengthens the window between the launch start and the
-create.
+`ComposeRelaunch`). A refusal before pre-trust writes no trust entry.
+If the insert, reset or move then fails, any Claude Code trust entry
+already written stays in place. This is harmless because the entry only
+marks the folder trusted. Running pre-trust before the launch-start write
+keeps it out of the interval between launch start and session creation.
 
-The step resolves the target `.claude.json` (`claudeJSONFor`) from the
-launch's extra env `CLAUDE_CONFIG_DIR` only, never agent-director's
-environment. A spawn's or reuse's extra env already holds an
-inherited value (below):
+For Claude Code, `claudeJSONFor` looks up `CLAUDE_CONFIG_DIR` only in the
+launch's extra env, which already includes any inherited value.
 
 - Absent or empty: the operator's `~/.claude.json`, from
   agent-director's own nonempty absolute `HOME` through `layout.HomeDir`.
@@ -13079,38 +13072,27 @@ a different lock. A Claude Code write on that path can still drop the
 trust entry, and the agent may then stop at the folder-trust prompt.
 
 `no_pre_trust` (`--no-pre-trust` on the CLI, `SpawnParams.NoPreTrust` in
-Go) opts out for callers that
-explicitly want the human-in-the-loop trust dialog — e.g. spawning into
-a directory handed in by an untrusted caller. The flag defaults off, so
-pre-trust is the default behavior. With the opt-out, `PreTrust` attempts
-nothing, touches no file and prints nothing.
+Go) defaults to false. Set it to leave folder trust to the human, for
+example when an untrusted caller supplies the directory. On opt-out,
+`PreTrust` touches no file and prints nothing.
 
-The choice is recorded on the row at the spawn's pending insert
-(`no_pre_trust`, see [internal/store](#internalstore)), and every
-`resume` until the next spawn or reuse honours it: `resume` passes the recorded
-`NoPreTrust` as `off`, so over an opt-out it attempts no pre-trust and
-writes no trust entry. The move to `pending` and the restore after a
-failed launch keep the column, so a retry after a restored launch
-failure honours it too. `resume` has no pre-trust parameter, and no
-resume parameter or setting turns pre-trust back on over a recorded
-opt-out; the next spawn or reuse supplies a new choice. Rows from before this release carry the column's default
-(pre-trust allowed), so their `resume` pre-trusts whatever their
-original spawn chose.
+`ComposeLaunch` records the caller's choice in the row's `no_pre_trust`
+field ([internal/store](#internalstore)), even for pane-only launches.
+The pending insert or reuse reset saves it. Reuse always takes the new
+call's choice, even when it keeps the same life. If a failed reuse restores
+the previous `RawLife`, it restores the previous choice too.
 
-A reuse is a new spawn call: it pre-trusts through the same shared step
-by its own call's `no_pre_trust`, whatever an earlier launch chose, and its
-reset records that choice on the row (SR-18.13, SR-22.6), including when
-it keeps the life. Every `resume` until the next spawn or reuse follows
-it. A failed reuse's applied restore writes the previous choice back.
+Pane-only agents cannot resume. For the other agents, `ComposeRelaunch`
+uses the saved choice and `resume` passes it as `off`. No resume parameter
+or setting overrides it. The move to `pending` and any restore after
+failure preserve it for retries. Rows predating the column use its default
+(pre-trust allowed).
 
-Pre-trust is best effort on both verbs: a failure never fails the
-launch. When the write cannot be made (the launch's
-`CLAUDE_CONFIG_DIR` is set but not an absolute path, or the resolved
-file does not exist, as on a fresh Claude Code install or a fresh
-`CLAUDE_CONFIG_DIR`, or it cannot be read, parsed or written, or its
-lock cannot be taken, stays held by another process through the
-`lock_wait_seconds` wait, was held too long to write under, or was taken
-over by another process before the write), `PreTrust` returns `failed` and
+For Claude Code, `PreTrust` can fail if `CLAUDE_CONFIG_DIR` is unusable
+or the file is missing (as on a fresh install), unreadable, invalid or
+unwritable. It also fails if it cannot acquire the lock within
+`lock_wait_seconds`, holds it too long or loses it before the write.
+In each case `PreTrust` returns `failed` and
 prints one line to stderr (`preTrustWarn`): `agent-director: pre-trust
 failed for <path> (<reason>); the agent may stop at Claude Code's
 folder-trust prompt`, with the reason "file does not exist" for a
@@ -13127,34 +13109,25 @@ value other than the launch's `CLAUDE_CONFIG_DIR`. The launch
 proceeds, and the agent may wait at the trust dialog.
 
 **The `pre_trust` result field.** Every successful `spawn` and `resume`
-result carries `pre_trust`, always exactly one of three values:
+result carries one of three values.
 
-- `ok`: the folder trust took effect (Claude: the entry was written to
-  `.claude.json`; Codex: the launch carries the folder trust and the
-  hook-trust bypass).
-- `skipped`: pre-trust was off for this launch, so nothing was attempted.
-  For `spawn`, a reuse included, the caller passed `no_pre_trust`. For
-  `resume`, the row records that the latest spawn or reuse
-  opted out; this holds until the next spawn or reuse, including a retry after a launch failure
-  whose row was restored.
-- `failed`: pre-trust was attempted and the entry was not written (the
-  `.claude.json` file is missing, or could not be read, parsed or
-  written, its lock held by another process included, or the launch's
-  `CLAUDE_CONFIG_DIR` is set but not an absolute path, so no file
-  was touched). The launch still proceeds, and the agent may stop at
-  Claude Code's folder-trust prompt. For Codex: the extra env's
-  `CODEX_HOME` is set but not an absolute path, and the launch carries
-  neither the folder trust nor the bypass.
+- `ok` means Claude Code's trust entry was written to `.claude.json` or
+  the Codex command line carries folder trust and the hook-trust bypass.
+- `skipped` means no pre-trust was attempted. Pane-only launches always
+  skip without granting trust or writing a trust file, regardless of
+  `no_pre_trust`. Other agents skip when the spawn or reuse caller opts
+  out, or when `resume` reads that opt-out from the row.
+- `failed` means Claude Code's trust entry could not be written, a relative
+  `CODEX_HOME` prevented both trust and the bypass for Codex, or ACP
+  pre-trust was unsupported for Cursor.
 
-A `failed` pre-trust never fails the launch; a launch that fails returns
-its error, not a result. The value is the `PreTrustOutcome` the shared
-step returned, carried unchanged into the result by both verbs
-(`string(outcome)` in `pkg/api`'s `runSpawn`, `reuseChangeAndLaunch` and
-`resumeAfterJsonl`);
-it is never recomputed from the file. The standard-error warning line
-above is printed only for `failed`, uses the same word, and is for humans
+A `failed` outcome never stops a launch. If the launch itself fails,
+the caller gets only the error. Both verbs return the shared step's
+`PreTrustOutcome` unchanged (`string(outcome)` in `pkg/api`'s `runSpawn`,
+`reuseChangeAndLaunch` and `resumeAfterJsonl`). They never recompute it
+from the file. Only `failed` prints a warning to standard error for humans
 at the CLI. Callers read the field on every surface (CLI, MCP, Go,
-TypeScript); standard error never reaches an MCP caller. The field is
+TypeScript). Standard error never reaches an MCP caller. The field is
 declared in the manifest's `spawn` and `resume` result fields (with its
 allowed values), as Go `SpawnResult.PreTrust` and `ResumeResult.PreTrust`
 (a plain `string`; `pkg/api` exports no type or constant for it) and as
@@ -23383,12 +23356,10 @@ adds it here.
   agent's next applied hook clears it (SessionStart moves the row to
   `waiting`, a UserPromptSubmit to `working`). `unreported` never replaces
   a `provenance_conflict` note.
-- Every successful launch reports `pre_trust` (`ok`, `skipped` or
-  `failed`). agent-director never pre-trusts over an opt-out: a spawn,
-  reuse included, follows its own call's `no_pre_trust`, and `resume`
-  follows the choice recorded by the latest spawn or reuse, until the
-  next spawn or reuse; a row from before this release has pre-trust allowed, the
-  column's default (see [Workspace-trust pre-write](#workspace-trust-pre-write)).
+- Every successful launch reports [`pre_trust`](#workspace-trust-pre-write)
+  (`ok`, `skipped` or `failed`). Pane-only launches always report `skipped`.
+  Other agents skip when the spawn or reuse caller sets `no_pre_trust`.
+  Resume honors the latest saved choice.
   A result without `pre_trust` comes from a binary older than this
   release.
 - A reuse starts a fresh conversation with no memory of the old conversation.
@@ -27301,6 +27272,7 @@ In-process tests install `Path` through the launch selector seam; built CLI
 tests use the real Guard. For real path decisions, reuse
 [toolguardfix's decoys](#toolguardfix-decoy-paths-reusable-test-fixture).
 Reuse `RuleSet(id)` for valid rules and `ReadEnv(t, path)` for environment captures; the package comment documents the same fixture.
+See [Droid settings and refusals](architecture-test-harness.md#droid-settings-and-refusals-reusable-test-fixtures).
 
 ### codexfix: Codex's own files and launch command (reusable test fixture)
 

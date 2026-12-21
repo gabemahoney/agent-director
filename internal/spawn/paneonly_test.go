@@ -70,6 +70,15 @@ func TestPaneOnlyCompositionAndPreTrust(t *testing.T) {
 				if checked, err := ResolveDroidRules(r, cfg); err != nil || !reflect.DeepEqual(checked, r) {
 					t.Fatalf("Rule Set step with none configured: %+v, %v", checked, err)
 				}
+				if agent == "droid" {
+					// A checked Guard and raw --model must not replace validated settings.
+					unvalidated := r
+					unvalidated.droidSettings = droidSettings{}
+					got, err := ComposeLaunch(unvalidated, cfg)
+					if !errors.Is(err, ErrModelMissing) || len(got.Create.Command) != 0 || len(got.Files) != 0 {
+						t.Fatalf("compose without validated settings: %v, command=%q files=%v", err, got.Create.Command, got.Files)
+					}
+				}
 				c, err := ComposeLaunch(r, cfg)
 				if err != nil {
 					t.Fatal(err)

@@ -643,9 +643,11 @@ export interface SpawnParams extends AgentDefaultParams {
    * folder trust and the hook-trust bypass on the launch's command line (no file is
    * written). Cursor grants no trust: default false reports `failed` (ACP
    * pre-trust unsupported); true reports `skipped`. Permission policy is independent.
-   * The choice is recorded on the row until the next spawn or reuse,
-   * and every `resume` follows it. The result then reports
-   * `pre_trust: "skipped"`. Default false.
+   * Pane-only agents always report `"skipped"`, regardless of `no_pre_trust`;
+   * no trust grant or trust-file write. Pane-only rows cannot resume.
+   * The row records the choice until the next spawn or reuse. Setting this
+   * option gives `pre_trust: "skipped"` on spawn and on every supported
+   * `resume`. Default false.
    */
   no_pre_trust?: boolean;
   /** Explicit tmux session name. Auto-derived when absent. */
@@ -690,6 +692,8 @@ export interface SpawnResult {
   /** The id the new Spawn is tracked under. */
   instance_id: string;
   /**
+   * Pane-only agents always report `"skipped"`, regardless of `no_pre_trust`;
+   * no trust grant or trust-file write.
    * Cursor grants no trust: `"failed"` by default (ACP pre-trust unsupported),
    * `"skipped"` with `no_pre_trust`; never `"ok"`. Permission policy is independent.
    * For Claude/Codex, what the launch's folder-trust pre-trust did. `"ok"`: the folder trust took effect
@@ -934,6 +938,10 @@ export interface GetResult {
   tmux_session_name: string;
   /** The tmux socket the row's launch uses; omitted when the row has no recorded socket. */
   tmux_socket?: string | null;
+  /**
+   * Recorded launch arguments. Pane-only Template settings may be delivered
+   * separately and omitted from this list.
+   */
   agent_args: string[];
   relay_mode: string;
   /**

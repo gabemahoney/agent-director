@@ -179,7 +179,7 @@ func assertSettingRefusal(t *testing.T, tc droidfix.SettingRefusal, err error, l
 			t.Errorf("unexpected err_details: %s", jsonOf(t, details))
 		}
 	}
-	if strings.Contains(errText(err)+jsonOf(t, details)+logs, "PRIVATE_") {
+	if tc.DisclosesInput(errText(err) + "\n" + jsonOf(t, details) + "\n" + logs) {
 		t.Fatal("setting refusal leaked rejected input")
 	}
 }

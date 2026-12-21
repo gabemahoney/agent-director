@@ -588,11 +588,11 @@ func TestDroidRulesReadAtEachLaunch(t *testing.T) {
 	launched := func(id string, n int, operatorID string) {
 		t.Helper()
 		token, _ := e.columns(t, id).LaunchToken.(string)
-		calls, creates := fake.Calls(t), e.rec.SocketCallsOf(tmux.CallCreate)
-		if len(calls) != n+1 || len(creates) != n+1 {
-			t.Fatalf("launch %d: %d checks, %d creates", n, len(calls), len(creates))
+		calls, creates := fake.CallsFrom(t, n), e.rec.SocketCallsOf(tmux.CallCreate)
+		if len(calls) != 1 || len(creates) != n+1 {
+			t.Fatalf("launch %d: %d new checks, %d total creates", n, len(calls), len(creates))
 		}
-		input, command := string(calls[n].Input), creates[n].Command
+		command := creates[n].Command
 		if len(command) != 3 || command[0] != fake.Path || command[1] != "--settings" {
 			t.Fatalf("launch %d command %q; want the checked program with its overlay", n, command)
 		}
@@ -600,10 +600,11 @@ func TestDroidRulesReadAtEachLaunch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertDroidOverlay(t, overlay, "model", "", "", input)
-		if !strings.Contains(input, `"id":"agent-director/`+token+`/`+operatorID+`"`) || tokens[token] {
-			t.Fatalf("launch %d checked %s; want rule %s under its own new token %s", n, input, operatorID, token)
+		wantRules := droidfix.RuleSet("agent-director/" + token + "/" + operatorID)
+		if input := string(calls[0].Input); input != wantRules || tokens[token] {
+			t.Fatalf("launch %d checked %s; want %s under a fresh token", n, input, wantRules)
 		}
+		assertDroidOverlay(t, overlay, "model", "", "", wantRules)
 		tokens[token] = true
 	}
 
@@ -705,11 +706,11 @@ func TestDroidTemplateSettingOverlays(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		checked := string(checks[0].Input)
-		if !strings.Contains(checked, `"id":"agent-director/`+token+`/tail"`) {
-			t.Fatalf("wrong rules for this launch: %s", checked)
+		wantRules := droidfix.RuleSet("agent-director/" + token + "/tail")
+		if checked := string(checks[0].Input); checked != wantRules {
+			t.Fatalf("checked rules = %s, want %s", checked, wantRules)
 		}
-		command := assertDroidOverlay(t, data, wantModel, effort, level, checked)
+		command := assertDroidOverlay(t, data, wantModel, effort, level, wantRules)
 		if baseline == "" {
 			baseline = command
 		}
@@ -1701,11 +1702,15 @@ func TestDroidGuardReadAtEachLaunch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rulesCalls := fake.Calls(t)
-		if len(rulesCalls) != i+1 || rulesCalls[i].Env["PATH"] != path || rulesCalls[i].Env["CALLER_TAG"] != "kept" {
+		rulesCalls := fake.CallsFrom(t, i)
+		if len(rulesCalls) != 1 || rulesCalls[0].Env["PATH"] != path || rulesCalls[0].Env["CALLER_TAG"] != "kept" {
 			t.Fatal("Rule Set lookup/probe did not use the current launch environment")
 		}
-		command := assertDroidOverlay(t, data, "model", "", "", string(rulesCalls[i].Input))
+		wantRules := droidfix.RuleSet("agent-director/" + row.Identity.Token + "/tail")
+		if checked := string(rulesCalls[0].Input); checked != wantRules {
+			t.Fatalf("checked rules = %s, want %s", checked, wantRules)
+		}
+		command := assertDroidOverlay(t, data, "model", "", "", wantRules)
 		if !strings.Contains(command, "'"+entry+"'") {
 			t.Fatalf("stale overlay command: %s", command)
 		}

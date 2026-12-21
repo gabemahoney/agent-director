@@ -104,8 +104,14 @@ type mcpReply struct {
 	} `json:"error"`
 }
 
-// request writes one request line and returns its reply, bounded by surfaceDeadline.
+// request writes one request line and decodes its reply.
 func (s *serveSession) request(t *testing.T, line string) mcpReply {
+	t.Helper()
+	return decodeMCPReply(t, s.requestLine(t, line))
+}
+
+// requestLine writes one request and waits for the full reply line, bounded by surfaceDeadline.
+func (s *serveSession) requestLine(t *testing.T, line string) string {
 	t.Helper()
 	if _, err := io.WriteString(s.in, line); err != nil {
 		t.Fatalf("write request: %v", err)
@@ -115,15 +121,21 @@ func (s *serveSession) request(t *testing.T, line string) mcpReply {
 		if !ok {
 			t.Fatalf("serve closed stdout before replying to %q", line)
 		}
-		var r mcpReply
-		if err := json.Unmarshal([]byte(raw), &r); err != nil {
-			t.Fatalf("parse reply %q: %v", raw, err)
-		}
-		return r
+		return raw
 	case <-time.After(surfaceDeadline):
 		t.Fatalf("no reply within %v to %q", surfaceDeadline, line)
 	}
-	return mcpReply{}
+	return ""
+}
+
+// decodeMCPReply parses the reply fields used by typed assertions.
+func decodeMCPReply(t *testing.T, raw string) mcpReply {
+	t.Helper()
+	var r mcpReply
+	if err := json.Unmarshal([]byte(raw), &r); err != nil {
+		t.Fatalf("parse reply %q: %v", raw, err)
+	}
+	return r
 }
 
 // initialize checks the MCP initialize request is answered.
@@ -137,8 +149,14 @@ func (s *serveSession) initialize(t *testing.T) {
 // callTool calls the MCP tool name with args, a JSON object, and returns its reply.
 func (s *serveSession) callTool(t *testing.T, name, args string) mcpReply {
 	t.Helper()
+	return decodeMCPReply(t, s.callToolLine(t, name, args))
+}
+
+// callToolLine returns the original tool reply line for disclosure checks.
+func (s *serveSession) callToolLine(t *testing.T, name, args string) string {
+	t.Helper()
 	s.nextID++
-	return s.request(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q,"arguments":%s}}`+"\n",
+	return s.requestLine(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q,"arguments":%s}}`+"\n",
 		s.nextID, name, args))
 }
 

@@ -22,9 +22,14 @@ receives no reports from them. A supervisor reads each agent's pane.
   sources for the defaults, each Effort and each level. For a model and Effort
   pair the pinned list rejects, start Droid directly with the Guard, check
   whether the footer shows a different Effort from `/settings` and verify that
-  the Guard still blocks a protected read. At High, check that a command which
-  prompts at the default runs without asking, the Guard blocks worker and
-  subagent reads of protected files, `ask` prompts and `block` refuses.
+  the Guard still blocks a protected read.
+
+  To compare Autonomy Levels, first confirm a level below High in the footer.
+  Verify that a harmless command with no matching rule prompts for approval
+  and decline it. At High, check that the same command runs without asking
+  under otherwise identical conditions. Also verify at High that the Guard
+  blocks worker and subagent reads of protected files, `ask` prompts and
+  `block` refuses.
 - For OpenCode's pin and host-key setup, see [Supervising OpenCode](#supervising-opencode).
 - `install.sh` neither discovers nor counts these agents; the install still needs one
   of the agents in [Requirements](install.md#requirements).
@@ -72,18 +77,26 @@ agent-director read-pane --instance-id "$id"
 The row stays `pending` through startup, work, prompts and idle. Tell these
 apart from the pane, at a cost in supervision tokens.
 
-1. **Running settings.** Before assigning work, check the pane footer.
-   Match the model to the display name `droid exec --help` gives for the
-   requested ID. Check the Effort beside it (for example `Opus 5.5 (High)`)
-   and the Autonomy Level on the left above the input box (`Auto (Med)` for
-   Medium) against the [Template](#template-settings) or Droid's defaults.
+1. **Running settings.** If a trust prompt blocks the footer, `/settings` or
+   `/hooks`, follow step 2 and return here if you accept. Complete every
+   check before assigning work.
 
-   In `/settings`, open **Session Defaults**. Look for
-   `[overridden by runtime --settings flag]` on each setting the Template
-   supplies. For an unset setting, that tag must be absent and the footer
-   must match the value in `/settings`. On the checked installation, the
-   defaults were `High` (no tag) for Opus 5.5's Effort and `Low [org default]`
-   for autonomy. The **Effective** tab in `/hooks` shows the Guard.
+   Match the footer's model to the display name `droid exec --help` gives for
+   the requested ID. Check the Effort beside it (for example `Opus 5.5 (High)`)
+   and the Autonomy Level on the left above the input box. Droid shows
+   `xhigh` Effort as `Extra high` and `medium` autonomy as `Auto (Med)`.
+
+   In `/settings`, open **Session Defaults**. Both values must match the
+   footer. For each setting the [Template](#template-settings) supplies,
+   check for its value and `[overridden by runtime --settings flag]`.
+   For each omitted setting, that tag must be absent.
+
+   On the checked installation, the defaults were `High` (no tag) for
+   Opus 5.5's Effort and `Low [org default]` for autonomy. A user default
+   can set autonomy to `High` without a tag. Check both effective values
+   against the levels you intend, even if the displays agree.
+
+   Confirm the Guard appears on the **Effective** tab in `/hooks`.
    **On any mismatch, stop and `kill` the worker.**
 
    A successful spawn doesn't confirm the running settings. Droid can silently
@@ -131,9 +144,18 @@ For a fresh conversation on the same ID, follow the
 [live-row safeguards](caller-contract.md#caller-contract), then launch again
 and repeat the running settings check. There is no `pause` or `resume`.
 
+To keep a Template's settings, name it again. The row records only
+`--model ID` in `agent_args`. Replaying those arguments alone loses the
+Template's Effort and Autonomy Level, even an explicit `off`. This example
+assumes you saved the [`droid-review` Template below](#template-settings).
+
 ```sh
-agent-director spawn --instance-id "$id" --reuse-finished --cwd "$PWD" --agent droid -- --model "$model"
+agent-director spawn --instance-id "$id" --reuse-finished --cwd "$PWD" --template droid-review
 ```
+
+If you overrode the Template's model, append `-- --model "$model"` with the
+same model ID. If you launched without a Template, replace
+`--template droid-review` with `--agent droid -- --model "$model"`.
 
 Unavailable: lifecycle states, delivery and task-success proof, permission
 relay, structured questions, context, subagent and spend readings.
@@ -150,10 +172,9 @@ A Droid launch takes reasoning Effort and Autonomy Level only from a
 Droid Template's `agent_args`.
 
 **Confirm `maxAutonomyLevel` with your Droid organisation's administrator.**
-Droid 1.5.0 doesn't display this cap anywhere, including `/settings` and
-`/status`. Never set a Template above it. Droid enforces the cap even on
-runtime overlays. agent-director neither reads the undocumented managed
-settings cache nor refuses a launch for exceeding the cap.
+Droid 1.5.0 doesn't show the cap in `/settings` or `/status`. Never set a
+Template above it. Droid enforces the cap even on runtime overlays.
+agent-director doesn't refuse an above-cap launch before startup.
 
 If your organisation allows Medium, save a Template with High Effort and
 Medium autonomy using `make-template`.
@@ -199,11 +220,12 @@ then [refused](#refusals). Without an Effort, agent-director passes the model
 ID to Droid without checking the list. Autonomy Level needs no model check.
 
 For an omitted setting or a launch without a Template, Droid uses its own
-[session defaults](#supervising-droid). [Factory's auto-run guide](https://docs.factory.com/autonomy-and-safety/auto-run)
-explains what each level permits without asking. Even at High, the Guard
-still blocks protected calls and the operator's `ask` and `block` rules
-still apply. Subagents inherit the level unless Droid's
-`subagentAutonomyLevel` overrides it.
+[session defaults](#supervising-droid). Subagents inherit the level unless
+Droid's `subagentAutonomyLevel` overrides it.
+
+See [Factory's auto-run guide](https://docs.factory.com/autonomy-and-safety/auto-run)
+for what each level permits without asking and [Rule Set limits](#rule-set-limits)
+for how the Guard and the operator's `ask` and `block` rules apply at every level.
 
 ## Droid secret paths
 
@@ -416,17 +438,26 @@ never a persistent "always allow" choice.
   and one for `git clean` misses `git cleanup`. Block rules cover only the
   listed spellings, so another path, wrapper or alias for the same program
   can bypass them.
-- Droid's effective Autonomy Level governs uncovered commands and non-shell
-  reads and edits outside [Guard-protected paths](#droid-secret-paths).
-  Higher levels allow more of both without asking. For example, a worker
-  may run tests on the host using a spelling the operator's block rules miss.
-- At Low or higher, workers can edit unprotected non-system files such as
-  configuration and wrappers without asking. A test file can change after a
+
+In Normal Mode, the effective Autonomy Level governs what Droid can do
+without asking.
+
+- Even at Off, Droid can use built-in read tools and run commands allowed by
+  policy.
+- At Low or higher, Droid can also create, edit and patch unprotected non-system
+  files such as configuration and wrappers. A test file can change after a
   wrapper checks it, or repository settings can add a git filter or
   text-conversion program after a check.
-- The Guard supplies the path checks and AskUser block. Neither the Guard nor
-  the Rule Set is an operating-system sandbox or a guarantee against arbitrary
-  commands.
+- At Low, Droid can run low-risk commands with no matching rule and low-risk
+  MCP tools. Medium and High each raise that risk threshold.
+- At Medium or High, a worker may run tests on the host using a spelling
+  the operator's block rules miss.
+
+At every level, the [Guard](#droid-secret-paths) still blocks protected calls
+and AskUser. The operator's `ask` rules still require approval and `block`
+rules reject the command. Droid's safety and sandbox checks can prompt
+separately. Neither the Guard nor the Rule Set is an operating-system sandbox
+or a guarantee against arbitrary commands.
 
 ## Supervising OpenCode
 

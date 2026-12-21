@@ -56,7 +56,7 @@ func TestAdviceFollow_A27_EnablePaneOnlyAgent(t *testing.T) {
 // A38: "Fix the setting in the Template." or "Choose a model known to accept the setting or change the Template."
 func TestAdviceFollow_A38_DroidSettingRefused(t *testing.T) {
 	// Serial: it sets HOME, replaces Guard selection and snapshots the shared trail.
-	adviceAssertGoDoc(t, "spawn.go", "Spawn", "Fix the Template or choose a model known to accept the setting. An unchanged retry is refused again.")
+	adviceAssertGoDoc(t, "spawn.go", "Spawn", "For unknown_value, fix the setting in the Template. For not_accepted_by_model or acceptance_unknown, choose a model known to accept the setting or change the Template. An unchanged retry is refused again.")
 	adviceAssertGoDoc(t, "make_template.go", "MakeTemplate", "Fix the Template before retrying. An unchanged retry is refused again.")
 	for _, fix := range []string{"make-template value", "template value", "call model", "template effort"} {
 		t.Run(fix, func(t *testing.T) {
@@ -64,13 +64,16 @@ func TestAdviceFollow_A38_DroidSettingRefused(t *testing.T) {
 			c := agentClientWithConfig(t, e, droidRulesConfig(t, "", "", "droid"))
 			args := []string{"--model", "glm-5.3", "--reasoning-effort", "medium"}
 			p := api.SpawnParams{Template: "t", CWD: t.TempDir()}
+			reason := "not_accepted_by_model"
 			advice := "Choose a model known to accept the setting or change the Template."
 			switch fix {
 			case "make-template value", "template value":
 				args[3] = "High"
+				reason = "unknown_value"
 				advice = "Fix the setting in the Template."
 			case "call model":
 				p.AgentArgs = []string{"--model", "PRIVATE_MODEL"}
+				reason = "acceptance_unknown"
 			}
 			save := func() error {
 				_, err := c.MakeTemplate(api.MakeTemplateParams{Name: p.Template, Agent: "droid", AgentArgs: args})
@@ -81,15 +84,14 @@ func TestAdviceFollow_A38_DroidSettingRefused(t *testing.T) {
 				seedAgentTemplate(t, e, apitest.TemplateFields{Agent: "droid", AgentArgs: args})
 				call = func() error { _, err := c.Spawn(p); return err }
 			}
-			var first string
-			for i := range 2 {
+			want := droidfix.SettingRefusal{
+				Template: args, Call: p.AgentArgs,
+				Error: "ErrAgentSettingRefused", Setting: "effort", Reason: reason,
+				Description: "effort refused (" + reason + "). " + advice + " Retrying without a change gives the same result.",
+			}
+			for range 2 {
 				err := e.checkCreationWrites(t, call)
-				adviceAssertAdvice(t, err, api.ErrAgentSettingRefused, advice+" Retrying without a change gives the same result.")
-				got := errText(err) + jsonOf(t, api.ErrDetails(err))
-				if i > 0 && got != first {
-					t.Fatalf("unchanged retry = %q; want %q", got, first)
-				}
-				first = got
+				assertSettingRefusal(t, want, err, e.logs.String())
 			}
 			switch fix {
 			case "call model":

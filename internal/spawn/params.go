@@ -91,7 +91,8 @@ type SpawnParams struct {
 	// into AGENT_DIRECTOR_RELAY_MODE on the session env for the hook.
 	RelayMode string
 
-	// NoPreTrust opts out of the folder-trust pre-write (PreTrust) into
+	// NoPreTrust opts out of best-effort folder trust for Claude Code and
+	// Codex. For Claude Code, PreTrust writes the folder-trust entry into
 	// <CLAUDE_CONFIG_DIR>/.claude.json when the spawn's extra env sets
 	// CLAUDE_CONFIG_DIR, otherwise when agent-director's own environment
 	// does, and ~/.claude.json otherwise; a CLAUDE_CONFIG_DIR that is set
@@ -99,14 +100,17 @@ type SpawnParams struct {
 	// and PreTrust reports it failed. A codex agent has no
 	// file: its pre-trust puts the cwd's trust and the hook-trust bypass on
 	// the launch's command line (CodexPreTrust), and a CODEX_HOME in the
-	// extra env that is set but not absolute reports it failed. Default false
-	// (= pre-trust IS performed) marks the cwd trusted so the agent skips
-	// its folder-trust prompt. True attempts no pre-trust, so the
-	// prompt must be answered for an unseen cwd. The choice is recorded on
-	// the row (no_pre_trust) until the next spawn or reuse, and every resume
-	// follows it: no resume pre-trusts over an opt-out (SR-22.6).
+	// extra env that is set but not absolute reports it failed. For both
+	// agents the default (false) attempts pre-trust. Success marks the cwd
+	// trusted so the agent skips its folder-trust prompt. True attempts no
+	// pre-trust, so the prompt must be answered for an unseen cwd.
 	// Cursor grants no trust: false reports failed (ACP pre-trust unsupported),
 	// true reports skipped. Reporting and permission policy are independent.
+	// Pane-only launches always report PreTrustSkipped, regardless of
+	// NoPreTrust; no trust grant or trust-file write.
+	// The row records the choice (no_pre_trust) until the next spawn or
+	// reuse. Agents that support resume honor it on every resume (SR-22.6).
+	// Pane-only rows cannot resume.
 	NoPreTrust bool
 
 	// ReuseFinished opts in to reusing an explicit InstanceID whose

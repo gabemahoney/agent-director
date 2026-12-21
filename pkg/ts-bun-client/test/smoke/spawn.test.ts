@@ -317,11 +317,12 @@ test.each(editedTemplates)("spawn and reuse: hand-edited Template refuses $name"
   });
 }, 20_000);
 
-const deferredModels: (PaneOnlyRefusal & { name: string; model: string; override?: string })[] = [
+const deferredModels: (PaneOnlyRefusal & { name: string; model: string; override?: string; autonomyLevel?: string })[] = [
   { name: "no model", model: "", error: ErrModelMissing },
   { name: "incompatible model", model: "glm-5.3", ...settingRefusal("effort", "not_accepted_by_model") },
   { name: "unlisted model", model: "PRIVATE_MODEL", ...settingRefusal("effort", "acceptance_unknown") },
-  { name: "incompatible call model", model: "claude-opus-5-5", override: "glm-5.3", ...settingRefusal("effort", "not_accepted_by_model") },
+  { name: "incompatible call model", model: "claude-opus-5-5", autonomyLevel: "high", override: "glm-5.3",
+    ...settingRefusal("effort", "not_accepted_by_model") },
   { name: "unlisted call model", model: "claude-opus-5-5", override: "PRIVATE_MODEL", ...settingRefusal("effort", "acceptance_unknown") },
 ];
 
@@ -331,6 +332,7 @@ test.each(deferredModels)("make-template saves effort with $name, spawn and reus
     using client = await openClient(homeStore(home));
     const template = "deferred";
     const args = ["--reasoning-effort", "medium", ...(row.model ? ["--model", row.model] : [])];
+    if (row.autonomyLevel) args.push("--autonomy-level", row.autonomyLevel);
     const saved = await client.makeTemplate({ name: template, agent: "droid", agent_args: args });
     expect(Bun.TOML.parse(fs.readFileSync(saved.path, "utf8"))).toMatchObject({ agent: "droid", agent_args: args });
     await checkRefusals(home, client, { cwd: home, template,

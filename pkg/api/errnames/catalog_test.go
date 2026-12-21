@@ -42,7 +42,7 @@ func TestClassifyKnown(t *testing.T) {
 				t.Errorf("catalog lost the Template read-repair advice: %q", entry.Description)
 			}
 			if entry.Name == "ErrAgentSettingRefused" {
-				const want = "A Template setting was refused. err_details gives the setting and reason. Fix the Template or, for a model refusal, choose a model known to accept the setting. An unchanged retry is refused again. Nothing was written or launched."
+				const want = "A Template setting was refused. err_details gives the setting and reason. For unknown_value, fix the setting in the Template. For not_accepted_by_model or acceptance_unknown, choose a model known to accept the setting or change the Template. An unchanged retry is refused again. Nothing was written or launched."
 				if entry.Description != want {
 					t.Errorf("catalog setting contract = %q; want %q", entry.Description, want)
 				}
