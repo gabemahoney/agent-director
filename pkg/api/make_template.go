@@ -36,8 +36,9 @@ type MakeTemplateParams struct {
 	// leaves spawn to use off for pane-only agents or the config default for
 	// others. Pane-only templates refuse on. Per-call relay_mode overrides.
 	RelayMode string
-	// AgentArgs is an optional default argv passed through to the agent program. Per-call
-	// agent_args REPLACES the template array wholesale (not concatenated).
+	// AgentArgs is the default argument list. A non-nil per-call list
+	// replaces it but keeps a matching pane-only Template's own settings
+	// listed in docs/experimental.md.
 	AgentArgs []string
 	// ExtraEnv is an optional map of env-var overrides to bake in. Per-call
 	// extra_env entries merge by key; per-call wins on collision. A key
@@ -124,8 +125,9 @@ type MakeTemplateResult struct {
 //   - Agent (when non-empty) must name a recognized agent, else
 //     ErrTemplateMalformed; a non-empty AgentArgs with no Agent is
 //     ErrTemplateAgentMissing. Pane-only templates then use
-//     ValidatePaneOnlySettings with the model optional: these agents accept only
-//     one split --model ID when supplied, relay_mode on is
+//     ValidatePaneOnlySettings with one optional split --model ID and any
+//     Template settings listed in docs/experimental.md. Values are checked
+//     now and model compatibility at launch. A relay_mode of on is
 //     ErrAgentCapabilityUnsupported, and any allow, deny or ask entry is
 //     ErrPermissionsUnsupported. Otherwise Cursor arguments are validated
 //     with ErrSpawnDeniedFlag on refusal, and codex/cursor permission lists
@@ -198,7 +200,7 @@ func makeTemplate(params MakeTemplateParams, cfg config.Config) (MakeTemplateRes
 		return MakeTemplateResult{}, fmt.Errorf("%w: delivery %q (want busy_send/typed)", config.ErrTemplateMalformed, *params.Delivery)
 	}
 	if err := validateTemplateAgent(params, cfg.Experimental); err != nil {
-		return MakeTemplateResult{}, err
+		return MakeTemplateResult{}, withAgentSettingDetails(err)
 	}
 	if err := spawn.ValidateExtraEnv(params.ExtraEnv, params.Agent); err != nil {
 		return MakeTemplateResult{}, err
@@ -314,8 +316,9 @@ func makeTemplate(params MakeTemplateParams, cfg config.Config) (MakeTemplateRes
 // as a bad relay_mode is; a non-empty AgentArgs with no Agent is
 // ErrTemplateAgentMissing. A pane-only template then uses
 // spawn.ValidatePaneOnlySettings with the model optional, refusing unsupported
-// arguments, relay_mode on and permission lists in that order. Droid's optional
-// model must be one split --model ID; permission lists give ErrPermissionsUnsupported.
+// arguments, relay_mode on and permission lists in that order. Check the
+// Template's setting values now, leaving model compatibility to launch.
+// Permission lists give ErrPermissionsUnsupported.
 // For other agents, Cursor argument validation follows, then codex/cursor
 // permission lists give ErrPermissionsUnsupported (spawn.RefuseCodexPermissions
 // or spawn.RefuseCursorPermissions).
@@ -335,7 +338,10 @@ func validateTemplateAgent(params MakeTemplateParams, experimental config.Experi
 		if params.Permissions != nil {
 			permissions = &spawn.Permissions{Allow: params.Permissions.Allow, Deny: params.Permissions.Deny, Ask: params.Permissions.Ask}
 		}
-		return spawn.ValidatePaneOnlySettings(params.Agent, params.AgentArgs, params.RelayMode, permissions, false)
+		r := spawn.Resolved{SpawnParams: spawn.SpawnParams{
+			Agent: params.Agent, AgentArgs: params.AgentArgs, RelayMode: params.RelayMode, Permissions: permissions,
+		}}
+		return spawn.ValidatePaneOnlySettings(&r, false)
 	}
 	if params.Agent == config.AgentCursor {
 		if _, _, err := spawn.CursorArgs(params.AgentArgs); err != nil {
@@ -398,13 +404,17 @@ func validateTemplateRelayMode(m string) error {
 //     disabled; enable its [experimental] flag before creating the template.
 //   - ErrAgentCapabilityUnsupported: a pane-only template requests RelayMode
 //     "on"; omit that capability. Nothing is written.
+//   - ErrAgentSettingRefused: [AgentSettingRefusedDetails] gives the setting
+//     and reason unknown_value. Fix the Template before retrying. An unchanged
+//     retry is refused again. Nothing is written or replaced.
 //   - ErrSpawnDeniedFlag: a Cursor template has unsupported or malformed
 //     agent arguments. Remove the named argument and any owned value, then
-//     retry. Pane-only agents accept no arguments or one split --model with a
-//     nonempty model ID in the form the agent requires: a subscription or
-//     provider-qualified ID. Malformed or duplicate model options, --model=ID,
-//     custom-model IDs, a wrong or missing provider and every other argument
-//     (including task text) are refused without echoing rejected values.
+//     retry. Pane-only Templates accept one optional split --model with a
+//     nonempty subscription or provider-qualified ID as the agent requires,
+//     and the Template settings listed in docs/experimental.md. Malformed or
+//     duplicate options, --model=ID, custom-model IDs, a wrong or missing
+//     provider and all other arguments (including task text) are refused
+//     without echoing rejected values.
 //     A pane-only template may omit the model; the resolved spawn must supply it.
 //     Nothing is written.
 //   - ErrPermissionsUnsupported: Agent is "codex", "cursor" or pane-only and

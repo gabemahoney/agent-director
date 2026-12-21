@@ -21,7 +21,7 @@ import (
 // PauseTimeoutDetails, TooManyIdsDetails, InvalidNotesDetails, RowChangedDetails,
 // CantSendDetails,
 // SendAcceptedForceFailedDetails, NotPausableDetails, NotResumableDetails,
-// SessionInUseDetails or LaunchPreparationDetails.
+// SessionInUseDetails, AgentSettingRefusedDetails or LaunchPreparationDetails.
 // A delegated resume retains the recipient's raw details, including unknown
 // fields and explicit null.
 //
@@ -60,6 +60,25 @@ func ErrDetails(err error) any {
 		}{Reason: "no_home"}
 	}
 	return nil
+}
+
+// AgentSettingRefusedDetails identifies a refused Template setting without
+// exposing its value or the model.
+type AgentSettingRefusedDetails struct {
+	// Setting is the name of the refused setting.
+	Setting string `json:"setting"`
+	// Reason is unknown_value, not_accepted_by_model or acceptance_unknown.
+	Reason string `json:"reason"`
+}
+
+func withAgentSettingDetails(err error) error {
+	var refusal *spawn.AgentSettingError
+	if !errors.As(err, &refusal) {
+		return err
+	}
+	return &DetailedError{Err: err, Details: AgentSettingRefusedDetails{
+		Setting: refusal.Setting, Reason: refusal.Reason,
+	}}
 }
 
 // withLaunchPreparationDetails maps internal typed refusals at the API boundary

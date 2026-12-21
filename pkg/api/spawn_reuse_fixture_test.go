@@ -103,14 +103,7 @@ func (e *killEnv) configClient(t *testing.T, body string) (*api.Client, *bytes.B
 // seedLaneOverlay gives a seeded old launch its owned generated file.
 func seedLaneOverlay(t *testing.T, storeID, token string) string {
 	t.Helper()
-	path := filepath.Join(os.Getenv("HOME"), ".config", "agent-director", "launch", storeID, token, "droid-settings.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(`{"model":"old"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return droidfix.SeedOverlay(t, adConfigDir(os.Getenv("HOME")), storeID, token)
 }
 
 func assertLaneOverlay(t *testing.T, path string, present bool) {
@@ -743,7 +736,7 @@ func passingDroidGuard(t *testing.T) *droidfix.Guard {
 
 // assertDroidOverlay pins every key and its order while allowing an opaque
 // command, whose execution is covered by the Guard command tests.
-func assertDroidOverlay(t *testing.T, data []byte, model, rules string) string {
+func assertDroidOverlay(t *testing.T, data []byte, model, effort, level, rules string) string {
 	t.Helper()
 	var overlay struct {
 		Hooks struct {
@@ -763,6 +756,12 @@ func assertDroidOverlay(t *testing.T, data []byte, model, rules string) string {
 	quoted, _ := json.Marshal(command)
 	m, _ := json.Marshal(model)
 	want := `{"model":` + string(m)
+	if effort != "" {
+		want += `,"reasoningEffort":"` + effort + `"`
+	}
+	if level != "" {
+		want += `,"sessionDefaultSettings":{"autonomyLevel":"` + level + `"}`
+	}
 	if rules != "" {
 		want += `,"permissionRules":` + rules
 	}

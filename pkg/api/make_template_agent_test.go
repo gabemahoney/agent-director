@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/config"
+	"github.com/gabemahoney/agent-director/internal/testsupport/droidfix"
 	"github.com/gabemahoney/agent-director/pkg/api"
 )
 
@@ -55,7 +56,7 @@ func TestPaneOnlyMakeTemplateRefusalsWriteNothing(t *testing.T) {
 				cases = append(cases, refusal{"env/" + key, "ErrReservedEnvKey", api.MakeTemplateParams{ExtraEnv: map[string]string{key: value}}})
 			}
 		}
-		for _, tc := range cases {
+		check := func(tc refusal, setting *droidfix.SettingRefusal) {
 			for _, existing := range []bool{false, true} {
 				name := "create"
 				if existing {
@@ -75,8 +76,15 @@ func TestPaneOnlyMakeTemplateRefusalsWriteNothing(t *testing.T) {
 						_, err := c.MakeTemplate(p)
 						return err
 					})
-					assertOneName(t, err, tc.want)
-					if strings.Contains(errText(err), rejected) {
+					if setting != nil {
+						assertSettingRefusal(t, *setting, err, e.logs.String())
+					} else {
+						assertOneName(t, err, tc.want)
+						if api.ErrDetails(err) != nil {
+							t.Errorf("unexpected details: %+v", api.ErrDetails(err))
+						}
+					}
+					if strings.Contains(errText(err)+e.logs.String(), rejected) {
 						t.Errorf("refusal exposed a rejected value: %v", err)
 					}
 					if !maps.Equal(p.ExtraEnv, before) {
@@ -85,6 +93,53 @@ func TestPaneOnlyMakeTemplateRefusalsWriteNothing(t *testing.T) {
 				})
 			}
 		}
+		for _, tc := range cases {
+			check(tc, nil)
+		}
+		for _, tc := range droidfix.SettingRefusals() {
+			if tc.Agent == agent && tc.Save {
+				check(refusal{tc.Name, tc.Error, api.MakeTemplateParams{AgentArgs: tc.Template}}, &tc)
+			}
+		}
+	}
+}
+
+// b.bhh SR-2.5. Saving validates the value, but only a launch knows its model.
+func TestMakeTemplateDefersDroidEffortAcceptance(t *testing.T) {
+	// Serial: it sets HOME and snapshots the shared trail.
+	for _, tc := range []struct{ model, reason string }{
+		{"", ""}, {"glm-5.3", "not_accepted_by_model"}, {"PRIVATE_MODEL", "acceptance_unknown"},
+	} {
+		t.Run("model="+tc.model, func(t *testing.T) {
+			e := newSpawnEnv(t)
+			c := agentClientWithConfig(t, e, droidRulesConfig(t, "", "", "droid"))
+			args := []string{"--reasoning-effort", "medium", "--autonomy-level", "off"}
+			if tc.model != "" {
+				args = append(args, "--model", tc.model)
+			}
+			if _, err := c.MakeTemplate(api.MakeTemplateParams{Name: "lane", Agent: "droid", AgentArgs: args}); err != nil {
+				t.Fatal(err)
+			}
+			if saved, err := config.LoadTemplate("lane"); err != nil || !reflect.DeepEqual(saved.AgentArgs, args) {
+				t.Fatalf("saved Template = %+v, %v; want %q", saved, err, args)
+			}
+			p := api.SpawnParams{Template: "lane", CWD: t.TempDir()}
+			err := e.checkCreationWrites(t, func() error { _, err := c.Spawn(p); return err })
+			if tc.reason == "" {
+				assertOneName(t, err, "ErrModelMissing")
+			} else {
+				assertOneName(t, err, "ErrAgentSettingRefused")
+				if got := api.ErrDetails(err); got != (api.AgentSettingRefusedDetails{Setting: "effort", Reason: tc.reason}) {
+					t.Fatalf("details = %+v; want effort/%s", got, tc.reason)
+				}
+			}
+			p.AgentArgs = []string{"--model", "claude-opus-5-5"}
+			res, err := c.Spawn(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			advRulesLaunched(t, e, res, "droid")
+		})
 	}
 }
 
@@ -141,6 +196,8 @@ func TestMakeTemplateAgentCheckOrder(t *testing.T) {
 		{"an invalid agent over a reserved env key", "ErrTemplateMalformed", mtAgentStart, api.MakeTemplateParams{Name: "n", Agent: "gemini", ExtraEnv: homeEnv}},
 		{"agent_args with no agent over a reserved env key", "ErrTemplateAgentMissing", mtAgentMissingTxt,
 			api.MakeTemplateParams{Name: "n", AgentArgs: args, ExtraEnv: homeEnv}},
+		{"Droid directive without an agent", "ErrTemplateAgentMissing", mtAgentMissingTxt,
+			api.MakeTemplateParams{Name: "n", AgentArgs: []string{"--autonomy-level", "high"}}},
 		{"codex permissions over a reserved env key", "ErrPermissionsUnsupported", permissionsText,
 			api.MakeTemplateParams{Name: "n", Agent: "codex", Permissions: codexAllow, ExtraEnv: homeEnv}},
 

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/config"
@@ -52,8 +53,12 @@ func TestPaneOnlyCompositionAndPreTrust(t *testing.T) {
 				cfg.Launch.DroidSecretPathsFile = guard.List
 				t.Cleanup(SetDroidGuardProgramForTest(func() (string, error) { return guard.Path, nil }))
 				if agent == "droid" {
-					if _, err := ComposeLaunch(r, cfg); !errors.Is(err, ErrLaunchGuardRefused) {
-						t.Fatalf("unchecked compose: %v", err)
+					for _, settings := range []droidSettings{r.droidSettings, {model: "claude-opus-5-5", effort: "max", autonomyLevel: "high"}} {
+						unchecked := r
+						unchecked.droidSettings = settings
+						if _, err := ComposeLaunch(unchecked, cfg); !errors.Is(err, ErrLaunchGuardRefused) {
+							t.Fatalf("unchecked compose with %+v: %v", settings, err)
+						}
 					}
 				}
 				r, err = ResolveDroidGuard(r, cfg)
@@ -155,6 +160,55 @@ func TestPaneOnlyCompositionAndPreTrust(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// b.bhh SR-2.3. Group the 60 published IDs by the accepted subset in
+// t1.bhh.pg, artifacts/droid-1.5.0-effort-table.md. Even an empty subset is listed.
+func TestDroidEffortTable(t *testing.T) {
+	groups := []struct{ efforts, models string }{
+		{"", "auto"},
+		{"low medium high xhigh max", `claude-fable-5.1 claude-fable-5 claude-opus-5-5 claude-opus-5-5-fast
+			claude-opus-5 claude-opus-5-fast claude-opus-4-8 claude-opus-4-8-fast claude-opus-4-7 claude-sonnet-5
+			gpt-6-astra gpt-6.1-sol gpt-6.1-sol-ultrafast gpt-6-sol gpt-6-sol-fast gpt-5.6-sol gpt-5.6-sol-fast
+			gpt-6-luna gpt-6-luna-fast gpt-5.6-luna gpt-5.6-terra inkling`},
+		{"low medium high max", "claude-opus-4-6 claude-sonnet-4-6"},
+		{"low medium high", `claude-opus-4-5-20251101 claude-sonnet-4-5-20250929 claude-haiku-4-5-20251001
+			gemini-3.1-pro-preview gemini-3.8-flash gemini-3.7-flash gemini-3.6-flash gemini-3.5-flash gemini-3-flash-preview grok-4.5`},
+		{"low medium high xhigh", `gpt-5.5 gpt-5.5-fast gpt-5.4 gpt-5.4-fast gpt-5.4-mini gpt-5.4-mini-fast
+			gpt-5.3-codex gpt-5.3-codex-fast gpt-5.2 muse-spark-1.2 grok-4.7 grok-4.6`},
+		{"medium high xhigh", "gpt-5.5-pro"},
+		{"high", "mistral-medium-3.5 nemotron-3-ultra minimax-m3 minimax-m2.7"},
+		{"low high max", "glm-5.3-flash glm-5.3 kimi-k3 deepseek-v4.1-flash deepseek-v4-flash-0731 deepseek-v4-pro"},
+		{"high max", "glm-5.2"},
+		{"low medium xhigh", "qwen3.8-max"},
+		{"unlisted", "anthropic-latest-premium claude-opus-* claude-opus-4-20250514 Claude-opus-5-5"},
+	}
+	if len(droidEfforts) != 60 {
+		t.Errorf("Droid 1.5.0 lists 60 models, got %d", len(droidEfforts))
+	}
+	for _, group := range groups {
+		for _, model := range strings.Fields(group.models) {
+			t.Run(model, func(t *testing.T) {
+				for _, effort := range []string{"low", "medium", "high", "xhigh", "max"} {
+					err := (droidSettings{model: model, effort: effort}).validate(true)
+					if slices.Contains(strings.Fields(group.efforts), effort) {
+						if err != nil {
+							t.Errorf("%s: %v", effort, err)
+						}
+						continue
+					}
+					reason := "not_accepted_by_model"
+					if group.efforts == "unlisted" {
+						reason = "acceptance_unknown"
+					}
+					var refusal *AgentSettingError
+					if !errors.As(err, &refusal) || refusal.Setting != "effort" || refusal.Reason != reason {
+						t.Errorf("%s: %v, want effort/%s", effort, err, reason)
+					}
+				}
+			})
+		}
 	}
 }
 

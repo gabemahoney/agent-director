@@ -9457,21 +9457,23 @@ otherwise it offers the call alone. All paths refuse before writes or launch.
    └────┬────┘   Agent: the call's, else the template's, else none.
         │        AgentArgs: nil means caller supplied nothing
         │        (template wins, and Resolved records whose agent
-        │        the inherited list belongs to); non-nil replaces
-        │        wholesale and inherits nothing.
+        │        the non-empty inherited list belongs to). Non-nil
+        │        replaces the list wholesale. Droid keeps its own
+        │        Template's settings separately in either case.
         ▼
    (Opted-in explicit id: one ReadForReuse now; save its answer for
     argument eligibility and ApplyDefaults. No error returned here.)
         ▼
    ┌──────────┐   SRD §7.2: cwd shape/existence/type/enterable; relay_mode;
-   │ Validate │   agent (invalid, missing); inherited agent_args vs
-   └────┬─────┘   the agent; denied flags (Claude's list, CursorArgs, Codex's
-        │         argument check); allow/deny/ask
-        │         (codex/cursor refused); reserved env keys (HOME, then
+   │ Validate │   agent (invalid, missing), experimental switch, ownership
+   └────┬─────┘   of inherited agent_args, pane-only arguments and settings
+        │         or denied flags (Claude's list, CursorArgs, Codex's
+        │         argument check), allow/deny/ask (codex/cursor refused),
+        │         pane-only env exclusions, reserved env keys (HOME, then
         │         AGENT_DIRECTOR_*), malformed keys (empty, '=', NUL),
-        │         then effective-Cursor selection; explicit tmux session name. No
-        │         side effects on failure. See "The agent: resolution,
-        │         ownership and checks".
+        │         then effective-Cursor selection, explicit tmux session
+        │         name and required host credentials. No side effects on
+        │         failure. See "The agent: resolution, ownership and checks".
         ▼
    ┌────────────┐   SRD §7.3: UUID4 if no instance_id;
    │ ApplyDefaults│  <basename(cwd)>-<id[:8]> session name;
@@ -9562,14 +9564,19 @@ is "not given".
 is the call's, else the template's, else none; `Validate` refuses none.
 A template's `agent_args` belong to the template's agent. When `Resolve`
 inherits a non-empty template list (the call's `AgentArgs` is nil), it
-records the template's agent in `Resolved.InheritedArgsAgent`; a call
-that supplies its own list inherits nothing and leaves it empty. What
-counts as "supplied" differs by surface: Go and MCP honour an explicit
-empty list (the spawn gets no agent arguments, and is never refused for
-ownership), while the CLI (no arguments after `--`) and the TypeScript
-client (an empty array) send nothing, so the template's list is inherited
-when its agent is the spawn's and otherwise refused with
-`ErrAgentArgsMismatch`.
+records the template's agent in `Resolved.InheritedArgsAgent`. A call
+that supplies its own list replaces the whole list and leaves that field
+empty. Go and MCP honour an explicit empty list (the spawn gets no agent
+arguments and is never refused for ownership). The CLI (no arguments after
+`--`) and the TypeScript client (an empty array) send nothing, so a non-empty
+template list is inherited when its agent is the spawn's and otherwise
+refused with `ErrAgentArgsMismatch`.
+
+Only when the Template and resolved agent are both Droid does `Resolve`
+also keep the Template's original list in `Resolved.droidTemplateArgs`.
+The call can replace the model without dropping the Template's Effort or
+Autonomy Level. An explicit empty replacement leaves Droid without a model.
+Neither directive carries over to another agent.
 
 **Spawn's check order** (`spawn.Validate`, `internal/spawn/validate.go`),
 after `validateExplicitInstanceID`, `validateIdleScreenTimeout` and
@@ -9585,9 +9592,11 @@ template loading, and before any side effect:
    differs from the resolved agent are `ErrAgentArgsMismatch`; it names
    the template, both agents, and the two ways out (spawn the template's
    agent, or pass the call's own non-empty `agent_args`);
-6. `validateSpawnArgs`: pane-only agents use `ValidatePaneOnlySettings`,
-   checking model arguments (required for launches), relay `on` and permission
-   lists in that order; see [Per-agent launch composition](#per-agent-launch-composition).
+6. `validateSpawnArgs` calls `ValidatePaneOnlySettings` for pane-only agents.
+   It checks model arguments (required for launches) and any Droid Template
+   settings before refusing relay `on`, then permission lists. OpenCode
+   accepts only a model.
+   See [Per-agent launch composition](#per-agent-launch-composition).
    For other agents, denied arguments give `ErrSpawnDeniedFlag`.
    Claude print is checked on the full original list before extraction;
    exact denied long tokens owned as values always refuse. A verified
@@ -9691,15 +9700,35 @@ argument check, its settings, its environment and its pre-trust) and
 never assembles an argv elsewhere.
 Resume's per-call permission path is owned by [Resume](#resume).
 
-Droid's adapter consumes the validated model directive and composes the
-program plus `--settings` and an AD-owned overlay path. **Must use:** both
-`Launch` and `reuseChangeAndLaunch` follow request validation → launch token →
+Droid's adapter consumes the validated model and Template settings and
+composes the program plus `--settings` and an AD-owned overlay path.
+**Must use:** fresh spawn (`Launch`) and finished-ID reuse
+(`reuseChangeAndLaunch`) follow request validation → launch token →
 `ResolveDroidGuard` → `ResolveDroidRules` → pure composition →
-`PrepareLaunchFiles` → row/session work. Guard and Rule Set refusals precede
-any row insert/reset, session, trust entry or launch-file write; reuse keeps
-the old records and files. The shared per-user tmux socket directory may
-already exist and is outside that guarantee. Launch-file preparation retains
-its own error and rollback behavior below.
+`PrepareLaunchFiles` → row/session work. Argument, Guard and Rule Set refusals
+precede any row insert/reset, session, trust entry or launch-file write.
+Refused reuse keeps the old records and files. The shared per-user tmux
+socket directory may already exist and is outside that guarantee. Launch-file
+preparation retains its own error and rollback behavior below.
+
+Launches and Template saves must use `validateDroidArgs` in
+`internal/spawn/droidsettings.go`. At launch, `readDroidArgs` checks the
+[Template and call](#the-agent-resolution-ownership-and-checks) separately
+for allowed options and split form. Only the Template may supply
+`--reasoning-effort` and `--autonomy-level`. After requiring a model,
+`validateDroidArgs` calls `droidSettings.validate` to check the Effort value,
+then the Autonomy Level value, then the resolved model's acceptance of the
+Effort. Only success fills `Resolved.droidSettings`. The row records just
+`--model ID` in `agent_args`.
+
+Model compatibility checks must reuse `droidSettings.validate` and the
+single Effort Table, `droidEfforts`, in the same file. Lookup matches
+canonical IDs exactly and runs only with an Effort. [`ErrAgentSettingRefused`](experimental.md#refusals)
+distinguishes an incompatible model from an unlisted one. The table comes
+from Droid 1.5.0's `droid exec --help`. When checking a new version, rebuild
+it from that version's help. Join **Available Models** to **Model details**
+by display name, keeping even IDs that accept none of the supported Efforts.
+Launches never probe help or read Droid's managed-settings cache.
 
 `ResolveDroidGuard` (`internal/spawn/droidguard.go`) is the single pre-write
 Guard boundary. It reads `[launch] droid_secret_paths_file` once per launch,
@@ -9724,13 +9753,21 @@ stand-in and register restoration, without overlapping seam-changing tests.
 Built-CLI tests retain production selection.
 
 **Must use:** `droidOverlay` in `droidlaunch.go` owns every overlay key, in
-order: `model`, optional checked `permissionRules`, then `hooks`.
-`composeDroid` performs no I/O: `ComposedLaunch.Files` describes
-`droid-settings.json`, embedding `Resolved.DroidRules` unchanged and selecting
-`Resolved.DroidProgram` when rules were checked. Hooks set `hooksDisabled`
-false and contain one `PreToolUse` matcher `*`, with one `command` hook and
-`timeout: 60`. No credentials, caller-controlled settings, autonomy or
-permission bypass enter the overlay.
+the order `model`, `reasoningEffort`, `sessionDefaultSettings`,
+`permissionRules`, `hooks`. `composeDroid` takes the model and settings only
+from validated `Resolved.droidSettings`. It omits unset settings, preserving
+the exact overlay bytes when neither is set. `sessionDefaultSettings`, when
+present, holds only `autonomyLevel`. With a checked Rule Set, `composeDroid` embeds
+`Resolved.DroidRules` unchanged as `permissionRules` and selects
+`Resolved.DroidProgram`. Otherwise it omits `permissionRules`.
+Hooks set `hooksDisabled` false and contain one `PreToolUse` matcher `*`
+with one `command` hook and `timeout: 60`.
+
+`composeDroid` describes the private `droid-settings.json` in
+`ComposedLaunch.Files` without I/O. The program receives only
+`--settings <overlay>`. No credentials, caller-controlled settings or permission
+bypass enter the overlay. Only the Template can set autonomy or reasoning
+Effort. agent-director writes nothing to `~/.factory`.
 
 The command uses the [stable tool-guard form](#guard-decision-boundary-reusable-component).
 Every argv word uses `statusShellQuote`'s POSIX single quoting. The complete
@@ -10654,6 +10691,8 @@ template directory or file, in this order:
    then relay `on`, then permission lists. Cursor parses its arguments and
    refuses permission lists; Codex refuses permission lists. See
    [Per-agent launch composition](#per-agent-launch-composition).
+   For Droid, this step checks form and known values. Even with a model,
+   it defers Effort compatibility to launch.
 4. `ValidateExtraEnv(env, agent)`: the pane-only per-agent control exclusions,
    then `HOME`, the `AGENT_DIRECTOR_` prefix and malformed keys; refusals use
    `ErrReservedEnvKey`.

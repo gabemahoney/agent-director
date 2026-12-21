@@ -41,6 +41,12 @@ func TestClassifyKnown(t *testing.T) {
 			if entry.Name == "ErrTemplateUnreadable" && !strings.Contains(entry.Description, "fix the file and retry") {
 				t.Errorf("catalog lost the Template read-repair advice: %q", entry.Description)
 			}
+			if entry.Name == "ErrAgentSettingRefused" {
+				const want = "A Template setting was refused. err_details gives the setting and reason. Fix the Template or, for a model refusal, choose a model known to accept the setting. An unchanged retry is refused again. Nothing was written or launched."
+				if entry.Description != want {
+					t.Errorf("catalog setting contract = %q; want %q", entry.Description, want)
+				}
+			}
 			if entry.Name == "ErrLaunchGuardRefused" {
 				const want = "The required launch guard could not be checked; the description names the problem kind and, where known, a source line number, never file content, paths or child output. A configuration error: retrying without an operator change gives the same result. No row, session, trust entry or launch file was written and nothing launched."
 				if entry.Description != want {
@@ -66,6 +72,7 @@ func TestClassifyAgentErrors(t *testing.T) {
 		"ErrAgentMissing":           api.ErrAgentMissing,
 		"ErrAgentInvalid":           api.ErrAgentInvalid,
 		"ErrAgentArgsMismatch":      api.ErrAgentArgsMismatch,
+		"ErrAgentSettingRefused":    api.ErrAgentSettingRefused,
 		"ErrPermissionsUnsupported": api.ErrPermissionsUnsupported,
 		"ErrTemplateAgentMissing":   api.ErrTemplateAgentMissing,
 		"ErrHostCredentialMissing":  api.ErrHostCredentialMissing,

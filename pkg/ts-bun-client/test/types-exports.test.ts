@@ -102,6 +102,10 @@ function _assertNoCallerRules(spawn: SpawnParams, template: MakeTemplateParams):
 }
 void _assertNoCallerRules;
 
+// The root error exposes the same nullable, read-only envelope as the other catalog errors.
+const settingDetails: Equal<ad.ErrAgentSettingRefused["errDetails"], Readonly<Record<string, unknown>> | null> = true;
+void settingDetails;
+
 // Typecheck (b.146 rule 15): decide's delivery is never fallen_back (decide refuses such a request with
 // ErrRelayFallenBack), get's rows carry permission_requests arrays, Light Rows omit them, and get's singular
 // permission_request is gone; tsc reports an unused directive if any of these loosens.

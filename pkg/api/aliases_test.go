@@ -130,6 +130,7 @@ func TestAgentSentinelAliases(t *testing.T) {
 		{"ErrAgentMissing", api.ErrAgentMissing, spawn.ErrAgentMissing},
 		{"ErrAgentInvalid", api.ErrAgentInvalid, spawn.ErrAgentInvalid},
 		{"ErrAgentArgsMismatch", api.ErrAgentArgsMismatch, spawn.ErrAgentArgsMismatch},
+		{"ErrAgentSettingRefused", api.ErrAgentSettingRefused, spawn.ErrAgentSettingRefused},
 		{"ErrPermissionsUnsupported", api.ErrPermissionsUnsupported, spawn.ErrPermissionsUnsupported},
 		{"ErrPermissionRulesRefused", api.ErrPermissionRulesRefused, spawn.ErrPermissionRulesRefused},
 		{"ErrLaunchGuardRefused", api.ErrLaunchGuardRefused, spawn.ErrLaunchGuardRefused},

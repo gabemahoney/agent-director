@@ -13,7 +13,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { Client, type ClientOptions } from "../../src/client.js";
-import { ErrCantSend } from "../../src/errors.js";
+import { type AgentDirectorError, ErrAgentSettingRefused, ErrCantSend, ErrSpawnDeniedFlag } from "../../src/index.js";
 
 /** The fake-tmux binary setup.ts builds, for a Client's tmuxCommand. */
 export const FAKE_TMUX_BIN = path.join(
@@ -30,6 +30,64 @@ export const PKG_VERSION = (
 export function homeStore(home: string): string {
   return path.join(home, ".config", "agent-director", "state.db");
 }
+
+/** Seed the Guard's Path List. Only Rule Set tests opt in to the native rules check. */
+export function configureDroidRules(home: string, rules?: object): string {
+  const dir = path.dirname(homeStore(home));
+  fs.mkdirSync(dir, { recursive: true });
+  const guard = runHelper("seed-droid-guard", { root: path.join(home, "guard-fixture") });
+  const file = path.join(dir, "rules.json");
+  if (rules) fs.writeFileSync(file, JSON.stringify(rules));
+  const rulePath = rules ? `droid_rules_path = ${JSON.stringify(file)}\n` : "";
+  fs.writeFileSync(path.join(dir, "config.toml"), `[experimental]\ndroid = true\nopencode = true\n[launch]\n${rulePath}${guard.config}`);
+  return file;
+}
+
+export interface PaneOnlyRefusal {
+  error: typeof AgentDirectorError;
+  description?: string;
+  details?: { setting: string; reason: string };
+}
+
+/** The four SR-2.2 pairs use two different remedies on the wire. */
+export function settingRefusal(...[setting, reason]:
+  ["effort", "unknown_value" | "not_accepted_by_model" | "acceptance_unknown"] | ["autonomy_level", "unknown_value"]
+): PaneOnlyRefusal {
+  const advice = reason === "unknown_value" ? "Fix the setting in the Template."
+    : "Choose a model known to accept the setting or change the Template.";
+  return {
+    error: ErrAgentSettingRefused, details: { setting, reason },
+    description: `${setting} refused (${reason}). ${advice} Retrying without a change gives the same result.`,
+  };
+}
+
+export function expectPaneOnlyRefusal(err: unknown, mode: "spawn" | "reuse" | "make-template", want: PaneOnlyRefusal): void {
+  const verb = mode === "reuse" ? "spawn" : mode;
+  expect(err, mode).toBeInstanceOf(want.error);
+  const e = err as AgentDirectorError;
+  expect([e.verb, e.errName, e.errDetails], mode).toEqual([verb, want.error.name, want.details ?? null]);
+  if (want.description !== undefined) expect(e.errDescription, mode).toBe(want.description);
+  expect(e.message, mode).toBe(`${e.errName}: ${e.errDescription}`);
+  expect(e.message, mode).not.toMatch(/PRIVATE_|\/caller\/settings\.json|claude-opus-5-5|glm-5\.3/);
+}
+
+// A hand edit must get the same refusal at launch as it would have on save.
+export const badSettingTemplates: (PaneOnlyRefusal & { name: string; agent: string; args: string[] })[] = [
+  ...["--reasoning-effort", "--autonomy-level"].flatMap((flag) => [
+    ...[
+      { name: "repeated", args: [flag, "high", flag, "high"] },
+      { name: "missing", args: [flag] },
+      { name: "empty", args: [flag, ""] },
+      { name: "option-like", args: [flag, "-PRIVATE_OPTION"] },
+      { name: "joined", args: [`${flag}=high`] },
+    ].map(({ name, args }) => ({ name: `${name} ${flag}`, agent: "droid", args, error: ErrSpawnDeniedFlag })),
+    { name: `OpenCode ${flag}`, agent: "opencode", args: [flag, "high"], error: ErrSpawnDeniedFlag },
+  ]),
+  { name: "unknown effort", agent: "droid", args: ["--reasoning-effort", "PRIVATE_EFFORT"],
+    ...settingRefusal("effort", "unknown_value") },
+  { name: "unknown autonomy", agent: "droid", args: ["--autonomy-level", "PRIVATE_LEVEL"],
+    ...settingRefusal("autonomy_level", "unknown_value") },
+];
 
 /**
  * A Client over the in-repo CLI (CLI_PATH) on storePath, created if missing,

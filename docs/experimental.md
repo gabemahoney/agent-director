@@ -3,16 +3,28 @@
 Internal, unsupported opt-ins. Nothing here is part of the public contract;
 it can change or go away in any release.
 
-Droid and OpenCode run in the pane-only lane:
-agent-director launches, tracks and ends them, but receives no reports from them,
-so a supervisor reads everything from each agent's pane.
+This page keeps setup, supervision and refusals together for both pane-only
+agents. agent-director launches, tracks and ends Droid and OpenCode but
+receives no reports from them. A supervisor reads each agent's pane.
 
 ## Setup
 
 - `droid` 1.5.0 with auto-update disabled, signed in through a Factory
   subscription (no API key or BYOK). For executable selection, see
-  [`droid_path`](#keys). Before using another version, repeat the live Guard
-  compatibility check and the startup, model, prompt, input and quit checks.
+  [`droid_path`](#keys). Before setting an Autonomy Level,
+  [confirm the organisation's cap](#template-settings).
+- The [model check](#template-settings) is pinned to the list from Droid
+  1.5.0's `droid exec --help`. On another Droid version, agent-director still
+  refuses an Effort for an unlisted model with [`acceptance_unknown`](#refusals)
+  until a release of agent-director includes a list rebuilt for that version.
+- Before using another Droid version, repeat the live Guard, startup, model,
+  prompt, input and quit checks with decoys. Check the footer and setting
+  sources for the defaults, each Effort and each level. For a model and Effort
+  pair the pinned list rejects, start Droid directly with the Guard, check
+  whether the footer shows a different Effort from `/settings` and verify that
+  the Guard still blocks a protected read. At High, check that a command which
+  prompts at the default runs without asking, the Guard blocks worker and
+  subagent reads of protected files, `ask` prompts and `block` refuses.
 - For OpenCode's pin and host-key setup, see [Supervising OpenCode](#supervising-opencode).
 - `install.sh` neither discovers nor counts these agents; the install still needs one
   of the agents in [Requirements](install.md#requirements).
@@ -43,35 +55,45 @@ switch off, its launches and templates are refused with
 
 ## Supervising Droid
 
-First configure [Droid secret paths](#droid-secret-paths) and check its operator
-prerequisites. Launch with exactly one model ID and no task. The pane shows a
-model display name, not the ID: `droid exec --help` maps the current canonical
-IDs to their display names.
+First configure [Droid secret paths](#droid-secret-paths) and check the operator
+prerequisites. Launch with exactly one model ID and no task. Choose the model
+in a [Template](#template-settings) or on the call as below.
 
 Droid's generated settings require user-owned directories from `~/.config`
 down, with no group or other write permission; `agent-director/launch` and
 its descendants must be 0700.
 
 ```sh
-model='<ID>'
+model='claude-opus-5-5'
 id=$(agent-director spawn --cwd "$PWD" --agent droid -- --model "$model" | jq -r .instance_id)
 agent-director read-pane --instance-id "$id"
 ```
 
-A Droid template may leave the model for the spawn to supply. The row stays
-`pending` through startup, work, prompts and idle, so `pending` never means
-still starting; tell these apart from the pane, at a cost in supervision
-tokens.
+The row stays `pending` through startup, work, prompts and idle. Tell these
+apart from the pane, at a cost in supervision tokens.
 
-1. **Model.** Before any work, check that the pane's model display is the
-   name help gives for `$model`. Droid can silently run another model (a
-   legacy ID started a newer model on 1.5.0). On any difference, stop and
-   `kill`. The requested value, a catalog entry and an accepted launch do not
-   confirm the running model.
-2. **Folder trust.** `pre_trust` is always `skipped`. Droid 1.5.0 showed no
-   trust prompt in a fresh directory or git repository. If one appears,
-   inspect and answer it; after declining, kill and reconcile without
-   assigning work.
+1. **Running settings.** Before assigning work, check the pane footer.
+   Match the model to the display name `droid exec --help` gives for the
+   requested ID. Check the Effort beside it (for example `Opus 5.5 (High)`)
+   and the Autonomy Level on the left above the input box (`Auto (Med)` for
+   Medium) against the [Template](#template-settings) or Droid's defaults.
+
+   In `/settings`, open **Session Defaults**. Look for
+   `[overridden by runtime --settings flag]` on each setting the Template
+   supplies. For an unset setting, that tag must be absent and the footer
+   must match the value in `/settings`. On the checked installation, the
+   defaults were `High` (no tag) for Opus 5.5's Effort and `Low [org default]`
+   for autonomy. The **Effective** tab in `/hooks` shows the Guard.
+   **On any mismatch, stop and `kill` the worker.**
+
+   A successful spawn doesn't confirm the running settings. Droid can silently
+   upgrade a legacy model ID. Judge the running Effort by the footer because
+   `/settings` shows the requested value. For example, agent-director refuses
+   `glm-5.3` with `medium`. When started directly with that pair, Droid shows
+   `Medium` in `/settings` but `GLM-5.3 (Max)` in the footer without warning.
+2. **Folder trust.** `pre_trust` is always `skipped`. Droid 1.5.0 shows a
+   trust prompt in a fresh folder. Inspect and answer it. If you decline,
+   kill and reconcile the worker without assigning work.
 3. **Permission prompts.** Inspect and answer each prompt under
    [Droid rules](#droid-rules); agent-director answers nothing.
    When plain text hides the selected choice, read with `read-pane --ansi` or
@@ -107,7 +129,7 @@ tokens.
 
 For a fresh conversation on the same ID, follow the
 [live-row safeguards](caller-contract.md#caller-contract), then launch again
-and repeat the model check. There is no `pause` or `resume`.
+and repeat the running settings check. There is no `pause` or `resume`.
 
 ```sh
 agent-director spawn --instance-id "$id" --reuse-finished --cwd "$PWD" --agent droid -- --model "$model"
@@ -121,6 +143,67 @@ subagents, whose model and spend stay outside accounting. The operator remains
 responsible for the development network's approved-code, data and spending
 rules. The lane blocks Secret Paths and AskUser as [Droid secret paths](#droid-secret-paths)
 describes; it otherwise does not isolate Droid.
+
+### Template settings
+
+A Droid launch takes reasoning Effort and Autonomy Level only from a
+Droid Template's `agent_args`.
+
+**Confirm `maxAutonomyLevel` with your Droid organisation's administrator.**
+Droid 1.5.0 doesn't display this cap anywhere, including `/settings` and
+`/status`. Never set a Template above it. Droid enforces the cap even on
+runtime overlays. agent-director neither reads the undocumented managed
+settings cache nor refuses a launch for exceeding the cap.
+
+If your organisation allows Medium, save a Template with High Effort and
+Medium autonomy using `make-template`.
+
+```sh
+agent-director make-template --name droid-review --agent droid \
+    --agent-args --model --agent-args claude-opus-5-5 \
+    --agent-args --reasoning-effort --agent-args high \
+    --agent-args --autonomy-level --agent-args medium
+```
+
+This saves the following settings in
+`~/.config/agent-director/templates/droid-review.toml`.
+
+```text
+agent = "droid"
+agent_args = [
+  "--model", "claude-opus-5-5",
+  "--reasoning-effort", "high",
+  "--autonomy-level", "medium"
+]
+```
+
+Launch with `agent-director spawn --cwd "$PWD" --template droid-review`.
+
+Use either setting or both, in any order alongside the optional `--model ID`.
+Give each option at most once, with its value as a separate argument. Values
+are case-sensitive.
+
+| Option | Accepted values |
+|---|---|
+| `--reasoning-effort` | `low`, `medium`, `high`, `xhigh`, `max` |
+| `--autonomy-level` | `off`, `low`, `medium`, `high` |
+
+`make-template` checks form and values, leaving model compatibility to
+launch. Every spawn and finished-ID reuse rechecks the Template, including
+hand edits. A call's `--model ID` replaces the model and keeps both settings.
+
+To prevent silent Effort changes, agent-director checks that the model ID
+matches a canonical ID on the [pinned list](#setup) exactly and that the
+model accepts the requested Effort. Aliases, wildcards and legacy IDs are
+then [refused](#refusals). Without an Effort, agent-director passes the model
+ID to Droid without checking the list. Autonomy Level needs no model check.
+
+For an omitted setting or a launch without a Template, Droid uses its own
+[session defaults](#supervising-droid). [Factory's auto-run guide](https://docs.factory.com/autonomy-and-safety/auto-run)
+explains what each level permits without asking. Even at High, the Guard
+still blocks protected calls and the operator's `ask` and `block` rules
+still apply. Subagents inherit the level unless Droid's
+`subagentAutonomyLevel` overrides it.
 
 ## Droid secret paths
 
@@ -157,9 +240,8 @@ Running sessions keep their launch's settings; sessions started before the
 Guard was added remain unguarded. Finished-ID reuse always gets the current
 Guard and list, including reuse of an older row.
 
-The Guard and expanded list belong to the launch's private overlay, alongside
-the model and any [Droid rules](#droid-rules). Autonomy remains Low and no native
-settings are written. A plain Droid started without that overlay has no Guard.
+The Guard and expanded list belong to the [private launch overlay](#droid-launch-overlay).
+A plain Droid started without that overlay has no Guard.
 
 **Blocked calls.** A protected path is a listed path or anything inside it:
 
@@ -234,9 +316,9 @@ PATH or loader code: the [reserved environment keys](#refusals) give
   hook cannot run for Droid's whole 60-second timeout, Droid can fail open;
   this outer timeout remains a limit despite the Guard's own blocking deadline.
   Rewriting agent-director's executable also weakens the Guard.
-- Changes outside listed paths, including agent-director's configuration and
-  native settings, can affect later launches. Reading or disclosing anything
-  outside the list remains possible.
+- Workers can read and disclose unprotected data. They can also change later
+  launches by editing agent-director's configuration or native settings. See the
+  [Rule Set limits](#rule-set-limits) for non-shell reads and edits.
 
 ## Droid rules
 
@@ -317,7 +399,7 @@ cleanup fails, the error says so. Stop any check processes reported as left
 running, and remove only the failed check's `agent-director-droid-rules-*`
 temporary directory before retrying.
 
-The rules share the [Guard's private launch overlay](#droid-secret-paths).
+The rules share the [Guard's private launch overlay](#droid-launch-overlay).
 Give workers the exact **Covered Spellings** that match
 the operator's allow rules, each alone or piped into `tail` or `head`, without
 redirects. Relative or `./` spellings, `bash` prefixes, leading assignments,
@@ -325,24 +407,26 @@ and pipelines containing an uncovered command gain no allow. No other chain
 is promised. Inspect remaining prompts and choose one-time allow or cancel,
 never a persistent "always allow" choice.
 
-Keep these limits in mind:
+### Rule Set limits
 
 - Only Covered Spellings gain an allow, with unrestricted trailing arguments.
-  Other rules, safeguards or hooks can still ask or block. Uncovered commands
-  keep Low's native decision and can sometimes run without asking.
-- At Low, the worker can edit non-system files outside protected paths without
-  asking, including unprotected configuration and listed wrappers.
-  Project or user Droid rules can still add allows. Wrapper checks can race
-  their runs: a test file can be swapped
-  after checking, or repository settings can add a git filter or text-conversion
-  program after a read-only wrapper checks them.
-- Shell Rule Sets alone provide no path protection; the separate
-  [Guard](#droid-secret-paths) supplies path checks and the AskUser block.
-- Block rules cover listed spellings only, not alternate invocations of the
-  same program. Matching uses whole tokens: `pkill tmux` does not cover
-  `pkill tmuxd`, nor `git clean` a `git cleanup` alias or external command.
-  Those spellings retain native handling. Rules are no sandbox or guarantee
-  against arbitrary commands.
+  Project or user rules can add allows. Other rules, safeguards or hooks can
+  still ask or block.
+- Block rules match whole tokens. A rule for `pkill tmux` misses `pkill tmuxd`,
+  and one for `git clean` misses `git cleanup`. Block rules cover only the
+  listed spellings, so another path, wrapper or alias for the same program
+  can bypass them.
+- Droid's effective Autonomy Level governs uncovered commands and non-shell
+  reads and edits outside [Guard-protected paths](#droid-secret-paths).
+  Higher levels allow more of both without asking. For example, a worker
+  may run tests on the host using a spelling the operator's block rules miss.
+- At Low or higher, workers can edit unprotected non-system files such as
+  configuration and wrappers without asking. A test file can change after a
+  wrapper checks it, or repository settings can add a git filter or
+  text-conversion program after a check.
+- The Guard supplies the path checks and AskUser block. Neither the Guard nor
+  the Rule Set is an operating-system sandbox or a guarantee against arbitrary
+  commands.
 
 ## Supervising OpenCode
 
@@ -487,18 +571,32 @@ before reuse. `missing` alone is not proof of exit.
 
 ## Refusals
 
-Each is refused before any row, session, trust entry, generated launch file or
-template is written.
+These refusals launch nothing and write no row, session, trust entry or
+launch file. Refused reuse preserves the earlier records and files. A refused
+`make-template` creates or replaces nothing.
 
 - `ErrExperimentalAgentDisabled`: the selected agent's opt-in is off.
 - `ErrModelMissing`: a spawn or reuse resolves no model. Supply one split
   `--model ID` for Droid or `--model openrouter/<id>` for OpenCode; a template
   may defer it to the spawn.
-- `ErrSpawnDeniedFlag`: anything but one split `--model ID`: duplicate
-  directives, a missing, empty or option-like value, `--model=ID`, other options
-  and positional tasks, in launches and templates. Droid also refuses a
-  `custom:` selector; OpenCode requires `openrouter/` and a nonempty model ID.
-  Accepted model IDs pass unchanged, without catalog lookup.
+- `ErrSpawnDeniedFlag` covers invalid arguments. A launch call or OpenCode
+  Template accepts only one split `--model ID`. Only Droid Templates also
+  accept the two [Template settings](#template-settings). Repeated options,
+  missing, empty or option-like values, `--name=value`, positional tasks,
+  caller-supplied `--settings` files and other options are refused.
+  Set the Effort with `--reasoning-effort` in a Droid Template. agent-director
+  refuses `-r` (Droid's resume option) and `custom:` selectors.
+  OpenCode requires `openrouter/` and a nonempty ID, without catalog lookup.
+  agent-director passes accepted model IDs unchanged.
+- `ErrAgentSettingRefused` gives only `setting` and `reason` in `err_details`
+  (TypeScript `errDetails`). It never echoes the value, model ID or Template
+  contents. An unchanged retry fails again.
+  - For `effort` or `autonomy_level`, `unknown_value` means the value isn't
+    one of the [accepted values](#template-settings). Fix the Template.
+    This is the only reason for `autonomy_level`.
+  - For `effort` at launch, `not_accepted_by_model` means the listed model
+    doesn't support that Effort. `acceptance_unknown` means the model ID
+    isn't listed. Choose a compatible model or revise the Template's Effort.
 - `ErrHostCredentialMissing`: an OpenCode spawn or reuse has no nonempty
   `OPENROUTER_API_KEY` in agent-director's own environment, even if OpenCode
   has saved credentials. Template creation does not require the key.
@@ -527,8 +625,16 @@ matching error classes.
 
 ## Droid launch overlay
 
-`~/.config/agent-director/launch/<store_id>/<launch_token>/` holds a launch's
-private `droid-settings.json` overlay: the requested model ID, optional
-checked Rule Set, Guard and expanded Path List, with no credentials.
-OpenCode launches write no launch files. For a failed resume or reuse warning,
-see [Retained launch files after failed launch](operator-actions.md#retained-launch-files-after-failed-launch).
+agent-director passes Droid only `--settings <overlay>` and writes nothing to
+`~/.factory`. The private `droid-settings.json` contains the requested model ID,
+the Guard with its expanded Path List and any checked [Rule Set](#droid-rules).
+A Template's Effort adds `reasoningEffort`. Its Autonomy Level adds
+`sessionDefaultSettings.autonomyLevel`. Unset keys are omitted, so setting
+neither leaves the overlay bytes unchanged. The file contains no credentials.
+
+The file is 0600 in the 0700 directory
+`~/.config/agent-director/launch/<store_id>/<launch_token>/`. Reuse and
+expiry clean up old overlays when safe. An uncertain launch keeps its file.
+For a failed reuse or resume warning, see
+[Retained launch files after failed launch](operator-actions.md#retained-launch-files-after-failed-launch).
+OpenCode launches write no launch files.

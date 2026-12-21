@@ -65,7 +65,7 @@ type SpawnParams struct {
 	// config key or environment variable supplies it (SR-1.1).
 	Agent string
 
-	// AgentArgs is argv passed through to the agent program. A verified
+	// AgentArgs supplies arguments for the launch. A verified
 	// finished-agent switch drops existing-session selectors and owned values;
 	// the launch and stored row both use the sanitized fresh arguments.
 	// For claude they follow the supervisor's own flags and the denied-flag
@@ -74,8 +74,10 @@ type SpawnParams struct {
 	// first "--"; CheckCodexArgs refuses what would fight those settings.
 	// Cursor extracts one initial prompt and explicit mode into the private
 	// gateway; only validated model arguments reach the ACP executable.
-	// Nil means not supplied (a template's
-	// are inherited); a supplied empty list inherits nothing.
+	// Nil inherits the Template's list. A supplied list (even empty)
+	// replaces it, keeping a matching pane-only Template's own settings
+	// listed in docs/experimental.md. For pane-only launches, the call
+	// can supply only a split --model ID.
 	AgentArgs []string
 
 	// Permissions is the per-Spawn permission overlay synthesized into
@@ -189,6 +191,12 @@ type Resolved struct {
 	// caller's value is replaced.
 	BusySendCovered bool
 
+	// Only a Droid launch through a Droid Template has droidTemplateArgs.
+	// Resolve keeps that source separate even when a call replaces the model.
+	// Validation alone fills droidSettings for composition.
+	droidTemplateArgs []string
+	droidSettings     droidSettings
+
 	// DroidRules is a Droid launch's checked Rule Set, serialized once with its
 	// per-launch rule IDs, which the overlay embeds as permissionRules
 	// byte for byte; DroidProgram is the executable that checked it, which the
@@ -209,10 +217,11 @@ type Resolved struct {
 	DroppedArgs []string
 
 	// InheritedArgsAgent is the agent of the template whose non-empty
-	// agent_args this spawn inherited, and "" when it inherited none (no
+	// agent_args list this spawn inherited, and "" for no inherited list (no
 	// template, a template with no agent_args, or a call that supplied its
 	// own list, an empty one included). Validate refuses a value that differs
-	// from the resolved agent (ErrAgentArgsMismatch, SR-2.1).
+	// from the resolved agent (ErrAgentArgsMismatch, SR-2.1). This field
+	// tracks the list's owner independently of droidTemplateArgs.
 	InheritedArgsAgent string
 
 	// TemplateDeliverySupplied retains the Template source even when the call
@@ -253,9 +262,9 @@ type Resolved struct {
 //   - Agent: per-call non-empty REPLACES the template's; per-call empty
 //     takes the template's (which may be empty). Resolve does not check the
 //     value; Validate does (SR-1.3).
-//   - AgentArgs: per-call non-nil REPLACES the template's slice
-//     wholesale. A nil per-call slice falls back to the template.
-//     Explicit empty (len=0, non-nil) replaces (with an empty slice).
+//   - AgentArgs: a supplied list (even empty) replaces the template's
+//     list, except that a Droid launch keeps its Droid Template's settings.
+//     Nil inherits the list, including any model.
 //     Inherited non-empty template arguments are recorded in
 //     Resolved.InheritedArgsAgent for the ownership check (SR-2.1).
 //   - Delivery, SendMode, ConfirmedDelivery, ConfirmFromTranscripts: per-call non-nil
@@ -305,8 +314,12 @@ func Resolve(p SpawnParams, cfg config.Config) (Resolved, error) {
 	merged.ExtraEnv = mergeStringMap(tmpl.ExtraEnv, merged.ExtraEnv)
 	merged.AgentDirectorLabels = mergeStringMap(tmpl.AgentDirectorLabels, merged.AgentDirectorLabels)
 
-	// AgentArgs: per-call replace wholesale. nil per-call → use
-	// template. Explicit empty (`[]`) replaces with empty.
+	// Keep the unparsed source for the pane-only validation step. A call's
+	// own list must never gain the Template's authority to set directives.
+	var droidTemplateArgs []string
+	if merged.Agent == config.AgentDroid && tmpl.Agent == config.AgentDroid {
+		droidTemplateArgs = tmpl.AgentArgs
+	}
 	if merged.AgentArgs == nil {
 		// Defensive copy of the template slice so the caller can't
 		// mutate the cached template state via the resolved struct.
@@ -340,7 +353,8 @@ func Resolve(p SpawnParams, cfg config.Config) (Resolved, error) {
 
 	return Resolved{SpawnParams: merged, TemplateDeliverySupplied: tmpl.Delivery != nil,
 		TemplateSendMode: tmpl.SendMode, TemplateConfirmedDelivery: tmpl.ConfirmedDelivery, TemplateConfirmFromTranscripts: tmpl.ConfirmFromTranscripts,
-		InheritedArgsAgent: inheritedArgsAgent, DisableAskUser: cfg.Defaults.DisableAskUser, Experimental: cfg.Experimental}, nil
+		InheritedArgsAgent: inheritedArgsAgent, droidTemplateArgs: droidTemplateArgs,
+		DisableAskUser: cfg.Defaults.DisableAskUser, Experimental: cfg.Experimental}, nil
 }
 
 // mergeStringMap layers `over` on top of `base`. Per-call wins on

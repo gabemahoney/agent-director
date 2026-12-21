@@ -339,6 +339,10 @@ var ErrAgentCapabilityUnsupported = spawn.ErrAgentCapabilityUnsupported
 // ErrModelMissing means the pane-only launch has no explicit model.
 var ErrModelMissing = spawn.ErrModelMissing
 
+// ErrAgentSettingRefused identifies a refused Template setting. See
+// [AgentSettingRefusedDetails] for the setting and reason.
+var ErrAgentSettingRefused = spawn.ErrAgentSettingRefused
+
 // ErrHostCredentialMissing means a required host credential is unset or empty.
 var ErrHostCredentialMissing = spawn.ErrHostCredentialMissing
 
