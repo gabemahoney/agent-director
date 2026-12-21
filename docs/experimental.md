@@ -24,12 +24,18 @@ receives no reports from them. A supervisor reads each agent's pane.
   whether the footer shows a different Effort from `/settings` and verify that
   the Guard still blocks a protected read.
 
-  To compare Autonomy Levels, first confirm a level below High in the footer.
-  Verify that a harmless command with no matching rule prompts for approval
-  and decline it. At High, check that the same command runs without asking
-  under otherwise identical conditions. Also verify at High that the Guard
-  blocks worker and subagent reads of protected files, `ask` prompts and
-  `block` refuses.
+  To compare Autonomy Levels, use a level below High, supplied by a default
+  or a [Template](#template-settings) with `--autonomy-level low`. Confirm
+  the effective level in the footer. Choose a command with no matching rule
+  that Droid rates above that level's risk threshold and that is safe to
+  run in the working folder. One safe example is creating a new empty
+  folder with `mkdir`; on the checked Droid 1.5.0 installation, this
+  prompted at Low as medium risk. Decline the prompt. If the command runs
+  without a prompt, choose a lower level or another safe command before
+  comparing. At High, check that the same command runs without asking under
+  otherwise identical conditions. Also verify at High that the Guard blocks
+  worker and subagent reads of protected files, `ask` prompts and `block`
+  refuses.
 - For OpenCode's pin and host-key setup, see [Supervising OpenCode](#supervising-opencode).
 - `install.sh` neither discovers nor counts these agents; the install still needs one
   of the agents in [Requirements](install.md#requirements).
