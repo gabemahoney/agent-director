@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -143,6 +144,37 @@ func TestBmazResumeCursorNoHomeKeepsJsonlMissing(t *testing.T) {
 			assertNoTmuxCalls(t, e.rec)
 			if !reflect.DeepEqual(readReuseRowState(t, e.dbPath, r.ID), before) || !reflect.DeepEqual(snapTree(t, cwd), cwdBefore) || !reflect.DeepEqual(snapTree(t, goodHome), homeBefore) {
 				t.Error("protected-transcript refusal changed the row/history or files")
+			}
+		})
+	}
+}
+
+// A typed Source with no account selector resolves its default Account Folder
+// under this process's HOME. With HOME unset, empty or relative, Client.Resume
+// returns the public HOME refusal (ErrStoreOpen, reason no_home), never
+// ErrResumeFromMismatch, and writes and launches nothing.
+func TestResumeFromUnusableHome(t *testing.T) {
+	// Serial: it changes process HOME.
+	for _, home := range []string{"unset", "", "home-rel"} {
+		t.Run(home, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			e := newResumeEnv(t)
+			target := e.seedResumable(t, store.StateEnded, apitest.WithNoPreTrust())
+			source := e.seedRow(t, resumableSpec{CWD: target.CWD, Opts: []apitest.SpawnOption{apitest.WithNoPreTrust()}})
+			e.launchedHere(t, target.ID)
+			if err := apitest.SeedBusySendCoverage(e.dbPath, source.ID, store.BusySendNotCovered, store.BusySendNotCovered); err != nil {
+				t.Fatal(err)
+			}
+			before := resumeImage(t, e.dbPath)
+			bmazResumeBadHome(t, home)
+			_, err := e.c.Resume(api.ResumeParams{InstanceID: target.ID, ResumeFrom: source.ID, Delivery: ptr("busy_send")})
+			assertRequiredHomeRefusal(t, err)
+			if errors.Is(err, api.ErrResumeFromMismatch) {
+				t.Errorf("HOME refusal also matches ErrResumeFromMismatch: %v", err)
+			}
+			assertResumeImage(t, e.dbPath, before)
+			if len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
+				t.Error("HOME refusal reached create")
 			}
 		})
 	}

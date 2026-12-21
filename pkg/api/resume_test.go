@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/resumedelegate"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
@@ -1389,18 +1390,27 @@ func TestResumeFromSessionSelection(t *testing.T) {
 }
 
 // Launch Context is compared without disclosing selectors, homes or secrets.
-// A row's default folder is under the home its Launch was recorded under; a
-// row whose home is unknown, or whose extra env sets HOME, has no comparable
-// folder (TestResumeFromDifferentHomes launches rows under two homes).
+// A row's default folder is under the home its Launch was recorded under or,
+// when none is recorded (a typed Launch), under this process's HOME: a typed
+// row with no selector adopts, or is adopted, beside a row of this home and is
+// refused beside a row recorded under another home. A row with an unusable
+// selector, or whose extra env sets HOME, has no comparable folder, and an
+// unusable HOME that a typed row needs is the HOME refusal, not a mismatch
+// (TestResumeFromDifferentHomes launches rows under two homes;
+// TestResumeFromUnusableHome checks the public HOME refusal).
 func TestResumeFromContext(t *testing.T) {
-	// Serial: hostile ambient account selectors are process-wide.
-	for _, scene := range []string{"equal", "cleaned", "explicit_default", "cwd", "account", "agent", "all", "relative", "source_home_unknown", "target_home_unknown", "home_in_env"} {
+	// Serial: hostile ambient account selectors and HOME are process-wide.
+	for _, scene := range []string{"equal", "cleaned", "explicit_default", "cwd", "account", "agent", "all", "relative", "target_relative",
+		"source_typed", "source_typed_computed", "target_typed", "source_other_home", "target_other_home", "home_in_env", "resuming_home_unusable", "cursor_source"} {
 		t.Run(scene, func(t *testing.T) {
 			e := newResumeEnv(t)
 			home := t.TempDir()
 			launchHome := os.Getenv("HOME")
 			t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(t.TempDir(), "hostile"))
 			targetEnv := map[string]string{"RESUME_FIXTURE": "target"}
+			if scene == "target_relative" {
+				targetEnv["CLAUDE_CONFIG_DIR"] = "relative-private"
+			}
 			a := e.seedResumable(t, store.StateEnded, apitest.WithNoPreTrust(), apitest.WithExtraEnv(targetEnv))
 			sourceEnv := map[string]string{"SECRET": "source-private"}
 			cwd := a.CWD
@@ -1427,32 +1437,70 @@ func TestResumeFromContext(t *testing.T) {
 				cwd = home
 				sourceEnv["CODEX_HOME"] = home
 				differs = []string{"agent", "cwd", "account_folder"}
+			case "cursor_source":
+				// Cursor has no Account Folder; the different agent is the
+				// cause, so the message gives no folder reason.
+				agent = store.AgentCursor
+				differs = []string{"agent", "account_folder"}
 			case "relative":
 				sourceEnv["CLAUDE_CONFIG_DIR"] = "relative-private"
 				differs = []string{"account_folder"}
-			case "source_home_unknown", "target_home_unknown":
+			case "target_relative", "source_other_home", "target_other_home":
 				differs = []string{"account_folder"}
 			case "home_in_env":
 				sourceEnv["HOME"] = launchHome
 				differs = []string{"account_folder"}
 			}
-			b := e.seedRow(t, resumableSpec{CWD: cwd, Opts: []apitest.SpawnOption{apitest.WithAgent(agent), apitest.WithExtraEnv(sourceEnv), apitest.WithNoPreTrust()}})
+			b := e.seedRow(t, resumableSpec{CWD: cwd, NoPath: scene == "source_typed_computed", Opts: []apitest.SpawnOption{apitest.WithAgent(agent), apitest.WithExtraEnv(sourceEnv), apitest.WithNoPreTrust()}})
+			// A typed Launch is uncovered and records no home; launchedUnder
+			// records the home a covered Claude Launch ran under.
+			typed := func(id string) {
+				t.Helper()
+				if err := apitest.SeedBusySendCoverage(e.dbPath, id, store.BusySendNotCovered, store.BusySendNotCovered); err != nil {
+					t.Fatal(err)
+				}
+			}
 			switch scene {
-			case "source_home_unknown":
+			case "source_typed", "source_typed_computed", "resuming_home_unusable":
 				e.launchedUnder(t, launchHome, a.ID)
-			case "target_home_unknown":
+				typed(b.ID)
+			case "target_typed":
+				typed(a.ID)
 				e.launchedUnder(t, launchHome, b.ID)
-			case "agent", "all":
-				e.launchedUnder(t, launchHome, a.ID) // a Codex row records no home
+			case "source_other_home":
+				typed(a.ID)
+				e.launchedUnder(t, home, b.ID)
+			case "target_other_home":
+				e.launchedUnder(t, home, a.ID)
+				typed(b.ID)
+			case "agent", "all", "cursor_source":
+				e.launchedUnder(t, launchHome, a.ID) // a Codex or Cursor row records no home
 			default:
 				e.launchedUnder(t, launchHome, a.ID, b.ID)
 			}
 			before := resumeImage(t, e.dbPath)
+			if scene == "resuming_home_unusable" {
+				t.Setenv("HOME", "")
+			}
 			_, err := e.resume(a.ID, api.ResumeParams{ResumeFrom: b.ID, Delivery: ptr("busy_send")})
+			if scene == "resuming_home_unusable" {
+				// The typed Source's folder needs this process's HOME: the
+				// HOME refusal (ErrStoreOpen, reason no_home, at Client.Resume),
+				// never a mismatch, and nothing is written.
+				if err == nil || !errors.Is(err, layout.ErrNoHome) || errors.Is(err, api.ErrResumeFromMismatch) ||
+					!strings.Contains(err.Error(), "default Account Folder under this process's HOME") {
+					t.Fatalf("unusable HOME: %v; want the HOME refusal from the Source's folder", err)
+				}
+				assertResumeImage(t, e.dbPath, before)
+				if e.store.moveToken != "" || len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
+					t.Error("HOME refusal reached claim/create")
+				}
+				return
+			}
 			if len(differs) > 0 {
 				assertResumeFromError(t, err, "ErrResumeFromMismatch", api.ResumeFromMismatchDetails{ResumeFrom: b.ID, Differs: differs})
 				// CR-VJ-2: an unknown folder is told apart from a different one.
-				unknown := map[string]string{"source_home_unknown": "Source", "home_in_env": "Source", "relative": "Source", "target_home_unknown": "Target"}[scene]
+				unknown := map[string]string{"home_in_env": "Source", "relative": "Source", "target_relative": "Target"}[scene]
 				if got := strings.Contains(err.Error(), "Account Folder cannot be established"); got != (unknown != "") ||
 					(unknown != "" && !strings.Contains(err.Error(), "the "+unknown+"'s Account Folder cannot be established")) {
 					t.Errorf("refusal %q does not say the %q folder is unknown", err, unknown)
@@ -1473,6 +1521,11 @@ func TestResumeFromContext(t *testing.T) {
 				c := rstOneCreate(t, e)
 				if c.Command[2] != b.SessionID || c.Envs["RESUME_FIXTURE"] != "target" || c.Envs["SECRET"] != "" || c.Envs["CLAUDE_CONFIG_DIR"] != "" {
 					t.Errorf("Target context not retained: %+v", c)
+				}
+				// A computed path is the one ordinary resume and find-missing
+				// compose under this process's HOME (spawn.JsonlPath).
+				if got := e.columns(t, a.ID); got.SessionID != b.SessionID || got.JSONLPath != b.JSONLPath {
+					t.Errorf("adopted tuple=%+v, want the Source's session at its transcript", got)
 				}
 				rstAssertRow(t, e, b.ID, b.Before)
 			}

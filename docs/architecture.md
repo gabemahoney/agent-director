@@ -20944,24 +20944,34 @@ pre-trust, including a session-holder refusal, leaves that entry written, harmle
    Context comparison normalizes an empty agent to Claude and compares cleaned
    absolute cwd and account-folder paths. **Must use:**
    `spawn.ResumeAccountFolder` for both comparison and transcript fallback;
-   it resolves each row's saved account selection or the default under that
-   row's own launch home, never the resuming process's HOME, because processes
-   under different homes can launch rows into one store. The launch home is
-   `store.LaunchHome`: the home under which the row's current covered Claude
+   it resolves each row's saved account selection, else the default under that
+   row's own recorded launch home, because processes under different homes can
+   launch rows into one store, else the default under the resuming process's
+   HOME (`resumeHomeOf`, read only for a row with no selector). The launch home
+   is `store.LaunchHome`: the home under which the row's current covered Claude
    Launch recorded its busy-send wake endpoint (`store.BusySendWakeHome` inverts
-   `BusySendWakePathIn`), so the schema stays unchanged. It is unknown for a
-   Launch with no recorded endpoint (typed Claude, Codex, before the busy-send
-   core), and `ResumeAccountFolder` also refuses a
-   saved `HOME`; such a row without a selector, like an unusable selector, is
-   an account-folder difference (fail closed). A `ResumeStore` that lacks
-   `LaunchHome` establishes no home; wrappers must forward it.
+   `BusySendWakePathIn`), so the schema stays unchanged. None is recorded for
+   a Launch with no recorded endpoint (typed Claude, Codex, before the
+   busy-send core) or by a `ResumeStore` that lacks `LaunchHome` (wrappers must
+   forward it); such a row resolves under the resuming HOME, as ordinary resume
+   and find-missing compose its transcript (`spawn.JsonlPath`), so Typed
+   Personas with no selector can adopt.
+   `account_folder` differs only when both folders are established and differ,
+   or when one cannot be established: an unusable selector, a saved `HOME`
+   (`ResumeAccountFolder` refuses it, fail closed), or an agent with no
+   Account Folder. An unusable resuming HOME
+   that a row needs wraps `layout.ErrNoHome`, which `Client.Resume`'s boundary
+   returns as `ErrStoreOpen`/`no_home`, never a mismatch.
    `ErrResumeFromMismatch` lists only `agent`, `cwd`,
    `account_folder`, in that order, never paths; its message adds which row's
    folder cannot be established when one cannot (`resumeFolderUnknown`),
-   because that remedy (relaunch the row with `busy_send`) differs from a
-   different folder's. Known limitation: the Target's folder comes from its
-   recorded launch home, not from the home of the relaunch that adopts the
-   session. Claude transcript resolution
+   because that remedy (a usable absolute selector and no saved `HOME`)
+   differs from a different folder's, except when `agent` also differs,
+   which is then the cause (another Source). Known limitations: a row with no
+   recorded home is taken to share the resuming home, so two such rows
+   launched under different homes into one store compare equal; and the
+   Target's folder comes from its recorded launch home, when it has one, not
+   from the home of the relaunch that adopts the session. Claude transcript resolution
    uses the Source's persisted path first, then `JsonlPathIn` with that equal
    account folder, cwd and current session. Missing/never-written classification
    uses the Source's visible history, never a historical candidate. The computed
@@ -30740,9 +30750,12 @@ carry the detail.
   any other row; `e.launchedHere` uses this process's HOME. Call it again
   after any reseed that replaces a compared row's Launch. `store.LaunchHome` reads no home from a Launch that
   is not a covered Claude one, including one `seedBusyCoveredConversation`
-  leaves uncovered after the route was recorded, so Resume From refuses an
-  implicit-default pair of such rows with `account_folder`; an adoption test
-  that needs those Launches seeds its Target with `withNamedFolder(dir)`
+  leaves uncovered after the route was recorded, so Resume From resolves an
+  implicit-default row of that kind under this process's HOME; mark a row
+  typed with `apitest.SeedBusySendCoverage(path, id, BusySendNotCovered,
+  BusySendNotCovered)`, as `TestResumeFromContext`'s typed scenes do. An
+  adoption test that needs those Launches but must keep its folder away from
+  HOME seeds its Target with `withNamedFolder(dir)`
   (`seedRow`'s extra env plus `CLAUDE_CONFIG_DIR=dir`), which `seedSource`
   copies, and passes the same option to rows it reseeds.
 - `hookedResumeStore` is the `api.ResumeStore` `e.resume` passes. It

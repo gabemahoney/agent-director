@@ -68,12 +68,13 @@ transcript() { printf '%s/%s.jsonl' "$case_dir" "$1"; }
 
 # hook ID EVENT SESSION: type a Claude hook of SESSION into row ID's pane
 # (pane-hook.sh). Before SessionStart, the row's prepared wake must match its
-# newest Launch (assert-claude-wake.py).
+# newest Launch (assert-claude-wake.py), unless spawn_typed_row launched the
+# row: a typed Launch prepares no wake.
 hook() {
     local payload
     payload="$(jq -cn --arg event "$2" --arg sid "$3" --arg path "$(transcript "$3")" \
         --arg cwd "$case_dir/work" '{hook_event_name:$event,session_id:$sid,source:"resume",reason:"prompt_input_exit",transcript_path:$path,cwd:$cwd}')"
-    if [[ "$2" == SessionStart ]]; then
+    if [[ "$2" == SessionStart && " ${typed_rows:-} " != *" $1 "* ]]; then
         python3 /opt/driver/assert-claude-wake.py "$1" >/dev/null
     fi
     /opt/driver/pane-hook.sh "$1" "$payload" >/dev/null
@@ -86,6 +87,31 @@ spawn_row() {
     ad spawn --agent claude --delivery busy_send --instance-id "$1" --tmux-session-name "cd-$1" \
         --cwd "${2:-$case_dir/work}" --no-pre-trust --label "fixture=$1" \
         --extra-env "CLAUDE_CONFIG_DIR=${3:-$case_dir/account}" \
+        | jq -e --arg id "$1" '.instance_id == $id' >/dev/null
+}
+
+# spawn_typed_row ID: an uncovered stand-in Claude launch of row ID in
+# case_dir/work with typed delivery and no account selector, so agent-director
+# records no launch home for it; hook then skips the wake check for ID.
+spawn_typed_row() {
+    ad spawn --agent claude --delivery typed --instance-id "$1" --tmux-session-name "cd-$1" \
+        --cwd "$case_dir/work" --no-pre-trust --label "fixture=$1" \
+        | jq -e --arg id "$1" '.instance_id == $id' >/dev/null
+    typed_rows="${typed_rows:-} $1"
+}
+
+# spawn_home_row ID [HOME]: a covered stand-in Claude launch of row ID in
+# case_dir/work with no account selector, so its default Account Folder is
+# under the home agent-director records for the Launch (its wake endpoint):
+# HOME, through the global --home with --store-path "$db" (another home, the
+# same store), else this shell's HOME. hook and assert-claude-wake.py read
+# the store and wake under this shell's HOME, so don't hook a row spawned
+# under another HOME.
+spawn_home_row() {
+    local globals=()
+    [[ -z "${2:-}" ]] || globals=(--home "$2" --store-path "$db")
+    ad "${globals[@]}" spawn --agent claude --delivery busy_send --instance-id "$1" --tmux-session-name "cd-$1" \
+        --cwd "$case_dir/work" --no-pre-trust --label "fixture=$1" \
         | jq -e --arg id "$1" '.instance_id == $id' >/dev/null
 }
 

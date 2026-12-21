@@ -186,36 +186,46 @@ func ConfigDirUsable(dir string) bool {
 // ResumeAccountFolder resolves a recorded row's Account Folder for Resume
 // From, as pre-trust resolved it for the row's launch: the row's recorded
 // CLAUDE_CONFIG_DIR (Claude) or CODEX_HOME (Codex), else the agent's default
-// folder under home. home is the home of the agent-director process that
-// recorded the row's current Launch (store.LaunchHome), never the caller's:
-// rows launched under different homes can share one store, and nothing else
-// records which home a launch with no selector used. Callers comparing rows
+// folder under the home that home returns. home is called only for a row with
+// no selector, and its error is returned as is. Resume From passes the home
+// of the agent-director process that recorded the row's current Launch
+// (store.LaunchHome), because rows launched under different homes can share
+// one store; when no home is recorded (only a covered Claude Launch records
+// one), it passes the resuming process's HOME, as ordinary resume and
+// find-missing do when they compose a transcript path. Callers comparing rows
 // must use this same absolute path for transcript fallback.
 //
-// "" means the folder cannot be established and never matches: an unusable
-// selector, no absolute home, or an extra env that sets HOME
-// (ReservedHomeKey), under which the agent's default folder was not the
-// launching home's. Never inherit the caller's account selector or disclose
-// the stored value.
-func ResumeAccountFolder(agent string, extraEnv map[string]string, home string) string {
+// "" with a nil error means the folder cannot be established and never
+// matches: an agent with no Account Folder, an unusable selector, a home that
+// is not absolute, or an extra env that sets HOME (ReservedHomeKey), under
+// which the agent's default folder was not the launching home's. Never
+// inherit the caller's account selector or disclose the stored value.
+func ResumeAccountFolder(agent string, extraEnv map[string]string, home func() (string, error)) (string, error) {
 	key, folder := envClaudeConfigDir, ".claude"
 	switch agent {
 	case "", config.AgentClaude:
 	case config.AgentCodex:
 		key, folder = envCodexHome, ".codex"
 	default:
-		return ""
+		return "", nil
 	}
 	if dir := extraEnv[key]; dir != "" {
 		if !ConfigDirUsable(dir) {
-			return ""
+			return "", nil
 		}
-		return filepath.Clean(dir)
+		return filepath.Clean(dir), nil
 	}
-	if _, sets := ReservedHomeKey(extraEnv); sets || !filepath.IsAbs(home) {
-		return ""
+	if _, sets := ReservedHomeKey(extraEnv); sets {
+		return "", nil
 	}
-	return filepath.Join(home, folder)
+	h, err := home()
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(h) {
+		return "", nil
+	}
+	return filepath.Join(h, folder), nil
 }
 
 // errConfigDirNotAbsolute is the condition behind a CLAUDE_CONFIG_DIR that is

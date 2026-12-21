@@ -93,11 +93,13 @@ func BusySendWakeHome(storeID, token, wake string) string {
 // which home a launch used. Only the Launch's own facts count: the endpoint
 // names the home whatever the row's or conversation's coverage now says.
 //
-// It is "" with a nil error when no home can be established: no current
-// covered Claude Launch (an uncovered or non-Claude Launch, or a row from
+// It is "" with a nil error when no home is recorded: no current covered
+// Claude Launch (an uncovered, typed or non-Claude Launch, or a row from
 // before the busy-send core), one with no recorded endpoint, or an endpoint
-// that is not this store's for the Launch's token. No row is
-// ErrSpawnNotFound. It writes nothing, and no error names a path.
+// that is not this store's for the Launch's token. Resume From then resolves
+// the row's default folder under the resuming process's HOME, which also
+// relaunches the Target and composes ordinary resume's transcript path. No row
+// is ErrSpawnNotFound. It writes nothing, and no error names a path.
 func (s *Store) LaunchHome(instanceID string) (string, error) {
 	var home string
 	err := s.readWithin(DefaultLockWait, "", func(ctx context.Context, conn *sql.Conn) error {

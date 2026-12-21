@@ -761,10 +761,11 @@ func (e *resumeEnv) launchedHere(t *testing.T, ids ...string) {
 // selector, CLAUDE_CONFIG_DIR=dir, so Resume From compares the folder without
 // a launch home (as killEnv rows do through their trustConfig). Adoption tests
 // whose rows' current Launches are not covered Claude ones, such as rows
-// seedBusyCoveredConversation leaves with an uncovered Launch, use it: no
-// home is recorded for those, so an implicit-default pair is refused with
-// account_folder (TestResumeFromContext's unknown-home scenes). seedSource
-// copies it to the Source; reseeded rows of one pair pass the same dir.
+// seedBusyCoveredConversation leaves with an uncovered Launch, may use it to
+// keep the compared folder away from this process's HOME, under which such a
+// row's default folder resolves when no home is recorded (TestResumeFromContext's
+// typed scenes). seedSource copies it to the Source; reseeded rows of one pair
+// pass the same dir.
 func withNamedFolder(dir string) apitest.SpawnOption {
 	return apitest.WithExtraEnv(map[string]string{"RESUME_FIXTURE": "on", "CLAUDE_CONFIG_DIR": dir})
 }

@@ -78,8 +78,10 @@ func (p Profile) capabilities() profileCapabilities {
 // Codex Targets remain unsupported for Resume From. Retain v42 and earlier.
 // Re-pinned in place for b.nnp's Account Folder rule (Transcript recovery
 // item 3 and the ErrResumeFromMismatch row) merged with PM-01's empty Source
-// transcript refusal (t1.urd.ya): no readiness case reads them.
-var callerContractPin = reviewedContractPin("73f173d17a8964367830b813c52d083400467456454c448a705af9988d4e9640")
+// transcript refusal (t1.urd.ya), and again for its final form (a row with no
+// recorded launch home resolves under the resuming HOME, t3.urd.e4.ej.uk): no
+// readiness case reads them.
+var callerContractPin = reviewedContractPin("c9ae4aeaf9669b78fd5dd372f44876b045f79c0a054e0c65f232ade25ffbed0e")
 
 // Keep main 424e6d52's exact v42 section profile (b.erq) for evidence only.
 // Its selector/classification remains callerContractSectionsV37.

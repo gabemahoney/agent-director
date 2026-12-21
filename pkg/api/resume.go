@@ -19,6 +19,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/cursortranscript"
 	"github.com/gabemahoney/agent-director/internal/inputdelivery"
 	"github.com/gabemahoney/agent-director/internal/launchenv"
+	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/tmux"
@@ -913,10 +914,20 @@ func (d resumeDeps) resumeSource(target Spawn, from string) (*store.ResumeSource
 
 // resumeSourceFolder compares the entire recorded context before reporting
 // a mismatch, so callers get every differing part without account details.
-// Each row's Account Folder is its own (spawn.ResumeAccountFolder over the
-// home its current Launch was recorded under, store.LaunchHome), never this
-// process's HOME: rows launched under different homes can share one store.
-// A row whose folder cannot be established never matches (fail closed).
+// Each row's Account Folder is its own (spawn.ResumeAccountFolder): its
+// account selector, else the default folder under the home its current
+// Launch was recorded under (store.LaunchHome), because rows launched under
+// different homes can share one store. A row with no recorded home (a typed
+// or otherwise uncovered Launch, one from before busy send, or a store
+// without the reader) resolves under this process's HOME (resumeHomeOf),
+// which also relaunches the Target and composes ordinary resume's transcript
+// path. account_folder differs only when both folders are established and
+// differ, or when either cannot be established (an unusable selector, a
+// saved environment that sets HOME, or an agent with no Account Folder). The
+// message says which row's folder cannot be established unless agent also
+// differs, which is then the cause. A row that needs this process's HOME when
+// it is unusable gets the public HOME refusal (normalizeHomeError), not a
+// mismatch.
 func (d resumeDeps) resumeSourceFolder(target, source Spawn) (string, error) {
 	targetHome, err := resumeLaunchHome(d.s, target.InstanceID)
 	if errors.Is(err, ErrSpawnNotFound) {
@@ -934,8 +945,14 @@ func (d resumeDeps) resumeSourceFolder(target, source Spawn) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	targetDir := spawn.ResumeAccountFolder(target.Agent, target.ExtraEnv, targetHome)
-	sourceDir := spawn.ResumeAccountFolder(source.Agent, source.ExtraEnv, sourceHome)
+	targetDir, err := spawn.ResumeAccountFolder(target.Agent, target.ExtraEnv, resumeHomeOf(targetHome))
+	if err != nil {
+		return "", err
+	}
+	sourceDir, err := spawn.ResumeAccountFolder(source.Agent, source.ExtraEnv, resumeHomeOf(sourceHome))
+	if err != nil {
+		return "", err
+	}
 	var differs []string
 	if cmp.Or(target.Agent, config.AgentClaude) != cmp.Or(source.Agent, config.AgentClaude) {
 		differs = append(differs, "agent")
@@ -947,9 +964,16 @@ func (d resumeDeps) resumeSourceFolder(target, source Spawn) (string, error) {
 		differs = append(differs, "account_folder")
 	}
 	if len(differs) > 0 {
+		// differs lists agent first. A different agent is the cause: its
+		// remedy is another Source, and an agent with no Account Folder has no
+		// selector to fix.
+		unknown := ""
+		if differs[0] != "agent" {
+			unknown = resumeFolderUnknown(sourceDir, targetDir)
+		}
 		return "", &DetailedError{
 			Err: fmt.Errorf("%w: source and target differ in %s%s", ErrResumeFromMismatch, strings.Join(differs, ", "),
-				resumeFolderUnknown(sourceDir, targetDir)),
+				unknown),
 			Details: ResumeFromMismatchDetails{ResumeFrom: source.InstanceID, Differs: differs},
 		}
 	}
@@ -957,11 +981,12 @@ func (d resumeDeps) resumeSourceFolder(target, source Spawn) (string, error) {
 }
 
 // resumeFolderUnknown tells an Account Folder that cannot be established
-// apart from one that differs, because their remedies differ: relaunch that
-// row with busy_send delivery, or pick another Source or a matching Target.
-// It names the row and the reasons only, never a path or selector value.
+// apart from one that differs, because their remedies differ: give that row a
+// usable saved account selection (an absolute selector, and no HOME in its
+// saved environment), or pick another Source or a matching Target. It names
+// the row and the reasons only, never a path or selector value.
 func resumeFolderUnknown(sourceDir, targetDir string) string {
-	const why = " cannot be established (its current launch chose typed delivery or predates busy send, its saved environment sets HOME, or its selector is unusable)"
+	const why = " cannot be established (its saved environment sets HOME, or its selector is unusable)"
 	switch {
 	case sourceDir == "":
 		return "; the Source's Account Folder" + why
@@ -975,15 +1000,16 @@ func resumeFolderUnknown(sourceDir, targetDir string) string {
 // under (store.LaunchHome), from which Resume From resolves the Account
 // Folder of a row with no account selector. It is not part of ResumeStore;
 // resume finds it by a type assertion, as it finds resumeIdentityWriter. A
-// store without it establishes no row's default folder, so Resume From
-// refuses such rows; a ResumeStore wrapper must forward it.
+// store without it records no row's home, so Resume From resolves every
+// such row under this process's HOME (resumeHomeOf); a ResumeStore wrapper
+// must forward it, or rows launched under another home compare as this one's.
 type resumeLaunchHomeReader interface {
 	LaunchHome(instanceID string) (string, error)
 }
 
 var _ resumeLaunchHomeReader = (*store.Store)(nil)
 
-// resumeLaunchHome is id's launch home, "" when none can be established. A
+// resumeLaunchHome is id's recorded launch home, "" when none is recorded. A
 // read failure names the row and no path; ErrSpawnNotFound stays matchable.
 func resumeLaunchHome(s ResumeStore, id string) (string, error) {
 	reader, ok := s.(resumeLaunchHomeReader)
@@ -998,6 +1024,26 @@ func resumeLaunchHome(s ResumeStore, id string) (string, error) {
 		return "", fmt.Errorf("resume: reading the launch home of row %q failed; nothing was written and nothing was launched: %v", id, err)
 	}
 	return home, nil
+}
+
+// resumeHomeOf is the home a row with no account selector resolves its
+// default Account Folder under: its recorded launch home, else this process's
+// HOME (layout.HomeDir), which its relaunch also uses and under which ordinary
+// resume and find-missing compose a transcript path (spawn.JsonlPath), so
+// Resume From's computed fallback names the same file they do. An unusable
+// HOME wraps layout.ErrNoHome, which Resume's boundary (normalizeHomeError)
+// returns as ErrStoreOpen with reason no_home.
+func resumeHomeOf(recorded string) func() (string, error) {
+	return func() (string, error) {
+		if recorded != "" {
+			return recorded, nil
+		}
+		home, err := layout.HomeDir()
+		if err != nil {
+			return "", fmt.Errorf("resume: Resume From resolves a row's default Account Folder under this process's HOME; nothing was written and nothing was launched: %w", err)
+		}
+		return home, nil
+	}
 }
 
 // Keep the reason as text. A Source refusal must never look like a tmux
