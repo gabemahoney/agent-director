@@ -4,6 +4,7 @@ set -euo pipefail
 [[ ${AGENT_DIRECTOR_TEST_HARNESS:-} == 1 ]] || { echo 'Docker harness required' >&2; return 2; }
 [[ $(uname -s) == Linux ]] || { echo 'Linux lifetime proof required; other platforms pending' >&2; return 2; }
 for dependency in node bun tmux jq; do command -v "$dependency" >/dev/null; done
+ad_read="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ad-read.sh"
 SOURCE_DIR=/work/source
 [[ -r $SOURCE_DIR/internal/testsupport/cursorfix/runtime.js ]]
 case_dir=$(mktemp -d /tmp/co-XXXXXX)
@@ -58,7 +59,14 @@ cleanup_cursor_case() {
  if [[ -n ${lock_owner:-} ]]; then touch "$case_dir/unlock"; kill "$lock_owner" 2>/dev/null || true; wait "$lock_owner" 2>/dev/null || true; fi
 }
 trap cleanup_cursor_case EXIT
-ad() { local verb=$1; shift; local selection=(); if [[ $verb == spawn ]]; then selection=(--extra-env "CURSOR_CONFIG_DIR=$CURSOR_CONFIG_DIR" --extra-env "CURSOR_DATA_DIR=$CURSOR_DATA_DIR"); fi; agent-director "$verb" --home "$HOME" --store-path "$STORE" "${selection[@]}" "$@"; }
+ad() {
+ local verb=$1 program=agent-director
+ shift
+ local selection=()
+ if [[ $verb == spawn ]]; then selection=(--extra-env "CURSOR_CONFIG_DIR=$CURSOR_CONFIG_DIR" --extra-env "CURSOR_DATA_DIR=$CURSOR_DATA_DIR"); fi
+ case "$verb" in get|status|get-many|list|get-delivery|get-force) program="$ad_read" ;; esac
+ "$program" "$verb" --home "$HOME" --store-path "$STORE" "${selection[@]}" "$@"
+}
 sql() { /opt/driver/sql.sh "$STORE" "$@"; }
 row_state() { sql "SELECT state FROM spawns WHERE instance_id='$id';"; }
 wait_state() { local want=$1 deadline=$((SECONDS+15)); while [[ $(row_state) != "$want" ]]; do (( SECONDS < deadline )) || return 1; sleep 0.05; done; }

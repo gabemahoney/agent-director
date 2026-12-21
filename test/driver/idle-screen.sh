@@ -31,6 +31,7 @@ set -euo pipefail
 [[ "${AGENT_DIRECTOR_TEST_HARNESS:-}" == 1 ]] || { echo "Docker harness required" >&2; exit 2; }
 unset ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN CODEX_HOME
 
+ad_read="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ad-read.sh"
 mode="${1:?usage: idle-screen.sh public|override|cursor}"
 dir="$HOME/.config/agent-director"
 db="$dir/state.db"
@@ -77,7 +78,7 @@ trap cleanup EXIT
 # The tested binary initializes the store; a binary without the columns has
 # no idle_screen to test.
 mkdir -p "$dir"
-agent-director list >/dev/null || fail "agent-director list could not open the store"
+"$ad_read" list >/dev/null || fail "agent-director list could not open the store"
 have="$(sqlr "SELECT group_concat(name) FROM pragma_table_info('spawns');")"
 for c in display_evidence observation_version display_observation display_exit idle_screen_timeout_seconds pane_sha256 pane_since_ms pane_epoch; do
     case ",$have," in
@@ -97,8 +98,9 @@ write_config() {
 
 # read_row VERB ID: the verb's JSON result for ID; the call must exit 0.
 read_row() {
-    local out
-    out="$(agent-director "$1" --instance-id "$2")" || fail "$1 $2 exited non-zero"
+    local out program="$ad_read"
+    if [[ "$1" == read-pane ]]; then program=agent-director; fi
+    out="$("$program" "$1" --instance-id "$2")" || fail "$1 $2 exited non-zero"
     printf '%s' "$out"
 }
 
@@ -376,7 +378,7 @@ public)
         v="$(version "$id")"
         # Either filter, the Displayed State or the real state (b.zpv), lists the row.
         for filter in idle_screen working; do
-            listed="$(agent-director list --state "$filter")" || fail "list --state $filter exited non-zero"
+            listed="$("$ad_read" list --state "$filter")" || fail "list --state $filter exited non-zero"
             jq -e --arg id "$id" --argjson k "$list_keys" \
                 '[.spawns[] | select(.instance_id == $id)] | length == 1 and (.[0] | .state == "working" and .displayed_state == "idle_screen"
                 and keys == $k)' <<<"$listed" >/dev/null ||
@@ -498,7 +500,7 @@ cursor)
     sql "INSERT INTO spawns(instance_id,state,settled_state,state_changed_ms,cwd,agent,relay_mode,tmux_session_name,launch_token)
          VALUES('codex-ended','ended','ended',0,'/tmp','codex','off','ts-codex-ended','3333333333333333')"
     /opt/driver/bind-conversation.sh "$db" codex-ended
-    listed="$(agent-director list)" || fail "list exited non-zero"
+    listed="$("$ad_read" list)" || fail "list exited non-zero"
     jq -e '[.spawns[].instance_id] | sort == ["codex-ended", "cursor-asks", "cursor-quiet"]' <<<"$listed" >/dev/null ||
         fail "listed IDs: $listed"
     # Observe list's no-sampling effects before get-many can check the rows.
@@ -507,7 +509,7 @@ cursor)
     [[ "$(col cursor-quiet 'display_evidence IS NULL')" == 1 ]] || fail "Cursor stored display evidence"
     ids="$(jq -c '[.spawns[].instance_id]' <<<"$listed")"
     mapfile -t selected_ids < <(jq -r '.spawns[].instance_id' <<<"$listed")
-    full="$(agent-director get-many "${selected_ids[@]}")" || fail "get-many on listed IDs exited non-zero"
+    full="$("$ad_read" get-many "${selected_ids[@]}")" || fail "get-many on listed IDs exited non-zero"
     jq -e --argjson ids "$ids" '.not_found == [] and ([.spawns[].instance_id] == $ids)' <<<"$full" >/dev/null ||
         fail "get-many lost or changed listed IDs: $full"
     jq -e '[.spawns[] | [.instance_id, .idle_screen_availability]] | sort ==
