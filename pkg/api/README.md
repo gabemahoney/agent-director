@@ -861,7 +861,7 @@ their typed details. Resume-related shapes are:
 | Sentinel | Local detail type and fields |
 |---|---|
 | `ErrResumeFromMismatch` | `ResumeFromMismatchDetails`: `ResumeFrom`, and `Differs` containing only `agent`, `cwd`, `account_folder` in that order; no paths. |
-| `ErrSpawnNotFound`, `ErrNoSessionId`, `ErrJsonlMissing`, `ErrJsonlNeverWritten`, `ErrAgentCapabilityUnsupported` | `ResumeFromDetails` with `ResumeFrom` only for Adoption Refusals; ordinary refusals have no such details. |
+| `ErrSpawnNotFound`, `ErrNoSessionId`, `ErrJsonlMissing`, `ErrJsonlNeverWritten`, `ErrAgentCapabilityUnsupported` | `ResumeFromDetails` with `ResumeFrom` only for Adoption Refusals; optional `Cause` is `transcript_empty` for an empty Source transcript. Ordinary refusals have no such details. |
 | `ErrSessionInUse` | `SessionInUseDetails`: `SessionID` is the session attempted, `HolderInstanceID`, `HolderState`, and optional `ResumeFrom` when adopting. |
 | `ErrSpawnNotResumable` | `NotResumableDetails`: `Cause`; `Provider` for `covering_version_unavailable`; `Provider` and `ResumeFrom` for `covering_version_lacks_resume_from`; `ResumeFrom` for `resume_from_changed` or `resume_from_launch_not_gone`. Other refusals may have no details. |
 

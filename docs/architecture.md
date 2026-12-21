@@ -20956,6 +20956,12 @@ pre-trust, including a session-holder refusal, leaves that entry written, harmle
    history, `ErrJsonlNeverWritten`. Kept by horde_dev_pgm's 2026-12-20 decision
    under the User's "Stable provider interfaces" rule.
 
+   After resolution, Resume From alone stats the winning path's size. Zero
+   bytes gives `ErrJsonlMissing` with `ResumeFromDetails.Cause` `transcript_empty`,
+   before Source lookup or exit checks. A failed stat keeps the existing missing
+   Source refusal. Ordinary resume's resolution is unchanged. See the
+   [transcript content boundary](caller-contract.md#transcript-recovery).
+
    Source lookup reuses `resumeLookup` / `decidePreLaunch` on the Source's own
    recorded socket and identity. Only an ordinary-resume proceed verdict passes.
    `resumeBusySendExit` captures separate Source evidence when covered; uncovered
@@ -30192,7 +30198,7 @@ never its own phrases.
     carry the verb's sentence.
   - Resume (`descriptions_resume.go`):
     - Delegation/adoption descriptions MUST reuse `DescResumeCannotServeProvider`,
-      `DescResumeFromMismatch`, `DescResumeInvalidFrom`, `DescResumeStoreMismatch`,
+      `DescResumeFromMismatch`, `DescResumeFromTranscriptEmpty`, `DescResumeInvalidFrom`, `DescResumeStoreMismatch`,
       `DescResumeFromUnsupported`, `DescResumeNoDelegateStarted`,
       `DescResumeDelegationHome`, `DescResumeDelegationDiscovery`,
       `DescResumeState`, `DescResumeDeliveryUnsupported` and

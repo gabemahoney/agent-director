@@ -20,7 +20,7 @@ import { withTempHome } from "../internal/tempHome.js";
 import {
   fakeTmuxCalls, withProcessEnv, runHelper, privateTmuxSocket, CLAUDE_JSON, trustEntry, seedOuterParent, homeStore, openClient, rejection, expectAgentNotCovered,
 } from "../internal/helper.js";
-import { ErrSpawnNotFound, ErrNoSessionId, ErrSessionInUse, ErrResumeFromMismatch, ErrSpawnNotResumable, type AgentDirectorError } from "../../src/index.js";
+import { ErrSpawnNotFound, ErrNoSessionId, ErrJsonlMissing, ErrSessionInUse, ErrResumeFromMismatch, ErrSpawnNotResumable, type AgentDirectorError } from "../../src/index.js";
 
 test.each([
   ["ok", "an allowed row", false],
@@ -136,7 +136,7 @@ test.each(["adopt", "absent", "empty", "self"] as const)("resume from: %s throug
 
 // E8/E9: exact native subclass/details and unchanged durable facts at the
 // subprocess boundary, complementing the lower-layer race tests.
-test.each(["holder", "mismatch", "session is not a row", "no source session", "source launch not gone", "target failure"] as const)(
+test.each(["holder", "mismatch", "session is not a row", "no source session", "empty source transcript", "source launch not gone", "target failure"] as const)(
   "resume from refusal: %s", async (kind) => {
     await withTempHome(async (homeDir) => {
       const store = homeStore(homeDir), cwd = path.join(homeDir, "workspace");
@@ -159,6 +159,12 @@ test.each(["holder", "mismatch", "session is not a row", "no source session", "s
         case "mismatch": Class = ErrResumeFromMismatch; details.differs = ["agent", "cwd", "account_folder"]; break;
         case "session is not a row": details.resume_from = session; break;
         case "no source session": Class = ErrNoSessionId; break;
+        case "empty source transcript": {
+          Class = ErrJsonlMissing; details.cause = "transcript_empty";
+          const transcript = path.join(homeDir, ".claude", "projects", cwd.replace(/[^A-Za-z0-9-]/g, "-"), `${session}.jsonl`);
+          fs.mkdirSync(path.dirname(transcript), { recursive: true }); fs.writeFileSync(transcript, "");
+          break;
+        }
         case "source launch not gone": {
           Class = ErrSpawnNotResumable; details.cause = "resume_from_launch_not_gone";
           const transcript = path.join(homeDir, ".claude", "projects", cwd.replace(/[^A-Za-z0-9-]/g, "-"), `${session}.jsonl`);

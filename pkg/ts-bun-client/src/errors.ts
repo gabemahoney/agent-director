@@ -557,7 +557,7 @@ export class ErrResumeFromMismatch extends AgentDirectorError {}
 export class ErrSessionInUse extends AgentDirectorError {}
 /** The selected row has no current session. Only a Source refusal carries `ResumeFromDetails`. */
 export class ErrNoSessionId extends AgentDirectorError {}
-/** The selected transcript is unavailable. Only a Source refusal carries `ResumeFromDetails`. */
+/** The selected transcript is unavailable, or a Source transcript is empty (`cause: "transcript_empty"`). Only a Source refusal carries `ResumeFromDetails`. */
 export class ErrJsonlMissing extends AgentDirectorError {}
 /** No current transcript or visible history was recorded. Only a Source refusal carries `ResumeFromDetails`. */
 export class ErrJsonlNeverWritten extends AgentDirectorError {}

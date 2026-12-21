@@ -497,6 +497,12 @@ function _assertResumeFromTypes(client: ad.Client, details: ad.NotResumableDetai
   const sameExports: [Equal<ad.ResumeFromDetails, import("../src/types.js").ResumeFromDetails>,
     Equal<ad.ResumeFromMismatchDetails, import("../src/types.js").ResumeFromMismatchDetails>] = [true, true];
   const exact: Equal<keyof ad.ResumeFromMismatchDetails, "resume_from" | "differs"> = true;
+  const assignable: ad.ResumeFromDetails = mismatch;
+  const callerSource = { resume_from: "source" } satisfies ad.ResumeFromDetails;
+  const callerMismatch = { resume_from: "source", differs: ["cwd"] } satisfies ad.ResumeFromMismatchDetails;
+  const emptySource = { resume_from: "source", cause: "transcript_empty" } satisfies ad.ResumeFromDetails;
+  // @ts-expect-error — mismatch refusals never carry a cause
+  const mismatchCause = { resume_from: "source", differs: ["cwd"], cause: "transcript_empty" } satisfies ad.ResumeFromMismatchDetails;
   const optionalHolderSource: ad.SessionInUseDetails["resume_from"] = undefined;
   const holderSource: import("../src/types.js").SessionInUseDetails["resume_from"] = "source";
   const ordinary: ad.NotResumableDetails = { cause: "covering_version_unavailable", provider: "claude" };
@@ -537,6 +543,7 @@ function _assertResumeFromTypes(client: ad.Client, details: ad.NotResumableDetai
   const noSource: ad.NotResumableDetails = { cause: "covering_version_lacks_resume_from", provider: "claude" };
   // @ts-expect-error — a Source launch refusal requires its Source
   const missingSource: ad.NotResumableDetails = { cause: "resume_from_launch_not_gone" };
+  void [assignable, callerSource, callerMismatch, emptySource, mismatchCause];
   void [result, entryPoints, sameExports, exact, optionalHolderSource, holderSource, badSource, pathLeak, badPart,
     attributedOrdinary, wrongProvider, noSource, missingSource];
 }

@@ -125,7 +125,7 @@ func TestResumeFromMCP(t *testing.T) {
 
 // E8/E9 wire observations complement the API's transactional/race coverage.
 func TestResumeFromMCPRefusals(t *testing.T) {
-	for _, kind := range []string{"holder", "mismatch", "session is not a row", "no source session", "source launch not gone", "target failure"} {
+	for _, kind := range []string{"holder", "mismatch", "session is not a row", "no source session", "empty source transcript", "source launch not gone", "target failure"} {
 		t.Run(kind, func(t *testing.T) {
 			e := newEnv(t)
 			cwd := t.TempDir()
@@ -158,6 +158,12 @@ func TestResumeFromMCPRefusals(t *testing.T) {
 			case "no source session":
 				wantName = "ErrNoSessionId"
 				sourceSession = ""
+			case "empty source transcript":
+				wantName = "ErrJsonlMissing"
+				want["cause"] = "transcript_empty"
+				if err := os.Truncate(apitest.SeedJsonl(t, cwd, session), 0); err != nil {
+					t.Fatal(err)
+				}
 			case "source launch not gone":
 				wantName = "ErrSpawnNotResumable"
 				want["cause"] = "resume_from_launch_not_gone"

@@ -43,6 +43,13 @@ func DescResumeFromMismatch(fields ...string) DescCase {
 		exact: "ErrResumeFromMismatch: source and target differ in " + strings.Join(fields, ", ")}
 }
 
+// DescResumeFromTranscriptEmpty pins the empty Source refusal and its recovery.
+// Tests of this description must use this case with AssertDescription.
+func DescResumeFromTranscriptEmpty() DescCase {
+	return DescCase{Name: "empty Source transcript",
+		exact: "ErrJsonlMissing: the Source's current transcript is empty; nothing was written. Resume the Target without resume_from to continue its own session, or name another Source."}
+}
+
 // DescResumeInvalidFrom is the private recipient's malformed selector refusal.
 func DescResumeInvalidFrom() DescCase {
 	return DescCase{Name: "invalid delegated resume_from", exact: "resume delegation: invalid resume_from parameter"}

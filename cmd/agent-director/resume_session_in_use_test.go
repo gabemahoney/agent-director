@@ -2,6 +2,7 @@ package main_test
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -116,7 +117,7 @@ func TestResumeFromCLI(t *testing.T) {
 
 // E8/E9's wire observations: adopted-session details and no preparatory writes.
 func TestResumeFromCLIRefusals(t *testing.T) {
-	for _, kind := range []string{"holder", "mismatch", "session is not a row", "no source session", "source launch not gone", "target failure"} {
+	for _, kind := range []string{"holder", "mismatch", "session is not a row", "no source session", "empty source transcript", "source launch not gone", "target failure"} {
 		t.Run(kind, func(t *testing.T) {
 			home, cwd := t.TempDir(), t.TempDir()
 			id, source, session := "target-"+uuid.NewString(), "source-"+uuid.NewString(), uuid.NewString()
@@ -149,6 +150,12 @@ func TestResumeFromCLIRefusals(t *testing.T) {
 			case "no source session":
 				wantName = "ErrNoSessionId"
 				sourceSession = ""
+			case "empty source transcript":
+				wantName = "ErrJsonlMissing"
+				want["cause"] = "transcript_empty"
+				if err := os.Truncate(apitest.SeedJsonlUnder(t, filepath.Join(home, ".claude"), cwd, session), 0); err != nil {
+					t.Fatal(err)
+				}
 			case "source launch not gone":
 				wantName = "ErrSpawnNotResumable"
 				want["cause"] = "resume_from_launch_not_gone"
