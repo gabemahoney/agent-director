@@ -77,8 +77,10 @@ func TestCodexReadinessPoolAdmissionBounded(t *testing.T) {
 			}
 			release()
 			s.deadlineLimit = time.Time{}
+			// b.amn: only the completed contention check needs production timing.
+			s.Store = e.reads()
 			if healthy, err := api.Get(s, view, r.ID); err != nil || healthy.State != store.StateWaiting {
-				t.Errorf("healthy read did not promote the retained marker (%T)", err)
+				t.Errorf("healthy read did not promote the retained marker (%T: %v)", err, err)
 			}
 			assertReadinessNoInput(t, e)
 		})
@@ -97,7 +99,7 @@ func TestCodexReadinessClientOperationBounded(t *testing.T) {
 			writeReadinessMarker(t, prepareReadiness(t, r))
 			c, _ := e.client(t)
 			// b.p85: pin the production SQL deadline, including caller clipping.
-			api.SetImmediateWorkBudgetForTest(c, 0)
+			restoreBudget := api.SetImmediateWorkBudgetForTest(c, 0)
 			before, err := apitest.ReadSpawnColumns(e.dbPath, r.ID)
 			if err != nil {
 				t.Fatal("read initial row")
@@ -128,7 +130,7 @@ func TestCodexReadinessClientOperationBounded(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
 				if err := stop(ctx); err != nil {
-					t.Errorf("join real SQLite barrier (%T)", err)
+					t.Fatalf("join real SQLite barrier (%T: %v)", err, err)
 				}
 			}
 			t.Cleanup(finish)
@@ -181,8 +183,10 @@ func TestCodexReadinessClientOperationBounded(t *testing.T) {
 				t.Error("held native readiness changed persisted row facts")
 			}
 			finish()
+			// b.amn: joined work leaves only an incidental healthy read.
+			restoreBudget()
 			if healthy, err := c.Get(r.ID); err != nil || healthy.State != store.StateWaiting {
-				t.Errorf("healthy client read did not promote the marker (%T)", err)
+				t.Errorf("healthy client read did not promote the marker (%T: %v)", err, err)
 			}
 			assertReadinessNoInput(t, e)
 		})
