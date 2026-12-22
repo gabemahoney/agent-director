@@ -108,7 +108,7 @@ func TestResumePreTrust(t *testing.T) {
 				t.Fatalf("creates = %d; want %d", len(cs), creates)
 			}
 			cmd := cs[len(cs)-1].Command
-			if i := slices.Index(cmd, "--resume"); i < 0 || i+1 >= len(cmd) || cmd[i+1] != r.SessionID {
+			if !slices.Equal(apitest.ResumeSelectors(cmd), []string{r.SessionID}) {
 				t.Errorf("argv = %q; want --resume %s", cmd, r.SessionID)
 			}
 			if got, ok := cs[len(cs)-1].Envs["CLAUDE_CONFIG_DIR"]; !ok || got != c.dir {

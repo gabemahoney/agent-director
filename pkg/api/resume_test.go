@@ -1302,7 +1302,7 @@ func TestResumeFromOrdinaryEquivalence(t *testing.T) {
 					t.Fatalf("ordinary resume=%+v %v", res, err)
 				}
 				c := rstOneCreate(t, e)
-				if c.Command[2] != a.SessionID {
+				if !slices.Equal(apitest.ResumeSelectors(c.Command), []string{a.SessionID}) {
 					t.Errorf("ordinary session=%q", c.Command)
 				}
 			})
@@ -1381,7 +1381,7 @@ func TestResumeFromSessionSelection(t *testing.T) {
 			if got := e.columns(t, a.ID); got.SessionID != b.SessionID || got.JSONLPath != b.JSONLPath || got.LifeNumber != a.Before.LifeNumber {
 				t.Errorf("selected tuple/life=%+v", got)
 			}
-			if c := rstOneCreate(t, e); c.Command[2] != b.SessionID || c.InstanceID != a.ID {
+			if c := rstOneCreate(t, e); !slices.Equal(apitest.ResumeSelectors(c.Command), []string{b.SessionID}) || c.InstanceID != a.ID {
 				t.Errorf("adopted launch=%+v", c)
 			}
 			rstAssertRow(t, e, b.ID, b.Before)
@@ -1393,16 +1393,17 @@ func TestResumeFromSessionSelection(t *testing.T) {
 // A row's default folder is under the home its Launch was recorded under or,
 // when none is recorded (a typed Launch), under this process's HOME: a typed
 // row with no selector adopts, or is adopted, beside a row of this home and is
-// refused beside a row recorded under another home. A row with an unusable
-// selector, or with no selector and an extra env that sets HOME, has no
-// comparable folder, and an
+// refused beside a row recorded under another home. A row with a usable
+// absolute selector is compared by that selector, even when its extra env
+// also sets HOME. A row with an unusable selector, or with no selector and an
+// extra env that sets HOME, has no comparable folder, and an
 // unusable HOME that a typed row needs is the HOME refusal, not a mismatch
 // (TestResumeFromDifferentHomes launches rows under two homes;
 // TestResumeFromUnusableHome checks the public HOME refusal).
 func TestResumeFromContext(t *testing.T) {
 	// Serial: hostile ambient account selectors and HOME are process-wide.
 	for _, scene := range []string{"equal", "cleaned", "explicit_default", "cwd", "account", "agent", "all", "relative", "target_relative",
-		"source_typed", "source_typed_computed", "target_typed", "source_other_home", "target_other_home", "home_in_env", "resuming_home_unusable", "cursor_source"} {
+		"source_typed", "source_typed_computed", "target_typed", "source_other_home", "target_other_home", "home_in_env", "selector_with_home", "resuming_home_unusable", "cursor_source"} {
 		t.Run(scene, func(t *testing.T) {
 			e := newResumeEnv(t)
 			home := t.TempDir()
@@ -1451,6 +1452,11 @@ func TestResumeFromContext(t *testing.T) {
 			case "home_in_env":
 				sourceEnv["HOME"] = launchHome
 				differs = []string{"account_folder"}
+			case "selector_with_home":
+				// The Target's default folder, selected explicitly; the
+				// different saved HOME doesn't make the folder unknown.
+				sourceEnv["CLAUDE_CONFIG_DIR"] = filepath.Join(launchHome, ".claude")
+				sourceEnv["HOME"] = home
 			}
 			b := e.seedRow(t, resumableSpec{CWD: cwd, NoPath: scene == "source_typed_computed", Opts: []apitest.SpawnOption{apitest.WithAgent(agent), apitest.WithExtraEnv(sourceEnv), apitest.WithNoPreTrust()}})
 			// A typed Launch is uncovered and records no home; launchedUnder
@@ -1520,7 +1526,7 @@ func TestResumeFromContext(t *testing.T) {
 					t.Fatal(err)
 				}
 				c := rstOneCreate(t, e)
-				if c.Command[2] != b.SessionID || c.Envs["RESUME_FIXTURE"] != "target" || c.Envs["SECRET"] != "" || c.Envs["CLAUDE_CONFIG_DIR"] != "" {
+				if !slices.Equal(apitest.ResumeSelectors(c.Command), []string{b.SessionID}) || c.Envs["RESUME_FIXTURE"] != "target" || c.Envs["SECRET"] != "" || c.Envs["CLAUDE_CONFIG_DIR"] != "" {
 					t.Errorf("Target context not retained: %+v", c)
 				}
 				// A computed path is the one ordinary resume and find-missing
@@ -1811,8 +1817,8 @@ func TestResumeFromLaunchOutcomes(t *testing.T) {
 					t.Errorf("restore attempts=%d; want %d", e.store.restores, attempts)
 				}
 				create := rstOneCreate(t, e)
-				if create.Command[2] != b.SessionID {
-					t.Error("create did not select adopted session")
+				if !slices.Equal(apitest.ResumeSelectors(create.Command), []string{b.SessionID}) {
+					t.Error("create did not select only the adopted session")
 				}
 				applied := tc.restore && tc.interference == ""
 				if tc.restore {
@@ -1980,7 +1986,7 @@ func TestResumeFromLaterOrdinary(t *testing.T) {
 		if i == 2 {
 			wantID = b.ID
 		}
-		if c.InstanceID != wantID || c.Command[2] != b.SessionID {
+		if c.InstanceID != wantID || !slices.Equal(apitest.ResumeSelectors(c.Command), []string{b.SessionID}) {
 			t.Errorf("ordinary continuation %d = %+v", i, c)
 		}
 	}

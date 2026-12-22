@@ -280,10 +280,13 @@ func seedJsonlAt(t *testing.T, p string) string {
 }
 
 // ResumeSelectors lists, in order, every session a launch command line asks
-// Claude to resume: the value of each --resume or -r, and of each
-// --resume=<id>. Tests compare the whole list with the one expected id, so a
-// suffixed id or a second selector fails, where finding the first --resume
-// would pass.
+// Claude to resume, in each form AD's Claude grammar (spawn.ReadClaudeArgs)
+// reads: --resume X, --resume=X, -r X, -rX and -r=X. As in that grammar, a
+// detached selector takes the next token only when it is not option-shaped
+// (otherwise it is the picker, ""), and -r=X keeps its leading "=". Tests
+// compare the whole list with the one expected id, so a suffixed id or a
+// second selector in any form fails, where finding the first --resume would
+// pass. Use it for every resume selector check rather than an argv index.
 func ResumeSelectors(argv []string) []string {
 	var out []string
 	for i := 0; i < len(argv); i++ {
@@ -292,15 +295,21 @@ func ResumeSelectors(argv []string) []string {
 			out = append(out, value)
 		} else if a == "--resume" || a == "-r" {
 			value := ""
-			if i+1 < len(argv) {
+			if i+1 < len(argv) && !isOptionToken(argv[i+1]) {
 				i++
 				value = argv[i]
 			}
+			out = append(out, value)
+		} else if value, ok := strings.CutPrefix(a, "-r"); ok {
 			out = append(out, value)
 		}
 	}
 	return out
 }
+
+// isOptionToken mirrors the grammar's option shape: a dash and at least one
+// more character.
+func isOptionToken(s string) bool { return len(s) > 1 && s[0] == '-' }
 
 // SeedStore creates a valid initialised store at path and immediately closes
 // it, leaving a well-formed SQLite file on disk.

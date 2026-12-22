@@ -20954,8 +20954,8 @@ pre-trust, including a session-holder refusal, leaves that entry written, harmle
    a Launch with no recorded endpoint (typed Claude, Codex, before the
    busy-send core) or by a `ResumeStore` that lacks `LaunchHome` (wrappers must
    forward it); such a row resolves under the resuming HOME, as ordinary resume
-   and find-missing compose its transcript (`spawn.JsonlPath`), so Typed
-   Personas with no selector can adopt.
+   and find-missing compose its transcript (`spawn.JsonlPath`), so typed
+   Claude rows with no selector can adopt.
    `account_folder` differs only when both folders are established and differ,
    or when one cannot be established: an unusable selector, a saved `HOME` in
    a row with no selector (`ResumeAccountFolder` refuses it, fail closed; a
@@ -25279,15 +25279,22 @@ without launching agents or waiting.
 ### Resume From cases: `resume-from.sh` (reusable driver helper)
 
 **Must use:** Docker Resume From cases (`tickets/testplans/b.75s/t1.75s.ue`,
-resume-from-1, -3, -4, -5 and -6) source `test/driver/resume-from.sh`
+resume-from-1 and -3 to -8) source `test/driver/resume-from.sh`
 (installed at `/opt/driver/resume-from.sh`) with their case name, after they
 set their own `case_dir`, `target` and `source`, then install
 `trap cleanup EXIT` themselves. It unsets agent credential and account
 variables, sets `db`, `trail` and `standin`, sources `kill-retry.sh`, and
 supplies `fail`, `ad`, `field`, `wait_gone`, `cleanup`, `transcript`, `hook`
-(with the `assert-claude-wake.py` check before SessionStart), `spawn_row`
-(a covered stand-in Claude with an explicit account folder), `end_row`,
-`live_sets`, `logical_store`, `no_move`, `source_keys` and `source_snapshot`.
+(with the `assert-claude-wake.py` check before SessionStart, skipped for a
+row `spawn_typed_row` launched, because a typed Launch prepares no wake),
+`spawn_row` (a covered stand-in Claude with an explicit account folder),
+`spawn_typed_row` (a typed stand-in Claude with no account selector, so no
+launch home is recorded), `spawn_home_row` (a covered stand-in Claude with no
+account selector, launched under this shell's HOME or under a given HOME with
+the same store, so its default folder comes from that recorded home; `hook`
+reads under this shell's HOME, so a case doesn't hook a row spawned under
+another), `end_row`, `live_sets`, `logical_store`, `no_move`, `source_keys`
+and `source_snapshot`.
 Each case keeps its own IDs, setup and assertions and calls only the helpers it
 needs; new Resume From cases extend this file rather than copy helpers.
 
@@ -29252,7 +29259,9 @@ Folder. It fails for a row whose current Launch is not a covered Claude one
 with a launch token, because no launch records a home for it; a fixture that
 seeds such a row on purpose skips the call. Every Resume From test MUST seed
 it on each compared row whose folder comes from its home. `ResumeSelectors` lists every
-resume selector in an argv (`--resume <v>`, `-r <v>`, `--resume=<v>`); resume
+resume selector in an argv in each form Claude's grammar reads (`--resume <v>`,
+`--resume=<v>`, `-r <v>`, `-r<v>`, `-r=<v>`, the last read as `=<v>`; a
+detached selector before an option-shaped token is the picker, `""`); resume
 tests MUST compare the whole list with the one adopted session rather than
 search for one flag, so a suffixed or second selector fails. `SeedBusySendReservation` sets the published conversation's
 reservations, so a held limit is reached without that many sends;

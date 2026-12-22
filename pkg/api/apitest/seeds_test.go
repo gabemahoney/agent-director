@@ -2,6 +2,7 @@ package apitest
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -58,6 +59,32 @@ func TestSeedSpawn_Defaults(t *testing.T) {
 		}
 		if settled, stamp, err := ReadSettle(dbPath, id); err != nil || settled != store.StateWaiting || stamp != 0 {
 			t.Errorf("%s: settle columns = %q, %d, %v; want the row settled (waiting, 0; b.3ie)", tc.name, settled, stamp, err)
+		}
+	}
+}
+
+// TestResumeSelectors: every selector form the Claude grammar reads is
+// counted, so an extra attached -rOTHER before or after the generated
+// selector makes the list differ from the one adopted session.
+func TestResumeSelectors(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		argv []string
+		want []string
+	}{
+		{"long detached", []string{"claude", "--resume", "A", "--settings", "{}"}, []string{"A"}},
+		{"long equals", []string{"claude", "--resume=A"}, []string{"A"}},
+		{"short detached", []string{"claude", "-r", "A"}, []string{"A"}},
+		{"short attached", []string{"claude", "-rA"}, []string{"A"}},
+		{"short equals keeps =", []string{"claude", "-r=A"}, []string{"=A"}},
+		{"attached after", []string{"claude", "--resume", "A", "--settings", "{}", "-rOTHER"}, []string{"A", "OTHER"}},
+		{"attached before", []string{"claude", "-rOTHER", "--resume", "A"}, []string{"OTHER", "A"}},
+		{"picker takes no option", []string{"claude", "--resume", "-rA"}, []string{"", "A"}},
+		{"none", []string{"claude", "--settings", "{}"}, nil},
+	} {
+		if got := ResumeSelectors(tc.argv); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: ResumeSelectors(%q) = %q; want %q", tc.name, tc.argv, got, tc.want)
 		}
 	}
 }

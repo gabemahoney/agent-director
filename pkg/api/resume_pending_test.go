@@ -273,7 +273,7 @@ func TestResumeAgainAfterResumedAgentEnds(t *testing.T) {
 	}
 	creates := e.rec.SocketCallsOf(tmux.CallCreate)
 	cmd := creates[len(creates)-1].Command
-	if i := slices.Index(cmd, "--resume"); i < 0 || i+1 >= len(cmd) || cmd[i+1] != newSess {
+	if !slices.Equal(apitest.ResumeSelectors(cmd), []string{newSess}) {
 		t.Errorf("argv = %q; want --resume %s (the session the resumed agent reported)", cmd, newSess)
 	}
 	newTok, _ := moved.LaunchToken.(string)

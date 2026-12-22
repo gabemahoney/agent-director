@@ -154,7 +154,7 @@ func rlfResumeRefused(t *testing.T, e *killEnv, id string, want error) string {
 	return err.Error()
 }
 
-// rlfResumed resumes id and returns the session id its one create resumes.
+// rlfResumed resumes id and returns the one session id its one create resumes.
 func rlfResumed(t *testing.T, e *killEnv, id string) string {
 	t.Helper()
 	n := len(e.rec.SocketCallsOf(tmux.CallCreate))
@@ -165,11 +165,11 @@ func rlfResumed(t *testing.T, e *killEnv, id string) string {
 	if len(cs) != 1 {
 		t.Fatalf("creates by the resume = %d; want 1", len(cs))
 	}
-	i := slices.Index(cs[0].Command, "--resume")
-	if i < 0 || i+1 >= len(cs[0].Command) {
-		t.Fatalf("argv = %q; want --resume <session>", cs[0].Command)
+	selectors := apitest.ResumeSelectors(cs[0].Command)
+	if len(selectors) != 1 {
+		t.Fatalf("argv = %q; want exactly one resume selector", cs[0].Command)
 	}
-	return cs[0].Command[i+1]
+	return selectors[0]
 }
 
 // rlfAssertEarlierUnused fails if text names, or any create resumes, a
@@ -186,8 +186,10 @@ func rlfAssertEarlierUnused(t *testing.T, e *killEnv, r0 reuseRow, text string) 
 		}
 	}
 	for _, c := range e.rec.SocketCallsOf(tmux.CallCreate) {
-		if i := slices.Index(c.Command, "--resume"); i >= 0 && i+1 < len(c.Command) && slices.Contains(earlier, c.Command[i+1]) {
-			t.Errorf("create %q resumes an earlier session", c.Command)
+		for _, s := range apitest.ResumeSelectors(c.Command) {
+			if s != "" && slices.Contains(earlier, s) {
+				t.Errorf("create %q resumes an earlier session", c.Command)
+			}
 		}
 	}
 }

@@ -918,7 +918,7 @@ func TestResumeFromCustodyAndTranscriptFence(t *testing.T) {
 		t.Fatalf("creates=%+v", calls)
 	}
 	c := calls[0]
-	if c.InstanceID != a.ID || c.Cwd != a.CWD || c.Command[2] != l.r.Spawn.SessionID || c.Envs["TARGET_SETTING"] != "retained" || c.Envs["AGENT_DIRECTOR_LABEL_TEAM"] != "target" {
+	if c.InstanceID != a.ID || c.Cwd != a.CWD || !slices.Equal(apitest.ResumeSelectors(c.Command), []string{l.r.Spawn.SessionID}) || c.Envs["TARGET_SETTING"] != "retained" || c.Envs["AGENT_DIRECTOR_LABEL_TEAM"] != "target" {
 		t.Errorf("Target launch composition=%+v", c)
 	}
 	if strings.Contains(strings.Join(c.Command, " "), "obsolete") || !slices.Contains(c.Command, "sonnet") {

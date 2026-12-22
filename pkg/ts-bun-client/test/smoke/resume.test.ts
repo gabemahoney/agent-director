@@ -190,18 +190,29 @@ test.each(["holder", "mismatch", "session is not a row", "no source session", "e
     });
   }, 10_000);
 
-// Every session a launch argv asks Claude to resume, in order (each --resume
-// or -r value, and each --resume=<id>), so a suffixed id or a second selector
-// fails where finding the first --resume would pass (Go: apitest.ResumeSelectors).
+// Every session a launch argv asks Claude to resume, in order, in each form
+// AD's Claude grammar reads (--resume X, --resume=X, -r X, -rX, -r=X; a
+// detached selector before an option is the picker, "", and -r=X keeps its
+// "="), so a suffixed id or a second selector fails where finding the first
+// --resume would pass (Go: apitest.ResumeSelectors).
 function resumeSelectors(argv: string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a.startsWith("--resume=")) out.push(a.slice("--resume=".length));
-    else if (a === "--resume" || a === "-r") out.push(argv[++i] ?? "");
+    else if (a === "--resume" || a === "-r") {
+      const next = argv[i + 1];
+      if (next !== undefined && !(next.length > 1 && next.startsWith("-"))) { out.push(next); i++; }
+      else out.push("");
+    } else if (a.startsWith("-r")) out.push(a.slice(2));
   }
   return out;
 }
+
+test("resumeSelectors counts every Claude selector form, an attached -rOTHER included", () => {
+  expect(resumeSelectors(["claude", "-rOTHER", "--resume", "A", "--settings", "{}", "-r", "B", "--resume=C", "-r=D", "-rOTHER"]))
+    .toEqual(["OTHER", "A", "B", "C", "=D", "OTHER"]);
+});
 
 // Read only: the shared seed helper remains the sole fixture writer.
 function resumeFacts(store: string, id: string): unknown[] {

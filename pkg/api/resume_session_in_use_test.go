@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -503,7 +504,7 @@ func TestResumeFromAdoptedHolder(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if c := rstOneCreate(t, e); c.Command[2] != b.SessionID {
+				if c := rstOneCreate(t, e); !slices.Equal(apitest.ResumeSelectors(c.Command), []string{b.SessionID}) {
 					t.Error("checked/launched outgoing Target session")
 				}
 			}

@@ -243,7 +243,8 @@ type histCase struct {
 	wantPass []string
 }
 
-// resumedSession is the session id the create's command resumes, as `claude --resume <id>` or `codex resume <id>` gives it.
+// resumedSession is the session id the create's command resumes, as Claude's
+// only resume selector (apitest.ResumeSelectors) or `codex resume <id>` gives it.
 func resumedSession(t *testing.T, cmd []string, codex bool) (string, bool) {
 	t.Helper()
 	if codex {
@@ -251,10 +252,11 @@ func resumedSession(t *testing.T, cmd []string, codex bool) (string, bool) {
 		it, ok := l.Resume()
 		return it.SessionID, ok && l.Program == codexProgram
 	}
-	if len(cmd) < 3 || cmd[1] != "--resume" {
+	selectors := apitest.ResumeSelectors(cmd)
+	if len(selectors) != 1 {
 		return "", false
 	}
-	return cmd[2], true
+	return selectors[0], true
 }
 
 // runHistCase seeds tc's row, resumes it and checks the outcome tc names.
@@ -470,7 +472,7 @@ func TestResumeFromTranscript(t *testing.T) {
 			if got.SessionID != b.SessionID || got.JSONLPath != want {
 				t.Errorf("selected transcript=%v/%v; want %s/%s", got.SessionID, got.JSONLPath, b.SessionID, want)
 			}
-			if c := rstOneCreate(t, e); c.Command[2] != b.SessionID {
+			if c := rstOneCreate(t, e); !slices.Equal(apitest.ResumeSelectors(c.Command), []string{b.SessionID}) {
 				t.Errorf("launched wrong session: %+v", c)
 			}
 		})

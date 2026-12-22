@@ -133,7 +133,7 @@ func TestResumeReadinessClassification(t *testing.T) {
 			}
 			if tc.claude {
 				assertReadiness(t, e.storeID, create.Token, "absent")
-				if !slices.Equal(create.Command[:3], []string{"claude", "--resume", r.SessionID}) {
+				if create.Command[0] != "claude" || !slices.Equal(apitest.ResumeSelectors(create.Command), []string{r.SessionID}) {
 					t.Fatalf("Claude command changed: %q", create.Command)
 				}
 				assertLaneOverlay(t, count, false)

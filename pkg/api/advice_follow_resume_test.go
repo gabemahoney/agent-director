@@ -11,6 +11,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -489,7 +490,7 @@ func TestAdviceFollow_B31_ResumeFromEmptyTranscript(t *testing.T) {
 			if got := e.columns(t, a.ID); got.SessionID != want {
 				t.Fatalf("resumed session = %s; want %s", got.SessionID, want)
 			}
-			if c := rstOneCreate(t, e); c.Command[2] != want {
+			if c := rstOneCreate(t, e); !slices.Equal(apitest.ResumeSelectors(c.Command), []string{want}) {
 				t.Fatalf("launched wrong session: %+v", c)
 			}
 		})
