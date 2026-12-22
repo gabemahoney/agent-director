@@ -15,7 +15,8 @@ Child helpers set their own lease-directory override when one is needed.
 including polls, diagnostics and reference-store initialization. Testplan commands use
 `/opt/driver/ad-read.sh`; driver files, including JavaScript and Python,
 resolve it beside themselves. Helpers that source a shared setup
-(`busy-send-claude.sh` or `cursor-owned-launch.sh`) use the `$ad_read` it sets,
+(`busy-send-claude.sh`, `cursor-owned-launch.sh` or `resume-from.sh`) use the
+`$ad_read` it sets,
 so checkout and installed layouts both work.
 
 The [caller contract](caller-contract.md#bounded-recovery-on-state-reads)

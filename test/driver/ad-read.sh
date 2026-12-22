@@ -10,7 +10,8 @@
 
 set -euo pipefail
 
-# Dispatch copies: cursor-owned-launch.sh ad(), outstanding-prompts.py READ_VERBS.
+# Dispatch copies: cursor-owned-launch.sh ad(), resume-from.sh ad(),
+# outstanding-prompts.py READ_VERBS.
 # Keep the usage line and prompt.md in sync with docs/architecture-test-harness.md
 # (the contract) and docs/architecture.md's driver-script test list. Matching tests
 # are test/driver-scripts/{ad_read,busy_send_claude,sqlite_guard}_test.go.

@@ -25296,10 +25296,13 @@ resume-from-1 and -3 to -8) source `test/driver/resume-from.sh`
 (installed at `/opt/driver/resume-from.sh`) with their case name, after they
 set their own `case_dir`, `target` and `source`, then install
 `trap cleanup EXIT` themselves. It unsets agent credential and account
-variables, sets `db`, `trail` and `standin`, sources `kill-retry.sh`, and
-supplies these helpers:
+variables, sets `db`, `trail`, `standin` and `ad_read`, sources
+`kill-retry.sh`, and supplies these helpers:
 
-- `fail`, `ad`, `field`, `wait_gone`, `cleanup` and `transcript`.
+- `fail`, `ad`, `field`, `wait_gone`, `cleanup` and `transcript`. `ad` runs
+  the six reads through
+  [`ad-read.sh`](architecture-test-harness.md#cli-reads-in-docker-cases-reusable-driver-helper)
+  and every other verb directly, both with the stand-in Claude first on PATH.
 - `hook`, with the `assert-claude-wake.py` check before SessionStart. It skips
   that check for a row `spawn_typed_row` launched, because a typed Launch
   prepares no wake.

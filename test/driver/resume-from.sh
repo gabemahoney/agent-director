@@ -7,8 +7,9 @@
 #   . /opt/driver/resume-from.sh resume-from-1
 #   trap cleanup EXIT
 #
-# It unsets the agent credential and account variables, sets db, trail and
-# standin (the stand-in Claude first on PATH), and sources kill-retry.sh. Each
+# It unsets the agent credential and account variables, sets db, trail,
+# standin (the stand-in Claude first on PATH) and ad_read (the sibling
+# ad-read.sh), and sources kill-retry.sh. Each
 # case keeps its own IDs, setup and assertions, and calls only the helpers
 # it needs. A reusable test fixture (docs/architecture-test-harness.md): new
 # Resume From cases source and extend it rather than copy its helpers.
@@ -20,12 +21,19 @@ rf_case="$1"
 db="$HOME/.config/agent-director/state.db"
 trail="$HOME/.config/agent-director/ad-trail.jsonl"
 standin="/opt/driver/stand-in-claude:$PATH"
+ad_read="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ad-read.sh"
 . /opt/driver/kill-retry.sh
 
 fail() { printf 'FAIL: %s: %s\n' "$rf_case" "$*" >&2; exit 1; }
 
-# ad ARGS...: agent-director with the stand-in Claude first on PATH.
-ad() { PATH="$standin" agent-director "$@"; }
+# ad VERB ARGS...: agent-director with the stand-in Claude first on PATH. The
+# six reads go through ad-read.sh (docs/architecture-test-harness.md "CLI
+# reads in Docker cases"), so a documented ErrStoreBusy is retried.
+ad() {
+    local program=agent-director
+    case "${1:-}" in get|status|get-many|list|get-delivery|get-force) program="$ad_read" ;; esac
+    PATH="$standin" "$program" "$@"
+}
 
 # field ID COLUMN: one spawns column of row ID, empty for NULL.
 field() { /opt/driver/sql.sh -readonly "$db" "SELECT IFNULL($2,'') FROM spawns WHERE instance_id='$1';"; }
