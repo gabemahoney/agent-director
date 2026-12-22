@@ -6,7 +6,9 @@ package store_test
 // Reuse's failures are in reuse_refused_test.go and reuse_restore_test.go.
 
 import (
+	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -18,8 +20,10 @@ import (
 
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/cwdfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/sqliteobserve"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
+	"modernc.org/sqlite"
 )
 
 // b.n81: neither strict nor creating opens may use a relative HOME, even
@@ -300,5 +304,112 @@ func TestClosingWritesFailWhole(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// failResumeSQL injects a real driver error before a selected statement.
+// Arm after the Target update to distinguish Source reads from Target reads.
+// Future scoped resume SQL fault tests must reuse it.
+func (f *v5Store) failResumeSQL(statement string) error {
+	f.t.Helper()
+	fault := errors.New("injected resume failure at " + statement)
+	armed := false
+	observeBusySendSQL(f.t, f.s, sqliteobserve.Hooks{Before: func(_ context.Context, q string) error {
+		q = strings.Join(strings.Fields(q), " ")
+		if armed && strings.Contains(q, statement) {
+			return fault
+		}
+		if strings.HasPrefix(q, "UPDATE spawns SET ") {
+			armed = true
+		}
+		return nil
+	}})
+	return fault
+}
+
+// H1. Each error must survive the move's wrapping and undo even the work
+// already done by the time Notes, the closeouts or COMMIT fails.
+func TestResumeFromMoveRollback(t *testing.T) {
+	for _, tc := range []struct {
+		name, statement string
+		kind            storefix.WriteFailureKind
+	}{
+		{name: "Source snapshot", statement: "SELECT EXISTS(SELECT 1 FROM spawns WHERE instance_id = ? AND COALESCE(row_version"},
+		{name: "Source exit scope", statement: "FROM busy_send_launch_processes"},
+		{name: "archive", kind: storefix.WriteFailReuseArchive},
+		{name: "archive before holder", kind: storefix.WriteFailReuseArchive},
+		{name: "pair", statement: "UPDATE spawns SET session_id"},
+		{name: "holder", statement: "WHERE session_id = ? AND instance_id != ?"},
+		{name: "stage", statement: "INSERT INTO busy_send_launches"},
+		{name: "Notes copy", kind: storefix.WriteFailNotesInsert},
+		{name: "permission", kind: storefix.WriteFailPermissionDecision},
+		{name: "subagent", kind: storefix.WriteFailSubagentRecord},
+		{name: "commit", statement: "COMMIT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newV5Store(t)
+			r := seedMoveRow(t, f, moveSpec{agent: store.AgentClaude, opts: []apitest.SpawnOption{apitest.WithNotes("target")}})
+			seedRequest(t, f, r.id)
+			claim := f.examineResume(r.id, f.seed(store.StateEnded, "adopted"))
+			claim.launch.Coverage = store.BusySendNotCovered // switching copies Notes to a new conversation
+			if tc.name == "archive before holder" {
+				f.seed(store.StatePending, "adopted")
+			}
+			var fault error
+			if tc.kind != 0 {
+				storefix.InjectWriteFailure(t, f.path, tc.kind, r.id)
+			} else {
+				fault = f.failResumeSQL(tc.statement)
+			}
+			before := store.NotesSnapshotForTest(t, f.path)
+			res, v, err := claim.move(f.s)
+			var occupied *store.SessionInUseError
+			if res != 0 || v != 0 || err == nil || errors.As(err, &occupied) ||
+				errors.Is(err, store.ErrResumeFromChanged) || errors.Is(err, store.ErrBusySendExitNotEstablished) {
+				t.Errorf("move = %v, %d, %v; want storage error only", res, v, err)
+			}
+			if fault != nil {
+				if !errors.Is(err, fault) {
+					t.Errorf("got %v; want %v", err, fault)
+				}
+			} else {
+				var cause *sqlite.Error
+				if !errors.As(err, &cause) || !strings.Contains(cause.Error(), "injected write failure: "+tc.kind.String()) {
+					t.Errorf("missing %s injection in %v", tc.kind, err)
+				}
+			}
+			f.assertResumeUnchanged(before)
+		})
+	}
+}
+
+// Compare with the pre-adoption schema, including lazy Notes. A claim needs
+// no reservation table, field, index or trigger, even after the first move.
+func TestResumeFromSchema(t *testing.T) {
+	f := newV5Store(t)
+	c := f.examineResume(f.seed(store.StateEnded, "old", apitest.WithNotes("target")), f.seed(store.StateEnded, "adopted"))
+	before := store.NotesSnapshotForTest(t, f.path)
+	c.apply(t, f.s)
+	// This ordinary covered staging may also archive one outgoing key.
+	// No other domain (including store_meta) may acquire a reservation.
+	for name, now := range store.NotesSnapshotForTest(t, f.path) {
+		switch name {
+		case "rows spawns", "rows session_history", "rows sqlite_sequence", "rows busy_send_launches",
+			"rows busy_send_launch_modes", "rows busy_send_launch_escapes", "rows busy_send_launch_processes":
+			continue
+		}
+		if !reflect.DeepEqual(now, before[name]) {
+			t.Errorf("unexpected change to %s during adoption", name)
+		}
+	}
+	var ddl string
+	if err := openBusySendRaw(t, f.path).QueryRow(`SELECT group_concat(sql, char(10)) FROM (
+		SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY type, name)`).Scan(&ddl); err != nil {
+		t.Fatal(err)
+	}
+	got := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(strings.Fields(ddl), " "))))
+	const want = "c31e461c364eab3e7f569df84cffaed318349703adc59b9a83cdc4f5c1553469"
+	if got != want {
+		t.Errorf("schema digest = %s, want %s (review DDL before updating the pin)", got, want)
 	}
 }

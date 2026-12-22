@@ -377,7 +377,8 @@ export interface ListRow {
    * in docs/permissions.md.
    * pending means a launch (spawn, reuse or resume) is in progress and the agent has not
    * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
-   * prompt. A resumed pending row keeps its session id and history.
+   * prompt. A pending resume keeps history and records the selected session id
+   * (the Source's for Resume From).
    * Watched Codex Starts (spawn/reuse without a Startup Prompt, or resume) can reach
    * waiting before First Input and SessionStart on current-Start log evidence,
    * with no new session/transcript/provenance supplied.
@@ -660,7 +661,7 @@ export interface SpawnParams extends AgentDefaultParams {
    * a row for the agent it ran, pass the row's agent, which `get` shows.
    * Same-agent reuse starts a fresh conversation and retains history and subagent records.
    * An agent switch or switch back starts a new life, hiding earlier lives.
-   * Resume continues only the latest session; older sessions are for inspection only.
+   * Resume selects the Target's or Source's current session. Archived entries are for inspection only.
    * Default false: any existing row with the id collides with
    * `ErrInstanceIdCollision`.
    */
@@ -755,8 +756,9 @@ export interface StatusResult {
    * in docs/permissions.md.
    * pending means a launch (spawn, reuse or resume) is in progress and the agent has not
    * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
-   * prompt. A resumed pending row keeps its session id and history; a caller tells it
-   * from a fresh one by its non-empty `session_id`, shown by `get`.
+   * prompt. A pending resume keeps history and records the selected session id
+   * (the Source's for Resume From). The non-empty `session_id` in `get`
+   * distinguishes it from a fresh launch.
    * Watched Codex Starts (spawn/reuse without a Startup Prompt, or resume) can reach
    * waiting before First Input and SessionStart on current-Start log evidence,
    * with no new session/transcript/provenance supplied.
@@ -846,7 +848,8 @@ export interface GetResult {
   row_version: number;
   /** Recorded transcript summary; not a fresh file check. */
   transcript_status: "present" | "never_written" | "rotated" | "no_session";
-  /** Current life's archived sessions, newest first, excluding the current session; never null. */
+  /** Current life's archived sessions, newest first, excluding the current session.
+   * Includes sessions displaced by Resume From. Never null. */
   prior_sessions: PriorSession[];
   /** Codex latest task boundary: error-key presence, cleared by task_started; null for other agents or unavailable evidence. Live, independent of state settling; input alone does not clear it or prove readiness. */
   last_turn_errored: boolean | null;
@@ -893,8 +896,8 @@ export interface GetResult {
    * in docs/permissions.md.
    * pending means a launch (spawn, reuse or resume) is in progress and the agent has not
    * reported in yet (its SessionStart hook); it may be loading or waiting at a startup
-   * prompt. A resumed pending row keeps its session id and history; a non-empty
-   * `session_id` tells it from a fresh one.
+   * prompt. A pending resume keeps history and records the selected session id
+   * (the Source's for Resume From). A non-empty `session_id` tells it from a fresh launch.
    * Watched Codex Starts (spawn/reuse without a Startup Prompt, or resume) can reach
    * waiting before First Input and SessionStart on current-Start log evidence,
    * with no new session/transcript/provenance supplied.
@@ -946,6 +949,7 @@ export interface GetResult {
   relay_mode: string;
   /**
    * Current session's recorded transcript path; empty until a present path is recorded.
+   * Resume From records the Source's resolved path when the Target moves to pending.
    * For resume eligibility, current-session lookup and recovery, see
    * [Transcript recovery](https://github.com/gabemahoney/agent-director/blob/main/docs/caller-contract.md#transcript-recovery).
    */
@@ -1530,36 +1534,60 @@ export interface LaunchPreparationDetails {
   cause: "launch_adapter_unavailable" | "goal_helper_cleanup_unverified";
 }
 
-/** No retained compatible version covers this conversation; nothing changed. */
-export interface NotResumableDetails {
-  cause: "covering_version_unavailable";
-  provider: string;
+/** A refusal specific to the requested Source. Ordinary errors omit these details. */
+export interface ResumeFromDetails {
+  resume_from: string;
+  /** Present only when the Source transcript is empty. */
+  cause?: "transcript_empty";
 }
+
+/** ErrResumeFromMismatch reports only the differing parts, in the order shown. */
+export interface ResumeFromMismatchDetails extends Pick<ResumeFromDetails, "resume_from"> {
+  differs: ("agent" | "cwd" | "account_folder")[];
+}
+
+/** Structured ErrSpawnNotResumable refusals. Other refusals can have no details. */
+export type NotResumableDetails =
+  | { cause: "covering_version_unavailable"; provider: string }
+  | { cause: "covering_version_lacks_resume_from"; provider: string; resume_from: string }
+  | { cause: "resume_from_changed"; resume_from: string }
+  | { cause: "resume_from_launch_not_gone"; resume_from: string };
 
 /** ErrSessionInUse's errDetails: one observed holder in this store, not a lease. */
 export interface SessionInUseDetails {
+  /** The session the call would resume. */
   session_id: string;
+  /** Present only when the session was selected from another row. */
+  resume_from?: string;
   holder_instance_id: string;
   holder_state: "pending" | "waiting" | "working" | "ask_user" | "check_permission";
 }
 
-/** Parameters for relaunching the latest session. */
+/** Parameters for relaunching a finished Target. */
 export interface ResumeParams extends AgentDefaultParams {
   /** Delivery for this Claude launch only; omission reads its recorded Template. Neither states busy_send or typed: ErrDeliveryMissing. Other agents leave delivery out. */
   delivery?: DeliverySetting;
-  /** Id of the finished (ended or missing) row whose latest session is resumed. */
+  /** Id of the finished (ended or missing) Target to relaunch. */
   instance_id: string;
+  /**
+   * Source row id in this store. Omitted, empty or equal to instance_id
+   * resumes the Target's own current session. A Claude Target can adopt a
+   * Source's current session and transcript when agent, cwd and account folder
+   * match. The Target keeps its settings and busy-send conversation.
+   * The Source stays unchanged.
+   */
+  resume_from?: string;
   /**
    * permissions.allow entries for this Claude launch only, in caller order;
    * never saved. Omitted or empty adds none. Codex/Cursor refuse non-empty
-   * lists with ErrPermissionsUnsupported after state and session-ID checks.
+   * lists with ErrPermissionsUnsupported after state and any Target session-ID check.
    */
   allow?: string[];
 }
 
 /**
- * Resume relaunches only the latest session
- * of the row's recorded agent. Older sessions remain listed for inspection only.
+ * Resume selects the Target's or Source's current session.
+ * Archived sessions remain listed for inspection only.
  * Stored session selectors and Claude print mode are removed from replay;
  * cloud controls also lose their values when selector removal leaves no parsed
  * environment/pool context. Other arguments and option-owned values survive.
@@ -1569,11 +1597,12 @@ export interface ResumeParams extends AgentDefaultParams {
  * option's next word counts) is never replayed. Altered Claude short clusters
  * are re-encoded only when needed to preserve their original parsed meaning;
  * otherwise their order and spelling survive. Stored agent_args are unchanged.
- * Resume moved the row to `pending`, keeping its session id and history. A watched
+ * Resume moved the Target to `pending` with the selected session and archived
+ * any displaced session in the Target's current life. A watched
  * Codex Start can reach `waiting` on its log evidence before First Input/SessionStart;
  * otherwise waiting follows report-in (Cursor: verified first prompt). Readiness adds
  * no session/transcript/provenance facts or typing; real hooks record session facts.
- * A plain First Input continues the retained conversation. See
+ * A plain First Input continues the selected conversation. See
  * docs/caller-contract.md#pending-rows-and-startup-screens.
  * Cursor loads the latest saved session asynchronously with no fresh fallback;
  * returning does not confirm runtime, load or requested mode success.

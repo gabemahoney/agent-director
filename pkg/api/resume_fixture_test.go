@@ -13,6 +13,9 @@ package api_test
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -31,6 +34,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
@@ -50,13 +54,18 @@ type hookedResumeStore struct {
 	st *store.Store
 
 	hookLock
-	moveErr        error
-	restoreErr     error
-	afterExFn      func()
-	afterScFn      func()
-	afterMvFn      func()
-	afterRestoreFn func()
-	moveToken      string
+	moveErr               error
+	restoreErr            error
+	afterExFn             func()
+	afterScFn             func()
+	afterMvFn             func()
+	afterRestoreFn        func()
+	moveToken             string
+	readIDs               []string
+	holderKeys            []string
+	readErrID, scopeErrID string
+	beforeClaim           func(api.RowSnapshot, *store.BusySendExitEvidence, *store.ResumeSource)
+	afterHolder           func(*store.LiveSessionHolder)
 }
 
 // failMove makes every later MoveToPending return err (nil: errInjectedStore), writing nothing.
@@ -152,7 +161,19 @@ func (h *hookLock) injected(err *error) error {
 
 // GetSpawn delegates; the initial examination also needs the published binding.
 func (w *hookedResumeStore) GetSpawn(instanceID string) (api.Spawn, error) {
+	w.mu.Lock()
+	w.readIDs = append(w.readIDs, instanceID)
+	fail := w.readErrID == instanceID
+	w.mu.Unlock()
+	if fail {
+		return api.Spawn{}, errInjectedStore
+	}
 	return w.st.GetSpawn(instanceID)
+}
+
+// LaunchHome delegates, so Resume From compares the homes the store records.
+func (w *hookedResumeStore) LaunchHome(instanceID string) (string, error) {
+	return w.st.LaunchHome(instanceID)
 }
 
 // ListSessionHistory delegates.
@@ -167,6 +188,35 @@ func (w *hookedResumeStore) GetBusySendConversationBinding(instanceID string) (s
 		fn()
 	}
 	return binding, err
+}
+
+func (w *hookedResumeStore) FindLiveSessionHolder(instanceID, sessionID string) (*store.LiveSessionHolder, error) {
+	w.mu.Lock()
+	w.holderKeys = append(w.holderKeys, sessionID)
+	w.mu.Unlock()
+	holder, err := w.st.FindLiveSessionHolder(instanceID, sessionID)
+	if w.afterHolder != nil {
+		w.afterHolder(holder)
+	}
+	return holder, err
+}
+
+func (w *hookedResumeStore) ProbeBusySendHelperLease(launchID string, process store.BusySendLaunchProcess) store.BusySendLeaseState {
+	return w.st.ProbeBusySendHelperLease(launchID, process)
+}
+
+func (w *hookedResumeStore) TombstoneBusySendHelperLease(ctx context.Context, launchID string, process store.BusySendLaunchProcess) {
+	w.st.TombstoneBusySendHelperLease(ctx, launchID, process)
+}
+
+// MoveToPendingFrom runs the same fault and race hooks for an adoption.
+func (w *hookedResumeStore) MoveToPendingFrom(instanceID string, examined api.RowSnapshot, launchStartedAtMillis int64, token, socket, parentID string, owner api.LaunchOwner, launch store.BusySendResumeLaunch, exit *store.BusySendExitEvidence, source *store.ResumeSource) (api.CondResult, int64, error) {
+	if w.beforeClaim != nil {
+		w.beforeClaim(examined, exit, source)
+	}
+	return w.move(token, func() (api.CondResult, int64, error) {
+		return w.st.MoveToPendingFrom(instanceID, examined, launchStartedAtMillis, token, socket, parentID, owner, launch, exit, source)
+	})
 }
 
 // MoveToPendingWithLaunch keeps the same fault and race hooks for explicit delivery.
@@ -214,6 +264,9 @@ func (w *hookedResumeStore) move(token string, delegate func() (api.CondResult, 
 // ReadBusySendExitScope delegates, so resume judges the exit scope the store
 // holds, then runs the afterScope hook.
 func (w *hookedResumeStore) ReadBusySendExitScope(instanceID string) (store.BusySendExitScope, error) {
+	if instanceID == w.scopeErrID {
+		return store.BusySendExitScope{}, errInjectedStore
+	}
 	scope, err := w.st.ReadBusySendExitScope(instanceID)
 	if fn := w.take(&w.afterScFn); fn != nil {
 		fn()
@@ -385,6 +438,10 @@ func (e *resumeEnv) columns(t *testing.T, id string) apitest.SpawnColumns {
 // resumableSpec overrides seedRow's defaults: a zero field takes its default
 // and Opts are applied after the default options, so they win.
 type resumableSpec struct {
+	HistoryAt time.Time
+	NoSession bool
+	NoPath    bool
+	CWD       string // default test-owned directory
 	ID        string // default "resume-<8 hex>"
 	State     string // default ended
 	SessionID string // default "sess-<id>"
@@ -425,19 +482,26 @@ func (e *resumeEnv) seedResumable(t *testing.T, state string, opts ...apitest.Sp
 // that life) and writes both transcripts.
 func (e *resumeEnv) seedRow(t *testing.T, spec resumableSpec) resumableRow {
 	t.Helper()
-	r := resumableRow{ID: spec.ID, State: spec.State, SessionID: spec.SessionID, CWD: t.TempDir(), Life: resumableLife}
+	r := resumableRow{ID: spec.ID, State: spec.State, SessionID: spec.SessionID, CWD: spec.CWD, Life: resumableLife}
+	if r.CWD == "" {
+		r.CWD = t.TempDir()
+	}
 	if r.ID == "" {
 		r.ID = "resume-" + uuid.NewString()[:8]
 	}
 	if r.State == "" {
 		r.State = store.StateEnded
 	}
-	if r.SessionID == "" {
+	if r.SessionID == "" && !spec.NoSession {
 		r.SessionID = "sess-" + r.ID
 	}
 	r.Name = "ts-" + r.ID
 	r.HistorySessionID = "hist-" + r.ID
-	r.JSONLPath = apitest.SeedJsonl(t, r.CWD, r.SessionID)
+	transcriptSession := r.SessionID
+	if transcriptSession == "" {
+		transcriptSession = "unbound-" + r.ID
+	}
+	r.JSONLPath = apitest.SeedJsonl(t, r.CWD, transcriptSession)
 	r.HistoryJSONLPath = apitest.SeedJsonl(t, r.CWD, r.HistorySessionID)
 	r.Identity = store.LaunchIdentity{
 		Token:           strings.ReplaceAll(uuid.NewString(), "-", "")[:16],
@@ -449,21 +513,24 @@ func (e *resumeEnv) seedRow(t *testing.T, spec resumableSpec) resumableRow {
 		PanePID:         apitest.TestPanePID,
 		PaneStarttime:   apitest.LinuxProcStarttime,
 	}
-	opts := append([]apitest.SpawnOption{
+	opts := []apitest.SpawnOption{
 		apitest.WithPID(resumableClaudePID),
 		apitest.WithProcStarttime(apitest.LinuxProcStarttime),
 		apitest.WithEndedAt(resumableEndedAt),
 		apitest.WithLivenessUnverifiedSince(resumableUnverSnc),
 		apitest.WithLivenessNote(resumableNote),
 		apitest.WithLaunchIdentity(r.Identity),
-		apitest.WithJsonlPath(r.JSONLPath),
 		apitest.WithLifeNumber(r.Life),
 		apitest.WithRawLabels(`{"project":"resume-fixture"}`),
 		apitest.WithRawAgentArgs(`["--model","opus"]`),
 		apitest.WithExtraEnv(map[string]string{"RESUME_FIXTURE": "on"}),
 		apitest.WithSessionHistory(apitest.SessionHistorySeed{
-			SessionID: r.HistorySessionID, JSONLPath: r.HistoryJSONLPath, Life: r.Life}),
-	}, spec.Opts...)
+			SessionID: r.HistorySessionID, JSONLPath: r.HistoryJSONLPath, Life: r.Life, RecordedAt: spec.HistoryAt}),
+	}
+	if !spec.NoPath {
+		opts = append(opts, apitest.WithJsonlPath(r.JSONLPath))
+	}
+	opts = append(opts, spec.Opts...)
 	if _, err := apitest.SeedSpawn(e.dbPath, r.ID, r.State, r.CWD, "off", r.SessionID, false, opts...); err != nil {
 		t.Fatalf("SeedSpawn(%s): %v", r.ID, err)
 	}
@@ -646,4 +713,163 @@ func (w *hookedResumeStore) PublishBusySendLaunch(id string, version int64, toke
 // MarkBusySendLaunchUncertain forwards the creation outcome to the real core.
 func (w *hookedResumeStore) MarkBusySendLaunchUncertain(id, token string) error {
 	return w.st.MarkBusySendLaunchUncertain(id, token)
+}
+
+// seedSource reuses the row factory with the Target's Launch Context, the
+// home both rows' Launches were recorded under included (launchedUnder this
+// process's HOME) when their folder comes from that home: Claude rows with no
+// CLAUDE_CONFIG_DIR. A row naming its folder (withNamedFolder) compares
+// without a home, and Codex and Cursor Targets are refused by capability
+// before Launch Context is compared, so neither records one. Adoption tests
+// must use this rather than maintain a second two-row setup.
+func (e *resumeEnv) seedSource(t *testing.T, target resumableRow, opts ...apitest.SpawnOption) resumableRow {
+	t.Helper()
+	row, err := e.st.GetSpawn(target.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := []apitest.SpawnOption{apitest.WithExtraEnv(row.ExtraEnv), apitest.WithAgent(row.Agent), apitest.WithNoPreTrust()}
+	source := e.seedRow(t, resumableSpec{CWD: target.CWD, Opts: append(base, opts...)})
+	if (row.Agent == "" || row.Agent == store.AgentClaude) && row.ExtraEnv["CLAUDE_CONFIG_DIR"] == "" {
+		e.launchedHere(t, target.ID, source.ID)
+	}
+	return source
+}
+
+// launchedUnder records each id's current Launch route as a covered Claude
+// launch by an agent-director process under home records it
+// (apitest.SeedClaudeLaunchRoute), so Resume From finds each row's home for
+// its default Account Folder; seedRow records none. Each id's current Launch
+// must be a covered Claude one, or the test fails.
+func (e *resumeEnv) launchedUnder(t *testing.T, home string, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		if err := apitest.SeedClaudeLaunchRoute(e.dbPath, id, home); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// launchedHere is launchedUnder this process's HOME, the home of every launch
+// e makes, for rows seeded by seedRow that Resume From compares.
+func (e *resumeEnv) launchedHere(t *testing.T, ids ...string) {
+	t.Helper()
+	e.launchedUnder(t, os.Getenv("HOME"), ids...)
+}
+
+// withNamedFolder is seedRow's extra env plus an explicit Account Folder
+// selector, CLAUDE_CONFIG_DIR=dir, so Resume From compares the folder without
+// a launch home (as killEnv rows do through their trustConfig). Adoption tests
+// whose rows' current Launches are not covered Claude ones, such as rows
+// seedBusyCoveredConversation leaves with an uncovered Launch, may use it to
+// keep the compared folder away from this process's HOME, under which such a
+// row's default folder resolves when no home is recorded (TestResumeFromContext's
+// typed scenes). seedSource copies it to the Source; reseeded rows of one pair
+// pass the same dir.
+func withNamedFolder(dir string) apitest.SpawnOption {
+	return apitest.WithExtraEnv(map[string]string{"RESUME_FIXTURE": "on", "CLAUDE_CONFIG_DIR": dir})
+}
+
+// resumeImage observes all durable rows, not just the public projection. Reuse
+// it for adoption refusal deltas; SQL identifiers come only from SQLite's schema.
+func resumeImage(t *testing.T, path string) map[string][]string {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	out := map[string][]string{}
+	for _, name := range names {
+		rs, err := db.Query(`SELECT * FROM "` + strings.ReplaceAll(name, `"`, `""`) + `"`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cols, err := rs.Columns()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[name] = []string{}
+		for rs.Next() {
+			vals := make([]any, len(cols))
+			dest := make([]any, len(cols))
+			for i := range dest {
+				dest[i] = &vals[i]
+			}
+			if err := rs.Scan(dest...); err != nil {
+				t.Fatal(err)
+			}
+			b, err := json.Marshal(vals)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[name] = append(out[name], string(b))
+		}
+		if err := rs.Err(); err != nil {
+			t.Fatal(err)
+		}
+		rs.Close()
+		slices.Sort(out[name])
+	}
+	return out
+}
+
+// assertResumeImage checks whole durable-store deltas against resumeImage.
+// Future restore tests must reuse this observer pair for refusal deltas.
+func assertResumeImage(t *testing.T, path string, before map[string][]string) {
+	t.Helper()
+	after := resumeImage(t, path)
+	for name, want := range before {
+		if !slices.Equal(after[name], want) {
+			t.Errorf("durable delta in %s: before=%v after=%v", name, want, after[name])
+		}
+	}
+	for name := range after {
+		if _, ok := before[name]; !ok {
+			t.Errorf("new durable table %s", name)
+		}
+	}
+}
+
+func assertResumeFromError(t *testing.T, err error, name string, details any) {
+	t.Helper()
+	assertOneName(t, err, name)
+	if got, want := jsonOf(t, api.ErrDetails(err)), jsonOf(t, details); got != want {
+		t.Errorf("adoption details=%s; want %s", got, want)
+	}
+}
+
+// resumeView reads only the stable conversation/history projection through the
+// public get mapper, avoiding an active-check write while observing a restore.
+// Future restore tests must reuse it for stable public projection checks.
+func resumeView(t *testing.T, e *resumeEnv, id string) []any {
+	t.Helper()
+	row, err := api.Get(e.st, api.RelayView{}, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []any{row.State, row.SessionID, row.JSONLPath, row.TranscriptStatus, row.PriorSessions}
+}
+
+// protectResumeSourceWrites rejects same-value Source writes too. API adoption
+// tests must use the shared storefix guard; derived family refresh is allowed.
+func protectResumeSourceWrites(t *testing.T, path, id string) {
+	t.Helper()
+	storefix.ProtectResumeSourceWrites(t, path, id)
 }

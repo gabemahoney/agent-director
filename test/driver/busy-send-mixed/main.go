@@ -157,11 +157,17 @@ func callStore(path string, req request, in *json.Decoder, out *json.Encoder) (a
 	if req.Op == "seed-spawn" {
 		var p struct {
 			ID, State, Name, Token, Session, JSONL, Parent string
+			Agent                                          string
 		}
 		mustDecode(req.Params, &p)
-		id, err := apitest.SeedSpawn(path, p.ID, p.State, "/tmp", "off", p.Session, false,
+		opts := []apitest.SpawnOption{
 			apitest.WithLaunchIdentity(store.LaunchIdentity{Token: p.Token}),
-			apitest.WithTmuxSessionName(p.Name), apitest.WithJsonlPath(p.JSONL))
+			apitest.WithTmuxSessionName(p.Name), apitest.WithJsonlPath(p.JSONL),
+		}
+		if p.Agent != "" {
+			opts = append(opts, apitest.WithAgent(p.Agent))
+		}
+		id, err := apitest.SeedSpawn(path, p.ID, p.State, "/tmp", "off", p.Session, false, opts...)
 		if err == nil && p.Parent != "" {
 			err = apitest.SeedParentChild(path, p.Parent, id)
 		}

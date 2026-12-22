@@ -134,12 +134,39 @@ Plain text any caller and the agent can read: never store secrets.
 See [Notes](../../docs/caller-contract.md#notes).
 
 `reuse_finished: true` starts a fresh conversation on a finished id.
-For Claude, `resume({ instance_id: id, delivery: "busy_send" })` continues
-the latest recorded session. Other agents use `resume({ instance_id: id })`.
-Life and replay rules are in [Usage](../../docs/usage.md#naming-the-agent)
-and [Pause and resume](../../docs/usage.md#pause-and-resume).
+Life rules are in [Usage](../../docs/usage.md#naming-the-agent).
 Cursor startup, argument refusals and asynchronous failures are covered by
 [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries).
+
+### resume
+
+Ordinary `resume({ instance_id: id, delivery: "busy_send" })` continues a
+finished Claude row's current session. Other agents omit `delivery`.
+For Claude Resume From:
+
+```ts
+const result = await client.resume({
+  instance_id: "agent-target",
+  resume_from: "agent-source",
+  delivery: "busy_send",
+});
+console.log(result.instance_id);
+```
+
+`ResumeParams.resume_from?: string` names a Source agent ID in the same
+store, never a session ID. Omitted, empty or equal to `instance_id` means
+ordinary resume. The Target keeps its ID, saved launch settings and resume
+options, adopts the Source's current session and transcript, and continues
+that session on later ordinary resumes. Delivery comes from this call or the
+Target's recorded Template. See [Pause and resume](../../docs/usage.md#pause-and-resume)
+for replay and session-history rules and the
+[caller contract](../../docs/caller-contract.md#launch-end-resume-and-reuse)
+for effects and Source sharing.
+
+`resume_from` requires binary **0.22.0**; the general client compatibility
+floor remains **0.12.0** and does not negotiate this feature. See
+[Transcript recovery](../../docs/caller-contract.md#transcript-recovery)
+for comparisons, Adoption Refusals and recovery.
 
 `ResumeParams.allow?: string[]` is an optional Claude permission list,
 independent of `AgentDefaultParams`. See
@@ -356,7 +383,7 @@ in [Read an agent's subagent records](../../docs/usage.md#read-an-agents-subagen
 ### sendKeys
 
 Covered Claude defaults to Wait Turn and unconfirmed delivery. A resume without
-a delivery switch carries Held Messages; every resume preserves the agent's
+a delivery switch carries the Target's Held Messages into the selected
 conversation without replaying startup input. See
 [Agent Defaults](../../docs/caller-contract.md#agent-defaults) and
 [resume and switching](../../docs/caller-contract.md#launch-end-resume-and-reuse).
@@ -755,7 +782,8 @@ try {
 
 For an unmapped `resume` outcome, catch the base `AgentDirectorError` and
 preserve its `errName`, `errDescription` and `errDetails`; it is not
-`ErrUnknownErrorName`. See [Covering-version resume](../../docs/architecture.md#covering-version-resume).
+`ErrUnknownErrorName`. `Error.name` names the local class; `errName` keeps the
+binary's error name. See [Covering-version resume](../../docs/architecture.md#covering-version-resume).
 
 Every `AgentDirectorError` has `errName`, `errDescription` and `errDetails`:
 the error envelope's optional `err_details` object, unchanged, or `null`.
@@ -771,6 +799,29 @@ Local structured types include: `ErrRelayFallenBack`
 (`NotPausableDetails`, for keyless pause and `only_if_waiting`) and
 `ErrSubmissionUnconfirmed`
 (`SubmissionUnconfirmedDetails`, for failed fallback hook observation).
+Resume also exports these detail shapes through the root and types module:
+
+| Type | Fields |
+|---|---|
+| `ResumeFromDetails` | `resume_from: string`, optional `cause?: "transcript_empty"` for an empty Source transcript; present on Source-attributed `ErrSpawnNotFound`, `ErrNoSessionId`, `ErrJsonlMissing`, `ErrJsonlNeverWritten` and `ErrAgentCapabilityUnsupported`. |
+| `ResumeFromMismatchDetails` | `resume_from: string` and `differs: ("agent" \| "cwd" \| "account_folder")[]`, in that order, containing only differing parts and no paths. |
+| `SessionInUseDetails` | `session_id` is the session attempted; `holder_instance_id`, raw live `holder_state`, and optional `resume_from` when adopting. |
+| `NotResumableDetails` | Union discriminated by `cause`, with the fields below. Other `ErrSpawnNotResumable` refusals may have no details. |
+
+| `NotResumableDetails.cause` | Other required fields |
+|---|---|
+| `covering_version_unavailable` | `provider` |
+| `covering_version_lacks_resume_from` | `provider`, `resume_from` |
+| `resume_from_changed` | `resume_from` |
+| `resume_from_launch_not_gone` | `resume_from` |
+
+These facts remain in the base error's generic `errDetails` record; the
+classes add no typed property. Target errors omit `resume_from`. A
+Source-attributed refusal says nothing against ordinary Target resume; see
+[Transcript recovery](../../docs/caller-contract.md#transcript-recovery).
+Delegated details retain unknown fields unchanged; inspect runtime values
+before treating them as a local detail shape.
+
 For `ErrSendAcceptedForceFailed`, the exported `SendAcceptedForceFailedDetails`
 interface describes required `result: DeliveryResult`, the accepted Result.
 It is carried in the base error's generic `errDetails` record; the subclass
@@ -869,7 +920,7 @@ and [Settings](../../docs/settings.md). Request handling is in
 
 | Error | When it fires |
 |---|---|
-| `ErrSpawnNotFound` | No row matches the supplied `instance_id`. |
+| `ErrSpawnNotFound` | No row for `instance_id`, or no Source row when `ResumeFromDetails` is present. |
 | `ErrSpawnNotInteractive` | The row cannot accept input under the current launch guards. |
 | `ErrCodexTurnErrored` | Ordinary Codex text refused before input; see [Codex turn errors](../../docs/caller-contract.md#a-codex-turn-that-ends-in-an-error). |
 | `ErrSubmissionUnconfirmed` | Submission is unconfirmed; inspect `errDetails` as described under [sendKeys](#sendkeys). |
@@ -877,10 +928,13 @@ and [Settings](../../docs/settings.md). Request handling is in
 | `ErrSendAcceptedForceFailed` | The Message was accepted or its pair repeated, but its force step failed. Carries the accepted Result in `errDetails`; see [Stored force attempts](../../docs/caller-contract.md#stored-force-attempts). |
 | `ErrSpawnNotPausable` | Pause refused; keyless causes and `only_if_waiting` refusals carry `NotPausableDetails`. See [keyless pause](../../docs/caller-contract.md#keyless-pause-of-a-covered-agent). |
 | `ErrPauseTimeout` | Exit input was sent but `ended` was not observed; carries `PauseTimeoutDetails`. |
-| `ErrSpawnNotResumable` | The row is live, including `pending`, or changed during resume. |
-| `ErrSessionInUse` | Another live row in the same store records the target's current session; see [Transcript recovery](../../docs/caller-contract.md#transcript-recovery) for the resume guard and its limits. |
-| `ErrNoSessionId` | The spawn has no `session_id`. For recovery, see [Transcript recovery](../../docs/caller-contract.md#transcript-recovery) and [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries). |
-| `ErrJsonlMissing` | See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery) for refusal conditions and recovery, and [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries) for protected-transcript recovery. |
+| `ErrSpawnNotResumable` | Target state/race refusal or a structured `NotResumableDetails` cause above. Source-specific causes carry `resume_from`. |
+| `ErrResumeFromMismatch` | Launch Contexts differ; carries `ResumeFromMismatchDetails`. |
+| `ErrSessionInUse` | Another live row records the session attempted (Target's current or Source's adopted session); carries `SessionInUseDetails`. See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery) for the guard's limits. |
+| `ErrNoSessionId` | The selected row has no current session; `ResumeFromDetails` identifies a Source refusal. See [ordinary Target recovery](../../docs/caller-contract.md#transcript-recovery). |
+| `ErrJsonlMissing` | The selected current transcript is unavailable, or the Source transcript is empty (`cause: "transcript_empty"`); `ResumeFromDetails` identifies a Source refusal. Older history is never tried. See [ordinary Target recovery](../../docs/caller-contract.md#transcript-recovery) or [Cursor recovery](../../docs/caller-contract.md#cursor-operation-boundaries). |
+| `ErrJsonlNeverWritten` | No current transcript or visible history was recorded; Source refusals carry `ResumeFromDetails`. See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery). |
+| `ErrAgentCapabilityUnsupported` | The operation is unsupported for the agent; a Resume From gap carries `ResumeFromDetails`. See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery). |
 | `ErrListInvalidLabel` | A label filter is not in `key=value` form. |
 | `ErrProbeUnsupported` | Retained error class; no current verb returns it. |
 

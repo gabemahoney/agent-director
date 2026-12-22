@@ -1,15 +1,15 @@
 package store_test
 
 // Resume's restore after a failed launch (SR-8.5, SR-5.3, SR-5.6, AC-RES-12):
-// the applied restore leaves no trace but the move's parent id (NULL once that
+// the ordinary restore leaves no trace on the row but the move's parent id (NULL once that
 // parent is deleted), the advanced version and subagent_tracking written back
 // (the move set 1). The restore closes and reopens no subagent entry: what the
 // move closed (SR-8.1) stays closed and no claimable launch comes back (SR-8.4).
-// Each case drives the real move
-// first (resume_move_test.go's seedMoveRow). Its refusals are
-// row_version_test.go's no-op cases; its store errors, store_errors_test.go.
+// Each case drives the real move first. Adoption restores the prior pair
+// while keeping the raw archive (session_history_test.go).
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
@@ -110,10 +110,8 @@ func testRestoreAfterFailedResumeApplied(t *testing.T, spec moveSpec, deletePare
 		}
 		want.ParentID = nil
 	}
-	e := r.examined
-	prior := store.ResumePrior{State: e.State, EndedAtText: e.EndedAtText, PID: e.PID, ProcStarttime: e.ProcStarttime,
-		LivenessUnverifiedSince: e.LivenessUnverifiedSince, LivenessNote: e.LivenessNote, EndReportedAtMillis: e.EndReportedAtMillis,
-		SubagentTracking: e.SubagentTracking || priorTracked, Identity: e.Identity, TurnStarts: e.TurnStarts}
+	prior := resumePrior(r.examined)
+	prior.SubagentTracking = prior.SubagentTracking || priorTracked
 	if res, err := f.s.RestoreAfterFailedResume(r.id, v, prior); err != nil || res != store.CondApplied {
 		t.Fatalf("RestoreAfterFailedResume = %v, %v; want CondApplied", res, err)
 	}
@@ -125,4 +123,88 @@ func testRestoreAfterFailedResumeApplied(t *testing.T, spec moveSpec, deletePare
 		t.Errorf("subagent rows %+v -> %+v; want unchanged by the restore", moved, got)
 	}
 	f.assertBystanderKept(mix)
+}
+
+// The restore reads no post-move values. Only adoption needs a prior pair.
+func (c resumeClaim) prior() store.ResumePrior {
+	prior := resumePrior(c.target)
+	if c.source != nil {
+		prior.Session = &store.ResumeSession{SessionID: c.target.SessionID, JSONLPath: c.target.JSONLPath}
+	}
+	return prior
+}
+
+// H8/H9. Start with an actual adopted candidate, then isolate the state
+// guard from the version guard and race an old restore against a new launch.
+func TestResumeFromRestoreGuards(t *testing.T) {
+	for _, change := range []string{store.StateEnded, store.StateMissing, store.StateWaiting, store.StateWorking,
+		store.StateAskUser, store.StateCheckPermission, "deleted", "version only", "second launch", "new life",
+		"invalid prior", "close candidate", "commit"} {
+		t.Run(change, func(t *testing.T) {
+			f := newV5Store(t)
+			r := seedMoveRow(t, f, moveSpec{agent: store.AgentClaude, opts: []apitest.SpawnOption{apitest.WithNotes("keep")}})
+			c := f.examineResume(r.id, f.seed(store.StateEnded, "adopted"))
+			c.launch.Coverage = store.BusySendNotCovered
+			prior := c.prior()
+			v := c.apply(t, f.s)
+			if row := f.rawColumns(r.id); row.SessionID != "adopted" || row.JSONLPath != resolvedTranscript ||
+				row.RowVersion != v || row.State != store.StatePending || f.resumeLaunch(r.id, c.token).Phase != "candidate" {
+				t.Fatalf("move did not stage adoption: %+v", row)
+			}
+
+			want := store.CondChanged
+			var fault error
+			switch change {
+			case "deleted":
+				if err := storefix.DeleteWithExit(t, f.s, r.id); err != nil {
+					t.Fatal(err)
+				}
+				want = store.CondAbsent
+			case "version only":
+				same := f.rawColumns(r.id)
+				if err := f.s.SetParentID(r.id, ""); err != nil {
+					t.Fatal(err)
+				}
+				same.RowVersion = v + 1
+				rsAssertRow(t, f.rawColumns(r.id), same)
+			case "second launch", "new life":
+				markMissing(t, f, r.id)
+				if change == "new life" {
+					fresh := reuseFresh("", false)
+					fresh.Agent = store.AgentCodex
+					rrDoReset(t, f, r.id, fresh)
+				} else {
+					// Re-adopt the original session. A stale restore must still
+					// leave this new path, candidate and archive intact.
+					history := f.historyAllLives(r.id)
+					next := f.examineResume(r.id, f.seed(store.StateEnded, r.examined.SessionID))
+					next.token = goodToken
+					next.apply(t, f.s)
+					archived, kept := splitHistory(f.historyAllLives(r.id), "adopted")
+					if len(archived) != 1 || archived[0].JSONLPath.String != resolvedTranscript ||
+						!reflect.DeepEqual(kept, history) || f.rawColumns(r.id).SessionID != r.before.SessionID {
+						t.Fatalf("re-adoption archive = %+v, kept %+v; want prior history %+v", archived, kept, history)
+					}
+				}
+				if now := rvExamine(t, f, r.id); now.State != store.StatePending || now.RowVersion <= v ||
+					now.Identity.Token == c.token || (change == "new life" && now.LifeNumber == r.examined.LifeNumber) {
+					t.Fatalf("replacement did not start: %+v", now.Snapshot)
+				}
+			case "invalid prior":
+				prior.State, want = store.StateWaiting, 0
+			case "close candidate":
+				fault, want = f.failResumeSQL("UPDATE busy_send_launches SET phase"), 0
+			case "commit":
+				fault, want = f.failResumeSQL("COMMIT"), 0
+			default:
+				storefix.SeedRawLifecycleState(t, f.path, r.id, change)
+			}
+			before := store.NotesSnapshotForTest(t, f.path)
+			got, err := f.s.RestoreAfterFailedResume(r.id, v, prior)
+			if got != want || (err != nil) != (want == 0) || (fault != nil && !errors.Is(err, fault)) {
+				t.Errorf("restore = %v, %v; want %v, error %t", got, err, want, want == 0)
+			}
+			f.assertResumeUnchanged(before)
+		})
+	}
 }

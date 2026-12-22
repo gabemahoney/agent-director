@@ -156,13 +156,23 @@ See [Notes](../../docs/caller-contract.md#notes).
 
 `SpawnParams.ReuseFinished` starts a fresh conversation on a finished id.
 For Claude, `Resume(api.ResumeParams{InstanceID: id, Delivery: &delivery})`
-continues the latest recorded session using the value above. Other agents use
+continues the row's current session using the value above. Other agents use
 `Resume(api.ResumeParams{InstanceID: id})`. See
 [life rules](../../docs/usage.md#naming-the-agent) and
 [Pause and resume](../../docs/usage.md#pause-and-resume). For failed resume, see
 [Transcript recovery](../../docs/caller-contract.md#transcript-recovery).
 Cursor startup and asynchronous failures are covered by
 [Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries).
+
+For Claude Resume From, call
+`c.Resume(api.ResumeParams{InstanceID: "agent-target", ResumeFrom: "agent-source", Delivery: &delivery})`.
+`ResumeFrom` names a Source agent ID in the same store, never a session ID;
+empty or equal to `InstanceID` means ordinary resume. The Target keeps its
+identity, saved launch settings and resume options, adopts the Source's
+current session and transcript, and continues that session on later ordinary
+resumes. Resume From requires release **0.22.0**. Effects and Source sharing
+are in [Launch end, resume and reuse](../../docs/caller-contract.md#launch-end-resume-and-reuse);
+checks and recovery are in [Transcript recovery](../../docs/caller-contract.md#transcript-recovery).
 
 Codex resumes that need a pinned provider environment currently
 [refuse in-process Go embeddings before mutation](../../docs/caller-contract.md#launch-end-resume-and-reuse).
@@ -177,8 +187,8 @@ timeout in whole seconds (0 for none); its range and lifecycle are in
 [Configuration](../../docs/configuration.md#idle-screen-timeout-state).
 
 Covered Claude's defaults are Wait Turn and unconfirmed delivery. A resume
-without a delivery switch carries Held Messages; every resume preserves the
-agent's conversation without replaying startup input. See
+without a delivery switch carries the Target's Held Messages into the selected
+conversation without replaying startup input. See
 [resume and switching](../../docs/caller-contract.md#launch-end-resume-and-reuse).
 
 `SpawnParams`, `ResumeParams` and `MakeTemplateParams` take the Agent Defaults
@@ -845,10 +855,27 @@ binary: `pkg/api@v0.X.Y` requires binary `v0.X.Y`.
 
 Named errors can wrap sentinel values and structured details. Use `errors.Is`
 to inspect them — never compare error strings.
+Local structured errors use `DetailedError`; `api.ErrDetails(err)` returns
+their typed details. Resume-related shapes are:
+
+| Sentinel | Local detail type and fields |
+|---|---|
+| `ErrResumeFromMismatch` | `ResumeFromMismatchDetails`: `ResumeFrom`, and `Differs` containing only `agent`, `cwd`, `account_folder` in that order; no paths. |
+| `ErrSpawnNotFound`, `ErrNoSessionId`, `ErrJsonlMissing`, `ErrJsonlNeverWritten`, `ErrAgentCapabilityUnsupported` | `ResumeFromDetails` with `ResumeFrom` only for Adoption Refusals; optional `Cause` is `transcript_empty` for an empty Source transcript. Ordinary refusals have no such details. |
+| `ErrSessionInUse` | `SessionInUseDetails`: `SessionID` is the session attempted, `HolderInstanceID`, `HolderState`, and optional `ResumeFrom` when adopting. |
+| `ErrSpawnNotResumable` | `NotResumableDetails`: `Cause`; `Provider` for `covering_version_unavailable`; `Provider` and `ResumeFrom` for `covering_version_lacks_resume_from`; `ResumeFrom` for `resume_from_changed` or `resume_from_launch_not_gone`. Other refusals may have no details. |
+
+`ResumeFrom` attributes an Adoption Refusal to the Source; Target errors
+omit it. See [Transcript recovery](../../docs/caller-contract.md#transcript-recovery)
+for the checks and recovery, including refusals that say nothing against an
+ordinary Target resume.
+
 Delegated `resume` preserves known `errors.Is` identity; its details remain raw
 `json.RawMessage` even for a known sentinel, including explicit null (nil means
 omitted). Decode those details instead of assuming the local concrete type;
 see [Covering-version resume](../../docs/architecture.md#covering-version-resume).
+An unknown delegated name and description survive `pkg/api/errnames.Classify`;
+`api.ErrDetails` retains its raw details. It has no local sentinel identity.
 
 For local Codex resume preparation refusals, `api.ErrDetails(err)` returns
 `api.LaunchPreparationDetails`. Its `Cause` is `"launch_adapter_unavailable"`
@@ -896,7 +923,7 @@ Common sentinels across verbs:
 
 | Sentinel | Meaning |
 |---|---|
-| `ErrSpawnNotFound` | No row for the given `instance_id` |
+| `ErrSpawnNotFound` | No row for `instance_id`, or no Source row when `ResumeFromDetails` is present |
 | `ErrClientClosed` | Called after `Close()` |
 | `ErrStoreNotInitialized` | Store file absent and `CreateIfMissing` is false |
 | `ErrSchemaMismatch` | Incompatible schema, store id or input authority; see [Operator actions](../../docs/operator-actions.md#upgrading-the-native-input-journal) |

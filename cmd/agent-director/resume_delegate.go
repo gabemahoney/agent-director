@@ -17,6 +17,13 @@ import (
 // setup can load a default config or open a default store. stdout is protocol
 // only; malformed requests produce a diagnostic and never execute Resume.
 func runResumeDelegation(args []string) int {
+	if len(args) == 1 && args[0] == resumedelegate.FeaturesArgument {
+		if err := resumedelegate.EncodeFeatures(os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "resume delegation: cannot write accepted features")
+			return 1
+		}
+		return 0
+	}
 	if len(args) != 0 {
 		fmt.Fprintln(os.Stderr, "resume delegation: unexpected arguments")
 		return 1

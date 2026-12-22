@@ -9,6 +9,8 @@ package api_test
 
 import (
 	"errors"
+	"fmt"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/gabemahoney/agent-director/internal/store"
+	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
@@ -304,5 +307,98 @@ func TestResumeLookupProceeds(t *testing.T) {
 		{name: "no agent recorded, name free", agent: agentNotRecorded},
 	} {
 		t.Run(tc.name, func(t *testing.T) { rlkRun(t, tc) })
+	}
+}
+
+// E10/E11/E14: reuse the ordinary lookup world and policy, independently
+// observing which recorded identity and socket are examined.
+func TestResumeFromSourceLaunch(t *testing.T) {
+	t.Parallel()
+	for _, scene := range []string{"gone", "unrecorded", "unknown", "alive", "ours", "renamed", "leftover", "foreign", "ambiguous", "cant_tell"} {
+		t.Run(scene, func(t *testing.T) {
+			e := newKillEnv(t)
+			a := e.seedResumable(t, rlkSettled(e), agentGone, apitest.WithNoPreTrust())
+			socket := filepath.Join(filepath.Dir(a.Socket), "source-"+uuid.NewString())
+			opts := []apitest.SpawnOption{apitest.WithTmuxSocket(socket)}
+			if scene == "unrecorded" {
+				opts = append(opts, apitest.WithNoPID())
+			}
+			b := e.seedResumeSource(t, a, opts...)
+			// Lookup policy alone permits an unknown selected process on an uncovered Source.
+			if err := apitest.SeedBusySendCoverage(e.dbPath, b.ID, store.BusySendNotCovered, store.BusySendNotCovered); err != nil {
+				t.Fatal(err)
+			}
+			var reasonCase apitest.DescCase
+			switch scene {
+			case "unknown":
+				e.pc.Set(b.AgentPID, procfix.Unreadable())
+			case "alive":
+				e.pc.Set(b.AgentPID, procfix.Alive(b.Spawn.ProcStarttime))
+				reasonCase = apitest.DescOwnOldSession(rlkStarting(e, b, true))
+			case "ours", "renamed":
+				opts := []tmuxfix.RowSessionOption{e.createdBefore(rlkSettled(e))}
+				if scene == "renamed" {
+					// Only the Source label identifies this session: neither row's
+					// recorded name can mask a lookup against the wrong instance ID.
+					opts = append(opts, tmuxfix.WithRowSessionName("renamed-"+uuid.NewString()))
+				}
+				e.seedSession(t, &b.killRow, opts...)
+				reasonCase = apitest.DescOwnOldSession(rlkStarting(e, b, false))
+			case "leftover":
+				s := e.seedHolder(t, b.killRow, holderOld)
+				reasonCase = rlkLeftover(e, b, s)
+			case "foreign":
+				s := e.seedHolder(t, b.killRow, holderForeign)
+				reasonCase = rlkDifferentID(e, b, s)
+			case "ambiguous":
+				e.seedHolder(t, b.killRow, holderAmbiguous)
+				reasonCase = apitest.DescHeldAmbiguous(apitest.HeldName{Name: b.Name, BeforeLaunch: true})
+			case "cant_tell":
+				e.rec.Script(socket, tmuxfix.Script{Failure: tmux.FailTimeout}, tmux.CallLookup)
+				reasonCase = apitest.DescCallTimeout(tmux.CallLookup, e.cfg.EffectiveQueryTimeout())
+			}
+			before := resumeImage(t, e.dbPath)
+			sessions := e.rec.Sessions(socket)
+			w := &hookedResumeStore{st: e.st}
+			_, err := e.resumeWith(w, a.ID, api.ResumeParams{ResumeFrom: b.ID, Delivery: ptr("busy_send")})
+			lookups := e.rec.SocketCallsOf(tmux.CallLookup)
+			if len(lookups) != 2 || lookups[0].Socket != a.Socket || lookups[1].Socket != socket {
+				t.Errorf("Source lookup identity=%+v; want Target then Source %s/%s/%s", lookups, b.ID, b.Token, b.Name)
+			}
+			pass := scene == "gone" || scene == "unrecorded" || scene == "unknown"
+			if pass {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if n := len(e.rec.SocketCallsOf(tmux.CallCreate)); n != 1 {
+					t.Fatalf("creates=%d", n)
+				}
+			} else {
+				assertResumeFromError(t, err, "ErrSpawnNotResumable", api.NotResumableDetails{Cause: "resume_from_launch_not_gone", ResumeFrom: b.ID})
+				prefix := fmt.Sprintf("ErrSpawnNotResumable: the earlier launch of resume_from row %q is not known to be gone: ", b.ID)
+				reason, ok := strings.CutPrefix(err.Error(), prefix)
+				if !ok {
+					t.Fatalf("Source lookup reason prefix: %v", err)
+				}
+				reason, ok = strings.CutSuffix(reason, ". End the Source's earlier launch or wait for it to end, then retry the same Resume From call.")
+				if !ok {
+					t.Fatalf("Source lookup reason suffix: %v", err)
+				}
+				apitest.AssertDescription(t, reason, reasonCase, a.ID, a.Token, b.Token, e.storeID)
+				for _, wrong := range []error{api.ErrTmuxSessionConflict, api.ErrTmuxUnresponsive, api.ErrTmuxNotAvailable, store.ErrBusySendExitNotEstablished} {
+					if errors.Is(err, wrong) {
+						t.Errorf("Source reason wrapped %v", wrong)
+					}
+				}
+				adviceAssertPhrase(t, err, "End the Source's earlier launch or wait for it to end, then retry the same Resume From call.")
+				assertResumeImage(t, e.dbPath, before)
+				if len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 || w.moveToken != "" {
+					t.Error("unproven Source reached claim/create")
+				}
+			}
+			if !reflect.DeepEqual(e.rec.Sessions(socket), sessions) {
+				t.Error("Source lookup touched its sessions")
+			}
+		})
 	}
 }

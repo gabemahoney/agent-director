@@ -566,8 +566,8 @@ its own:
 
 - `spawn` and reuse: the call's value, else the template's, else the
   out-of-box value. An explicit `false` or `wait_turn` overrides the template.
-- `resume` without a delivery switch: the conversation keeps its values; a
-  value the call names replaces that one when the resumed launch is published (see
+- `resume` without a delivery switch: the Target's busy-send conversation keeps
+  its values; a value the call names replaces that one when the resumed launch is published (see
   [Busy-send coverage](#busy-send-coverage)). Until publication the earlier
   values remain. A lost [delegated reply](#launch-end-resume-and-reuse) can
   leave publication unknown. A [delivery switch](#launch-end-resume-and-reuse)
@@ -1226,7 +1226,12 @@ refuses them rather than silently dropping them.
 No matching retained version returns `ErrSpawnNotResumable` with
 `err_details.cause: covering_version_unavailable` and `err_details.provider`.
 Nothing changed or launched; installing a compatible covering version permits
-retry. An unreadable or malformed installation is a diagnostic failure, not
+retry. A selected covering runtime that cannot accept a distinct `resume_from`
+returns `ErrSpawnNotResumable`, cause `covering_version_lacks_resume_from`,
+with `provider` and `resume_from`, without store changes or a launch. Retry the
+same Resume From call when the covering runtime supports it. Absent, empty
+and self selections keep ordinary delegation unchanged. An unreadable or
+malformed installation is a diagnostic failure, not
 evidence that no covering version exists. A pre-start failure reports that no
 delegate started. If a delegate started but supplied no usable response,
 plain `ErrInternal` without `err_details` means the outcome is unknown: a
@@ -1277,9 +1282,42 @@ Without usable lease evidence, a human may follow
 for a dead recorded pid namespace. Agents must not run that administrator
 verb. This handoff changes neither `err_name` nor `err_details`.
 
-Every `resume` continues the agent's own conversation: the same instance ID,
-cwd, session and transcript, with no startup prompt replayed. A Claude resume
-switches delivery when its call's or recorded Template's current
+An ordinary `resume` continues the agent's own conversation: the
+same instance ID, cwd, session and transcript, with no startup prompt replayed.
+**Resume From** instead adopts another row's current session. The Target is
+`instance_id`; `resume_from` names the Source's agent ID in the same store,
+never a raw session ID. Use CLI `--resume-from`, MCP or TypeScript
+`resume_from`, or Go `ResumeParams.ResumeFrom`. Omitted, empty and self-Source
+values mean ordinary resume; every other option still applies to the Target.
+
+Resume From requires agent-director **0.22.0** or later. Check
+`agent-director version`, MCP `version`, or TypeScript `binaryVersion` before
+using it; check the running `serve` process for MCP. An older binary returns
+its own refusal, such as CLI `ErrInvalidFlags` for the unknown flag. The
+TypeScript client's general `min_binary_version` remains **0.12.0**.
+
+At the move to `pending`, Resume From records the adopted session and resolved
+transcript path on the Target. Its instance ID and life stay the same. A
+nonempty, distinct displaced session enters the current life's `prior_sessions`;
+an absent or equal previous session adds no archive. Later ordinary resumes
+continue the Target's new current session. The Target's saved launch settings,
+arguments, environment, cwd, pre-trust, Template, labels, Notes and delivery
+remain its own. Its busy-send identity is independent of the native session:
+Held Messages, Agent Defaults and coverage stay Target-owned, subject to the
+ordinary delivery-switch rules below.
+
+No Source settings, Notes or Messages migrate. Its Held Messages stay with it,
+waiting `launch_ended`; they cannot deliver while the Target holds the session.
+Its row-owned state, session,
+transcript path, history, labels and busy-send records stay untouched, and
+Resume From never stops it. The Source keeps recording the shared session;
+after the Target finishes, an ordinary Source resume reopens that conversation,
+including the Target's turns. Adoption is no exclusive permanent transfer.
+Derived family fields refresh as for an ordinary Target resume.
+For eligibility, refusal recovery and claim limits, see
+[Transcript recovery](#transcript-recovery).
+
+A Claude resume switches delivery when its call's or recorded Template's current
 [Delivery Setting](#delivery-setting) differs from the published coverage.
 At successful publication:
 
@@ -1412,11 +1450,12 @@ fails the call; it never means known-empty text. Notes reflect their own
 read after the row read, so they may describe a later observation.
 `list` and `status` have no `notes` key.
 
-A resume keeps the Notes of the conversation it continues, including a
-change committed before a delivery switch starts. If it replaces
+A resume keeps the Target's Notes, including a change committed before a
+delivery switch starts. Resume From never copies the Source's Notes (see
+[Launch end, resume and reuse](#launch-end-resume-and-reuse)). If it replaces
 a reuse whose launch outcome stayed uncertain, that reuse's Notes are
 discarded and the earlier conversation's Notes show again. A resume that
-switches delivery copies the continued conversation's Notes; they show
+switches delivery copies the Target's busy-send conversation's Notes; they show
 while the switch is pending and after publication. A change or clear
 committed while the switch is pending survives success; failure loses it
 and restores that earlier conversation's Notes, which may differ from the
@@ -1736,6 +1775,9 @@ acknowledgement meaning, and a timeout still proves neither rollback,
 non-delivery nor exit.
 
 ## Pending rows and startup screens
+
+A resume's [session selection](#launch-end-resume-and-reuse) does not itself
+establish startup readiness or report-in.
 
 Codex startup readiness applies to fresh spawns, finished-ID reuses
 (Codex-to-Codex and Claude-to-Codex) and resumes
@@ -2581,10 +2623,12 @@ sent. Manual interference remains recorded and does not clear native uncertainty
 Claude resume and reuse also require [delivery](#delivery-setting) from the
 call or the applicable Template.
 
-For Claude and Codex, `resume` continues only the row's current session with its recorded agent.
+For Claude and Codex, ordinary `resume` continues only the row's current
+session with its recorded agent. [Resume From](#launch-end-resume-and-reuse)
+selects the Source's current session under the checks below.
 Cursor is covered by [Cursor operation boundaries](#cursor-operation-boundaries).
-It never selects an older session from `prior_sessions`, even if its file
-exists. No current `session_id` gives `ErrNoSessionId` before transcript
+Neither form selects an older session from `prior_sessions`, even if its file
+exists. For ordinary resume, no current `session_id` gives `ErrNoSessionId` before transcript
 lookup. Claude tries the current `jsonl_path` and, after any stat failure or
 when no path is recorded, recomputes the current session's path from the row's
 cwd and config directory.
@@ -2597,6 +2641,86 @@ If Codex cannot find the session, `resume` succeeds, then Codex exits and the
 row goes `missing`, or `ended` when an end report was recorded. This is not a
 synchronous `ErrJsonlMissing`. Follow [Codex exit handling](#when-a-codex-agent-exits)
 before starting fresh. Other resume guards still apply.
+
+For a distinct Source, the ordinary Target checks run first: parameter
+validation, existence, delivery/default validation, capability, finished state,
+permissions, saved environment, cwd, pre-launch tmux lookup and earlier-launch
+exit evidence. The Target's own session, holder and transcript checks are
+replaced by the adopted-session checks; an absent Target session or missing
+Target transcript does not itself block adoption. A Target failure keeps its
+ordinary error and never gains `err_details.resume_from`.
+
+If a covering runtime is needed, [delegation](#launch-end-resume-and-reuse)
+follows those Target checks; the recipient applies the remaining checks.
+Otherwise, agent-director checks in order:
+
+1. Target support: distinct Cursor and Codex adoption are unavailable in this
+   release; see [Resume From gaps](#cursor-operation-boundaries)
+   (`ErrAgentCapabilityUnsupported`).
+2. Source existence in this store (`ErrSpawnNotFound`).
+3. Equal Launch Context: agent kind, cleaned absolute cwd and resolved absolute
+   Account Folder (`ErrResumeFromMismatch`). The Account Folder is the saved
+   `CLAUDE_CONFIG_DIR` for Claude or `CODEX_HOME` for Codex, else the default
+   agent folder under the row's home. That home is the one agent-director
+   recorded for the row's current launch (the home of the process that made
+   it), and only a covered Claude launch records one. A row with no recorded
+   home, such as a Claude row whose current launch chose `typed` delivery or
+   predates busy send, uses the home of the process running `resume`, which
+   also relaunches the Target and composes step 5's fallback path. An explicit
+   default equals no selector; folders that resolve to different paths differ.
+   Rows saving the same explicit selector compare without a home. A row with
+   an unusable selector, or with no selector and a saved environment that
+   sets `HOME`, has no comparable folder and fails the comparison; the
+   message then says whether the Source's or Target's folder cannot be
+   established. The error details expose only names. A row that needs the
+   resuming home while `HOME` is unset, empty or relative gets `ErrStoreOpen`
+   with `err_details.reason` `no_home` instead, with nothing written. Known
+   limitations: a row with no recorded home is taken to have been launched
+   under the resuming home, so two such rows launched under different homes
+   into one store compare equal; and the Target's folder comes from its
+   recorded launch home, when it has one, not from the home of the process
+   whose relaunch adopts the session.
+4. A current Source session (`ErrNoSessionId`), then its live-holder check
+   (`ErrSessionInUse`), excluding only the Target. A live Source counts as a
+   holder; without a session it fails the preceding check.
+5. The Source's current transcript: for Claude, its recorded path if it exists,
+   otherwise the ordinary computed fallback under the matched Account Folder,
+   cwd and session. No history entry is selected. `ErrJsonlNeverWritten` uses
+   the Source's empty-path/empty-visible-history rule below; other misses give
+   `ErrJsonlMissing`. An empty resolved transcript gives `ErrJsonlMissing` with
+   `err_details.cause` `transcript_empty`.
+6. The Source's earlier launch: its pre-launch tmux lookup must permit an
+   ordinary resume, and a covered Source must supply exit evidence for every
+   process its earlier Launches owned. An uncovered Source needs no covered
+   exit evidence. Failure gives `ErrSpawnNotResumable`, cause
+   `resume_from_launch_not_gone`. `missing` is no proof of exit. End the
+   Source's earlier launch or wait for it to end, then retry the same Target
+   and Source call. A Source tmux or evidence reason is supplementary text,
+   never a wrapped tmux refusal about the Target's pane.
+
+These checks stop or alter no Source launch. Adoption Refusals carry
+`err_details.resume_from`; their [exact details and recovery](#decisions-and-delivery)
+distinguish them from Target and store failures. A Source's missing or empty transcript
+never by itself calls for fresh reuse of the Target; ordinary Target resume
+can still be considered under its own rules.
+
+Resume From checks only that the Source's resolved transcript exists and is
+not empty; it never checks a non-empty transcript's contents. A non-empty
+transcript with no usable Conversation is not refused.
+
+The claim revalidates the Target first, then the Source's examined snapshot
+and covered exit evidence under the write lock. A changed, removed or
+relaunched Source, or stale Source evidence, rolls back with
+`ErrSpawnNotResumable`, cause `resume_from_changed`; retry the same call.
+The adopted session/path, displaced history and decisive holder check commit
+atomically with the move to `pending`. Any failed archive or other store write
+rolls back as a store error, without adoption attribution.
+
+Pre-move refusals leave durable row-owned records, session claims, history and
+custody unchanged. Ordinary launch preparation and best-effort pre-trust can
+precede the move. Shared exit judgement may tombstone a proven-gone helper
+lease and emit provenance/exit-refusal trail records; those side effects do
+not change Source-owned records.
 
 The agent's own picker (`/resume`) can leave two rows recording one session.
 For every agent, `resume` refuses with `ErrSessionInUse` when another
@@ -2611,11 +2735,14 @@ delete the holder, attach to it, reuse the target or start fresh automatically.
 The `err_details` identify one observed holder, not authority
 to act on it. A late refusal may follow a best-effort folder-trust update.
 
-Concurrent guarded resumes serialize their claims to `pending`, which retains
-the session. This is not all-time exclusivity: an agent can still switch to
+Concurrent guarded resumes serialize their claims to `pending`, which records
+the selected session. Two adoptions, or adoption racing ordinary Source resume,
+cannot both hold it; a later claim can succeed after the holder releases it.
+This is not all-time exclusivity: an agent can still switch to
 the session through its own picker after a claim commits. The check covers
-only the executing runtime's store; an older delegated runtime keeps its own
-guards. It does not cover `spawn` with an agent's `--session-id` argument.
+only the executing runtime's store; third-party `missing` rows may still run,
+and an older runtime used for ordinary delegated resume keeps its own guards.
+It does not cover `spawn` with an agent's `--session-id` argument.
 
 A fresh Codex Start terminated before First Input without an end report can
 become `missing` with no session and give `ErrNoSessionId`. Readiness alone
@@ -2623,7 +2750,8 @@ supplies no conversation to resume. After checking exit and survivors as in
 [Codex exit handling](#when-a-codex-agent-exits), use the same-ID reuse below
 to start fresh.
 
-Claude recomputes under the row's saved absolute `CLAUDE_CONFIG_DIR`, else
+For ordinary resume, Claude recomputes under the row's saved absolute
+`CLAUDE_CONFIG_DIR`, else
 `~/.claude`; a relative, `~`-prefixed or whitespace-only selection is not
 used, so only a still-valid recorded `jsonl_path` finds that transcript. A row saved
 with no selection resumes with pre-trust on `~/.claude.json`, even when the
@@ -2645,9 +2773,10 @@ Cursor row follows the error's fresh-recovery advice instead.
 When Claude's current candidates fail, or a Codex row has no recorded path,
 `ErrJsonlNeverWritten` means the recorded path and visible current-life history
 are empty. An archived entry for the current session itself does not count as
-visible history. Otherwise the refusal is `ErrJsonlMissing`: its tries contain
-only current-session paths with source `persisted` or `fallback`, never
-`history`. An empty Codex path with visible history gives
+visible history. Otherwise the refusal is `ErrJsonlMissing`. Ordinary resume lists only
+current-session attempts with source `persisted` or `fallback`, never
+`history`; adoption identifies the Source without listing paths.
+An empty Codex path with visible history gives
 `ErrJsonlMissing` with zero tries and an explanation that no transcript path
 is recorded for the current session. These session/transcript refusals write
 and launch nothing.
@@ -2658,7 +2787,8 @@ return `ErrJsonlMissing`, even if an earlier transcript exists. `rotated`
 means visible history exists, not that resume will recover it. The
 never-written condition remains the empty-path and empty-history rule.
 
-For a Claude or Codex row with `ErrNoSessionId`, `ErrJsonlNeverWritten` or `ErrJsonlMissing`, spawn the
+For an ordinary Claude or Codex resume with `ErrNoSessionId`,
+`ErrJsonlNeverWritten` or `ErrJsonlMissing` and no `err_details.resume_from`, spawn the
 same id again with `reuse_finished` (`--reuse-finished` on the CLI) and the
 row's agent (`get` shows it). This starts a fresh conversation with no memory
 of the old conversation, which cannot be resumed through agent-director
@@ -2681,7 +2811,14 @@ pane conflicts; a duplicate-name re-lookup can instead return
 row is not proof that a surviving session stopped; human inspection follows
 [Operator actions](operator-actions.md#inspect-and-end-a-session-by-hand).
 
-If restoration applies, the previous agent and life become current again,
+For Resume From, an applied restore returns the Target's prior state, session,
+transcript path and visible `prior_sessions`, including an independently absent
+session or path. It does not undo later writes or promise to restore the parent
+or row version. Restore applies only while the Target stays `pending` at the
+moved row version. A labelled launch or lost successful create reply succeeds;
+a create timeout leaves `pending` with the adopted session and path.
+
+For reuse, an applied restore makes the previous agent and life current again,
 with their saved configuration, latest identity and history. The attempted
 reuse's archive remains. Deleted permission requests stay deleted, and
 records closed by the attempt stay closed. A changed or removed row is never
@@ -2747,7 +2884,8 @@ Cursor process replacement and continuation remain unverified.
 (`--instance-id` on the CLI). Its [supported inputs](cli-reference.md#resume)
 remain subject to [Agent Defaults](#agent-defaults) and
 [permission-list refusals](#spawn-and-template-input-refusals).
-It loads only the latest durably reported session with its saved configuration;
+With absent, empty or self `resume_from`, it loads only the latest durably
+reported session with its saved configuration;
 see [Pause and resume](usage.md#pause-and-resume).
 Live and pending rows return `ErrSpawnNotResumable`. Another live row recording
 the saved session returns `ErrSessionInUse`; follow the
@@ -2758,6 +2896,15 @@ a directory returns `ErrCwdNotFound` or `ErrCwdNotADirectory` (see
 [Transcript recovery](#transcript-recovery)). Missing, unreadable or insecure current protected transcript
 returns `ErrJsonlMissing` before row or launch changes. Older sessions are
 never candidates, even when their native storage or transcripts exist.
+
+Resume From is not available for Codex Targets yet
+([Codex Resume From support](https://github.com/gabemahoney/agent-director/issues/132)).
+Ordinary Codex resume is unaffected.
+
+A distinct `resume_from` on a Cursor Target returns `ErrAgentCapabilityUnsupported` with
+`{"resume_from":"source-a"}` after the ordinary Target checks. Cursor's
+protected transcript is bound to one instance and life; adoption requires
+[Cursor Resume From support](https://github.com/gabemahoney/agent-director/issues/125).
 
 Native conversation availability is checked by Cursor during asynchronous
 load; `resume` does not wait for it. Unsupported load, a missing native session,
@@ -3436,10 +3583,13 @@ repair that selection; follow the [fresh-instance boundary](#cursor-operation-bo
   an `allow`, `deny` or `ask` entry, or its `resume` carries a non-empty `allow`
   list. Omitted or empty lists do not trigger this refusal. Use the agent's
   native controls; see [Permissions](permissions.md#the-three-arrays).
-  On resume, parameter validation (including `send_mode`), target lookup,
+  On ordinary resume, parameter validation (including `send_mode`), target lookup,
   [delegation](#launch-end-resume-and-reuse), the [Agent Defaults](#agent-defaults)
   `ErrCantSend` gate, [pane-only capability refusal](experimental.md#pane-only-rows),
   resumable-state and session-ID checks all precede this check, in that order.
+  A distinct `resume_from` skips the Target's session-ID check and defers
+  delegation until the Target's tmux lookup and exit checks pass; Source
+  checks follow the [Resume From order](#transcript-recovery).
   It precedes saved-environment validation, [cwd and transcript checks](#transcript-recovery),
   tmux lookup, pre-trust, mutation and launch: this local refusal leaves the
   row and launch data unchanged, makes no tmux call and launches nothing.
@@ -3690,15 +3840,27 @@ supplies neither ACP approval authority nor proof.
   `ErrRelayFallenBack`, `ErrPaneAnswerInProgress`, `ErrClaimTooSoon`,
   `ErrPaneChanged`, `ErrDialogMaybeOpen`, `ErrTooManyIds`, `ErrStoreOpen`,
   [`ErrPauseTimeout`](#when-pause-cannot-confirm-exit), `ErrSessionInUse`,
+  `ErrResumeFromMismatch`, `ErrSpawnNotResumable`, and the Adoption Refusal forms
+  of `ErrSpawnNotFound`, `ErrNoSessionId`, `ErrJsonlMissing`,
+  `ErrJsonlNeverWritten` and `ErrAgentCapabilityUnsupported`, plus
   [resume preparation refusals](#launch-end-resume-and-reuse), and an `ErrInternal`
   from a pane answer whose key was sent (`key_sent` true: read the pane before you
   send anything again). Read facts from it, never from the description; a
   caller that does not use it ignores it.
+  The Adoption Refusal forms carry `ResumeFromDetails`: `resume_from` and an
+  optional `cause`, `transcript_empty` only for an empty Source transcript
+  (see [Transcript recovery](#transcript-recovery)).
 
 | Error | `err_details` |
 |---|---|
 | `ErrInternal` (Codex resume preparation) | `cause: "launch_adapter_unavailable"` or `"goal_helper_cleanup_unverified"`; effects and retry rules are in [Launch end, resume and reuse](#launch-end-resume-and-reuse). |
-| `ErrSessionInUse` | Required `session_id` (the target's current session), `holder_instance_id` and `holder_state` (one of the five raw live states in [Transcript recovery](#transcript-recovery)). One observed holder, selected by instance-id order; not a lease or proof of process liveness. |
+| `ErrSessionInUse` | Required `session_id` (the attempted session: ordinary Target current session or adopted Source current session), `holder_instance_id` and `holder_state` (one of the five raw live states in [Transcript recovery](#transcript-recovery)); optional `resume_from` only for adoption. One observed holder, selected by instance-id order; not a lease, proof of process liveness or authority to kill, delete, attach or reuse. Keep both rows; retry the same call once the holder no longer records this session as live. |
+| `ErrSpawnNotFound` | Adoption only: `ResumeFromDetails`, exactly `{"resume_from":"source-a"}`. Source row not found in this store; use an existing Source agent ID, never a raw session ID. Ordinary Target not-found has no details. |
+| `ErrNoSessionId` | Adoption only: `ResumeFromDetails`. Source has no current session; use a Source with a recorded current session. Ordinary resume has no details. |
+| `ErrJsonlMissing`, `ErrJsonlNeverWritten` | Adoption only: `ResumeFromDetails`. Source current transcript is unavailable or never written under the [transcript rule and content boundary](#transcript-recovery); restore its availability or choose an eligible Source, then retry. An empty Source gives `ErrJsonlMissing` with `cause: "transcript_empty"`: resume the Target without `resume_from` to continue its own session, or name another Source. These errors without details concern ordinary resume. Source failure does not authorize fresh Target reuse. |
+| `ErrAgentCapabilityUnsupported` | Adoption only: `ResumeFromDetails`; see [Resume From gaps](#cursor-operation-boundaries). Use Claude Targets for adoption. Ordinary capability refusals have no such details. |
+| `ErrResumeFromMismatch` | `ResumeFromMismatchDetails`: `{"resume_from":"source-a","differs":["agent","cwd","account_folder"]}`, containing only the parts that differ, always in that order. No paths or environment values. Choose a Source with matching Launch Context. `account_folder` also names a row whose Account Folder agent-director cannot establish (an unusable selector, or no selector and a saved environment that sets `HOME`), and the message then says which row ([Transcript recovery](#transcript-recovery)): relaunch that row with a usable absolute selector or, for a row with no selector, with no `HOME` in its saved environment, and retry, or choose another Source or a matching Target. |
+| `ErrSpawnNotResumable` | `NotResumableDetails`, keyed by `cause`: `{"cause":"covering_version_unavailable","provider":"codex"}` keeps its existing shape, with no `resume_from`; install a compatible covering version and retry. `{"cause":"covering_version_lacks_resume_from","provider":"codex","resume_from":"source-a"}`: retry the same call when the covering runtime supports it. `{"cause":"resume_from_changed","resume_from":"source-a"}`: retry the same call. `{"cause":"resume_from_launch_not_gone","resume_from":"source-a"}`: end the Source's earlier launch or wait for it to end, then retry the same call. The last two omit `provider`; ordinary Target state, changed-row and exit refusals have no adoption details. |
 | `ErrStoreOpen` | `reason: "no_home"` when a required HOME-relative path cannot resolve because HOME is unset, empty or relative; check the [launch row consequences](#transcript-recovery) before retrying. Admin client setup carries this object in `details`, without an `err_details` field. |
 | `ErrRelayFallenBack` | The request's `get-permission` fields; `state`; `open_requests`, the agent's other requests awaiting an answer, oldest first, each with `request_token`, `tool_name`, `requested_at`, `delivery`, `hook_alive` and `pane_answer` (`[]` for none, `null` when unreadable). |
 | `ErrDialogMaybeOpen` | The oldest request holding the dialog, with its `get-permission` fields; `state`; `unproven_requests`, the agent's other such requests, oldest first, with the same fields. |

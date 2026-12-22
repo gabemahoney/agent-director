@@ -12,7 +12,8 @@ import (
 // reuse's documentation (Epic 17 Task 4): the reuse parameter text
 // (DescReuseFinishedParam, SR-18.10), the history-by-life forbidden forms
 // (DescReuseHistoryByLife, SR-18.16), the collision text
-// (DescInstanceIDCollision, SR-18.9), the recovery recourse (DescReuseRecourse, SR-18.4), and the
+// (DescInstanceIDCollision, SR-18.9), the recovery recourse (DescReuseRecourse,
+// SR-18.4; README contract pointer per the 2026-12-19 MI decision), and the
 // three forbidden lists together (DescReuseDocsForbidden), which
 // AssertMustNot checks over any text, Go source and Markdown included.
 
@@ -179,22 +180,26 @@ func DescInstanceIDCollision(s CollisionSite) DescCase {
 // RecourseSite selects the wording DescReuseRecourse requires.
 type RecourseSite int
 
-// The Go doc states same-ID reuse; the TypeScript README links to the recovery owners.
+// The recourse sites: a Go doc names SpawnParams.ReuseFinished; the
+// TypeScript README points at the caller contract for ordinary Target recovery.
 const (
 	RecourseGoDoc RecourseSite = iota
 	RecourseTSREADME
 )
 
-// DescReuseRecourse checks recovery guidance at site. Go docs state same-ID reuse,
-// the row's agent and no memory of the earlier conversation; TypeScript README rows
-// link to Transcript recovery and Cursor operation boundaries. Both reject
-// delete-then-spawn instructions. Check it with AssertAgentTextCase.
+// DescReuseRecourse pins SR-18.4's Go doc recourse: spawn again with the same
+// id, opting in to reuse, passing the row's agent (SR-4.4, P-66), with no
+// memory of the earlier life. Under the 2026-12-19 MI decision, README rows
+// instead link to the caller contract and distinguish Source refusals from
+// ordinary Target recovery. Neither site may prescribe delete-then-spawn.
+// Check it with AssertAgentTextCase.
 func DescReuseRecourse(site RecourseSite) DescCase {
 	req := map[RecourseSite][]string{
 		RecourseGoDoc: {sameIDOptIn, "(SpawnParams.ReuseFinished", goDocAgent},
 		RecourseTSREADME: {
-			"[Transcript recovery](../../docs/caller-contract.md#transcript-recovery)",
-			"[Cursor operation boundaries](../../docs/caller-contract.md#cursor-operation-boundaries)",
+			"(../../docs/caller-contract.md#transcript-recovery)",
+			"`ResumeFromDetails` identifies a Source refusal",
+			"ordinary Target recovery",
 		},
 	}[site]
 	if req == nil {

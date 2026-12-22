@@ -9,13 +9,18 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
 
 const (
 	Argument = "--resume-delegation-job"
-	Format1  = 1
+	// FeaturesArgument is only valid after Argument. Older receivers reject
+	// extra arguments there before reading stdin or doing ordinary CLI setup.
+	FeaturesArgument  = "--accepted-features"
+	resumeFromFeature = "resume_from"
+	Format1           = 1
 	// MaxBytes bounds the complete wire message, including its newline.
 	MaxBytes = 1024 * 1024
 )
@@ -110,17 +115,52 @@ func DecodeRequest(r io.Reader) (Request, error) {
 	return request, request.Validate()
 }
 
+// EncodeFeatures answers the private probe with the optional request features
+// this receiver accepts. Use it without reading any request or runtime state.
+func EncodeFeatures(w io.Writer) error {
+	return Encode(w, []string{resumeFromFeature})
+}
+
+// AcceptsResumeFrom requires a complete bounded feature list. In particular,
+// JSON null decodes to an empty string in a []string and invalidates the list.
+func AcceptsResumeFrom(r io.Reader) bool {
+	var features []string
+	return decode(r, &features) == nil && !slices.Contains(features, "") && slices.Contains(features, resumeFromFeature)
+}
+
 func DecodeParams(raw json.RawMessage, value any) error {
 	if !object(raw) {
 		return fmt.Errorf("resume delegation: params must be an object")
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
+	// Check each occurrence before decoding into the typed params. A map
+	// would lose duplicate selectors, and encoding/json accepts case aliases
+	// and silently ignores null when decoding a string.
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if _, err := d.Token(); err != nil {
 		return err
 	}
-	for _, name := range []string{"instance_id", "send_mode", "confirmed_delivery", "confirm_from_transcripts"} {
-		if b, ok := fields[name]; ok && bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
-			return fmt.Errorf("resume delegation: null parameter %s", name)
+	seenSource := false
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return err
+		}
+		name := key.(string) // object already checked the complete JSON value.
+		var b json.RawMessage
+		if err := d.Decode(&b); err != nil {
+			return err
+		}
+		if strings.EqualFold(name, resumeFromFeature) {
+			if seenSource || name != resumeFromFeature || b[0] != '"' {
+				return fmt.Errorf("resume delegation: invalid resume_from parameter")
+			}
+			seenSource = true
+		}
+		switch name {
+		case "instance_id", "send_mode", "confirmed_delivery", "confirm_from_transcripts":
+			if bytes.Equal(b, []byte("null")) {
+				return fmt.Errorf("resume delegation: null parameter %s", name)
+			}
 		}
 	}
 	return decode(bytes.NewReader(raw), value)

@@ -13,7 +13,7 @@ file, and tmux.
 - A **Go library** and a **TypeScript/Bun client** with the same API.
 - A **permission relay**: answer a Spawn's permission prompts allow/deny
   from outside, and learn whether the answer reached the agent.
-- **Pause and resume** that keep the conversation.
+- **Pause and resume**: a Claude agent can resume another agent's conversation.
 - **One-shot recovery**, `sweep`, and separate retention cleanup, `expire`.
   The install can schedule them for you.
 

@@ -2,14 +2,19 @@ package api_test
 
 import (
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
+	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
+	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
 	"github.com/gabemahoney/agent-director/pkg/api/apitest"
+	"github.com/google/uuid"
 )
 
 // getWantPrior is one expected prior_sessions element; zero at skips the
@@ -235,4 +240,83 @@ func TestGetCodexSessionWithoutPathBuildsNone(t *testing.T) {
 		t.Errorf("session, path = %q, %q; want cx-nopath and no path", got.SessionID, got.JSONLPath)
 	}
 	assertGetHistory(t, got, "never_written", nil)
+}
+
+// H3/H6: history is observed through get, including timestamps and tie order.
+// Restoration must hide the refreshed outgoing entry and expose X exactly as before.
+func TestResumeFromVisibleHistory(t *testing.T) {
+	t.Parallel()
+	for _, scene := range []string{"distinct", "equal", "restore", "readopt"} {
+		t.Run(scene, func(t *testing.T) {
+			e := newResumeEnv(t)
+			cwd := t.TempDir()
+			x := "adopted-" + uuid.NewString()
+			old := "outgoing-" + uuid.NewString()
+			if scene == "equal" {
+				old = x
+			}
+			path := apitest.SeedJsonl(t, cwd, x)
+			a := e.seedRow(t, resumableSpec{CWD: cwd, SessionID: old, HistoryAt: getHistAt(1), Opts: []apitest.SpawnOption{
+				apitest.WithNoPreTrust(), apitest.WithSessionHistory(getHist(x, path, resumableLife, 4)),
+				apitest.WithSessionHistory(getHist("first-tie", "/history/first", resumableLife, 3)),
+				apitest.WithSessionHistory(getHist("second-tie", "/history/second", resumableLife, 3)),
+				apitest.WithSessionHistory(getHist("older-life", "/history/invisible", resumableLife-1, 9000)),
+			}})
+			b := e.seedRow(t, resumableSpec{CWD: cwd, SessionID: x, Opts: []apitest.SpawnOption{apitest.WithNoPreTrust()}})
+			e.launchedHere(t, a.ID, b.ID)
+			before := resumeView(t, e, a.ID)
+			if scene == "restore" {
+				e.rec.Script(tmuxfix.AnySocket, tmuxfix.Script{Failure: tmux.FailUnrecognized, ExitStatus: 1}, tmux.CallCreate)
+			}
+			start := time.Now().UTC().Truncate(time.Second)
+			_, err := e.resume(a.ID, api.ResumeParams{ResumeFrom: b.ID, Delivery: ptr("busy_send")})
+			if scene == "restore" {
+				assertOneName(t, err, "ErrTmuxSessionCreate")
+				if after := resumeView(t, e, a.ID); !reflect.DeepEqual(after, before) {
+					t.Errorf("restored history=%+v; before=%+v", after, before)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			row, err := api.Get(e.st, api.RelayView{}, a.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []getWantPrior{{"second-tie", "/history/second", getHistAt(3)}, {"first-tie", "/history/first", getHistAt(3)}, {a.HistorySessionID, a.HistoryJSONLPath, getHistAt(1)}}
+			if scene != "equal" {
+				want = append([]getWantPrior{{id: old, path: a.JSONLPath}}, want...)
+			}
+			assertGetHistory(t, row, "present", want)
+			if scene != "equal" {
+				at, err := time.Parse(time.RFC3339Nano, row.PriorSessions[0].RecordedAt)
+				if err != nil {
+					at, err = time.Parse("2006-01-02 15:04:05", row.PriorSessions[0].RecordedAt)
+				}
+				if err != nil || at.Before(start) || at.After(time.Now().UTC()) {
+					t.Errorf("outgoing archive timestamp=%q", row.PriorSessions[0].RecordedAt)
+				}
+			}
+			if scene == "readopt" {
+				// Finish the Target, then re-adopt the already-current X. No duplicate or
+				// timestamp refresh is allowed for the displaced, now-visible old entry.
+				c := rstOneCreate(t, e)
+				for _, session := range e.rec.Sessions(c.Socket) {
+					adviceEndSession(t, e.rec, c.Socket, session.ID)
+				}
+				storefix.SeedRawLifecycleState(t, e.dbPath, a.ID, store.StateEnded)
+				if _, err := e.resume(a.ID, api.ResumeParams{ResumeFrom: b.ID, Delivery: ptr("busy_send")}); err != nil {
+					t.Fatal(err)
+				}
+				after, err := api.Get(e.st, api.RelayView{}, a.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(after.PriorSessions, row.PriorSessions) {
+					t.Error("re-adoption duplicated/refreshed unchanged history")
+				}
+			}
+		})
+	}
 }

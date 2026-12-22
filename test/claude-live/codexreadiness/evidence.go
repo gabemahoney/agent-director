@@ -197,9 +197,10 @@ type Provenance struct {
 	Product  qualification.ProductSource `json:"product"`
 }
 
-// b.xdb: v41 and later record the selected provider; older profiles retain their pin.
+// b.xdb: v41 and later reviewed profiles record the selected provider.
+// Earlier profiles retain their provider pin when loaded offline.
 func providerVersionAllowed(profile Profile, version string) bool {
-	return version != "" && (profile.ID == currentProfileID || profile.ID == retainedV41ProfileID || version == CodexVersion)
+	return version != "" && (profile.capabilities().providerVersionIndependent || version == CodexVersion)
 }
 
 func codexRelease(c Campaign) string { return strings.TrimPrefix(c.CodexVersion, "codex-cli ") }

@@ -64,7 +64,9 @@ it securely, then pass it as `CLAUDE_CODE_OAUTH_TOKEN`. Do not substitute the
 short-lived token from a credentials file. See
 [Claude's setup-token reference](https://docs.claude.com/en/docs/claude-code/headless#setup-token).
 
-Changing an auth variable does not relocate a session's transcript. See
+Claude Resume From keeps the Target's saved account selection and copies no
+Source account settings. Changing an auth variable does not relocate a
+session's transcript. See
 [Transcript recovery](caller-contract.md#transcript-recovery).
 
 ## Codex group folders

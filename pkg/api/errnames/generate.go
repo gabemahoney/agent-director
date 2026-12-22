@@ -117,6 +117,7 @@ var packageOf = map[string]string{
 	"ErrSendAcceptedForceFailed": "api",
 	"ErrListInvalidLabel":        "api",
 	"ErrSpawnNotResumable":       "api",
+	"ErrResumeFromMismatch":      "api",
 	"ErrSessionInUse":            "api",
 	"ErrNoSessionId":             "api",
 	"ErrJsonlMissing":            "api",

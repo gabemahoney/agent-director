@@ -69,8 +69,8 @@ Once `waiting`, ordinary first input needs neither `allow_pending` nor pane
 inspection, subject to the
 [startup contract and Named Limits](caller-contract.md#pending-rows-and-startup-screens).
 A Startup Prompt supplied in launch arguments keeps hook-driven report-in
-at the first prompt. Resume drops the saved Startup Prompt; its plain first
-input continues the retained conversation. Session identity and
+at the first prompt. Ordinary Codex resume drops the saved Startup Prompt;
+its plain first input continues the current conversation. Session identity and
 transcript availability are separate from readiness; see
 [The session](hooks.md#the-session). For a row that stays `pending`, follow
 the linked startup contract.
@@ -940,19 +940,29 @@ On uncovered `waiting` agents, `pause` asks the agent to exit. All keep the row.
 A Codex row that reads `waiting` from readiness can be paused before its First
 Input; see [Codex exit handling](caller-contract.md#when-a-codex-agent-exits)
 for session availability and recovery.
-`resume` relaunches
-it under the same id with the last agent's latest reported session, so the
-conversation carries on if that agent can reopen it. `resume` accepts no
-agent or session choice. Older sessions of the current life remain inspectable
-in `get`'s `prior_sessions`, but agent-director never resumes them, even when
-their transcript files exist. Same-agent reuse starts a fresh conversation;
-its next `resume` continues that new session. Agent-director adds no in-session
-picker and does not control the agent's own picker; its resume guarantee applies
-to launches it manages.
+Ordinary `resume` relaunches the row under the same id and agent with its
+current session, so the conversation carries on if the agent can reopen it.
+For a finished Claude Target, Resume From selects another tracked agent's
+current session:
 
-If another live row records the session, `resume` returns `ErrSessionInUse`.
-See [Transcript recovery](caller-contract.md#transcript-recovery) for recovery
-and the guard's limits.
+```sh
+agent-director resume --instance-id <target> --resume-from <source> --delivery busy_send
+```
+
+`--resume-from` requires agent-director **0.22.0** and names a Source agent ID
+in the same store, never a session ID. Omitted, empty or equal to the Target
+means ordinary resume. The Target keeps its identity and launch settings,
+adopts the Source's current conversation and continues it on later ordinary
+resumes. Supply the Target's delivery on the call or through its recorded
+Template. See the [caller contract](caller-contract.md#launch-end-resume-and-reuse)
+for effects and Source sharing, and [Transcript recovery](caller-contract.md#transcript-recovery)
+for checks, refusals and recovery.
+
+Older sessions of the current life remain inspectable in `get`'s
+`prior_sessions`; there is no archived-session picker or agent-kind choice.
+Same-agent reuse starts a fresh conversation, which its next ordinary resume
+continues. Agent-director does not control the agent's own in-session picker;
+its resume guarantee applies to launches it manages.
 
 For Cursor, resume keeps the saved arguments, environment, cwd, group labels,
 session and protected transcript, using the current configured `cursor_path`.
@@ -976,10 +986,11 @@ A migrated Claude launch without a route holds
 requires a fresh supported launch with an empty composer; `allow_pending`
 does not extend native confirmation to resumed conversations.
 
-`resume` replays stored `agent_args` except recognized session selectors and
-their values, Claude's `-p` / `--print`, and the saved initial prompt, so the
-resumed agent keeps the latest session, stays interactive and waits for your
-next input instead of repeating its original task. The prompt is every
+`resume` replays the Target's stored `agent_args` except recognized session
+selectors and their values, Claude's `-p` / `--print`, and the saved initial
+prompt, so the resumed agent opens the selected current session, stays
+interactive and waits for your next input instead of repeating its original
+task. The prompt is every
 argument that is neither an option nor an option's value, plus a `--` and
 everything after it. An option's value is kept, even one that spells a
 selector, reads like a prompt or is `--`. An option agent-director does not
@@ -1002,7 +1013,7 @@ precedence over replayed settings. `resume` does not apply spawn's argument refu
 [argument recognition limits](caller-contract.md#spawn-and-template-input-refusals).
 A resumed Claude row stays `pending` until Claude reports SessionStart,
 then becomes `waiting`; startup or trust waits and missed hooks can prolong
-`pending`. A qualified Codex resume that passes the goal check can reach
+`pending`. A qualified ordinary Codex resume that passes the goal check can reach
 `waiting` before its first input, retaining its session and history; see
 [Spawn states](#spawn-states). For pending or unavailable readiness, follow
 the [startup contract](caller-contract.md#pending-rows-and-startup-screens).

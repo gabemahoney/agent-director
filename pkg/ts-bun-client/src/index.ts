@@ -84,6 +84,7 @@ export {
   ErrTemplateAgentMissing,
   ErrProbeUnsupported,
   ErrSpawnNotResumable,
+  ErrResumeFromMismatch,
   ErrSessionInUse,
   ErrNoSessionId,
   ErrJsonlMissing,
@@ -161,6 +162,8 @@ export type {
   SendAcceptedForceFailedDetails,
   NotPausableDetails,
   NotResumableDetails,
+  ResumeFromDetails,
+  ResumeFromMismatchDetails,
   LaunchPreparationDetails,
   SessionInUseDetails,
 } from "./types.js";

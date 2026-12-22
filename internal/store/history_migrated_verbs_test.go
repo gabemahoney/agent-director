@@ -11,6 +11,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/testsupport/tmuxfix"
 	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
+	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
 // migratedClient is an api.Client over a freshly migrated v4 history fixture.
@@ -230,7 +232,7 @@ func TestMigratedV4HistoryResume(t *testing.T) {
 			if err != nil || len(launches) != 1 {
 				t.Fatalf("Resume(%s) = %v with %d relaunches; want 1", id, err, len(launches))
 			}
-			if cmd := launches[0].Command; len(cmd) < 3 || cmd[1] != "--resume" || cmd[2] != tc.wantResume {
+			if cmd := launches[0].Command; !slices.Equal(apitest.ResumeSelectors(cmd), []string{tc.wantResume}) {
 				t.Errorf("relaunch command = %v; want `claude --resume %s ...`", cmd, tc.wantResume)
 			}
 			if res.PreTrust != "ok" || !trustAccepted(t, claudeJSON, cwd) {

@@ -303,3 +303,40 @@ func TestAdviceFollow_B10_HeldRetryLater(t *testing.T) {
 		}
 	}
 }
+
+// B28: "End the Source's earlier launch or wait for it to end, then retry the same Resume From call."
+func TestAdviceFollow_B28_ResumeFromSourceLaunch(t *testing.T) {
+	t.Parallel()
+	for _, covered := range []bool{false, true} {
+		t.Run(map[bool]string{false: "agent", true: "issued_helper"}[covered], func(t *testing.T) {
+			l := newLifecycleEnv(t, killRowSpec{State: store.StateWaiting, NoSession: true}, procfix.Gone())
+			l.endBySessionEnd(t, l.r.killRow)
+			a := l.seedResumeSource(t, l.r)
+			pid, start := l.r.AgentPID, l.r.Spawn.ProcStarttime
+			if covered {
+				pid, start = lcHelper.PID, lcHelper.StartTime
+			}
+			l.pc.Set(pid, procfix.Alive(start))
+			p := api.ResumeParams{ResumeFrom: l.r.ID, Delivery: ptr("busy_send")}
+			before := resumeImage(t, l.dbPath)
+			for range 2 {
+				_, err := l.resumeWith(l.st, a.ID, p)
+				assertResumeFromError(t, err, "ErrSpawnNotResumable", api.NotResumableDetails{Cause: "resume_from_launch_not_gone", ResumeFrom: l.r.ID})
+				adviceAssertPhrase(t, err, "End the Source's earlier launch or wait for it to end, then retry the same Resume From call.")
+				assertResumeImage(t, l.dbPath, before)
+			}
+			if len(l.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
+				t.Fatal("blocked retry created a launch")
+			}
+			// Waiting for the named process to exit clears only that condition.
+			l.pc.Set(pid, procfix.Gone())
+			res, err := l.resumeWith(l.st, a.ID, p)
+			if err != nil || res.InstanceID != a.ID {
+				t.Fatalf("same Resume From retry = %+v, %v", res, err)
+			}
+			if got := l.columns(t, a.ID); got.SessionID != l.r.Spawn.SessionID {
+				t.Fatalf("retry selected %v", got.SessionID)
+			}
+		})
+	}
+}

@@ -7,6 +7,7 @@ package store_test
 // store_errors_test.go. The restore's tests reuse seedMoveRow.
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -139,6 +140,8 @@ type moveSpec struct {
 	agent       string                // "" = moveAgent
 	opts        []apitest.SpawnOption // after the defaults; a later option wins
 	noEndReport bool                  // omit the default end report for a live readiness sample
+	noSession   bool                  // leave session_id NULL
+	noPath      bool                  // leave jsonl_path NULL independently
 }
 
 // moveRow is a seeded row as resume examines it before the move.
@@ -170,7 +173,7 @@ func seedMoveRow(t *testing.T, f *v5Store, spec moveSpec) moveRow {
 		apitest.WithLaunchStartedAt(1767225600999), apitest.WithLifeNumber(3), apitest.WithNoPreTrust(),
 		apitest.WithTmuxSessionName("move-ts"), apitest.WithRawLabels(`{"team":  "a", "b":"2"}`),
 		apitest.WithRawAgentArgs(`["--model",   "opus"]`), apitest.WithRawExtraEnv(`{"K":  "v"}`),
-		apitest.WithJsonlPath("/tmp/ad-move-test/cur.jsonl"), apitest.WithPID(4242),
+		apitest.WithPID(4242),
 		apitest.WithAgent(agent), apitest.WithIdleScreenTimeout(int64(90)),
 		apitest.WithTurnStarts(moveTurnStarts), apitest.WithSessionHistory(apitest.SessionHistorySeed{SessionID: "sess-move-old", JSONLPath: "/tmp/ad-move-test/old.jsonl",
 			Life: 2, RecordedAt: time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)}),
@@ -181,7 +184,14 @@ func seedMoveRow(t *testing.T, f *v5Store, spec moveSpec) moveRow {
 	if launchTracking(agent) == 1 {
 		opts = append(opts, apitest.WithNoSubagentTracking()) // a seeded row is tracked unless told otherwise
 	}
-	id := f.seed(state, moveSessionID, append(opts, spec.opts...)...)
+	session := moveSessionID
+	if spec.noSession {
+		session = ""
+	}
+	if !spec.noPath {
+		opts = append(opts, apitest.WithJsonlPath("/tmp/ad-move-test/cur.jsonl"))
+	}
+	id := f.seed(state, session, append(opts, spec.opts...)...)
 	if err := apitest.SeedParentChild(f.path, f.seed(store.StateWaiting, ""), id); err != nil {
 		t.Fatalf("SeedParentChild: %v", err)
 	}
@@ -399,6 +409,163 @@ func TestMoveToPendingRowComesBack(t *testing.T) {
 				return
 			}
 			f.assertStartReopens(r.id, moveToken, moveLaunchMillis+60_000)
+		})
+	}
+}
+
+// resumeClaim freezes both preflight reads and their separate proofs. Reuse
+// it for store claim races so neither contender can refresh after the other.
+type resumeClaim struct {
+	target store.Spawn
+	exit   *store.BusySendExitEvidence
+	source *store.ResumeSource // nil for an ordinary resume
+	launch store.BusySendResumeLaunch
+	token  string
+}
+
+const resolvedTranscript = "/resolved/adopted.jsonl"
+
+func (f *v5Store) examineResume(id, from string) resumeClaim {
+	f.t.Helper()
+	c := resumeClaim{target: rvExamine(f.t, f, id), exit: storefix.ExitEvidence(f.t, f.s, id), token: moveToken}
+	if from != "" {
+		c.source = &store.ResumeSource{InstanceID: from, Snapshot: rvExamine(f.t, f, from).Snapshot,
+			JSONLPath: resolvedTranscript, Exit: storefix.ExitEvidence(f.t, f.s, from)}
+	}
+	return c
+}
+
+func (c resumeClaim) move(s *store.Store) (store.CondResult, int64, error) {
+	if c.source == nil {
+		return s.MoveToPendingWithLaunch(c.target.InstanceID, c.target.Snapshot, moveLaunchMillis, c.token, moveSocket,
+			"", store.LaunchOwner{}, c.launch, c.exit)
+	}
+	return s.MoveToPendingFrom(c.target.InstanceID, c.target.Snapshot, moveLaunchMillis, c.token, moveSocket,
+		"", store.LaunchOwner{}, c.launch, c.exit, c.source)
+}
+
+func (c resumeClaim) apply(t *testing.T, s *store.Store) int64 {
+	t.Helper()
+	res, v, err := c.move(s)
+	if err != nil || res != store.CondApplied || v != c.target.RowVersion+1 {
+		t.Fatalf("claim %s = %v, %d, %v; want applied at %d", c.target.InstanceID, res, v, err, c.target.RowVersion+1)
+	}
+	return v
+}
+
+// Reuse the full database dump for refusals, including lazy Notes, all
+// busy-send records, permission and subagent closeouts and history sequences.
+func (f *v5Store) assertResumeUnchanged(before map[string]any) {
+	f.t.Helper()
+	after := store.NotesSnapshotForTest(f.t, f.path)
+	for key, old := range before {
+		if !reflect.DeepEqual(old, after[key]) {
+			f.t.Errorf("refused resume changed %s", key)
+		}
+	}
+	for key := range after {
+		if _, ok := before[key]; !ok {
+			f.t.Errorf("refused resume added %s", key)
+		}
+	}
+}
+
+func wantResumeHolder(t *testing.T, err error, session, id string) {
+	t.Helper()
+	var occupied *store.SessionInUseError
+	if !errors.As(err, &occupied) || occupied.SessionID != session || occupied.Holder.InstanceID != id ||
+		occupied.Holder.State != store.StatePending || errors.Is(err, store.ErrResumeFromChanged) {
+		t.Fatalf("claim error = %v (%+v); want pending holder %s of %s", err, occupied, id, session)
+	}
+}
+
+// Both contenders examined the same finished Source. Hold the winner at
+// COMMIT until the rival attempts BEGIN IMMEDIATE on another connection.
+func TestResumeFromSerializedClaims(t *testing.T) {
+	for _, tc := range []struct {
+		name, release string
+		ordinary      bool
+		reverse       bool
+	}{
+		{"A before B", "switch", false, false},
+		{"B before A", "restore", false, true},
+		{"adoption before ordinary", "end", true, false},
+		{"ordinary before adoption", "end", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in, _ := endedBusySendInbox(t)
+			f := &v5Store{t: t, path: in.path, s: in.s}
+			session := in.dest.SessionID
+			first := f.examineResume(f.seed(store.StateEnded, "A"), in.id)
+			secondID, from := in.id, ""
+			if !tc.ordinary {
+				secondID, from = f.seed(store.StateMissing, "B"), in.id
+			}
+			second := f.examineResume(secondID, from)
+			second.token = goodToken
+			if tc.reverse {
+				first, second = second, first
+			}
+			winner, loser := first.target.InstanceID, second.target.InstanceID
+			before, history := f.rawColumns(loser), f.historyAllLives(loser)
+			prior := first.prior()
+			db := openBusySendRaw(t, f.path)
+			// Observe the committed set independently of the holder lookup,
+			// including at both returns and after every release and retry.
+			check := func(want string) {
+				t.Helper()
+				var got string
+				err := db.QueryRow(`SELECT COALESCE(group_concat(instance_id), '') FROM spawns
+					WHERE session_id = ? AND state NOT IN ('ended','missing')`, session).Scan(&got)
+				if err != nil || got != want {
+					t.Errorf("live holders = %q, %v; want %q", got, err, want)
+				}
+			}
+			var won, lost store.CondResult
+			var v, other int64
+			var winErr, loseErr error
+			raceBusySendSteps(t, in, "COMMIT", func(s *store.Store) {
+				won, v, winErr = first.move(s)
+				check(winner)
+			}, func(s *store.Store) {
+				lost, other, loseErr = second.move(s)
+				check(winner)
+			})
+			if won != store.CondApplied || v != first.target.RowVersion+1 || winErr != nil || lost != 0 || other != 0 {
+				t.Fatalf("winner %v, %d, %v; loser %v, %d, %v", won, v, winErr, lost, other, loseErr)
+			}
+			if winner == in.id {
+				wantSourceChanged(t, loseErr)
+			} else {
+				wantResumeHolder(t, loseErr, session, winner)
+			}
+			rsAssertRow(t, f.rawColumns(loser), before)
+			if !reflect.DeepEqual(f.historyAllLives(loser), history) {
+				t.Fatal("losing claim archived its session")
+			}
+			if tc.release == "restore" {
+				if err := applied(f.s.RestoreAfterFailedResume(winner, v, prior)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := applied(f.s.RecordLaunchIdentity(winner, v, first.token, moveIdentity())); err != nil {
+					t.Fatal(err)
+				}
+				if tc.release == "end" {
+					hookTo(store.StateEnded)(t, f, winner)
+				} else {
+					f.rotate(winner, "switched")
+				}
+			}
+			check("")
+			from = ""
+			if second.source != nil {
+				from = second.source.InstanceID
+			}
+			retry := f.examineResume(loser, from)
+			retry.token = second.token
+			retry.apply(t, f.s)
+			check(loser)
 		})
 	}
 }

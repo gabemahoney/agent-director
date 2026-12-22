@@ -161,8 +161,10 @@ func TestCodexReadinessSyntheticProfileControls(t *testing.T) {
 		{ID: retainedV36ProfileID, Inputs: retainedV36ContractInputs, PendingSeconds: 20},
 		retainedV37TestProfile(t),
 		retainedV38TestProfile(t),
-		retainedV40TestProfile(t), retainedV39TestProfile(t),
+		retainedV39TestProfile(t),
+		retainedV40TestProfile(t),
 		retainedV41TestProfile(t),
+		retainedV42TestProfile(t),
 		currentTestProfile(t),
 	} {
 		t.Run(profile.ID, func(t *testing.T) {
@@ -177,7 +179,7 @@ func TestCodexReadinessSyntheticProfileControls(t *testing.T) {
 			requireStatus(t, r, "not_completed")
 			result(t, r, "fresh-ordinary/item1", "not_completed")
 			result(t, r, "fresh-ordinary/item2", "pass")
-			if profile.ID == currentProfileID || profile.ID == retainedV41ProfileID {
+			if profile.ID == currentProfileID || profile.ID == retainedV42ProfileID || profile.ID == retainedV41ProfileID {
 				// b.erq: the retired phase stays absent from v41's qualification
 				// requirements and rejected by both loading and startup analysis.
 				q := Qualify([]string{f.Root}, nil, f.b.Campaign.ID, f.b.Campaign.ID)
@@ -196,7 +198,7 @@ func TestCodexReadinessSyntheticProfileControls(t *testing.T) {
 				f.b.Phase, f.m.Phase = phase, manifestPhase
 				startup := startupSpecimen(t, "version-unqualified").loaded(t)
 				startup.Bundle.Campaign.Contract = profile
-				if err := checkStartup(startup, startup.Bundle.Cases[0]); err == nil || err.Error() != "v40 has no version-unqualified startup phase" {
+				if err := checkStartup(startup, startup.Bundle.Cases[0]); err == nil || err.Error() != "profile has no version-unqualified startup phase" {
 					t.Fatalf("retired startup phase = %v", err)
 				}
 				// b.jf1: copying the counter source into a kit is insufficient

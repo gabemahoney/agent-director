@@ -27,17 +27,113 @@ const BusySendWakeFile = "busy-send-wake"
 // which internal/spawn's launch preparation creates and reclaims. A store or
 // token that cannot name one directory is an error.
 func BusySendWakePath(storeID, token string) (string, error) {
-	for _, component := range []string{storeID, token} {
-		if component == "" || component == "." || component == ".." || strings.ContainsAny(component, "/\\\x00") ||
-			filepath.Base(component) != component {
-			return "", fmt.Errorf("store: invalid launch file identity")
-		}
+	if err := launchFileIdentity(storeID, token); err != nil {
+		return "", err
 	}
 	home, err := layout.HomeDir()
 	if err != nil {
 		return "", fmt.Errorf("store: launch files require an absolute home directory: %w", err)
 	}
+	return BusySendWakePathIn(home, storeID, token)
+}
+
+// BusySendWakePathIn is BusySendWakePath under home, an absolute home
+// directory, in place of this process's: the endpoint a Launch recorded by
+// an agent-director process running under home has.
+func BusySendWakePathIn(home, storeID, token string) (string, error) {
+	if err := launchFileIdentity(storeID, token); err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(home) {
+		return "", fmt.Errorf("store: launch files require an absolute home directory")
+	}
 	return layout.Join(home, "launch", storeID, token, BusySendWakeFile), nil
+}
+
+// launchFileIdentity refuses a store or token that cannot name one directory.
+func launchFileIdentity(storeID, token string) error {
+	for _, component := range []string{storeID, token} {
+		if component == "" || component == "." || component == ".." || strings.ContainsAny(component, "/\\\x00") ||
+			filepath.Base(component) != component {
+			return fmt.Errorf("store: invalid launch file identity")
+		}
+	}
+	return nil
+}
+
+// BusySendWakeHome is BusySendWakePathIn's inverse: the absolute home whose
+// launch directory holds wake as the endpoint of the Launch with launch token
+// token in store storeID, or "" when wake is not exactly that endpoint under
+// an absolute home.
+func BusySendWakeHome(storeID, token, wake string) string {
+	if launchFileIdentity(storeID, token) != nil || !filepath.IsAbs(wake) {
+		return ""
+	}
+	tail := layout.Join(string(filepath.Separator), "launch", storeID, token, BusySendWakeFile)
+	home, ok := strings.CutSuffix(wake, tail)
+	if !ok {
+		return ""
+	}
+	if home == "" {
+		home = string(filepath.Separator)
+	}
+	if again, err := BusySendWakePathIn(home, storeID, token); err != nil || again != wake {
+		return ""
+	}
+	return home
+}
+
+// LaunchHome returns the home of the agent-director process that recorded
+// instanceID's current Launch: the home whose launch directory holds that
+// covered Claude Launch's recorded wake endpoint (BusySendWakeHome). The same
+// process resolved the Launch's pre-trust and launch files under that home,
+// so it is the home under which an agent with no account selector found its
+// default account folder (Resume From's Account Folder). Rows launched under
+// different homes can share one store; nothing else the store records says
+// which home a launch used. Only the Launch's own facts count: the endpoint
+// names the home whatever the row's or conversation's coverage now says.
+//
+// It is "" with a nil error when no home is recorded: no current covered
+// Claude Launch (an uncovered, typed or non-Claude Launch, or a row from
+// before the busy-send core), one with no recorded endpoint, or an endpoint
+// that is not this store's for the Launch's token. Resume From then resolves
+// the row's default folder under the resuming process's HOME, which also
+// relaunches the Target and composes ordinary resume's transcript path. No row
+// is ErrSpawnNotFound. It writes nothing, and no error names a path.
+func (s *Store) LaunchHome(instanceID string) (string, error) {
+	var home string
+	err := s.readWithin(DefaultLockWait, "", func(ctx context.Context, conn *sql.Conn) error {
+		if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
+			return err
+		}
+		defer rollbackConn(ctx, conn)
+		var exists bool
+		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM spawns WHERE instance_id = ?)`, instanceID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return fmt.Errorf("%w: %s", ErrSpawnNotFound, instanceID)
+		}
+		var token, wake sql.NullString
+		err := conn.QueryRowContext(ctx, `SELECT launch_token, wake_path FROM busy_send_launches
+		    WHERE instance_id = ? AND phase = 'current' AND provider = ? AND busy_send = ?`,
+			instanceID, AgentClaude, string(BusySendCovered)).Scan(&token, &wake)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		home = BusySendWakeHome(s.StoreID(), token.String, wake.String)
+		return nil
+	})
+	if errors.Is(err, ErrSpawnNotFound) {
+		return "", err
+	}
+	if err != nil {
+		return "", fmt.Errorf("store: read launch home: %w", err)
+	}
+	return home, nil
 }
 
 // TouchBusySendWake changes a Launch's recorded wake file's times, the

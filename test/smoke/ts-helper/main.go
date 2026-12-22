@@ -15,7 +15,9 @@
 //	                     --no-launch-identity seeds a row from before the
 //	                     release, with no launch token, socket or identity;
 //	                     --agent seeds a row's agent, claude by default;
-//	                     --no-subagent-tracking disables record capture).
+//	                     --no-subagent-tracking disables record capture;
+//	                     --launch-home records the home of the process that
+//	                     launched the row, for Resume From).
 //	seed-parent-child    Link an existing child spawn to an existing parent.
 //	seed-permission-request  Insert an open permission request for a spawn
 //	                     (--created-ago-seconds backdates it,
@@ -176,6 +178,7 @@ func cmdSeedSpawn(args []string, stdout, stderr io.Writer) int {
 		agent              = fs.String("agent", "", "the row's agent (claude|codex|cursor|droid); empty keeps SeedSpawn's claude (apitest.WithAgent)")
 		noSubagentTracking = fs.Bool("no-subagent-tracking", false, "disable subagent tracking on the row (apitest.WithNoSubagentTracking); default keeps tracking enabled")
 		wakePath           = fs.String("busy-send-wake", "", "seed a Claude hook route and wake endpoint for busy-send tests")
+		launchHome         = fs.String("launch-home", "", "record the row's covered Claude Launch as an agent-director process under this home records it, which Resume From compares (apitest.SeedClaudeLaunchRoute)")
 		noIdentity         = fs.Bool("no-launch-identity", false, "seed a row from before the release: no launch token, socket or identity (apitest.WithNoLaunchToken); not with --socket")
 	)
 
@@ -189,6 +192,10 @@ func cmdSeedSpawn(args []string, stdout, stderr io.Writer) int {
 	}
 	if *noIdentity && *socket != "" {
 		printError(stderr, errors.New("--socket and --no-launch-identity cannot be combined"))
+		return 1
+	}
+	if *launchHome != "" && *wakePath != "" {
+		printError(stderr, errors.New("--launch-home and --busy-send-wake cannot be combined"))
 		return 1
 	}
 	if *codexErroredTurn && *contextFixture != "" {
@@ -306,6 +313,12 @@ func cmdSeedSpawn(args []string, stdout, stderr io.Writer) int {
 	}
 	if *wakePath != "" {
 		if err := apitest.SeedBusySendRoute(*storePath, instanceID, "claude_hooks", *wakePath); err != nil {
+			printError(stderr, err)
+			return 1
+		}
+	}
+	if *launchHome != "" {
+		if err := apitest.SeedClaudeLaunchRoute(*storePath, instanceID, *launchHome); err != nil {
 			printError(stderr, err)
 			return 1
 		}

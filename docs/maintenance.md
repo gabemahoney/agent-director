@@ -216,7 +216,7 @@ or protected transcript never falls back to older history. For unavailable
 latest sessions, fresh reuse or artifact-preserving fresh-instance recovery,
 follow the [Cursor recovery procedure](caller-contract.md#cursor-operation-boundaries).
 
-For Claude and Codex, without a session id or transcript (see
+For ordinary Claude and Codex resume, without a session id or transcript (see
 `transcript_status` in `get`), spawn the id again with reuse and the row's
 agent, which `get` shows; the new agent has no memory of the old
 conversation, and a Covered Agent's Held Messages end `not_started`.

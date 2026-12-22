@@ -6,7 +6,6 @@ import (
 	"errors"
 	"math"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/gabemahoney/agent-director/internal/layout"
 	"github.com/gabemahoney/agent-director/internal/resumedelegate"
 	"github.com/gabemahoney/agent-director/internal/spawn"
+	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
 // b.xdb/CR1: even with short tmux/store/pre-trust waits, the parent cannot
@@ -96,7 +96,7 @@ func TestResumeDelegationStalledDiscoveryDeadline(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := c.delegateResume(ResumeParams{InstanceID: "row"}, "codex", resumeCall{}, deadline)
+		_, err := c.delegateResume(ResumeParams{InstanceID: "row", ResumeFrom: "source"}, "codex", resumeCall{}, deadline)
 		done <- err
 	}()
 	select {
@@ -108,9 +108,10 @@ func TestResumeDelegationStalledDiscoveryDeadline(t *testing.T) {
 	}
 	select {
 	case err := <-done:
-		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "no delegate started") || ErrDetails(err) != nil || discoveries != 1 || runs != 0 {
+		if !errors.Is(err, context.DeadlineExceeded) || ErrDetails(err) != nil || discoveries != 1 || runs != 0 {
 			t.Fatalf("stalled discovery: %v, discoveries=%d children=%d", err, discoveries, runs)
 		}
+		apitest.AssertDescription(t, err.Error(), apitest.DescResumeDelegationDiscovery(), c.home, "source", "row")
 	case <-time.After(3 * time.Second):
 		t.Fatal("discovery outlived original deadline")
 	}

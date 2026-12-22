@@ -7,6 +7,7 @@ package api_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,6 +19,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/gabemahoney/agent-director/internal/layout"
+	"github.com/gabemahoney/agent-director/internal/resumedelegate"
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/procfix"
@@ -1214,5 +1217,802 @@ func TestResumeAllowLifetime(t *testing.T) {
 		if err := e.rec.KillSessionID(e.socket, session.ID); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// E1/E8/E9: an invalid Target cannot inspect or attribute a Source. Every
+// refusal compares the whole durable store, including custody and closeouts.
+func TestResumeFromGuardOrder(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, state, want string
+		opts              []apitest.SpawnOption
+		params            api.ResumeParams
+	}{
+		{name: "missing", want: "ErrSpawnNotFound"},
+		{name: "working", state: store.StateWorking, want: "ErrSpawnNotResumable"},
+		{name: "pending", state: store.StatePending, want: "ErrSpawnNotResumable"},
+		{name: "invalid_mode", state: store.StateEnded, want: "ErrInvalidFlags", params: api.ResumeParams{SendMode: ptr("bad")}},
+		{name: "invalid_delivery", state: store.StateEnded, want: "ErrInvalidFlags", params: api.ResumeParams{Delivery: ptr("bad")}},
+		{name: "environment", state: store.StateEnded, want: "ErrReservedEnvKey", opts: []apitest.SpawnOption{apitest.WithExtraEnv(map[string]string{"HOME": "/saved/private"})}},
+		{name: "invalid_name", state: store.StateEnded, want: "ErrInternal", opts: []apitest.SpawnOption{apitest.WithTmuxSessionName("invalid.name")}},
+		{name: "target_read", state: store.StateEnded, want: "ErrInternal"},
+		{name: "target_lookup", state: store.StateEnded, want: "ErrTmuxUnresponsive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newResumeEnv(t)
+			a := e.seedResumable(t, store.StateEnded, apitest.WithNoPreTrust())
+			if tc.state == "" {
+				if err := storefix.DeleteWithExit(t, e.st, a.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else if tc.state != store.StateEnded {
+				storefix.SeedRawLifecycleState(t, e.dbPath, a.ID, tc.state)
+			}
+			// Options that require a different recorded row use the same seed factory.
+			if len(tc.opts) > 0 {
+				a = e.seedResumable(t, tc.state, append([]apitest.SpawnOption{apitest.WithNoPreTrust()}, tc.opts...)...)
+			}
+			source := "source-" + uuid.NewString()
+			if tc.name == "target_read" {
+				e.store.readErrID = a.ID
+			}
+			if tc.name == "target_lookup" {
+				e.rec.Script(tmuxfix.AnySocket, tmuxfix.Script{Failure: tmux.FailTimeout}, tmux.CallLookup)
+			}
+			p := tc.params
+			p.ResumeFrom = source
+			if p.Delivery == nil {
+				p.Delivery = ptr("busy_send")
+			}
+			before := resumeImage(t, e.dbPath)
+			_, err := e.resume(a.ID, p)
+			assertResumeFromError(t, err, tc.want, nil)
+			if slices.Contains(e.store.readIDs, source) {
+				t.Error("Target refusal inspected Source")
+			}
+			assertResumeImage(t, e.dbPath, before)
+			if len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 || e.store.moveToken != "" {
+				t.Error("Target refusal reached claim/create")
+			}
+		})
+	}
+}
+
+// SR-1.2/1.3: absent, empty and self have ordinary success and refusal shapes.
+func TestResumeFromOrdinaryEquivalence(t *testing.T) {
+	t.Parallel()
+	for _, from := range []string{"absent", "empty", "self"} {
+		for _, bare := range []bool{false, true} {
+			t.Run(from+"/"+fmt.Sprint(bare), func(t *testing.T) {
+				e := newResumeEnv(t)
+				a := e.seedRow(t, resumableSpec{NoSession: bare, Opts: []apitest.SpawnOption{apitest.WithNoPreTrust()}})
+				p := ordinaryResumeParams(e.st, a.ID)
+				if from == "self" {
+					p.ResumeFrom = a.ID
+				}
+				before := resumeImage(t, e.dbPath)
+				res, err := e.resume(a.ID, p)
+				if bare {
+					assertResumeFromError(t, err, "ErrNoSessionId", nil)
+					assertResumeImage(t, e.dbPath, before)
+					return
+				}
+				if err != nil || res.InstanceID != a.ID {
+					t.Fatalf("ordinary resume=%+v %v", res, err)
+				}
+				c := rstOneCreate(t, e)
+				if !slices.Equal(apitest.ResumeSelectors(c.Command), []string{a.SessionID}) {
+					t.Errorf("ordinary session=%q", c.Command)
+				}
+			})
+		}
+	}
+}
+
+// E2/E5/E8: Source means the current row in this store, never history or a
+// session-id lookup. A live Source with no current session fails at that guard.
+func TestResumeFromSessionSelection(t *testing.T) {
+	t.Parallel()
+	for _, scene := range []string{"empty_target", "source_missing", "session_not_row", "source_empty_ended", "source_empty_live", "cursor", "codex"} {
+		t.Run(scene, func(t *testing.T) {
+			e := newResumeEnv(t)
+			opts := []apitest.SpawnOption{apitest.WithNoPreTrust()}
+			if scene == "cursor" {
+				opts = append(opts, apitest.WithAgent(store.AgentCursor))
+			}
+			if scene == "codex" {
+				opts = append(opts, codexRowOpts(seedCodexFolder(t, t.TempDir()).env())...)
+				e.cfg.Launch.CodexPath = codexReadinessStandIn(t)
+				e.goal = func(spawn.CodexGoalEnvironment, spawn.CodexGoalInput) spawn.CodexGoalResult {
+					return spawn.CodexGoalResult{}
+				}
+			}
+			a := e.seedRow(t, resumableSpec{NoSession: true, Opts: opts})
+			b := e.seedSource(t, a)
+			from, want := b.ID, ""
+			switch scene {
+			case "source_missing":
+				from = "absent-" + uuid.NewString()
+				want = "ErrSpawnNotFound"
+			case "session_not_row":
+				from = b.SessionID
+				want = "ErrSpawnNotFound"
+			case "source_empty_ended", "source_empty_live":
+				state := store.StateEnded
+				if scene == "source_empty_live" {
+					state = store.StateWaiting
+				}
+				b = e.seedRow(t, resumableSpec{CWD: a.CWD, NoSession: true, State: state, Opts: []apitest.SpawnOption{apitest.WithNoPreTrust()}})
+				e.launchedHere(t, b.ID)
+				from = b.ID
+				want = "ErrNoSessionId"
+			case "cursor", "codex":
+				want = "ErrAgentCapabilityUnsupported"
+			}
+			before := resumeImage(t, e.dbPath)
+			res, err := e.resume(a.ID, api.ResumeParams{ResumeFrom: from, Delivery: func() *string {
+				if scene == "cursor" || scene == "codex" {
+					return nil
+				}
+				return ptr("busy_send")
+			}()})
+			if want != "" {
+				if strings.HasPrefix(scene, "source_empty") && len(e.store.holderKeys) != 0 {
+					t.Error("empty Source session queried a holder")
+				}
+				assertResumeFromError(t, err, want, api.ResumeFromDetails{ResumeFrom: from})
+				if scene == "codex" {
+					apitest.AssertDescription(t, err.Error(), apitest.DescResumeFromCodexGap())
+				}
+				if scene == "cursor" {
+					apitest.AssertDescription(t, err.Error(), apitest.DescResumeFromCursorGap())
+				}
+				assertResumeImage(t, e.dbPath, before)
+				rstAssertRow(t, e, b.ID, b.Before)
+				if e.store.moveToken != "" || len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
+					t.Error("refusal reached claim/create")
+				}
+				return
+			}
+			if err != nil || res.InstanceID != a.ID {
+				t.Fatalf("adoption=%+v %v", res, err)
+			}
+			if got := e.columns(t, a.ID); got.SessionID != b.SessionID || got.JSONLPath != b.JSONLPath || got.LifeNumber != a.Before.LifeNumber {
+				t.Errorf("selected tuple/life=%+v", got)
+			}
+			if c := rstOneCreate(t, e); !slices.Equal(apitest.ResumeSelectors(c.Command), []string{b.SessionID}) || c.InstanceID != a.ID {
+				t.Errorf("adopted launch=%+v", c)
+			}
+			rstAssertRow(t, e, b.ID, b.Before)
+		})
+	}
+}
+
+// Launch Context is compared without disclosing selectors, homes or secrets.
+// A row's default folder is under the home its Launch was recorded under or,
+// when none is recorded (a typed Launch), under this process's HOME: a typed
+// row with no selector adopts, or is adopted, beside a row of this home and is
+// refused beside a row recorded under another home. A row with a usable
+// absolute selector is compared by that selector, even when its extra env
+// also sets HOME. A row with an unusable selector, or with no selector and an
+// extra env that sets HOME, has no comparable folder, and an
+// unusable HOME that a typed row needs is the HOME refusal, not a mismatch
+// (TestResumeFromDifferentHomes launches rows under two homes;
+// TestResumeFromUnusableHome checks the public HOME refusal).
+func TestResumeFromContext(t *testing.T) {
+	// Serial: hostile ambient account selectors and HOME are process-wide.
+	for _, scene := range []string{"equal", "cleaned", "explicit_default", "cwd", "account", "agent", "all", "relative", "target_relative",
+		"source_typed", "source_typed_computed", "target_typed", "source_other_home", "target_other_home", "home_in_env", "selector_with_home", "resuming_home_unusable", "cursor_source"} {
+		t.Run(scene, func(t *testing.T) {
+			e := newResumeEnv(t)
+			home := t.TempDir()
+			launchHome := os.Getenv("HOME")
+			t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(t.TempDir(), "hostile"))
+			targetEnv := map[string]string{"RESUME_FIXTURE": "target"}
+			if scene == "target_relative" {
+				targetEnv["CLAUDE_CONFIG_DIR"] = "relative-private"
+			}
+			a := e.seedResumable(t, store.StateEnded, apitest.WithNoPreTrust(), apitest.WithExtraEnv(targetEnv))
+			sourceEnv := map[string]string{"SECRET": "source-private"}
+			cwd := a.CWD
+			agent := store.AgentClaude
+			var differs []string
+			switch scene {
+			case "cleaned":
+				cwd = a.CWD + "/./"
+				sourceEnv["CLAUDE_CONFIG_DIR"] = filepath.Join(os.Getenv("HOME"), ".claude") + "/./"
+			case "explicit_default":
+				sourceEnv["CLAUDE_CONFIG_DIR"] = filepath.Join(os.Getenv("HOME"), ".claude")
+			case "cwd":
+				cwd = home
+				differs = []string{"cwd"}
+			case "account":
+				sourceEnv["CLAUDE_CONFIG_DIR"] = home
+				differs = []string{"account_folder"}
+			case "agent":
+				agent = store.AgentCodex
+				sourceEnv["CODEX_HOME"] = filepath.Join(os.Getenv("HOME"), ".claude")
+				differs = []string{"agent"}
+			case "all":
+				agent = store.AgentCodex
+				cwd = home
+				sourceEnv["CODEX_HOME"] = home
+				differs = []string{"agent", "cwd", "account_folder"}
+			case "cursor_source":
+				// Cursor has no Account Folder; the different agent is the
+				// cause, so the message gives no folder reason.
+				agent = store.AgentCursor
+				differs = []string{"agent", "account_folder"}
+			case "relative":
+				sourceEnv["CLAUDE_CONFIG_DIR"] = "relative-private"
+				differs = []string{"account_folder"}
+			case "target_relative", "source_other_home", "target_other_home":
+				differs = []string{"account_folder"}
+			case "home_in_env":
+				sourceEnv["HOME"] = launchHome
+				differs = []string{"account_folder"}
+			case "selector_with_home":
+				// The Target's default folder, selected explicitly; the
+				// different saved HOME doesn't make the folder unknown.
+				sourceEnv["CLAUDE_CONFIG_DIR"] = filepath.Join(launchHome, ".claude")
+				sourceEnv["HOME"] = home
+			}
+			b := e.seedRow(t, resumableSpec{CWD: cwd, NoPath: scene == "source_typed_computed", Opts: []apitest.SpawnOption{apitest.WithAgent(agent), apitest.WithExtraEnv(sourceEnv), apitest.WithNoPreTrust()}})
+			// A typed Launch is uncovered and records no home; launchedUnder
+			// records the home a covered Claude Launch ran under.
+			typed := func(id string) {
+				t.Helper()
+				if err := apitest.SeedBusySendCoverage(e.dbPath, id, store.BusySendNotCovered, store.BusySendNotCovered); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch scene {
+			case "source_typed", "source_typed_computed", "resuming_home_unusable":
+				e.launchedUnder(t, launchHome, a.ID)
+				typed(b.ID)
+			case "target_typed":
+				typed(a.ID)
+				e.launchedUnder(t, launchHome, b.ID)
+			case "source_other_home":
+				typed(a.ID)
+				e.launchedUnder(t, home, b.ID)
+			case "target_other_home":
+				e.launchedUnder(t, home, a.ID)
+				typed(b.ID)
+			case "agent", "all", "cursor_source":
+				e.launchedUnder(t, launchHome, a.ID) // a Codex or Cursor row records no home
+			default:
+				e.launchedUnder(t, launchHome, a.ID, b.ID)
+			}
+			before := resumeImage(t, e.dbPath)
+			if scene == "resuming_home_unusable" {
+				t.Setenv("HOME", "")
+			}
+			_, err := e.resume(a.ID, api.ResumeParams{ResumeFrom: b.ID, Delivery: ptr("busy_send")})
+			if scene == "resuming_home_unusable" {
+				// The typed Source's folder needs this process's HOME: the
+				// HOME refusal (ErrStoreOpen, reason no_home, at Client.Resume),
+				// never a mismatch, and nothing is written.
+				if err == nil || !errors.Is(err, layout.ErrNoHome) || errors.Is(err, api.ErrResumeFromMismatch) ||
+					!strings.Contains(err.Error(), "default Account Folder under this process's HOME") {
+					t.Fatalf("unusable HOME: %v; want the HOME refusal from the Source's folder", err)
+				}
+				assertResumeImage(t, e.dbPath, before)
+				if e.store.moveToken != "" || len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
+					t.Error("HOME refusal reached claim/create")
+				}
+				return
+			}
+			if len(differs) > 0 {
+				assertResumeFromError(t, err, "ErrResumeFromMismatch", api.ResumeFromMismatchDetails{ResumeFrom: b.ID, Differs: differs})
+				// CR-VJ-2: an unknown folder is told apart from a different one.
+				unknown := map[string]string{"home_in_env": "Source", "relative": "Source", "target_relative": "Target"}[scene]
+				if got := strings.Contains(err.Error(), "Account Folder cannot be established"); got != (unknown != "") ||
+					(unknown != "" && !strings.Contains(err.Error(), "the "+unknown+"'s Account Folder cannot be established")) {
+					t.Errorf("refusal %q does not say the %q folder is unknown", err, unknown)
+				}
+				for i, private := range []string{home, launchHome, "source-private", "relative-private"} {
+					if strings.Contains(err.Error(), private) {
+						t.Errorf("context refusal leaked account data (value %d withheld)", i)
+					}
+				}
+				assertResumeImage(t, e.dbPath, before)
+				if e.store.moveToken != "" || len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
+					t.Error("context refusal reached claim/create")
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				c := rstOneCreate(t, e)
+				if !slices.Equal(apitest.ResumeSelectors(c.Command), []string{b.SessionID}) || c.Envs["RESUME_FIXTURE"] != "target" || c.Envs["SECRET"] != "" || c.Envs["CLAUDE_CONFIG_DIR"] != "" {
+					t.Errorf("Target context not retained: %+v", c)
+				}
+				// A computed path is the one ordinary resume and find-missing
+				// compose under this process's HOME (spawn.JsonlPath).
+				if got := e.columns(t, a.ID); got.SessionID != b.SessionID || got.JSONLPath != b.JSONLPath {
+					t.Errorf("adopted tuple=%+v, want the Source's session at its transcript", got)
+				}
+				rstAssertRow(t, e, b.ID, b.Before)
+			}
+		})
+	}
+}
+
+// CR-01: rows that agent-director processes under two homes launched into one
+// store, neither selecting a folder, differ in account_folder even when resumed
+// from the Target's home; rows launched under one home still adopt.
+func TestResumeFromDifferentHomes(t *testing.T) {
+	// Serial: it changes process HOME.
+	for _, same := range []bool{false, true} {
+		t.Run(fmt.Sprintf("same_home=%t", same), func(t *testing.T) {
+			setenvIfChanged(t, "AGENT_DIRECTOR_INSTANCE_ID", "")
+			e := newReuseEnv(t)
+			e.ensureServer(&killRow{Socket: e.defaultSocket})
+			e.syncServers()
+			cwd, sourceHome, targetHome := t.TempDir(), t.TempDir(), t.TempDir()
+			if same {
+				targetHome = sourceHome
+			}
+			source, session := launchUnderHome(t, e, sourceHome, cwd)
+			target, _ := launchUnderHome(t, e, targetHome, cwd)
+			before, creates := resumeImage(t, e.dbPath), len(e.rec.SocketCallsOf(tmux.CallCreate))
+			_, err := e.resume(target, api.ResumeParams{ResumeFrom: source, Delivery: ptr("busy_send")})
+			if same {
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The create call holds home paths: print only its count and selectors.
+				cs := e.rec.SocketCallsOf(tmux.CallCreate)[creates:]
+				var selectors []string
+				if len(cs) == 1 {
+					selectors = apitest.ResumeSelectors(cs[0].Command)
+				}
+				if len(cs) != 1 || !slices.Equal(selectors, []string{session}) {
+					t.Errorf("adopting launch: %d creates, selectors %q; want one create resuming only %s", len(cs), selectors, session)
+				}
+				return
+			}
+			assertResumeFromError(t, err, "ErrResumeFromMismatch", api.ResumeFromMismatchDetails{ResumeFrom: source, Differs: []string{"account_folder"}})
+			for i, private := range []string{sourceHome, targetHome} {
+				if strings.Contains(err.Error(), private) {
+					t.Errorf("refusal leaked home %d", i)
+				}
+			}
+			assertResumeImage(t, e.dbPath, before)
+			if len(e.rec.SocketCallsOf(tmux.CallCreate)) != creates {
+				t.Error("refusal launched")
+			}
+		})
+	}
+}
+
+// launchUnderHome spawns a busy-send Claude row in cwd through Client.Spawn
+// with HOME set to home and no account selector, reports a session in with
+// its transcript under that home's default folder and ends the launch. HOME
+// stays home; it returns the row's id and session.
+func launchUnderHome(t *testing.T, e *killEnv, home, cwd string) (string, string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	id, session := "home-"+uuid.NewString()[:8], rlfNewSession()
+	c, _ := e.client(t)
+	if _, err := c.Spawn(api.SpawnParams{Delivery: ptr("busy_send"), Agent: "claude", InstanceID: id, CWD: cwd}); err != nil {
+		t.Fatalf("Spawn(%s): %v", id, err)
+	}
+	path := apitest.SeedJsonl(t, cwd, session)
+	if got := apitest.ApplyAgentHook(t, e.dbPath, id, "SessionStart", session, apitest.HookTranscript(path, true)); !got.Applied {
+		t.Fatalf("SessionStart %s = %+v; want applied", session, got)
+	}
+	rlfEndLife(t, e, id)
+	return id, session
+}
+
+// E9: late preparation, store reads and the locked CAS must not publish a
+// partial adoption, even when there are permissions and subagents to close.
+func TestResumeFromRefusalAtomicity(t *testing.T) {
+	t.Parallel()
+	for _, scene := range []string{"source_read", "target_scope", "source_scope", "composition", "move_io", "target_changed", "source_changed", "source_removed"} {
+		t.Run(scene, func(t *testing.T) {
+			e := newResumeEnv(t)
+			opts := []apitest.SpawnOption{apitest.WithNoPreTrust()}
+			if scene == "composition" {
+				opts = append(opts, apitest.WithRawAgentArgs(`["--model","bad\u0000arg"]`))
+			}
+			a := e.seedResumable(t, store.StateEnded, opts...)
+			b := e.seedSource(t, a)
+			if _, err := apitest.SeedPermissionRequest(e.dbPath, a.ID, "Bash"); err != nil {
+				t.Fatal(err)
+			}
+			if err := apitest.SeedSubagent(e.dbPath, a.ID, "running"); err != nil {
+				t.Fatal(err)
+			}
+			want := "ErrInternal"
+			var details any
+			switch scene {
+			case "source_read":
+				e.store.readErrID = b.ID
+			case "target_scope":
+				e.store.scopeErrID = a.ID
+			case "source_scope":
+				e.store.scopeErrID = b.ID
+			case "composition":
+				want = "ErrTmuxSessionCreate"
+			case "move_io":
+				e.store.failMove(nil)
+			case "target_changed":
+				want = "ErrSpawnNotResumable"
+			case "source_changed", "source_removed":
+				want = "ErrSpawnNotResumable"
+				details = api.NotResumableDetails{Cause: "resume_from_changed", ResumeFrom: b.ID}
+			}
+			before := resumeImage(t, e.dbPath)
+			if strings.HasSuffix(scene, "changed") || scene == "source_removed" {
+				e.store.beforeClaim = func(api.RowSnapshot, *store.BusySendExitEvidence, *store.ResumeSource) {
+					switch scene {
+					case "target_changed":
+						if err := e.st.SetParentID(a.ID, pendParent(t, e)); err != nil {
+							t.Fatal(err)
+						}
+					case "source_changed":
+						if err := e.st.SetParentID(b.ID, pendParent(t, e)); err != nil {
+							t.Fatal(err)
+						}
+					case "source_removed":
+						if err := storefix.DeleteWithExit(t, e.st, b.ID); err != nil {
+							t.Fatal(err)
+						}
+					}
+					before = resumeImage(t, e.dbPath)
+				}
+			}
+			_, err := e.resume(a.ID, api.ResumeParams{ResumeFrom: b.ID, Delivery: ptr("busy_send")})
+			assertResumeFromError(t, err, want, details)
+			assertResumeImage(t, e.dbPath, before)
+			if len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 || e.store.restores != 0 {
+				t.Error("pre-move failure created/restored")
+			}
+		})
+	}
+}
+
+// F1: distinct adoption must preserve Target refusal precedence even when its
+// published conversation requires a foreign covering provider.
+func TestResumeFromDelegationUnavailable(t *testing.T) {
+	// Serial: delegateEnv owns HOME and retained-runtime files.
+	for _, scene := range []string{"pending", "working", "reserved_HOME", "missing_cwd"} {
+		t.Run(scene, func(t *testing.T) {
+			e := newDelegateEnv(t)
+			want := "ErrSpawnNotResumable"
+			from := "source-" + uuid.NewString()
+			switch scene {
+			case "pending", "working":
+				storefix.SeedRawLifecycleState(t, e.dbPath, e.row.ID, scene)
+			case "reserved_HOME":
+				e.row = e.seedResumable(t, store.StateEnded, apitest.WithAgent("codex"), apitest.WithExtraEnv(map[string]string{"HOME": t.TempDir()}))
+				want = "ErrReservedEnvKey"
+			case "missing_cwd":
+				removeCwd(t, e.row.CWD, false)
+				want = "ErrCwdNotFound"
+			}
+			if err := apitest.SeedBusySendCoverage(e.dbPath, e.row.ID, store.BusySendCovered, store.BusySendCovered); err != nil {
+				t.Fatal(err)
+			}
+			e.ready(t, "covering", 1, []string{"claude", "codex"}, "", true, e.probeScript(acceptsAdoption))
+			e.run(t, func(resumedelegate.Request) ([]byte, bool, error) { return delegateResult(e.row.ID), true, nil })
+			before, files := resumeImage(t, e.dbPath), delegateFiles(t, e.home)
+			for range 2 {
+				_, err := e.c.Resume(api.ResumeParams{InstanceID: e.row.ID, ResumeFrom: from})
+				assertResumeFromError(t, err, want, nil)
+				e.assertProbes(t)
+				assertResumeImage(t, e.dbPath, before)
+				if got := delegateFiles(t, e.home); !reflect.DeepEqual(got, files) {
+					t.Error("refusal changed retained files")
+				}
+				if len(e.calls) != 0 || len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
+					t.Error("refusal delegated/launched")
+				}
+			}
+		})
+	}
+}
+
+// H4-H7/HR: create outcomes, not injected sentinels, determine restore. Every
+// expected row is the original Target or a causally observed newer write.
+func TestResumeFromLaunchOutcomes(t *testing.T) {
+	t.Parallel()
+	type outcome struct {
+		name, prior, pair, interference, want, phase string
+		script                                       tmuxfix.Script
+		restore, success                             bool
+	}
+	cases := []outcome{
+		{name: "labelled", prior: store.StateEnded, success: true, phase: "current"},
+		{name: "lost_reply", prior: store.StateMissing, script: tmuxfix.Script{Failure: tmux.FailUnrecognized, ExitStatus: 0, Applied: true}, success: true, phase: "current"},
+		{name: "timeout", prior: store.StateEnded, script: tmuxfix.Script{Failure: tmux.FailTimeout, Applied: true}, want: "ErrTmuxUnresponsive", phase: "uncertain"},
+		{name: "unparseable", prior: store.StateMissing, script: tmuxfix.Script{Failure: tmux.FailUnrecognized, ExitStatus: 1, HadStdout: true}, want: "ErrTmuxUnresponsive", phase: "uncertain"},
+		{name: "create_failure", prior: store.StateEnded, script: tmuxfix.Script{Failure: tmux.FailUnrecognized, ExitStatus: 1}, restore: true, want: "ErrTmuxSessionCreate", phase: "failed"},
+		{name: "missing_prior", prior: store.StateMissing, script: tmuxfix.Script{Failure: tmux.FailUnavailable}, restore: true, want: "ErrTmuxNotAvailable", phase: "failed"},
+		{name: "no_session", prior: store.StateEnded, pair: "session", script: tmuxfix.Script{Failure: tmux.FailUnrecognized, ExitStatus: 1}, restore: true, want: "ErrTmuxSessionCreate", phase: "failed"},
+		{name: "no_path", prior: store.StateMissing, pair: "path", script: tmuxfix.Script{Failure: tmux.FailUnrecognized, ExitStatus: 1}, restore: true, want: "ErrTmuxSessionCreate", phase: "failed"},
+		{name: "no_pair", prior: store.StateEnded, pair: "both", script: tmuxfix.Script{Failure: tmux.FailUnrecognized, ExitStatus: 1}, restore: true, want: "ErrTmuxSessionCreate", phase: "failed"},
+		{name: "changed", prior: store.StateMissing, interference: "changed", script: tmuxfix.Script{Failure: tmux.FailUnrecognized, ExitStatus: 1}, restore: true, want: "ErrTmuxSessionCreate", phase: "uncertain"},
+		{name: "absent", prior: store.StateEnded, interference: "absent", script: tmuxfix.Script{Failure: tmux.FailUnrecognized, ExitStatus: 1}, restore: true, want: "ErrTmuxSessionCreate"},
+		{name: "restore_io", prior: store.StateEnded, interference: "io", script: tmuxfix.Script{Failure: tmux.FailUnrecognized, ExitStatus: 1}, restore: true, want: "ErrTmuxSessionCreate", phase: "uncertain"},
+		{name: "timeout_newer", prior: store.StateMissing, interference: "ended", script: tmuxfix.Script{Failure: tmux.FailTimeout}, want: "ErrTmuxUnresponsive", phase: "uncertain"},
+		{name: "early_exit", prior: store.StateEnded, interference: "ended", success: true, phase: "current"},
+	}
+	for _, covered := range []bool{false, true} {
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("%t/%s", covered, tc.name), func(t *testing.T) {
+				e := newResumeEnv(t)
+				e.pc.Set(os.Getpid(), procfix.Alive(apitest.LinuxProcStarttime))
+				// Both coverage seeds leave the Target's Launch uncovered.
+				opts := []apitest.SpawnOption{apitest.WithNoPreTrust(), withNamedFolder(t.TempDir())}
+				a := e.seedRow(t, resumableSpec{State: tc.prior, NoSession: tc.pair == "session" || tc.pair == "both", NoPath: tc.pair == "path" || tc.pair == "both", Opts: opts})
+				b := e.seedSource(t, a)
+				if covered {
+					seedBusyCoveredConversation(t, e.dbPath, a.ID)
+				} else if err := apitest.SeedBusySendCoverage(e.dbPath, a.ID, store.BusySendNotCovered, store.BusySendNotCovered); err != nil {
+					t.Fatal(err)
+				}
+				original := e.columns(t, a.ID)
+				view := resumeView(t, e, a.ID)
+				if tc.script.Failure != 0 {
+					script := tc.script
+					script.Times = 1
+					e.rec.Script(tmuxfix.AnySocket, script, tmux.CallCreate)
+				}
+				if tc.interference == "io" {
+					e.store.failRestore(nil)
+				}
+				var newer apitest.SpawnColumns
+				e.rec.AfterCall(tmux.CallCreate, func(tmuxfix.SocketCall, error) {
+					if len(e.rec.SocketCallsOf(tmux.CallCreate)) != 1 {
+						return
+					}
+					if e.columns(t, a.ID).LaunchOwnerPID == nil {
+						t.Fatal("move recorded no launch owner")
+					}
+					switch tc.interference {
+					case "changed":
+						if err := e.st.SetParentID(a.ID, pendParent(t, e)); err != nil {
+							t.Fatal(err)
+						}
+						newer = e.columns(t, a.ID)
+					case "ended":
+						storefix.SeedRawLifecycleState(t, e.dbPath, a.ID, store.StateEnded)
+						if err := e.st.SetParentID(a.ID, pendParent(t, e)); err != nil {
+							t.Fatal(err)
+						}
+						newer = e.columns(t, a.ID)
+					case "absent":
+						if err := storefix.DeleteWithExit(t, e.st, a.ID); err != nil {
+							t.Fatal(err)
+						}
+					}
+				})
+				delivery := "typed"
+				coverage := store.BusySendNotCovered
+				if covered {
+					delivery = "busy_send"
+					coverage = store.BusySendCovered
+				}
+				res, err := e.resume(a.ID, api.ResumeParams{ResumeFrom: b.ID, Delivery: ptr(delivery)})
+				if tc.success {
+					if err != nil || res.InstanceID != a.ID {
+						t.Fatalf("successful create=%+v %v", res, err)
+					}
+				} else {
+					assertResumeFromError(t, err, tc.want, nil)
+					if res != (api.ResumeResult{}) {
+						t.Error("failure returned a result")
+					}
+				}
+				attempts := 0
+				if tc.restore {
+					attempts = 1
+				}
+				if e.store.restores != attempts {
+					t.Errorf("restore attempts=%d; want %d", e.store.restores, attempts)
+				}
+				create := rstOneCreate(t, e)
+				if !slices.Equal(apitest.ResumeSelectors(create.Command), []string{b.SessionID}) {
+					t.Error("create did not select only the adopted session")
+				}
+				applied := tc.restore && tc.interference == ""
+				if tc.restore {
+					rstAssertRestoredTrail(t, a.ID, applied, tc.want, func() any {
+						if tc.interference == "io" {
+							return errInjectedStore.Error()
+						}
+						return nil
+					}())
+				}
+				if tc.interference == "absent" {
+					if _, ok := rstColumns(t, e, a.ID); ok {
+						t.Error("restore recreated deleted row")
+					}
+					return
+				}
+				if tc.phase != "" {
+					assertBusyLaunchPhase(t, e.dbPath, a.ID, "resume", tc.phase, coverage)
+				}
+				got := e.columns(t, a.ID)
+				// Owner columns hold only pending rows. An applied resume restore
+				// retains them on its terminal row (TestLaunchOwnerHoldEnds).
+				if got.State == store.StatePending && (got.LaunchOwnerPID != nil || got.LaunchOwnerStarttime != nil || got.LaunchOwnerPIDNS != nil) {
+					t.Error("finished call retained launch owner")
+				}
+				switch {
+				case applied:
+					if got.State != original.State || got.SessionID != original.SessionID || got.JSONLPath != original.JSONLPath {
+						t.Errorf("restored tuple=%v/%v/%v; want %v/%v/%v", got.State, got.SessionID, got.JSONLPath, original.State, original.SessionID, original.JSONLPath)
+					}
+					if after := resumeView(t, e, a.ID); !reflect.DeepEqual(after, view) {
+						t.Errorf("restored public view=%+v; before=%+v", after, view)
+					}
+				case tc.interference == "changed" || tc.interference == "ended":
+					// Owner release can advance the version, but cannot replace newer data.
+					got.RowVersion = newer.RowVersion
+					if tc.interference == "changed" {
+						got.LaunchOwnerPID = newer.LaunchOwnerPID
+						got.LaunchOwnerStarttime = newer.LaunchOwnerStarttime
+						got.LaunchOwnerPIDNS = newer.LaunchOwnerPIDNS
+					}
+					if !reflect.DeepEqual(got, newer) {
+						t.Errorf("completion overwrote newer row: %+v want %+v", got, newer)
+					}
+				default:
+					if got.State != store.StatePending || got.SessionID != b.SessionID || got.JSONLPath != b.JSONLPath {
+						t.Errorf("retained adoption=%+v", got)
+					}
+				}
+				rstAssertRow(t, e, b.ID, b.Before)
+				if applied || (tc.want == "ErrTmuxUnresponsive" && tc.interference == "") {
+					contender := e.seedSource(t, b)
+					_, claimErr := e.resume(contender.ID, api.ResumeParams{ResumeFrom: b.ID, Delivery: ptr("busy_send")})
+					if applied {
+						if claimErr != nil {
+							t.Fatalf("restored claim did not release holder: %v", claimErr)
+						}
+					} else {
+						assertResumeFromError(t, claimErr, "ErrSessionInUse", api.SessionInUseDetails{SessionID: b.SessionID, HolderInstanceID: a.ID, HolderState: store.StatePending, ResumeFrom: b.ID})
+						if tc.name == "timeout" {
+							created := rplSessionNamed(t, e.rec, e.socket, a.Name)
+							srv, _ := e.rec.Server(e.socket)
+							row, readErr := e.st.GetSpawn(a.ID)
+							if readErr != nil {
+								t.Fatal(readErr)
+							}
+							identity := store.LaunchIdentity{Token: create.Token, Socket: e.socket, ServerPID: srv.PID, ServerStart: srv.Start,
+								ServerStarttime: apitest.LinuxProcStarttime, PaneID: created.Panes[0].ID, PanePID: created.Panes[0].PID, PaneStarttime: apitest.DarwinProcStarttime}
+							if applied, err := e.st.AdoptIdentityIfUnchanged(a.ID, row.Snapshot, identity); err != nil || applied != store.CondApplied {
+								t.Fatalf("later authorized identity = %v %v", applied, err)
+							}
+							if hook := apitest.ApplyAgentHook(t, e.dbPath, a.ID, "SessionStart", b.SessionID, apitest.HookTranscript(b.JSONLPath, true)); !hook.Applied {
+								t.Fatalf("later SessionStart = %+v", hook)
+							}
+							if now := e.columns(t, a.ID); now.State != store.StateWaiting || now.SessionID != b.SessionID || now.JSONLPath != b.JSONLPath {
+								t.Errorf("later authorized report = %+v", now)
+							}
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+// A duplicate-name re-lookup timeout is an ErrTmuxUnresponsive with an applied
+// restore, unlike a create timeout. Both use the ordinary finished-launch path.
+func TestResumeFromDuplicateOutcome(t *testing.T) {
+	// Serial: arrangeHeld snapshots the shared trail.
+	for _, timeout := range []bool{false, true} {
+		t.Run(fmt.Sprint(timeout), func(t *testing.T) {
+			e := newKillEnv(t)
+			a := e.seedResumable(t, rlkSettled(e), agentGone, apitest.WithNoPreTrust())
+			b := e.seedResumeSource(t, a)
+			spec := heldSpec{Holder: holderForeign}
+			want := "ErrTmuxSessionConflict"
+			if timeout {
+				spec.Relookup = tmuxfix.Script{Failure: tmux.FailTimeout}
+				want = "ErrTmuxUnresponsive"
+			}
+			scene := e.arrangeHeld(t, a, spec)
+			w := &hookedResumeStore{st: e.st}
+			before, err := api.Get(e.st, api.RelayView{}, a.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = e.resumeWith(w, a.ID, api.ResumeParams{ResumeFrom: b.ID, Delivery: ptr("busy_send")})
+			assertResumeFromError(t, err, want, nil)
+			if w.restores != 1 {
+				t.Errorf("restore attempts=%d", w.restores)
+			}
+			e.assertHeldRestored(t, scene)
+			after, err := api.Get(e.st, api.RelayView{}, a.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.SessionID != before.SessionID || after.JSONLPath != before.JSONLPath || !reflect.DeepEqual(after.PriorSessions, before.PriorSessions) {
+				t.Error("duplicate-name restore changed public conversation/history")
+			}
+			rstAssertRestoredTrail(t, a.ID, true, want, nil)
+		})
+	}
+}
+
+// A later ordinary resume selects the adopted current session on either row,
+// while the other row's live claim prevents concurrent use of that session.
+func TestResumeFromLaterOrdinary(t *testing.T) {
+	t.Parallel()
+	e := newResumeEnv(t)
+	a := e.seedResumable(t, store.StateEnded, apitest.WithNoPreTrust())
+	b := e.seedSource(t, a)
+	if _, err := e.resume(a.ID, api.ResumeParams{ResumeFrom: b.ID, Delivery: ptr("busy_send")}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.resume(b.ID, api.ResumeParams{Delivery: ptr("busy_send")})
+	assertSessionInUse(t, err, b.SessionID, a.ID, store.StatePending)
+	finish := func(id string) {
+		t.Helper()
+		for _, event := range []string{"SessionStart", "SessionEnd"} {
+			if got := apitest.ApplyAgentHook(t, e.dbPath, id, event, b.SessionID, apitest.HookTranscript(b.JSONLPath, true)); !got.Applied {
+				t.Fatalf("%s: %+v", event, got)
+			}
+		}
+		for _, session := range e.rec.Sessions(e.socket) {
+			for _, pane := range session.Panes {
+				e.pc.Set(pane.PID, procfix.Gone())
+			}
+			adviceEndSession(t, e.rec, e.socket, session.ID)
+		}
+	}
+	finish(a.ID)
+	if _, err := e.resume(a.ID, api.ResumeParams{Delivery: ptr("busy_send")}); err != nil {
+		t.Fatal(err)
+	}
+	finish(a.ID)
+	if _, err := e.resume(b.ID, api.ResumeParams{Delivery: ptr("busy_send")}); err != nil {
+		t.Fatal(err)
+	}
+	creates := e.rec.SocketCallsOf(tmux.CallCreate)
+	if len(creates) != 3 {
+		t.Fatalf("creates = %+v", creates)
+	}
+	for i, c := range creates {
+		wantID := a.ID
+		if i == 2 {
+			wantID = b.ID
+		}
+		if c.InstanceID != wantID || !slices.Equal(apitest.ResumeSelectors(c.Command), []string{b.SessionID}) {
+			t.Errorf("ordinary continuation %d = %+v", i, c)
+		}
+	}
+}
+
+// File preparation can fail after Source validation without publishing any
+// pending/history/custody record. Files are a separate, recoverable effect.
+func TestResumeFromPreparationFailure(t *testing.T) {
+	// Serial: it owns HOME to deny the private launch-file directory.
+	t.Setenv("HOME", t.TempDir())
+	e := newResumeEnv(t)
+	a := e.seedResumable(t, store.StateEnded, apitest.WithNoPreTrust())
+	b := e.seedSource(t, a)
+	private := filepath.Join(os.Getenv("HOME"), ".config", "agent-director")
+	if err := os.MkdirAll(private, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(private, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(private, 0700) })
+	before := resumeImage(t, e.dbPath)
+	_, err := e.resume(a.ID, api.ResumeParams{ResumeFrom: b.ID, Delivery: ptr("busy_send")})
+	assertResumeFromError(t, err, "ErrTmuxSessionCreate", nil)
+	assertResumeImage(t, e.dbPath, before)
+	if e.store.moveToken != "" || len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
+		t.Error("file preparation failure reached move/create")
 	}
 }

@@ -48,6 +48,39 @@ fi
 	}
 }
 
+// CR-M-1 (b.ssm's read rule): the sourced resume-from.sh ad() retries a busy
+// read through ad-read.sh and runs any other verb, here spawn_home_row's
+// global-flag spawn, straight to agent-director once.
+func TestResumeFromADReadsRetryStoreBusy(t *testing.T) {
+	busyEnvelope := `{"err_name":"ErrStoreBusy","err_description":"connection operation: context deadline exceeded"}`
+	success := adReadResponse{0, `{"instance_id":"id-rf"}` + "\n", ""}
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		responses  []adReadResponse
+		wantStderr string
+	}{
+		{"read", []string{"get", "--instance-id", "id-rf"},
+			[]adReadResponse{{1, "", busyEnvelope + "\n"}, success},
+			"ad-read: retried 1 ErrStoreBusy refusals; first: " + busyEnvelope + "\n"},
+		{"write", []string{"--home", "/case/home", "--store-path", "/case/state.db", "spawn", "--agent", "claude", "--instance-id", "id-rf"},
+			[]adReadResponse{success}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newADReadFake(t, tc.responses...)
+			r := run(t, f.env, "", "bash", append([]string{"-c", `set -euo pipefail
+source "$1" rf
+shift
+ad "$@"
+`, "test", driverScript(t, "resume-from.sh")}, tc.args...)...)
+			if r.code != 0 || r.stdout != success.stdout || r.stderr != tc.wantStderr {
+				t.Errorf("want exit 0, stdout %q and stderr %q: %s", success.stdout, tc.wantStderr, r)
+			}
+			f.assertCalls(t, len(tc.responses), tc.args...)
+		})
+	}
+}
+
 // TestPaneHookPipes (Task t2.xis.oo.u8; Subtask t3.xis.wm.hg.k1): the line
 // pane-hook.sh types runs the hook as the pane shell's direct child, with its
 // stdout in out, its stderr in err and its exit status in rc. With

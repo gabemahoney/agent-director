@@ -2,13 +2,17 @@ package api_test
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/gabemahoney/agent-director/internal/resumedelegate"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/storefix"
+	"github.com/gabemahoney/agent-director/internal/tmux"
 	"github.com/gabemahoney/agent-director/pkg/api"
+	"github.com/gabemahoney/agent-director/pkg/api/apitest"
 )
 
 // B21: "install a version that covers agent codex and retry resume".
@@ -44,7 +48,8 @@ func TestAdviceFollow_B22_ResumeUnknownOutcomeGet(t *testing.T) {
 	})
 	_, err := e.c.Resume(api.ResumeParams{InstanceID: e.row.ID})
 	assertOneName(t, err, "ErrInternal")
-	if err.Error() != "delegated resume outcome is unknown; a Launch may have been created; check the agent with get before taking further action" || api.ErrDetails(err) != nil {
+	e.assertDescription(t, err, apitest.DescResumeOutcomeUnknown(), token, e.home)
+	if api.ErrDetails(err) != nil {
 		t.Fatalf("unknown advice: %v / %+v", err, api.ErrDetails(err))
 	}
 	row, err := e.c.Get(e.row.ID) // literally follow get; never repeat Resume
@@ -68,4 +73,42 @@ func TestAdviceFollow_B22_ResumeUnknownOutcomeGet(t *testing.T) {
 	if err != nil || observation == nil || !reflect.DeepEqual(observation.Capabilities, *capabilities) {
 		t.Fatalf("seeded candidate capabilities: %+v / %v", observation, err)
 	}
+}
+
+// B30: "Retry the same Resume From call when the covering runtime supports it."
+func TestAdviceFollow_B30_OlderRuntime(t *testing.T) {
+	// Serial: delegateEnv owns HOME and retained-runtime files.
+	e := newDelegateEnv(t)
+	p := e.adoption(t)
+	agents := []string{"claude", "codex"}
+	// The rc was installed last. A supporting release behind current
+	// cannot substitute for it, even after the first refusal.
+	e.ready(t, "0.22.0", 1, agents, "", true, e.probeScript(acceptsAdoption))
+	e.current(t, "0.22.0")
+	const diagnostic = "private diagnostic: resume_from"
+	old := e.ready(t, "0.22.0-rc.2", 2, agents, "", true, e.probeScript("echo "+delegateQuote(diagnostic)+" >&2\nexit 1"))
+	var supported string
+	e.run(t, func(req resumedelegate.Request) ([]byte, bool, error) {
+		e.assertProbes(t, old, old, supported)
+		if string(req.Params) != fmt.Sprintf(`{"instance_id":%q,"resume_from":%q}`, p.InstanceID, p.ResumeFrom) {
+			t.Fatalf("retry changed Target or Source: %s", req.Params)
+		}
+		return delegateResult(p.InstanceID), true, nil
+	})
+	for i := 1; i <= 2; i++ {
+		check := e.untouched(t, tmux.CallLookup)
+		_, err := e.c.Resume(p)
+		e.assertUnsupported(t, err, old, diagnostic)
+		adviceAssertAdvice(t, err, api.ErrSpawnNotResumable, "Retry the same Resume From call when the covering runtime supports it.")
+		e.assertProbes(t, slices.Repeat([]string{old}, i)...)
+		check()
+	}
+	supported = e.ready(t, "0.22.0-rc.10", 3, agents, "", true, e.probeScript(acceptsAdoption))
+	check := e.untouched(t, tmux.CallLookup)
+	res, err := e.c.Resume(p)
+	if err != nil || res.InstanceID != p.InstanceID || !slices.Equal(e.paths, []string{supported}) {
+		t.Fatalf("literal retry = %+v / %v at %q", res, err, e.paths)
+	}
+	e.assertProbes(t, old, old, supported)
+	check()
 }

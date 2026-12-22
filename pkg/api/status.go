@@ -33,9 +33,9 @@ type StatusResult struct {
 	// never a Displayed State, which DisplayedState carries beside it.
 	// pending means a launch (spawn, reuse or resume) is in progress and the
 	// agent has not reported in yet (its SessionStart hook); it may be
-	// loading or waiting at a startup prompt. A resumed pending row keeps its
-	// session id and history; a caller tells it from a fresh one by its
-	// non-empty session_id, shown by [Client.Get].
+	// loading or waiting at a startup prompt. A pending resume keeps history
+	// and records the selected session (the Source's for Resume From).
+	// Its non-empty session_id in [Client.Get] distinguishes it from a fresh launch.
 	// Watched Codex Starts (spawn/reuse without a Startup Prompt, or resume)
 	// can reach waiting on
 	// readiness before SessionStart; this supplies no session/transcript/provenance.

@@ -180,6 +180,7 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 		retainedV38TestProfile(t),
 		retainedV40TestProfile(t), retainedV39TestProfile(t),
 		retainedV41TestProfile(t),
+		retainedV42TestProfile(t),
 		currentTestProfile(t),
 	}
 	for _, original := range profiles {
@@ -187,8 +188,9 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 			if err := original.Validate(); err != nil {
 				t.Fatal(err)
 			}
-			// b.xdb: v41 and later admit a new provider; older profiles keep their evidence pin.
-			if providerVersionAllowed(original, "codex-cli 0.179.0") != (original.ID == currentProfileID || original.ID == retainedV41ProfileID) || !providerVersionAllowed(original, CodexVersion) {
+			// b.xdb: provider independence remains part of v41 even after it is retained.
+			unpinned := original.ID == "codex-readiness-fallback-20s-v41" || original.ID == "codex-readiness-fallback-20s-v42" || original.ID == "codex-readiness-fallback-20s-v43"
+			if providerVersionAllowed(original, "codex-cli 0.179.0") != unpinned || !providerVersionAllowed(original, CodexVersion) {
 				t.Fatal("provider/profile attribution changed")
 			}
 
@@ -199,7 +201,7 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 				want       bool
 			}{
 				{"pending", "ordinary", true},
-				{"waiting", "ordinary", original.ID == currentProfileID || original.ID == retainedV41ProfileID || original.ID == retainedV40ProfileID || original.ID == "codex-0166-fallback-20s-v22" || original.ID == "codex-0166-fallback-20s-v23" || original.ID == "codex-0166-fallback-20s-v24" || original.ID == "codex-0166-fallback-20s-v25" || original.ID == "codex-0166-fallback-20s-v26" || original.ID == "codex-0166-fallback-20s-v27" || original.ID == "codex-0166-fallback-20s-v28" || original.ID == "codex-0166-fallback-20s-v29" || original.ID == "codex-0166-fallback-20s-v30" || original.ID == "codex-0166-fallback-20s-v31" || original.ID == "codex-0166-fallback-20s-v32" || original.ID == "codex-0166-fallback-20s-v33" || original.ID == "codex-0166-fallback-20s-v34" || original.ID == "codex-0166-fallback-20s-v35" || original.ID == "codex-0166-fallback-20s-v36" || original.ID == "codex-0166-fallback-20s-v37" || original.ID == "codex-0166-fallback-20s-v38" || original.ID == "codex-0166-fallback-20s-v39"},
+				{"waiting", "ordinary", original.ID == currentProfileID || original.ID == retainedV42ProfileID || original.ID == retainedV41ProfileID || original.ID == retainedV40ProfileID || original.ID == "codex-0166-fallback-20s-v22" || original.ID == "codex-0166-fallback-20s-v23" || original.ID == "codex-0166-fallback-20s-v24" || original.ID == "codex-0166-fallback-20s-v25" || original.ID == "codex-0166-fallback-20s-v26" || original.ID == "codex-0166-fallback-20s-v27" || original.ID == "codex-0166-fallback-20s-v28" || original.ID == "codex-0166-fallback-20s-v29" || original.ID == "codex-0166-fallback-20s-v30" || original.ID == "codex-0166-fallback-20s-v31" || original.ID == "codex-0166-fallback-20s-v32" || original.ID == "codex-0166-fallback-20s-v33" || original.ID == "codex-0166-fallback-20s-v34" || original.ID == "codex-0166-fallback-20s-v35" || original.ID == "codex-0166-fallback-20s-v36" || original.ID == "codex-0166-fallback-20s-v37" || original.ID == "codex-0166-fallback-20s-v38" || original.ID == "codex-0166-fallback-20s-v39"},
 				{"pending", "manual", false},
 				{"waiting", "manual", false},
 			} {
@@ -209,6 +211,26 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 				if !original.ResultMatches(tc.path, tc.form, runner.Command{}, []byte(`{}`)) {
 					t.Errorf("%s %s empty success rejected", tc.path, tc.form)
 				}
+			}
+			for _, tc := range []struct {
+				name string
+				cmd  runner.Command
+				data string
+			}{
+				{"nonempty-success", runner.Command{}, `{"accepted":true}`},
+				{"timeout", runner.Command{ExitCode: 1, Timeout: true}, string(uncertain)},
+				{"spawn-error", runner.Command{SpawnError: "not started"}, `{}`},
+				{"refused", runner.Command{ExitCode: 1}, `{"err_name":"ErrCantSend"}`},
+				{"gateway-outcome", runner.Command{ExitCode: 1}, `{"err_name":"ErrSubmissionUnconfirmed","err_details":{"keys_sent":true,"submission_confirmed":false,"row_state":"waiting","outcome":"gateway_refused"}}`},
+				{"keys-not-sent", runner.Command{ExitCode: 1}, strings.Replace(string(uncertain), `"keys_sent":true`, `"keys_sent":false`, 1)},
+				{"confirmed", runner.Command{ExitCode: 1}, strings.Replace(string(uncertain), `"submission_confirmed":false`, `"submission_confirmed":true`, 1)},
+				{"no-state", runner.Command{ExitCode: 1}, strings.Replace(string(uncertain), `"row_state":"waiting"`, `"row_state":""`, 1)},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					if original.ResultMatches("pending", "ordinary", tc.cmd, []byte(tc.data)) {
+						t.Fatal("accepted a result outside the reviewed send contract")
+					}
+				})
 			}
 			for _, other := range profiles {
 				if other.ID == original.ID {
@@ -255,7 +277,7 @@ func TestCodexReadinessReviewedProfiles(t *testing.T) {
 					}
 				})
 			}
-			if original.ID != currentProfileID && original.ID != retainedV41ProfileID && original.ID != retainedV40ProfileID && original.ID != retainedV39ProfileID && original.ID != retainedV38ProfileID && original.ID != retainedV37ProfileID {
+			if original.ID != currentProfileID && original.ID != retainedV42ProfileID && original.ID != retainedV41ProfileID && original.ID != retainedV40ProfileID && original.ID != retainedV39ProfileID && original.ID != retainedV38ProfileID && original.ID != retainedV37ProfileID {
 				mixed := original
 				mixed.CallerContract = []byte("unexpected section-profile payload")
 				if err := mixed.Validate(); err == nil || err.Error() != "unexpected caller contract bytes for whole-file profile" {
@@ -273,6 +295,97 @@ func putTestFile(t *testing.T, path string, data []byte) {
 	}
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// CR-8V-R1-1: retaining v41 preserves its offline provider and phase rules.
+// These temporary profile substitutions qualify no new native captures.
+func TestCodexReadinessRetainedProviderSemantics(t *testing.T) {
+	for _, tc := range []struct {
+		profile Profile
+		pinned  bool
+	}{
+		{retainedV38TestProfile(t), true},
+		{retainedV39TestProfile(t), true},
+		{retainedV40TestProfile(t), true},
+		{retainedV41TestProfile(t), false},
+		{retainedV42TestProfile(t), false},
+		{currentTestProfile(t), false},
+	} {
+		t.Run(tc.profile.ID, func(t *testing.T) {
+			t.Run("qualification", func(t *testing.T) {
+				f := specimenFor(t, "cr-e37i-fresh-ordinary-1")
+				rebindSyntheticProfile(t, f, tc.profile, "synthetic-retained-profile-control")
+				f.loaded(t)
+				q := Qualify([]string{f.Root}, nil, f.b.Campaign.ID, f.b.Campaign.ID)
+				found := false
+				for _, row := range q.Verdict.Results {
+					if row.SignalID == "SR-7.2/version-unqualified/startup" {
+						found = true
+					}
+				}
+				if found != tc.pinned {
+					t.Fatalf("retired phase requirement: present=%t want=%t", found, tc.pinned)
+				}
+				result(t, Report{Verdict: q.Verdict}, "SR-7.2/startup-prompt/startup", "not_completed")
+			})
+			t.Run("newer-provider", func(t *testing.T) {
+				f := specimenFor(t, "cr-e37i-fresh-ordinary-1")
+				rebindSyntheticProfile(t, f, tc.profile, "synthetic-retained-profile-control")
+				f.b.Campaign.CodexVersion = "codex-cli 0.179.0"
+				f.Put(f.command(t, "codex-version").Stdout, []byte("codex-cli 0.179.0\n"))
+				// Match the synthetic receipt in every rollout projection, preserving
+				// its byte lengths, prefix joins and all captured input/output.
+				for n := range f.b.Cases {
+					c := &f.b.Cases[n]
+					for _, capture := range []*Capture{c.Before, c.AfterText, c.BeforeAgent, &c.After, &c.Ended, c.Baseline} {
+						if capture != nil && capture.RolloutRef != "" {
+							f.rollout(capture, func(raw []byte) []byte {
+								return bytes.ReplaceAll(raw, []byte(`"cli_version":"0.166.0"`), []byte(`"cli_version":"0.179.0"`))
+							})
+						}
+					}
+				}
+				f.save()
+				l, err := Load(f.Root)
+				if tc.pinned {
+					if !errors.Is(err, ErrMissing) || l.Attributable {
+						t.Fatalf("pinned profile accepted newer provider: %v", err)
+					}
+					return
+				}
+				if err != nil || !l.Attributable || l.Bundle.Campaign.CodexVersion != "codex-cli 0.179.0" {
+					t.Fatalf("recorded newer provider did not load: %v", err)
+				}
+				r := Analyze([]string{f.Root}, false)
+				if r.Verdict.ProviderVersion != "codex-cli 0.179.0" {
+					t.Fatal("analysis lost the recorded provider")
+				}
+				result(t, r, "fresh-ordinary/item2", "pass")
+			})
+			t.Run("retired-phase", func(t *testing.T) {
+				f := startupSpecimen(t, "version-unqualified")
+				f.modeledObservations(t)
+				rebindSyntheticProfile(t, f, tc.profile, "synthetic-retained-profile-control")
+				f.save()
+				l, err := Load(f.Root)
+				if tc.pinned {
+					if err != nil {
+						t.Fatalf("historical version-exclusion evidence did not load: %v", err)
+					}
+					if err := checkStartup(l, l.Bundle.Cases[0]); err != nil {
+						t.Fatalf("historical version-exclusion phase changed: %v", err)
+					}
+					return
+				}
+				if !errors.Is(err, ErrMissing) || l.Attributable {
+					t.Fatalf("retired phase accepted by loader: %v", err)
+				}
+				if err := checkStartup(l, l.Bundle.Cases[0]); err == nil || !strings.Contains(err.Error(), "has no version-unqualified startup phase") {
+					t.Fatalf("retired phase accepted by startup interpreter: %v", err)
+				}
+			})
+		})
 	}
 }
 
@@ -1203,12 +1316,25 @@ func TestCodexReadinessSetupAndPhaseGates(t *testing.T) {
 						retainedV38TestProfile(t),
 						retainedV40TestProfile(t), retainedV39TestProfile(t),
 						retainedV41TestProfile(t),
+						retainedV42TestProfile(t),
 					} {
 						t.Run(profile.ID, func(t *testing.T) {
 							if err := profile.Validate(); err != nil {
 								t.Fatal(err)
 							}
 							c.Contract = profile
+							if profile.ID == retainedV41ProfileID || profile.ID == retainedV42ProfileID {
+								c.CodexVersion = "codex-cli 0.179.0"
+								raw, err := json.Marshal(c)
+								if err != nil {
+									t.Fatal(err)
+								}
+								putTestFile(t, filepath.Join(o.Root, "campaign.json"), raw)
+								loaded, err := loadCampaignAt(o.testRoot, o.Root)
+								if err != nil || loaded.CodexVersion != c.CodexVersion || !reflect.DeepEqual(loaded.Contract, profile) {
+									t.Fatalf("retained campaign %s metadata did not load: %v", profile.ID, err)
+								}
+							}
 							err := verifyCampaign(context.Background(), r, c, o)
 							if err == nil || err.Error() != "retained contract profile is for evidence only; start a new campaign" || f.caseCommands != 0 || f.keeperCalls != 0 {
 								t.Fatalf("retained profile reached live execution: %v cases=%d keeper=%d", err, f.caseCommands, f.keeperCalls)

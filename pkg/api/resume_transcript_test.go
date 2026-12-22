@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/gabemahoney/agent-director/internal/spawn"
 	"github.com/gabemahoney/agent-director/internal/store"
 	"github.com/gabemahoney/agent-director/internal/testsupport/codexfix"
@@ -43,7 +45,7 @@ type histEntry struct {
 }
 
 // histRow is the seeded row (ended by default): persisted is "" (NULL),
-// "rotted" or "present"; cfg is "" (none), "dir" (a per-test directory) or a
+// "rotted", "present" or "empty"; cfg is "" (none), "dir" (a per-test directory) or a
 // literal value; current plants the session's transcript at its fallback path
 // (the one a Claude row composes, which a codex row never looks at).
 type histRow struct {
@@ -83,8 +85,13 @@ func newHistEnv(t *testing.T, row histRow) *histEnv {
 		opts = append(opts, apitest.WithExtraEnv(map[string]string{"CLAUDE_CONFIG_DIR": row.cfg}))
 	}
 	switch row.persisted {
-	case "present":
+	case "present", "empty":
 		plantJsonl(t, e.persistedPath())
+		if row.persisted == "empty" {
+			if err := os.Truncate(e.persistedPath(), 0); err != nil {
+				t.Fatal(err)
+			}
+		}
 		opts = append(opts, apitest.WithJsonlPath(e.persistedPath()))
 	case "blocked":
 		if err := os.WriteFile(filepath.Dir(e.persistedPath()), []byte("not a directory"), 0o600); err != nil {
@@ -177,6 +184,8 @@ func (historyErrStore) ListSessionHistory(string, int64) ([]api.SessionHistoryEn
 func TestResumeTranscript(t *testing.T) {
 	t.Parallel()
 	cases := []histCase{
+		// b.nnp PM-01: empty-file refusal belongs only to Resume From.
+		{name: "empty persisted current still resumes", row: histRow{persisted: "empty"}, want: histCurrent},
 		{name: "persisted current wins over older transcript", allow: []string{"Read(/notes/persisted)"}, row: histRow{persisted: "present", entries: []histEntry{{id: "sess-older", onDisk: true}}}, want: histCurrent},
 		{name: "NULL path heals via config dir", allow: []string{"Read(/notes/fallback)"}, row: histRow{cfg: "dir", current: true}, want: histCurrent},
 		{name: "non-ENOENT persisted stat failure heals via config dir", row: histRow{persisted: "blocked", cfg: "dir", current: true}, want: histCurrent},
@@ -234,7 +243,8 @@ type histCase struct {
 	wantPass []string
 }
 
-// resumedSession is the session id the create's command resumes, as `claude --resume <id>` or `codex resume <id>` gives it.
+// resumedSession is the session id the create's command resumes, as Claude's
+// only resume selector (apitest.ResumeSelectors) or `codex resume <id>` gives it.
 func resumedSession(t *testing.T, cmd []string, codex bool) (string, bool) {
 	t.Helper()
 	if codex {
@@ -242,10 +252,11 @@ func resumedSession(t *testing.T, cmd []string, codex bool) (string, bool) {
 		it, ok := l.Resume()
 		return it.SessionID, ok && l.Program == codexProgram
 	}
-	if len(cmd) < 3 || cmd[1] != "--resume" {
+	selectors := apitest.ResumeSelectors(cmd)
+	if len(selectors) != 1 {
 		return "", false
 	}
-	return cmd[2], true
+	return selectors[0], true
 }
 
 // runHistCase seeds tc's row, resumes it and checks the outcome tc names.
@@ -383,5 +394,87 @@ func runHistCase(t *testing.T, tc histCase) {
 	}
 	if after := e.env.columns(t, e.id); !reflect.DeepEqual(before, after) {
 		t.Errorf("row changed on refusal:\nbefore %+v\nafter  %+v", before, after)
+	}
+}
+
+// E4/E9: preference and fallback belong to X, while a missing outgoing
+// Target transcript has no bearing on adoption. b.nnp PM-01: empty Sources
+// refuse at either resolved path, before any claim or launch.
+func TestResumeFromTranscript(t *testing.T) {
+	t.Parallel()
+	for _, scene := range []string{"persisted", "fallback", "absent_path", "missing", "never_written", "empty_persisted", "empty_fallback"} {
+		t.Run(scene, func(t *testing.T) {
+			e := newResumeEnv(t)
+			folder := t.TempDir()
+			a := e.seedResumable(t, store.StateEnded, apitest.WithNoPreTrust(), apitest.WithExtraEnv(map[string]string{"CLAUDE_CONFIG_DIR": folder}))
+			b := e.seedSource(t, a)
+			if err := os.Remove(a.JSONLPath); err != nil {
+				t.Fatal(err)
+			}
+			fallback := apitest.SeedJsonlUnder(t, folder, a.CWD, b.SessionID)
+			want := b.JSONLPath
+			if scene != "persisted" && scene != "empty_persisted" {
+				if err := os.Remove(b.JSONLPath); err != nil {
+					t.Fatal(err)
+				}
+				want = fallback
+			}
+			if scene == "absent_path" || scene == "never_written" {
+				opts := []apitest.SpawnOption{apitest.WithTmuxSocket(e.socket), apitest.WithJsonlPath(""), apitest.WithExtraEnv(map[string]string{"CLAUDE_CONFIG_DIR": folder}), apitest.WithNoPreTrust()}
+				// Use SeedSpawn directly when no history is wanted; seedSource always
+				// includes the realistic earlier conversation used by the other cases.
+				id := "from-transcript-" + uuid.NewString()
+				session := "x-" + uuid.NewString()
+				if _, err := apitest.SeedSpawn(e.dbPath, id, store.StateEnded, a.CWD, "off", session, false, opts...); err != nil {
+					t.Fatal(err)
+				}
+				b.ID, b.SessionID = id, session
+				if scene == "absent_path" {
+					want = apitest.SeedJsonlUnder(t, folder, a.CWD, session)
+				}
+			}
+			if scene == "missing" {
+				if err := os.Remove(fallback); err != nil {
+					t.Fatal(err)
+				}
+			}
+			empty := scene == "empty_persisted" || scene == "empty_fallback"
+			if empty {
+				if err := os.Truncate(want, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := resumeImage(t, e.dbPath)
+			_, err := e.resume(a.ID, api.ResumeParams{ResumeFrom: b.ID, Delivery: ptr("busy_send")})
+			if scene == "missing" || scene == "never_written" || empty {
+				name := "ErrJsonlMissing"
+				if scene == "never_written" {
+					name = "ErrJsonlNeverWritten"
+				}
+				details := api.ResumeFromDetails{ResumeFrom: b.ID}
+				if empty {
+					details.Cause = "transcript_empty"
+				}
+				assertResumeFromError(t, err, name, details)
+				if empty {
+					apitest.AssertDescription(t, err.Error(), apitest.DescResumeFromTranscriptEmpty())
+				}
+				assertResumeImage(t, e.dbPath, before)
+				if e.store.moveToken != "" || len(e.rec.SocketCallsOf(tmux.CallCreate)) != 0 {
+					t.Error("transcript refusal reached claim/create")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := e.columns(t, a.ID)
+			if got.SessionID != b.SessionID || got.JSONLPath != want {
+				t.Errorf("selected transcript=%v/%v; want %s/%s", got.SessionID, got.JSONLPath, b.SessionID, want)
+			}
+			if c := rstOneCreate(t, e); !slices.Equal(apitest.ResumeSelectors(c.Command), []string{b.SessionID}) {
+				t.Errorf("launched wrong session: %+v", c)
+			}
+		})
 	}
 }

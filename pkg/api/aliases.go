@@ -92,9 +92,12 @@ type PaneIntent = store.PaneIntent
 type PaneCheck = store.PaneCheck
 
 // ResumePrior is re-exported from internal/store for the same reason. It holds
-// what resume's move to pending clears, exactly as stored, so the restore after
-// a failed launch writes it back byte for byte (SR-8.5); zero values mean NULL.
+// what resume's move to pending replaces, including the original session
+// and transcript for Resume From, so a failed launch can restore them.
 type ResumePrior = store.ResumePrior
+
+// ResumeSession is the session and transcript pair in ResumePrior.Session.
+type ResumeSession = store.ResumeSession
 
 // CondResult is re-exported from internal/store for the same reason. It
 // reports the outcome of a conditional write (SR-5.3): CondApplied,
@@ -126,7 +129,8 @@ const (
 // Store sentinels — surface from verb calls and from api.New.
 
 // ErrSpawnNotFound is returned by most verbs when the requested
-// instance_id does not exist in the store.
+// instance_id does not exist in the store. A missing Resume From Source
+// carries [ResumeFromDetails].
 var ErrSpawnNotFound = store.ErrSpawnNotFound
 
 // ErrNoOpenPermissionRequest is returned by decide when the target Spawn has
@@ -333,7 +337,8 @@ var ErrTemplateAgentMissing = config.ErrTemplateAgentMissing
 // ErrExperimentalAgentDisabled means the requested experimental agent is disabled.
 var ErrExperimentalAgentDisabled = spawn.ErrExperimentalAgentDisabled
 
-// ErrAgentCapabilityUnsupported means the pane-only agent does not support the requested capability.
+// ErrAgentCapabilityUnsupported means the agent lacks the requested capability.
+// A refusal specific to Resume From carries [ResumeFromDetails].
 var ErrAgentCapabilityUnsupported = spawn.ErrAgentCapabilityUnsupported
 
 // ErrModelMissing means the pane-only launch has no explicit model.

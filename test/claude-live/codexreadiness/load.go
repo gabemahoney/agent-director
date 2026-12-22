@@ -64,7 +64,7 @@ func loadForHome(root, home string) (_ Loaded, loadErr error) {
 		return l, errors.New("mismatched phase identity")
 	}
 	if b.Phase != "setup" {
-		if _, err := FindPhase(b.Phase); err != nil && !(b.Phase == "version-unqualified" && b.Campaign.Contract.ID != currentProfileID && b.Campaign.Contract.ID != retainedV41ProfileID) {
+		if _, err := FindPhase(b.Phase); err != nil && !(b.Phase == "version-unqualified" && b.Campaign.Contract.capabilities().versionExclusionPhase) {
 			return l, fmt.Errorf("%w: unknown readiness phase", ErrMissing)
 		}
 	}

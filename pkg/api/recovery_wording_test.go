@@ -52,8 +52,8 @@ func TestRecoveryWordingScan(t *testing.T) {
 	}
 }
 
-// TestRecoveryTSREADMERows pins the TypeScript README's ErrNoSessionId and
-// ErrJsonlMissing rows (SR-18.4) and its ErrInstanceIdCollision row (SR-18.9).
+// TestRecoveryTSREADMERows pins the README recovery links and Source/Target
+// attribution (SR-18.4, 2026-12-19 MI decision) and collision row (SR-18.9).
 func TestRecoveryTSREADMERows(t *testing.T) {
 	t.Parallel()
 	d := readMD(t, mdTSREADME)

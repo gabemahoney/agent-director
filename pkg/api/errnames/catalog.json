@@ -245,6 +245,11 @@
     "description": ""
   },
   {
+    "name": "ErrResumeFromMismatch",
+    "package": "api",
+    "description": ""
+  },
+  {
     "name": "ErrSessionInUse",
     "package": "api",
     "description": ""
@@ -257,7 +262,7 @@
   {
     "name": "ErrJsonlMissing",
     "package": "api",
-    "description": ""
+    "description": "The current transcript is unavailable. For Resume From, the Source's current transcript is unavailable, or empty with err_details.cause transcript_empty."
   },
   {
     "name": "ErrJsonlNeverWritten",

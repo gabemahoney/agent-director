@@ -167,11 +167,18 @@ var ErrPauseTimeout = errors.New("ErrPauseTimeout")
 // cursor. It is also returned when resume
 // loses a race: the row changed between resume's read and its move to
 // `pending`, and nothing was written.
+// For Resume From, NotResumableDetails identifies a Source whose launch
+// cannot be shown gone, whose snapshot or exit evidence changed, or whose
+// session the covering runtime cannot adopt.
 // Before those local guards, a covered provider this runtime lacks delegates
 // to a retained covering version. With none, NotResumableDetails carries cause
 // covering_version_unavailable and provider; install a covering version and
 // retry. That refusal changes nothing and launches nothing.
 var ErrSpawnNotResumable = errors.New("ErrSpawnNotResumable")
+
+// ErrResumeFromMismatch means the Source and Target have different launch
+// contexts. ResumeFromMismatchDetails lists the differing parts.
+var ErrResumeFromMismatch = errors.New("ErrResumeFromMismatch")
 
 // ErrSessionInUse is returned by resume when another row in the same store
 // currently records the session in pending, waiting, working, ask_user or
@@ -180,9 +187,11 @@ var ErrSpawnNotResumable = errors.New("ErrSpawnNotResumable")
 // the other row no longer records this session as live.
 var ErrSessionInUse = errors.New("ErrSessionInUse")
 
-// ErrNoSessionId is returned by resume when the row's current session_id
+// ErrNoSessionId is returned by resume when the selected row's current session_id
 // is empty, typically when a launch never reported SessionStart. It takes
 // precedence over transcript lookup even if older sessions are listed.
+// Resume From identifies the Source in ResumeFromDetails.
+// The following recovery applies to ordinary resume only.
 // To recover, spawn again with the same id, opting in to reuse
 // (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent,
 // which get shows) to start a fresh conversation in the retained life.
@@ -206,11 +215,15 @@ var ErrNoSessionId = errors.New("ErrNoSessionId")
 // gateway transcript and returns this error for a missing or unsafe reference;
 // it never synthesizes a path or reads native storage. Cursor recovery can
 // preserve the artifacts and spawn a new instance_id for a fresh conversation;
-// Other agents' messages list only current-session attempts,
+// Resume From identifies the Source in ResumeFromDetails and also returns
+// this error for an empty Source transcript, with Cause transcript_empty;
+// see docs/caller-contract.md#transcript-recovery for the check and its boundary.
+// Other ordinary resume messages list only current-session attempts,
 // with sources persisted and fallback; a Codex row with an empty recorded
 // path and visible history has zero attempts and says that the current
 // session has no recorded path. Older sessions are never tried, even when
-// their transcripts exist. To recover, spawn again with the same id,
+// their transcripts exist. For ordinary resume only, the recovery is as follows.
+// To recover, spawn again with the same id,
 // opting in to reuse
 // (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent,
 // which get shows) for a fresh conversation in the retained life; older
@@ -226,6 +239,8 @@ var ErrJsonlMissing = errors.New("ErrJsonlMissing")
 // row's current session id. Cursor uses ErrJsonlMissing for an
 // unavailable protected reference. Listed older history makes a missing current
 // transcript ErrJsonlMissing even if no older transcript exists on disk.
+// Resume From identifies the Source in ResumeFromDetails.
+// The following recovery applies to ordinary resume only.
 // To recover, spawn again with the same id, opting in to reuse
 // (SpawnParams.ReuseFinished) and passing the row's agent (SpawnParams.Agent,
 // which get shows) for a fresh conversation in the retained life. An agent
