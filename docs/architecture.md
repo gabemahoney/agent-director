@@ -25284,17 +25284,22 @@ resume-from-1 and -3 to -8) source `test/driver/resume-from.sh`
 set their own `case_dir`, `target` and `source`, then install
 `trap cleanup EXIT` themselves. It unsets agent credential and account
 variables, sets `db`, `trail` and `standin`, sources `kill-retry.sh`, and
-supplies `fail`, `ad`, `field`, `wait_gone`, `cleanup`, `transcript`, `hook`
-(with the `assert-claude-wake.py` check before SessionStart, skipped for a
-row `spawn_typed_row` launched, because a typed Launch prepares no wake),
-`spawn_row` (a covered stand-in Claude with an explicit account folder),
-`spawn_typed_row` (a typed stand-in Claude with no account selector, so no
-launch home is recorded), `spawn_home_row` (a covered stand-in Claude with no
-account selector, launched under this shell's HOME or under a given HOME with
-the same store, so its default folder comes from that recorded home; `hook`
-reads under this shell's HOME, so a case doesn't hook a row spawned under
-another), `end_row`, `live_sets`, `logical_store`, `no_move`, `source_keys`
-and `source_snapshot`.
+supplies these helpers:
+
+- `fail`, `ad`, `field`, `wait_gone`, `cleanup` and `transcript`.
+- `hook`, with the `assert-claude-wake.py` check before SessionStart. It skips
+  that check for a row `spawn_typed_row` launched, because a typed Launch
+  prepares no wake.
+- `spawn_row`: a covered stand-in Claude with an explicit account folder.
+- `spawn_typed_row`: a typed stand-in Claude with no account selector, so no
+  launch home is recorded.
+- `spawn_home_row`: a covered stand-in Claude with no account selector,
+  launched under this shell's HOME or under a given HOME with the same store,
+  so its default folder comes from that recorded home. `hook` reads under this
+  shell's HOME, so a case doesn't hook a row spawned under another.
+- `end_row`, `live_sets`, `logical_store`, `no_move`, `source_keys` and
+  `source_snapshot`.
+
 Each case keeps its own IDs, setup and assertions and calls only the helpers it
 needs; new Resume From cases extend this file rather than copy helpers.
 
