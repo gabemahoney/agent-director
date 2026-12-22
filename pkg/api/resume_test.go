@@ -1394,7 +1394,8 @@ func TestResumeFromSessionSelection(t *testing.T) {
 // when none is recorded (a typed Launch), under this process's HOME: a typed
 // row with no selector adopts, or is adopted, beside a row of this home and is
 // refused beside a row recorded under another home. A row with an unusable
-// selector, or whose extra env sets HOME, has no comparable folder, and an
+// selector, or with no selector and an extra env that sets HOME, has no
+// comparable folder, and an
 // unusable HOME that a typed row needs is the HOME refusal, not a mismatch
 // (TestResumeFromDifferentHomes launches rows under two homes;
 // TestResumeFromUnusableHome checks the public HOME refusal).

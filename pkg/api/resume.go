@@ -922,8 +922,9 @@ func (d resumeDeps) resumeSource(target Spawn, from string) (*store.ResumeSource
 // without the reader) resolves under this process's HOME (resumeHomeOf),
 // which also relaunches the Target and composes ordinary resume's transcript
 // path. account_folder differs only when both folders are established and
-// differ, or when either cannot be established (an unusable selector, a
-// saved environment that sets HOME, or an agent with no Account Folder). The
+// differ, or when either cannot be established (an unusable selector, no
+// selector and a saved environment that sets HOME, or an agent with no
+// Account Folder). The
 // message says which row's folder cannot be established unless agent also
 // differs, which is then the cause. A row that needs this process's HOME when
 // it is unusable gets the public HOME refusal (normalizeHomeError), not a
@@ -982,8 +983,9 @@ func (d resumeDeps) resumeSourceFolder(target, source Spawn) (string, error) {
 
 // resumeFolderUnknown tells an Account Folder that cannot be established
 // apart from one that differs, because their remedies differ: give that row a
-// usable saved account selection (an absolute selector, and no HOME in its
-// saved environment), or pick another Source or a matching Target. It names
+// usable saved account selection (a usable absolute selector or, for a row
+// with no selector, no HOME in its saved environment), or pick another Source
+// or a matching Target. It names
 // the row and the reasons only, never a path or selector value.
 func resumeFolderUnknown(sourceDir, targetDir string) string {
 	const why = " cannot be established (its saved environment sets HOME, or its selector is unusable)"

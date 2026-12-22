@@ -20957,15 +20957,17 @@ pre-trust, including a session-holder refusal, leaves that entry written, harmle
    and find-missing compose its transcript (`spawn.JsonlPath`), so Typed
    Personas with no selector can adopt.
    `account_folder` differs only when both folders are established and differ,
-   or when one cannot be established: an unusable selector, a saved `HOME`
-   (`ResumeAccountFolder` refuses it, fail closed), or an agent with no
-   Account Folder. An unusable resuming HOME
+   or when one cannot be established: an unusable selector, a saved `HOME` in
+   a row with no selector (`ResumeAccountFolder` refuses it, fail closed; a
+   usable absolute selector is returned before `HOME` is read), or an agent
+   with no Account Folder. An unusable resuming HOME
    that a row needs wraps `layout.ErrNoHome`, which `Client.Resume`'s boundary
    returns as `ErrStoreOpen`/`no_home`, never a mismatch.
    `ErrResumeFromMismatch` lists only `agent`, `cwd`,
    `account_folder`, in that order, never paths; its message adds which row's
    folder cannot be established when one cannot (`resumeFolderUnknown`),
-   because that remedy (a usable absolute selector and no saved `HOME`)
+   because that remedy (a usable absolute selector or, for a row with no
+   selector, no saved `HOME`)
    differs from a different folder's, except when `agent` also differs,
    which is then the cause (another Source). Known limitations: a row with no
    recorded home is taken to share the resuming home, so two such rows

@@ -2669,16 +2669,17 @@ Otherwise, agent-director checks in order:
    also relaunches the Target and composes step 5's fallback path. An explicit
    default equals no selector; folders that resolve to different paths differ.
    Rows saving the same explicit selector compare without a home. A row with
-   an unusable selector, or whose saved environment sets `HOME`, has no
-   comparable folder and fails the comparison; the message then says whether
-   the Source's or Target's folder cannot be established. The error details
-   expose only names. A row that needs the resuming home while `HOME` is
-   unset, empty or relative gets `ErrStoreOpen` with `err_details.reason`
-   `no_home` instead, with nothing written. Known limitations: a row with no
-   recorded home is taken to have been launched under the resuming home, so
-   two such rows launched under different homes into one store compare equal;
-   and the Target's folder comes from its recorded launch home, when it has
-   one, not from the home of the process whose relaunch adopts the session.
+   an unusable selector, or with no selector and a saved environment that
+   sets `HOME`, has no comparable folder and fails the comparison; the
+   message then says whether the Source's or Target's folder cannot be
+   established. The error details expose only names. A row that needs the
+   resuming home while `HOME` is unset, empty or relative gets `ErrStoreOpen`
+   with `err_details.reason` `no_home` instead, with nothing written. Known
+   limitations: a row with no recorded home is taken to have been launched
+   under the resuming home, so two such rows launched under different homes
+   into one store compare equal; and the Target's folder comes from its
+   recorded launch home, when it has one, not from the home of the process
+   whose relaunch adopts the session.
 4. A current Source session (`ErrNoSessionId`), then its live-holder check
    (`ErrSessionInUse`), excluding only the Target. A live Source counts as a
    holder; without a session it fails the preceding check.
@@ -3858,7 +3859,7 @@ supplies neither ACP approval authority nor proof.
 | `ErrNoSessionId` | Adoption only: `ResumeFromDetails`. Source has no current session; use a Source with a recorded current session. Ordinary resume has no details. |
 | `ErrJsonlMissing`, `ErrJsonlNeverWritten` | Adoption only: `ResumeFromDetails`. Source current transcript is unavailable or never written under the [transcript rule and content boundary](#transcript-recovery); restore its availability or choose an eligible Source, then retry. An empty Source gives `ErrJsonlMissing` with `cause: "transcript_empty"`: resume the Target without `resume_from` to continue its own session, or name another Source. These errors without details concern ordinary resume. Source failure does not authorize fresh Target reuse. |
 | `ErrAgentCapabilityUnsupported` | Adoption only: `ResumeFromDetails`; see [Resume From gaps](#cursor-operation-boundaries). Use Claude Targets for adoption. Ordinary capability refusals have no such details. |
-| `ErrResumeFromMismatch` | `ResumeFromMismatchDetails`: `{"resume_from":"source-a","differs":["agent","cwd","account_folder"]}`, containing only the parts that differ, always in that order. No paths or environment values. Choose a Source with matching Launch Context. `account_folder` also names a row whose Account Folder agent-director cannot establish (an unusable selector, or a saved environment that sets `HOME`), and the message then says which row ([Transcript recovery](#transcript-recovery)): relaunch that row with a usable absolute selector and no `HOME` in its saved environment and retry, or choose another Source or a matching Target. |
+| `ErrResumeFromMismatch` | `ResumeFromMismatchDetails`: `{"resume_from":"source-a","differs":["agent","cwd","account_folder"]}`, containing only the parts that differ, always in that order. No paths or environment values. Choose a Source with matching Launch Context. `account_folder` also names a row whose Account Folder agent-director cannot establish (an unusable selector, or no selector and a saved environment that sets `HOME`), and the message then says which row ([Transcript recovery](#transcript-recovery)): relaunch that row with a usable absolute selector or, for a row with no selector, with no `HOME` in its saved environment, and retry, or choose another Source or a matching Target. |
 | `ErrSpawnNotResumable` | `NotResumableDetails`, keyed by `cause`: `{"cause":"covering_version_unavailable","provider":"codex"}` keeps its existing shape, with no `resume_from`; install a compatible covering version and retry. `{"cause":"covering_version_lacks_resume_from","provider":"codex","resume_from":"source-a"}`: retry the same call when the covering runtime supports it. `{"cause":"resume_from_changed","resume_from":"source-a"}`: retry the same call. `{"cause":"resume_from_launch_not_gone","resume_from":"source-a"}`: end the Source's earlier launch or wait for it to end, then retry the same call. The last two omit `provider`; ordinary Target state, changed-row and exit refusals have no adoption details. |
 | `ErrStoreOpen` | `reason: "no_home"` when a required HOME-relative path cannot resolve because HOME is unset, empty or relative; check the [launch row consequences](#transcript-recovery) before retrying. Admin client setup carries this object in `details`, without an `err_details` field. |
 | `ErrRelayFallenBack` | The request's `get-permission` fields; `state`; `open_requests`, the agent's other requests awaiting an answer, oldest first, each with `request_token`, `tool_name`, `requested_at`, `delivery`, `hook_alive` and `pane_answer` (`[]` for none, `null` when unreadable). |

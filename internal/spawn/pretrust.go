@@ -196,9 +196,10 @@ func ConfigDirUsable(dir string) bool {
 // must use this same absolute path for transcript fallback.
 //
 // "" with a nil error means the folder cannot be established and never
-// matches: an agent with no Account Folder, an unusable selector, a home that
-// is not absolute, or an extra env that sets HOME (ReservedHomeKey), under
-// which the agent's default folder was not the launching home's. Never
+// matches: an agent with no Account Folder, an unusable selector, or, for a
+// row with no selector, a home that is not absolute or an extra env that sets
+// HOME (ReservedHomeKey), under which the agent's default folder was not the
+// launching home's. Never
 // inherit the caller's account selector or disclose the stored value.
 func ResumeAccountFolder(agent string, extraEnv map[string]string, home func() (string, error)) (string, error) {
 	key, folder := envClaudeConfigDir, ".claude"
