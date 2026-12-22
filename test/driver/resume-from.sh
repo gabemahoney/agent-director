@@ -9,10 +9,11 @@
 #
 # It unsets the agent credential and account variables, sets db, trail,
 # standin (the stand-in Claude first on PATH) and ad_read (the sibling
-# ad-read.sh), and sources kill-retry.sh. Each
-# case keeps its own IDs, setup and assertions, and calls only the helpers
-# it needs. A reusable test fixture (docs/architecture-test-harness.md): new
-# Resume From cases source and extend it rather than copy its helpers.
+# ad-read.sh), and sources the sibling kill-retry.sh, so it also sources
+# from a checkout. Each case keeps its own IDs, setup and assertions, and
+# calls only the helpers it needs. A reusable test fixture
+# (docs/architecture-test-harness.md): new Resume From cases source and
+# extend it rather than copy its helpers.
 
 unset ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN OPENAI_API_KEY CODEX_API_KEY
 unset AGENT_DIRECTOR_INSTANCE_ID CLAUDE_CONFIG_DIR CODEX_HOME
@@ -22,7 +23,7 @@ db="$HOME/.config/agent-director/state.db"
 trail="$HOME/.config/agent-director/ad-trail.jsonl"
 standin="/opt/driver/stand-in-claude:$PATH"
 ad_read="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ad-read.sh"
-. /opt/driver/kill-retry.sh
+. "$(dirname "$ad_read")/kill-retry.sh"
 
 fail() { printf 'FAIL: %s: %s\n' "$rf_case" "$*" >&2; exit 1; }
 

@@ -25296,8 +25296,8 @@ resume-from-1 and -3 to -8) source `test/driver/resume-from.sh`
 (installed at `/opt/driver/resume-from.sh`) with their case name, after they
 set their own `case_dir`, `target` and `source`, then install
 `trap cleanup EXIT` themselves. It unsets agent credential and account
-variables, sets `db`, `trail`, `standin` and `ad_read`, sources
-`kill-retry.sh`, and supplies these helpers:
+variables, sets `db`, `trail`, `standin` and `ad_read`, sources the
+`kill-retry.sh` beside it, and supplies these helpers:
 
 - `fail`, `ad`, `field`, `wait_gone`, `cleanup` and `transcript`. `ad` runs
   the six reads through
@@ -25398,7 +25398,10 @@ temp-dir plan and a fake `db-reset.sh`, with no store or `sqlite3`; the
   of invalid timeouts or unsupported verbs before invoking the CLI.
 - **`busy_send_claude_test.go`** includes
   `TestBusySendClaudeReadsRetryStoreBusy`, which checks busy-then-success
-  reads through the sourced `state()` and `delivery()` helpers.
+  reads through the sourced `state()` and `delivery()` helpers, and
+  `TestResumeFromADReadsRetryStoreBusy`, which checks that the sourced
+  `resume-from.sh` `ad` retries a busy-then-success `get` through
+  `ad-read.sh` and runs a `--home`/`--store-path` `spawn` directly, once.
 - **`sql_sh_test.go`** runs the scripts against a real held lock
   (`holdLock`: a `sqlite3` shell in exclusive locking mode inside `BEGIN
   EXCLUSIVE`):
