@@ -29,6 +29,15 @@ func TestCursorRelayLockCannotExtendApprovalDeadline(t *testing.T) {
 	// Serial: the shared real-pane fixture changes HOME, PATH and tmux environment.
 	script := cursorfix.Scenario{SessionID: "lock-session", Requests: []json.RawMessage{relayFrame("locked", "session/request_permission", cursorfix.Permission("lock-session", "locked-tool", "execute"))}}
 	f, r, launch := newCursorPaneScenario(t, false, "", cursorPaneOptions{Script: &script, Relay: "on", Timeout: 2})
+	setupStore, e := store.Open(f.DBPath)
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() {
+		if e := setupStore.Close(); e != nil {
+			t.Error(e)
+		}
+	})
 	if _, e := f.API.SendKeys(api.SendKeysParams{InstanceID: launch.ID, Text: "delayed ack"}); e != nil {
 		t.Fatal(e)
 	}
@@ -41,9 +50,10 @@ func TestCursorRelayLockCannotExtendApprovalDeadline(t *testing.T) {
 	if _, e = db.Exec(`CREATE TRIGGER reject_ack BEFORE UPDATE OF delivered_at ON permission_requests WHEN NEW.delivered_at IS NOT NULL BEGIN SELECT RAISE(ABORT,'held ack'); END`); e != nil {
 		t.Fatal(e)
 	}
-	zero := int64(100)
-	if _, e = f.API.Decide(api.DecideParams{InstanceID: launch.ID, RequestToken: row.RequestToken, Decision: "allow", MaxWaitMs: &zero}); e != nil {
-		t.Fatal(e)
+	// b.5j8: record setup without the public call's incidental commit deadline.
+	// Public Decide is covered by TestCursorRelayFailedAckHasZeroRawBytes and pkg/api/decide_delivery_test.go.
+	if written, err := setupStore.DecideRelayRequest(launch.ID, row.RequestToken, "allow", "", store.WriterProcessDecide, time.Time{}, store.DefaultLockWait); err != nil || !written {
+		t.Fatalf("record setup allow: written=%v err=%v", written, err)
 	}
 	conn, e := db.Conn(context.Background())
 	if e != nil {
