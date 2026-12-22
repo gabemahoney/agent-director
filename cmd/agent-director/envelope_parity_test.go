@@ -101,14 +101,15 @@ func TestEnvelopeParityDroidCallerRules(t *testing.T) {
 		name, permission, want string
 		args                   []string
 		envKey, value, desc    string
+		setting                *droidfix.SettingRefusal
 	}
 	cases := []refusal{
 		{name: "allow", permission: "allow", want: "ErrPermissionsUnsupported"},
 		{name: "deny", permission: "deny", want: "ErrPermissionsUnsupported"},
 		{name: "ask", permission: "ask", want: "ErrPermissionsUnsupported"},
-		{name: "settings", want: "ErrSpawnDeniedFlag", args: []string{"--settings", "/caller/settings.json"}},
-		{name: "joined model", want: "ErrSpawnDeniedFlag", args: []string{"--model=model"}},
-		{name: "duplicate model", want: "ErrSpawnDeniedFlag", args: []string{"--model", "model", "--model", "other"}},
+		{name: "settings", want: "ErrSpawnDeniedFlag", args: []string{"--settings", "/caller/PRIVATE_SETTINGS.json"}},
+		{name: "joined model", want: "ErrSpawnDeniedFlag", args: []string{"--model=model"}, desc: "droid requires the split --model ID form; supply --model and its ID as separate arguments"},
+		{name: "duplicate model", want: "ErrSpawnDeniedFlag", args: []string{"--model", "model", "--model", "other"}, desc: "droid refuses duplicate --model; supply exactly one --model ID"},
 		{name: "positional", want: "ErrSpawnDeniedFlag", args: []string{"prompt"}},
 		{name: "rule field", want: "ErrTemplateMalformed"},
 	}
@@ -131,39 +132,76 @@ func TestEnvelopeParityDroidCallerRules(t *testing.T) {
 			cases = append(cases, refusal{name: key + "/" + label, want: "ErrReservedEnvKey", envKey: key, value: value, desc: desc})
 		}
 	}
+	for _, tc := range droidfix.SettingRefusals() {
+		cases = append(cases, refusal{name: tc.Name, want: tc.Error, args: tc.Template, desc: tc.Description, setting: &tc})
+	}
 	fakeDir := buildFakeTmux(t)
 	for _, mode := range []string{"spawn", "reuse", "make-template", "template", "template reuse"} {
 		for _, tc := range cases {
 			// Representative inherited inputs cover each refusal family;
 			// the full inventory is exercised on direct calls above.
 			inherited := strings.HasPrefix(mode, "template")
-			if inherited && tc.name != "settings" && tc.name != "ask" && tc.name != "rule field" &&
-				tc.envKey != "FACTORY_RUNTIME_SETTINGS_PATH" && tc.envKey != "PATH" && tc.envKey != "LD_PRIVATE_SENTINEL" {
+			agent := "droid"
+			if tc.setting != nil {
+				agent = tc.setting.Agent
+				if mode == "make-template" {
+					if !tc.setting.Save {
+						continue
+					}
+				} else if inherited != (tc.setting.Template != nil) {
+					continue
+				}
+			} else if inherited && tc.name != "settings" && tc.name != "ask" && tc.name != "rule field" &&
+				!strings.HasPrefix(tc.envKey, "FACTORY_RUNTIME_SETTINGS_") && tc.envKey != "PATH" && tc.envKey != "LD_PRIVATE_SENTINEL" {
 				continue
+			}
+			if tc.name == "settings" || tc.name == "positional" {
+				tc.desc = "droid refuses agent_args[0]; remove this argument and any following value; supply only --model ID"
+				if inherited || mode == "make-template" {
+					tc.desc = "droid refuses template agent_args[0]; use only split --model ID and the Template settings in docs/experimental.md"
+				}
 			}
 			if !inherited && tc.name == "rule field" {
 				continue
 			}
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
-				home, id, _ := seedRowOnSocket(t, "ended", apitest.WithAgent("droid"))
+				home, id, _ := seedRowOnSocket(t, "ended", apitest.WithAgent(agent))
 				before := rowColumns(t, home, id)
-				rules := apitest.SeedErrPermissionRulesRefused(t, directorDir(home))
-				if err := os.WriteFile(rules, []byte(droidfix.RuleSet("operator")), 0o600); err != nil {
-					t.Fatal(err)
+				dir := directorDir(home)
+				if agent == "opencode" {
+					if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[experimental]\nopencode = true\n"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					rules := apitest.SeedErrPermissionRulesRefused(t, dir)
+					if err := os.WriteFile(rules, []byte(droidfix.RuleSet("operator")), 0o600); err != nil {
+						t.Fatal(err)
+					}
 				}
 				verb, tool := "spawn", "spawn"
-				argv := []string{"--agent", "droid", "--cwd", home}
-				params := map[string]any{"agent": "droid", "cwd": home}
-				if mode == "reuse" || mode == "template reuse" {
+				argv := []string{"--agent", agent, "--cwd", home}
+				params := map[string]any{"agent": agent, "cwd": home}
+				reuse := mode == "reuse" || mode == "template reuse"
+				var retained map[string]string
+				if reuse {
+					token, _, storeID := launchIdentity(t, home, id)
+					droidfix.SeedOverlay(t, dir, storeID, token)
+					retained = n81Snapshot(t, filepath.Join(dir, "launch"))
 					argv = append(argv, "--instance-id", id, "--reuse-finished")
 					params["instance_id"], params["reuse_finished"] = id, true
 				}
 				agentArgs := tc.args
+				if tc.setting != nil && !inherited && mode != "make-template" {
+					agentArgs = tc.setting.Call
+				}
 				if agentArgs == nil {
 					agentArgs = []string{"--model", "model"}
 				}
 				if inherited {
-					fields := apitest.TemplateFields{Agent: "droid", AgentArgs: agentArgs}
+					fields := apitest.TemplateFields{Agent: agent, AgentArgs: agentArgs}
+					if tc.setting != nil {
+						fields.ExtraEnv = map[string]string{"CALLER_TAG": "PRIVATE_TEMPLATE"}
+					}
 					if tc.envKey != "" {
 						fields.ExtraEnv = map[string]string{tc.envKey: tc.value}
 					}
@@ -172,7 +210,7 @@ func TestEnvelopeParityDroidCallerRules(t *testing.T) {
 						fields.Agent, fields.AgentArgs = "", nil
 						params["agent_args"] = agentArgs
 					} else {
-						// Resolve Droid from the template, with no request override.
+						// Resolve the agent from the Template.
 						argv = argv[2:]
 						delete(params, "agent")
 					}
@@ -187,6 +225,9 @@ func TestEnvelopeParityDroidCallerRules(t *testing.T) {
 					params["template"] = "caller"
 					if tc.envKey == "PATH" {
 						argv = append(append(argv, "--"), agentArgs...)
+					} else if tc.setting != nil && tc.setting.Call != nil {
+						argv = append(append(argv, "--"), tc.setting.Call...)
+						params["agent_args"] = tc.setting.Call
 					}
 				} else {
 					if tc.envKey != "" {
@@ -211,13 +252,18 @@ func TestEnvelopeParityDroidCallerRules(t *testing.T) {
 				}
 				templatePath := filepath.Join(directorDir(home), "templates", "caller.toml")
 				templateBefore, _ := os.ReadFile(templatePath)
-				srv := startServe(t, home, "PATH="+fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"), "FAKE_TMUX_LOG="+filepath.Join(home, "fake-tmux.log"))
+				srv := startServe(t, home, fakeTmuxEnv(t, home, fakeDir)...)
 				t.Cleanup(srv.kill)
 				srv.initialize(t)
 				out, stderr, code := runSpawnCLI(t, home, fakeDir, append([]string{verb}, argv...)...)
+				reply := srv.callToolLine(t, tool, jsonOf(t, params))
+				srv.stop(t)
+				if tc.setting.DisclosesInput(out + "\n" + stderr + "\n" + reply + "\n" + srv.stderr.String()) {
+					t.Fatal("refusal disclosed a rejected input")
+				}
 				cli := assertOnlyEnvelope(t, out, stderr, code, tc.want)
-				mcp := srv.callTool(t, tool, jsonOf(t, params))
-				if mcp.Error == nil || mcp.Error.Code != -32000 || mcp.Error.Data.ErrName != tc.want ||
+				mcp := decodeMCPReply(t, reply)
+				if mcp.Result != nil || mcp.Error == nil || mcp.Error.Code != -32000 || mcp.Error.Data.ErrName != tc.want ||
 					mcp.Error.Data.ErrDescription != mcp.Error.Message ||
 					errnames.TrimNamePrefix(mcp.Error.Data.ErrName, mcp.Error.Message) != cli.ErrDescription {
 					t.Fatalf("CLI=%+v MCP=%+v", cli, mcp.Error)
@@ -225,8 +271,22 @@ func TestEnvelopeParityDroidCallerRules(t *testing.T) {
 				if tc.desc != "" && cli.ErrDescription != tc.desc {
 					t.Fatalf("description = %q; want %q", cli.ErrDescription, tc.desc)
 				}
-				if strings.Contains(out+stderr+mcp.Error.Message+mcp.Error.Data.ErrDescription, "PRIVATE_ENV_VALUE") {
-					t.Fatal("refusal disclosed the caller's environment value")
+				var envelope map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
+					t.Fatal(err)
+				}
+				for transport, raw := range map[string]json.RawMessage{"CLI": envelope["err_details"], "MCP": mcp.Error.Data.ErrDetails} {
+					if tc.setting == nil || tc.setting.Setting == "" {
+						if raw != nil {
+							t.Errorf("%s: %s gained err_details %s", transport, tc.want, raw)
+						}
+						continue
+					}
+					want := map[string]string{"setting": tc.setting.Setting, "reason": tc.setting.Reason}
+					var got map[string]string
+					if json.Unmarshal(raw, &got) != nil || !reflect.DeepEqual(got, want) {
+						t.Errorf("%s err_details = %s, want %v", transport, raw, want)
+					}
 				}
 				if !reflect.DeepEqual(rowColumns(t, home, id), before) || len(listIDs(t, home, fakeDir)) != 1 {
 					t.Fatal("caller refusal changed rows")
@@ -238,14 +298,84 @@ func TestEnvelopeParityDroidCallerRules(t *testing.T) {
 						t.Fatalf("refusal rewrote the inherited template: %v", err)
 					}
 				}
-				for _, rel := range []string{"launch", "templates/refused.toml"} {
-					if _, err := os.Stat(filepath.Join(directorDir(home), rel)); !os.IsNotExist(err) {
-						t.Fatalf("caller refusal created %s: %v", rel, err)
+				if reuse {
+					n81Unchanged(t, filepath.Join(dir, "launch"), retained)
+				} else if _, err := os.Stat(filepath.Join(dir, "launch")); !os.IsNotExist(err) {
+					t.Fatalf("refusal created launch files: %v", err)
+				}
+				for _, path := range []string{filepath.Join(dir, "templates", "refused.toml"), filepath.Join(home, ".claude.json"), filepath.Join(home, ".factory")} {
+					if _, err := os.Stat(path); !os.IsNotExist(err) {
+						t.Fatalf("caller refusal created %s: %v", path, err)
 					}
 				}
-				srv.stop(t)
 			})
 		}
+	}
+}
+
+// Exercise both wire encodings of a Template save, inheritance and override.
+// The API matrix owns the full ordered overlay with Guard and Rule Set.
+func TestEnvelopeParityDroidTemplateLaunch(t *testing.T) {
+	fakeDir := buildFakeTmux(t)
+	for _, transport := range []string{"CLI", "MCP"} {
+		t.Run(transport, func(t *testing.T) {
+			home := t.TempDir()
+			dir := directorDir(home)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			cfg := "[experimental]\ndroid = true\n[launch]\n" + droidfix.NewGuard(t).ConfigLine()
+			if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(cfg), 0600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"--reasoning-effort", "max", "--model", "claude-opus-5-5", "--autonomy-level", "off"}
+			var srv *serveSession
+			if transport == "CLI" {
+				argv := []string{"make-template", "--agent", "droid", "--name", "lane"}
+				for _, arg := range args {
+					argv = append(argv, "--agent-args", arg)
+				}
+				if _, stderr, code := runSpawnCLI(t, home, fakeDir, argv...); code != 0 {
+					t.Fatalf("make-template: %d, %s", code, stderr)
+				}
+			} else {
+				srv = startServe(t, home, fakeTmuxEnv(t, home, fakeDir)...)
+				t.Cleanup(srv.kill)
+				srv.initialize(t)
+				srv.callToolOK(t, "make_template", jsonOf(t, map[string]any{"name": "lane", "agent": "droid", "agent_args": args}))
+			}
+			for _, model := range []string{"claude-opus-5-5", "gpt-6.1-sol"} {
+				var override []string
+				if model != "claude-opus-5-5" {
+					override = []string{"--model", model}
+				}
+				var id string
+				if srv == nil {
+					id = spawnOKForAgent(t, home, fakeDir, "droid", append([]string{"--template", "lane", "--cwd", home, "--"}, override...)...)
+				} else {
+					params := map[string]any{"template": "lane", "cwd": home}
+					if override != nil {
+						params["agent_args"] = override
+					}
+					var result spawnResult
+					if err := json.Unmarshal([]byte(srv.callToolOK(t, "spawn", jsonOf(t, params))), &result); err != nil {
+						t.Fatal(err)
+					}
+					id = result.InstanceID
+				}
+				token, _, storeID := launchIdentity(t, home, id)
+				path := filepath.Join(dir, "launch", storeID, token, "droid-settings.json")
+				data, err := os.ReadFile(path)
+				want := `{"model":"` + model + `","reasoningEffort":"max","sessionDefaultSettings":{"autonomyLevel":"off"},"hooks":`
+				if err != nil || !strings.HasPrefix(string(data), want) {
+					t.Fatalf("overlay = %s, %v; want prefix %s", data, err, want)
+				}
+			}
+			if srv != nil {
+				srv.stop(t)
+			}
+			assertInvocationKinds(t, home, "new-session", "new-session")
+		})
 	}
 }
 

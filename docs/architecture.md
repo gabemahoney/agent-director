@@ -9473,21 +9473,23 @@ otherwise it offers the call alone. All paths refuse before writes or launch.
    └────┬────┘   Agent: the call's, else the template's, else none.
         │        AgentArgs: nil means caller supplied nothing
         │        (template wins, and Resolved records whose agent
-        │        the inherited list belongs to); non-nil replaces
-        │        wholesale and inherits nothing.
+        │        the non-empty inherited list belongs to). Non-nil
+        │        replaces the list wholesale. Droid keeps its own
+        │        Template's settings separately in either case.
         ▼
    (Opted-in explicit id: one ReadForReuse now; save its answer for
     argument eligibility and ApplyDefaults. No error returned here.)
         ▼
    ┌──────────┐   SRD §7.2: cwd shape/existence/type/enterable; relay_mode;
-   │ Validate │   agent (invalid, missing); inherited agent_args vs
-   └────┬─────┘   the agent; denied flags (Claude's list, CursorArgs, Codex's
-        │         argument check); allow/deny/ask
-        │         (codex/cursor refused); reserved env keys (HOME, then
+   │ Validate │   agent (invalid, missing), experimental switch, ownership
+   └────┬─────┘   of inherited agent_args, pane-only arguments and settings
+        │         or denied flags (Claude's list, CursorArgs, Codex's
+        │         argument check), allow/deny/ask (codex/cursor refused),
+        │         pane-only env exclusions, reserved env keys (HOME, then
         │         AGENT_DIRECTOR_*), malformed keys (empty, '=', NUL),
-        │         then effective-Cursor selection; explicit tmux session name. No
-        │         side effects on failure. See "The agent: resolution,
-        │         ownership and checks".
+        │         then effective-Cursor selection, explicit tmux session
+        │         name and required host credentials. No side effects on
+        │         failure. See "The agent: resolution, ownership and checks".
         ▼
    ┌────────────┐   SRD §7.3: UUID4 if no instance_id;
    │ ApplyDefaults│  <basename(cwd)>-<id[:8]> session name;
@@ -9578,14 +9580,19 @@ is "not given".
 is the call's, else the template's, else none; `Validate` refuses none.
 A template's `agent_args` belong to the template's agent. When `Resolve`
 inherits a non-empty template list (the call's `AgentArgs` is nil), it
-records the template's agent in `Resolved.InheritedArgsAgent`; a call
-that supplies its own list inherits nothing and leaves it empty. What
-counts as "supplied" differs by surface: Go and MCP honour an explicit
-empty list (the spawn gets no agent arguments, and is never refused for
-ownership), while the CLI (no arguments after `--`) and the TypeScript
-client (an empty array) send nothing, so the template's list is inherited
-when its agent is the spawn's and otherwise refused with
-`ErrAgentArgsMismatch`.
+records the template's agent in `Resolved.InheritedArgsAgent`. A call
+that supplies its own list replaces the whole list and leaves that field
+empty. Go and MCP honour an explicit empty list (the spawn gets no agent
+arguments and is never refused for ownership). The CLI (no arguments after
+`--`) and the TypeScript client (an empty array) send nothing, so a non-empty
+template list is inherited when its agent is the spawn's and otherwise
+refused with `ErrAgentArgsMismatch`.
+
+Only when the Template and resolved agent are both Droid does `Resolve`
+also keep the Template's original list in `Resolved.droidTemplateArgs`.
+The call can replace the model without dropping the Template's Effort or
+Autonomy Level. An explicit empty replacement leaves Droid without a model.
+Neither directive carries over to another agent.
 
 **Spawn's check order** (`spawn.Validate`, `internal/spawn/validate.go`),
 after `validateExplicitInstanceID`, `validateIdleScreenTimeout` and
@@ -9601,9 +9608,11 @@ template loading, and before any side effect:
    differs from the resolved agent are `ErrAgentArgsMismatch`; it names
    the template, both agents, and the two ways out (spawn the template's
    agent, or pass the call's own non-empty `agent_args`);
-6. `validateSpawnArgs`: pane-only agents use `ValidatePaneOnlySettings`,
-   checking model arguments (required for launches), relay `on` and permission
-   lists in that order; see [Per-agent launch composition](#per-agent-launch-composition).
+6. `validateSpawnArgs` calls `ValidatePaneOnlySettings` for pane-only agents.
+   It checks model arguments (required for launches) and any Droid Template
+   settings before refusing relay `on`, then permission lists. OpenCode
+   accepts only a model.
+   See [Per-agent launch composition](#per-agent-launch-composition).
    For other agents, denied arguments give `ErrSpawnDeniedFlag`.
    Claude print is checked on the full original list before extraction;
    exact denied long tokens owned as values always refuse. A verified
@@ -9707,15 +9716,35 @@ argument check, its settings, its environment and its pre-trust) and
 never assembles an argv elsewhere.
 Resume's per-call permission path is owned by [Resume](#resume).
 
-Droid's adapter consumes the validated model directive and composes the
-program plus `--settings` and an AD-owned overlay path. **Must use:** both
-`Launch` and `reuseChangeAndLaunch` follow request validation → launch token →
+Droid's adapter consumes the validated model and Template settings and
+composes the program plus `--settings` and an AD-owned overlay path.
+**Must use:** fresh spawn (`Launch`) and finished-ID reuse
+(`reuseChangeAndLaunch`) follow request validation → launch token →
 `ResolveDroidGuard` → `ResolveDroidRules` → pure composition →
-`PrepareLaunchFiles` → row/session work. Guard and Rule Set refusals precede
-any row insert/reset, session, trust entry or launch-file write; reuse keeps
-the old records and files. The shared per-user tmux socket directory may
-already exist and is outside that guarantee. Launch-file preparation retains
-its own error and rollback behavior below.
+`PrepareLaunchFiles` → row/session work. Argument, Guard and Rule Set refusals
+precede any row insert/reset, session, trust entry or launch-file write.
+Refused reuse keeps the old records and files. The shared per-user tmux
+socket directory may already exist and is outside that guarantee. Launch-file
+preparation retains its own error and rollback behavior below.
+
+Launches and Template saves must use `validateDroidArgs` in
+`internal/spawn/droidsettings.go`. At launch, `readDroidArgs` checks the
+[Template and call](#the-agent-resolution-ownership-and-checks) separately
+for allowed options and split form. Only the Template may supply
+`--reasoning-effort` and `--autonomy-level`. After requiring a model,
+`validateDroidArgs` calls `droidSettings.validate` to check the Effort value,
+then the Autonomy Level value, then the resolved model's acceptance of the
+Effort. Only success fills `Resolved.droidSettings`. The row records just
+`--model ID` in `agent_args`.
+
+Model compatibility checks must reuse `droidSettings.validate` and the
+single Effort Table, `droidEfforts`, in the same file. Lookup matches
+canonical IDs exactly and runs only with an Effort. [`ErrAgentSettingRefused`](experimental.md#refusals)
+distinguishes an incompatible model from an unlisted one. The table comes
+from Droid 1.5.0's `droid exec --help`. When checking a new version, rebuild
+it from that version's help. Join **Available Models** to **Model details**
+by display name, keeping even IDs that accept none of the supported Efforts.
+Launches never probe help or read Droid's managed-settings cache.
 
 `ResolveDroidGuard` (`internal/spawn/droidguard.go`) is the single pre-write
 Guard boundary. It reads `[launch] droid_secret_paths_file` once per launch,
@@ -9740,13 +9769,21 @@ stand-in and register restoration, without overlapping seam-changing tests.
 Built-CLI tests retain production selection.
 
 **Must use:** `droidOverlay` in `droidlaunch.go` owns every overlay key, in
-order: `model`, optional checked `permissionRules`, then `hooks`.
-`composeDroid` performs no I/O: `ComposedLaunch.Files` describes
-`droid-settings.json`, embedding `Resolved.DroidRules` unchanged and selecting
-`Resolved.DroidProgram` when rules were checked. Hooks set `hooksDisabled`
-false and contain one `PreToolUse` matcher `*`, with one `command` hook and
-`timeout: 60`. No credentials, caller-controlled settings, autonomy or
-permission bypass enter the overlay.
+the order `model`, `reasoningEffort`, `sessionDefaultSettings`,
+`permissionRules`, `hooks`. `composeDroid` takes the model and settings only
+from validated `Resolved.droidSettings`. It omits unset settings, preserving
+the exact overlay bytes when neither is set. `sessionDefaultSettings`, when
+present, holds only `autonomyLevel`. With a checked Rule Set, `composeDroid` embeds
+`Resolved.DroidRules` unchanged as `permissionRules` and selects
+`Resolved.DroidProgram`. Otherwise it omits `permissionRules`.
+Hooks set `hooksDisabled` false and contain one `PreToolUse` matcher `*`
+with one `command` hook and `timeout: 60`.
+
+`composeDroid` describes the private `droid-settings.json` in
+`ComposedLaunch.Files` without I/O. The program receives only
+`--settings <overlay>`. No credentials, caller-controlled settings or permission
+bypass enter the overlay. Only the Template can set autonomy or reasoning
+Effort. agent-director writes nothing to `~/.factory`.
 
 The command uses the [stable tool-guard form](#guard-decision-boundary-reusable-component).
 Every argv word uses `statusShellQuote`'s POSIX single quoting. The complete
@@ -10670,6 +10707,8 @@ template directory or file, in this order:
    then relay `on`, then permission lists. Cursor parses its arguments and
    refuses permission lists; Codex refuses permission lists. See
    [Per-agent launch composition](#per-agent-launch-composition).
+   For Droid, this step checks form and known values. Even with a model,
+   it defers Effort compatibility to launch.
 4. `ValidateExtraEnv(env, agent)`: the pane-only per-agent control exclusions,
    then `HOME`, the `AGENT_DIRECTOR_` prefix and malformed keys; refusals use
    `ErrReservedEnvKey`.
@@ -12652,11 +12691,11 @@ Codex arguments already refused by `Validate`. The complete request passes
 `spawn.CheckCreateSize` with the production tmux client before launch files,
 pre-trust or `ResetForReuse`; a refusal is `ErrInvalidFlags` with the prior
 row unchanged. See [Launch identity](#launch-identity) for size accounting.
-After launch-file preparation,
-`spawn.RunPreTrust` runs for the new request's cwd and extra env, following
-this call's own `no_pre_trust`. It never refuses; its outcome is the
-result's `pre_trust`. A reset that then loses its race leaves the
-trust entry written, which is harmless.
+After launch-file preparation, `spawn.RunPreTrust` takes the new request's
+cwd, extra env and `no_pre_trust`. It never refuses the launch. Pane-only
+reuse always reports [`pre_trust` as `skipped`](#workspace-trust-pre-write).
+If the reset loses its race, any Claude Code trust entry written stays in
+place. This is harmless because the entry only marks the folder trusted.
 
 **Must use:** every reuse path uses `ReadForReuse`, `ResetForReuse` and
 `RestoreAfterFailedReuse`, passing the examined snapshot and raw
@@ -12796,33 +12835,31 @@ created or one you trust?" modal the first time it sees a new cwd. The
 modal blocks before `SessionStart` fires, so a Spawn into a fresh cwd
 sits in `pending` until something answers the modal.
 
-Every launch attempts the selected agent's pre-trust through one shared step,
+**Must use:** any launch path, current or future, must call
 `spawn.RunPreTrust(agent, carried, cwd, extraEnv, off, cfg)` in
-`internal/spawn/pretrust.go`. For a Claude agent it is
-`spawn.PreTrust(cwd, extraEnv, off, cfg)`, the write of `.claude.json`
-that most of this section describes; for a Codex agent it writes nothing
-(see "The Codex half" below). Cursor carries composition's `failed` for the
-unsupported attempt or `skipped` for `NoPreTrust`; it grants no validated trust,
-reads/writes no native auth/config and adds no bypass. `ComposeLaunch` and
-reuse's reset save the call's choice; `ComposeRelaunch` uses the saved value.
-Resume move/restore preserve it, and reuse's `RawLife` restoration restores
-the prior value on a guarded failure. Only the next spawn/reuse replaces the
-choice. Mandatory reporting, readiness and permission/question policy are
-independent of this best-effort outcome. A
-plain `spawn` (`spawn.Launch`, with the resolved cwd, extra env and
-`NoPreTrust`), a reuse (`reuseChangeAndLaunch` in
-`pkg/api/spawn_reuse.go`, with the new request's cwd, extra env and this
-call's `NoPreTrust`) and `resume` (`resumeLaunch` in
-`pkg/api/resume.go`, with the row's cwd, extra env and recorded
-`NoPreTrust`). Each passes the loaded config's `[pre_trust]` table
-(`config.PreTrust`) as `cfg`, which sets the lock wait (see "Config lock"
-below). **Must use:** any launch path, current or future,
-pre-trusts by calling `spawn.RunPreTrust`, which picks the agent's
-step; do not call `PreTrust` or `preTrustCwd` from a launch path
-directly or write `.claude.json` any other way. The step returns a
-`PreTrustOutcome` (`ok`, `skipped`, `failed`) and never returns an
-error; every caller carries it into its result as `pre_trust` (see "The
-`pre_trust` result field" below).
+`internal/spawn/pretrust.go`. It returns a `PreTrustOutcome` (`ok`, `skipped`
+or `failed`), never an error. Callers report it as `pre_trust`. The outcome
+doesn't affect mandatory reporting, readiness or how the agent handles
+permissions and questions.
+
+- Pane-only launches always return `skipped`, regardless of `no_pre_trust`.
+  They grant no trust and write no trust file.
+- For Claude Code, `spawn.PreTrust(cwd, extraEnv, off, cfg)` attempts to
+  write the trust entry in `.claude.json` unless the caller opted out.
+  Launch paths must never call `PreTrust` or `preTrustCwd` directly or
+  write `.claude.json` another way.
+- For Codex, the step reports the outcome used to compose the command
+  line and writes nothing (see "The Codex half" below).
+- For Cursor, agent-director doesn't support ACP pre-trust. Composition
+  supplies `failed` by default or `skipped` on opt-out. The step grants no
+  trust or approval, leaves native auth and config unread and unchanged,
+  and adds no bypass.
+
+Plain spawn (`spawn.Launch`) and reuse (`reuseChangeAndLaunch` in
+`pkg/api/spawn_reuse.go`) pass the new request's resolved cwd, extra env
+and `NoPreTrust`. Resume (`resumeLaunch` in `pkg/api/resume.go`) takes
+all three from the row. Each passes the loaded `[pre_trust]` table
+(`config.PreTrust`) as `cfg` to set the lock wait (see "Config lock" below).
 
 Placement: pre-trust runs after every check that can refuse the launch
 without a write, and immediately before the write that begins the
@@ -12831,19 +12868,14 @@ compose and `--settings` synthesis), the reset for a reuse (after its
 pre-check, lookup and new-name pre-check, token and `ComposeLaunch`),
 the move to `pending` for `resume` (after its guards, transcript search,
 control-character check, socket resolution, pre-launch lookup, token and
-`ComposeRelaunch`). A launch refused before pre-trust writes no trust
-entry. A launch refused after it (a `spawn` whose insert collides with a
-row inserted by a race after its collision pre-check, a reuse
-whose reset finds the row changed or gone or fails in the store, a
-`resume` whose move finds the row changed or gone) leaves the entry
-written, which is harmless: it only marks the folder trusted. Because pre-trust runs before the launch-start
-write, it never lengthens the window between the launch start and the
-create.
+`ComposeRelaunch`). A refusal before pre-trust writes no trust entry.
+If the insert, reset or move then fails, any Claude Code trust entry
+already written stays in place. This is harmless because the entry only
+marks the folder trusted. Running pre-trust before the launch-start write
+keeps it out of the interval between launch start and session creation.
 
-The step resolves the target `.claude.json` (`claudeJSONFor`) from the
-launch's extra env `CLAUDE_CONFIG_DIR` only, never agent-director's
-environment. A spawn's or reuse's extra env already holds an
-inherited value (below):
+For Claude Code, `claudeJSONFor` looks up `CLAUDE_CONFIG_DIR` only in the
+launch's extra env, which already includes any inherited value.
 
 - Absent or empty: the operator's `~/.claude.json`, from
   agent-director's own nonempty absolute `HOME` through `layout.HomeDir`.
@@ -13056,38 +13088,27 @@ a different lock. A Claude Code write on that path can still drop the
 trust entry, and the agent may then stop at the folder-trust prompt.
 
 `no_pre_trust` (`--no-pre-trust` on the CLI, `SpawnParams.NoPreTrust` in
-Go) opts out for callers that
-explicitly want the human-in-the-loop trust dialog — e.g. spawning into
-a directory handed in by an untrusted caller. The flag defaults off, so
-pre-trust is the default behavior. With the opt-out, `PreTrust` attempts
-nothing, touches no file and prints nothing.
+Go) defaults to false. Set it to leave folder trust to the human, for
+example when an untrusted caller supplies the directory. On opt-out,
+`PreTrust` touches no file and prints nothing.
 
-The choice is recorded on the row at the spawn's pending insert
-(`no_pre_trust`, see [internal/store](#internalstore)), and every
-`resume` until the next spawn or reuse honours it: `resume` passes the recorded
-`NoPreTrust` as `off`, so over an opt-out it attempts no pre-trust and
-writes no trust entry. The move to `pending` and the restore after a
-failed launch keep the column, so a retry after a restored launch
-failure honours it too. `resume` has no pre-trust parameter, and no
-resume parameter or setting turns pre-trust back on over a recorded
-opt-out; the next spawn or reuse supplies a new choice. Rows from before this release carry the column's default
-(pre-trust allowed), so their `resume` pre-trusts whatever their
-original spawn chose.
+`ComposeLaunch` records the caller's choice in the row's `no_pre_trust`
+field ([internal/store](#internalstore)), even for pane-only launches.
+The pending insert or reuse reset saves it. Reuse always takes the new
+call's choice, even when it keeps the same life. If a failed reuse restores
+the previous `RawLife`, it restores the previous choice too.
 
-A reuse is a new spawn call: it pre-trusts through the same shared step
-by its own call's `no_pre_trust`, whatever an earlier launch chose, and its
-reset records that choice on the row (SR-18.13, SR-22.6), including when
-it keeps the life. Every `resume` until the next spawn or reuse follows
-it. A failed reuse's applied restore writes the previous choice back.
+Pane-only agents cannot resume. For the other agents, `ComposeRelaunch`
+uses the saved choice and `resume` passes it as `off`. No resume parameter
+or setting overrides it. The move to `pending` and any restore after
+failure preserve it for retries. Rows predating the column use its default
+(pre-trust allowed).
 
-Pre-trust is best effort on both verbs: a failure never fails the
-launch. When the write cannot be made (the launch's
-`CLAUDE_CONFIG_DIR` is set but not an absolute path, or the resolved
-file does not exist, as on a fresh Claude Code install or a fresh
-`CLAUDE_CONFIG_DIR`, or it cannot be read, parsed or written, or its
-lock cannot be taken, stays held by another process through the
-`lock_wait_seconds` wait, was held too long to write under, or was taken
-over by another process before the write), `PreTrust` returns `failed` and
+For Claude Code, `PreTrust` can fail if `CLAUDE_CONFIG_DIR` is unusable
+or the file is missing (as on a fresh install), unreadable, invalid or
+unwritable. It also fails if it cannot acquire the lock within
+`lock_wait_seconds`, holds it too long or loses it before the write.
+In each case `PreTrust` returns `failed` and
 prints one line to stderr (`preTrustWarn`): `agent-director: pre-trust
 failed for <path> (<reason>); the agent may stop at Claude Code's
 folder-trust prompt`, with the reason "file does not exist" for a
@@ -13104,34 +13125,25 @@ value other than the launch's `CLAUDE_CONFIG_DIR`. The launch
 proceeds, and the agent may wait at the trust dialog.
 
 **The `pre_trust` result field.** Every successful `spawn` and `resume`
-result carries `pre_trust`, always exactly one of three values:
+result carries one of three values.
 
-- `ok`: the folder trust took effect (Claude: the entry was written to
-  `.claude.json`; Codex: the launch carries the folder trust and the
-  hook-trust bypass).
-- `skipped`: pre-trust was off for this launch, so nothing was attempted.
-  For `spawn`, a reuse included, the caller passed `no_pre_trust`. For
-  `resume`, the row records that the latest spawn or reuse
-  opted out; this holds until the next spawn or reuse, including a retry after a launch failure
-  whose row was restored.
-- `failed`: pre-trust was attempted and the entry was not written (the
-  `.claude.json` file is missing, or could not be read, parsed or
-  written, its lock held by another process included, or the launch's
-  `CLAUDE_CONFIG_DIR` is set but not an absolute path, so no file
-  was touched). The launch still proceeds, and the agent may stop at
-  Claude Code's folder-trust prompt. For Codex: the extra env's
-  `CODEX_HOME` is set but not an absolute path, and the launch carries
-  neither the folder trust nor the bypass.
+- `ok` means Claude Code's trust entry was written to `.claude.json` or
+  the Codex command line carries folder trust and the hook-trust bypass.
+- `skipped` means no pre-trust was attempted. Pane-only launches always
+  skip without granting trust or writing a trust file, regardless of
+  `no_pre_trust`. Other agents skip when the spawn or reuse caller opts
+  out, or when `resume` reads that opt-out from the row.
+- `failed` means Claude Code's trust entry could not be written, a relative
+  `CODEX_HOME` prevented both trust and the bypass for Codex, or ACP
+  pre-trust was unsupported for Cursor.
 
-A `failed` pre-trust never fails the launch; a launch that fails returns
-its error, not a result. The value is the `PreTrustOutcome` the shared
-step returned, carried unchanged into the result by both verbs
-(`string(outcome)` in `pkg/api`'s `runSpawn`, `reuseChangeAndLaunch` and
-`resumeLaunch`);
-it is never recomputed from the file. The standard-error warning line
-above is printed only for `failed`, uses the same word, and is for humans
+A `failed` outcome never stops a launch. If the launch itself fails,
+the caller gets only the error. Both verbs return the shared step's
+`PreTrustOutcome` unchanged (`string(outcome)` in `pkg/api`'s `runSpawn`,
+`reuseChangeAndLaunch` and `resumeLaunch`). They never recompute it
+from the file. Only `failed` prints a warning to standard error for humans
 at the CLI. Callers read the field on every surface (CLI, MCP, Go,
-TypeScript); standard error never reaches an MCP caller. The field is
+TypeScript). Standard error never reaches an MCP caller. The field is
 declared in the manifest's `spawn` and `resume` result fields (with its
 allowed values), as Go `SpawnResult.PreTrust` and `ResumeResult.PreTrust`
 (a plain `string`; `pkg/api` exports no type or constant for it) and as
@@ -23521,12 +23533,10 @@ store errors. Full detail shapes and advice belong in the
   agent's next applied hook clears it (SessionStart moves the row to
   `waiting`, a UserPromptSubmit to `working`). `unreported` never replaces
   a `provenance_conflict` note.
-- Every successful launch reports `pre_trust` (`ok`, `skipped` or
-  `failed`). agent-director never pre-trusts over an opt-out: a spawn,
-  reuse included, follows its own call's `no_pre_trust`, and `resume`
-  follows the choice recorded by the latest spawn or reuse, until the
-  next spawn or reuse; a row from before this release has pre-trust allowed, the
-  column's default (see [Workspace-trust pre-write](#workspace-trust-pre-write)).
+- Every successful launch reports [`pre_trust`](#workspace-trust-pre-write)
+  (`ok`, `skipped` or `failed`). Pane-only launches always report `skipped`.
+  Other agents skip when the spawn or reuse caller sets `no_pre_trust`.
+  Resume honors the latest saved choice.
   A result without `pre_trust` comes from a binary older than this
   release.
 - A reuse starts a fresh conversation with no memory of the old conversation.
@@ -25023,6 +25033,7 @@ than `go test ./...`.
   finds it there for the bundled `/opt/skills` copy.
 - Copies all of `test/driver/` to `/opt/driver/`: the driver, its prompt,
   `db-reset.sh`, `platform-env.sh`, and the helpers cases call (`sql.sh`,
+  [`ad-read.sh`](architecture-test-harness.md#cli-reads-in-docker-cases-reusable-driver-helper),
   `pane-hook.sh` and the Docker hook pattern's stand-ins).
 - Bakes the previous release under `/opt/previous-release` (see
   [The baked previous release](#the-baked-previous-release)).
@@ -25075,7 +25086,9 @@ before anything is installed.
    - removes `~/.config/agent-director/state.db` + WAL/SHM, then that database's
      lease directory without following lease links, pruning its parent only
      when empty and preserving sibling stores' leases;
-   - calls `agent-director list` to rebuild the store at the binary's
+   - calls its sibling
+     [`ad-read.sh list`](architecture-test-harness.md#cli-reads-in-docker-cases-reusable-driver-helper)
+     to rebuild the store at the binary's
      current schema version (a fresh DB is created directly at that
      version, not migrated up from v1). It exits 1 if that fails.
 
@@ -25372,6 +25385,17 @@ temp-dir plan and a fake `db-reset.sh`, with no store or `sqlite3`; the
     vacuously.
   - `TestBareSqlite3Detection` pins which forms the guard flags and which
     it lets through.
+  - `TestNoBareReadVerbsInCasesOrDriver` rejects direct reads in cases and
+    driver scripts. `TestBareReadVerbDetection`, `TestReadGuardSources` and
+    `TestLiteralReadVerbDetection` pin shell wrappers, source selection and
+    JS/Python literal calls.
+- **`ad_read_test.go`** checks busy-only retries, the three-attempt minimum,
+  retries past it while the default time bound lasts, verbatim final
+  output/status, the single retry summary, argument preservation and refusal
+  of invalid timeouts or unsupported verbs before invoking the CLI.
+- **`busy_send_claude_test.go`** includes
+  `TestBusySendClaudeReadsRetryStoreBusy`, which checks busy-then-success
+  reads through the sourced `state()` and `delivery()` helpers.
 - **`sql_sh_test.go`** runs the scripts against a real held lock
   (`holdLock`: a `sqlite3` shell in exclusive locking mode inside `BEGIN
   EXCLUSIVE`):
@@ -26917,9 +26941,9 @@ The TLA+ model check has no workflow and no CI hook. It is an on-demand
 check that runs only through `make tla`, on the fast tier by default (see
 [Model check (`make tla`)](#model-check-make-tla)).
 
-No workflow runs `test/driver-scripts/` either: the guard against a bare
-`sqlite3` in a case, the `sql.sh` lock tests and the driver's re-run test
-run in `make test-sandbox` (see
+No workflow runs `test/driver-scripts/` either. Its guards against bare
+`sqlite3` and CLI reads in cases and driver scripts, the `sql.sh` lock tests,
+the `ad-read.sh` tests and the driver's re-run test run in `make test-sandbox` (see
 [Store access from a case: `sql.sh`](#store-access-from-a-case-sqlsh-reusable-driver-helper)).
 
 ### Audit standard
@@ -27476,6 +27500,7 @@ In-process tests install `Path` through the launch selector seam; built CLI
 tests use the real Guard. For real path decisions, reuse
 [toolguardfix's decoys](#toolguardfix-decoy-paths-reusable-test-fixture).
 Reuse `RuleSet(id)` for valid rules and `ReadEnv(t, path)` for environment captures; the package comment documents the same fixture.
+See [Droid settings and refusals](architecture-test-harness.md#droid-settings-and-refusals-reusable-test-fixtures).
 
 ### codexfix: Codex's own files and launch command (reusable test fixture)
 

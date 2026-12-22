@@ -22,10 +22,12 @@ type SpawnResult struct {
 	// Nondeterministic when SpawnParams.InstanceID was empty — a
 	// UUID4 is minted per call.
 	InstanceID string `json:"instance_id"`
-	// PreTrust is what the launch's folder-trust pre-trust did, always one
-	// of three values (SR-22.6):
+	// PreTrust reports the launch's folder-trust outcome (SR-22.6).
+	// Pane-only agents always report skipped, regardless of NoPreTrust;
+	// no trust grant or trust-file write.
 	// Cursor grants no trust: failed by default (ACP pre-trust unsupported),
 	// skipped with NoPreTrust; never ok. Permission policy is independent.
+	// For Claude Code and Codex the three outcomes are:
 	//   - "ok": the folder trust took effect (a claude agent: the entry was
 	//     written to .claude.json; a codex agent: the launch carries the
 	//     folder trust and the hook-trust bypass).
@@ -151,7 +153,7 @@ func runSpawnWithReuseStore(s *store.Store, collisions spawn.CollisionChecker, r
 			(reused.row.State == "ended" || reused.row.State == "missing") && reused.row.Agent != r.Agent
 	}
 	if err := spawn.Validate(&r); err != nil {
-		return SpawnResult{}, err
+		return SpawnResult{}, withAgentSettingDetails(err)
 	}
 	if r.Agent == config.AgentClaude && r.Delivery == nil {
 		return SpawnResult{}, deliveryMissingError("spawn of agent claude", r.Template != "")
@@ -301,8 +303,10 @@ func hasControlChar(id string) bool {
 // config key or environment variable supplies one. Agent_args inherited from
 // a template belong to the template's agent: a spawn of another agent that
 // supplies no AgentArgs of its own is refused with ErrAgentArgsMismatch, and a
-// supplied list, an empty one included, replaces the template's and is never
-// refused for its owner. A codex agent launches the interactive Codex program
+// supplied list, an empty one included, replaces the template's list. A
+// matching pane-only Template keeps its own settings listed in
+// docs/experimental.md even when the call replaces its model.
+// A codex agent launches the interactive Codex program
 // in the same tmux session, with the same row, labels and delivery contract as
 // a claude one; the agent-independent refusals below apply to it, and agent-director's own
 // per-launch settings (hooks, hook trust, the typing setting) are passed on its
@@ -363,6 +367,11 @@ func hasControlChar(id string) bool {
 //     is off; enable its [experimental] flag before spawning it.
 //   - ErrModelMissing: a pane-only launch has no --model ID after template
 //     resolution; supply one explicit model in the form the agent requires.
+//   - ErrAgentSettingRefused: [AgentSettingRefusedDetails] gives the setting
+//     and reason. For unknown_value, fix the setting in the Template.
+//     For not_accepted_by_model or acceptance_unknown, choose a model known
+//     to accept the setting or change the Template. An unchanged retry is
+//     refused again. Nothing is launched or written.
 //   - ErrHostCredentialMissing: a required host credential is unset or empty;
 //     set it in agent-director's own environment and restart an MCP server
 //     after changing it. Nothing is written or launched.
@@ -394,11 +403,12 @@ func hasControlChar(id string) bool {
 //     initial prompt. Unsupported or malformed Cursor arguments are refused;
 //     remove the named argument and any owned value, then retry. Explicit mode is established through
 //     ACP before prompt admission; later runtime failures are asynchronous.
-//     Pane-only agents accept only one split --model with a nonempty model ID
-//     in the form the agent requires: a subscription or provider-qualified ID.
-//     Malformed or duplicate model options, --model=ID, custom-model IDs, a
-//     wrong or missing provider and every other argument (including task text)
-//     are refused without echoing rejected values. No model at all is ErrModelMissing.
+//     A pane-only call accepts only one split --model with a nonempty
+//     subscription or provider-qualified ID as the agent requires. A matching
+//     Template can also supply the settings listed in docs/experimental.md.
+//     Malformed or duplicate options, --model=ID, custom-model IDs, a wrong
+//     or missing provider and all other arguments (including task text) are
+//     refused without echoing values. No model at all is ErrModelMissing.
 //   - ErrPermissionsUnsupported: a codex, cursor or pane-only spawn carries
 //     Permissions allow, deny or ask entries (merged with the template's).
 //     Empty lists are allowed.

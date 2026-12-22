@@ -54,36 +54,48 @@ func validateLaunchIdentity(storeID, token string) error {
 	return nil
 }
 
-// DroidModel accepts only the lane's split --model ID directive. No values or
-// positional task text are included in diagnostics.
-func DroidModel(args []string, required bool) (string, error) {
-	model := ""
-	for i := 0; i < len(args); i++ {
+// readDroidArgs reads one source at a time. Both take a split --model ID,
+// but only a Template can set the Effort or Autonomy Level. Check form here
+// and defer values until the launch model is known or the Template is saved.
+// Never include an unrecognized argument or a supplied value in diagnostics.
+func readDroidArgs(args []string, template bool) (droidSettings, error) {
+	var settings droidSettings
+	for i := 0; i < len(args); i += 2 {
 		option := args[i]
-		if option != "--model" {
-			if strings.HasPrefix(option, "--model=") {
-				return "", fmt.Errorf("%w: droid requires the split --model ID form; supply --model and its ID as separate arguments", ErrSpawnDeniedFlag)
+		var target *string
+		switch {
+		case option == "--model":
+			target = &settings.model
+		case template && option == "--reasoning-effort":
+			target = &settings.effort
+		case template && option == "--autonomy-level":
+			target = &settings.autonomyLevel
+		case strings.HasPrefix(option, "--model="):
+			return droidSettings{}, fmt.Errorf("%w: droid requires the split --model ID form; supply --model and its ID as separate arguments", ErrSpawnDeniedFlag)
+		default:
+			if template {
+				return droidSettings{}, fmt.Errorf("%w: droid refuses template agent_args[%d]; use only split --model ID and the Template settings in docs/experimental.md", ErrSpawnDeniedFlag, i)
 			}
-			// An unrecognized argument may contain a value, even when it
-			// starts with a dash. Identify its position, never echo its text.
-			return "", fmt.Errorf("%w: droid refuses agent_args[%d]; remove this argument and any following value; supply only --model ID", ErrSpawnDeniedFlag, i)
+			return droidSettings{}, fmt.Errorf("%w: droid refuses agent_args[%d]; remove this argument and any following value; supply only --model ID", ErrSpawnDeniedFlag, i)
 		}
-		if model != "" {
-			return "", fmt.Errorf("%w: droid refuses duplicate --model; supply exactly one --model ID", ErrSpawnDeniedFlag)
+		if *target != "" {
+			if option == "--model" {
+				return droidSettings{}, fmt.Errorf("%w: droid refuses duplicate --model; supply exactly one --model ID", ErrSpawnDeniedFlag)
+			}
+			return droidSettings{}, fmt.Errorf("%w: duplicate Template setting at agent_args[%d]; supply each setting only once", ErrSpawnDeniedFlag, i)
 		}
 		if i+1 == len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "-") || strings.IndexByte(args[i+1], 0) >= 0 || !utf8.ValidString(args[i+1]) {
-			return "", fmt.Errorf("%w: droid --model requires a nonempty ID that is not an option; supply --model ID", ErrSpawnDeniedFlag)
+			if option == "--model" {
+				return droidSettings{}, fmt.Errorf("%w: droid --model requires a nonempty ID that is not an option; supply --model ID", ErrSpawnDeniedFlag)
+			}
+			return droidSettings{}, fmt.Errorf("%w: Template setting at agent_args[%d] requires a separate nonempty value that is not an option", ErrSpawnDeniedFlag, i)
 		}
-		i++
-		model = args[i]
-		if strings.HasPrefix(model, DroidCustomModelPrefix) {
-			return "", fmt.Errorf("%w: droid --model refuses the custom-model selector; supply a subscription model ID", ErrSpawnDeniedFlag)
+		*target = args[i+1]
+		if option == "--model" && strings.HasPrefix(settings.model, DroidCustomModelPrefix) {
+			return droidSettings{}, fmt.Errorf("%w: droid --model refuses the custom-model selector; supply a subscription model ID", ErrSpawnDeniedFlag)
 		}
 	}
-	if required && model == "" {
-		return "", fmt.Errorf("%w: agent droid requires --model ID; supply exactly one explicit subscription model", ErrModelMissing)
-	}
-	return model, nil
+	return settings, nil
 }
 
 func droidProgram(cfg config.Config) string {
@@ -93,16 +105,30 @@ func droidProgram(cfg config.Config) string {
 	return "droid"
 }
 
-// droidOverlay is the one owner of the Droid overlay's keys (b.s8e SR-3):
-// model, optional checked permissionRules, then the required Guard hooks.
-// This amends b.7tx SR-2.3 and b.i4t SR-3.1: no credentials, caller-controlled
-// settings, autonomy, sandbox, other hooks or permission bypass.
+// droidOverlay owns the keys in order: model, reasoningEffort,
+// sessionDefaultSettings, permissionRules, hooks (b.bhh SR-3.2).
+//
+// Droid receives an AD-owned JSON overlay through native `--settings`. It
+// contains the explicit primary `model`, the Template's `reasoningEffort` and
+// `sessionDefaultSettings.autonomyLevel` when the Template sets them (b.bhh SRD
+// SR-3), a `hooks` object holding exactly agent-director's Guard and, when the
+// operator configures a Rule Set, a `permissionRules` object holding exactly
+// the checked Rule Set. It contains no credentials, caller-controlled settings
+// or other keys: no sandbox, other hooks, permission bypass, or autonomy or
+// reasoning setting other than the Template's.
 type droidOverlay struct {
-	Model string `json:"model"`
+	Model                  string                `json:"model"`
+	ReasoningEffort        string                `json:"reasoningEffort,omitempty"`
+	SessionDefaultSettings *droidSessionDefaults `json:"sessionDefaultSettings,omitempty"`
 	// PermissionRules is Resolved.DroidRules as checked; encoding a compact
 	// json.Marshal output again leaves its bytes unchanged.
 	PermissionRules json.RawMessage `json:"permissionRules,omitempty"`
 	Hooks           droidGuardHooks `json:"hooks"`
+}
+
+// Without an override, Droid uses its own session default for autonomy.
+type droidSessionDefaults struct {
+	AutonomyLevel string `json:"autonomyLevel"`
 }
 
 type droidGuardHooks struct {
@@ -128,17 +154,23 @@ func composeDroid(r Resolved, program string) ([]string, []LaunchFile, error) {
 	if r.droidGuard == nil || len(r.droidGuard.entries) == 0 || r.droidGuard.command == "" {
 		return nil, nil, droidGuardRefusal(0, guardUnchecked)
 	}
-	model, err := DroidModel(r.AgentArgs, true)
-	if err != nil {
-		return nil, nil, err
+	settings := r.droidSettings
+	if settings.model == "" {
+		return nil, nil, fmt.Errorf("%w: validate the launch model before composition", ErrModelMissing)
+	}
+	var defaults *droidSessionDefaults
+	if settings.autonomyLevel != "" {
+		defaults = &droidSessionDefaults{AutonomyLevel: settings.autonomyLevel}
 	}
 	dir, err := LaunchDirectory(r.LaunchStoreID, r.LaunchToken)
 	if err != nil {
 		return nil, nil, err
 	}
 	content, err := json.Marshal(droidOverlay{
-		Model:           model,
-		PermissionRules: r.DroidRules,
+		Model:                  settings.model,
+		ReasoningEffort:        settings.effort,
+		SessionDefaultSettings: defaults,
+		PermissionRules:        r.DroidRules,
 		Hooks: droidGuardHooks{
 			HooksDisabled: false,
 			PreToolUse: []droidGuardMatcher{{

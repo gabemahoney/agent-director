@@ -45,6 +45,7 @@ export {
   ErrExperimentalAgentDisabled,
   ErrAgentCapabilityUnsupported,
   ErrModelMissing,
+  ErrAgentSettingRefused,
   ErrHostCredentialMissing,
   ErrPermissionRulesRefused,
   ErrLaunchGuardRefused,

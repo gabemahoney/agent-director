@@ -60,17 +60,18 @@ func launchAgentError(agent string) error {
 //     fields. Checks the composed exec size and NUL representation, including
 //     Cursor's store path, before files, pre-trust or the insert. A composition
 //     or preflight failure writes nothing; the API maps preflight to ErrInvalidFlags.
-//  3. Pre-trusts the cwd through RunPreTrust with step 2's row extra env, off
-//     when NoPreTrust: for a claude agent PreTrust, waiting for a held lock
-//     on .claude.json for at most cfg's effective
-//     pre_trust.lock_wait_seconds; for a codex agent the
-//     outcome step 2 carried, with no file touched (best effort; a failure
-//     never fails the spawn, SR-22.6).
+//  3. Calls RunPreTrust with step 2's row extra env. Pane-only launches
+//     always skip regardless of NoPreTrust, with no trust grant or trust-file
+//     write. Other agents skip with NoPreTrust. Otherwise Claude Code's
+//     PreTrust waits for a held lock on .claude.json for at most cfg's
+//     effective pre_trust.lock_wait_seconds. Codex and Cursor report the
+//     outcome step 2 carried without touching a trust file. A pre-trust
+//     failure never fails the spawn (SR-22.6).
 //  4. INSERTs step 2's row with the launch start (one read of now, in
 //     milliseconds), the token, the socket and the launch owner, this
 //     process as CurrentLaunchOwner reads it through pc (b.kdf); the row
-//     carries the NoPreTrust choice step 3 used, so it records what the
-//     latest spawn did until the next spawn or reuse; every resume follows it
+//     records the NoPreTrust choice until the next spawn or reuse. Agents
+//     that support resume follow that choice on every resume
 //     (SR-22.2, SR-3.3, SR-5.2, SR-22.6). Between the insert and the create
 //     there is only in-process work (SR-13.4).
 //  5. Creates the session and labels it through CreateAndLabel, on the
@@ -112,11 +113,12 @@ func launchAgentError(agent string) error {
 // identity recorded. On an insert collision ErrInstanceIdCollision surfaces
 // (the TOCTOU fallback of the pre-check).
 //
-// On success Launch returns the instance id and the outcome of the step 3
-// pre-trust exactly as RunPreTrust reported it: PreTrustSkipped when
-// NoPreTrust is set (no file touched), otherwise PreTrustOK or
-// PreTrustFailed (SR-22.6 "The field"). Every error path returns its error
-// and no outcome.
+// On success Launch returns the instance id and RunPreTrust's outcome
+// (SR-22.6 "The field"). Pane-only launches always return PreTrustSkipped
+// regardless of NoPreTrust, with no trust grant or trust-file write.
+// Other agents return PreTrustSkipped with NoPreTrust. Otherwise Cursor
+// returns PreTrustFailed and Claude Code and Codex return PreTrustOK or
+// PreTrustFailed. Every error path returns its error and no outcome.
 //
 // Launch does not wait for the agent to come up. Report-in or an eligible
 // Codex Start's Readiness Move can end pending; readiness supplies no session

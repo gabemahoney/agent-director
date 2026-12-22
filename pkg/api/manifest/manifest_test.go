@@ -649,7 +649,7 @@ func TestSpawnHasAllSRDErrorNames(t *testing.T) {
 		"ErrRelayModeInvalid", "ErrSpawnDeniedFlag", "ErrReservedEnvKey", "ErrInvalidFlags", "ErrInstanceIdCollision",
 		"ErrTmuxSessionNameInvalid", "ErrTmuxNotAvailable", "ErrTmuxSessionCreate", "ErrTmuxUnresponsive", "ErrTmuxSessionConflict",
 		"ErrAgentMissing", "ErrAgentInvalid", "ErrAgentArgsMismatch", "ErrPermissionsUnsupported", "ErrTemplateAgentMissing", "ErrTemplateUnreadable",
-		"ErrExperimentalAgentDisabled", "ErrModelMissing", "ErrAgentCapabilityUnsupported", "ErrHostCredentialMissing", "ErrCantSend", "ErrPermissionRulesRefused", "ErrLaunchGuardRefused", "ErrDeliveryUnsupported", "ErrDeliveryMissing")
+		"ErrExperimentalAgentDisabled", "ErrModelMissing", "ErrAgentSettingRefused", "ErrAgentCapabilityUnsupported", "ErrHostCredentialMissing", "ErrCantSend", "ErrPermissionRulesRefused", "ErrLaunchGuardRefused", "ErrDeliveryUnsupported", "ErrDeliveryMissing")
 	conflict := goDocErrorBulletText(t, "Spawn", "ErrTmuxSessionConflict")
 	for _, phrase := range []string{`after "duplicate session"`, "the new row is ended"} {
 		if !strings.Contains(conflict, phrase) {
@@ -747,10 +747,11 @@ func TestResumeHasSRDErrorNames(t *testing.T) {
 // ErrCantSend for an Agent Default of an agent busy send does not cover (SR-9.2),
 // and ErrDeliveryUnsupported for delivery on a non-Claude Template, or
 // ErrDeliveryMissing for a named Claude Template without it (b.7ff), and
-// ErrStoreOpen when the templates directory needs unusable HOME (b.maz).
+// ErrStoreOpen when the templates directory needs unusable HOME (b.maz), and
+// ErrAgentSettingRefused for an unknown Template setting value (b.bhh).
 func TestMakeTemplateHasErrorNames(t *testing.T) {
 	assertErrorNames(t, "make-template", "MakeTemplate", true, "ErrStoreOpen", "ErrExperimentalAgentDisabled", "ErrAgentCapabilityUnsupported", "ErrTemplateNameUnsafe", "ErrTemplateExists",
-		"ErrTemplateMalformed", "ErrReservedEnvKey", "ErrTemplateAgentMissing", "ErrPermissionsUnsupported", "ErrSpawnDeniedFlag", "ErrCantSend", "ErrDeliveryUnsupported", "ErrDeliveryMissing")
+		"ErrTemplateMalformed", "ErrReservedEnvKey", "ErrTemplateAgentMissing", "ErrPermissionsUnsupported", "ErrSpawnDeniedFlag", "ErrAgentSettingRefused", "ErrCantSend", "ErrDeliveryUnsupported", "ErrDeliveryMissing")
 }
 
 // TestSendKeysHasInteractErrorNames pins send-keys' to exactly SR-1.7's seven

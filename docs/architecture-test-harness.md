@@ -6,6 +6,48 @@ Tests that change process-wide overrides must run serially and restore them
 with `t.Cleanup`.
 Child helpers set their own lease-directory override when one is needed.
 
+## CLI reads in Docker cases (reusable driver helper)
+
+`test/driver/ad-read.sh` supplies the harness's shared CLI read boundary.
+
+**Must use:** every `get`, `status`, `get-many`, `list`, `get-delivery` and
+`get-force` call in a case or driver helper runs through `ad-read.sh VERB ...`,
+including polls, diagnostics and reference-store initialization. Testplan commands use
+`/opt/driver/ad-read.sh`; driver files, including JavaScript and Python,
+resolve it beside themselves. Helpers that source a shared setup
+(`busy-send-claude.sh` or `cursor-owned-launch.sh`) use the `$ad_read` it sets,
+so checkout and installed layouts both work.
+
+The [caller contract](caller-contract.md#bounded-recovery-on-state-reads)
+allows store reads to return `ErrStoreBusy` with no result. The helper retries
+only a failed call whose last stderr line beginning `{` has
+`err_name: ErrStoreBusy`. Retries are immediate, without sleeps.
+Success or any other error returns immediately.
+
+It gives up only after both at least 3 attempts and `AD_READ_BUSY_SECONDS`
+seconds (default 10) have elapsed. The setting accepts nonnegative whole
+seconds; 0 keeps the three-attempt minimum. The bound allows one extra second
+for whole-second timing, and never interrupts a call in progress. An invalid
+`AD_READ_BUSY_SECONDS` exits 2 before agent-director runs. Other or missing
+verbs print usage and exit 2 before agent-director runs.
+
+Arguments pass through unchanged to the `agent-director` on PATH; cases
+selecting an installed binary prepend its directory to PATH. Stdout, final
+stderr and exit status are the last call's, verbatim. Only if it retried,
+one stderr line precedes the last call's output:
+`ad-read: retried N ErrStoreBusy refusals; first: <envelope>`.
+`N` is attempts minus one; the first refusal's envelope is copied verbatim.
+Error assertions parse the last line beginning `{`, not all stderr.
+
+`TestNoBareReadVerbsInCasesOrDriver` in `test/driver-scripts/sqlite_guard_test.go`
+enforces this boundary for shell calls in cases and driver scripts and literal
+CLI process calls in JS/Python drivers and testplan `python`, `js`, `ts` and
+`mjs` fences. Dynamic commands still need review. See the
+[driver-script tests](architecture.md#store-access-from-a-case-sqlsh-reusable-driver-helper)
+for behavioral coverage. The guard runs in `make test-sandbox`; alone inside
+the isolated job described in docs/engineering-guide.md §10 "Build and test commands":
+`go test ./test/driver-scripts/ -run '^TestNoBareReadVerbsInCasesOrDriver$' -count=1`.
+
 ## Zero-wait execution budget views (reusable test fixtures)
 
 - Public Client tests MUST reuse the 30 s incidental zero-wait default for `Get`, `GetMany`, `List`, `Status` and `GetPermission` in the `pkg/api` test binary; normal builds use production timing.
@@ -41,6 +83,54 @@ fixtures: it holds ForkLock through close to prevent ETXTBSY from sibling forks.
 The leaf packages `codexfix` and `droidfix` keep equivalent locks locally.
 `codexfix` imports no test-support package and retains its existing TOML/UUID
 dependencies; `droidfix` is standard-library-only.
+
+## Droid settings and refusals (reusable test fixtures)
+
+Use temporary homes, isolated configuration and synthetic captures. Never
+read host settings or dump the process environment. See the
+[fake Droid program and Guard](architecture.md#droidfix-the-fake-droid-program-reusable-test-fixture).
+
+**Go** ([`droidfix`](../internal/testsupport/droidfix/droidfix.go))
+
+- API [spawn and reuse](../pkg/api/spawn_reuse_launch_test.go),
+  [make-template](../pkg/api/make_template_agent_test.go) and
+  [CLI/MCP parity](../cmd/agent-director/envelope_parity_test.go) tests must
+  use `droidfix.SettingRefusals`. The table pairs rejected arguments, values
+  and models with independently defined errors. Extend it for new cases.
+  Only `Save` rows apply to make-template.
+- [API refusal tests](../pkg/api/spawn_agent_test.go), including
+  [advice checks](../pkg/api/advice_follow_agent_test.go), and
+  [CLI/MCP parity tests](../cmd/agent-director/envelope_parity_test.go)
+  must use `(*droidfix.SettingRefusal).DisclosesInput` to scan all output
+  for `PRIVATE_` markers and model IDs from the Template and call. Join
+  separate streams, replies and logs with newlines so adjacent text cannot
+  hide a standalone `auto`. A nil row checks only markers.
+- [API reuse fixtures](../pkg/api/spawn_reuse_fixture_test.go) and CLI/MCP
+  parity tests must use `droidfix.SeedOverlay` to write the prior launch's
+  private overlay. It returns the path so tests can check that refused
+  reuse leaves the file intact.
+- API tests comparing overlays and checker inputs across launches must use
+  `(*droidfix.Program).CallsFrom`. It reads recorded calls from a zero-based
+  index without rereading earlier inputs.
+
+**TypeScript** ([smoke helpers](../pkg/ts-bun-client/test/internal/helper.ts)
+for [spawn and reuse](../pkg/ts-bun-client/test/smoke/spawn.test.ts)
+and [make-template](../pkg/ts-bun-client/test/smoke/make-template.test.ts))
+
+- Both suites must use `configureDroidRules` to seed the Guard's Path List
+  and configuration in `withTempHome`. Supply a Rule Set only for tests
+  that need the native rules check.
+- Spawn tests and `badSettingTemplates` must use `settingRefusal`. It
+  independently defines the expected `ErrAgentSettingRefused` class,
+  description and details for the four setting/reason pairs. Make-template
+  tests get these expectations through `badSettingTemplates`.
+- Both suites must use `badSettingTemplates` to check that malformed settings
+  and unknown values cause the same refusal on save and on spawn or reuse
+  with a hand-edited Template.
+- Both suites must use `expectPaneOnlyRefusal` to check the class, verb
+  (`spawn` for reuse), error name, details, expected description when supplied
+  and message format. It also checks that no planted private value appears
+  in the message.
 
 ## Codex goal-query and mixed-reader fixtures (reusable test fixtures)
 

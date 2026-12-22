@@ -50,6 +50,11 @@
     "description": ""
   },
   {
+    "name": "ErrAgentSettingRefused",
+    "package": "spawn",
+    "description": "A Template setting was refused. err_details gives the setting and reason. For unknown_value, fix the setting in the Template. For not_accepted_by_model or acceptance_unknown, choose a model known to accept the setting or change the Template. An unchanged retry is refused again. Nothing was written or launched."
+  },
+  {
     "name": "ErrHostCredentialMissing",
     "package": "spawn",
     "description": "A required host credential is unset or empty in agent-director's own environment; the launch refuses before mutation."

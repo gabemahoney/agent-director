@@ -524,8 +524,8 @@ export interface SpawnParams extends AgentDefaultParams {
      * `agent`; with neither, the spawn is refused with `ErrAgentMissing`. An unrecognized value is
      * refused with `ErrAgentInvalid`. A template's `agent_args` belong to the template's agent
      * and are refused with `ErrAgentArgsMismatch` when the spawn's agent differs, unless this call
-     * passes its own non-empty `agent_args`. The
-     * row records it for life; `get` and `list` show it.
+     * passes its own non-empty `agent_args`. An empty array counts as omitted.
+     * The row records the agent for life. `get` and `list` show it.
      */
     agent?: string;
     /** Explicit instance id (UUID4 minted when absent). */
@@ -559,7 +559,10 @@ export interface SpawnParams extends AgentDefaultParams {
      */
     extra_env?: Record<string, string>;
     /**
-     * Pass-through argv to the agent's program. Claude always refuses `--settings`,
+     * An omitted or empty list inherits the Template's arguments. A non-empty list
+     * replaces them but keeps a matching pane-only Template's settings listed in
+     * docs/experimental.md. A pane-only call can supply only a split `--model ID`.
+     * Claude always refuses `--settings`,
      * `--output-format` and print (`-p`/`--print`, parsed clusters included). Session
      * selectors and owned values are refused except on a finished-agent switch:
      * removed tokens appear in `dropped_args`; the agent starts fresh and resumes nothing.
@@ -587,9 +590,11 @@ export interface SpawnParams extends AgentDefaultParams {
      * folder trust and the hook-trust bypass on the launch's command line (no file is
      * written). Cursor grants no trust: default false reports `failed` (ACP
      * pre-trust unsupported); true reports `skipped`. Permission policy is independent.
-     * The choice is recorded on the row until the next spawn or reuse,
-     * and every `resume` follows it. The result then reports
-     * `pre_trust: "skipped"`. Default false.
+     * Pane-only agents always report `"skipped"`, regardless of `no_pre_trust`;
+     * no trust grant or trust-file write. Pane-only rows cannot resume.
+     * The row records the choice until the next spawn or reuse. Setting this
+     * option gives `pre_trust: "skipped"` on spawn and on every supported
+     * `resume`. Default false.
      */
     no_pre_trust?: boolean;
     /** Explicit tmux session name. Auto-derived when absent. */
@@ -633,6 +638,8 @@ export interface SpawnResult {
     /** The id the new Spawn is tracked under. */
     instance_id: string;
     /**
+     * Pane-only agents always report `"skipped"`, regardless of `no_pre_trust`;
+     * no trust grant or trust-file write.
      * Cursor grants no trust: `"failed"` by default (ACP pre-trust unsupported),
      * `"skipped"` with `no_pre_trust`; never `"ok"`. Permission policy is independent.
      * For Claude/Codex, what the launch's folder-trust pre-trust did. `"ok"`: the folder trust took effect
@@ -871,6 +878,10 @@ export interface GetResult {
     tmux_session_name: string;
     /** The tmux socket the row's launch uses; omitted when the row has no recorded socket. */
     tmux_socket?: string | null;
+    /**
+     * Recorded launch arguments. Pane-only Template settings may be delivered
+     * separately and omitted from this list.
+     */
     agent_args: string[];
     relay_mode: string;
     /**
@@ -1674,7 +1685,13 @@ export interface MakeTemplateParams extends AgentDefaultParams {
     agent?: string;
     /** Default relay mode: "on" | "off" | "" (inherit). */
     relay_mode?: string;
-    /** Default agent argv. Per-call `agent_args` replaces wholesale. Cursor uses the same supported argument subset as spawn; unsupported forms return `ErrSpawnDeniedFlag` before writing. */
+    /**
+     * Default arguments. Non-empty per-call `agent_args` replaces the list but
+     * keeps a matching pane-only Template's settings listed in docs/experimental.md.
+     * A pane-only Template may leave its model for spawn to supply. Cursor uses
+     * the same supported argument subset as spawn. Unsupported forms return
+     * `ErrSpawnDeniedFlag` before writing.
+     */
     agent_args?: string[];
     /**
      * Env-var overrides to bake in. A key spawn would refuse is refused here with

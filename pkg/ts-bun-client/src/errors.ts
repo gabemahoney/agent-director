@@ -402,7 +402,7 @@ export class ErrSystemInstallDisappeared extends AgentDirectorError {
 // ---------------------------------------------------------------------------
 // Catalog-derived error subclasses
 //
-// One subclass per entry in pkg/api/errnames/catalog.json (69 entries).
+// One subclass per entry in pkg/api/errnames/catalog.json.
 // Bodies are empty: subclass identity is the sole value-add over the base class.
 // The factory (errorFromEnvelope) at the bottom of this file maps err_name
 // strings to these constructors.
@@ -428,6 +428,8 @@ export class ErrExperimentalAgentDisabled extends AgentDirectorError {}
 export class ErrAgentCapabilityUnsupported extends AgentDirectorError {}
 /** The pane-only launch has no explicit model. */
 export class ErrModelMissing extends AgentDirectorError {}
+/** A Template setting was refused. `errDetails` gives the setting and reason. For `unknown_value`, fix the setting in the Template. For `not_accepted_by_model` or `acceptance_unknown`, choose a model known to accept the setting or change the Template. An unchanged retry is refused again. Nothing was written or launched. */
+export class ErrAgentSettingRefused extends AgentDirectorError {}
 /** A required host credential is unset or empty in agent-director's environment. */
 export class ErrHostCredentialMissing extends AgentDirectorError {}
 /** The operator's configured permission rules for the launch were refused; retrying without an operator change gives the same result. */
@@ -673,8 +675,7 @@ type ErrConstructor = new (
 
 /**
  * Lookup table from err_name strings (from the agent-director error envelope)
- * to their typed constructor. Derived from pkg/api/errnames/catalog.json — 66
- * entries.
+ * to their typed constructor. Derived from pkg/api/errnames/catalog.json.
  *
  * This is the most-grepped table in the project; keep it readable and in
  * alphabetical order within each package group.
@@ -691,6 +692,7 @@ const ERROR_TABLE = {
   ErrExperimentalAgentDisabled,
   ErrAgentCapabilityUnsupported,
   ErrModelMissing,
+  ErrAgentSettingRefused,
   ErrHostCredentialMissing,
   ErrPermissionRulesRefused,
   ErrLaunchGuardRefused,

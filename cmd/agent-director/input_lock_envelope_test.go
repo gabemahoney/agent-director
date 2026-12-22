@@ -71,8 +71,8 @@ func TestVXOInputLockErrorsCLIMCP(t *testing.T) {
 				srv := startServe(t, home, fakeTmuxEnv(t, home, fakeDir)...)
 				t.Cleanup(srv.kill)
 				srv.initialize(t)
-				// serveSession's usual reply type omits err_details; decode this
-				// response with ToolErrorData to check the complete wire payload.
+				// Decode with ToolErrorData to compare the entire payload with
+				// the CLI, including the decoded err_details object.
 				if _, err := fmt.Fprintf(srv.in, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":%q,"arguments":%s}}`+"\n", mcp.ToolName(verb), jsonOf(t, params)); err != nil {
 					t.Fatal(err)
 				}

@@ -117,6 +117,8 @@ func errorName(err error) string {
 		return "ErrLaunchGuardRefused"
 	case errors.Is(err, ErrModelMissing):
 		return "ErrModelMissing"
+	case errors.Is(err, ErrAgentSettingRefused):
+		return "ErrAgentSettingRefused"
 	case errors.Is(err, ErrAgentCapabilityUnsupported):
 		return "ErrAgentCapabilityUnsupported"
 	case errors.Is(err, ErrExperimentalAgentDisabled):

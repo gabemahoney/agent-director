@@ -41,8 +41,8 @@ func ParentIDFromEnv() string {
 // Row carries the request fields the row records (instance id, cwd, session
 // name, agent args, relay mode, labels, extra env with a claude launch's
 // inherited CLAUDE_CONFIG_DIR added (launchExtraEnv), timeout override), the
-// request's NoPreTrust (the choice the caller passes to RunPreTrust, so the
-// row records what the launch did, SR-22.6), the parent id from the
+// request's NoPreTrust (the choice passed to RunPreTrust even for pane-only
+// launches, which always skip, SR-22.6), the parent id from the
 // caller's AGENT_DIRECTOR_INSTANCE_ID ("" is stored as NULL), the Launch's
 // coverage (LaunchCoverage, the same decision as the settings' hooks) and the
 // Template the call named, as Resolve loaded it ("" is stored as NULL; SR-2.1).

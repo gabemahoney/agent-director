@@ -265,12 +265,15 @@ func reuseLostRace(rs reuseStore, instanceID string, examined RowSnapshot) error
 //     writes, with the parent id from the caller's AGENT_DIRECTOR_INSTANCE_ID.
 //     A failure writes nothing.
 //  5. Pre-trust (spawn.RunPreTrust) for the new request's cwd and the extra
-//     env the reset writes (step 4's), by the call's own NoPreTrust, after every check that refuses without a
-//     write and before the reset. For a claude agent it is spawn.PreTrust,
-//     waiting for a held lock on .claude.json for at most the config's
-//     effective pre_trust.lock_wait_seconds (b.kr4); for a codex agent it
-//     touches no file and reports the outcome the composition carried (the
-//     argv was built for it), printing the one warning only for failed.
+//     env the reset writes (step 4's), after every check that refuses without
+//     a write and before the reset. Pane-only agents always report skipped
+//     regardless of NoPreTrust, with no trust grant or trust-file write.
+//     Other agents skip when the call sets NoPreTrust. Otherwise, for a
+//     claude agent, spawn.PreTrust waits for a held lock on .claude.json
+//     for at most the config's effective pre_trust.lock_wait_seconds (b.kr4).
+//     For a codex agent, RunPreTrust touches no file and reports the outcome
+//     the composition carried (the argv was built for it), printing the one
+//     warning only for failed.
 //     Best effort: it never refuses, and its outcome is the result's
 //     pre_trust.
 //     Cursor carries failed (unsupported, no grant), or skipped for this

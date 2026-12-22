@@ -90,7 +90,8 @@ func parseSpawnFlags(args []string) (pkgapi.SpawnParams, error) {
 	// flag.FlagSet.Args() returns a non-nil empty slice when nothing
 	// follows the `--` separator. Treat "no trailing args" as "not
 	// supplied" so spawn.Resolve's nil-falls-back-to-template branch
-	// fires; non-empty trailing args replace the template wholesale.
+	// fires. Non-empty trailing args replace the list but keep the matching
+	// pane-only Template's settings listed in docs/experimental.md.
 	// Mirrors the TmuxSessionNameSupplied sentinel pattern above.
 	if rest := fs.Args(); len(rest) > 0 {
 		p.AgentArgs = rest
@@ -756,7 +757,7 @@ func makeTemplateFlagSet(p *pkgapi.MakeTemplateParams, labelKVs *map[string]stri
 	fs.Var(newStringSlice(allow), "allow", "permissions.allow entry (repeatable)")
 	fs.Var(newStringSlice(deny), "deny", "permissions.deny entry (repeatable)")
 	fs.Var(newStringSlice(ask), "ask", "permissions.ask entry (repeatable)")
-	fs.Var(newStringSlice(agentArgs), "agent-args", "single agent arg (repeatable; replaces template's array wholesale at spawn time)")
+	fs.Var(newStringSlice(agentArgs), "agent-args", "one default agent argument (repeatable). Spawn arguments replace the list but keep a matching pane-only Template's settings listed in docs/experimental.md")
 	fs.BoolVar(&p.Overwrite, "overwrite", false, "replace any existing template atomically (default false preserves O_EXCL create-only)")
 	fs.Var(optionalStringValue{&p.Delivery}, "delivery", "A Template naming claude requires delivery busy_send or typed on this call; other named agents leave it out")
 	fs.Var(optionalStringValue{&p.SendMode}, "send-mode", sendModeUsage)

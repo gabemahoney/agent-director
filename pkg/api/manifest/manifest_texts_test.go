@@ -23,6 +23,7 @@ type textCase struct {
 	verb, param, field string
 	own                bool
 	beforeContext      bool
+	prefix, exact      string
 	c                  apitest.DescCase
 }
 
@@ -56,6 +57,10 @@ func preTrustField(skippedWhy string) apitest.DescCase {
 // with no CLI-only spelling (b.ia3); and each integer count param stating that
 // a negative value is refused (b.c4n).
 func manifestTextCases() []textCase {
+	agentArgsMustNot := []string{
+		"Droid", "OpenCode", "effort", "reasoningEffort", "autonomy", "autonomy_level", "autonomyLevel",
+		"overlay", "pass-through", "verbatim",
+	}
 	cases := []textCase{
 		{verb: "sweep", own: true, c: apitest.DescFindMissingGrace()},
 		{verb: "sweep", own: true, c: apitest.DescFindMissingManifest()},
@@ -181,11 +186,17 @@ func manifestTextCases() []textCase {
 			"spawn the id again with reuse_finished (--reuse-finished on the CLI) and the row's agent")},
 		{verb: "kill", c: tokens("live-row step 6 names the row's agent, which get shows",
 			"otherwise spawn with reuse_finished (--reuse-finished on the CLI) and the row's agent, which get shows; callers whose ids agent-director mints spawn fresh.")},
-		{verb: "make-template", param: "agent_args", c: apitest.DescCase{Name: "per-call spelling",
-			Require: []string{"Per-call agent_args (on the CLI, spawn's arguments after --) REPLACES"}, Forbid: []string{"--agent-args", "--claude-args"}}},
-		{verb: "spawn", param: "agent_args", c: apitest.DescCase{Name: "pass-through for supported agents",
-			Require: []string{"Pass-through argv to the agent program, one argument per array element", "Claude refuses --settings, --output-format and print (-p/--print, clusters included)", "Session selectors/owned values are refused except on a finished-agent switch", "Exact denied long tokens owned as values always refuse"},
-			Forbid:  []string{"after the supervisor's own flags"}}},
+		{verb: "make-template", param: "agent_args", prefix: "Default launch arguments for the Template.",
+			c: apitest.DescCase{Name: "Template defaults and per-call spelling",
+				Require: []string{"Per-call agent_args (on the CLI, spawn's arguments after --) REPLACES"},
+				MustNot: agentArgsMustNot,
+				Forbid:  []string{"--agent-args", "--claude-args"}}},
+		{verb: "spawn", param: "agent_args", prefix: "Launch arguments, one argument per array element.",
+			c: apitest.DescCase{Name: "launch arguments and restrictions",
+				Require: []string{"Claude refuses --settings, --output-format and print (-p/--print, clusters included)",
+					"Session selectors/owned values are refused except on a finished-agent switch", "Exact denied long tokens owned as values always refuse"},
+				MustNot: agentArgsMustNot,
+				Forbid:  []string{"after the supervisor's own flags"}}},
 		{verb: "spawn", param: "agent_args", c: tokens("codex refusals",
 			"For a codex agent, refused (ErrSpawnDeniedFlag): a Codex subcommand in command position", "--remote, --remote-auth-token-env",
 			"-c/--config keys at, above or under hooks, tui.disable_paste_burst, features.hooks or its alias features.codex_hooks",
@@ -194,8 +205,10 @@ func manifestTextCases() []textCase {
 		{verb: "spawn", param: "agent_args", c: apitest.DescCase{Name: "no second flag added, repeats not dropped",
 			Require: []string{"agent-director adds --no-alt-screen to run Codex inline. It adds no second --no-daemon, --no-alt-screen, --dangerously-bypass-hook-trust (pre-trust ok) or --enable write_stdin_approval when the arguments already carry one before any --; Codex rejects a flag the arguments themselves repeat."},
 			Forbid:  []string{"is dropped", "A repeated --no-daemon"}}},
-		{verb: "get", field: "agent_args", c: apitest.DescCase{Name: "verbatim argv, no placement claim",
-			Require: []string{"Verbatim argv passed through to the agent program."}, Forbid: []string{"--settings", "after the supervisor's own flags"}}},
+		{verb: "get", field: "agent_args", exact: "Recorded launch arguments. Pane-only Template settings may be delivered separately and omitted from this list.",
+			c: apitest.DescCase{Name: "recorded arguments may omit separately delivered settings",
+				MustNot: agentArgsMustNot,
+				Forbid:  []string{"--settings", "after the supervisor's own flags"}}},
 	}
 	for _, p := range []string{"allow", "deny", "ask"} {
 		cases = append(cases, textCase{verb: "spawn", param: p, c: apitest.DescCase{Name: "array, repeatable flag on the CLI",
@@ -417,6 +430,12 @@ func TestManifestTextCases(t *testing.T) {
 			}
 			if tc.beforeContext {
 				text = strings.Split(text, " context (object)")[0]
+			}
+			if tc.prefix != "" && !strings.HasPrefix(text, tc.prefix) {
+				t.Errorf("%s = %q, want prefix %q", site, text, tc.prefix)
+			}
+			if tc.exact != "" && text != tc.exact {
+				t.Errorf("%s = %q, want %q", site, text, tc.exact)
 			}
 			apitest.AssertAgentTextCase(t, site, text, tc.c)
 		})

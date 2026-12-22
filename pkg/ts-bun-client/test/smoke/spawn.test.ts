@@ -20,13 +20,13 @@ import { withTempHome } from "../internal/tempHome.js";
 import {
   runHelper, privateTmuxSocket, fakeTmuxCalls, withProcessEnv, CLAUDE_JSON, trustEntry, seedOuterParent,
   homeStore, openClient, rejection, spawnClaude, expectAgentNotCovered,
-  FAKE_TMUX_BIN,
+  FAKE_TMUX_BIN, badSettingTemplates, configureDroidRules, expectPaneOnlyRefusal, settingRefusal, type PaneOnlyRefusal,
 } from "../internal/helper.js";
 import {
   ErrSpawnDeniedFlag, ErrCwdMissing, ErrInvalidFlags, ErrInstanceIdCollision, ErrAgentMissing, ErrAgentInvalid, AgentDirectorError,
   ErrLaunchGuardRefused, ErrPermissionRulesRefused, ErrPermissionsUnsupported, ErrTemplateMalformed, ErrReservedEnvKey,
-  ErrInvalidNotes, ErrStoreOpen,
-  type SpawnParams,
+  ErrInvalidNotes, ErrStoreOpen, ErrModelMissing, ErrAgentArgsMismatch, ErrTemplateAgentMissing,
+  type Client, type SpawnParams,
 } from "../../src/index.js";
 import { GLOBAL_FLAGS } from "../../src/internal/argv.js";
 
@@ -122,20 +122,9 @@ const operatorRules = {
     match: { prefix: ["tail"] }, tests: { match: ["tail x"], noMatch: ["head x"] } }],
 };
 
-/** Operator config only; returning its path lets the same client observe edits. */
-function configureDroidRules(home: string, rules = operatorRules): string {
-  const dir = path.dirname(homeStore(home));
-  fs.mkdirSync(dir, { recursive: true });
-  const guard = runHelper("seed-droid-guard", { root: path.join(home, "guard-fixture") });
-  const file = path.join(dir, "rules.json");
-  fs.writeFileSync(file, JSON.stringify(rules));
-  fs.writeFileSync(path.join(dir, "config.toml"), `[experimental]\ndroid = true\n[launch]\ndroid_rules_path = ${JSON.stringify(file)}\n${guard.config}`);
-  return file;
-}
-
 test.each([false, true])("spawn: configured Guard give a sanitized typed refusal (reuse=%s)", async (reuse) => {
   await withTempHome(async (home) => {
-    configureDroidRules(home);
+    configureDroidRules(home, operatorRules);
     fs.writeFileSync(path.join(home, "guard-fixture", "secret-paths.txt"), "# comment\n\nPRIVATE_GUARD_ENTRY\n");
     const store = homeStore(home);
     const id = `droid-rules-${crypto.randomUUID().slice(0, 8)}`;
@@ -198,14 +187,20 @@ test.each([false, true])("spawn: configured rules give a sanitized typed refusal
   });
 }, 20_000);
 
-const droidCallerCases: {
-  name: string; params: Partial<SpawnParams>; error: typeof AgentDirectorError; description?: string;
-}[] = [
+type DroidCase = PaneOnlyRefusal & { name: string; params: Partial<SpawnParams>; call?: Partial<SpawnParams> };
+
+const droidCallerCases: DroidCase[] = [
   ...(["allow", "deny", "ask"] as const).map((key) => ({ name: key, params: { [key]: ["Bash"] }, error: ErrPermissionsUnsupported })),
   ...[
     ["settings", ["--settings", "/caller/settings.json"]],
+    ["resume shorthand", ["-r", "PRIVATE_SESSION"]],
+    ["other flag", ["--auto", "PRIVATE_LEVEL"]],
     ["joined model", ["--model=model"]],
     ["duplicate model", ["--model", "model", "--model", "other"]],
+    ["missing model value", ["--model"]],
+    ["empty model value", ["--model", ""]],
+    ["option-like model", ["--model", "-PRIVATE_MODEL"]],
+    ["custom model", ["--model", "custom:PRIVATE_MODEL"]],
     ["positional", ["prompt"]],
   ].map(([name, args]) => ({ name: name as string, params: { agent_args: args as string[] }, error: ErrSpawnDeniedFlag })),
   // Independent SR-4 inventory; LD_PRIVATE_SENTINEL is deliberately not a standard loader key.
@@ -223,79 +218,125 @@ const droidCallerCases: {
   }))),
 ];
 
-for (const mode of ["spawn", "reuse", "make-template"] as const) {
-  test.each(droidCallerCases)(`${mode}: operator rules cannot enable caller $name`, async ({ params, error, description }) => {
-    await withTempHome(async (home) => {
-      configureDroidRules(home);
-      const store = homeStore(home);
-      const id = `droid-caller-${crypto.randomUUID().slice(0, 8)}`;
-      runHelper("seed-spawn", { store, id, agent: "droid", state: "ended", "create-store": true, socket: privateTmuxSocket(home) });
-      using client = await openClient(store);
-      const before = await client.get({ instance_id: id });
-      const log = path.join(home, "fake-tmux.log");
-      await withProcessEnv({ FAKE_TMUX_LOG: log }, async () => {
-        const p = { agent: "droid", cwd: home, agent_args: ["--model", "model"], ...params };
-        const call = mode === "make-template" ? client.makeTemplate({ ...p, name: "refused" }) :
-          client.spawn({ ...p, ...(mode === "reuse" ? { instance_id: id, reuse_finished: true } : {}) });
-        const err = await rejection(call) as AgentDirectorError;
-        expect(err).toBeInstanceOf(error);
-        expect(err.errName).toBe(error.name);
-        if (description) expect(err.errDescription).toBe(description);
-        expect(err.message).toBe(`${err.errName}: ${err.errDescription}`);
-        expect(err.message).not.toContain("PRIVATE_ENV_VALUE");
-        expect(await client.get({ instance_id: id })).toEqual(before);
-        expect((await client.list({})).spawns.map((row) => row.instance_id)).toEqual([id]);
-        expect(newSessionCount(log)).toBe(0);
-        for (const rel of ["launch", "templates/refused.toml"]) expect(fs.existsSync(path.join(path.dirname(store), rel))).toBe(false);
-      });
-    });
-  }, 10_000);
+/** Each refusal leaves the whole prior row, trust files and Template untouched. */
+async function checkRefusals(home: string, client: Client, params: SpawnParams, want: PaneOnlyRefusal, alsoSave = false) {
+  const store = homeStore(home);
+  const dir = path.dirname(store);
+  const id = `droid-refused-${crypto.randomUUID().slice(0, 8)}`;
+  runHelper("seed-spawn", { store, id, agent: "droid", state: "ended", notes: "previous launch",
+    "create-store": true, socket: privateTmuxSocket(home) });
+  const before = await client.get({ instance_id: id });
+  const trust = path.join(home, ".claude.json");
+  fs.writeFileSync(trust, CLAUDE_JSON);
+  const templates = path.join(dir, "templates");
+  const snapshot = () => fs.existsSync(templates) ? fs.readdirSync(templates).sort().map((file) =>
+    [file, fs.readFileSync(path.join(templates, file), "utf8")]) : [];
+  const saved = snapshot();
+  const log = path.join(home, "fake-tmux.log");
+  await withProcessEnv({ FAKE_TMUX_LOG: log }, async () => {
+    for (const mode of ["spawn", "reuse", "make-template"] as const) {
+      if (mode === "make-template" && !alsoSave) continue;
+      const call = mode === "make-template" ? client.makeTemplate({ ...params, name: "refused" }) :
+        client.spawn({ ...params, ...(mode === "reuse" ? { instance_id: id, reuse_finished: true } : {}) });
+      expectPaneOnlyRefusal(await rejection(call), mode, want);
+      expect(await client.get({ instance_id: id }), mode).toEqual(before);
+      expect((await client.list({})).spawns.map((row) => row.instance_id), mode).toEqual([id]);
+      expect(newSessionCount(log), mode).toBe(0);
+      expect(fs.existsSync(path.join(dir, "launch")), mode).toBe(false);
+      expect(fs.readFileSync(trust, "utf8"), mode).toBe(CLAUDE_JSON);
+      expect(fs.existsSync(path.join(home, ".factory")), mode).toBe(false);
+      expect(snapshot(), mode).toEqual(saved);
+    }
+  });
 }
 
-test.each([
-  ...droidCallerCases.filter(({ name, params }) => name === "settings" || name === "ask" ||
-    ["FACTORY_ORG_MANAGED_SETTINGS_URL", "PATH", "LD_PRIVATE_SENTINEL"].some((key) => key in (params.extra_env ?? {}))),
-  { name: "rule field", params: {} as Partial<SpawnParams>, error: ErrTemplateMalformed, description: undefined },
-])("spawn: hand-edited template $name stays refused with operator rules", async ({ name, params, error, description }) => {
+test.each(droidCallerCases)("spawn, reuse and make-template: operator rules cannot enable caller $name", async (row) => {
   await withTempHome(async (home) => {
-    configureDroidRules(home);
-    const store = homeStore(home);
-    const id = `droid-template-${crypto.randomUUID().slice(0, 8)}`;
-    runHelper("seed-spawn", { store, id, agent: "droid", state: "ended", "create-store": true, socket: privateTmuxSocket(home) });
-    using client = await openClient(store);
-    // Loader inheritance also exercises a generic template with a caller-selected agent.
+    configureDroidRules(home, operatorRules);
+    using client = await openClient(homeStore(home));
+    await checkRefusals(home, client, { agent: "droid", cwd: home, agent_args: ["--model", "model"], ...row.params }, row, true);
+  });
+}, 20_000);
+
+for (const source of ["call alone", "call matching Template"] as const) {
+  test.each(["--reasoning-effort", "--autonomy-level"])(`spawn and reuse: ${source} cannot set %s`, async (flag) => {
+    await withTempHome(async (home) => {
+      configureDroidRules(home);
+      using client = await openClient(homeStore(home));
+      const agent_args = ["--model", "claude-opus-5-5", flag, "high"];
+      const template = source === "call alone" ? undefined : "same";
+      if (template) await client.makeTemplate({ name: template, agent: "droid", agent_args });
+      await checkRefusals(home, client, { cwd: home, agent: "droid", template, agent_args }, { error: ErrSpawnDeniedFlag });
+    });
+  }, 20_000);
+}
+
+const editedTemplates: DroidCase[] = [
+  ...droidCallerCases.filter(({ error, name }) => error !== ErrPermissionsUnsupported || name === "ask"),
+  { name: "rule field", params: {}, error: ErrTemplateMalformed },
+  ...badSettingTemplates.map(({ agent, args, ...want }) => ({
+    ...want, params: { agent, agent_args: ["--model", agent === "opencode" ? "openrouter/PRIVATE_MODEL" : "claude-opus-5-5", ...args] },
+  })),
+  { name: "bad form survives model override", params: { agent_args: ["--reasoning-effort=high"] },
+    call: { agent_args: ["--model", "claude-opus-5-5"] }, error: ErrSpawnDeniedFlag },
+  { name: "bad value survives model override", params: { agent_args: ["--autonomy-level", "PRIVATE_LEVEL"] },
+    call: { agent_args: ["--model", "claude-opus-5-5"] }, ...settingRefusal("autonomy_level", "unknown_value") },
+  { name: "listed incompatible model", params: { agent_args: ["--model", "glm-5.3", "--reasoning-effort", "medium"] },
+    ...settingRefusal("effort", "not_accepted_by_model") },
+  { name: "unlisted model", params: { agent_args: ["--model", "PRIVATE_MODEL", "--reasoning-effort", "high"] },
+    ...settingRefusal("effort", "acceptance_unknown") },
+  { name: "Codex effort inherited by Droid", params: { agent: "codex", agent_args: ["--reasoning-effort", "high"] },
+    call: { agent: "droid" }, error: ErrAgentArgsMismatch },
+  { name: "Droid settings inherited by OpenCode", params: { agent_args: ["--autonomy-level", "off"] },
+    call: { agent: "opencode" }, error: ErrAgentArgsMismatch },
+  { name: "agentless settings", params: { agent: "", agent_args: ["--reasoning-effort", "high"] },
+    call: { agent: "droid", agent_args: ["--model", "claude-opus-5-5"] }, error: ErrTemplateAgentMissing },
+];
+
+test.each(editedTemplates)("spawn and reuse: hand-edited Template refuses $name", async (row) => {
+  await withTempHome(async (home) => {
+    configureDroidRules(home, operatorRules);
+    using client = await openClient(homeStore(home));
+    const { params } = row;
+    // Start with the real encoder's output, then introduce only the fault under test.
     const generic = "LD_PRIVATE_SENTINEL" in (params.extra_env ?? {});
-    const { path: template } = await client.makeTemplate({ name: "caller",
-      ...(generic ? {} : { agent: "droid", agent_args: ["--model", "model"] }) });
-    let body = fs.readFileSync(template, "utf8");
-    if (name === "settings") {
-      expect(body).toMatch(/agent_args = \[[^\]]*\]/);
-      body = body.replace(/agent_args = \[[^\]]*\]/, 'agent_args = ["--settings", "/caller/settings.json"]');
-    } else if (name === "ask") body += '\n[permissions]\nask = ["Bash"]\n';
+    const agent = generic ? "" : params.agent ?? "droid";
+    const template = "caller";
+    const saved = await client.makeTemplate({ name: template, agent,
+      ...(agent && !params.agent_args ? { agent_args: ["--model", "model"] } : {}) });
+    let body = fs.readFileSync(saved.path, "utf8") + "\n# PRIVATE_TEMPLATE\n";
+    if (params.agent_args) body += `agent_args = ${JSON.stringify(params.agent_args)}\n`;
+    else if (params.ask) body += '\n[permissions]\nask = ["Bash"]\n';
     else if (params.extra_env) {
       const [[key, value]] = Object.entries(params.extra_env);
       body += `\n[extra_env]\n${key} = ${JSON.stringify(value)}\n`;
     } else body = 'droid_rules_path = "/caller/rules.json"\n' + body;
-    fs.writeFileSync(template, body);
-    const before = await client.get({ instance_id: id });
-    const log = path.join(home, "fake-tmux.log");
-    await withProcessEnv({ FAKE_TMUX_LOG: log }, async () => {
-      for (const reuse of [false, true]) {
-        const err = await rejection(client.spawn({ cwd: home, template: "caller",
-          ...(generic ? { agent: "droid", agent_args: ["--model", "model"] } : {}),
-          ...(reuse ? { instance_id: id, reuse_finished: true } : {}) })) as AgentDirectorError;
-        expect(err).toBeInstanceOf(error);
-        expect(err.errName).toBe(error.name);
-        if (description) expect(err.errDescription).toBe(description);
-        expect(err.message).toBe(`${err.errName}: ${err.errDescription}`);
-        expect(err.message).not.toContain("PRIVATE_ENV_VALUE");
-        expect(await client.get({ instance_id: id })).toEqual(before);
-        expect((await client.list({})).spawns.map((row) => row.instance_id)).toEqual([id]);
-        expect(fs.readFileSync(template, "utf8")).toBe(body);
-        expect(newSessionCount(log)).toBe(0);
-        expect(fs.existsSync(path.join(path.dirname(store), "launch"))).toBe(false);
-      }
-    });
+    runHelper("seed-template", { "templates-dir": path.dirname(saved.path), name: template, body });
+    const call = generic ? { agent: "droid", agent_args: ["--model", "model"] } : row.call;
+    await checkRefusals(home, client, { cwd: home, template, ...call }, row);
+  });
+}, 20_000);
+
+const deferredModels: (PaneOnlyRefusal & { name: string; model: string; override?: string; autonomyLevel?: string })[] = [
+  { name: "no model", model: "", error: ErrModelMissing },
+  { name: "incompatible model", model: "glm-5.3", ...settingRefusal("effort", "not_accepted_by_model") },
+  { name: "unlisted model", model: "PRIVATE_MODEL", ...settingRefusal("effort", "acceptance_unknown") },
+  { name: "incompatible call model", model: "claude-opus-5-5", autonomyLevel: "high", override: "glm-5.3",
+    ...settingRefusal("effort", "not_accepted_by_model") },
+  { name: "unlisted call model", model: "claude-opus-5-5", override: "PRIVATE_MODEL", ...settingRefusal("effort", "acceptance_unknown") },
+];
+
+test.each(deferredModels)("make-template saves effort with $name, spawn and reuse decide acceptance", async (row) => {
+  await withTempHome(async (home) => {
+    configureDroidRules(home);
+    using client = await openClient(homeStore(home));
+    const template = "deferred";
+    const args = ["--reasoning-effort", "medium", ...(row.model ? ["--model", row.model] : [])];
+    if (row.autonomyLevel) args.push("--autonomy-level", row.autonomyLevel);
+    const saved = await client.makeTemplate({ name: template, agent: "droid", agent_args: args });
+    expect(Bun.TOML.parse(fs.readFileSync(saved.path, "utf8"))).toMatchObject({ agent: "droid", agent_args: args });
+    await checkRefusals(home, client, { cwd: home, template,
+      ...(row.override ? { agent_args: ["--model", row.override] } : {}) }, row);
   });
 }, 20_000);
 

@@ -161,8 +161,8 @@ type SpawnRow struct {
 	// with no recorded socket. Display only: no verb
 	// reads it back (SR-3.3, SR-16.1).
 	TmuxSocket string `json:"tmux_socket,omitempty"`
-	// AgentArgs is the verbatim argv passed through to the agent program after the
-	// supervisor's own flags.
+	// AgentArgs holds the recorded launch arguments. Pane-only Template
+	// settings may be delivered separately and omitted from this list.
 	// Always a non-nil slice (possibly empty) for JSON-stability.
 	AgentArgs []string `json:"agent_args"`
 	// RelayMode is "on" or "off" — whether this Spawn participates in the

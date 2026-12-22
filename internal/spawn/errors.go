@@ -167,6 +167,27 @@ var ErrAgentCapabilityUnsupported = errors.New("ErrAgentCapabilityUnsupported")
 // ErrModelMissing means the pane-only launch has no explicit model.
 var ErrModelMissing = errors.New("ErrModelMissing")
 
+// ErrAgentSettingRefused means a Template setting is unknown or the launch
+// model is not known to accept it.
+var ErrAgentSettingRefused = errors.New("ErrAgentSettingRefused")
+
+// AgentSettingError carries only the two fixed labels for a refusal. Never
+// retain the rejected value, model or Template in the error chain.
+type AgentSettingError struct {
+	Setting string
+	Reason  string
+}
+
+func (e *AgentSettingError) Error() string {
+	advice := "Fix the setting in the Template."
+	if e.Reason != "unknown_value" {
+		advice = "Choose a model known to accept the setting or change the Template."
+	}
+	return e.Setting + " refused (" + e.Reason + "). " + advice + " Retrying without a change gives the same result."
+}
+
+func (e *AgentSettingError) Unwrap() error { return ErrAgentSettingRefused }
+
 // ErrHostCredentialMissing means a required host credential is unset or empty
 // in agent-director's own environment. The launch refuses before mutation.
 var ErrHostCredentialMissing = errors.New("ErrHostCredentialMissing")

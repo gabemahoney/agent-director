@@ -26,6 +26,7 @@ import {
   ErrAgentArgsMismatch,
   ErrAgentInvalid,
   ErrAgentMissing,
+  ErrAgentSettingRefused,
   ErrCantSend,
   ErrRowChanged,
   ErrSessionInUse,
@@ -127,9 +128,10 @@ test("ErrSubmissionUnconfirmed preserves accepted-keys and unknown-submission de
   }
 });
 
-// SR-9.4, SR-6.5: busy-send refusal details reach errDetails unchanged through both factories:
-// agent_not_covered as the API sends it, and the limit and owner's Result later reasons carry.
+// Refusal details reach the root-exported class unchanged through both factories.
 test.each([
+  ["ErrAgentSettingRefused", "Template setting", ErrAgentSettingRefused, "make-template",
+    { setting: "autonomy_level", reason: "unknown_value" }],
   ["ErrInvalidNotes", "Notes rule", ErrInvalidNotes, "spawn", { rule: "too_long", limit_bytes: 1024 } satisfies InvalidNotesDetails],
   ["ErrCantSend", "agent_not_covered", ErrCantSend, "send-keys",
     { class: "cant_send", reason: "agent_not_covered", resend_safe: true, retry_with: "new_send" } satisfies CantSendDetails],
