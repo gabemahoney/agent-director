@@ -876,6 +876,9 @@ func decideOutcome(err error) string {
 //     Spawn missing (decision_reason "find_missing"). Or the request was
 //     answered at the pane (pane_answer "sent", "outside" or "tool_ran",
 //     with or without a decision); nothing is recorded.
+//   - [ErrAmbiguousRequest]: the Spawn has more than one open request and no
+//     request token chooses between them; nothing is recorded. An empty
+//     RequestToken is refused first with [ErrMissingRequestToken].
 //   - [ErrRelayFallenBack]: the request's relay hook is gone (or cannot be
 //     checked and is past its settle instant) and acked no verdict, and no
 //     pane answer is recorded on it through agent-director: answer it at the
