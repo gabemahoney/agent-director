@@ -21,8 +21,9 @@ type PauseTmux interface {
 	TmuxLookup
 	// ListPanes lists every pane of the server at socket.
 	ListPanes(socket string) ([]TmuxPane, error)
-	// SendKeyPane sends one key, by its tmux key name and never typed
-	// literally, to the pane paneID on socket (key send): pause's composer clear.
+	// SendKeyPane sends one key to the pane paneID on socket (key send), by
+	// its tmux key name, except CSIuEnter, which is typed literally. Pause
+	// sends a Claude row's C-c composer clear and CSI-u /exit submit this way.
 	SendKeyPane(socket, paneID, key string) error
 	// SendKeyPaneRepeat sends the key count times in one call (send-keys -N
 	// count; a count of 1 or less is SendKeyPane's call), by its tmux key name

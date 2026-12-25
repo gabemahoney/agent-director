@@ -109,9 +109,10 @@ func (c *Client) SendKeysPane(socket, paneID, text string, pressEnter bool) erro
 
 // SendKeyPane sends one key to the pane paneID on socket, by its tmux key
 // name: send-keys -t <pane id> <key> (b.9o4). CSIuEnter is instead sent
-// literally with -l --. Pause sends C-u to delete input back to the start of
-// its line before typing /exit. key is a fixed key name the caller chooses,
-// never caller text. Action timeout. The error's Call is CallSendKey.
+// literally with -l --. A Claude row's pause sends its single C-c clear and
+// its CSI-u submit this way; Codex and Cursor clear with SendKeyPaneRepeat.
+// key is a fixed key name the caller chooses, never caller text. Action
+// timeout. The error's Call is CallSendKey.
 func (c *Client) SendKeyPane(socket, paneID, key string) error {
 	if key == CSIuEnter {
 		return c.runAction(CallSendKey, socket, []string{"send-keys", "-t", paneID, "-l", "--", CSIuEnter})
