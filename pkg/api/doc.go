@@ -62,8 +62,8 @@
 // # Verb reference
 //
 // For per-verb CLI usage see docs/cli-reference.md (generated from the
-// manifest). For the rendered Go API reference see
-// https://pkg.go.dev/github.com/gabemahoney/agent-director/pkg/api.
+// manifest). For the Go API reference, run
+// go doc github.com/gabemahoney/agent-director/pkg/api.
 // The [pkg/api/manifest] package is the single source of truth for verb
 // names, parameters, result fields, and error names; it is consumed by the
 // CLI, MCP server, and the doc-drift CI gate.
