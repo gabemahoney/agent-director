@@ -3041,7 +3041,8 @@ Claude-specific capacity provenance (see
   indexed on `instance_id`. When a session rotates (the agent's row
   is reported with a new session id), the prior `(session id, jsonl_path)`
   is archived here within the gated transaction. Successful archival keeps
-  its reference inspectable; a fail-open archive error can strand it.
+  its reference inspectable; a Claude/Codex rotation's fail-open archive error
+  can strand it.
   - **History belongs to a life.** Each entry carries the life it belongs to
     (`life_number`, see "v5 columns" below): the life the row was in when that
     session ran. A life begins at insert or an agent-switch reset and ends at the
@@ -3100,7 +3101,8 @@ Claude-specific capacity provenance (see
     above: within the same life a known path is kept, and in another life
     the entry moves with that life's path exactly. It emits no trail event
     and advances no `row_version`; callers own their events and failure
-    policy. Two archives call it: the rotation archive, on SessionStart's
+    policy. Two archives call it: the Claude/Codex rotation archive, on
+    SessionStart's
     transaction (fail-open: a history error still commits the
     SessionStart write and emits `ad.session.archive_failed`), and the
     reuse archive, on `ResetForReuse`'s transaction through
@@ -4125,10 +4127,12 @@ still the one it read, so it knows the row has not changed since. As built:
     Not applied: `CondChanged` or `CondAbsent` through `condNotApplied`; a
     store failure: a wrapped error, the row left as the reset left it.
   - **The fail-closed archive versus the fail-open rotation archive.** Both
-    write through `upsertSessionHistoryEntry`. A rotation archive failure
-    never blocks the agent's SessionStart; a reuse archive failure stops the
-    whole change, because a reset that lost the old session's entry would
-    orphan its transcript.
+    write through `upsertSessionHistoryEntry`. A Claude/Codex rotation archive
+    failure never blocks the agent's SessionStart; a reuse archive failure
+    stops the whole change, because a reset that lost the old session's entry
+    would orphan its transcript. Cursor same-launch rotation requires
+    archival: failure rolls back publication (see
+    [Cursor gateway](#cursor-gateway-and-current-launch-binding)).
   - **Must use:** `ErrReuseArchive` (`internal/store/spawns.go`) is the one
     marker of a failed reuse archive. It is not a catalogued sentinel and
     is never aliased in `pkg/api`; a caller tells an archive failure apart
@@ -5176,8 +5180,8 @@ identity to `spawns` (`migrateV2toV3`):
 
 **Schema v3 → v4 Migration.** This migration adds the `session_history`
 table to retain earlier session references when rotation archival succeeds
-(`migrateV3toV4`, b.v2c). Rotation archival is fail-open: a failed archive can
-strand the outgoing session reference even though the new session is recorded:
+(`migrateV3toV4`, b.v2c). Claude/Codex rotation archival is fail-open: a
+failed archive can strand the outgoing session reference even though the new session is recorded:
 
 1. **Migration shape**: a single `CREATE TABLE IF NOT EXISTS session_history`
    plus `CREATE INDEX IF NOT EXISTS idx_session_history_instance`, inside a
@@ -24976,9 +24980,9 @@ values that follow this rule today (b.v46, b.nsa, b.2wr):
 - `compile/darwin-lc-uuid.sh`: a sub-check's `detail` (the
   `tools/check-lcuuid` line, or the checker's build output).
 
-**Run report.** `dist/release-report.json` is written on every run (dry
-and live). It captures every phase, every sub-check, every publish substep,
-every diagnostic message, and elapsed time per phase.
+**Run report.** The [run report](release-skill.md#run-report) records every
+dry and live run. It captures every phase, every sub-check, every publish
+substep, every diagnostic message, and elapsed time per phase.
 
 **SR-13 outcome dispositions.** On a successful live run the release
 worktree is removed. On failure or dry-run the worktree and all staged

@@ -49,9 +49,9 @@ func DescDialogMaybeOpenCodex() DescCase {
 }
 
 // DescProvenGoneHow is the manifest's text of the proven_gone_how field on a
-// permission request's delivery facts: tool_ran is validated Cursor execution
-// proof, in practice never on a Claude or Codex row, whose requests carry no
-// tool_use_id (b.wbs). turn_end is the main Stop or idle-prompt
+// permission request's delivery facts: tool_ran is validated exact-invocation
+// Cursor proof, in practice never on a Claude or Codex row, whose requests
+// carry no tool_use_id (b.wbs). turn_end is the main Stop or idle-prompt
 // Notification, Codex Interrupt or verified Cursor main Stop/Interrupt only
 // for durable eligible origin, a Claude subagent's SubagentStop for that
 // subagent's requests (b.wbs), or the Cursor gateway at the end of the turn
@@ -61,7 +61,7 @@ func DescProvenGoneHow() DescCase {
 	return DescCase{
 		Name: "proven_gone_how field",
 		Require: []string{
-			"tool_ran: validated correlated Cursor execution output established that exact tool ran (in practice never on a Claude or Codex row, whose requests carry no tool_use_id)",
+			"tool_ran: validated correlated Cursor invocation output proved that exact request's dialog is gone; a captured failed MCP invocation proves closure only, not execution or success (in practice never on a Claude or Codex row, whose requests carry no tool_use_id)",
 			"tool_batch_end: a qualified main Claude PostToolBatch proved matching main-agent requests of its launch and life gone, including denied calls; requires exact parsed tool input, a gone relay hook, the entry request-id ceiling and admission strictly before the hook start in milliseconds",
 			"turn_end: the turn of the agent that asked ended after it was written",
 			"the main agent's Stop, StopFailure or idle-prompt Notification, a Codex main agent's Interrupt (Esc), or a verified Cursor main Stop/Interrupt",

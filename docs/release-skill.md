@@ -145,9 +145,13 @@ upstream response all reach `jq` on stdin, so none of them has a size limit.
 
 ## Run report
 
-At end-of-run — regardless of outcome — the skill writes a **SR-15** report to
-`dist/release-report.json`. This is the canonical artifact for post-run
-inspection, CI upload, and audit trail.
+On every invocation the release runner writes a **SR-15** report,
+`release-report.json`. The finalize writer (`write-report.sh`) always writes to
+`skills/release-agent-director/dist/` beside the scripts that ran, regardless
+of cwd. The publish orchestrator writes to `RELEASE_REPORT_DIR`, defaulting to
+that same directory (see
+[Release-gate isolation env vars](#release-gate-isolation-env-vars)). This is
+the canonical artifact for post-run inspection, CI upload, and audit trail.
 
 ```json
 {
@@ -378,7 +382,7 @@ irreversible substep if any is not. It runs in **both** `--release` and
 `--dry-run` mode, so a bad artifact path is caught the same way regardless of
 mode. On failure it emits the SR-14 diagnostic, records the failed substep
 `publish.preflight-publish-artifacts` (no substep having run, so the report's
-prior-succeeded list is empty), writes `dist/release-report.json`, prints the
+prior-succeeded list is empty), writes its [run report](#run-report), prints the
 terminal summary, and exits 1. The same preflight refuses an unpaired release
 binary: every `agent-director-<os>-<arch>` in `--binaries` needs its
 `agent-director-admin-<os>-<arch>` beside it, and the other way round, so a
@@ -408,7 +412,7 @@ The "would do" log lines are emitted to stderr in dry-run mode and look like:
 ```
 
 AC-7 guarantee: dry-run mode has zero observable side effects on GitHub or
-npm. Every substep is recorded in `dist/release-report.json` under
+npm. Every substep is recorded in the [run report](#run-report) under
 `publish_substeps` with `outcome: skipped` and the would-be command captured
 verbatim.
 
@@ -423,7 +427,7 @@ Subprocess: `skills/release-agent-director/gates/publish/publish-orchestrator.sh
 
 ### Recovery cheatsheet
 
-If a publish substep fails, the diagnostic in `dist/release-report.json`
+If a publish substep fails, the diagnostic in the [run report](#run-report)
 identifies the failed substep + the list of prior substeps that succeeded.
 Use this table to find the recovery procedure:
 
@@ -453,12 +457,12 @@ but cannot guarantee the token has the right scopes).
 ### Finalize semantics
 
 After the pipeline completes (success, failure, or dry-run), the skill
-writes the final `dist/release-report.json` and decides what to do with
+writes the final [run report](#run-report) and decides what to do with
 the worktree:
 
 | Outcome | Worktree | Branch | dist/ artifacts |
 |---------|----------|--------|------------------|
-| `--release` success | removed via `git worktree remove --force` | local branch deleted | preserved in original worktree, but worktree itself is gone |
+| `--release` success | removed via `git worktree remove --force` | local branch deleted | removed with the worktree; cleanup copies nothing out |
 | `--release` failure (any prior phase) | preserved | preserved | preserved |
 | `--dry-run` (any outcome) | preserved | preserved | preserved |
 
@@ -468,6 +472,6 @@ cross-compiled binaries.
 
 Subprocess: `skills/release-agent-director/gates/finalize/cleanup.sh`.
 
-**`finalize`** — Writes `dist/release-report.json` via
+**`finalize`** — Writes the [run report](#run-report) via
 `write-report.sh` and prints a condensed terminal summary. Runs unconditionally
 at end-of-run.
