@@ -87,11 +87,12 @@
 #   --no-hooks           Skip the hook injection steps entirely: the
 #                        ~/.claude/settings.json help hooks and the
 #                        inject_help_hook = true merge into config.toml.
-#                        settings.json and config.toml are left
-#                        byte-identical (no edit, and no config.toml.bak
-#                        backup). Default OFF — defaulting to skip would
-#                        defeat install.sh's main value over a bare
-#                        binary copy.
+#                        settings.json is left byte-identical. An install
+#                        over an existing store below schema 9 still runs
+#                        the agent-rename migration (see below), which can
+#                        back up and rewrite config.toml. Default OFF —
+#                        defaulting to skip would defeat install.sh's main
+#                        value over a bare binary copy.
 #   --keep-prior         On an exempt install, before overwriting a binary,
 #                        snapshot it to <target>.prior (overwriting
 #                        any previous .prior). Default OFF. Legacy rollback
