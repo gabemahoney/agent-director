@@ -5995,7 +5995,7 @@ business logic is duplicated across surfaces.
 
 **Canonical module path:** `github.com/gabemahoney/agent-director/pkg/api`
 
-**API reference:** https://pkg.go.dev/github.com/gabemahoney/agent-director/pkg/api
+**API reference:** Run `go doc github.com/gabemahoney/agent-director/pkg/api`.
 
 **Consumer quick start:** See `pkg/api/README.md` for installation,
 construction, and a first-call example.
