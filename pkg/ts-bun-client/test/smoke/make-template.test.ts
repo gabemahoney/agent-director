@@ -29,7 +29,7 @@ test.each([
     using client = await openClient(homeStore(home));
     const name = "refused";
     const file = path.join(path.dirname(homeStore(home)), "templates", name + ".toml");
-    const params = { name, agent: row.agent, agent_args: row.args };
+    const params = { name, agent: row.agent, agent_args: [...row.args] };
     expectPaneOnlyRefusal(await rejection(client.makeTemplate(params)), "make-template", row);
     expect(fs.existsSync(file)).toBe(false);
 
