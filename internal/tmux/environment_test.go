@@ -254,6 +254,14 @@ func TestLaunchEnvironmentDecoding(t *testing.T) {
 			globals: "CODEX_SQLITE_HOME=\"" + `\r\b\a\v\f\033\001\037\177\200\377 \\r` + "\t\nλ\"; export CODEX_SQLITE_HOME;\n",
 			want:    map[string]string{"CODEX_SQLITE_HOME": "\r\b\a\v\f\x1b\x01\x1f\x7f\x80\xff \\r\t\nλ"},
 		},
+		// b.muh: tmux 3.4 tests the byte after a $ before printing it, so a
+		// Latin-1 letter (isalpha on macOS) that isn't valid UTF-8 follows \\$
+		// as an octal escape; a control after a $ gets no extra backslash.
+		{
+			name: "tmux 3.4 dollar before octal", options: "update-environment\n",
+			globals: `HOME="\\$\303\\$\302\200 \$\033 \\$é \\$\377"; export HOME;` + "\nCODEX_HOME=\"\\$\xff\"; export CODEX_HOME;\n",
+			want:    map[string]string{"HOME": "$\xc3$\xc2\x80 $\x1b $é $\xff", "CODEX_HOME": "$\xff"},
+		},
 		{
 			name: "tmux 3.6 raw controls", options: "update-environment\n",
 			globals: "HOME=\"\r\x1b\x7f\xff\"; export HOME;\n",
@@ -338,6 +346,12 @@ func TestLaunchEnvironmentMalformed(t *testing.T) {
 		{"malformed unrequested value", "", "IGNORED=\"" + private},
 		// b.muh: no tmux version prints these forms.
 		{"tmux 3.4 pair before digit", "", `HOME="\\$1` + private + `"; export HOME;` + "\n"},
+		{"tmux 3.4 pair before octal control", "", `HOME="\\$\001` + private + `"; export HOME;` + "\n"},
+		{"tmux 3.4 pair before octal DEL", "", `HOME="\\$\177` + private + `"; export HOME;` + "\n"},
+		{"tmux 3.4 pair before C-style byte", "", `HOME="\\$\r` + private + `"; export HOME;` + "\n"},
+		{"tmux 3.4 pair before escaped dollar", "", `HOME="\\$\\$` + private + `"; export HOME;` + "\n"},
+		{"tmux 3.4 pair before short octal", "", `HOME="` + private + `\\$\37"; export HOME;` + "\n"},
+		{"tmux 3.4 pair at value end", "", `HOME="` + private + `\\$"; export HOME;` + "\n"},
 		{"dollar after escaped dollar", "", `HOME="\$$` + private + `"; export HOME;` + "\n"},
 		{"bare backtick", "", "HOME=\"`" + private + "\"; export HOME;\n"},
 		{"raw NUL", "", "HOME=\"\x00" + private + "\"; export HOME;\n"},

@@ -183,8 +183,9 @@ func parseGlobalEnvironment(text string, names []string) (map[string]string, boo
 // decodeEnvironmentValue decodes one quoted show-environment value and returns
 // the index of its closing quote. Every tmux version escapes \ $ ` and ", so a
 // real backslash always arrives doubled, but the print path differs: tmux 3.4
-// adds a backslash before a $ that precedes a letter, _ or { (a real $HOME
-// prints as \\$HOME), and tmux 3.4 and 3.5 print control and invalid UTF-8
+// adds a backslash before a $ whose next byte is a letter, _ or { (a real $HOME
+// prints as \\$HOME), testing that byte before printing it, so it may follow
+// as an octal escape. tmux 3.4 and 3.5 print control and invalid UTF-8
 // bytes as vis C-style or octal escapes. Earlier and later versions print those
 // bytes raw. Each form decodes one way; a bare $, ` or NUL, or any other
 // escape, is not tmux output and fails.
@@ -216,7 +217,7 @@ func decodeEnvironmentEscape(s string) (byte, int, bool) {
 	switch {
 	case s == "":
 		return 0, 0, false
-	case len(s) >= 3 && s[0] == '\\' && s[1] == '$' && tmuxEscapesDollarBefore(s[2]):
+	case len(s) >= 3 && s[0] == '\\' && s[1] == '$' && tmuxEscapesDollarBefore(s[2:]):
 		return '$', 2, true
 	case strings.IndexByte("\\$`\"", s[0]) >= 0:
 		return s[0], 1, true
@@ -231,11 +232,21 @@ func decodeEnvironmentEscape(s string) (byte, int, bool) {
 	return 0, 0, false
 }
 
-// tmuxEscapesDollarBefore reports tmux 3.4's isalpha, _ or { test. Bytes from
-// 0x80 count because isalpha is locale-dependent (true for Latin-1 letters on
-// macOS) and no other printed form puts them after \\$.
-func tmuxEscapesDollarBefore(c byte) bool {
-	return c == '_' || c == '{' || (c|0x20 >= 'a' && c|0x20 <= 'z') || c >= 0x80
+// tmuxEscapesDollarBefore reports tmux 3.4's isalpha, _ or { test on the byte
+// after a $, given that byte's printed form: raw, or octal when it is invalid
+// UTF-8. Bytes from 0x80 count in either form because isalpha is
+// locale-dependent (true for Latin-1 letters on macOS) and no other printed
+// form puts them after \\$. Every other escape prints a control or \ $ ` ",
+// which isalpha rejects.
+func tmuxEscapesDollarBefore(printed string) bool {
+	if c := printed[0]; c != '\\' {
+		return c == '_' || c == '{' || (c|0x20 >= 'a' && c|0x20 <= 'z') || c >= 0x80
+	}
+	if len(printed) < 4 {
+		return false
+	}
+	n, err := strconv.ParseUint(printed[1:4], 8, 8)
+	return err == nil && n >= 0x80
 }
 
 func environmentName(name string) bool {

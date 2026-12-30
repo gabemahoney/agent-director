@@ -10122,14 +10122,14 @@ distinct. A typed no-server/no-socket result on the selected socket uses the
 filtered creating environment plus extras without starting a server. The
 `show-environment -gs` output is decoded as data, never as shell text, in each
 form tmux prints it: the escaped `\`, `$`, backtick and `"`; tmux 3.4's extra
-backslash before a `$` that precedes a letter, `_` or `{`; and the vis
-C-style and octal escapes that tmux 3.4 and 3.5 print for control and invalid
-UTF-8 bytes. Any other escape, an unescaped `$` or backtick, or a NUL is
-malformed. Denied, timed-out, malformed or unsupported reads remain
-uncertain. The helper removes AD identity and host-only credential entries
-and applies the launch's BASH_ENV policy. The same selected map reaches the
-actual pane through the pinned create path below; it never enters saved
-ExtraEnv.
+backslash before a `$` whose next byte is a letter, `_` or `{`, whether tmux
+prints that byte raw or as an octal escape; and the vis C-style and octal
+escapes that tmux 3.4 and 3.5 print for control and invalid UTF-8 bytes. Any
+other escape, an unescaped `$` or backtick, or a NUL is malformed. Denied,
+timed-out, malformed or unsupported reads remain uncertain. The helper
+removes AD identity and host-only credential entries and applies the launch's
+BASH_ENV policy. The same selected map reaches the actual pane through the
+pinned create path below; it never enters saved ExtraEnv.
 
 `ReadCodexArgs` projects supported config and feature options into
 `codex --strict-config … --enable goals app-server`. Only the lookup helper
