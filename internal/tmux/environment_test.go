@@ -22,8 +22,9 @@ import (
 	"github.com/gabemahoney/agent-director/internal/tmux"
 )
 
-// b.xdb/b.9zc: real environment selection classifies cold absence, rather
-// than replacing the entire goal checker with a passing mock or a database.
+// b.xdb/b.9zc/b.muh: real environment selection classifies cold absence and
+// decodes real tmux output, rather than replacing the entire goal checker with
+// a passing mock or a database.
 func TestCodexGoalEnvironmentNoServer(t *testing.T) {
 	// Serial: supplies the process-wide built CLI adapter for pinned composition.
 	adapter := filepath.Join(t.TempDir(), "agent-director")
@@ -31,6 +32,13 @@ func TestCodexGoalEnvironmentNoServer(t *testing.T) {
 		t.Fatalf("build adapter failed (%T)", err)
 	}
 	t.Cleanup(launchenv.SetAdapterExecutableForTest(adapter))
+	type goalCase struct {
+		name        string
+		script      []tmux.RunResult
+		watched     bool
+		environment map[string]string
+	}
+	var cases []goalCase
 	for _, stage := range []string{"options", "globals"} {
 		for _, tc := range []struct {
 			name    string
@@ -43,54 +51,72 @@ func TestCodexGoalEnvironmentNoServer(t *testing.T) {
 			{"timeout", timedOut(), false},
 			{"unknown", exited(1, "", "synthetic-private-unknown"), false},
 		} {
-			t.Run(stage+"/"+tc.name, func(t *testing.T) {
-				p := codexfix.NewGoalProgram(t, "result", "none")
-				root := t.TempDir()
-				script := []tmux.RunResult{tc.result}
-				if stage == "globals" {
-					script = append([]tmux.RunResult{exitZero("update-environment\n")}, script...)
-				}
-				client, runner := newScripted(t, script...)
-				cfg := config.Default()
-				cfg.Launch.CodexPath = p.Path
-				in := spawn.RelaunchInput{Row: store.Spawn{Agent: store.AgentCodex, CWD: root, NoPreTrust: true, ExtraEnv: map[string]string{"HOME": root, "CODEX_HOME": root}}, SessionID: "019f0000-0000-7000-8000-0000000000aa", StoreID: "0123456789abcdef", Token: "fedcba9876543210", Socket: testSocket}
-				prepared := spawn.ResolveCodexResumeReadiness(in, cfg, client, nil)
-				composed, err := spawn.ComposeRelaunch(prepared, cfg)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var record spawn.CodexReadinessRecord
-				found := false
-				for _, file := range composed.Files {
-					if filepath.Base(file.Path) == "codex-readiness.json" {
-						found = true
-						if err := json.Unmarshal(file.Content, &record); err != nil {
-							t.Fatal(err)
-						}
-					}
-				}
-				want := spawn.CodexReadinessRecord{Watched: true}
-				if !tc.watched {
-					want = spawn.CodexReadinessRecord{Reason: "resume_goal"}
-				}
-				if !found || record != want {
-					t.Fatal("resume readiness preparation differs (values withheld)")
-				}
-				if len(runner.Calls()) != len(script) {
-					t.Fatal("selection made unexpected tmux calls")
-				}
-				if tc.watched {
-					if got := p.Observations(t); len(got) != 4 {
-						t.Fatalf("no-goal getter exchange has %d records", len(got))
-					}
-				} else if _, err := os.Stat(p.Record); !os.IsNotExist(err) {
-					t.Fatal("uncertain environment invoked the getter")
-				}
-				if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
-					t.Fatal("goal query wrote provider files")
-				}
-			})
+			script := []tmux.RunResult{tc.result}
+			if stage == "globals" {
+				script = append([]tmux.RunResult{exitZero("update-environment\n")}, script...)
+			}
+			cases = append(cases, goalCase{name: stage + "/" + tc.name, script: script, watched: tc.watched})
 		}
+	}
+	// b.muh: tmux 3.4 prints \\$ for an escaped $ before a name character. It
+	// must reach the getter with the exact value and the unchanged BASH_ENV
+	// policy, while a lone $ no tmux prints still fails closed before it.
+	cases = append(cases,
+		goalCase{name: "globals/tmux 3.4 dollar", script: []tmux.RunResult{exitZero("update-environment\n"), exitZero(`BASH_ENV="\\$HOME/.synthetic-bash-env"; export BASH_ENV;` + "\n" + `SELECTED_ACCOUNT="\\$SYNTHETIC/path"; export SELECTED_ACCOUNT;` + "\n")},
+			watched: true, environment: map[string]string{"BASH_ENV": "", "SELECTED_ACCOUNT": "$SYNTHETIC/path"}},
+		goalCase{name: "globals/lone dollar", script: []tmux.RunResult{exitZero("update-environment\n"), exitZero(`BASH_ENV="$SYNTHETIC/path"; export BASH_ENV;` + "\n")}},
+	)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := codexfix.NewGoalProgram(t, "result", "none")
+			root := t.TempDir()
+			script := tc.script
+			client, runner := newScripted(t, script...)
+			cfg := config.Default()
+			cfg.Launch.CodexPath = p.Path
+			in := spawn.RelaunchInput{Row: store.Spawn{Agent: store.AgentCodex, CWD: root, NoPreTrust: true, ExtraEnv: map[string]string{"HOME": root, "CODEX_HOME": root}}, SessionID: "019f0000-0000-7000-8000-0000000000aa", StoreID: "0123456789abcdef", Token: "fedcba9876543210", Socket: testSocket}
+			prepared := spawn.ResolveCodexResumeReadiness(in, cfg, client, nil)
+			composed, err := spawn.ComposeRelaunch(prepared, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var record spawn.CodexReadinessRecord
+			found := false
+			for _, file := range composed.Files {
+				if filepath.Base(file.Path) == "codex-readiness.json" {
+					found = true
+					if err := json.Unmarshal(file.Content, &record); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			want := spawn.CodexReadinessRecord{Watched: true}
+			if !tc.watched {
+				want = spawn.CodexReadinessRecord{Reason: "resume_goal"}
+			}
+			if !found || record != want {
+				t.Fatal("resume readiness preparation differs (values withheld)")
+			}
+			if len(runner.Calls()) != len(script) {
+				t.Fatal("selection made unexpected tmux calls")
+			}
+			if tc.watched {
+				got := p.Observations(t)
+				if len(got) != 4 {
+					t.Fatalf("no-goal getter exchange has %d records", len(got))
+				}
+				for key, want := range tc.environment {
+					if value, set := got[0].Environment[key]; !set || value != want {
+						t.Fatalf("getter environment differs for name %s (values withheld)", key)
+					}
+				}
+			} else if _, err := os.Stat(p.Record); !os.IsNotExist(err) {
+				t.Fatal("uncertain environment invoked the getter")
+			}
+			if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+				t.Fatal("goal query wrote provider files")
+			}
+		})
 	}
 }
 
@@ -214,6 +240,25 @@ func TestLaunchEnvironmentDecoding(t *testing.T) {
 			extra:   map[string]string{"HOME": "saved", "CODEX_HOME": ""},
 			want:    map[string]string{"HOME": "saved", "CODEX_HOME": "", "CODEX_SQLITE_HOME": "inherited"},
 		},
+		// b.muh: tmux 3.4's printer adds a backslash before an escaped $ that
+		// precedes a letter, _ or {, so a real $HOME arrives as \\$HOME.
+		{
+			name: "tmux 3.4 dollar", options: "update-environment\n",
+			globals: `CODEX_HOME="\\$HOME/a \\${X} \\$_U \$1 \\\\$B \$\\$C x\$"; export CODEX_HOME;` + "\n",
+			want:    map[string]string{"CODEX_HOME": `$HOME/a ${X} $_U $1 \$B $$C x$`},
+		},
+		// b.muh: tmux 3.4 and 3.5 print control and non-UTF-8 bytes as vis
+		// C-style or octal escapes; tab, newline and real backslashes stay as is.
+		{
+			name: "tmux 3.4 and 3.5 vis escapes", options: "update-environment\n",
+			globals: "CODEX_SQLITE_HOME=\"" + `\r\b\a\v\f\033\001\037\177\200\377 \\r` + "\t\nλ\"; export CODEX_SQLITE_HOME;\n",
+			want:    map[string]string{"CODEX_SQLITE_HOME": "\r\b\a\v\f\x1b\x01\x1f\x7f\x80\xff \\r\t\nλ"},
+		},
+		{
+			name: "tmux 3.6 raw controls", options: "update-environment\n",
+			globals: "HOME=\"\r\x1b\x7f\xff\"; export HOME;\n",
+			want:    map[string]string{"HOME": "\r\x1b\x7f\xff"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, rec := newScripted(t, exitZero(tc.options), exitZero(tc.globals))
@@ -291,6 +336,19 @@ func TestLaunchEnvironmentMalformed(t *testing.T) {
 		{"unquoted expansion", "", "HOME=\"$" + private + "\"; export HOME;\n"},
 		{"invalid escape", "", "HOME=\"\\n" + private + "\"; export HOME;\n"},
 		{"malformed unrequested value", "", "IGNORED=\"" + private},
+		// b.muh: no tmux version prints these forms.
+		{"tmux 3.4 pair before digit", "", `HOME="\\$1` + private + `"; export HOME;` + "\n"},
+		{"dollar after escaped dollar", "", `HOME="\$$` + private + `"; export HOME;` + "\n"},
+		{"bare backtick", "", "HOME=\"`" + private + "\"; export HOME;\n"},
+		{"raw NUL", "", "HOME=\"\x00" + private + "\"; export HOME;\n"},
+		{"octal NUL", "", `HOME="\000` + private + `"; export HOME;` + "\n"},
+		{"octal printable", "", `HOME="\101` + private + `"; export HOME;` + "\n"},
+		{"octal tab", "", `HOME="\011` + private + `"; export HOME;` + "\n"},
+		{"octal C-style byte", "", `HOME="\015` + private + `"; export HOME;` + "\n"},
+		{"short octal", "", `HOME="\01` + private + `"; export HOME;` + "\n"},
+		{"octal out of range", "", `HOME="\400` + private + `"; export HOME;` + "\n"},
+		{"unprinted C-style tab", "", `HOME="\t` + private + `"; export HOME;` + "\n"},
+		{"unrequested octal printable", "", `IGNORED="\101"; export IGNORED;` + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			options := tc.options

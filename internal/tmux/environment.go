@@ -142,8 +142,8 @@ func parseUpdateEnvironment(text string) (map[string]bool, bool) {
 }
 
 // parseGlobalEnvironment decodes tmux show-environment -gs's exact encoding:
-// NAME="..."; export NAME; or unset NAME;. Only \ $, ` and " are escaped;
-// newline bytes inside quotes are values, not new variable records.
+// NAME="..."; export NAME; or unset NAME;. Newline bytes inside quotes are
+// values, not new variable records; decodeEnvironmentValue owns value escapes.
 func parseGlobalEnvironment(text string, names []string) (map[string]string, bool) {
 	result := make(map[string]string)
 	wanted, seen := make(map[string]bool), make(map[string]bool)
@@ -164,36 +164,78 @@ func parseGlobalEnvironment(text string, names []string) (map[string]string, boo
 			return nil, false
 		}
 		seen[name] = true
-		var value strings.Builder
-		i := 0
-		for ; i < len(rest) && rest[i] != '"'; i++ {
-			ch := rest[i]
-			if ch == '\\' {
-				i++
-				if i == len(rest) || !strings.ContainsRune("\\$`\"", rune(rest[i])) {
-					return nil, false
-				}
-				ch = rest[i]
-			} else if ch == '$' || ch == '`' || ch == 0 {
-				return nil, false
-			}
-			if names == nil || wanted[name] {
-				value.WriteByte(ch)
-			}
-		}
-		if i == len(rest) {
+		value, end, ok := decodeEnvironmentValue(rest)
+		if !ok {
 			return nil, false
 		}
 		var valid bool
-		text, valid = strings.CutPrefix(rest[i:], "\"; export "+name+";\n")
+		text, valid = strings.CutPrefix(rest[end:], "\"; export "+name+";\n")
 		if !valid {
 			return nil, false
 		}
 		if names == nil || wanted[name] {
-			result[name] = value.String()
+			result[name] = value
 		}
 	}
 	return result, true
+}
+
+// decodeEnvironmentValue decodes one quoted show-environment value and returns
+// the index of its closing quote. Every tmux version escapes \ $ ` and ", so a
+// real backslash always arrives doubled, but the print path differs: tmux 3.4
+// adds a backslash before a $ that precedes a letter, _ or { (a real $HOME
+// prints as \\$HOME), and tmux 3.4 and 3.5 print control and invalid UTF-8
+// bytes as vis C-style or octal escapes. Earlier and later versions print those
+// bytes raw. Each form decodes one way; a bare $, ` or NUL, or any other
+// escape, is not tmux output and fails.
+func decodeEnvironmentValue(rest string) (string, int, bool) {
+	var value strings.Builder
+	for i := 0; i < len(rest); i++ {
+		ch := rest[i]
+		switch ch {
+		case '"':
+			return value.String(), i, true
+		case '$', '`', 0:
+			return "", 0, false
+		case '\\':
+			var used int
+			var ok bool
+			if ch, used, ok = decodeEnvironmentEscape(rest[i+1:]); !ok {
+				return "", 0, false
+			}
+			i += used
+		}
+		value.WriteByte(ch)
+	}
+	return "", 0, false
+}
+
+// decodeEnvironmentEscape decodes the text after one backslash, returning the
+// byte and how many bytes after the backslash it used.
+func decodeEnvironmentEscape(s string) (byte, int, bool) {
+	switch {
+	case s == "":
+		return 0, 0, false
+	case len(s) >= 3 && s[0] == '\\' && s[1] == '$' && tmuxEscapesDollarBefore(s[2]):
+		return '$', 2, true
+	case strings.IndexByte("\\$`\"", s[0]) >= 0:
+		return s[0], 1, true
+	case strings.IndexByte("rbavf", s[0]) >= 0:
+		return "\r\b\a\v\f"[strings.IndexByte("rbavf", s[0])], 1, true
+	case len(s) >= 3:
+		n, err := strconv.ParseUint(s[:3], 8, 8)
+		b := byte(n)
+		// vis prints tab and newline raw, five controls C-style and never a NUL.
+		return b, 3, err == nil && (b >= 0x7f || (b > 0 && b < ' ' && strings.IndexByte("\t\n\r\b\a\v\f", b) < 0))
+	}
+	return 0, 0, false
+}
+
+// tmuxEscapesDollarBefore reports tmux 3.4's isalpha, _ or { test. Bytes from
+// 0x80 count because isalpha is locale-dependent (true for Latin-1 letters on
+// macOS) and no other printed form puts them after \\$.
+func tmuxEscapesDollarBefore(c byte) bool {
+	return c == '_' || c == '{' || (c|0x20 >= 'a' && c|0x20 <= 'z') || c >= 0x80
 }
 
 func environmentName(name string) bool {
